@@ -54,6 +54,10 @@ pub const VOICE_PHRASE_ADD: &str = "dictation.voice_phrase_add";
 pub const VOICE_PHRASE_REMOVE: &str = "dictation.voice_phrase_remove";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
+/// The "say the phrase" capture of the phrase form (`DictationHandle::probe_start`).
+pub const PROBE_START: &str = "dictation.probe_start";
+pub const PROBE_STOP: &str = "dictation.probe_stop";
+pub const PROBE_CANCEL: &str = "dictation.probe_cancel";
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -524,6 +528,25 @@ pub fn specs() -> Vec<CommandSpec> {
              the setting dictation.language_hint turns suggestions off.",
             Effect::Idempotent,
         ),
+        plain(
+            PROBE_START,
+            "Hear one phrase from the microphone for the phrase field in Settings. It is \
+             decoded once and is never a dictation. Only the user runs it; agents never record.",
+            Effect::Changes,
+        )
+        .user_only(),
+        plain(
+            PROBE_STOP,
+            "Stop listening for the phrase; what was heard is decoded.",
+            Effect::Changes,
+        )
+        .user_only(),
+        plain(
+            PROBE_CANCEL,
+            "Drop the phrase being heard or its result.",
+            Effect::Idempotent,
+        )
+        .user_only(),
     ]
 }
 
@@ -916,6 +939,10 @@ pub fn reason(error: &Error) -> String {
             format!("The recording is only {duration_ms} ms long; start before its end.")
         }
         Error::Failed(why) => why.clone(),
+        Error::Busy => {
+            "A dictation or another phrase check is under way; try again after it.".into()
+        }
+        Error::NoModel => "The speech model is not there; download it first.".into(),
         Error::Stopped => "Dictation is not running; turn the module on in Settings.".into(),
     }
 }
@@ -992,6 +1019,9 @@ mod tests {
                 false,
                 false,
             ),
+            (PROBE_START, Effect::Changes, true, false, false),
+            (PROBE_STOP, Effect::Changes, true, false, false),
+            (PROBE_CANCEL, Effect::Idempotent, true, false, false),
         ]
         .map(|(name, effect, user, reads, open)| (name.to_string(), effect, user, reads, open));
         assert_eq!(table, want);
@@ -1011,15 +1041,16 @@ mod tests {
     }
 
     #[test]
-    fn agents_are_never_offered_a_start_but_every_other_command() {
+    fn agents_are_never_offered_a_start_or_a_probe_but_every_other_command() {
         let settings = toolcrab_core::Settings::default();
         let offered: Vec<String> = specs()
             .into_iter()
             .filter(|spec| spec.offered_to_agents(&settings))
             .map(|spec| spec.name)
             .collect();
-        assert!(!offered.iter().any(|name| name == TOGGLE || name == START));
-        assert_eq!(offered.len(), specs().len() - 2);
+        let user = [TOGGLE, START, PROBE_START, PROBE_STOP, PROBE_CANCEL];
+        assert!(!offered.iter().any(|name| user.contains(&name.as_str())));
+        assert_eq!(offered.len(), specs().len() - user.len());
     }
 
     #[test]

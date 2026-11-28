@@ -568,6 +568,16 @@ impl Feature for DictationFeature {
                     })
                 })
             }
+            PROBE_START => {
+                self.check_microphone()?;
+                calls
+                    .submit(move || answer(handle.probe_start().map(|seq| json!({ "probe": seq }))))
+            }
+            PROBE_STOP => calls
+                .submit(move || answer(handle.probe_stop().map(|()| json!({ "stopped": true })))),
+            PROBE_CANCEL => calls.submit(move || {
+                answer(handle.probe_cancel().map(|()| json!({ "cancelled": true })))
+            }),
             STOP => calls.submit(move || answer(handle.stop().map(|id| json!({ "stopped": id })))),
             DISCARD => calls
                 .submit(move || answer(handle.discard().map(|()| json!({ "discarded": true })))),
@@ -1247,6 +1257,32 @@ mod feature_tests {
     fn count_request() -> bool {
         REQUESTS.fetch_add(1, Ordering::SeqCst);
         false
+    }
+
+    #[test]
+    fn a_probe_through_the_commands_needs_the_microphone_like_a_start() {
+        let blocked_rig = Rc::new(rig("feature-probe-blocked"));
+        blocked_rig.install();
+        let mut blocked = feature(
+            &blocked_rig,
+            || Permission::Missing { can_request: false },
+            || false,
+        );
+        let error = run(&mut blocked, PROBE_START, json!({})).unwrap_err();
+        assert_eq!(error.message, mic_refusal(MicAccess::Blocked).unwrap());
+        blocked.sync(&|_| false);
+        let rig = Rc::new(rig("feature-probe"));
+        rig.install();
+        let mut registry = feature(&rig, granted, || false);
+        let started = call(&mut registry, PROBE_START, json!({})).unwrap();
+        assert_eq!(started, json!({ "probe": 1 }));
+        let stopped = call(&mut registry, PROBE_STOP, json!({})).unwrap();
+        assert_eq!(stopped, json!({ "stopped": true }));
+        let cancelled = call(&mut registry, PROBE_CANCEL, json!({})).unwrap();
+        assert_eq!(cancelled, json!({ "cancelled": true }));
+        let status = run(&mut registry, STATUS, json!({})).unwrap();
+        assert_eq!(status["recording"], Value::Null, "never a dictation");
+        registry.sync(&|_| false);
     }
 
     #[test]

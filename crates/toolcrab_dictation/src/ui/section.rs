@@ -222,8 +222,9 @@ pub fn section(
     }
 }
 
-/// Why a start from the section did not happen, when the dispatch says only that it failed.
-fn refusal_text(running: bool) -> String {
+/// Why a start from the section (or of a probe) did not happen, when the dispatch says only
+/// that it failed.
+pub(super) fn refusal_text(running: bool) -> String {
     match mic_access(toolcrab_platform::microphone()) {
         MicAccess::Ask => t!(MIC_ASKED),
         MicAccess::Blocked => t!(MIC_BLOCKED),

@@ -96,6 +96,19 @@ pub enum Report {
     },
 }
 
+impl Report {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Chunk { id, .. }
+            | Self::Consumed { id, .. }
+            | Self::Done { id, .. }
+            | Self::Draft { id, .. }
+            | Self::Failed { id, .. }
+            | Self::Aborted { id } => id,
+        }
+    }
+}
+
 enum Order {
     Job(Box<Job>),
     /// Load the engines of these files unless they are loaded.

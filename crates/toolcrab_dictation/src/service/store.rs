@@ -159,6 +159,11 @@ impl Store {
         Ok(self.session_dir(id)?.join(AUDIO))
     }
 
+    /// Where a probe's recording is written, outside `sessions/`: it is never a dictation.
+    pub fn probe_path(&self) -> PathBuf {
+        self.root.join("probe.wav")
+    }
+
     /// Writes `dictation` into its folder, making the folder when needed.
     pub fn save(&self, dictation: &Dictation) -> Result<()> {
         let file = DictationFile {

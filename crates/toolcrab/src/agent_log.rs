@@ -1706,6 +1706,12 @@ dictation.delete_prompts: changed | dictation.delete_prompts
 dictation.delete_prompts odd: dictation.delete_prompts x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.dismiss_language_hint: changed | dictation.dismiss_language_hint
 dictation.dismiss_language_hint odd: dictation.dismiss_language_hint x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.probe_start: changed | dictation.probe_start
+dictation.probe_start odd: dictation.probe_start x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.probe_stop: changed | dictation.probe_stop
+dictation.probe_stop odd: dictation.probe_stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.probe_cancel: changed | dictation.probe_cancel
+dictation.probe_cancel odd: dictation.probe_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1

@@ -251,6 +251,8 @@ struct EngineState {
     hold: Mutex<Option<u32>>,
     /// Decodes that reached `hold`.
     held: AtomicUsize,
+    /// Decoding this piece fails.
+    fail: Mutex<Option<u32>>,
     /// Windows the VAD looked at, by length in samples.
     windows: Mutex<Vec<usize>>,
     /// Drafts made (`Recognizer::preview`): the piece and how much audio, in samples.
@@ -348,6 +350,9 @@ impl Recognizer for FakeRec {
             while *lock(&self.0.hold) == Some(id) && !abort.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(1));
             }
+        }
+        if *lock(&self.0.fail) == Some(id) {
+            return Err(format!("piece {id} cannot be decoded").into());
         }
         lock(&self.0.decoded).push((id, lang.0));
         let text = self.0.words(id).unwrap_or_else(|| format!(" w{id}."));
@@ -3191,6 +3196,7 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 }
 
 mod builtin;
+mod probe;
 
 #[test]
 fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {

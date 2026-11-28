@@ -26,7 +26,8 @@ use toolcrab_ui::{key, t};
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
-    Dictation, MicProblem, ModelState, Playing, Replacement, SpeakerProblem, TagUse, UserPhrase,
+    Dictation, MicProblem, ModelState, Playing, Probe, Replacement, SpeakerProblem, TagUse,
+    UserPhrase,
 };
 
 /// The least time between two updates of the model: a download reports every megabyte.
@@ -205,6 +206,8 @@ pub struct DictationModel {
     pub voice_phrases: Rc<Vec<UserPhrase>>,
     /// `Snapshot::downloaded`.
     pub downloaded: Vec<&'static str>,
+    /// `Snapshot::probe`.
+    pub probe: Option<Probe>,
 }
 
 impl DictationModel {
@@ -237,6 +240,7 @@ impl DictationModel {
                 builtin_on: false,
                 voice_phrases: Rc::default(),
                 downloaded: Vec::new(),
+                probe: None,
             };
             model.follow(&shared);
             model
@@ -344,6 +348,11 @@ impl DictationModel {
         }
         if *self.voice_phrases != voice_phrases {
             self.voice_phrases = Rc::new(voice_phrases);
+            changed = true;
+        }
+        let probe = shared.read_snapshot(|s| s.probe.clone()).flatten();
+        if self.probe != probe {
+            self.probe = probe;
             changed = true;
         }
         changed

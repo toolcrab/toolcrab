@@ -1,6 +1,8 @@
 //! The "What to say" row of the settings page: per voice command its name, the main built-in
 //! phrase of each chosen language, the user's own phrases each with its remove button and, at
-//! the edge, "Add phrase", which opens a form for a new phrase under that command's line.
+//! the edge, "Add phrase", which opens a form for a new phrase under that command's line. Its
+//! microphone button fills the field with what the speech model hears (`Probe`), as the model
+//! spells it.
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -12,13 +14,16 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::{Lucide, host, icon_button, t};
+use toolcrab_ui::{Lucide, host, icon_button, t, tooltip};
 
 use super::contract::DictationUi;
-use super::logic::{voice_phrase_to_add, voice_rows};
-use crate::commands::{VOICE_PHRASE_ADD, VOICE_PHRASE_REMOVE};
-use crate::service::UserPhrase;
+use super::logic::{MicButton, mic_button, probe_result, voice_phrase_to_add, voice_rows};
+use super::section::refusal_text;
+use crate::commands::{
+    PROBE_CANCEL, PROBE_START, PROBE_STOP, VOICE_PHRASE_ADD, VOICE_PHRASE_REMOVE,
+};
 use crate::service::voice;
+use crate::service::{Probe, UserPhrase};
 
 /// The form of a new phrase, made on the first draw: an input needs the window.
 struct Form {
@@ -27,8 +32,10 @@ struct Form {
     input: Entity<InputState>,
     /// The placeholder as last set, set again when the language changes.
     placeholder: String,
-    /// Why the last Add was refused.
+    /// Why the last Add was refused, or why the probe heard nothing.
     error: Option<String>,
+    /// The `Probe::seq` whose end the form took or that is older than the form's opening.
+    taken: u64,
     _events: Vec<Subscription>,
 }
 
@@ -41,6 +48,17 @@ fn own(cx: &App) -> Vec<UserPhrase> {
     cx.try_global::<DictationUi>()
         .map(|ui| ui.0.read(cx).voice_phrases.to_vec())
         .unwrap_or_default()
+}
+
+/// The service's probe and whether its model is there, as the button needs them.
+fn probe_view(cx: &App) -> (MicButton, Option<Probe>) {
+    cx.try_global::<DictationUi>()
+        .map(|ui| {
+            let model = ui.0.read(cx);
+            let probe = model.probe.clone();
+            (mic_button(model.model.as_ref(), probe.as_ref()), probe)
+        })
+        .unwrap_or((MicButton::Hidden, None))
 }
 
 impl Form {
@@ -63,15 +81,57 @@ impl Form {
             ];
         if let Some(ui) = cx.try_global::<DictationUi>() {
             let model = ui.0.clone();
-            events.push(cx.observe(&model, |_, _, cx| cx.notify()));
+            events.push(cx.observe_in(&model, window, |form, _, window, cx| {
+                form.take_probe(window, cx);
+                cx.notify();
+            }));
         }
         Self {
             open: None,
             input,
             placeholder,
             error: None,
+            taken: probe_view(cx).1.map_or(0, |p| p.seq),
             _events: events,
         }
+    }
+
+    /// Puts what the probe heard in the field and checks it as Add would, or says why nothing
+    /// came; each probe once.
+    fn take_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = self.open else { return };
+        let (_, probe) = probe_view(cx);
+        let Some((seq, result)) = probe_result(probe.as_ref(), self.taken) else {
+            return;
+        };
+        self.taken = seq;
+        self.error = match result {
+            Ok(text) => {
+                self.input
+                    .update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+                let locale = toolcrab_ui::i18n::locale();
+                voice_phrase_to_add(&locale, &own(cx), command, &text).err()
+            }
+            Err(reason) => Some(reason),
+        };
+    }
+
+    /// The microphone button's click: start a probe, or stop the one that listens.
+    fn mic(&mut self, cx: &mut Context<Self>) {
+        let (button, _) = probe_view(cx);
+        let command = match button {
+            MicButton::Idle => PROBE_START,
+            MicButton::Listening => PROBE_STOP,
+            MicButton::Hidden | MicButton::Decoding => return,
+        };
+        self.error = None;
+        if !host::dispatch(Command::new(command, json!({})), cx) {
+            let running = cx
+                .try_global::<DictationUi>()
+                .is_some_and(|ui| ui.0.read(cx).model.is_some());
+            self.error = Some(refusal_text(running));
+        }
+        cx.notify();
     }
 
     fn follow_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -84,13 +144,18 @@ impl Form {
             .update(cx, |input, cx| input.set_placeholder(now, window, cx));
     }
 
-    /// Opens the form of `command` empty, or closes it with `None`.
+    /// Opens the form of `command` empty, or closes it with `None`; a probe of the form before
+    /// is dropped either way.
     fn show(
         &mut self,
         command: Option<voice::Command>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let (_, Some(probe)) = probe_view(cx) {
+            self.taken = self.taken.max(probe.seq);
+            host::dispatch(Command::new(PROBE_CANCEL, json!({})), cx);
+        }
         self.open = command;
         self.error = None;
         self.input.update(cx, |input, cx| {
@@ -138,6 +203,7 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
             theme.danger,
         )
     };
+    let (mic, _) = probe_view(cx);
     let state = form.read(cx);
     let mut chip = 0usize;
     let lines = rows.into_iter().enumerate().map(|(i, row)| {
@@ -201,7 +267,30 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
                     }),
             );
         let open = (state.open == Some(command)).then(|| {
-            let (adding, closing) = (form.clone(), form.clone());
+            let (adding, closing, hearing) = (form.clone(), form.clone(), form.clone());
+            let listen = (mic != MicButton::Hidden).then(|| {
+                let (icon, tip) = match mic {
+                    MicButton::Listening => (
+                        Lucide::CircleStop,
+                        t!("settings.dictation.voice_phrase_listening"),
+                    ),
+                    MicButton::Decoding => {
+                        (Lucide::Mic, t!("settings.dictation.voice_phrase_decoding"))
+                    }
+                    _ => (Lucide::Mic, t!("settings.dictation.voice_phrase_say")),
+                };
+                Button::new("dictation-voice-phrase-say")
+                    .small()
+                    .flex_none()
+                    .icon(icon)
+                    .tooltip(tooltip::text(tip))
+                    .map(|button| match mic {
+                        MicButton::Listening => button.danger(),
+                        _ => button.ghost(),
+                    })
+                    .loading(mic == MicButton::Decoding)
+                    .on_click(move |_, _, cx| hearing.update(cx, |form, cx| form.mic(cx)))
+            });
             h_flex()
                 .w_full()
                 .gap_3()
@@ -223,6 +312,7 @@ pub fn render(chosen: &[String], window: &mut Window, cx: &mut App) -> AnyElemen
                                         .min_w_0()
                                         .child(Input::new(&state.input).small()),
                                 )
+                                .children(listen)
                                 .child(
                                     Button::new("dictation-voice-phrase-add")
                                         .small()

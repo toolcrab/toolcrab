@@ -370,6 +370,49 @@ pub struct Playing {
     pub duration_ms: u64,
 }
 
+/// A "say the phrase" capture (`DictationHandle::probe_start`): heard and decoded once, never a
+/// dictation, never delivered, its audio deleted however it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// Counts the probes of this run of the service from 1, so a view tells a result from an
+    /// earlier one's.
+    pub seq: u64,
+    pub state: ProbeState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeState {
+    /// The microphone is open.
+    Listening,
+    Decoding,
+    /// The text the model heard, as it heard it: no voice command acts, no replacement applies.
+    Heard(String),
+    /// No speech was heard.
+    Nothing,
+    Failed(ProbeFailure),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeFailure {
+    /// A dictation records or is being decoded.
+    Busy,
+    /// The speech model is not there.
+    NoModel,
+    Mic(MicProblem),
+    /// The decode or a file failed, with its reason.
+    Error(String),
+}
+
+/// A probe ends this long after its start at the latest: 6 s. Ours.
+pub const PROBE_MAX_MS: u64 = 6_000;
+/// A probe ends once its draft has words and this much non-speech after them: 700 ms, past the
+/// 500 ms after which Silero closes a span. Ours.
+pub const PROBE_SILENCE: u32 = SAMPLE_RATE * 7 / 10;
+/// A probe's draft is made each time its recording grew this much: 250 ms. Ours.
+pub const PROBE_STEP: u32 = SAMPLE_RATE / 4;
+/// The id the worker's reports of a probe carry; never a dictation id (`store::parse_id`).
+const PROBE: &str = "probe";
+
 /// What the views and the status commands show.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Snapshot {
@@ -407,6 +450,8 @@ pub struct Snapshot {
     /// The user's phrases of the voice commands, in the order added; they act beside the
     /// built-in ones while `voice_commands` is on.
     pub voice_phrases: Vec<UserPhrase>,
+    /// The last probe, until the next one or its cancel.
+    pub probe: Option<Probe>,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -453,6 +498,10 @@ pub enum Error {
     },
     /// The system refused (a file, the pasteboard).
     Failed(String),
+    /// A probe while a dictation records or is being decoded, or while another probe runs.
+    Busy,
+    /// A probe without the speech model.
+    NoModel,
     /// The service has shut down.
     Stopped,
 }
@@ -515,6 +564,8 @@ impl fmt::Display for Error {
                 write!(f, "the recording is only {duration_ms} ms long")
             }
             Self::Failed(why) => f.write_str(why),
+            Self::Busy => f.write_str("a dictation or another probe is under way"),
+            Self::NoModel => f.write_str("the speech model is not there"),
             Self::Stopped => f.write_str("dictation is not running"),
         }
     }
@@ -569,6 +620,9 @@ enum Call {
     Cancel(Reply<()>),
     ModelDelete(String, Reply<bool>),
     Settings(Box<DictationSettings>, Reply<()>),
+    ProbeStart(Reply<u64>),
+    ProbeStop(Reply<()>),
+    ProbeCancel(Reply<()>),
     #[cfg(test)]
     Inject(RecEvent, Reply<()>),
 }
@@ -682,6 +736,8 @@ impl DictationHandle {
             matcher: Matcher::default(),
             stale: Vec::new(),
             recording: None,
+            probe: None,
+            probe_seq: 0,
             slow_drafts: Vec::new(),
             language_hint: None,
             queue: VecDeque::new(),
@@ -915,6 +971,24 @@ impl DictationHandle {
         self.call(|reply| Call::Settings(Box::new(settings), reply))
     }
 
+    /// Opens the microphone for a probe (`Probe`); its `seq`. It ends on a pause after speech,
+    /// `probe_stop` or `PROBE_MAX_MS`, then decodes once in the chosen languages. Refused while
+    /// a dictation records or is being decoded and while another probe runs (`Error::Busy`),
+    /// and without the model; a refusal also stands in `Snapshot::probe` as its failure.
+    pub fn probe_start(&self) -> Result<u64, Error> {
+        self.call(Call::ProbeStart)
+    }
+
+    /// Ends the listening of the probe now; what was heard so far is decoded.
+    pub fn probe_stop(&self) -> Result<(), Error> {
+        self.call(Call::ProbeStop)
+    }
+
+    /// Ends the probe and clears `Snapshot::probe`; nothing when none runs.
+    pub fn probe_cancel(&self) -> Result<(), Error> {
+        self.call(Call::ProbeCancel)
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         lock(&self.shared.snapshot).clone()
     }
@@ -1004,6 +1078,21 @@ impl Current {
     }
 }
 
+struct Probing {
+    seq: u64,
+    state: ProbeState,
+    /// Some while it listens.
+    recorder: Option<Recorder>,
+    started_at: u64,
+    /// The recorded length the last draft went to.
+    checked: u32,
+    /// The length of the recording once it ended, which the decode goes to.
+    samples: u32,
+    /// The decode was sent.
+    sent: bool,
+    heard: Vec<String>,
+}
+
 struct Playback {
     id: String,
     /// Tells its `Msg::Played` from that of an earlier playback.
@@ -1047,6 +1136,8 @@ struct Controller {
     /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
     stale: Vec<String>,
     recording: Option<Recording>,
+    probe: Option<Probing>,
+    probe_seq: u64,
     /// The models whose drafts were too slow in this run of the service (`Drafts::took`).
     slow_drafts: Vec<&'static str>,
     /// `Snapshot::language_hint`.
@@ -1081,12 +1172,17 @@ impl Controller {
         loop {
             self.due();
             self.live_job();
+            self.probe_job();
             self.publish();
             let now = self.clock.now_ms();
             let next = [
                 self.paste_at,
                 Some(self.retention_at),
                 self.recording.as_ref().map(|_| now + LIVE_CHECK_MS),
+                self.probe
+                    .as_ref()
+                    .filter(|p| p.recorder.is_some())
+                    .map(|p| p.started_at + PROBE_MAX_MS),
             ]
             .into_iter()
             .flatten()
@@ -1131,6 +1227,10 @@ impl Controller {
             builtin_off: self.builtin_off.clone(),
             builtin_on: self.settings.builtin_replacements,
             voice_phrases: self.voice_phrases.clone(),
+            probe: self.probe.as_ref().map(|p| Probe {
+                seq: p.seq,
+                state: p.state.clone(),
+            }),
             revision: 0,
         }
     }
@@ -1138,6 +1238,8 @@ impl Controller {
     /// Reads the saved dictations, recovers the interrupted ones, runs retention and queues
     /// what waits for the model.
     fn load(&mut self) {
+        // Left by a probe the app did not end.
+        self.remove_probe_audio();
         self.remembered = self.store.load_state().unwrap_or_else(|error| {
             eprintln!("toolcrab: dictation state starts empty: {error:#}");
             Remembered::default()
@@ -1237,6 +1339,7 @@ impl Controller {
                 event: RecEvent::Flushed,
                 ..
             } => self.dirty = false,
+            Msg::Rec { id, event } if id == PROBE => self.probe_event(event),
             Msg::Rec { id, event } => self.recorder_event(&id, event),
             Msg::Work(report) => self.report(report),
             Msg::Progress { done, total } => {
@@ -1369,6 +1472,15 @@ impl Controller {
                 self.apply(*settings);
                 answer(reply, Ok(()))
             }
+            Call::ProbeStart(reply) => answer(reply, self.probe_start()),
+            Call::ProbeStop(reply) => {
+                self.probe_listened();
+                answer(reply, Ok(()))
+            }
+            Call::ProbeCancel(reply) => {
+                self.probe_cancel();
+                answer(reply, Ok(()))
+            }
             #[cfg(test)]
             Call::Inject(event, reply) => {
                 let id = self.recording.as_ref().map(|r| r.id.clone());
@@ -1393,6 +1505,8 @@ impl Controller {
         if self.recording.is_some() {
             return Err(Refusal::AlreadyRecording.into());
         }
+        // A dictation always wins over a probe.
+        self.probe_cancel();
         // The microphone would hear it.
         self.stop_playback();
         let now = self.clock.now_ms();
@@ -1412,14 +1526,7 @@ impl Controller {
                 Err(refusal) => return Err(refusal.into()),
             }
         };
-        let capture = self.microphone.open().map_err(|error| {
-            let problem = match error {
-                CaptureError::NoDevice => MicProblem::NoDevice,
-                CaptureError::Device(why) => MicProblem::Failed(why),
-            };
-            self.mic = Some(problem.clone());
-            Error::Mic(problem)
-        })?;
+        let capture = self.open_mic()?;
         let audio = self
             .store
             .audio_path(&d.id)
@@ -1427,31 +1534,13 @@ impl Controller {
         self.store
             .save(&d)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
-        let (events, inbox) = mpsc::channel();
-        let recorder = match Recorder::start(&audio, capture, events) {
+        let recorder = match self.start_recorder(&audio, capture, &d.id) {
             Ok(recorder) => recorder,
             Err(error) => {
                 let _ = self.store.delete(&d.id);
-                let problem = MicProblem::Failed(error.to_string());
-                self.mic = Some(problem.clone());
-                return Err(Error::Mic(problem));
+                return Err(error);
             }
         };
-        let tx = self.tx.clone();
-        let rec_id = d.id.clone();
-        let forward = thread::Builder::new()
-            .name("toolcrab-dictation-events".into())
-            .spawn(move || {
-                for event in inbox {
-                    let id = rec_id.clone();
-                    if tx.send(Msg::Rec { id, event }).is_err() {
-                        return;
-                    }
-                }
-            });
-        if let Err(error) = forward {
-            eprintln!("toolcrab: the recorder's events are lost: {error}");
-        }
         *lock(&self.shared.meter) = Some(recorder.meter());
         self.shared.started_at.store(now, Ordering::Release);
         self.glances.set_activity(Activity {
@@ -1535,6 +1624,284 @@ impl Controller {
     fn discard(&mut self) -> Result<(), Error> {
         let (id, _) = self.end_recording().ok_or(Error::NotRecording)?;
         self.remove(&id)
+    }
+
+    /// The microphone's capture; a failure stands in `Snapshot::mic`.
+    fn open_mic(&mut self) -> Result<Box<dyn Capture>, Error> {
+        self.microphone.open().map_err(|error| {
+            let problem = match error {
+                CaptureError::NoDevice => MicProblem::NoDevice,
+                CaptureError::Device(why) => MicProblem::Failed(why),
+            };
+            self.mic = Some(problem.clone());
+            Error::Mic(problem)
+        })
+    }
+
+    /// Records `capture` into `audio`; its events come as `Msg::Rec` with `id`.
+    fn start_recorder(
+        &mut self,
+        audio: &Path,
+        capture: Box<dyn Capture>,
+        id: &str,
+    ) -> Result<Recorder, Error> {
+        let (events, inbox) = mpsc::channel();
+        let recorder = Recorder::start(audio, capture, events).map_err(|error| {
+            let problem = MicProblem::Failed(error.to_string());
+            self.mic = Some(problem.clone());
+            Error::Mic(problem)
+        })?;
+        let tx = self.tx.clone();
+        let rec_id = id.to_string();
+        let forward = thread::Builder::new()
+            .name("toolcrab-dictation-events".into())
+            .spawn(move || {
+                for event in inbox {
+                    let id = rec_id.clone();
+                    if tx.send(Msg::Rec { id, event }).is_err() {
+                        return;
+                    }
+                }
+            });
+        if let Err(error) = forward {
+            eprintln!("toolcrab: the recorder's events are lost: {error}");
+        }
+        Ok(recorder)
+    }
+
+    fn probe_start(&mut self) -> Result<u64, Error> {
+        if self
+            .probe
+            .as_ref()
+            .is_some_and(|p| p.recorder.is_some() || p.state == ProbeState::Decoding)
+        {
+            return Err(Error::Busy);
+        }
+        self.probe_seq += 1;
+        let (seq, started_at) = (self.probe_seq, self.clock.now_ms());
+        let (state, recorder, result) = match self.probe_open() {
+            Ok(recorder) => (ProbeState::Listening, Some(recorder), Ok(seq)),
+            Err(error) => {
+                let failure = match &error {
+                    Error::Busy => ProbeFailure::Busy,
+                    Error::NoModel => ProbeFailure::NoModel,
+                    Error::Mic(problem) => ProbeFailure::Mic(problem.clone()),
+                    other => ProbeFailure::Error(other.to_string()),
+                };
+                (ProbeState::Failed(failure), None, Err(error))
+            }
+        };
+        self.probe = Some(Probing {
+            seq,
+            state,
+            recorder,
+            started_at,
+            checked: 0,
+            samples: 0,
+            sent: false,
+            heard: Vec::new(),
+        });
+        result
+    }
+
+    fn probe_open(&mut self) -> Result<Recorder, Error> {
+        // The job of a cancelled probe may still run; it blocks nothing.
+        let decoding = self.current.as_ref().is_some_and(|c| c.id != PROBE);
+        if self.recording.is_some() || decoding || !self.queue.is_empty() {
+            return Err(Error::Busy);
+        }
+        if self.model != ModelState::Ready {
+            return Err(Error::NoModel);
+        }
+        self.stop_playback();
+        let capture = self.open_mic()?;
+        let audio = self.store.probe_path();
+        if let Some(dir) = audio.parent() {
+            fs::create_dir_all(dir).map_err(|error| {
+                Error::Failed(format!("cannot make {}: {error}", dir.display()))
+            })?;
+        }
+        let recorder = self
+            .start_recorder(&audio, capture, PROBE)
+            .inspect_err(|_| {
+                self.remove_probe_audio();
+            })?;
+        if let Some(worker) = &self.worker {
+            worker.preload(self.files());
+        }
+        self.mic = None;
+        Ok(recorder)
+    }
+
+    /// The probe's next job while the worker is free: a draft of its recording each
+    /// `PROBE_STEP` while it listens (`Report::Draft` tells the pause), then one decode of all
+    /// of it as a dictation's last chunks.
+    fn probe_job(&mut self) {
+        let now = self.clock.now_ms();
+        if self
+            .probe
+            .as_ref()
+            .is_some_and(|p| p.recorder.is_some() && now >= p.started_at + PROBE_MAX_MS)
+        {
+            self.probe_listened();
+        }
+        if self.current.is_some() {
+            return;
+        }
+        let running = self
+            .probe
+            .as_ref()
+            .is_some_and(|p| p.recorder.is_some() || p.state == ProbeState::Decoding);
+        if self.model != ModelState::Ready {
+            if running {
+                self.probe_end(ProbeState::Failed(ProbeFailure::NoModel));
+            }
+            return;
+        }
+        let Some(p) = self.probe.as_mut() else { return };
+        let (to, last) = match (&p.recorder, &p.state) {
+            (Some(recorder), _) => {
+                let flushed = recorder.flushed();
+                if flushed < p.checked.saturating_add(PROBE_STEP) {
+                    return;
+                }
+                p.checked = flushed;
+                (flushed, false)
+            }
+            (None, ProbeState::Decoding) if !p.sent => {
+                p.sent = true;
+                (p.samples, true)
+            }
+            _ => return,
+        };
+        let abort = Arc::new(AtomicBool::new(false));
+        let draft = (!last).then(|| Arc::new(AtomicBool::new(false)));
+        let job = Job {
+            id: PROBE.into(),
+            audio: self.store.probe_path(),
+            base: 0,
+            from: 0,
+            to,
+            last,
+            files: self.files(),
+            policy: self.policy(),
+            carry: Carry::default(),
+            abort: abort.clone(),
+            finals: last,
+            draft: draft.clone(),
+            drafted_to: 0,
+        };
+        if let Some(worker) = &self.worker {
+            worker.send(job);
+        }
+        self.current = Some(Current {
+            id: PROBE.into(),
+            abort,
+            last,
+            draft,
+        });
+    }
+
+    /// Ends the probe's listening, at the latest `PROBE_MAX_MS` after its start; what it
+    /// recorded is decoded next.
+    fn probe_listened(&mut self) {
+        let Some(p) = self.probe.as_mut() else { return };
+        let Some(recorder) = p.recorder.take() else {
+            return;
+        };
+        let flushed = recorder.flushed();
+        p.samples = recorder.stop().map_or(flushed, |recorded| recorded.samples);
+        p.state = ProbeState::Decoding;
+        if let Some(current) = self.current.as_ref().filter(|c| c.id == PROBE) {
+            current.abort_draft();
+        }
+        self.dirty = true;
+    }
+
+    /// Ends the probe in `state`: the microphone closes, its job is aborted, its audio deleted.
+    fn probe_end(&mut self, state: ProbeState) {
+        let Some(p) = self.probe.as_mut() else { return };
+        if let Some(recorder) = p.recorder.take() {
+            let _ = recorder.stop();
+        }
+        p.state = state;
+        if let Some(current) = self.current.as_ref().filter(|c| c.id == PROBE) {
+            current.abort();
+        }
+        self.remove_probe_audio();
+        self.dirty = true;
+    }
+
+    fn probe_cancel(&mut self) {
+        if self.probe.is_some() {
+            self.probe_end(ProbeState::Nothing);
+            self.probe = None;
+        }
+    }
+
+    fn remove_probe_audio(&self) {
+        if let Err(error) = fs::remove_file(self.store.probe_path())
+            && error.kind() != ErrorKind::NotFound
+        {
+            eprintln!("toolcrab: cannot delete the probe's audio: {error}");
+        }
+    }
+
+    /// The microphone's trouble ends a listening probe.
+    fn probe_event(&mut self, event: RecEvent) {
+        if self.probe.as_ref().is_none_or(|p| p.recorder.is_none()) {
+            return;
+        }
+        let problem = match event {
+            RecEvent::Silent => MicProblem::Silent,
+            RecEvent::Failed(why) => MicProblem::Failed(why),
+            RecEvent::DiskFull => MicProblem::DiskFull,
+            RecEvent::Gap { .. } | RecEvent::Flushed => return,
+        };
+        self.mic = Some(problem.clone());
+        self.probe_end(ProbeState::Failed(ProbeFailure::Mic(problem)));
+    }
+
+    /// A report of the probe's job: its chunks are only collected, so no voice command acts and
+    /// no replacement applies.
+    fn probe_report(&mut self, report: Report) {
+        match report {
+            Report::Chunk { chunk, .. } => {
+                if let Some(p) = self.probe.as_mut().filter(|p| p.sent) {
+                    p.heard.push(chunk.text);
+                }
+            }
+            Report::Draft {
+                draft: Some(draft), ..
+            } => {
+                let words = draft.text.as_deref().is_some_and(|t| !t.trim().is_empty());
+                let listening = self.probe.as_ref().is_some_and(|p| p.recorder.is_some());
+                if words && listening && draft.silence >= PROBE_SILENCE {
+                    self.probe_listened();
+                }
+            }
+            Report::Done { .. } => {
+                if self.take_current(PROBE).is_some_and(|c| c.last) {
+                    let heard = self
+                        .probe
+                        .as_ref()
+                        .map(|p| toolcrab_speech::filter::join(&p.heard))
+                        .unwrap_or_default();
+                    self.probe_end(if heard.is_empty() {
+                        ProbeState::Nothing
+                    } else {
+                        ProbeState::Heard(heard)
+                    });
+                }
+            }
+            Report::Failed { error, .. } => {
+                if self.take_current(PROBE).is_some() {
+                    self.probe_end(ProbeState::Failed(ProbeFailure::Error(error)));
+                }
+            }
+            Report::Aborted { .. } => drop(self.take_current(PROBE)),
+            Report::Consumed { .. } | Report::Draft { draft: None, .. } => {}
+        }
     }
 
     /// Removes every Done prompt (`tags::PROMPT`); how many. One that cannot be removed stays
@@ -2168,6 +2535,11 @@ impl Controller {
     }
 
     fn report(&mut self, report: Report) {
+        if report.id() == PROBE {
+            self.probe_report(report);
+            self.dispatch();
+            return;
+        }
         match report {
             Report::Chunk { id, chunk } => {
                 if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
@@ -2549,6 +2921,7 @@ impl Controller {
             download.cancel.store(true, Ordering::Relaxed);
         }
         self.end_recording();
+        self.probe_cancel();
         self.stop_playback();
         self.worker = None;
         let mut last = self.snapshot(false);

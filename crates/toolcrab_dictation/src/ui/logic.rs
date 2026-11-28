@@ -24,7 +24,10 @@ use crate::service::filter::{self, Filter};
 use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
 use crate::service::voice::{self, UserPhrase};
-use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing, State};
+use crate::service::{
+    Audio, Delivery, Dictation, MicProblem, ModelState, Playing, Probe, ProbeFailure, ProbeState,
+    State,
+};
 use toolcrab_speech::models::Suggestion;
 
 /// The list shows at most this many dictations, the newest.
@@ -344,6 +347,49 @@ pub fn mic_problem_text(problem: &MicProblem) -> String {
         MicProblem::Failed(why) => t!("dictation.section.mic_failed", reason = why),
         MicProblem::DiskFull => t!("dictation.section.mic_disk_full"),
     }
+}
+
+/// The microphone button of the phrase form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicButton {
+    /// No model to decode with, or the service does not run.
+    Hidden,
+    Idle,
+    /// Its click stops the listening.
+    Listening,
+    Decoding,
+}
+
+/// The button for the service's `model` (`None`: it does not run) and its `probe`.
+pub fn mic_button(model: Option<&ModelState>, probe: Option<&Probe>) -> MicButton {
+    if model != Some(&ModelState::Ready) {
+        return MicButton::Hidden;
+    }
+    match probe.map(|p| &p.state) {
+        Some(ProbeState::Listening) => MicButton::Listening,
+        Some(ProbeState::Decoding) => MicButton::Decoding,
+        _ => MicButton::Idle,
+    }
+}
+
+/// The end of `probe` once, when it is newer than the one `taken`: its seq with the text heard
+/// for the field, or why there is none, in words.
+pub fn probe_result(probe: Option<&Probe>, taken: u64) -> Option<(u64, Result<String, String>)> {
+    let probe = probe.filter(|p| p.seq > taken)?;
+    let result = match &probe.state {
+        ProbeState::Listening | ProbeState::Decoding => return None,
+        ProbeState::Heard(text) => Ok(text.clone()),
+        ProbeState::Nothing => Err(t!("settings.dictation.voice_phrase_nothing")),
+        ProbeState::Failed(ProbeFailure::Busy) => Err(t!("settings.dictation.voice_phrase_busy")),
+        ProbeState::Failed(ProbeFailure::NoModel) => {
+            Err(t!("settings.dictation.voice_phrase_no_model"))
+        }
+        ProbeState::Failed(ProbeFailure::Mic(problem)) => Err(mic_problem_text(problem)),
+        ProbeState::Failed(ProbeFailure::Error(why)) => {
+            Err(t!("settings.dictation.voice_phrase_failed", reason = why))
+        }
+    };
+    Some((probe.seq, result))
 }
 
 /// What a row of the list needs of a dictation, kept by the model between changes.
@@ -1575,6 +1621,78 @@ mod tests {
             command,
             phrase: phrase.into(),
         }
+    }
+
+    fn probe(seq: u64, state: ProbeState) -> Probe {
+        Probe { seq, state }
+    }
+
+    #[test]
+    fn the_mic_button_shows_only_with_the_model_and_follows_the_probe() {
+        let listening = probe(1, ProbeState::Listening);
+        let failed = ModelState::Failed(crate::service::DownloadFailure {
+            cause: crate::service::FailureCause::Network,
+            detail: "offline".into(),
+        });
+        for model in [None, Some(&MISSING), Some(&failed)] {
+            assert_eq!(mic_button(model, None), MicButton::Hidden, "{model:?}");
+            assert_eq!(mic_button(model, Some(&listening)), MicButton::Hidden);
+        }
+        let downloading = ModelState::Downloading { done: 1, total: 2 };
+        assert_eq!(mic_button(Some(&downloading), None), MicButton::Hidden);
+        let ready = Some(&READY);
+        assert_eq!(mic_button(ready, None), MicButton::Idle);
+        assert_eq!(mic_button(ready, Some(&listening)), MicButton::Listening);
+        let decoding = probe(1, ProbeState::Decoding);
+        assert_eq!(mic_button(ready, Some(&decoding)), MicButton::Decoding);
+        for ended in [
+            ProbeState::Heard("stop now".into()),
+            ProbeState::Nothing,
+            ProbeState::Failed(ProbeFailure::Busy),
+        ] {
+            assert_eq!(mic_button(ready, Some(&probe(1, ended))), MicButton::Idle);
+        }
+    }
+
+    #[test]
+    fn a_probe_result_is_taken_once_and_only_when_it_ended() {
+        assert_eq!(probe_result(None, 0), None);
+        let heard = probe(2, ProbeState::Heard("that will do".into()));
+        assert_eq!(
+            probe_result(Some(&heard), 1),
+            Some((2, Ok("that will do".into())))
+        );
+        assert_eq!(probe_result(Some(&heard), 2), None, "taken already");
+        assert_eq!(probe_result(Some(&heard), 3), None);
+        for running in [ProbeState::Listening, ProbeState::Decoding] {
+            assert_eq!(probe_result(Some(&probe(5, running)), 0), None);
+        }
+    }
+
+    #[test]
+    fn a_probe_without_text_says_why_in_words() {
+        let why = |state| match probe_result(Some(&probe(1, state)), 0) {
+            Some((1, Err(text))) => text,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            why(ProbeState::Nothing),
+            t!("settings.dictation.voice_phrase_nothing")
+        );
+        assert_eq!(
+            why(ProbeState::Failed(ProbeFailure::Busy)),
+            t!("settings.dictation.voice_phrase_busy")
+        );
+        assert_eq!(
+            why(ProbeState::Failed(ProbeFailure::NoModel)),
+            t!("settings.dictation.voice_phrase_no_model")
+        );
+        assert_eq!(
+            why(ProbeState::Failed(ProbeFailure::Mic(MicProblem::Silent))),
+            mic_problem_text(&MicProblem::Silent)
+        );
+        let failed = why(ProbeState::Failed(ProbeFailure::Error("disk gone".into())));
+        assert!(failed.contains("disk gone"), "{failed}");
     }
 
     #[test]
