@@ -264,6 +264,8 @@ settings:
   hotkeys:
     none: "Yok"
     assign: "Tuş ata"
+    change: "Değiştir…"
+    change_tooltip: "Toolcrab'in genel kısayolları için masaüstü ayarlarını aç"
     desktop_description: "Bu tuşu masaüstü atar. Ayarlar → Uygulamalar → Toolcrab → Genel Kısayollar bölümünden değiştirin."
     desktop_file_missing: "masaüstü yalnızca yüklü bir Toolcrab'a tuş atar."
     unsupported: "masaüstü genel kısayol sunmuyor."

@@ -24,18 +24,64 @@ const ICON_64: &[u8] = include_bytes!("tray-64.argb");
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Whether this session can show a tray icon: a StatusNotifierWatcher owns its name on the
-/// session bus.
+/// session bus, or the screen is locked (GNOME stops every extension, the AppIndicator one
+/// with them, until the unlock; the icon registers once the watcher is back). Says in one line
+/// why there is none.
 pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
-    support_from(watcher_present(connection))
+    let watcher = watcher_present(connection);
+    let locked = matches!(watcher, Ok(false)) && screen_locked();
+    let support = support_from(&watcher, locked);
+    if support == Support::Absent {
+        match watcher {
+            Err(error) => eprintln!("toolcrab: no tray icon: cannot ask for {WATCHER}: {error}"),
+            Ok(_) => eprintln!(
+                "toolcrab: no tray icon: no {WATCHER} on the session bus (on GNOME: the \
+                 AppIndicator extension is off)"
+            ),
+        }
+    }
+    support
 }
 
-/// `Available` when the watcher was found; a missing watcher or a failed call means no tray.
-fn support_from(watcher: zbus::Result<bool>) -> Support {
+/// `Available` when the watcher was found, or is missing while the screen is `locked`; a failed
+/// call means no tray.
+fn support_from(watcher: &zbus::Result<bool>, locked: bool) -> Support {
     match watcher {
         Ok(true) => Support::Available,
+        Ok(false) if locked => Support::Available,
         Ok(false) | Err(_) => Support::Absent,
     }
 }
+
+/// Whether logind says the user's graphical session is locked. Asked through the user's
+/// display session, not `session/auto`, which is the caller's own (an ssh one, say).
+fn screen_locked() -> bool {
+    let locked = || -> zbus::Result<bool> {
+        let system = zbus::blocking::Connection::system()?;
+        let get = |path: &str, interface: &'static str, name: &str| {
+            let properties = zbus::blocking::fdo::PropertiesProxy::builder(&system)
+                .destination(LOGIND)?
+                .path(path.to_string())?
+                .build()?;
+            let interface = zbus::names::InterfaceName::from_static_str(interface)?;
+            Ok::<_, zbus::Error>(properties.get(interface, name)?)
+        };
+        let (_, session): (String, zbus::zvariant::OwnedObjectPath) = get(
+            "/org/freedesktop/login1/user/self",
+            "org.freedesktop.login1.User",
+            "Display",
+        )?
+        .try_into()?;
+        Ok(bool::try_from(get(
+            session.as_str(),
+            "org.freedesktop.login1.Session",
+            "LockedHint",
+        )?)?)
+    };
+    locked().unwrap_or(false)
+}
+
+const LOGIND: &str = "org.freedesktop.login1";
 
 /// `probe`'s result when it finishes within `timeout`, else `None`. It runs on its own thread,
 /// which is left behind if it never finishes: the bus handshake has no timeout of its own.
@@ -205,6 +251,8 @@ pub(crate) fn create_tray(
         on_event,
         mark: None,
     }
+    // A watcher missing at start (a locked screen) is waited for instead of refused.
+    .assume_sni_available(true)
     .spawn()
     .map_err(|error| anyhow::anyhow!("cannot show the tray icon: {error}"))?;
     Ok(Box::new(LinuxTray { handle }))
@@ -357,12 +405,17 @@ mod tests {
 
     #[test]
     fn the_tray_exists_only_with_a_watcher_on_the_bus() {
-        assert_eq!(support_from(Ok(true)), Support::Available);
-        assert_eq!(support_from(Ok(false)), Support::Absent);
-        assert_eq!(
-            support_from(Err(zbus::Error::Address("no session bus".into()))),
-            Support::Absent
-        );
+        assert_eq!(support_from(&Ok(true), false), Support::Available);
+        assert_eq!(support_from(&Ok(false), false), Support::Absent);
+        let failed = Err(zbus::Error::Address("no session bus".into()));
+        assert_eq!(support_from(&failed, false), Support::Absent);
+        assert_eq!(support_from(&failed, true), Support::Absent);
+    }
+
+    #[test]
+    fn a_locked_screen_keeps_the_tray_whose_watcher_it_hides() {
+        assert_eq!(support_from(&Ok(false), true), Support::Available);
+        assert_eq!(support_from(&Ok(true), true), Support::Available);
     }
 
     #[test]

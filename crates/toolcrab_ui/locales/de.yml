@@ -264,6 +264,8 @@ settings:
   hotkeys:
     none: "Keiner"
     assign: "Tasten zuweisen"
+    change: "Ändern…"
+    change_tooltip: "Die Einstellungen des Desktops für die globalen Tastenkürzel von Toolcrab öffnen"
     desktop_description: "Diese Taste weist die Arbeitsumgebung zu. Ändern unter Einstellungen → Apps → Toolcrab → Globale Tastenkürzel."
     desktop_file_missing: "die Arbeitsumgebung weist Tasten nur einem installierten Toolcrab zu."
     unsupported: "die Arbeitsumgebung bietet keine globalen Tastenkürzel."

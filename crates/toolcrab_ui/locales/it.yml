@@ -270,6 +270,8 @@ settings:
   hotkeys:
     none: Nessuna
     assign: "Assegna i tasti"
+    change: "Modifica…"
+    change_tooltip: "Apri le impostazioni del desktop per le scorciatoie globali di Toolcrab"
     desktop_description: "Questo tasto lo assegna il desktop. Cambialo in Impostazioni → App → Toolcrab → Scorciatoie globali."
     desktop_file_missing: "il desktop assegna i tasti solo a un Toolcrab installato."
     unsupported: "il desktop non offre scorciatoie globali."

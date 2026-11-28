@@ -258,6 +258,8 @@ settings:
   hotkeys:
     none: "なし"
     assign: "キーを割り当てる"
+    change: "変更…"
+    change_tooltip: "Toolcrab のグローバルショートカットをデスクトップの設定で開く"
     desktop_description: "このキーはデスクトップが割り当てます。設定 → アプリ → Toolcrab → グローバルショートカットで変更できます。"
     desktop_file_missing: "デスクトップはインストール済みのToolcrabにだけキーを割り当てます。"
     unsupported: "デスクトップにグローバルショートカットがありません。"

@@ -85,7 +85,8 @@ pub trait FeatureUi {
     fn init(&self, _cx: &mut App) {}
 
     /// The global hotkey that opens the menu-bar panel on this feature's section, as its
-    /// settings say (`None` or an empty text: none).
+    /// settings say: `None` when the feature has none; an empty text is one without a key,
+    /// which a desktop that assigns the keys still lists for the user to set.
     fn hotkey(&self, _cx: &App) -> Option<String> {
         None
     }

@@ -222,7 +222,7 @@ impl FeatureUi for DictationFeatureUi {
     }
 
     fn hotkey(&self, cx: &App) -> Option<String> {
-        Some(dictation_settings(cx).hotkey).filter(|text| !text.trim().is_empty())
+        Some(dictation_settings(cx).hotkey)
     }
 
     /// Always handled, so no panel opens.

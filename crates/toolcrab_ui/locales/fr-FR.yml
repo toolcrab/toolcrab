@@ -270,6 +270,8 @@ settings:
   hotkeys:
     none: "Aucun"
     assign: "Attribuer les touches"
+    change: "Modifier…"
+    change_tooltip: "Ouvrir les réglages du bureau pour les raccourcis globaux de Toolcrab"
     desktop_description: "L’environnement de bureau attribue cette touche. Changez-la dans Paramètres → Applications → Toolcrab → Raccourcis globaux."
     desktop_file_missing: "l’environnement de bureau n’attribue des touches qu’à un Toolcrab installé."
     unsupported: "l’environnement de bureau n’offre aucun raccourci global."

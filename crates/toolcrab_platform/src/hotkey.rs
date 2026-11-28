@@ -236,6 +236,15 @@ pub trait Hotkeys {
     /// Where the desktop assigns the keys: ends the desktop session and asks for every hotkey
     /// again, so its dialog shows once more for a key it does not know. Elsewhere it does nothing.
     fn ask_again(&self);
+
+    /// Whether `configure` has a place to open: where the desktop assigns the keys and lets
+    /// the app open its dialog or settings page for them.
+    fn can_configure(&self) -> bool {
+        false
+    }
+
+    /// Opens the desktop's place for changing the keys (see `can_configure`).
+    fn configure(&self) {}
 }
 
 /// `Hotkeys` for a system that registers each key on its own (`register` is the OS call): a

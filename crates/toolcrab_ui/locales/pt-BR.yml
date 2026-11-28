@@ -270,6 +270,8 @@ settings:
   hotkeys:
     none: "Nenhum"
     assign: "Atribuir teclas"
+    change: "Alterar…"
+    change_tooltip: "Abrir as configurações da área de trabalho para os atalhos globais do Toolcrab"
     desktop_description: "O ambiente de trabalho atribui esta tecla. Altere-a em Configurações → Aplicativos → Toolcrab → Atalhos globais."
     desktop_file_missing: "o ambiente de trabalho só atribui teclas a um Toolcrab instalado."
     unsupported: "o ambiente de trabalho não oferece atalhos globais."

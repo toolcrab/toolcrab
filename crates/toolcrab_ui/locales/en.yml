@@ -272,6 +272,8 @@ settings:
   hotkeys:
     none: None
     assign: "Assign keys"
+    change: "Change…"
+    change_tooltip: "Open the desktop's settings for Toolcrab's global shortcuts"
     desktop_description: "The desktop assigns this key. Change it in Settings → Apps → Toolcrab → Global Shortcuts."
     desktop_file_missing: "the desktop assigns keys only to an installed Toolcrab."
     unsupported: "the desktop offers no global shortcuts."

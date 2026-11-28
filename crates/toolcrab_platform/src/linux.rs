@@ -213,14 +213,21 @@ pub(crate) fn bus_support() -> BusSupport {
     };
     match tray::within(tray::PROBE_TIMEOUT, probe) {
         Some(Ok(found)) => found,
-        Some(Err(_)) | None => BusSupport {
-            tray: crate::Support::Absent,
-            hotkeys: crate::Support::Absent,
-            paste: crate::Support::Absent,
-            media: crate::Support::Absent,
-            awake: crate::Support::Absent,
-            color: crate::Support::Absent,
-        },
+        failed => {
+            let why = match failed {
+                Some(Err(error)) => error.to_string(),
+                _ => "it did not answer in time".into(),
+            };
+            eprintln!("toolcrab: no tray icon, hotkeys or other bus services: session bus: {why}");
+            BusSupport {
+                tray: crate::Support::Absent,
+                hotkeys: crate::Support::Absent,
+                paste: crate::Support::Absent,
+                media: crate::Support::Absent,
+                awake: crate::Support::Absent,
+                color: crate::Support::Absent,
+            }
+        }
     }
 }
 

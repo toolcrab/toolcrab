@@ -153,6 +153,19 @@ pub fn ask_again(cx: &App) {
     }
 }
 
+/// Whether the desktop's place for changing the keys can be opened (`configure`).
+pub fn can_configure(cx: &App) -> bool {
+    cx.try_global::<Registered>()
+        .is_some_and(|registered| registered.hotkeys.can_configure())
+}
+
+/// Opens the desktop's dialog or settings page for the keys.
+pub fn configure(cx: &App) {
+    if let Some(registered) = cx.try_global::<Registered>() {
+        registered.hotkeys.configure();
+    }
+}
+
 /// What a hotkey row shows where the desktop assigns the keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assigned {
@@ -222,7 +235,8 @@ fn fn_note(current: &str, words: &OsWords) -> Option<String> {
     Some(t!("settings.hotkeys.fn_note", key = shown(&hotkey)))
 }
 
-/// The key the desktop gave `owner`, with the way to ask again or what went wrong.
+/// The key the desktop gave `owner`, with the way to ask again or what went wrong; at the edge
+/// the button that opens the desktop's place for changing it, where there is one.
 fn assigned_field(owner: &'static str, cx: &App) -> AnyElement {
     let shown = assigned(status(cx), owner);
     let key = shown.key.unwrap_or_else(|| t!("settings.hotkeys.none"));
@@ -230,20 +244,28 @@ fn assigned_field(owner: &'static str, cx: &App) -> AnyElement {
         Some(problem) => format!("{key} — {}", t!(problem)),
         None => key,
     };
-    let row = h_flex()
+    h_flex()
         .gap_2()
         .items_center()
-        .child(div().text_sm().child(text));
-    if !shown.ask {
-        return row.into_any_element();
-    }
-    row.child(
-        Button::new(SharedString::from(format!("hotkeys-ask-{owner}")))
-            .label(t!("settings.hotkeys.assign"))
-            .small()
-            .on_click(|_, _, cx| ask_again(cx)),
-    )
-    .into_any_element()
+        .child(div().text_sm().child(text))
+        .when(shown.ask, |row| {
+            row.child(
+                Button::new(SharedString::from(format!("hotkeys-ask-{owner}")))
+                    .label(t!("settings.hotkeys.assign"))
+                    .small()
+                    .on_click(|_, _, cx| ask_again(cx)),
+            )
+        })
+        .when(can_configure(cx), |row| {
+            row.child(
+                Button::new(SharedString::from(format!("hotkeys-change-{owner}")))
+                    .label(t!("settings.hotkeys.change"))
+                    .small()
+                    .tooltip(t!("settings.hotkeys.change_tooltip"))
+                    .on_click(|_, _, cx| configure(cx)),
+            )
+        })
+        .into_any_element()
 }
 
 /// The recording row: from the edge in, Record, the key caps (a click records too), Clear
@@ -750,6 +772,8 @@ mod tests {
         for key in [
             "settings.hotkeys.none",
             "settings.hotkeys.assign",
+            "settings.hotkeys.change",
+            "settings.hotkeys.change_tooltip",
             "settings.hotkeys.desktop_description",
             "settings.hotkeys.desktop_file_missing",
             "settings.hotkeys.unsupported",

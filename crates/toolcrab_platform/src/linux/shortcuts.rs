@@ -207,6 +207,43 @@ pub fn retries(state: &HotkeysState) -> bool {
     matches!(state, HotkeysState::Failed(_) | HotkeysState::Unsupported)
 }
 
+/// Where the user changes the keys the desktop assigned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeySetup {
+    /// The portal's own dialog: `ConfigureShortcuts`, since version 2 of the interface.
+    Portal,
+    /// The desktop's settings page, opened by `program` with `args`.
+    Program {
+        program: &'static str,
+        args: Vec<String>,
+    },
+}
+
+/// GNOME's Settings on the app's page under Apps (its "Global Shortcuts" row is there).
+const GNOME_SETTINGS: &str = "gnome-control-center";
+/// KDE's System Settings; its Shortcuts page lists the portal's keys per app.
+const KDE_SETTINGS: &str = "systemsettings";
+
+/// Where `desktop`'s portal with GlobalShortcuts `version` lets the app `app_id` change its
+/// keys; `installed` says whether a program is on `PATH`. `None`: nowhere the app can open.
+pub fn hotkey_setup(
+    version: u32,
+    desktop: &super::session::Desktop,
+    app_id: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<HotkeySetup> {
+    use super::session::Desktop;
+    if version >= 2 {
+        return Some(HotkeySetup::Portal);
+    }
+    let (program, args) = match desktop {
+        Desktop::Gnome => (GNOME_SETTINGS, vec!["applications".into(), app_id.into()]),
+        Desktop::Kde => (KDE_SETTINGS, vec!["kcm_keys".into()]),
+        Desktop::Wlroots | Desktop::Other(_) | Desktop::Unknown => return None,
+    };
+    installed(program).then_some(HotkeySetup::Program { program, args })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +481,81 @@ mod tests {
         assert!(!retries(&HotkeysState::Cancelled));
         assert!(!retries(&HotkeysState::Ready));
         assert!(!retries(&HotkeysState::Pending));
+    }
+
+    #[test]
+    fn a_version_2_portal_opens_its_own_dialog_on_any_desktop() {
+        use crate::linux::session::Desktop;
+        let nothing = |_: &str| false;
+        for desktop in [
+            Desktop::Gnome,
+            Desktop::Kde,
+            Desktop::Wlroots,
+            Desktop::Other("COSMIC".into()),
+            Desktop::Unknown,
+        ] {
+            assert_eq!(
+                hotkey_setup(2, &desktop, "org.toolcrab.Toolcrab", nothing),
+                Some(HotkeySetup::Portal),
+                "{desktop:?}"
+            );
+            assert_eq!(
+                hotkey_setup(3, &desktop, "org.toolcrab.Toolcrab", nothing),
+                Some(HotkeySetup::Portal),
+                "a later version keeps the method"
+            );
+        }
+    }
+
+    #[test]
+    fn a_version_1_portal_opens_the_desktops_page_when_its_program_is_installed() {
+        use crate::linux::session::Desktop;
+        let everything = |_: &str| true;
+        assert_eq!(
+            hotkey_setup(1, &Desktop::Gnome, "org.toolcrab.Toolcrab.dev", everything),
+            Some(HotkeySetup::Program {
+                program: "gnome-control-center",
+                args: vec!["applications".into(), "org.toolcrab.Toolcrab.dev".into()],
+            }),
+            "the app's own page, by its id"
+        );
+        assert_eq!(
+            hotkey_setup(1, &Desktop::Kde, "org.toolcrab.Toolcrab", everything),
+            Some(HotkeySetup::Program {
+                program: "systemsettings",
+                args: vec!["kcm_keys".into()],
+            })
+        );
+        let only_kde = |program: &str| program == "systemsettings";
+        assert_eq!(
+            hotkey_setup(1, &Desktop::Gnome, "org.toolcrab.Toolcrab", only_kde),
+            None,
+            "GNOME without its Settings: hidden"
+        );
+        assert_eq!(
+            hotkey_setup(0, &Desktop::Kde, "org.toolcrab.Toolcrab", only_kde),
+            Some(HotkeySetup::Program {
+                program: "systemsettings",
+                args: vec!["kcm_keys".into()],
+            }),
+            "a version the portal did not report is no version 2"
+        );
+    }
+
+    #[test]
+    fn a_version_1_portal_elsewhere_has_no_page_to_open() {
+        use crate::linux::session::Desktop;
+        let everything = |_: &str| true;
+        for desktop in [
+            Desktop::Wlroots,
+            Desktop::Other("XFCE".into()),
+            Desktop::Unknown,
+        ] {
+            assert_eq!(
+                hotkey_setup(1, &desktop, "org.toolcrab.Toolcrab", everything),
+                None,
+                "{desktop:?}"
+            );
+        }
     }
 }
