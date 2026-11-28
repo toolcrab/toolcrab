@@ -86,7 +86,7 @@ impl CpalOutput {
                     signals.played.fetch_add(played, Ordering::Relaxed);
                 }
             },
-            move |e| errors.fail(e.to_string()),
+            move |e| errors.device_error(&e),
             None,
         )?;
         Ok(stream)

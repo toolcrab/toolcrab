@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::capture::Format;
+use crate::capture::{Format, Severity, severity};
 use crate::engine::Result;
 use crate::resample::Resampler;
 use crate::{SAMPLE_RATE, wav};
@@ -39,6 +39,14 @@ impl PlaySignals {
     pub fn fail(&self, message: String) {
         if let Ok(mut slot) = self.error.lock() {
             *slot = Some(message);
+        }
+    }
+
+    /// Takes an error from the device's stream by its `capture::severity`: only a fatal one
+    /// ends the playback.
+    pub fn device_error(&self, error: &cpal::Error) {
+        if severity(error.kind()) == Severity::Fatal {
+            self.fail(error.to_string());
         }
     }
 }
@@ -326,6 +334,12 @@ pub(crate) mod tests {
             }
         }
 
+        pub(crate) fn raise(&self, kind: cpal::ErrorKind) {
+            if let Some(signals) = self.signals.lock().unwrap().as_ref() {
+                signals.device_error(&cpal::Error::new(kind));
+            }
+        }
+
         pub(crate) fn running(&self) -> bool {
             self.ring.lock().unwrap().is_some()
         }
@@ -475,6 +489,44 @@ pub(crate) mod tests {
         assert_eq!(player.position().sample(), 100);
         drop(player);
         assert!(!output.running(), "dropping stops the output");
+    }
+
+    #[test]
+    fn glitches_do_not_end_the_playback_and_a_fatal_error_after_them_does() {
+        let dir = TempDir::new("play-xrun");
+        let samples = steps(8_000);
+        let path = write(&dir, &samples);
+        let output = FakeOutput::new(SAMPLE_RATE);
+        let (player, ends) = start(&path, 0, &output);
+        output.drain(100);
+        for kind in [
+            cpal::ErrorKind::Xrun,
+            cpal::ErrorKind::Xrun,
+            cpal::ErrorKind::DeviceChanged,
+            cpal::ErrorKind::RealtimeDenied,
+        ] {
+            output.raise(kind);
+        }
+        assert_eq!(output.drain(usize::MAX), 7_900, "plays on to the end");
+        assert_eq!(
+            ends.recv_timeout(Duration::from_secs(5)),
+            Ok(PlayEnd::Finished)
+        );
+        assert_eq!(*output.heard.lock().unwrap(), samples);
+        player.stop();
+
+        let output = FakeOutput::new(SAMPLE_RATE);
+        let (player, ends) = start(&path, 0, &output);
+        output.drain(100);
+        output.raise(cpal::ErrorKind::Xrun);
+        output.raise(cpal::ErrorKind::StreamInvalidated);
+        assert_eq!(
+            ends.recv_timeout(Duration::from_secs(5)),
+            Ok(PlayEnd::Failed(
+                cpal::ErrorKind::StreamInvalidated.to_string()
+            ))
+        );
+        drop(player);
     }
 
     #[test]

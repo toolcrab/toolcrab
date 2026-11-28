@@ -34,7 +34,9 @@ pub enum RecEvent {
     /// microphone, or no permission. Sent at most once.
     Silent,
     /// Audio is missing at sample `at` of the file: `ms` of it was dropped because the ring was
-    /// full, or the device sent nothing for `ms` when this was sent (once per stall).
+    /// full, or the device sent nothing for `ms` when this was sent (once per stall). A device
+    /// glitch (`Severity::Glitch`) loses an unknown length: `ms` 0 unless the ring dropped too.
+    /// At most one per `TICK` for drops and glitches together.
     Gap { at: u32, ms: u32 },
     /// The device reported an error. The recorder does not stop on it: it keeps writing
     /// whatever audio still arrives until `stop`.
@@ -203,6 +205,7 @@ impl<W: Write + Seek> Writer<W> {
         let mut checked = 0u32;
         let mut loudest = 0.0f32;
         let mut dropped_seen = 0u64;
+        let mut glitches_seen = 0u64;
         loop {
             let stopping = self.shared.stop.load(Ordering::Acquire);
             out.clear();
@@ -249,10 +252,12 @@ impl<W: Write + Seek> Writer<W> {
             made += out.len() as u32;
 
             let dropped = self.signals.dropped.load(Ordering::Relaxed);
-            if dropped > dropped_seen {
+            let glitches = self.signals.glitches.load(Ordering::Relaxed);
+            if dropped > dropped_seen || glitches > glitches_seen {
                 let per_second = u64::from(self.format.rate) * u64::from(self.format.channels);
                 let ms = ((dropped - dropped_seen) * 1000 / per_second) as u32;
                 dropped_seen = dropped;
+                glitches_seen = glitches;
                 self.send(RecEvent::Gap { at: made, ms });
             }
             let quiet = last_audio.elapsed();
@@ -310,7 +315,8 @@ mod tests {
 
     /// Pushes all of `samples` on `start`, then holds the ring until `stop`, like a device that
     /// went quiet. With `piece` set, a thread pushes timed pieces until the samples run out or
-    /// `stop` is called; `pushed` counts what reached the ring.
+    /// `stop` is called; `pushed` counts what reached the ring. Without `piece`, the test can
+    /// push more through `ring` and raise errors through `signals` while it records.
     #[derive(Default)]
     struct Fake {
         format: Option<Format>,
@@ -318,7 +324,10 @@ mod tests {
         piece: Option<usize>,
         dropped: u64,
         error: Option<String>,
-        ring: Option<Producer<f32>>,
+        /// Xruns raised on `start`, after the samples.
+        xruns: usize,
+        ring: Arc<Mutex<Option<Producer<f32>>>>,
+        signals: Arc<Mutex<Option<Arc<Signals>>>>,
         feeder: Option<(Arc<AtomicBool>, JoinHandle<Producer<f32>>)>,
         stopped: Arc<Mutex<bool>>,
         pushed: Arc<AtomicU64>,
@@ -352,7 +361,7 @@ mod tests {
                     for v in samples {
                         ring.push(v).unwrap();
                     }
-                    self.ring = Some(ring);
+                    *self.ring.lock().unwrap() = Some(ring);
                 }
                 Some(piece) => {
                     let stop = Arc::new(AtomicBool::new(false));
@@ -376,6 +385,10 @@ mod tests {
                     self.feeder = Some((stop, feeder));
                 }
             }
+            for _ in 0..self.xruns {
+                signals.device_error(&cpal::Error::new(cpal::ErrorKind::Xrun));
+            }
+            *self.signals.lock().unwrap() = Some(signals);
             Ok(())
         }
 
@@ -384,7 +397,7 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
                 drop(feeder.join().unwrap());
             }
-            self.ring = None;
+            *self.ring.lock().unwrap() = None;
             *self.stopped.lock().unwrap() = true;
         }
     }
@@ -530,6 +543,79 @@ mod tests {
         let (recorder, rx, _path) = record(&dir, fake);
         assert_eq!(recorder.stop().unwrap().samples, 4_000);
         assert_eq!(reported(&rx), [RecEvent::Failed("device unplugged".into())]);
+    }
+
+    /// The next event of `rx` but `RecEvent::Flushed`.
+    fn next(rx: &Receiver<RecEvent>) -> RecEvent {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                RecEvent::Flushed => {}
+                event => return event,
+            }
+        }
+    }
+
+    #[test]
+    fn xruns_are_gaps_and_the_recording_goes_on_until_a_fatal_error() {
+        let dir = TempDir::new("rec-xrun");
+        let mut fake = Fake::new(16_000, 1, tone(1_600, 0.5));
+        fake.xruns = 3;
+        let ring = fake.ring.clone();
+        let signals = fake.signals.clone();
+        let raise = |kind| {
+            let signals = signals.lock().unwrap();
+            signals
+                .as_ref()
+                .unwrap()
+                .device_error(&cpal::Error::new(kind));
+        };
+        let (recorder, rx, path) = record(&dir, fake);
+        assert_eq!(
+            next(&rx),
+            RecEvent::Gap { at: 1_600, ms: 0 },
+            "three in a row before a tick: one gap"
+        );
+
+        {
+            let mut ring = ring.lock().unwrap();
+            let ring = ring.as_mut().unwrap();
+            for v in tone(3_200, 0.25) {
+                ring.push(v).unwrap();
+            }
+            while ring.slots() < ring.buffer().capacity() {
+                thread::yield_now();
+            }
+        }
+        raise(cpal::ErrorKind::Xrun);
+        assert_eq!(next(&rx), RecEvent::Gap { at: 4_800, ms: 0 });
+
+        raise(cpal::ErrorKind::RealtimeDenied);
+        raise(cpal::ErrorKind::DeviceNotAvailable);
+        let RecEvent::Failed(why) = next(&rx) else {
+            panic!("a fatal error after the xruns still fails");
+        };
+        assert_eq!(why, cpal::ErrorKind::DeviceNotAvailable.to_string());
+
+        let done = recorder.stop().unwrap();
+        assert_eq!((done.samples, done.dropped), (4_800, 0));
+        assert_eq!(reported(&rx), []);
+        let back = read_range(&path, 0, u32::MAX).unwrap();
+        assert!(
+            back[1_600..].iter().all(|v| v.abs() <= 0.25 + 1e-4),
+            "the audio after the xrun is the later tone"
+        );
+        assert!(back[1_600..].iter().any(|v| v.abs() > 0.2));
+    }
+
+    #[test]
+    fn an_xrun_and_a_full_ring_in_one_tick_are_one_gap_with_the_dropped_length() {
+        let dir = TempDir::new("rec-xrun-drop");
+        let mut fake = Fake::new(16_000, 1, tone(1_600, 0.5));
+        fake.xruns = 1;
+        fake.dropped = 8_000;
+        let (recorder, rx, _path) = record(&dir, fake);
+        recorder.stop().unwrap();
+        assert_eq!(reported(&rx), [RecEvent::Gap { at: 1_600, ms: 500 }]);
     }
 
     struct Full {
