@@ -9,6 +9,7 @@ pub mod panel;
 mod quick;
 mod replacements;
 mod section;
+mod voice_phrases;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,7 +26,7 @@ use toolcrab_ui::{key, t};
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
-    Dictation, MicProblem, ModelState, Playing, Replacement, SpeakerProblem, TagUse,
+    Dictation, MicProblem, ModelState, Playing, Replacement, SpeakerProblem, TagUse, UserPhrase,
 };
 
 /// The least time between two updates of the model: a download reports every megabyte.
@@ -200,6 +201,8 @@ pub struct DictationModel {
     pub builtin_off: Rc<Vec<String>>,
     /// `Snapshot::builtin_on`.
     pub builtin_on: bool,
+    /// `Snapshot::voice_phrases`.
+    pub voice_phrases: Rc<Vec<UserPhrase>>,
     /// `Snapshot::downloaded`.
     pub downloaded: Vec<&'static str>,
 }
@@ -232,6 +235,7 @@ impl DictationModel {
                 replacements: Rc::default(),
                 builtin_off: Rc::default(),
                 builtin_on: false,
+                voice_phrases: Rc::default(),
                 downloaded: Vec::new(),
             };
             model.follow(&shared);
@@ -288,6 +292,9 @@ impl DictationModel {
         let downloaded = shared
             .read_snapshot(|s| s.downloaded.clone())
             .unwrap_or_default();
+        let voice_phrases = shared
+            .read_snapshot(|s| s.voice_phrases.clone())
+            .unwrap_or_default();
         let mut changed = false;
         if self.phase != phase {
             self.refusal = None;
@@ -333,6 +340,10 @@ impl DictationModel {
         }
         if self.downloaded != downloaded {
             self.downloaded = downloaded;
+            changed = true;
+        }
+        if *self.voice_phrases != voice_phrases {
+            self.voice_phrases = Rc::new(voice_phrases);
             changed = true;
         }
         changed

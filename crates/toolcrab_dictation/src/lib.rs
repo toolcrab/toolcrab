@@ -550,6 +550,7 @@ impl Feature for DictationFeature {
             }
             TAGS => return Ok(handle.read_snapshot(commands::tags)),
             REPLACEMENTS => return Ok(handle.read_snapshot(commands::replacements)),
+            VOICE_PHRASES => return Ok(handle.read_snapshot(commands::voice_phrases)),
             GET => {
                 return commands::text(&handle.snapshot(), &id).map_err(|reason| anyhow!(reason));
             }
@@ -685,6 +686,28 @@ impl Feature for DictationFeature {
                         handle
                             .replacement_remove(&heard)
                             .map(|e| json!({ "removed": e.as_ref().map(replacement_answer) }))
+                    })
+                })
+            }
+            VOICE_PHRASE_ADD | VOICE_PHRASE_REMOVE => {
+                let key = command.args["command"].as_str().unwrap_or_default();
+                let Some(said) = service::voice::Command::from_key(key) else {
+                    bail!("No voice command `{key}`; see dictation.voice_phrase_add for them.");
+                };
+                let phrase = command.args["phrase"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let add = command.name == VOICE_PHRASE_ADD;
+                calls.submit(move || {
+                    answer(if add {
+                        handle
+                            .voice_phrase_add(said, &phrase)
+                            .map(|p| json!({ "added": voice_phrase_answer(&p) }))
+                    } else {
+                        handle
+                            .voice_phrase_remove(said, &phrase)
+                            .map(|p| json!({ "removed": p.as_ref().map(voice_phrase_answer) }))
                     })
                 })
             }
@@ -1045,6 +1068,71 @@ mod feature_tests {
                 .len(),
             1
         );
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn voice_phrases_through_the_commands_are_listed_added_refused_and_removed() {
+        let rig = Rc::new(rig("feature-voice-phrases"));
+        let mut registry = feature(&rig, granted, || false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
+            assert!(std::time::Instant::now() < deadline, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let list = |registry: &mut Registry| run(registry, VOICE_PHRASES, json!({})).unwrap();
+        assert_eq!(list(&mut registry), json!({ "phrases": [] }));
+        let args = json!({ "command": "stop", "phrase": "  that   will do " });
+        assert_eq!(
+            call(&mut registry, VOICE_PHRASE_ADD, args).unwrap(),
+            json!({ "added": { "command": "stop", "phrase": "that will do" } })
+        );
+        for (args, says) in [
+            (
+                json!({ "command": "new_line", "phrase": "That will do!" }),
+                "Stop recording",
+            ),
+            (
+                json!({ "command": "stop", "phrase": "neue Zeile" }),
+                "New line",
+            ),
+            (
+                json!({ "command": "stop", "phrase": "THAT will do" }),
+                "already",
+            ),
+            (json!({ "command": "stop", "phrase": "pause" }), "word"),
+            (
+                json!({ "command": "stop", "phrase": "ж ".repeat(31) }),
+                "60",
+            ),
+            (json!({ "command": "stop", "phrase": "?!" }), "phrase"),
+        ] {
+            let refused = call(&mut registry, VOICE_PHRASE_ADD, args).unwrap_err();
+            assert!(
+                refused.message.contains(says),
+                "{says}: {}",
+                refused.message
+            );
+        }
+        let unknown = json!({ "command": "pause", "phrase": "hold on now" });
+        let refused = call(&mut registry, VOICE_PHRASE_ADD, unknown).unwrap_err();
+        assert!(refused.message.contains("new_line"), "{}", refused.message);
+        assert_eq!(
+            list(&mut registry),
+            json!({ "phrases": [{ "command": "stop", "phrase": "that will do" }] })
+        );
+        let other = json!({ "command": "new_line", "phrase": "that will do" });
+        assert_eq!(
+            call(&mut registry, VOICE_PHRASE_REMOVE, other).unwrap(),
+            json!({ "removed": null }),
+            "not a phrase of that command"
+        );
+        let mine = json!({ "command": "stop", "phrase": "That, will do." });
+        assert_eq!(
+            call(&mut registry, VOICE_PHRASE_REMOVE, mine).unwrap(),
+            json!({ "removed": { "command": "stop", "phrase": "that will do" } })
+        );
+        assert_eq!(list(&mut registry), json!({ "phrases": [] }));
         registry.sync(&|_| false);
     }
 

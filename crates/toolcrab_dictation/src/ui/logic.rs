@@ -16,12 +16,14 @@ use toolcrab_ui::{Presentation, key, t, tokens};
 use super::language_name;
 use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
-use crate::commands::{DISMISS_LANGUAGE_HINT, replacement_refusal};
+use crate::commands::{
+    DISMISS_LANGUAGE_HINT, replacement_refusal, voice_command_name, voice_phrase_refusal,
+};
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::replacements::{self, Replacement};
 use crate::service::tags::{self, NameError, Tag, TagUse};
-use crate::service::voice;
+use crate::service::voice::{self, UserPhrase};
 use crate::service::{Audio, Delivery, Dictation, MicProblem, ModelState, Playing, State};
 use toolcrab_speech::models::Suggestion;
 
@@ -288,52 +290,50 @@ pub fn dismiss_hint() -> Command {
     Command::new(DISMISS_LANGUAGE_HINT, json!({}))
 }
 
-/// What the settings page lists under the voice commands switch.
+/// One command's line under the voice commands switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VoicePhrases {
-    /// Each command's name with the main phrase of each chosen language, in their order; the
-    /// other phrases work too, unlisted.
-    ByCommand(Vec<(String, Vec<&'static str>)>),
-    /// None of the chosen languages has phrases: the line that names those that do.
-    Elsewhere(String),
+pub struct VoiceRow {
+    pub command: voice::Command,
+    pub name: String,
+    /// The main phrase of each chosen language, in their order; the other built-in phrases
+    /// work too, unlisted.
+    pub builtin: Vec<&'static str>,
+    /// The user's phrases of this command, in the order added.
+    pub own: Vec<String>,
 }
 
-/// The first phrase of each `chosen` language per command (`voice::phrases`); `None` while
-/// voice commands are off.
-pub fn voice_phrases(on: bool, chosen: &[String]) -> Option<VoicePhrases> {
-    if !on {
-        return None;
-    }
-    let mut by_command: Vec<(voice::Command, Vec<&'static str>)> = Vec::new();
-    for (command, phrases) in chosen.iter().flat_map(|lang| voice::phrases(lang)) {
-        let Some(&main) = phrases.first() else {
-            continue;
-        };
-        match by_command.iter_mut().find(|(known, _)| known == command) {
-            Some((_, all)) => all.push(main),
-            None => by_command.push((*command, vec![main])),
-        }
-    }
-    if by_command.is_empty() {
-        return Some(VoicePhrases::Elsewhere(t!(
-            "settings.dictation.voice_commands_elsewhere"
-        )));
-    }
-    Some(VoicePhrases::ByCommand(
-        by_command
-            .into_iter()
-            .map(|(command, phrases)| (voice_command_name(command), phrases))
+/// Every command, in `voice::Command` order, with the first phrase of each `chosen` language
+/// (`voice::phrases`) and the user's phrases `own`.
+pub fn voice_rows(chosen: &[String], own: &[UserPhrase]) -> Vec<VoiceRow> {
+    let locale = toolcrab_ui::i18n::locale();
+    let rows = voice::Command::ALL.map(|command| VoiceRow {
+        command,
+        name: voice_command_name(&locale, command),
+        builtin: chosen
+            .iter()
+            .flat_map(|lang| voice::phrases(lang))
+            .filter(|(known, _)| *known == command)
+            .filter_map(|(_, phrases)| phrases.first().copied())
             .collect(),
-    ))
+        own: own
+            .iter()
+            .filter(|p| p.command == command)
+            .map(|p| p.phrase.clone())
+            .collect(),
+    });
+    rows.into()
 }
 
-fn voice_command_name(command: voice::Command) -> String {
-    match command {
-        voice::Command::Stop => t!("settings.dictation.voice_stop"),
-        voice::Command::NewLine => t!("settings.dictation.voice_new_line"),
-        voice::Command::NewParagraph => t!("settings.dictation.voice_new_paragraph"),
-        voice::Command::DeleteLast => t!("settings.dictation.voice_delete_last"),
-    }
+/// The phrase the form of `command` sends, cleaned, or the refusal in `locale`; `own` is the
+/// user's phrases as the service lists them.
+pub fn voice_phrase_to_add(
+    locale: &str,
+    own: &[UserPhrase],
+    command: voice::Command,
+    phrase: &str,
+) -> Result<UserPhrase, String> {
+    voice::add(&mut own.to_vec(), command, phrase)
+        .map_err(|error| voice_phrase_refusal(locale, &error))
 }
 
 /// What the microphone's last problem says.
@@ -1562,16 +1562,24 @@ mod tests {
         );
     }
 
-    fn by_command(phrases: Option<VoicePhrases>) -> Vec<(String, Vec<&'static str>)> {
-        match phrases {
-            Some(VoicePhrases::ByCommand(by_command)) => by_command,
-            other => panic!("a list, not {other:?}"),
+    /// Each row's name and built-in phrases, with the switch on and no phrases of the user's.
+    fn by_command(chosen: &[String]) -> Vec<(String, Vec<&'static str>)> {
+        voice_rows(chosen, &[])
+            .into_iter()
+            .map(|row| (row.name, row.builtin))
+            .collect()
+    }
+
+    fn own(command: voice::Command, phrase: &str) -> UserPhrase {
+        UserPhrase {
+            command,
+            phrase: phrase.into(),
         }
     }
 
     #[test]
     fn voice_phrases_of_english_alone_name_each_command_once() {
-        let by_command = by_command(voice_phrases(true, &chosen(&["en"])));
+        let by_command = by_command(&chosen(&["en"]));
         let names: Vec<&str> = by_command.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
@@ -1593,12 +1601,12 @@ mod tests {
 
     #[test]
     fn voice_phrases_keep_the_order_of_the_chosen_languages() {
-        let ru_uk = by_command(voice_phrases(true, &chosen(&["ru", "uk"])));
+        let ru_uk = by_command(&chosen(&["ru", "uk"]));
         assert_eq!(ru_uk.len(), 4, "the commands merge, not repeat");
         assert_eq!(ru_uk[1].1, ["новая строка", "новий рядок"]);
-        let uk_ru = by_command(voice_phrases(true, &chosen(&["uk", "ru"])));
+        let uk_ru = by_command(&chosen(&["uk", "ru"]));
         assert_eq!(uk_ru[1].1, ["новий рядок", "новая строка"]);
-        let three = by_command(voice_phrases(true, &chosen(&["en", "uk", "ru"])));
+        let three = by_command(&chosen(&["en", "uk", "ru"]));
         assert_eq!(three[1].1, ["new line", "новий рядок", "новая строка"]);
         assert!(three.iter().all(|(_, said)| said.len() == 3), "one each");
         for (command, phrases) in voice::phrases("ru") {
@@ -1616,26 +1624,72 @@ mod tests {
     #[test]
     fn a_language_without_voice_phrases_adds_nothing() {
         assert_eq!(
-            voice_phrases(true, &chosen(&["xx", "uk", "cy"])),
-            voice_phrases(true, &chosen(&["uk"])),
+            by_command(&chosen(&["xx", "uk", "cy"])),
+            by_command(&chosen(&["uk"])),
         );
-        let xx_en = by_command(voice_phrases(true, &chosen(&["xx", "en"])));
+        let xx_en = by_command(&chosen(&["xx", "en"]));
         assert_eq!(xx_en[3].1, ["delete last"]);
     }
 
     #[test]
-    fn without_a_language_with_voice_phrases_one_line_names_those_that_have_them() {
-        let elsewhere = Some(VoicePhrases::Elsewhere(
-            "Voice commands work in English, Russian and Ukrainian.".into(),
-        ));
-        assert_eq!(voice_phrases(true, &chosen(&["xx", "cy"])), elsewhere);
-        assert_eq!(voice_phrases(true, &[]), elsewhere, "nothing applied yet");
+    fn without_built_in_phrases_every_command_still_has_its_row_for_the_users_own() {
+        for codes in [&["xx", "cy"][..], &[]] {
+            let rows = voice_rows(&chosen(codes), &[]);
+            let commands: Vec<voice::Command> = rows.iter().map(|row| row.command).collect();
+            assert_eq!(commands, voice::Command::ALL, "{codes:?}");
+            assert!(
+                rows.iter()
+                    .all(|row| row.builtin.is_empty() && row.own.is_empty())
+            );
+        }
     }
 
     #[test]
-    fn voice_phrases_are_not_shown_while_the_switch_is_off() {
-        assert_eq!(voice_phrases(false, &chosen(&["en", "ru"])), None);
-        assert_eq!(voice_phrases(false, &chosen(&["de"])), None);
+    fn each_row_shows_the_users_phrases_of_its_command_in_the_order_added() {
+        let mine = [
+            own(voice::Command::Stop, "that will do"),
+            own(voice::Command::DeleteLast, "убери это"),
+            own(voice::Command::Stop, "enough for now"),
+        ];
+        let rows = voice_rows(&chosen(&["en"]), &mine);
+        assert_eq!(rows[0].own, ["that will do", "enough for now"]);
+        assert_eq!(rows[0].builtin, ["stop recording"], "beside the built-in");
+        assert!(rows[1].own.is_empty() && rows[2].own.is_empty());
+        assert_eq!(rows[3].own, ["убери это"], "any language, any chosen ones");
+    }
+
+    #[test]
+    fn the_phrase_form_cleans_its_phrase_or_says_why_in_the_users_language() {
+        use voice::{Command as C, MAX_PHRASE_CHARS, PhraseError};
+        let mine = [own(C::Stop, "that will do")];
+        assert_eq!(
+            voice_phrase_to_add("en", &mine, C::NewLine, "  next \t one "),
+            Ok(own(C::NewLine, "next one"))
+        );
+        let refused = |phrase: &str, command: C, error: PhraseError| {
+            let text = voice_phrase_to_add("ru", &mine, command, phrase).unwrap_err();
+            assert_eq!(text, voice_phrase_refusal("ru", &error));
+            assert_ne!(text, voice_phrase_refusal("en", &error), "translated");
+            text
+        };
+        refused(" … ", C::Stop, PhraseError::Empty);
+        let long = refused(
+            &"ж ".repeat(MAX_PHRASE_CHARS),
+            C::Stop,
+            PhraseError::TooLong,
+        );
+        assert!(long.contains(&MAX_PHRASE_CHARS.to_string()), "{long}");
+        refused("пауза", C::Stop, PhraseError::TooShort);
+        let taken = refused("новая строка", C::Stop, PhraseError::Taken(C::NewLine));
+        assert!(taken.contains("Новая строка"), "names the command: {taken}");
+        let mine_taken = refused(
+            "That will do!",
+            C::NewParagraph,
+            PhraseError::Taken(C::Stop),
+        );
+        assert!(mine_taken.contains("Остановить запись"), "{mine_taken}");
+        refused("THAT WILL DO", C::Stop, PhraseError::Twice);
+        assert_eq!(mine.len(), 1, "the list shown stays as it is");
     }
 
     #[test]

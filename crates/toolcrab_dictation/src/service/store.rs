@@ -1,7 +1,8 @@
 //! The dictations on disk under `<root>` (the feature's data folder): one folder per dictation,
 //! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its
 //! `audio.wav`, `state.json` with what outlives a dictation, `tags.json` with the tags and
-//! `replacements.json` with the replacements. There is no index: the list is a scan of the
+//! `replacements.json` with the replacements, `voice_phrases.json` with the user's phrases of
+//! the voice commands. There is no index: the list is a scan of the
 //! folders.
 
 use std::fs;
@@ -16,6 +17,7 @@ use toolcrab_speech::wav;
 use super::dictation::Dictation;
 use super::replacements::Replacement;
 use super::tags::Tag;
+use super::voice::UserPhrase;
 
 const DICTATION: VersionedFile = VersionedFile {
     version: 1,
@@ -43,6 +45,13 @@ const REPLACEMENTS: VersionedFile = VersionedFile {
     not_this_file: "not a dictation replacements file",
     unknown_version: "unknown dictation replacements version",
     invalid: "invalid dictation replacements",
+};
+
+const VOICE_PHRASES: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a voice phrases file",
+    unknown_version: "unknown voice phrases version",
+    invalid: "invalid voice phrases",
 };
 
 const SESSIONS: &str = "sessions";
@@ -85,6 +94,12 @@ pub struct SavedReplacements {
     /// before the built-in pairs.
     #[serde(default)]
     pub builtin_off: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VoicePhrasesFile {
+    version: u32,
+    phrases: Vec<UserPhrase>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -259,6 +274,26 @@ impl Store {
             saved: saved.clone(),
         };
         REPLACEMENTS.save(&self.replacements_path(), &file)
+    }
+
+    fn voice_phrases_path(&self) -> PathBuf {
+        self.root.join("voice_phrases.json")
+    }
+
+    /// The saved `voice_phrases.json`; none without one. A broken one is moved aside like a
+    /// broken `dictation.json` and the caller starts without them.
+    pub fn load_voice_phrases(&self) -> Result<Vec<UserPhrase>> {
+        let path = self.voice_phrases_path();
+        let phrases = VOICE_PHRASES.load(&path, |file: VoicePhrasesFile| Ok(file.phrases))?;
+        Ok(phrases.unwrap_or_default())
+    }
+
+    pub fn save_voice_phrases(&self, phrases: &[UserPhrase]) -> Result<()> {
+        let file = VoicePhrasesFile {
+            version: VOICE_PHRASES.version,
+            phrases: phrases.to_vec(),
+        };
+        VOICE_PHRASES.save(&self.voice_phrases_path(), &file)
     }
 }
 
@@ -720,6 +755,48 @@ mod tests {
             "nothing switched off"
         );
         assert!(!dir.path().join("replacements.json.broken").exists());
+    }
+
+    #[test]
+    fn voice_phrases_are_saved_loaded_and_a_broken_file_is_moved_aside() {
+        use crate::service::voice::Command;
+        let dir = TempDir::new("dictation-voice-phrases");
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(
+            store.load_voice_phrases().unwrap(),
+            [],
+            "none without a file"
+        );
+        let phrases = [
+            UserPhrase {
+                command: Command::Stop,
+                phrase: "that will do".into(),
+            },
+            UserPhrase {
+                command: Command::DeleteLast,
+                phrase: "убери это".into(),
+            },
+        ];
+        store.save_voice_phrases(&phrases).unwrap();
+        let path = dir.path().join("voice_phrases.json");
+        assert_mode(&path, 0o600);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"command\": \"delete_last\""), "{text}");
+        assert_eq!(store.load_voice_phrases().unwrap(), phrases);
+        let unknown = r#"{"version":1,"phrases":[{"command":"pause","phrase":"x y"}]}"#;
+        for broken in [unknown, "not json", r#"{"version":9,"phrases":[]}"#] {
+            fs::write(&path, broken).unwrap();
+            let error = format!("{:#}", store.load_voice_phrases().unwrap_err());
+            assert!(error.contains("moved to"), "{broken}: {error}");
+            assert_eq!(store.load_voice_phrases().unwrap(), [], "starts empty");
+        }
+        assert!(dir.path().join("voice_phrases.json.broken").exists());
+        store.save_voice_phrases(&phrases).unwrap();
+        assert_eq!(
+            store.load_voice_phrases().unwrap(),
+            phrases,
+            "written again"
+        );
     }
 
     #[test]

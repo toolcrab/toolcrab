@@ -3364,6 +3364,143 @@ fn a_new_line_said_between_two_chunks_breaks_the_saved_and_copied_text() {
     handle.shutdown();
 }
 
+fn phrases_of(handle: &DictationHandle) -> Vec<(Command, String)> {
+    handle
+        .voice_phrases()
+        .into_iter()
+        .map(|p| (p.command, p.phrase))
+        .collect()
+}
+
+#[test]
+fn a_users_phrase_ends_a_final_chunk_as_its_command_until_it_is_removed() {
+    let rig = rig("voice-own");
+    rig.install();
+    rig.say(&[(2, " Okay, next one please."), (4, " Next one please.")]);
+    let handle = rig.start();
+    handle
+        .voice_phrase_add(Command::NewParagraph, "next one please")
+        .unwrap();
+    let id = rig.dictate(&handle, &pieces(&[1, 2, 3]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1. Okay\n\nw3.", "the words before it stay");
+    assert_eq!(
+        marks(&d),
+        [None, None, Some(Mark::Command(Command::NewParagraph)), None]
+    );
+    let removed = handle
+        .voice_phrase_remove(Command::NewParagraph, "Next one, please")
+        .unwrap();
+    assert_eq!(
+        removed.map(|p| p.phrase).as_deref(),
+        Some("next one please")
+    );
+    let id = rig.dictate(&handle, &pieces(&[4, 5]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "Next one please. w5.", "written once removed");
+    handle.shutdown();
+}
+
+#[test]
+fn a_users_phrase_with_voice_commands_off_is_written_as_words() {
+    let rig = rig("voice-own-off");
+    rig.install();
+    rig.say(&[(2, " Next one please.")]);
+    let handle = rig.start_with(no_voice_commands());
+    handle
+        .voice_phrase_add(Command::NewLine, "next one please")
+        .unwrap();
+    let id = rig.dictate(&handle, &pieces(&[1, 2]));
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "w1. Next one please.");
+    assert_eq!(marks(&d), [None, None]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_draft_that_ends_with_a_users_phrase_closes_its_chunk_after_the_pause() {
+    let rig = rig("voice-own-draft");
+    rig.install();
+    rig.say(&[(2, " Привет, следующая строчка.")]);
+    let handle = rig.with_drafts();
+    handle
+        .voice_phrase_add(Command::NewLine, "следующая строчка")
+        .unwrap();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let first = said_then_paused(2);
+    rig.record(&id, &first, first.len());
+    wait_for("the cut", || find(&handle, &id).chunks.len() == 2);
+    let live = find(&handle, &id);
+    assert_eq!(live.state, State::Recording);
+    assert_eq!(texts(&live), ["Привет", "следующая строчка."]);
+    assert_eq!(marks(&live), [None, Some(Mark::Command(Command::NewLine))]);
+    handle.discard().unwrap();
+    handle.shutdown();
+}
+
+#[test]
+fn bad_voice_phrases_are_refused_and_the_list_survives_a_restart_or_a_broken_file() {
+    let rig = rig("voice-own-store");
+    let handle = rig.start();
+    let file = rig.root().join("voice_phrases.json");
+    for (command, phrase, error) in [
+        (Command::Stop, " ", PhraseError::Empty),
+        (Command::Stop, "pause", PhraseError::TooShort),
+        (
+            Command::Stop,
+            "new line",
+            PhraseError::Taken(Command::NewLine),
+        ),
+        (Command::Stop, "stop recording", PhraseError::Twice),
+    ] {
+        assert_eq!(
+            handle.voice_phrase_add(command, phrase),
+            Err(Error::VoicePhrase(error)),
+            "{phrase}"
+        );
+    }
+    assert!(!file.exists(), "nothing written");
+    handle
+        .voice_phrase_add(Command::Stop, "that will do")
+        .unwrap();
+    handle
+        .voice_phrase_add(Command::DeleteLast, "убери это")
+        .unwrap();
+    assert_eq!(
+        handle.voice_phrase_add(Command::NewLine, "That will do!"),
+        Err(Error::VoicePhrase(PhraseError::Taken(Command::Stop)))
+    );
+    handle.shutdown();
+    let handle = rig.start();
+    let saved = [
+        (Command::Stop, "that will do".to_string()),
+        (Command::DeleteLast, "убери это".to_string()),
+    ];
+    assert_eq!(phrases_of(&handle), saved, "across a restart");
+    handle.shutdown();
+    let hand_made = r#"{"version":1,"phrases":[{"command":"stop","phrase":" go  on now "},
+        {"command":"new_line","phrase":"GO ON NOW"},{"command":"stop","phrase":"x"},
+        {"command":"stop","phrase":"new line"}]}"#;
+    fs::write(&file, hand_made).unwrap();
+    let handle = rig.start();
+    assert_eq!(
+        phrases_of(&handle),
+        [(Command::Stop, "go on now".to_string())],
+        "cleaned and checked as added"
+    );
+    handle.shutdown();
+    fs::write(&file, b"not json").unwrap();
+    let handle = rig.start();
+    assert!(phrases_of(&handle).is_empty(), "a broken file starts empty");
+    assert!(rig.root().join("voice_phrases.json.broken").exists());
+    handle
+        .voice_phrase_add(Command::Stop, "that will do")
+        .unwrap();
+    assert_eq!(rig.store().load_voice_phrases().unwrap().len(), 1);
+    handle.shutdown();
+}
+
 #[test]
 fn delete_last_takes_the_previous_chunk_out_of_the_saved_and_pasted_text() {
     let rig = rig("voice-delete");
@@ -3837,14 +3974,20 @@ fn a_draft_does_its_command_from_the_pause_on_in_any_language_case_and_punctuati
         ("Stop recording, please.", None),
         ("Новий рядок тут", None),
         ("", None),
+        ("Okay, THAT will do.", Some(Command::Stop)),
+        ("that will do it", None),
     ] {
-        let said = command(text, true);
+        let own = [UserPhrase {
+            command: Command::Stop,
+            phrase: "that will do".into(),
+        }];
+        let said = command(text, true, &own);
         assert_eq!(said_now(said, COMMAND_SILENCE), want, "{text:?}");
         assert_eq!(said_now(said, u32::MAX), want, "{text:?}");
         assert_eq!(said_now(said, short), None, "{text:?}: a sample short");
         assert_eq!(said_now(said, 0), None, "{text:?}");
         assert_eq!(
-            said_now(command(text, false), u32::MAX),
+            said_now(command(text, false, &own), u32::MAX),
             None,
             "{text:?}: off"
         );

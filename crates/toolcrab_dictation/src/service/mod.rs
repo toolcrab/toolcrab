@@ -32,6 +32,7 @@ pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
+pub use voice::{PhraseError, UserPhrase};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -403,6 +404,9 @@ pub struct Snapshot {
     pub builtin_off: Vec<String>,
     /// The setting `builtin_replacements`: the built-in pairs apply.
     pub builtin_on: bool,
+    /// The user's phrases of the voice commands, in the order added; they act beside the
+    /// built-in ones while `voice_commands` is on.
+    pub voice_phrases: Vec<UserPhrase>,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -431,6 +435,8 @@ pub enum Error {
     Replacement(EntryError),
     /// No built-in replacement has these heard words, or no built-in name is this.
     UnknownBuiltin(String),
+    /// A phrase of the user's for a voice command that cannot be used.
+    VoicePhrase(PhraseError),
     /// A switch of the built-in pairs that names both the heard words and the name.
     HeardAndWritten,
     /// A model file that is not to be deleted.
@@ -482,6 +488,19 @@ impl fmt::Display for Error {
                 f.write_str("the written text is the heard words")
             }
             Self::UnknownBuiltin(heard) => write!(f, "no built-in replacement {heard}"),
+            Self::VoicePhrase(PhraseError::Empty) => f.write_str("the phrase has no words"),
+            Self::VoicePhrase(PhraseError::TooLong) => write!(
+                f,
+                "the phrase is longer than {} characters",
+                voice::MAX_PHRASE_CHARS
+            ),
+            Self::VoicePhrase(PhraseError::TooShort) => f.write_str("the phrase is one short word"),
+            Self::VoicePhrase(PhraseError::Taken(other)) => {
+                write!(f, "the phrase says {} already", other.key())
+            }
+            Self::VoicePhrase(PhraseError::Twice) => {
+                f.write_str("the command has this phrase already")
+            }
             Self::HeardAndWritten => f.write_str("both the heard words and the name are given"),
             Self::Model(refusal) => refusal.fmt(f),
             Self::NoText => f.write_str("the dictation has no text"),
@@ -542,6 +561,8 @@ enum Call {
     ReplacementRemove(String, Reply<Option<Replacement>>),
     /// The folded heard words of built-in pairs, switched together.
     ReplacementBuiltin(Vec<String>, bool, Reply<()>),
+    VoicePhraseAdd(Command, String, Reply<UserPhrase>),
+    VoicePhraseRemove(Command, String, Reply<Option<UserPhrase>>),
     DeletePrompts(Reply<usize>),
     DismissHint(Reply<()>),
     Download(Reply<()>),
@@ -657,6 +678,7 @@ impl DictationHandle {
             tags: Vec::new(),
             replacements: Vec::new(),
             builtin_off: Vec::new(),
+            voice_phrases: Vec::new(),
             matcher: Matcher::default(),
             stale: Vec::new(),
             recording: None,
@@ -834,6 +856,26 @@ impl DictationHandle {
         Ok(pairs.into_iter().cloned().collect())
     }
 
+    /// The user's phrases of the voice commands, as `Snapshot::voice_phrases`.
+    pub fn voice_phrases(&self) -> Vec<UserPhrase> {
+        self.read_snapshot(|snapshot| snapshot.voice_phrases.clone())
+    }
+
+    /// Adds `phrase` for `command` (`voice::add`); the entry. It acts from the next chunk on.
+    pub fn voice_phrase_add(&self, command: Command, phrase: &str) -> Result<UserPhrase, Error> {
+        self.call(|reply| Call::VoicePhraseAdd(command, phrase.into(), reply))
+    }
+
+    /// Removes the user's `phrase` of `command` (`voice::remove`); the one removed, `None` when
+    /// the command has no such phrase of the user's.
+    pub fn voice_phrase_remove(
+        &self,
+        command: Command,
+        phrase: &str,
+    ) -> Result<Option<UserPhrase>, Error> {
+        self.call(|reply| Call::VoicePhraseRemove(command, phrase.into(), reply))
+    }
+
     fn switch_builtin(&self, pairs: &[&Replacement], on: bool) -> Result<(), Error> {
         let keys = pairs.iter().map(|e| replacements::fold(&e.heard)).collect();
         self.call(|reply| Call::ReplacementBuiltin(keys, on, reply))
@@ -998,6 +1040,8 @@ struct Controller {
     replacements: Vec<Replacement>,
     /// `Snapshot::builtin_off`.
     builtin_off: Vec<String>,
+    /// `Snapshot::voice_phrases`.
+    voice_phrases: Vec<UserPhrase>,
     /// The user's replacements and the built-in pairs that apply, rebuilt when they change.
     matcher: Matcher,
     /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
@@ -1086,6 +1130,7 @@ impl Controller {
             replacements: self.replacements.clone(),
             builtin_off: self.builtin_off.clone(),
             builtin_on: self.settings.builtin_replacements,
+            voice_phrases: self.voice_phrases.clone(),
             revision: 0,
         }
     }
@@ -1123,6 +1168,14 @@ impl Controller {
             }
         }
         self.rematch();
+        let phrases = self.store.load_voice_phrases().unwrap_or_else(|error| {
+            eprintln!("toolcrab: the voice phrases start empty: {error:#}");
+            Vec::new()
+        });
+        // A file edited by hand keeps only the phrases `add` takes.
+        for p in phrases {
+            let _ = voice::add(&mut self.voice_phrases, p.command, &p.phrase);
+        }
         let found = self.store.scan().unwrap_or_else(|error| {
             eprintln!("toolcrab: cannot read the dictations: {error:#}");
             Vec::new()
@@ -1269,6 +1322,21 @@ impl Controller {
             }
             Call::ReplacementBuiltin(keys, on, reply) => {
                 answer(reply, self.replacement_builtin(&keys, on))
+            }
+            Call::VoicePhraseAdd(command, phrase, reply) => {
+                let mut next = self.voice_phrases.clone();
+                let result = voice::add(&mut next, command, &phrase)
+                    .map_err(Error::VoicePhrase)
+                    .and_then(|p| self.save_voice_phrases(next).map(|()| p));
+                answer(reply, result)
+            }
+            Call::VoicePhraseRemove(command, phrase, reply) => {
+                let mut next = self.voice_phrases.clone();
+                let result = match voice::remove(&mut next, command, &phrase) {
+                    Some(p) => self.save_voice_phrases(next).map(|()| Some(p)),
+                    None => Ok(None),
+                };
+                answer(reply, result)
             }
             Call::DeletePrompts(reply) => answer(reply, self.delete_prompts()),
             Call::DismissHint(reply) => {
@@ -1675,6 +1743,16 @@ impl Controller {
         self.save_replacements(self.replacements.clone(), off)
     }
 
+    /// Writes the voice phrases file, then takes `phrases`.
+    fn save_voice_phrases(&mut self, phrases: Vec<UserPhrase>) -> Result<(), Error> {
+        self.store
+            .save_voice_phrases(&phrases)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.voice_phrases = phrases;
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Prepares `matcher` for the user's replacements and the built-in pairs that apply.
     fn rematch(&mut self) {
         let builtin = builtin::enabled(self.settings.builtin_replacements, &self.builtin_off);
@@ -2059,8 +2137,8 @@ impl Controller {
             return;
         }
         let Some(draft) = draft else { return };
-        let on = self.settings.voice_commands;
-        let said = draft.text.as_deref().and_then(|t| command(t, on));
+        let (on, own) = (self.settings.voice_commands, &self.voice_phrases);
+        let said = draft.text.as_deref().and_then(|t| command(t, on, own));
         let now = said_now(said, draft.silence).filter(|_| recording.drafts.is_last_ask(to));
         // Not yet paused long enough: the same speech is drafted again.
         if said.is_none() || now.is_some() {
@@ -2159,7 +2237,8 @@ impl Controller {
     /// (`words`) over their share of the samples by characters, so that the command comes after
     /// them and `Command::DeleteLast` takes them out.
     fn final_chunk(&mut self, id: &str, mut chunk: ChunkText) -> Result<Option<Command>, Error> {
-        let Some(said) = command(&chunk.text, self.settings.voice_commands) else {
+        let on = self.settings.voice_commands;
+        let Some(said) = command(&chunk.text, on, &self.voice_phrases) else {
             self.words(id, chunk)?;
             return Ok(None);
         };
@@ -2482,9 +2561,10 @@ fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<d
     Box::new(move || drop(reply.send(result)))
 }
 
-/// The voice command `text` ends with (`voice::command`) while they are `on`.
-fn command(text: &str, on: bool) -> Option<voice::Said<'_>> {
-    on.then(|| voice::command(text)).flatten()
+/// The voice command `text` ends with (`voice::command`, with the user's phrases `own`) while
+/// they are `on`.
+fn command<'t>(text: &'t str, on: bool, own: &[UserPhrase]) -> Option<voice::Said<'t>> {
+    on.then(|| voice::command(text, own)).flatten()
 }
 
 /// The command a draft that ends with `said` does at once: after a pause of `silence` samples

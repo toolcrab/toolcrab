@@ -26,10 +26,11 @@ use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, 
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, icon_button, key, t};
 
 use super::language_picker::{self, applied_codes};
-use super::logic::{Advice, LanguageHint, VoicePhrases, advice, removable, voice_phrases};
+use super::logic::{Advice, LanguageHint, advice, removable};
 use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
 use super::replacements;
+use super::voice_phrases;
 use super::{DictationModel, language_name, model_view};
 use crate::commands::{MODEL_DELETE, TOGGLE};
 use crate::service::{AudioDays, DownloadFailure, FailureCause, ModelState};
@@ -551,42 +552,6 @@ fn panel_group(current: &DictationSettings) -> Group {
     }
 }
 
-/// The read-only lines of `phrases`: each command's name with what to say for it.
-fn voice_phrases_field(phrases: VoicePhrases) -> Control {
-    let lines: Vec<(Option<String>, String)> = match phrases {
-        VoicePhrases::ByCommand(by_command) => by_command
-            .into_iter()
-            .map(|(name, said)| (Some(name), said.join(" · ")))
-            .collect(),
-        VoicePhrases::Elsewhere(text) => vec![(None, text)],
-    };
-    Control::custom("dictation_voice_phrases", move |_, _, cx| {
-        let muted = cx.theme().muted_foreground;
-        let lines = lines.iter().map(|(name, said)| {
-            h_flex()
-                .w_full()
-                .gap_3()
-                .items_start()
-                .when_some(name.clone(), |line, name| {
-                    line.child(div().w_40().flex_none().child(name))
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(muted)
-                        .child(said.clone()),
-                )
-        });
-        v_flex()
-            .w_full()
-            .gap_1()
-            .text_sm()
-            .children(lines)
-            .into_any_element()
-    })
-}
-
 fn days_label(days: AudioDays) -> String {
     match days {
         AudioDays::One => t!("settings.dictation.keep_one"),
@@ -721,11 +686,14 @@ fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
                 "settings.dictation.voice_commands_description"
             ))),
         );
-    if let Some(phrases) = voice_phrases(current.voice_commands, &applied_codes(&current)) {
+    if current.voice_commands {
+        let chosen = applied_codes(&current);
         languages = languages.row(
             Row::new(
                 Text::Key(key!("settings.dictation.voice_phrases")),
-                voice_phrases_field(phrases),
+                Control::custom("dictation_voice_phrases", move |_, window, cx| {
+                    voice_phrases::render(&chosen, window, cx)
+                }),
             )
             .vertical(),
         );

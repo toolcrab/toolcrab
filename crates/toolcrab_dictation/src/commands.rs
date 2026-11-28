@@ -17,9 +17,10 @@ use toolcrab_ui::key;
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
+use crate::service::voice;
 use crate::service::{
-    Dictation, EntryError, Error, MicProblem, ModelRefusal, ModelState, NameError, Refusal,
-    Replacement, Snapshot, SpeakerProblem, Tag,
+    Dictation, EntryError, Error, MicProblem, ModelRefusal, ModelState, NameError, PhraseError,
+    Refusal, Replacement, Snapshot, SpeakerProblem, Tag, UserPhrase,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -48,6 +49,9 @@ pub const REPLACEMENTS: &str = "dictation.replacements";
 pub const REPLACEMENT_ADD: &str = "dictation.replacement_add";
 pub const REPLACEMENT_REMOVE: &str = "dictation.replacement_remove";
 pub const REPLACEMENT_BUILTIN: &str = "dictation.replacement_builtin";
+pub const VOICE_PHRASES: &str = "dictation.voice_phrases";
+pub const VOICE_PHRASE_ADD: &str = "dictation.voice_phrase_add";
+pub const VOICE_PHRASE_REMOVE: &str = "dictation.voice_phrase_remove";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
 
@@ -61,6 +65,13 @@ pub const REPLACEMENT_EMPTY: &str = key!("dictation.replacement.empty");
 pub const REPLACEMENT_HEARD_TOO_LONG: &str = key!("dictation.replacement.heard_too_long");
 pub const REPLACEMENT_WRITTEN_TOO_LONG: &str = key!("dictation.replacement.written_too_long");
 pub const REPLACEMENT_SAME: &str = key!("dictation.replacement.same");
+
+/// The UI texts of a refused phrase of a voice command (`PhraseError`).
+pub const VOICE_PHRASE_EMPTY: &str = key!("dictation.voice_phrase.empty");
+pub const VOICE_PHRASE_TOO_LONG: &str = key!("dictation.voice_phrase.too_long");
+pub const VOICE_PHRASE_TOO_SHORT: &str = key!("dictation.voice_phrase.too_short");
+pub const VOICE_PHRASE_TAKEN: &str = key!("dictation.voice_phrase.taken");
+pub const VOICE_PHRASE_TWICE: &str = key!("dictation.voice_phrase.twice");
 
 /// The UI text of a start refused while the system asks for microphone access.
 pub const MIC_ASKED: &str = key!("dictation.refusal.mic_asked");
@@ -230,6 +241,32 @@ fn builtin_spec() -> CommandSpec {
             },
             "required": ["on"],
             "x-positional": ["heard", "on"],
+        }),
+        effect: Effect::Idempotent,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::All)
+}
+
+fn voice_phrase_spec(name: &str, description: &str, phrase: &str) -> CommandSpec {
+    let commands: Vec<&str> = voice::Command::ALL.iter().map(|c| c.key()).collect();
+    CommandSpec {
+        name: name.into(),
+        description: description.into(),
+        params: json!({
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "enum": commands,
+                    "description": "The voice command: stop ends the recording, new_line and \
+                                    new_paragraph break the text, delete_last takes the last \
+                                    part out.",
+                },
+                "phrase": { "type": "string", "description": phrase },
+            },
+            "required": ["command", "phrase"],
+            "x-positional": ["command", "phrase"],
         }),
         effect: Effect::Idempotent,
         rules: Default::default(),
@@ -452,6 +489,28 @@ pub fn specs() -> Vec<CommandSpec> {
             )],
         ),
         builtin_spec(),
+        CommandSpec::without_params(
+            VOICE_PHRASES,
+            "List your own phrases of the voice commands. They act beside the built-in \
+             ones of every dictation language: said at the end of a dictation's part while the setting \
+             dictation.voice_commands is on, a phrase does its command instead of being written.",
+            Effect::ReadOnly,
+        ),
+        voice_phrase_spec(
+            VOICE_PHRASE_ADD,
+            "Add a phrase of your own for a voice command. Refused when it is one short word, \
+             when it says another command already (built in, in any language, or your own) \
+             and when the command has it already.",
+            "The phrase, at most 60 characters: two words or more, or one word of at least \
+             8 letters (2 signs in Chinese, Japanese, Korean, Thai, …). Case and punctuation \
+             do not matter.",
+        ),
+        voice_phrase_spec(
+            VOICE_PHRASE_REMOVE,
+            "Remove a phrase of your own from a voice command. Nothing changes when the command \
+             has no such phrase of yours; built-in phrases stay.",
+            "A phrase of the command (any case, see dictation.voice_phrases).",
+        ),
         plain(
             DELETE_PROMPTS,
             "Delete every transcribed dictation tagged Prompt, with its text and audio. Prompt \
@@ -692,6 +751,49 @@ pub fn replacement_refusal(locale: &str, error: &EntryError) -> String {
     }
 }
 
+/// The answer of a voice phrase call that names `entry`.
+pub fn voice_phrase_answer(entry: &UserPhrase) -> Value {
+    json!({ "command": entry.command.key(), "phrase": entry.phrase })
+}
+
+/// `voice_phrases`: the user's phrases, in the order added.
+pub fn voice_phrases(snapshot: &Snapshot) -> Value {
+    let list: Vec<Value> = snapshot
+        .voice_phrases
+        .iter()
+        .map(voice_phrase_answer)
+        .collect();
+    json!({ "phrases": list })
+}
+
+/// The name of voice command `command` as the settings page shows it, in `locale`.
+pub fn voice_command_name(locale: &str, command: voice::Command) -> String {
+    let key = match command {
+        voice::Command::Stop => key!("settings.dictation.voice_stop"),
+        voice::Command::NewLine => key!("settings.dictation.voice_new_line"),
+        voice::Command::NewParagraph => key!("settings.dictation.voice_new_paragraph"),
+        voice::Command::DeleteLast => key!("settings.dictation.voice_delete_last"),
+    };
+    toolcrab_ui::i18n::text_in(locale, key, &[])
+}
+
+/// The sentence for a refused phrase of a voice command, in `locale`.
+pub fn voice_phrase_refusal(locale: &str, error: &PhraseError) -> String {
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
+        toolcrab_ui::i18n::text_in(locale, key, args)
+    };
+    match error {
+        PhraseError::Empty => text(VOICE_PHRASE_EMPTY, &[]),
+        PhraseError::TooLong => text(VOICE_PHRASE_TOO_LONG, &[("max", &voice::MAX_PHRASE_CHARS)]),
+        PhraseError::TooShort => text(VOICE_PHRASE_TOO_SHORT, &[]),
+        PhraseError::Taken(other) => {
+            let name = voice_command_name(locale, *other);
+            text(VOICE_PHRASE_TAKEN, &[("command", &name)])
+        }
+        PhraseError::Twice => text(VOICE_PHRASE_TWICE, &[]),
+    }
+}
+
 /// The sentence for a refused tag name, in `locale`.
 pub fn name_refusal(locale: &str, error: &NameError) -> String {
     let max = crate::service::tags::MAX_CHARS;
@@ -783,6 +885,7 @@ pub fn reason(error: &Error) -> String {
         Error::UntaggedWithTags => "Give `untagged` or `tag`, not both.".into(),
         Error::HeardAndWritten => "Give `heard` or `written`, not both.".into(),
         Error::Replacement(error) => replacement_refusal("en", error),
+        Error::VoicePhrase(error) => voice_phrase_refusal("en", error),
         Error::UnknownBuiltin(heard) => {
             format!("No built-in replacement of `{heard}`; see builtin in {REPLACEMENTS} for them.")
         }
@@ -878,6 +981,9 @@ mod tests {
             (REPLACEMENT_ADD, Effect::Idempotent, false, false, false),
             (REPLACEMENT_REMOVE, Effect::Idempotent, false, false, false),
             (REPLACEMENT_BUILTIN, Effect::Idempotent, false, false, false),
+            (VOICE_PHRASES, Effect::ReadOnly, false, false, false),
+            (VOICE_PHRASE_ADD, Effect::Idempotent, false, false, false),
+            (VOICE_PHRASE_REMOVE, Effect::Idempotent, false, false, false),
             (DELETE_PROMPTS, Effect::Destructive, false, false, false),
             (
                 DISMISS_LANGUAGE_HINT,
@@ -1191,6 +1297,9 @@ mod tests {
             REPLACEMENTS,
             REPLACEMENT_ADD,
             REPLACEMENT_REMOVE,
+            VOICE_PHRASES,
+            VOICE_PHRASE_ADD,
+            VOICE_PHRASE_REMOVE,
         ] {
             assert!(
                 !spec(name).reads_content_in(&json!({ "query": "x" })),
@@ -1224,6 +1333,15 @@ mod tests {
             ),
             (REPLACEMENT_ADD, json!({ "heard": "эм", "written": "" })),
             (REPLACEMENT_REMOVE, json!({ "heard": "эм" })),
+            (VOICE_PHRASES, json!({})),
+            (
+                VOICE_PHRASE_ADD,
+                json!({ "command": "new_line", "phrase": "next one" }),
+            ),
+            (
+                VOICE_PHRASE_REMOVE,
+                json!({ "command": "delete_last", "phrase": "" }),
+            ),
             (DELETE_PROMPTS, json!({})),
             (DISMISS_LANGUAGE_HINT, json!({})),
             (EDIT, json!({ "id": "x", "text": "New words." })),
@@ -1244,6 +1362,17 @@ mod tests {
             (REPLACEMENT_ADD, json!({ "heard": "эм" })),
             (REPLACEMENT_ADD, json!({ "written": "x" })),
             (REPLACEMENT_REMOVE, json!({})),
+            (VOICE_PHRASE_ADD, json!({ "command": "stop" })),
+            (VOICE_PHRASE_ADD, json!({ "phrase": "that will do" })),
+            (
+                VOICE_PHRASE_ADD,
+                json!({ "command": "pause", "phrase": "that will do" }),
+            ),
+            (
+                VOICE_PHRASE_ADD,
+                json!({ "command": "Stop", "phrase": "that will do" }),
+            ),
+            (VOICE_PHRASE_REMOVE, json!({ "command": "stop" })),
             (EDIT, json!({ "id": "x" })),
             (EDIT, json!({ "text": "x" })),
             (PLAY, json!({})),
@@ -1258,6 +1387,11 @@ mod tests {
         assert_eq!(spec(TAG_DELETE).positional(), ["tag"]);
         assert_eq!(spec(REPLACEMENT_ADD).positional(), ["heard", "written"]);
         assert_eq!(spec(REPLACEMENT_REMOVE).positional(), ["heard"]);
+        assert_eq!(spec(VOICE_PHRASE_ADD).positional(), ["command", "phrase"]);
+        assert_eq!(
+            spec(VOICE_PHRASE_REMOVE).positional(),
+            ["command", "phrase"]
+        );
         assert_eq!(spec(EDIT).positional(), ["id", "text"]);
         assert_eq!(spec(PLAY).positional(), ["id"]);
     }

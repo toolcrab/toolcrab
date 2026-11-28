@@ -1111,7 +1111,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            53,
+            56,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1342,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (95, 96));
+        assert_eq!((off.len(), on.len()), (98, 99));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1435,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            95
+            98
         );
     }
 
@@ -1674,6 +1674,9 @@ mod tests {
                 "dictation_replacement_add",
                 "dictation_replacement_remove",
                 "dictation_replacement_builtin",
+                "dictation_voice_phrases",
+                "dictation_voice_phrase_add",
+                "dictation_voice_phrase_remove",
                 "dictation_delete_prompts",
                 "dictation_dismiss_language_hint",
                 "timer_start",
@@ -2197,7 +2200,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 96] = {
+    const EFFECTS: [(&str, Effect); 99] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2263,6 +2266,9 @@ mod tests {
             ("dictation_replacement_add", Idempotent),
             ("dictation_replacement_remove", Idempotent),
             ("dictation_replacement_builtin", Idempotent),
+            ("dictation_voice_phrases", ReadOnly),
+            ("dictation_voice_phrase_add", Idempotent),
+            ("dictation_voice_phrase_remove", Idempotent),
             ("dictation_delete_prompts", Destructive),
             ("dictation_dismiss_language_hint", Idempotent),
             ("timer_start", Changes),
