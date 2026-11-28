@@ -271,7 +271,7 @@ pub struct UndoButton {
 }
 
 /// The left group for `actions` with the field holding `field` (`None` before it is filled),
-/// a paste under way or not, and `fit` action buttons fitting (`fitting`).
+/// a paste (or a continuation) under way or not, and `fit` action buttons fitting (`fitting`).
 pub fn left(actions: &ReviewActions, field: Option<&str>, pasting: bool, fit: usize) -> Left {
     if let Some(running) = &actions.running {
         return Left::Running {
@@ -772,6 +772,7 @@ mod tests {
             },
             text: text.map(Into::into),
             actions,
+            audio: true,
         }
     }
 

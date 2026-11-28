@@ -9,9 +9,11 @@
 //! hotkey then does what `[dictation] review_hotkey` says (`press`). Beside the choice, on its
 //! inner side, a button with a menu switches the automatic actions (`[dictation] auto_actions`). A
 //! dictation started with Toolcrab in front has nothing to paste into: its row hides the choice
-//! and its stop shows the text (`review::ending`). It takes the keyboard from
-//! the app the user dictates into only when the user clicks into that field, and gives it back
-//! before a paste.
+//! and its stop shows the text (`review::ending`). "Continue recording" in the review records
+//! more words into it, at the field's cursor (`continues`, `continue_at`): the panel is the
+//! recording one again, without either choice, then the review with the merged text. It takes
+//! the keyboard from the app the user dictates into only when the user clicks into that field,
+//! and gives it back before a paste.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -45,12 +47,13 @@ use super::panel_actions::{
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
 use crate::commands::{
-    DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_HOLD, REVIEW_PASTE, STOP, TOGGLE,
+    DISCARD, REVIEW_CLOSE, REVIEW_CONTINUE, REVIEW_COPY, REVIEW_HOLD, REVIEW_PASTE, STOP, TOGGLE,
     action_failure_text,
 };
 use crate::service::{
-    AfterStop, Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED, Review,
-    ReviewFailure, ReviewHotkey, ReviewState, RewriterState, Snapshot, State, review,
+    AfterStop, Audio, Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED,
+    Review, ReviewFailure, ReviewHotkey, ReviewState, RewriterState, Snapshot, State, dictation,
+    review,
 };
 use crate::{ID, Shared};
 
@@ -242,17 +245,29 @@ pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
 
 /// The text decoded so far of the busy dictation of `snapshot` and the draft of its words after
 /// that (`Snapshot::preview`, only while it records); `None` while nothing is busy or neither
-/// has words yet.
-pub fn draft(snapshot: &Snapshot) -> Option<(&str, &str)> {
+/// has words yet. For a continuation: the kept text up to its insert place, and all its new
+/// words (`Dictation::added` and the preview) as the draft, as none is in the text yet.
+pub fn draft(snapshot: &Snapshot) -> Option<(&str, String)> {
     let d = busy(snapshot)?;
     let recording = snapshot.recording.as_ref() == Some(&d.id);
     let preview = if recording {
-        snapshot.preview.as_str()
+        snapshot.preview.trim()
     } else {
         ""
     };
-    let (text, preview) = (d.text.trim(), preview.trim());
-    (!text.is_empty() || !preview.is_empty()).then_some((text, preview))
+    let (text, new) = match &d.continued {
+        Some(c) => {
+            let added = d.added();
+            let words: Vec<&str> = [added.trim(), preview]
+                .into_iter()
+                .filter(|w| !w.is_empty())
+                .collect();
+            (c.text.get(..c.at).unwrap_or(&c.text), words.join(" "))
+        }
+        None => (d.text.as_str(), preview.to_string()),
+    };
+    let text = text.trim();
+    (!text.is_empty() || !new.is_empty()).then_some((text, new))
 }
 
 /// The setting the panel's "After stopping" control stores.
@@ -280,6 +295,44 @@ pub fn recording_choices(sends: bool, in_toolcrab: bool) -> Vec<AfterStop> {
         Vec::new()
     } else {
         after_stop_choices(sends)
+    }
+}
+
+/// What the recording row shows beside the level, the time, Stop and Cancel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingRow {
+    /// What Stop leads to (`stop_tooltip`).
+    pub ending: AfterStop,
+    /// The "After stopping" choices; none hides the control.
+    pub choices: Vec<AfterStop>,
+    /// The button of the automatic actions.
+    pub auto: bool,
+    /// It records more words into a reviewed dictation: Cancel drops only those.
+    pub continuing: bool,
+}
+
+/// The row for a recording with `after` set, where the session `sends`, started with Toolcrab
+/// in front or not, `continuing` a review (`ReviewState::Continuing`) or not. A continuation
+/// always goes back to its review and runs no automatic action, so it offers neither choice.
+pub fn recording_row(
+    after: AfterStop,
+    sends: bool,
+    in_toolcrab: bool,
+    continuing: bool,
+) -> RecordingRow {
+    if continuing {
+        return RecordingRow {
+            ending: AfterStop::Review,
+            choices: Vec::new(),
+            auto: false,
+            continuing,
+        };
+    }
+    RecordingRow {
+        ending: review::ending(after, in_toolcrab),
+        choices: recording_choices(sends, in_toolcrab),
+        auto: true,
+        continuing,
     }
 }
 
@@ -441,23 +494,80 @@ pub struct Reviewed {
     /// Its text once it is done; `None` while it is still transcribing.
     pub text: Option<String>,
     pub actions: ReviewActions,
+    /// Its audio is kept, so more can be recorded into it.
+    pub audio: bool,
 }
 
 /// The review of `snapshot` with its dictation's text and text actions; `None` without a
 /// review.
 pub fn reviewed(snapshot: &Snapshot) -> Option<Reviewed> {
     let review = snapshot.review.clone()?;
-    let text = snapshot
-        .dictations
-        .iter()
-        .find(|d| d.id == review.id && d.state == State::Done)
+    let dictation = snapshot.dictations.iter().find(|d| d.id == review.id);
+    let text = dictation
+        .filter(|d| d.state == State::Done)
         .map(|d| d.text.trim().to_string());
+    let audio = dictation.is_some_and(|d| d.audio == Audio::Kept);
     let actions = ReviewActions::of(snapshot, &review.id);
     Some(Reviewed {
         review,
         text,
         actions,
+        audio,
     })
+}
+
+/// Whether the review offers "Continue recording", as the service takes
+/// `dictation.review_continue`: for a decoded dictation with its audio, while the review waits
+/// for the user (a failed paste too) and no text action works on it. A paste, a send countdown
+/// and a continuation under way are refused.
+pub fn continues(reviewed: &Reviewed) -> bool {
+    reviewed.text.is_some()
+        && reviewed.audio
+        && !reviewed.actions.acting()
+        && matches!(
+            reviewed.review.state,
+            ReviewState::Open | ReviewState::Failed(_)
+        )
+}
+
+/// Where a continuation puts its words into the field's `text`: at the input's `cursor` (a
+/// UTF-8 byte offset) once the user `placed` it there, else at the end.
+pub fn continue_at(text: &str, cursor: usize, placed: bool) -> usize {
+    if placed && text.is_char_boundary(cursor) {
+        cursor
+    } else {
+        text.len()
+    }
+}
+
+/// `dictation.review_continue` for review `id` with the field's `text` and the insert place
+/// `at` in it; without a field the dictation's own text and its end.
+pub fn continue_command(id: &str, field: Option<(&str, usize)>) -> Command {
+    let mut args = json!({ "id": id });
+    if let Some((text, at)) = field {
+        (args["text"], args["at"]) = (text.into(), at.into());
+    }
+    Command::new(REVIEW_CONTINUE, args)
+}
+
+/// The field's cursor once `merged` came back from a continuation started on the field's
+/// `text` at byte `at`: right after the new words, which stand before the rest of `text`; the
+/// end when `merged` does not end with that rest.
+pub fn caret_after(text: &str, at: usize, merged: &str) -> usize {
+    let blank: &[char] = &[' ', '\t'];
+    let (kept, at) = dictation::caret(text, at);
+    let rest = kept[at..].trim_start_matches(blank);
+    merged
+        .strip_suffix(rest)
+        .map_or(merged.len(), |head| head.trim_end_matches(blank).len())
+}
+
+/// Whether the button "Continue recording" `labelled` wide (with its icon) keeps its label
+/// beside the right group `right`: the widest row still has room for "More" `more` wide and
+/// Undo's slot; else it is an icon alone.
+pub fn continue_labelled(labelled: f64, right: &[f64], more: f64) -> bool {
+    let fixed: Vec<f64> = right.iter().copied().chain([labelled]).collect();
+    panel_actions::left_room(MAX_REVIEW_WIDTH, &fixed) >= more
 }
 
 /// Whether the field, filled for the review `filled_for` (`None`: not yet), takes the text of
@@ -491,7 +601,9 @@ pub fn review_buttons(review: &Review, field: Option<&str>, sends: bool) -> Revi
     ReviewButtons {
         paste: review.can_paste,
         send: review.can_paste && sends,
-        enabled: kept(field).is_some() && pasting.is_none(),
+        enabled: kept(field).is_some()
+            && pasting.is_none()
+            && review.state != ReviewState::Continuing,
         pasting,
         sending: matches!(review.state, ReviewState::Sending { .. }) && review.can_paste && sends,
     }
@@ -618,15 +730,17 @@ pub fn review_args(id: &str, text: Option<&str>, send: Option<bool>) -> serde_js
 }
 
 /// The arguments of the `review_close` that `front` in front asks for (`review::lost`), with
-/// the field's `text` so an edit is kept; `None` while the review is not lost.
+/// the field's `text` so an edit is kept; `None` while the review is not lost, and during a
+/// continuation, which refuses a close (Stop and Cancel end it).
 pub fn close_on_switch(
     review: &Review,
     front: Option<&AppId>,
     toolcrab_active: bool,
     text: Option<&str>,
 ) -> Option<serde_json::Value> {
-    review::lost(review.app.as_ref(), front, toolcrab_active)
-        .then(|| review_args(&review.id, text, None))
+    (review.state != ReviewState::Continuing
+        && review::lost(review.app.as_ref(), front, toolcrab_active))
+    .then(|| review_args(&review.id, text, None))
 }
 
 /// The `tail` of `text` and `preview` joined by a space, and the byte index in it where the
@@ -1115,6 +1229,9 @@ pub(super) fn label_width(text: &str, window: &Window) -> f64 {
     f64::from(f32::from(line.width()).ceil())
 }
 
+/// What an icon adds to a small button's label: the icon and the gap after it, in points.
+const ICON_GAP: f64 = 20.0;
+
 /// What the review's answer text is narrower than the window, in points: the field's margins
 /// (12 a side), its border (1 a side) and the text's padding (8 a side).
 const ANSWER_INSET: f32 = 42.0;
@@ -1168,6 +1285,11 @@ pub(super) enum GroupClick {
 /// Takes the clicks of `action_group`.
 pub(super) type OnGroupClick = Rc<dyn Fn(GroupClick, &mut Window, &mut App)>;
 
+/// The width of the "More" button labelled `label`, in points.
+fn more_width(label: &str, window: &Window) -> f64 {
+    label_width(label, window) + panel_actions::BUTTON_PAD + panel_actions::CARET
+}
+
 /// The labels of the text actions and of "More", with their buttons' widths, in points.
 pub(super) struct Measured {
     labels: Vec<String>,
@@ -1188,8 +1310,7 @@ impl Measured {
             .collect();
         let cut = texts.iter().map(|&w| panel_actions::is_cut(w)).collect();
         let more_label = t!("dictation.panel.more");
-        let more_width =
-            label_width(&more_label, window) + panel_actions::BUTTON_PAD + panel_actions::CARET;
+        let more_width = more_width(&more_label, window);
         Self {
             labels,
             widths,
@@ -1332,7 +1453,18 @@ struct PanelView {
     field: Option<Field>,
     /// The window can take the keyboard (false once `focus_overlay` said it cannot).
     takes_keys: bool,
+    /// The continuation asked for, to put the cursor after its words once they are in.
+    continued: Option<Continued>,
     _model: Subscription,
+}
+
+/// A continuation the panel asked for, of review `id` from the field's `text` at byte `at`.
+struct Continued {
+    id: String,
+    text: String,
+    at: usize,
+    /// The review was seen `Continuing`: an `Open` one after that has the words in.
+    began: bool,
 }
 
 /// The review field, filled for review `id` (`fills`) at `stamp` (`panel_actions::refills`).
@@ -1340,6 +1472,8 @@ struct Field {
     id: String,
     stamp: Stamp,
     state: Entity<TextareaState>,
+    /// Its cursor is where the user or a continuation put it; a fill puts it at the start.
+    placed: bool,
     _changes: Subscription,
 }
 
@@ -1358,6 +1492,7 @@ impl PanelView {
             confirming: false,
             field: None,
             takes_keys: true,
+            continued: None,
             _model: observed,
         };
         view.follow(cx);
@@ -1366,6 +1501,11 @@ impl PanelView {
 
     fn follow(&mut self, cx: &mut Context<Self>) {
         let phase = self.model.read(cx).phase;
+        if let Some(continued) = &mut self.continued {
+            continued.began |= self.model.read(cx).review.as_ref().is_some_and(|r| {
+                r.review.id == continued.id && r.review.state == ReviewState::Continuing
+            });
+        }
         if phase != self.phase {
             self.phase = phase;
             self.confirming = false;
@@ -1412,16 +1552,38 @@ impl PanelView {
                 .small()
                 .text_color(cx.theme().danger),
         );
+        let sends = sends();
+        let in_toolcrab = self
+            .shared
+            .read_snapshot(|s| s.recording_in_toolcrab)
+            .unwrap_or(false);
+        let continuing = self
+            .model
+            .read(cx)
+            .review
+            .as_ref()
+            .is_some_and(|r| r.review.state == ReviewState::Continuing);
+        let shows = recording_row(
+            dictation_settings(cx).after_stop(),
+            sends,
+            in_toolcrab,
+            continuing,
+        );
+        let (question, cancel_tooltip) = if shows.continuing {
+            (
+                t!("dictation.panel.continue_delete_question"),
+                t!("dictation.panel.continue_cancel_tooltip"),
+            )
+        } else {
+            (
+                t!("dictation.panel.delete_question"),
+                t!("dictation.panel.cancel_tooltip"),
+            )
+        };
         if self.confirming {
             return row
                 .child(time)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(t!("dictation.panel.delete_question")),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(question))
                 .child(
                     Button::new("dictation-panel-delete")
                         .danger()
@@ -1440,28 +1602,27 @@ impl PanelView {
                         })),
                 );
         }
-        let sends = sends();
-        let in_toolcrab = self
-            .shared
-            .read_snapshot(|s| s.recording_in_toolcrab)
-            .unwrap_or(false);
-        let after = review::ending(dictation_settings(cx).after_stop(), in_toolcrab);
-        let next = t!(stop_tooltip(after, sends));
+        let next = t!(stop_tooltip(shows.ending, sends));
         let stop_tooltip = match hotkey(cx) {
             Some(keys) => format!("{next} ({keys})"),
             None => next,
         };
-        let auto = self.auto_control(
-            "dictation-panel-auto",
-            gpui::Anchor::BottomRight,
-            Some(AUTO_MAX_WIDTH),
-            cx,
-        );
+        let auto = shows
+            .auto
+            .then(|| {
+                self.auto_control(
+                    "dictation-panel-auto",
+                    gpui::Anchor::BottomRight,
+                    Some(AUTO_MAX_WIDTH),
+                    cx,
+                )
+            })
+            .flatten();
         row.child(meter)
             .child(time)
             .child(div().flex_1())
             .children(auto)
-            .children(self.after_stop_control(recording_choices(sends, in_toolcrab), sends, cx))
+            .children(self.after_stop_control(shows.choices, sends, cx))
             .child(
                 Button::new("dictation-panel-stop")
                     .primary()
@@ -1475,9 +1636,7 @@ impl PanelView {
                     .ghost()
                     .small()
                     .label(t!("dictation.panel.cancel"))
-                    .tooltip(toolcrab_ui::tooltip::text(t!(
-                        "dictation.panel.cancel_tooltip"
-                    )))
+                    .tooltip(toolcrab_ui::tooltip::text(cancel_tooltip))
                     .on_click(cx.listener(|view, _, _, cx| {
                         if asks_before_discard(view.shared.elapsed().unwrap_or_default()) {
                             view.confirming = true;
@@ -1623,6 +1782,10 @@ impl PanelView {
         let Some(reviewed) = reviewed else {
             return;
         };
+        // A continuation's words are in once its review waits again; the refill brings them.
+        let continued = self.continued.take_if(|c| {
+            c.began && reviewed.text.is_some() && reviewed.review.state != ReviewState::Continuing
+        });
         let stamp = reviewed.actions.stamp();
         if let Some(field) = self
             .field
@@ -1631,9 +1794,19 @@ impl PanelView {
         {
             field.stamp = stamp;
             let text = reviewed.text.unwrap_or_default();
-            field
-                .state
-                .update(cx, |input, cx| input.set_value(text, window, cx));
+            let cursor = continued
+                .filter(|c| c.id == reviewed.review.id)
+                .map(|c| caret_after(&c.text, c.at, &text));
+            field.placed = cursor.is_some();
+            field.state.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                if let Some(cursor) = cursor {
+                    input.set_selected_range(cursor..cursor, cx);
+                    if window.is_window_active() {
+                        input.focus(window, cx);
+                    }
+                }
+            });
             return;
         }
         if !fills(self.field.as_ref().map(|f| f.id.as_str()), &reviewed) {
@@ -1659,6 +1832,7 @@ impl PanelView {
             id: reviewed.review.id,
             stamp,
             state,
+            placed: false,
             _changes: changes,
         });
     }
@@ -1680,6 +1854,9 @@ impl PanelView {
     /// before.
     fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hold(cx);
+        if let Some(field) = &mut self.field {
+            field.placed = true;
+        }
         if !self.takes_keys {
             return;
         }
@@ -1722,6 +1899,33 @@ impl PanelView {
         }
         let args = review_args(&id, text.as_deref(), send);
         host::dispatch(Command::new(name, args), cx);
+    }
+
+    /// Records more words into the review open, to go in at the field's cursor.
+    fn continue_recording(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .model
+            .read(cx)
+            .review
+            .as_ref()
+            .map(|r| r.review.id.clone())
+        else {
+            return;
+        };
+        let field = self.field.as_ref().filter(|f| f.id == id).map(|f| {
+            let input = f.state.read(cx);
+            let text = input.value().to_string();
+            let at = continue_at(&text, input.cursor(), f.placed);
+            (text, at)
+        });
+        let command = continue_command(&id, field.as_ref().map(|(t, at)| (t.as_str(), *at)));
+        self.continued = field.map(|(text, at)| Continued {
+            id,
+            text,
+            at,
+            began: false,
+        });
+        host::dispatch(command, cx);
     }
 
     /// Sends a text action command for the review open, made by `command` from its id and the
@@ -1805,8 +2009,12 @@ impl PanelView {
         let shows = reviewed.as_ref().map_or(FieldShows::Field, |r| {
             panel_actions::field_shows(&r.actions)
         });
+        let continuing = reviewed
+            .as_ref()
+            .is_some_and(|r| r.review.state == ReviewState::Continuing);
         let body = div().flex_1().min_h_0().mx_3();
-        let body = match &self.field {
+        // The field keeps its text while the new words are decoded; they come in by a refill.
+        let body = match self.field.as_ref().filter(|_| !continuing) {
             Some(field) => body
                 .relative()
                 .capture_any_mouse_down(
@@ -1878,9 +2086,32 @@ impl PanelView {
             })
             .max_by(|a, b| panel_actions::spread(a).total_cmp(&panel_actions::spread(b)))
             .unwrap_or_default();
+        let more = more_width(&t!("dictation.panel.more"), window);
+        let continue_label = t!("dictation.panel.continue");
+        let labelled = label_width(&continue_label, window) + panel_actions::BUTTON_PAD + ICON_GAP;
+        let labelled = continue_labelled(labelled, &right, more).then_some(labelled);
+        // Its room stays while it hides for a moment, so the actions do not move.
+        let mut fixed = right.clone();
+        if reviewed.as_ref().is_some_and(|r| r.audio) {
+            fixed.push(labelled.unwrap_or(panel_actions::ICON_BUTTON));
+        }
+        let continue_button = reviewed.as_ref().filter(|r| continues(r)).map(|_| {
+            let tooltip = t!("dictation.panel.continue_tooltip");
+            let button = match labelled {
+                Some(_) => Button::new("dictation-review-continue")
+                    .small()
+                    .icon(Icon::from(Lucide::Mic))
+                    .label(continue_label)
+                    .tooltip(toolcrab_ui::tooltip::text(tooltip)),
+                None => icon_button("dictation-review-continue", Lucide::Mic, tooltip),
+            };
+            button
+                .on_click(cx.listener(|view, _, _, cx| view.continue_recording(cx)))
+                .into_any_element()
+        });
         let left = reviewed
             .as_ref()
-            .map(|r| self.actions_group(r, field.as_deref(), &right, window, cx));
+            .map(|r| self.actions_group(r, field.as_deref(), &fixed, window, cx));
         let row = h_flex()
             .flex_none()
             .h(px(SIZE.1 as f32))
@@ -1893,6 +2124,7 @@ impl PanelView {
                     .min_w_0()
                     .gap_2()
                     .overflow_hidden()
+                    .children(continue_button)
                     .children(left.into_iter().flatten()),
             )
             .children(buttons.order().into_iter().map(|action| {
@@ -2045,8 +2277,12 @@ impl PanelView {
             cx.defer(move |cx| place(&model, cx));
         }
         let fit = measured.fit(panel_actions::left_room(width, right));
-        let pasting = matches!(reviewed.review.state, ReviewState::Pasting { .. });
-        let left = panel_actions::left(actions, field, pasting, fit);
+        // A continuation takes no action either, until its words are in.
+        let busy = matches!(
+            reviewed.review.state,
+            ReviewState::Pasting { .. } | ReviewState::Continuing
+        );
+        let left = panel_actions::left(actions, field, busy, fit);
         let view = cx.entity().downgrade();
         let on_click = Rc::new(move |click: GroupClick, _: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |view, cx| match click {
@@ -2313,17 +2549,17 @@ mod tests {
         );
         assert_eq!(
             draft(&with_text(State::Recording, false, "Hello")),
-            Some(("Hello", "")),
+            Some(("Hello", "".into())),
             "the first chunk arrived"
         );
         assert_eq!(
             draft(&with_text(State::Transcribing, false, "Hello there")),
-            Some(("Hello there", "")),
+            Some(("Hello there", "".into())),
             "after Done, while the rest is decoded"
         );
         assert_eq!(
             draft(&with_text(State::Pending, false, "Hello")),
-            Some(("Hello", ""))
+            Some(("Hello", "".into()))
         );
         assert_eq!(
             draft(&with_text(State::Done, false, "Hello")),
@@ -2350,7 +2586,7 @@ mod tests {
         snapshot.recording = Some("b".into());
         assert_eq!(draft(&snapshot), None);
         snapshot.dictations[0].text = "new words".into();
-        assert_eq!(draft(&snapshot), Some(("new words", "")));
+        assert_eq!(draft(&snapshot), Some(("new words", "".into())));
     }
 
     #[test]
@@ -2360,16 +2596,20 @@ mod tests {
         snapshot.preview = " draft words ".into();
         assert_eq!(
             draft(&snapshot),
-            Some(("", "draft words")),
+            Some(("", "draft words".into())),
             "no final text yet"
         );
         snapshot.dictations[0].text = "Final.".into();
-        assert_eq!(draft(&snapshot), Some(("Final.", "draft words")));
+        assert_eq!(draft(&snapshot), Some(("Final.", "draft words".into())));
         snapshot.preview = " \n".into();
-        assert_eq!(draft(&snapshot), Some(("Final.", "")));
+        assert_eq!(draft(&snapshot), Some(("Final.", "".into())));
         let mut decoding = with_text(State::Transcribing, false, "Final.");
         decoding.preview = "stale".into();
-        assert_eq!(draft(&decoding), Some(("Final.", "")), "not recording");
+        assert_eq!(
+            draft(&decoding),
+            Some(("Final.", "".into())),
+            "not recording"
+        );
     }
 
     #[test]
@@ -2861,6 +3101,7 @@ mod tests {
                 rewriter: RewriterState::Ready,
                 ..ReviewActions::default()
             },
+            audio: true,
         }
     }
 
@@ -3846,6 +4087,368 @@ mod tests {
             super::phase(&none),
             Phase::Idle,
             "an action outside review shows nothing"
+        );
+    }
+
+    /// Dictation "a" with `text`, done, continued from `field` at byte `at` (after 100
+    /// samples), recording, with `added` decoded and `preview` drafted.
+    fn continuing(text: &str, field: &str, at: usize, added: &str, preview: &str) -> Snapshot {
+        let mut snapshot = with(State::Done, None, false);
+        let d = &mut snapshot.dictations[0];
+        d.text = text.into();
+        d.resume(field, at, 100).unwrap();
+        if !added.is_empty() {
+            d.append(dictation::tests::chunk(100, 200, added)).unwrap();
+        }
+        snapshot.recording = Some("a".into());
+        snapshot.preview = preview.into();
+        snapshot.review = Some(review(ReviewState::Continuing, true));
+        snapshot
+    }
+
+    #[test]
+    fn a_continuation_drafts_its_new_words_after_the_kept_text_before_the_caret() {
+        let at = |s: &Snapshot| draft(s).map(|(t, new)| (t.to_string(), new));
+        let pair = |t: &str, new: &str| Some((t.to_string(), new.to_string()));
+        assert_eq!(
+            at(&continuing("One two.", "One two.", 3, "", "")),
+            pair("One", ""),
+            "no words yet: the text up to the caret"
+        );
+        assert_eq!(
+            at(&continuing("One two.", "One two.", 3, "", "and")),
+            pair("One", "and")
+        );
+        assert_eq!(
+            at(&continuing("One two.", "One two.", 3, "and a", " half ")),
+            pair("One", "and a half"),
+            "the decoded and the drafted words, all new"
+        );
+        assert_eq!(
+            at(&continuing("One two.", "One two.", 8, "Three.", "")),
+            pair("One two.", "Three."),
+            "at the end"
+        );
+        assert_eq!(
+            at(&continuing("One two.", "One two.", 0, "", "")),
+            None,
+            "at the start, nothing yet"
+        );
+        assert_eq!(
+            at(&continuing("One two.", "One two.", 0, "Zero.", "")),
+            pair("", "Zero.")
+        );
+        assert_eq!(
+            at(&continuing("One two.", "  Мир 👋 тут ", 13, "", "и")),
+            pair("Мир 👋", "и"),
+            "the field's text trimmed, the caret moved with it"
+        );
+        assert_eq!(
+            at(&continuing("Old.", "", 0, "", "fresh")),
+            pair("", "fresh"),
+            "an emptied field: the dictation's text is not shown"
+        );
+        let mut decoding = continuing("One two.", "One two.", 3, "and", "late");
+        decoding.recording = None;
+        decoding.dictations[0].state = State::Transcribing;
+        assert_eq!(at(&decoding), pair("One", "and"), "no draft once stopped");
+    }
+
+    #[test]
+    fn a_continuation_records_with_the_recording_row_but_neither_choice() {
+        for sends in [false, true] {
+            for in_toolcrab in [false, true] {
+                for after in AfterStop::ALL {
+                    let row = recording_row(after, sends, in_toolcrab, true);
+                    assert_eq!(
+                        row,
+                        RecordingRow {
+                            ending: AfterStop::Review,
+                            choices: Vec::new(),
+                            auto: false,
+                            continuing: true,
+                        },
+                        "{after:?} sends={sends} in_toolcrab={in_toolcrab}"
+                    );
+                    assert_eq!(
+                        stop_tooltip(row.ending, sends),
+                        key!("dictation.panel.stop_review_tooltip")
+                    );
+                    let first = recording_row(after, sends, in_toolcrab, false);
+                    assert_eq!(
+                        first,
+                        RecordingRow {
+                            ending: review::ending(after, in_toolcrab),
+                            choices: recording_choices(sends, in_toolcrab),
+                            auto: true,
+                            continuing: false,
+                        },
+                        "a first recording as before"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_continuation_is_a_recording_until_stopped_and_the_hotkey_stops_it() {
+        let snapshot = continuing("w.", "w.", 2, "", "");
+        assert_eq!(phase(&snapshot), Phase::Recording);
+        let shown = super::reviewed(&snapshot).unwrap();
+        for hotkey in ReviewHotkey::ALL {
+            let pressed = press(phase(&snapshot), Some(&shown), Some("w."), hotkey, true);
+            assert_eq!(pressed, Press::Toggle, "{hotkey:?}: a stop");
+        }
+        let mut decoding = snapshot;
+        decoding.recording = None;
+        decoding.dictations[0].state = State::Transcribing;
+        assert_eq!(phase(&decoding), Phase::Review { decoding: true });
+        let shown = super::reviewed(&decoding).unwrap();
+        assert_eq!(shown.text, None);
+        assert_eq!(
+            press(
+                phase(&decoding),
+                Some(&shown),
+                Some("w."),
+                ReviewHotkey::Paste,
+                true
+            ),
+            Press::Ignore,
+            "nothing to paste while its words are decoded"
+        );
+        let buttons = review_buttons(&shown.review, Some("w."), true);
+        assert!(!buttons.enabled, "every review call is refused meanwhile");
+        assert!(!continues(&shown));
+    }
+
+    #[test]
+    fn continue_recording_shows_only_where_the_service_takes_it() {
+        let open = || reviewed(ReviewState::Open, true, Some("w"));
+        assert!(continues(&open()));
+        assert!(
+            continues(&reviewed(ReviewState::Open, false, Some("w"))),
+            "nothing to paste into: still more to say"
+        );
+        assert!(
+            continues(&reviewed(
+                ReviewState::Failed(ReviewFailure::NotInFront),
+                true,
+                Some("w")
+            )),
+            "a failed paste leaves the review open"
+        );
+        let refused = [
+            (ReviewState::Pasting { send: false }, "Error::Pasting"),
+            (ReviewState::Pasting { send: true }, "Error::Pasting"),
+            (sending(10_000), "Error::Sending"),
+            (ReviewState::Continuing, "Error::Continuing"),
+        ];
+        for (state, why) in refused {
+            let shown = reviewed(state.clone(), true, Some("w"));
+            assert!(!continues(&shown), "{state:?}: {why}");
+        }
+        assert!(
+            !continues(&reviewed(ReviewState::Open, true, None)),
+            "not done yet: Refusal::Wrong"
+        );
+        let no_audio = Reviewed {
+            audio: false,
+            ..open()
+        };
+        assert!(!continues(&no_audio), "Refusal::NoAudio");
+        let mut acting = open();
+        acting.actions.running = Some(Running {
+            id: "a".into(),
+            action: "clean_up".into(),
+            partial: String::new(),
+            chain_left: 0,
+            cancelling: false,
+        });
+        assert!(!continues(&acting), "Error::ActionRunning");
+        let mut elsewhere = open();
+        elsewhere.actions.busy_elsewhere = true;
+        assert!(
+            continues(&elsewhere),
+            "an action on another dictation is no bar"
+        );
+        assert!(
+            continues(&reviewed(ReviewState::Open, true, Some(""))),
+            "an emptied field: the new words become the text"
+        );
+    }
+
+    #[test]
+    fn the_audio_of_the_reviewed_dictation_decides_whether_it_can_go_on() {
+        let mut snapshot = in_review(State::Done, true);
+        assert!(super::reviewed(&snapshot).unwrap().audio);
+        snapshot.dictations[0].audio = Audio::Expired;
+        assert!(!super::reviewed(&snapshot).unwrap().audio);
+        snapshot.dictations.clear();
+        assert!(
+            !super::reviewed(&snapshot).unwrap().audio,
+            "an unknown dictation"
+        );
+    }
+
+    #[test]
+    fn the_new_words_go_at_the_cursor_once_placed_else_at_the_end() {
+        let text = "Мир 👋 ok";
+        assert_eq!(text.len(), 14);
+        assert_eq!(continue_at(text, 0, true), 0, "the start");
+        assert_eq!(
+            continue_at(text, 7, true),
+            7,
+            "between Cyrillic and the emoji"
+        );
+        assert_eq!(continue_at(text, 11, true), 11, "after the emoji");
+        assert_eq!(continue_at(text, 14, true), 14, "the end");
+        for inside in [1, 3, 8, 10] {
+            assert_eq!(
+                continue_at(text, inside, true),
+                14,
+                "inside a char: {inside}"
+            );
+        }
+        assert_eq!(continue_at(text, 15, true), 14, "past the end");
+        assert_eq!(continue_at(text, usize::MAX, true), 14);
+        for cursor in [0, 7, 14] {
+            assert_eq!(
+                continue_at(text, cursor, false),
+                14,
+                "never clicked into: the end, not the fill's start"
+            );
+        }
+        assert_eq!(continue_at("", 0, true), 0);
+        assert_eq!(continue_at("", 0, false), 0);
+    }
+
+    #[test]
+    fn the_continue_command_carries_the_field_and_its_insert_place() {
+        let command = continue_command("a", Some(("Мир 👋", 7)));
+        assert_eq!(command.name, REVIEW_CONTINUE);
+        assert_eq!(
+            command.args,
+            json!({ "id": "a", "text": "Мир 👋", "at": 7 })
+        );
+        assert_eq!(
+            continue_command("a", Some(("", 0))).args,
+            json!({ "id": "a", "text": "", "at": 0 }),
+            "an emptied field is sent too: the new words become the text"
+        );
+        assert_eq!(
+            continue_command("a", None).args,
+            json!({ "id": "a" }),
+            "no field: the dictation's text and its end"
+        );
+    }
+
+    #[test]
+    fn after_a_continuation_the_cursor_stands_right_after_the_new_words() {
+        let after = |text: &str, at: usize, words: &str| {
+            let (kept, from) = dictation::caret(text, at);
+            let merged = dictation::insert(kept, from, words);
+            let cursor = caret_after(text, at, &merged);
+            (merged.clone(), merged[..cursor].to_string())
+        };
+        let pair = |m: &str, head: &str| (m.to_string(), head.to_string());
+        assert_eq!(
+            after("One three.", 3, "two"),
+            pair("One two three.", "One two")
+        );
+        assert_eq!(
+            after("One two.", 8, "Three."),
+            pair("One two. Three.", "One two. Three.")
+        );
+        assert_eq!(after("two.", 0, "One"), pair("One two.", "One"));
+        assert_eq!(
+            after("One, two", 3, "and."),
+            pair("One and, two", "One and")
+        );
+        assert_eq!(
+            after("  Мир 👋 тут ", 13, "и"),
+            pair("Мир 👋 и тут", "Мир 👋 и")
+        );
+        assert_eq!(after("", 0, "Fresh."), pair("Fresh.", "Fresh."));
+        assert_eq!(
+            after("One two.", 3, ""),
+            pair("One two.", "One"),
+            "nothing heard: the cursor stays"
+        );
+        assert_eq!(
+            caret_after("One two.", 3, "Changed"),
+            7,
+            "a text that no longer ends with the rest: the end"
+        );
+    }
+
+    #[test]
+    fn the_continue_label_gives_way_to_its_icon_only_where_the_row_is_full() {
+        let right = [120.0, 60.0, 60.0];
+        let more = 70.0;
+        // 760 - 24 - (256 + 8 + w) - 8 - 32 >= 70: w <= 362.
+        assert!(continue_labelled(160.0, &right, more));
+        assert!(continue_labelled(362.0, &right, more), "the boundary");
+        assert!(!continue_labelled(363.0, &right, more));
+        assert!(!continue_labelled(600.0, &right, more));
+        assert!(continue_labelled(160.0, &[], more), "no right group");
+    }
+
+    #[test]
+    fn a_switch_of_apps_never_closes_a_review_that_records_more() {
+        let chat = AppId::bundle("chat");
+        let continuing = review(ReviewState::Continuing, true);
+        assert_eq!(
+            close_on_switch(&continuing, Some(&chat), false, Some("x")),
+            None
+        );
+        let open = Review {
+            state: ReviewState::Open,
+            ..continuing
+        };
+        assert!(close_on_switch(&open, Some(&chat), false, Some("x")).is_some());
+    }
+
+    /// The review of `snapshot` as the panel shows it once its continuation of `words` was
+    /// merged, none when empty (`None`: cancelled).
+    fn back_in_review(mut snapshot: Snapshot, words: Option<&str>) -> Reviewed {
+        let d = &mut snapshot.dictations[0];
+        match words {
+            Some(words) => {
+                if !words.is_empty() {
+                    d.append(dictation::tests::chunk(100, 200, words)).unwrap();
+                }
+                d.stop(2_000, None).unwrap();
+                d.take("model").unwrap();
+                d.done(5).unwrap();
+            }
+            None => d.cancel().unwrap(),
+        }
+        snapshot.recording = None;
+        snapshot.review = Some(review(ReviewState::Open, true));
+        super::reviewed(&snapshot).unwrap()
+    }
+
+    #[test]
+    fn the_field_takes_the_merged_text_and_keeps_its_own_after_a_cancel() {
+        let before = super::reviewed(&in_review(State::Done, true)).unwrap();
+        let filled = before.actions.stamp();
+        let start = || continuing(" the words ", "the words", 3, "", "");
+
+        let merged = back_in_review(start(), Some("new"));
+        assert_eq!(merged.text.as_deref(), Some("the new words"));
+        assert!(panel_actions::refills(filled, &merged), "the merged text");
+
+        let cancelled = back_in_review(start(), None);
+        assert_eq!(cancelled.text.as_deref(), Some("the words"));
+        assert!(
+            !panel_actions::refills(filled, &cancelled),
+            "the field already holds the text it sent"
+        );
+        let nothing = back_in_review(start(), Some(""));
+        assert!(!panel_actions::refills(filled, &nothing), "nothing heard");
+        assert!(
+            !fills(Some("a"), &merged),
+            "the same review: a refill, never a new field"
         );
     }
 }

@@ -302,7 +302,7 @@ impl DictationModel {
         let draft = shared
             .read_snapshot(|s| {
                 panel::draft(s).map(|(text, preview)| {
-                    let (end, muted) = panel::joined(text, preview, panel::TAIL_CHARS);
+                    let (end, muted) = panel::joined(text, &preview, panel::TAIL_CHARS);
                     (SharedString::from(end), muted)
                 })
             })
