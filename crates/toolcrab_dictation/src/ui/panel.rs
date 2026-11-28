@@ -1,29 +1,37 @@
 //! The recording panel: a small window at the bottom centre of the primary display (or by the
 //! text caret, `PanelPlace`) while a dictation records or awaits its text, with the buttons that
 //! finish or discard it, and over them the suggestion to add a language heard while there is
-//! one. It never takes the keyboard from the app the user dictates into.
+//! one. After a stop in review (`Snapshot::review`) it grows into a field with the text and
+//! the buttons that paste, copy or close it. It takes the keyboard from the app the user
+//! dictates into only when the user clicks into that field, and gives it back before a paste.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FontFeatures, Global, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+    App, AppContext, Bounds, Context, Entity, FontFeatures, Global, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+    px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Root, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_platform::{AppId, Caret, CaretSide, Display, ScreenRect};
-use toolcrab_ui::{Lucide, host, hotkeys, t};
+use toolcrab_platform::{AppId, Capability, Caret, CaretSide, Display, ScreenRect};
+use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, t};
 
 use super::DictationModel;
 use super::contract::dictation_settings;
 use super::section::{language_hint, language_hint_view};
-use crate::commands::{DISCARD, STOP};
-use crate::service::{Dictation, Snapshot, State};
+use crate::commands::{DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_PASTE, STOP};
+use crate::service::{
+    Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED, Review,
+    ReviewFailure, ReviewState, Snapshot, State, review,
+};
 use crate::{ID, Shared};
 
 /// What the panel shows.
@@ -33,11 +41,26 @@ pub enum Phase {
     Recording,
     /// A dictation of this session waits for or runs its decoding.
     Transcribing,
+    /// A stopped dictation is in review (`Snapshot::review`); `decoding` as in `Transcribing`.
+    Review {
+        decoding: bool,
+    },
 }
 
 /// The panel's size in points without a draft; wide enough for the time beside the question
 /// before a discard.
-pub const SIZE: (f64, f64) = (400.0, 40.0);
+pub const SIZE: (f64, f64) = (440.0, 40.0);
+/// The panel's width in review, in points.
+pub const REVIEW_WIDTH: f64 = 560.0;
+/// Lines of text the review field shows, short and tall (`Shape::Review`).
+pub const REVIEW_LINES: usize = 8;
+pub const REVIEW_TALL_LINES: usize = 18;
+/// Height of the review's top row (↕ and ✕), in points.
+const REVIEW_TOP: f64 = 32.0;
+/// The review field's padding, top and bottom together, in points.
+const FIELD_PADDING: f64 = 16.0;
+/// Height of the line that a paste from review failed, in points.
+const FAILURE_HEIGHT: f64 = 24.0;
 /// Lines of the draft shown; older ones are cut off at the top.
 pub const TEXT_LINES: usize = 3;
 /// Height of one line of the draft, in points.
@@ -123,9 +146,9 @@ pub fn caret_anchor(caret: Option<Caret>, displays: &[Display]) -> Option<Anchor
     })
 }
 
-/// The panel's frame by `anchor`, sized for `above`.
-pub fn frame(anchor: Anchor, above: Above) -> ScreenRect {
-    let size = panel_size(above);
+/// The panel's frame by `anchor`, sized for `shape`.
+pub fn frame(anchor: Anchor, shape: impl Into<Shape>) -> ScreenRect {
+    let size = shape_size(shape.into());
     match anchor {
         Anchor::BottomCentre(visible) => toolcrab_platform::bottom_centre(visible, size, MARGIN),
         Anchor::Caret {
@@ -150,9 +173,14 @@ pub fn asks_before_discard(elapsed: Duration) -> bool {
 /// The phase `snapshot` shows. A dictation picked up from an earlier run is never delivered
 /// and one waiting for a model to download may wait long, so neither counts.
 pub fn phase(snapshot: &Snapshot) -> Phase {
+    let decoding_any = snapshot.dictations.iter().any(decoding);
     if snapshot.recording.is_some() {
         Phase::Recording
-    } else if snapshot.dictations.iter().any(decoding) {
+    } else if snapshot.review.is_some() {
+        Phase::Review {
+            decoding: decoding_any,
+        }
+    } else if decoding_any {
         Phase::Transcribing
     } else {
         Phase::Idle
@@ -195,6 +223,107 @@ pub fn draft(snapshot: &Snapshot) -> Option<(&str, &str)> {
     };
     let (text, preview) = (d.text.trim(), preview.trim());
     (!text.is_empty() || !preview.is_empty()).then_some((text, preview))
+}
+
+/// The line under the review field when the text cannot be pasted from here.
+const PASTE_YOURSELF: &str = key!("dictation.panel.paste_yourself");
+
+/// The dictation in review as the panel shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reviewed {
+    pub review: Review,
+    /// Its text once it is done; `None` while it is still transcribing.
+    pub text: Option<String>,
+}
+
+/// The review of `snapshot` with its dictation's text; `None` without a review.
+pub fn reviewed(snapshot: &Snapshot) -> Option<Reviewed> {
+    let review = snapshot.review.clone()?;
+    let text = snapshot
+        .dictations
+        .iter()
+        .find(|d| d.id == review.id && d.state == State::Done)
+        .map(|d| d.text.trim().to_string());
+    Some(Reviewed { review, text })
+}
+
+/// Whether the field, filled for the review `filled_for` (`None`: not yet), takes the text of
+/// `reviewed` now: once per review, as its text arrives, so a later change never overwrites
+/// what the user typed.
+pub fn fills(filled_for: Option<&str>, reviewed: &Reviewed) -> bool {
+    reviewed.text.is_some() && filled_for != Some(reviewed.review.id.as_str())
+}
+
+/// The review's buttons that need the text, nearest the right edge: Copy always, then these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReviewButtons {
+    pub paste: bool,
+    pub send: bool,
+    /// They take a click: the field holds text and no paste is under way.
+    pub enabled: bool,
+    /// `Some(send)` while a paste is under way: the button that started it is shown busy.
+    pub pasting: Option<bool>,
+}
+
+/// The buttons for `review` with the field holding `field` (`None` before it is filled), where
+/// this session `sends` an Enter after a paste (the capability the "After stopping" setting
+/// offers paste-and-send by).
+pub fn review_buttons(review: &Review, field: Option<&str>, sends: bool) -> ReviewButtons {
+    let pasting = match review.state {
+        ReviewState::Pasting { send } => Some(send),
+        _ => None,
+    };
+    ReviewButtons {
+        paste: review.can_paste,
+        send: review.can_paste && sends,
+        enabled: kept(field).is_some() && pasting.is_none(),
+        pasting,
+    }
+}
+
+/// The field's text as a review command saves it: never blank, which the service refuses.
+fn kept(field: Option<&str>) -> Option<&str> {
+    field.filter(|text| !text.trim().is_empty())
+}
+
+/// The key of the line over the review's buttons: why the last paste did not happen, else that
+/// the user pastes the copy themselves where the panel cannot paste; `None` otherwise.
+pub fn review_line(review: &Review) -> Option<&'static str> {
+    match &review.state {
+        ReviewState::Failed(why) => Some(match why {
+            ReviewFailure::NoAccess => NOT_PASTED_ACCESS,
+            ReviewFailure::AppGone(_) => NOT_PASTED_GONE,
+            ReviewFailure::NotInFront => NOT_PASTED_APP,
+            ReviewFailure::Failed(_) => PASTE_FAILED,
+        }),
+        _ if !review.can_paste => Some(PASTE_YOURSELF),
+        _ => None,
+    }
+}
+
+/// The arguments of a review command for `id`, with the field's `text` unless it is blank (the
+/// dictation keeps its own then).
+pub fn review_args(id: &str, text: Option<&str>, send: Option<bool>) -> serde_json::Value {
+    let mut args = json!({ "id": id });
+    if let Some(text) = kept(text) {
+        args["text"] = text.into();
+    }
+    if let Some(send) = send {
+        args["send"] = send.into();
+    }
+    args
+}
+
+/// The arguments of the `review_close` that `front` in front asks for (`review::lost`), with
+/// the field's `text` so an edit is kept; `None` while the review is not lost.
+pub fn close_on_switch(
+    review: &Review,
+    front: Option<&AppId>,
+    toolcrab_active: bool,
+    text: Option<&str>,
+) -> Option<serde_json::Value> {
+    review::lost(review.app.as_ref(), front, toolcrab_active)
+        .then(|| review_args(&review.id, text, None))
 }
 
 /// The `tail` of `text` and `preview` joined by a space, and the byte index in it where the
@@ -279,17 +408,61 @@ pub fn panel_size(above: Above) -> (f64, f64) {
     (SIZE.0, SIZE.1 + draft + hint)
 }
 
+/// What the panel's window is sized for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Recording(Above),
+    /// `tall` shows `REVIEW_TALL_LINES` of text, else `REVIEW_LINES`; `line` holds the line
+    /// over the buttons (`review_line`).
+    Review {
+        tall: bool,
+        line: bool,
+    },
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self::Recording(Above::NOTHING)
+    }
+}
+
+impl From<Above> for Shape {
+    fn from(above: Above) -> Self {
+        Self::Recording(above)
+    }
+}
+
+/// The window's size in points for `shape`.
+pub fn shape_size(shape: Shape) -> (f64, f64) {
+    match shape {
+        Shape::Recording(above) => panel_size(above),
+        Shape::Review { tall, line } => {
+            let lines = if tall {
+                REVIEW_TALL_LINES
+            } else {
+                REVIEW_LINES
+            };
+            let line = if line { FAILURE_HEIGHT } else { 0.0 };
+            let field = FIELD_PADDING + LINE_HEIGHT * lines as f64;
+            (REVIEW_WIDTH, REVIEW_TOP + field + line + SIZE.1)
+        }
+    }
+}
+
 /// Whether the panel is up in `phase` for a dictation started in `origin`, with `front` the app
 /// in front and Toolcrab itself active or not: only over the app the text goes to. An unknown
-/// origin shows it always; an unknown front app hides nothing.
+/// origin shows it always; an unknown front app hides nothing. A review stays up until it ends
+/// (`close_on_switch` ends it when another app comes forward).
 pub fn panel_visible(
     phase: Phase,
     origin: Option<&AppId>,
     front: Option<&AppId>,
     toolcrab_active: bool,
 ) -> bool {
-    if phase == Phase::Idle {
-        return false;
+    match phase {
+        Phase::Idle => return false,
+        Phase::Review { .. } => return true,
+        Phase::Recording | Phase::Transcribing => {}
     }
     let Some(origin) = origin else {
         return true;
@@ -336,8 +509,12 @@ struct Panel {
     front: Option<AppId>,
     /// Reads the app in front.
     watch: Option<Task<()>>,
-    /// What the open window is sized for (`panel_size`).
-    above: Above,
+    /// What the open window is sized for.
+    shape: Shape,
+    /// The review field shows `REVIEW_TALL_LINES`; until the panel closes.
+    tall: bool,
+    /// The review whose close a switch of apps asked for, so it is asked once.
+    closing: Option<String>,
     /// The caret anchor, read once as the panel's dictation starts; `None` places it at the
     /// bottom centre.
     caret: Option<Anchor>,
@@ -381,7 +558,8 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
                     .spawn(async { toolcrab_platform::frontmost_app() })
                     .await;
                 cx.update(|cx| {
-                    cx.global_mut::<Panel>().front = front;
+                    cx.global_mut::<Panel>().front = front.clone();
+                    close_if_lost(&followed, front.as_ref(), cx);
                     place(&followed, cx);
                 });
             }
@@ -422,23 +600,58 @@ fn anchor(cx: &App) -> Option<Anchor> {
     })
 }
 
-/// Opens, hides or resizes the panel's window as `panel_visible`, the suggestion and the draft
-/// say now.
+/// Closes the review, keeping the field's text, once another app came to the front.
+fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut App) {
+    let Some(reviewed) = model.read(cx).review.clone() else {
+        return;
+    };
+    let panel = cx.global::<Panel>();
+    let id = &reviewed.review.id;
+    if panel.closing.as_ref() == Some(id) {
+        return;
+    }
+    let text = panel
+        .view
+        .as_ref()
+        .and_then(|view| view.read(cx).text(id, cx));
+    let active = toolcrab_platform::this_app_is_active();
+    if let Some(args) = close_on_switch(&reviewed.review, front, active, text.as_deref()) {
+        cx.global_mut::<Panel>().closing = Some(id.clone());
+        host::dispatch(Command::new(REVIEW_CLOSE, args), cx);
+    }
+}
+
+/// What the window is sized for in `phase`: in review by `tall` and the line over its buttons
+/// for `review`, else by `above`.
+pub fn shape(phase: Phase, review: Option<&Review>, tall: bool, above: Above) -> Shape {
+    match phase {
+        Phase::Review { .. } => Shape::Review {
+            tall,
+            line: review.and_then(review_line).is_some(),
+        },
+        _ => Shape::Recording(above),
+    }
+}
+
+/// Opens, hides or resizes the panel's window as `panel_visible`, the suggestion, the draft and
+/// the review say now.
 fn place(model: &Entity<DictationModel>, cx: &mut App) {
     let above = Above {
         hint: language_hint(cx).is_some(),
         draft: model.read(cx).draft.is_some(),
     };
     let phase = model.read(cx).phase;
+    let review = model.read(cx).review.as_ref().map(|r| &r.review);
     let panel = cx.global::<Panel>();
+    let wanted = shape(phase, review, panel.tall, above);
     let visible = panel_visible(
         phase,
         panel.origin.as_ref(),
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
     );
-    let open = panel.window.map(|_| panel.above);
-    let step = window_step(visible, open, panel.caret_read.is_some(), above);
+    let open = panel.window.map(|_| panel.shape);
+    let step = window_step(visible, open, panel.caret_read.is_some(), wanted);
     let (window, view) = (panel.window, panel.view.clone());
     match step {
         WindowStep::Keep => {}
@@ -451,10 +664,10 @@ fn place(model: &Entity<DictationModel>, cx: &mut App) {
             let (Some(anchor), Some(view)) = (anchor(cx), view) else {
                 return;
             };
-            match open_window(frame(anchor, above), view, cx) {
+            match open_window(frame(anchor, wanted), view, cx) {
                 Ok(window) => {
                     let panel = cx.global_mut::<Panel>();
-                    (panel.window, panel.above) = (Some(window), above);
+                    (panel.window, panel.shape) = (Some(window), wanted);
                 }
                 Err(error) => log_once(&error, cx),
             }
@@ -463,8 +676,8 @@ fn place(model: &Entity<DictationModel>, cx: &mut App) {
             let (Some(anchor), Some(window)) = (anchor(cx), window) else {
                 return;
             };
-            match put(window, frame(anchor, above), cx) {
-                Ok(()) => cx.global_mut::<Panel>().above = above,
+            match put(window, frame(anchor, wanted), cx) {
+                Ok(()) => cx.global_mut::<Panel>().shape = wanted,
                 Err(error) => log_once(&error, cx),
             }
         }
@@ -482,18 +695,18 @@ pub enum WindowStep {
     Resize,
 }
 
-/// The step for a panel that is to be `visible` with `above` over its control row, with its
-/// window `open` (sized for what it holds) or not, and the caret still being read or not.
+/// The step for a panel that is to be `visible` in `shape`, with its window `open` (in the shape
+/// it was sized for) or not, and the caret still being read or not.
 pub fn window_step(
     visible: bool,
-    open: Option<Above>,
+    open: Option<Shape>,
     caret_pending: bool,
-    above: Above,
+    shape: Shape,
 ) -> WindowStep {
     match (visible, open) {
         (false, Some(_)) => WindowStep::Close,
         (true, None) if !caret_pending => WindowStep::Open,
-        (true, Some(sized_for)) if sized_for != above => WindowStep::Resize,
+        (true, Some(sized_for)) if sized_for != shape => WindowStep::Resize,
         _ => WindowStep::Keep,
     }
 }
@@ -572,7 +785,18 @@ struct PanelView {
     phase: Phase,
     /// Cancel was clicked on a long recording: the panel asks before discarding it.
     confirming: bool,
+    /// The review field, once its text has come.
+    field: Option<Field>,
+    /// The window can take the keyboard (false once `focus_overlay` said it cannot).
+    takes_keys: bool,
     _model: Subscription,
+}
+
+/// The review field, filled for review `id` (`fills`).
+struct Field {
+    id: String,
+    state: Entity<TextareaState>,
+    _changes: Subscription,
 }
 
 impl PanelView {
@@ -588,6 +812,8 @@ impl PanelView {
             tick: None,
             phase,
             confirming: false,
+            field: None,
+            takes_keys: true,
             _model: observed,
         };
         view.follow(cx);
@@ -700,6 +926,240 @@ impl PanelView {
             )
     }
 
+    /// The field's text for review `id`; `None` before it is filled.
+    fn text(&self, id: &str, cx: &App) -> Option<String> {
+        let field = self.field.as_ref().filter(|field| field.id == id)?;
+        Some(field.state.read(cx).value().to_string())
+    }
+
+    /// Drops the field of a review that ended and fills the field of the one open (`fills`).
+    fn sync_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reviewed = self.model.read(cx).review.clone();
+        let id = reviewed.as_ref().map(|r| r.review.id.as_str());
+        if self
+            .field
+            .as_ref()
+            .is_some_and(|f| Some(f.id.as_str()) != id)
+        {
+            self.field = None;
+        }
+        let Some(reviewed) = reviewed else {
+            return;
+        };
+        if !fills(self.field.as_ref().map(|f| f.id.as_str()), &reviewed) {
+            return;
+        }
+        let text = reviewed.text.unwrap_or_default();
+        let state = cx.new(|cx| TextareaState::new(window, cx));
+        state.update(cx, |input, cx| input.set_value(text, window, cx));
+        // The buttons follow whether the field holds text.
+        let changes = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.field = Some(Field {
+            id: reviewed.review.id,
+            state,
+            _changes: changes,
+        });
+    }
+
+    /// A click into the field: the window takes the keyboard, never before.
+    fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.takes_keys {
+            return;
+        }
+        if !window.is_window_active() {
+            match toolcrab_platform::focus_overlay(window) {
+                Err(error) if toolcrab_platform::is_unsupported(&error) => {
+                    self.takes_keys = false;
+                    cx.notify();
+                    return;
+                }
+                Err(error) => eprintln!("toolcrab: {error:#}"),
+                Ok(()) => {}
+            }
+        }
+        if let Some(field) = &self.field {
+            field.state.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    /// Sends review command `name` with the field's text, after giving the keyboard back so a
+    /// paste reaches the app.
+    fn review_command(
+        &mut self,
+        name: &'static str,
+        send: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let review = self.model.read(cx).review.as_ref();
+        let Some(id) = review.map(|r| r.review.id.clone()) else {
+            return;
+        };
+        let text = self.text(&id, cx);
+        if let Err(error) = toolcrab_platform::unfocus_overlay(window)
+            && !toolcrab_platform::is_unsupported(&error)
+        {
+            eprintln!("toolcrab: {error:#}");
+        }
+        let args = review_args(&id, text.as_deref(), send);
+        host::dispatch(Command::new(name, args), cx);
+    }
+
+    fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        self.sync_field(window, cx);
+        let reviewed = self.model.read(cx).review.clone();
+        let tall = cx.global::<Panel>().tall;
+        let sends = toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste));
+        let buttons = reviewed
+            .as_ref()
+            .map(|r| {
+                let text = self.text(&r.review.id, cx);
+                review_buttons(&r.review, text.as_deref(), sends)
+            })
+            .unwrap_or(ReviewButtons {
+                paste: false,
+                send: false,
+                enabled: false,
+                pasting: None,
+            });
+        let size_tooltip = if tall {
+            t!("dictation.panel.shorter_tooltip")
+        } else {
+            t!("dictation.panel.taller_tooltip")
+        };
+        let top = h_flex()
+            .flex_none()
+            .h(px(REVIEW_TOP as f32))
+            .px_2()
+            .gap_1()
+            .items_center()
+            .justify_end()
+            .child(
+                icon_button(
+                    "dictation-review-size",
+                    IconName::ChevronsUpDown,
+                    size_tooltip,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    let panel = cx.global_mut::<Panel>();
+                    panel.tall = !panel.tall;
+                    let model = view.model.clone();
+                    // The window is in an update now; it is resized after this event.
+                    cx.defer(move |cx| place(&model, cx));
+                })),
+            )
+            .child(
+                icon_button(
+                    "dictation-review-close",
+                    Lucide::X,
+                    t!("dictation.panel.close_tooltip"),
+                )
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.review_command(REVIEW_CLOSE, None, window, cx)
+                })),
+            );
+        let body = div().flex_1().min_h_0().mx_3();
+        let body = match &self.field {
+            Some(field) => body
+                .capture_any_mouse_down(
+                    cx.listener(|view, _, window, cx| view.take_keys(window, cx)),
+                )
+                .on_action(cx.listener(|view, _: &Escape, window, cx| {
+                    view.review_command(REVIEW_CLOSE, None, window, cx)
+                }))
+                .child(
+                    Textarea::new(&field.state)
+                        .small()
+                        .h(gpui::relative(1.0))
+                        .readonly(!self.takes_keys),
+                ),
+            None => body.flex().items_center().child(self.transcribing(cx)),
+        };
+        let line = reviewed
+            .as_ref()
+            .and_then(|r| review_line(&r.review))
+            .map(|key| {
+                h_flex()
+                    .flex_none()
+                    .h(px(FAILURE_HEIGHT as f32))
+                    .px_3()
+                    .items_center()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(div().min_w_0().truncate().child(t!(key)))
+            });
+        let pasting = |send| buttons.pasting == Some(send);
+        let row = h_flex()
+            .flex_none()
+            .h(px(SIZE.1 as f32))
+            .px_3()
+            .gap_2()
+            .items_center()
+            // The next stage's action buttons go into this left group.
+            .child(h_flex().flex_1().min_w_0().gap_2())
+            .child(
+                Button::new("dictation-review-copy")
+                    .ghost()
+                    .small()
+                    .label(t!("dictation.panel.copy"))
+                    .tooltip(toolcrab_ui::tooltip::text(t!(
+                        "dictation.panel.copy_tooltip"
+                    )))
+                    .disabled(!buttons.enabled)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.review_command(REVIEW_COPY, None, window, cx)
+                    })),
+            )
+            .when(buttons.paste, |row| {
+                row.child(
+                    Button::new("dictation-review-paste")
+                        .primary()
+                        .small()
+                        .label(t!("dictation.panel.paste"))
+                        .tooltip(toolcrab_ui::tooltip::text(t!(
+                            "dictation.panel.paste_tooltip"
+                        )))
+                        .loading(pasting(false))
+                        .disabled(!buttons.enabled)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.review_command(REVIEW_PASTE, Some(false), window, cx)
+                        })),
+                )
+            })
+            .when(buttons.send, |row| {
+                row.child(
+                    Button::new("dictation-review-send")
+                        .small()
+                        .label(t!("dictation.panel.paste_send"))
+                        .tooltip(toolcrab_ui::tooltip::text(t!(
+                            "dictation.panel.paste_send_tooltip"
+                        )))
+                        .loading(pasting(true))
+                        .disabled(!buttons.enabled)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.review_command(REVIEW_PASTE, Some(true), window, cx)
+                        })),
+                )
+            });
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .overflow_hidden()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_sm()
+            .child(top)
+            .child(body)
+            .children(line)
+            .child(row)
+    }
+
     fn transcribing(&self, cx: &mut Context<Self>) -> gpui::Div {
         let muted = cx.theme().muted_foreground;
         h_flex()
@@ -716,10 +1176,11 @@ impl PanelView {
 }
 
 impl Render for PanelView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let draft = model.draft.clone();
         let content = match model.phase {
+            Phase::Review { .. } => return self.review(window, cx),
             Phase::Recording => self.recording(cx),
             Phase::Transcribing | Phase::Idle => self.transcribing(cx),
         };
@@ -1275,7 +1736,9 @@ mod tests {
     #[test]
     fn the_window_opens_and_resizes_with_the_draft_and_the_suggestion() {
         use WindowStep::*;
-        let step = window_step;
+        let step = |visible, open: Option<Above>, caret_pending, above: Above| {
+            window_step(visible, open.map(Shape::from), caret_pending, above.into())
+        };
         let (none, draft, all) = (Above::NOTHING, Above::DRAFT, Above::ALL);
         let hint = Above {
             hint: true,
@@ -1438,8 +1901,349 @@ mod tests {
         };
         let frame = toolcrab_platform::bottom_centre(visible, SIZE, MARGIN);
         assert_eq!((frame.width, frame.height), SIZE);
-        assert_eq!(frame.x, 440.0);
+        assert_eq!(frame.x, (1280.0 - SIZE.0) / 2.0);
         assert_eq!(frame.y + frame.height, 800.0 - MARGIN);
         assert!((36.0..=40.0).contains(&SIZE.1));
+    }
+
+    fn review(state: ReviewState, can_paste: bool) -> Review {
+        Review {
+            id: "a".into(),
+            app: Some(AppId::bundle("term")),
+            can_paste,
+            state,
+        }
+    }
+
+    fn reviewed(state: ReviewState, can_paste: bool, text: Option<&str>) -> Reviewed {
+        Reviewed {
+            review: review(state, can_paste),
+            text: text.map(Into::into),
+        }
+    }
+
+    /// A snapshot with dictation "a" in `state` and, when `in_review`, its review.
+    fn in_review(state: State, in_review: bool) -> Snapshot {
+        let mut snapshot = with(state, None, false);
+        snapshot.dictations[0].text = " the words ".into();
+        snapshot.review = in_review.then(|| review(ReviewState::Open, true));
+        snapshot
+    }
+
+    #[test]
+    fn a_review_has_its_own_phase_and_a_recording_still_wins() {
+        assert_eq!(phase(&in_review(State::Done, false)), Phase::Idle);
+        assert_eq!(
+            phase(&in_review(State::Done, true)),
+            Phase::Review { decoding: false }
+        );
+        assert_eq!(
+            phase(&in_review(State::Transcribing, true)),
+            Phase::Review { decoding: true },
+            "stopped, still transcribing"
+        );
+        assert_eq!(
+            phase(&in_review(State::Pending, true)),
+            Phase::Review { decoding: true }
+        );
+        assert_eq!(
+            phase(&in_review(State::Transcribing, false)),
+            Phase::Transcribing,
+            "the review ended: as before"
+        );
+        let mut recording = in_review(State::Done, true);
+        let mut next = dictation::start(&[], "b".into(), 1, None).unwrap();
+        next.state = State::Recording;
+        recording.dictations.insert(0, next);
+        recording.recording = Some("b".into());
+        assert_eq!(phase(&recording), Phase::Recording, "a new start");
+    }
+
+    #[test]
+    fn a_review_stays_up_over_any_app_and_over_toolcrab_until_it_ends() {
+        let (a, b) = (AppId::bundle("a"), AppId::bundle("b"));
+        for decoding in [false, true] {
+            let phase = Phase::Review { decoding };
+            assert!(shown(phase, true, true));
+            assert!(!shown(phase, false, true), "no overlay windows");
+            for origin in [None, Some(&a)] {
+                for front in [None, Some(&a), Some(&b)] {
+                    for active in [false, true] {
+                        assert!(panel_visible(phase, origin, front, active));
+                    }
+                }
+            }
+        }
+        assert!(
+            !panel_visible(Phase::Idle, Some(&a), Some(&a), false),
+            "ended"
+        );
+        assert!(!shown(Phase::Idle, true, true));
+    }
+
+    #[test]
+    fn the_reviewed_text_comes_only_once_the_dictation_is_done() {
+        assert_eq!(reviewed_of(State::Done, false), None, "no review");
+        assert_eq!(
+            reviewed_of(State::Done, true).and_then(|r| r.text),
+            Some("the words".into()),
+            "trimmed"
+        );
+        for state in [State::Pending, State::Transcribing, State::Failed] {
+            let shown = reviewed_of(state, true).unwrap();
+            assert_eq!(shown.text, None, "{state:?}");
+            assert_eq!(shown.review.id, "a");
+        }
+        let mut gone = in_review(State::Done, true);
+        gone.dictations.clear();
+        assert_eq!(super::reviewed(&gone).unwrap().text, None, "deleted");
+    }
+
+    fn reviewed_of(state: State, open: bool) -> Option<Reviewed> {
+        super::reviewed(&in_review(state, open))
+    }
+
+    #[test]
+    fn the_field_is_filled_once_per_review_and_never_over_an_edit() {
+        let waiting = reviewed(ReviewState::Open, true, None);
+        let done = reviewed(ReviewState::Open, true, Some("the words"));
+        assert!(!fills(None, &waiting), "nothing to fill yet");
+        assert!(fills(None, &done), "the text came");
+        assert!(!fills(Some("a"), &done), "filled: the user's edit stays");
+        let later = reviewed(ReviewState::Open, true, Some("edited elsewhere"));
+        assert!(
+            !fills(Some("a"), &later),
+            "a later update does not overwrite"
+        );
+        let failed = reviewed(
+            ReviewState::Failed(ReviewFailure::NotInFront),
+            true,
+            Some("x"),
+        );
+        assert!(!fills(Some("a"), &failed), "a failed paste keeps the field");
+        let mut next = done.clone();
+        next.review.id = "b".into();
+        assert!(fills(Some("a"), &next), "a new review fills afresh");
+        assert!(fills(Some(""), &done));
+    }
+
+    #[test]
+    fn the_review_size_is_wider_and_tall_doubles_the_lines_not_the_row() {
+        let recording = shape(Phase::Recording, None, true, Above::DRAFT);
+        assert_eq!(
+            recording,
+            Shape::Recording(Above::DRAFT),
+            "tall: review only"
+        );
+        assert_eq!(shape_size(recording), panel_size(Above::DRAFT));
+        let open = review(ReviewState::Open, true);
+        let failed = review(ReviewState::Failed(ReviewFailure::NoAccess), true);
+        let phase = Phase::Review { decoding: true };
+        let short = shape(phase, Some(&open), false, Above::ALL);
+        assert_eq!(
+            short,
+            Shape::Review {
+                tall: false,
+                line: false
+            },
+            "the draft and the hint do not count in review"
+        );
+        assert_eq!(
+            shape(phase, None, true, Above::NOTHING),
+            Shape::Review {
+                tall: true,
+                line: false
+            },
+            "the review not read yet"
+        );
+        let (width, height) = shape_size(short);
+        assert_eq!(width, REVIEW_WIDTH);
+        assert!(width > SIZE.0);
+        let lines = height - REVIEW_TOP - FIELD_PADDING - SIZE.1;
+        assert_eq!(
+            lines,
+            LINE_HEIGHT * REVIEW_LINES as f64,
+            "8 lines and the row"
+        );
+        let tall = shape_size(shape(phase, Some(&open), true, Above::NOTHING));
+        assert_eq!(tall.0, REVIEW_WIDTH, "taller, not wider");
+        assert_eq!(
+            tall.1 - height,
+            LINE_HEIGHT * (REVIEW_TALL_LINES - REVIEW_LINES) as f64
+        );
+        let with_line = shape_size(shape(phase, Some(&failed), false, Above::NOTHING));
+        assert_eq!(with_line.1 - height, FAILURE_HEIGHT);
+        let copy_only = review(ReviewState::Open, false);
+        assert_eq!(
+            shape(phase, Some(&copy_only), false, Above::NOTHING),
+            Shape::Review {
+                tall: false,
+                line: true
+            },
+            "the line to paste it oneself"
+        );
+    }
+
+    #[test]
+    fn the_review_window_resizes_on_the_toggle_and_stays_on_the_screen() {
+        let short = Shape::Review {
+            tall: false,
+            line: false,
+        };
+        let tall = Shape::Review {
+            tall: true,
+            line: false,
+        };
+        let recording = Shape::Recording(Above::DRAFT);
+        assert_eq!(
+            window_step(true, Some(recording), false, short),
+            WindowStep::Resize
+        );
+        assert_eq!(
+            window_step(true, Some(short), false, tall),
+            WindowStep::Resize
+        );
+        assert_eq!(window_step(true, Some(tall), false, tall), WindowStep::Keep);
+        assert_eq!(window_step(true, None, false, tall), WindowStep::Open);
+        assert_eq!(
+            window_step(false, Some(tall), false, tall),
+            WindowStep::Close
+        );
+        let visible = rect(0.0, 25.0, 1280.0, 775.0);
+        let at = Anchor::BottomCentre(visible);
+        let (small, big) = (frame(at, short), frame(at, tall));
+        assert_eq!(
+            small.y + small.height,
+            big.y + big.height,
+            "same bottom edge"
+        );
+        assert_eq!(small.x, (1280.0 - REVIEW_WIDTH) / 2.0);
+        let low = rect(0.0, 25.0, 800.0, 300.0);
+        let squeezed = frame(Anchor::BottomCentre(low), tall);
+        assert!(squeezed.y >= low.y && squeezed.y + squeezed.height <= low.y + low.height);
+        let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
+        let near_edge = caret_anchor(line(rect(1200.0, 700.0, 2.0, 18.0)), &desk).unwrap();
+        let by_caret = frame(near_edge, tall);
+        let screen = desk[0].visible;
+        assert!(by_caret.x >= screen.x && by_caret.x + by_caret.width <= screen.x + screen.width);
+        assert!(by_caret.y >= screen.y && by_caret.y + by_caret.height <= screen.y + screen.height);
+    }
+
+    #[test]
+    fn the_buttons_follow_what_the_session_can_do_and_the_review_state() {
+        let all = |state, can_paste, text: Option<&str>, sends| {
+            review_buttons(&review(state, can_paste), text, sends)
+        };
+        let text = Some("the words");
+        let open = all(ReviewState::Open, true, text, true);
+        assert_eq!(
+            open,
+            ReviewButtons {
+                paste: true,
+                send: true,
+                enabled: true,
+                pasting: None
+            }
+        );
+        let no_send = all(ReviewState::Open, true, text, false);
+        assert!(no_send.paste && !no_send.send, "sending not offered here");
+        let copy_only = all(ReviewState::Open, false, text, true);
+        assert!(!copy_only.paste && !copy_only.send, "Wayland, unknown app");
+        assert!(copy_only.enabled, "copy still works");
+        let waiting = all(ReviewState::Open, true, None, true);
+        assert!(
+            !waiting.enabled,
+            "transcribing: nothing to paste or copy yet"
+        );
+        assert!(waiting.paste && waiting.send, "offered, disabled");
+        for blank in ["", " ", "\n\t"] {
+            let emptied = all(ReviewState::Open, true, Some(blank), true);
+            assert!(!emptied.enabled, "the user emptied the field: {blank:?}");
+        }
+        assert!(
+            all(ReviewState::Open, true, Some(" x "), true).enabled,
+            "one letter"
+        );
+        for send in [false, true] {
+            let busy = all(ReviewState::Pasting { send }, true, text, true);
+            assert!(!busy.enabled, "one paste at a time");
+            assert_eq!(busy.pasting, Some(send), "the button that started it");
+        }
+        for why in [
+            ReviewFailure::NoAccess,
+            ReviewFailure::AppGone("quit".into()),
+            ReviewFailure::NotInFront,
+            ReviewFailure::Failed("keys".into()),
+        ] {
+            let again = all(ReviewState::Failed(why), true, text, true);
+            assert!(again.enabled && again.paste, "paste again or copy");
+            assert_eq!(again.pasting, None);
+        }
+    }
+
+    #[test]
+    fn the_line_over_the_buttons_says_why_nothing_was_pasted() {
+        let failed = |why| review_line(&review(ReviewState::Failed(why), true));
+        assert_eq!(failed(ReviewFailure::NoAccess), Some(NOT_PASTED_ACCESS));
+        assert_eq!(
+            failed(ReviewFailure::AppGone("x".into())),
+            Some(NOT_PASTED_GONE)
+        );
+        assert_eq!(failed(ReviewFailure::NotInFront), Some(NOT_PASTED_APP));
+        assert_eq!(
+            failed(ReviewFailure::Failed("x".into())),
+            Some(PASTE_FAILED)
+        );
+        assert_eq!(review_line(&review(ReviewState::Open, true)), None);
+        assert_eq!(
+            review_line(&review(ReviewState::Pasting { send: true }, true)),
+            None
+        );
+        assert_eq!(
+            review_line(&review(ReviewState::Open, false)),
+            Some(PASTE_YOURSELF),
+            "copy only: the user pastes"
+        );
+        for key in [
+            NOT_PASTED_ACCESS,
+            NOT_PASTED_GONE,
+            NOT_PASTED_APP,
+            PASTE_FAILED,
+        ] {
+            assert!(super::super::contract::NOTICE_TEXTS.contains(&key), "{key}");
+        }
+    }
+
+    #[test]
+    fn another_app_in_front_closes_the_review_with_the_fields_text() {
+        let open = review(ReviewState::Open, true);
+        let (term, chat) = (AppId::bundle("term"), AppId::bundle("chat"));
+        assert_eq!(
+            close_on_switch(&open, Some(&chat), false, Some("edited")),
+            Some(json!({ "id": "a", "text": "edited" }))
+        );
+        assert_eq!(
+            close_on_switch(&open, Some(&chat), false, None),
+            Some(json!({ "id": "a" })),
+            "not filled yet: nothing saved"
+        );
+        assert_eq!(
+            close_on_switch(&open, Some(&chat), false, Some(" \n ")),
+            Some(json!({ "id": "a" })),
+            "an emptied field saves nothing: the service refuses a blank edit"
+        );
+        assert_eq!(close_on_switch(&open, Some(&term), false, Some("x")), None);
+        assert_eq!(
+            close_on_switch(&open, Some(&chat), true, Some("x")),
+            None,
+            "Toolcrab"
+        );
+        assert_eq!(close_on_switch(&open, None, false, Some("x")), None);
+        let unknown = Review { app: None, ..open };
+        assert_eq!(close_on_switch(&unknown, Some(&chat), false, None), None);
+        assert_eq!(
+            review_args("a", Some("t"), Some(true)),
+            json!({ "id": "a", "text": "t", "send": true })
+        );
     }
 }

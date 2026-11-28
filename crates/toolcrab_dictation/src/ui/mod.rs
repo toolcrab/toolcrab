@@ -182,6 +182,8 @@ pub struct DictationModel {
     /// The end of the panel's dictation decoded so far and its draft after it, and where the
     /// draft starts in it (`panel::draft`, `panel::joined`).
     pub draft: Option<(SharedString, usize)>,
+    /// The dictation in review (`panel::reviewed`).
+    pub review: Option<panel::Reviewed>,
     /// The dictations of the list (`logic::listed`), taken again only when the service's
     /// `Snapshot::revision` changes.
     pub listed: Rc<Vec<Dictation>>,
@@ -228,6 +230,7 @@ impl DictationModel {
                 playing: None,
                 speaker: None,
                 draft: None,
+                review: None,
                 listed: Rc::default(),
                 items: Rc::default(),
                 tags: Rc::default(),
@@ -279,6 +282,7 @@ impl DictationModel {
                 })
             })
             .flatten();
+        let review = shared.read_snapshot(panel::reviewed).flatten();
         let revision = self.revision;
         let rows = shared
             .read_snapshot(|s| {
@@ -308,13 +312,14 @@ impl DictationModel {
             || self.model != state
             || self.mic != mic
             || self.draft != draft
+            || self.review != review
             || self.playing != playing
             || self.speaker != speaker
             || self.language_hint != language_hint
         {
             changed = true;
         }
-        self.language_hint = language_hint;
+        (self.language_hint, self.review) = (language_hint, review);
         (self.playing, self.speaker) = (playing, speaker);
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);

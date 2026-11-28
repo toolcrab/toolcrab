@@ -157,11 +157,11 @@ pub enum MainButton {
 pub fn main_button(phase: Phase, running: bool, steps: &[Step]) -> MainButton {
     match phase {
         Phase::Recording => MainButton::Stop,
-        Phase::Transcribing => MainButton::Transcribing,
-        Phase::Idle if !running => MainButton::Dictate {
+        Phase::Transcribing | Phase::Review { decoding: true } => MainButton::Transcribing,
+        Phase::Idle | Phase::Review { decoding: false } if !running => MainButton::Dictate {
             blocked: Some(Blocker::NotRunning),
         },
-        Phase::Idle => MainButton::Dictate {
+        Phase::Idle | Phase::Review { decoding: false } => MainButton::Dictate {
             blocked: steps
                 .iter()
                 .find(|step| step.required() && !step.done())
@@ -196,11 +196,13 @@ pub enum QuickButton {
 pub fn quick_button(phase: Phase, steps: &[Step]) -> QuickButton {
     match phase {
         Phase::Recording => QuickButton::Stop,
-        Phase::Transcribing => QuickButton::Transcribing,
-        Phase::Idle if steps.iter().any(|step| step.required() && !step.done()) => {
+        Phase::Transcribing | Phase::Review { decoding: true } => QuickButton::Transcribing,
+        Phase::Idle | Phase::Review { decoding: false }
+            if steps.iter().any(|step| step.required() && !step.done()) =>
+        {
             QuickButton::Setup
         }
-        Phase::Idle => QuickButton::Dictate,
+        Phase::Idle | Phase::Review { decoding: false } => QuickButton::Dictate,
     }
 }
 
@@ -1536,6 +1538,36 @@ mod tests {
                 MainButton::Transcribing
             );
         }
+    }
+
+    #[test]
+    fn a_review_shows_the_buttons_of_the_phase_it_is_in_without_a_review() {
+        let missing = [model(false), mic(false, false)];
+        for steps in [&[][..], &[model(true)][..], &missing[..]] {
+            for running in [false, true] {
+                assert_eq!(
+                    main_button(Phase::Review { decoding: true }, running, steps),
+                    main_button(Phase::Transcribing, running, steps)
+                );
+                assert_eq!(
+                    main_button(Phase::Review { decoding: false }, running, steps),
+                    main_button(Phase::Idle, running, steps),
+                    "a new start ends the review"
+                );
+            }
+            assert_eq!(
+                quick_button(Phase::Review { decoding: true }, steps),
+                QuickButton::Transcribing
+            );
+            assert_eq!(
+                quick_button(Phase::Review { decoding: false }, steps),
+                quick_button(Phase::Idle, steps)
+            );
+        }
+        assert_eq!(
+            quick_button(Phase::Review { decoding: false }, &missing),
+            QuickButton::Setup
+        );
     }
 
     fn chosen(codes: &[&str]) -> Vec<String> {
