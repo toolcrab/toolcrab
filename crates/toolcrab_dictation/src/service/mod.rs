@@ -999,6 +999,7 @@ impl DictationHandle {
     /// brought to the front, then the paste keys and, with `send`, an Enter follow
     /// (`ReviewState::Pasting`). The review ends once they are sent, or stays `Failed` with the
     /// text on the clipboard. Where `Review::can_paste` is false it copies and closes instead.
+    /// Refused with `Error::ActionRunning` while a text action works on it.
     pub fn review_paste(&self, id: &str, text: Option<&str>, send: bool) -> Result<(), Error> {
         self.call(|reply| Call::ReviewPaste(id.into(), text.map(Into::into), send, reply))
     }
@@ -1009,7 +1010,8 @@ impl DictationHandle {
     }
 
     /// Ends the review without pasting, also one whose paste is under way; `text`, when given,
-    /// is saved first. The dictation stays.
+    /// is saved first. The dictation stays; automatic actions at work on it are cancelled and
+    /// it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
     }
@@ -1712,6 +1714,9 @@ impl Controller {
                         );
                     }
                     self.end_review();
+                    if self.rewriting.as_ref().is_some_and(|r| r.is_on(&id)) {
+                        self.cancel_auto_actions();
+                    }
                 }
                 answer(reply, result)
             }

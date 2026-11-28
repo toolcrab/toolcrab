@@ -73,7 +73,9 @@ impl ReviewHotkey {
 }
 
 /// The dictation in review: from its stop until a paste lands, a copy, a close, the next start,
-/// its delete, a failed or empty transcription. Never kept across restarts of the service.
+/// its delete, a failed or empty transcription. With `AfterStop::Paste` or `PasteAndSend` only
+/// from the start of its automatic actions (`[dictation] auto_actions`) until they deliver it.
+/// Never kept across restarts of the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Review {
     /// The dictation; its text and state are in `Snapshot::dictations` (it may still be
@@ -179,6 +181,7 @@ impl Controller {
         send: bool,
     ) -> Result<(), Error> {
         self.in_review(id, false)?;
+        self.not_rewriting(id)?;
         let done = self
             .index(id)
             .is_some_and(|i| self.list[i].state == State::Done);

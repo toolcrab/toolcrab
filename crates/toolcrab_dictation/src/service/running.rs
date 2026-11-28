@@ -45,10 +45,12 @@ pub struct ActionFailure {
 pub(super) enum Then {
     /// The dictation is in review: it stays there.
     Stay,
-    /// Pasted as a stop pastes; after a failure or a cancel, shown in review instead.
+    /// In review (`ReviewState::Open`) while it runs, then pasted as a stop pastes and the
+    /// review ends; after a failure or a cancel the review stays. A review closed meanwhile
+    /// delivers nothing.
     Paste,
-    /// As `Paste`, with an Enter after; with `send_preview`, shown as `ReviewState::Sending`
-    /// first.
+    /// As `Paste`, with an Enter after; with `send_preview`, the review turns
+    /// `ReviewState::Sending` first.
     Send,
 }
 
@@ -161,9 +163,10 @@ impl Controller {
         Ok(())
     }
 
-    /// Starts the automatic actions on `id`, which was just transcribed; false, and nothing
-    /// runs, when none applies: the setting lists none the chosen model is offered, the
-    /// language model is not ready, or another action runs.
+    /// Starts the automatic actions on `id`, which was just transcribed, opening its review
+    /// unless `then` is `Stay`; false, and nothing runs, when none applies: the setting lists
+    /// none the chosen model is offered, the language model is not ready, or another action
+    /// runs.
     pub(super) fn auto_actions(&mut self, id: &str, then: Then) -> bool {
         let model = self.settings.text_model();
         let mut chain: VecDeque<String> = self
@@ -181,6 +184,9 @@ impl Controller {
             return false;
         };
         self.action_failure = None;
+        if then != Then::Stay {
+            self.open_review(id, ReviewState::Open);
+        }
         self.rewrite_step(id.into(), first, chain, Some(then));
         true
     }
@@ -196,14 +202,22 @@ impl Controller {
 
     /// An automatic chain on `id` ended, `done` when every step gave its text.
     fn auto_ended(&mut self, id: &str, then: Option<Then>, done: bool) {
+        let shown = self.review.as_ref().is_some_and(|r| r.id == id);
         match then {
             None | Some(Then::Stay) => {}
-            Some(Then::Paste) if done => self.hand_over(id, false),
+            Some(Then::Paste | Then::Send) if !shown => {}
+            Some(Then::Paste) if done => {
+                self.end_review();
+                self.hand_over(id, false);
+            }
             Some(Then::Send) if done && self.settings.send_preview => {
                 let until_ms = self.clock.now_ms() + SEND_PREVIEW_MS;
                 self.open_review(id, ReviewState::Sending { until_ms });
             }
-            Some(Then::Send) if done => self.hand_over(id, true),
+            Some(Then::Send) if done => {
+                self.end_review();
+                self.hand_over(id, true);
+            }
             Some(Then::Paste | Then::Send) => self.open_review(id, ReviewState::Open),
         }
     }

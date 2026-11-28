@@ -306,9 +306,9 @@ fn without_the_preview_the_result_is_sent_at_once() {
     case.handle.shutdown();
 }
 
-#[test]
-fn a_new_recording_cancels_the_chain_and_the_earlier_dictation_keeps_its_text() {
-    let rig = rig("auto-new-recording");
+/// A rig as `run`'s whose chain, after `settings`, waits in its second step, the first done.
+fn waiting(name: &str, settings: DictationSettings) -> Case {
+    let rig = rig(name);
     rig.install();
     *lock(&rig.outlet.frontmost) = Some(term());
     *lock(&rig.outlet.can_paste) = true;
@@ -316,29 +316,152 @@ fn a_new_recording_cancels_the_chain_and_the_earlier_dictation_keeps_its_text() 
     lock(&rig.rewrite.answers).push_back(Answer::text("Step one."));
     lock(&rig.rewrite.answers).push_back(Answer {
         steps: vec![Step::Until(60_000)],
-        end: Ok("never".into()),
+        end: Ok("Never shown.".into()),
     });
-    let settings = with(AfterStop::Paste, &CHAIN);
     let handle = rig.start_with(settings.clone());
-    let first = rig.dictate(&handle, &one(1));
+    let id = rig.dictate(&handle, &one(1));
     wait_for("the second step", || {
         rig.rewrite.waiting.load(Ordering::SeqCst)
     });
-    let next = handle.start_recording().unwrap();
-    wait_for("the chain's end", || handle.snapshot().action.is_none());
-    rig.clock.advance(PASTE_DELAY_MS * 3);
-    handle.apply_settings(settings).unwrap();
-    assert_eq!(find(&handle, &first).text, "Step one.");
-    assert_eq!(find(&handle, &first).versions.len(), 1);
-    let snapshot = handle.snapshot();
-    assert_eq!(snapshot.review, None, "not shown either");
-    assert_eq!(snapshot.action_failure, None);
-    assert!(
-        rig.outlet.calls().is_empty(),
-        "the earlier one is not pasted"
-    );
-    assert_eq!(snapshot.recording, Some(next));
-    handle.shutdown();
+    Case {
+        rig,
+        handle,
+        settings,
+        id,
+    }
+}
+
+const PASTE_MODES: [AfterStop; 2] = [AfterStop::Paste, AfterStop::PasteAndSend];
+
+/// Long enough for any paste, preview and Enter that would follow.
+const ALL_DELAYS: u64 = PASTE_DELAY_MS + SEND_PREVIEW_MS + SEND_DELAY_MS;
+
+#[test]
+fn in_the_paste_modes_the_chain_runs_in_an_open_review() {
+    for after in PASTE_MODES {
+        let case = waiting(&format!("auto-shown-{after:?}"), with(after, &CHAIN));
+        let snapshot = case.handle.snapshot();
+        let review = snapshot.review.expect("shown while it runs");
+        assert_eq!(review.id, case.id, "{after:?}");
+        assert_eq!(review.app, Some(term()));
+        assert!(review.can_paste);
+        assert_eq!(review.state, ReviewState::Open);
+        let running = snapshot.action.expect("at work");
+        assert_eq!(
+            (running.id.as_str(), running.action.as_str()),
+            (case.id.as_str(), SUMMARIZE)
+        );
+        assert_eq!(running.chain_left, 0);
+        assert_eq!(case.text(), "Step one.", "the first step is in");
+        assert_eq!(
+            case.handle.review_paste(&case.id, None, false),
+            Err(Error::ActionRunning),
+            "{after:?}: no paste while it runs"
+        );
+        case.tick(ALL_DELAYS);
+        assert!(case.rig.outlet.calls().is_empty(), "{after:?}");
+        assert_eq!(case.state(), Some(ReviewState::Open));
+        case.handle.shutdown();
+    }
+}
+
+#[test]
+fn closing_the_review_cancels_the_chain_and_pastes_nothing() {
+    for cancel_first in [false, true] {
+        for after in PASTE_MODES {
+            let name = format!("auto-close-{after:?}-{cancel_first}");
+            let case = waiting(&name, with(after, &CHAIN));
+            // The panel's close sends a cancel first (`close_commands`); a command may not.
+            if cancel_first {
+                assert!(case.handle.action_cancel().unwrap());
+            }
+            case.handle.review_close(&case.id, None).unwrap();
+            wait_for("the chain's end", || {
+                case.handle.snapshot().action.is_none()
+            });
+            case.tick(ALL_DELAYS);
+            let snapshot = case.handle.snapshot();
+            assert_eq!(snapshot.review, None, "{name}: not shown again");
+            assert_eq!(snapshot.action_failure, None, "{name}");
+            assert!(case.rig.outlet.calls().is_empty(), "{name}");
+            let d = find(&case.handle, &case.id);
+            assert_eq!(d.text, "Step one.", "{name}: the text it had");
+            assert_eq!(d.versions.len(), 1);
+            case.handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_copy_during_the_chain_ends_the_review_and_the_chain_pastes_nothing() {
+    for after in PASTE_MODES {
+        let case = waiting(&format!("auto-copy-{after:?}"), with(after, &CHAIN));
+        case.handle.review_copy(&case.id, None).unwrap();
+        assert_eq!(case.state(), None);
+        case.tick(60_000);
+        wait_for("the chain's end", || {
+            case.handle.snapshot().action.is_none()
+        });
+        assert_eq!(case.text(), "Never shown.", "the step still ends");
+        case.tick(ALL_DELAYS);
+        assert_eq!(case.state(), None, "{after:?}: not shown again");
+        assert_eq!(
+            case.rig.outlet.calls(),
+            [Out::Copy("Step one.".into())],
+            "{after:?}: the copy only"
+        );
+        case.handle.shutdown();
+    }
+}
+
+#[test]
+fn nothing_to_run_pastes_as_today_without_a_review() {
+    for after in PASTE_MODES {
+        let case = run(
+            &format!("auto-empty-{after:?}"),
+            with(after, &[]),
+            Outcome::Done,
+        );
+        assert_eq!(case.state(), None, "{after:?}");
+        assert!(lock(&case.rig.rewrite.calls).is_empty());
+        case.tick(PASTE_DELAY_MS);
+        case.tick(SEND_DELAY_MS);
+        let mut want = vec![Out::Copy("w1.".into()), Out::Paste];
+        if after == AfterStop::PasteAndSend {
+            want.push(Out::Enter);
+        }
+        assert_eq!(case.rig.outlet.calls(), want, "{after:?}");
+        assert_eq!(case.state(), None);
+        case.handle.shutdown();
+    }
+}
+
+#[test]
+fn a_new_recording_cancels_the_chain_and_the_earlier_dictation_keeps_its_text() {
+    for after in PASTE_MODES {
+        let case = waiting(
+            &format!("auto-new-recording-{after:?}"),
+            with(after, &CHAIN),
+        );
+        assert!(case.state().is_some(), "{after:?}: shown before");
+        let next = case.handle.start_recording().unwrap();
+        wait_for("the chain's end", || {
+            case.handle.snapshot().action.is_none()
+        });
+        case.tick(ALL_DELAYS);
+        let first = find(&case.handle, &case.id);
+        assert_eq!(first.text, "Step one.");
+        assert_eq!(first.versions.len(), 1);
+        let snapshot = case.handle.snapshot();
+        assert_eq!(snapshot.review, None, "{after:?}: not shown either");
+        assert_eq!(snapshot.action_failure, None);
+        assert!(
+            case.rig.outlet.calls().is_empty(),
+            "{after:?}: the earlier one is not pasted"
+        );
+        assert_eq!(snapshot.recording, Some(next));
+        case.handle.shutdown();
+    }
 }
 
 #[test]

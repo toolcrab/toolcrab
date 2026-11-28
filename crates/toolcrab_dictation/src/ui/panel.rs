@@ -3451,8 +3451,8 @@ mod tests {
             chain_left: 1,
             cancelling: false,
         };
-        // A chain in review (`AfterStop::Review`) and one held from a countdown; with paste and
-        // paste-and-send there is no review until the chain ends.
+        // `Open`: a chain after Stop in every mode (with paste and paste-and-send the service
+        // opens the review for it); `Sending`: one run from a held countdown.
         for state in [ReviewState::Open, sending(5)] {
             let mut snapshot = in_review(State::Done, true);
             snapshot.review.as_mut().unwrap().state = state.clone();
@@ -3475,13 +3475,96 @@ mod tests {
                 "{state:?}"
             );
         }
-        let mut no_review = in_review(State::Done, false);
-        no_review.action = Some(running);
+    }
+
+    #[test]
+    fn the_automatic_chain_of_a_paste_shows_the_action_at_work_and_takes_no_paste() {
+        let mut snapshot = in_review(State::Done, true);
+        snapshot.action = Some(Running {
+            id: "a".into(),
+            action: "clean_up".into(),
+            partial: String::new(),
+            chain_left: 1,
+            cancelling: false,
+        });
+        let phase = phase(&snapshot);
+        assert_eq!(phase, Phase::Review { decoding: false });
+        let (term, chat) = (AppId::bundle("term"), AppId::bundle("chat"));
+        for (front, active) in [(&term, false), (&chat, false), (&term, true)] {
+            assert!(panel_visible(phase, Some(&term), Some(front), active));
+        }
+        let reviewed = super::reviewed(&snapshot).unwrap();
         assert_eq!(
-            phase(&no_review),
-            Phase::Idle,
-            "paste modes: the panel is down"
+            shape(phase, Some(&reviewed), false, Above::NOTHING),
+            Shape::Review {
+                tall: false,
+                lines: 0
+            },
+            "no line over the buttons while it runs"
         );
-        assert_eq!(super::reviewed(&no_review), None);
+        assert!(matches!(
+            panel_actions::left(&reviewed.actions, Some("the words"), false, 3),
+            panel_actions::Left::Running {
+                cancelling: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            panel_actions::field_shows(&reviewed.actions),
+            panel_actions::FieldShows::Waiting
+        );
+        for sends in [false, true] {
+            let buttons = review_buttons(&reviewed.review, Some("the words"), sends)
+                .acting(reviewed.actions.acting());
+            assert!(!buttons.enabled && buttons.pasting.is_none() && !buttons.sending);
+        }
+        for hotkey in [ReviewHotkey::Paste, ReviewHotkey::PasteAndSend] {
+            for sends in [false, true] {
+                assert_eq!(
+                    press(phase, Some(&reviewed), Some("the words"), hotkey, sends),
+                    Press::Ignore,
+                    "{hotkey:?} {sends}"
+                );
+            }
+        }
+        assert_eq!(
+            press(
+                phase,
+                Some(&reviewed),
+                Some("the words"),
+                ReviewHotkey::NewDictation,
+                true
+            ),
+            Press::Toggle,
+            "a new dictation cancels the chain"
+        );
+        let names: Vec<_> = panel_actions::close_commands("a", Some("the words"), true)
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                panel_actions::cancel_command().name,
+                REVIEW_CLOSE.to_string()
+            ]
+        );
+        let answer = Running {
+            partial: "The wor".into(),
+            ..snapshot.action.clone().unwrap()
+        };
+        snapshot.action = Some(answer);
+        let reviewed = super::reviewed(&snapshot).unwrap();
+        assert_eq!(
+            panel_actions::field_shows(&reviewed.actions),
+            panel_actions::FieldShows::Answer("The wor".into())
+        );
+        let mut none = in_review(State::Done, false);
+        none.action = snapshot.action.clone();
+        assert_eq!(
+            super::phase(&none),
+            Phase::Idle,
+            "an action outside review shows nothing"
+        );
     }
 }
