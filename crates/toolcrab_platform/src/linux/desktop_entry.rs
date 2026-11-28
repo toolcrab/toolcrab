@@ -99,6 +99,8 @@ mod tests {
         }
     }
 
+    // XDG and Linux paths are Unix paths: `/…` is absolute and `/`-joined only there.
+    #[cfg(unix)]
     #[test]
     fn the_data_home_is_xdg_data_home_only_when_it_is_an_absolute_path() {
         let home = [("HOME", "/home/ann")];
