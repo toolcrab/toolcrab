@@ -479,6 +479,9 @@ pub struct Snapshot {
     pub dictations: Vec<Dictation>,
     /// The id of the dictation that records.
     pub recording: Option<String>,
+    /// It started with Toolcrab itself in front, so there is nothing to paste it into
+    /// (`review::ending`).
+    pub recording_in_toolcrab: bool,
     /// A draft of the recording's words after its text so far, replaced by their chunk; empty
     /// without one.
     pub preview: String,
@@ -885,6 +888,7 @@ impl DictationHandle {
             send_at: None,
             review: None,
             review_step: None,
+            closed_early: Vec::new(),
             rewriter,
             saved_actions: SavedActions::default(),
             rewriting: None,
@@ -1299,6 +1303,8 @@ struct Recording {
     /// A draft ended with a voice command at this sample: the next job takes every chunk up to
     /// it as final.
     cut_at: Option<u32>,
+    /// `Snapshot::recording_in_toolcrab`.
+    in_toolcrab: bool,
 }
 
 /// Where the next job of dictation `id` goes on from, from its last job's `Report::Done`.
@@ -1418,6 +1424,8 @@ struct Controller {
     review: Option<Review>,
     /// The next step of a paste from review and when it is due.
     review_step: Option<(u64, ReviewStep)>,
+    /// Dictations whose review was closed before their text was done: never delivered.
+    closed_early: Vec<String>,
     rewriter: Arc<dyn Rewriter>,
     saved_actions: SavedActions,
     rewriting: Option<Rewriting>,
@@ -1475,6 +1483,7 @@ impl Controller {
         Snapshot {
             dictations: self.list.iter().rev().cloned().collect(),
             recording: self.recording.as_ref().map(|r| r.id.clone()),
+            recording_in_toolcrab: self.recording.as_ref().is_some_and(|r| r.in_toolcrab),
             preview: self
                 .recording
                 .as_ref()
@@ -1714,6 +1723,12 @@ impl Controller {
                         );
                     }
                     self.end_review();
+                    let done = self
+                        .index(&id)
+                        .is_some_and(|i| self.list[i].state == State::Done);
+                    if !done {
+                        self.closed_early.push(id.clone());
+                    }
                     if self.rewriting.as_ref().is_some_and(|r| r.is_on(&id)) {
                         self.cancel_auto_actions();
                     }
@@ -1868,7 +1883,9 @@ impl Controller {
         // The microphone would hear it.
         self.stop_playback();
         let now = self.clock.now_ms();
-        let app = self.outlet.frontmost();
+        // Toolcrab is no app to paste into; macOS names it as the front app, Windows does not.
+        let in_toolcrab = self.outlet.toolcrab_active();
+        let app = self.outlet.frontmost().filter(|_| !in_toolcrab);
         let mut tries = 0;
         let d = loop {
             let id = store::new_id(now, (self.random)());
@@ -1920,6 +1937,7 @@ impl Controller {
             drafts: self.new_drafts(),
             preview: String::new(),
             cut_at: None,
+            in_toolcrab,
         });
         if self.model == ModelState::Ready
             && let Some(worker) = &self.worker
@@ -1958,6 +1976,7 @@ impl Controller {
     }
 
     fn stop(&mut self) -> Result<String, Error> {
+        let in_toolcrab = self.recording.as_ref().is_some_and(|r| r.in_toolcrab);
         let (id, samples) = self.end_recording().ok_or(Error::NotRecording)?;
         let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
         let waiting = self.waiting();
@@ -1977,7 +1996,7 @@ impl Controller {
         if waiting.is_none() {
             self.queue.push_back(id.clone());
         }
-        if self.settings.after_stop() == AfterStop::Review {
+        if review::ending(self.settings.after_stop(), in_toolcrab) == AfterStop::Review {
             self.open_review(&id, ReviewState::Open);
         }
         self.dispatch();
@@ -3042,6 +3061,10 @@ impl Controller {
 
     /// Hands the text of a dictation that just became Done to the outlet, or says why not.
     fn deliver(&mut self, id: &str) {
+        if let Some(i) = self.closed_early.iter().position(|c| c == id) {
+            self.closed_early.swap_remove(i);
+            return;
+        }
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {
             return;
         };

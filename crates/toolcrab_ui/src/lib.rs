@@ -581,7 +581,8 @@ gpui_kit_assets::icon_assets!(
         Pencil,
         SquarePen,
         ClipboardPaste,
-        SendHorizontal
+        SendHorizontal,
+        WandSparkles
     ]
 );
 

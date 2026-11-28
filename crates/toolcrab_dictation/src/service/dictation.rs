@@ -168,7 +168,7 @@ pub struct Dictation {
     pub edited_at: Option<u64>,
     /// The id of the model that decoded it, from its first `take`.
     pub model: Option<String>,
-    /// The app in front at the start; `None` when unknown.
+    /// The app in front at the start; `None` when unknown or when it was Toolcrab itself.
     pub app: Option<AppId>,
     /// The ids of its tags (`tags::Tag::id`), each once, in the order they were added.
     #[serde(default)]

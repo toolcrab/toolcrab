@@ -1,7 +1,8 @@
 //! The text action rows of the settings page: "Run after stopping", one switch per action the
 //! chosen text model is offered, which writes `[dictation] auto_actions`; and the list of the
 //! actions, each with "Edit", which opens its form under its line (a name for the user's own,
-//! the instruction for every one), then "Add action" with the same form empty. The pure
+//! the instruction for every one), then "Add action" with the same form empty. The panel's
+//! button of the automatic actions (`auto_menu`, `auto_label`) writes the same setting. The pure
 //! decisions come first, the drawing after.
 
 use gpui::prelude::FluentBuilder;
@@ -24,7 +25,7 @@ use super::contract::{DictationUi, dictation_settings};
 use super::panel_actions::{Label, Named, label};
 use crate::commands::{ACTION_ADD, ACTION_REMOVE, ACTION_RESET, ACTION_UPDATE, action_refusal};
 use crate::service::actions::{self, AS_PROMPT, CLEAN_UP, MAX_OWN, SUMMARIZE};
-use crate::service::{Action, ActionError};
+use crate::service::{Action, ActionError, RewriterState};
 
 /// In the order the service lists them.
 const BUILTIN_IDS: [&str; 3] = [CLEAN_UP, AS_PROMPT, SUMMARIZE];
@@ -63,6 +64,71 @@ pub fn auto_switches<'a>(offered: &'a [Action], chosen: &[String]) -> Vec<(&'a A
         .iter()
         .map(|action| (action, chosen.contains(&action.id)))
         .collect()
+}
+
+/// The panel's menu of the automatic actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoMenu<'a> {
+    /// The text model is ready yet offers no action: nothing to switch, no button.
+    Hidden,
+    /// Without the text model: one item that leads to its download.
+    GetModel,
+    /// A check item per action (`auto_switches`).
+    Switches(Vec<(&'a Action, bool)>),
+}
+
+/// The menu for `rewriter`, the actions `offered` and the setting `chosen`.
+pub fn auto_menu<'a>(
+    rewriter: RewriterState,
+    offered: &'a [Action],
+    chosen: &[String],
+) -> AutoMenu<'a> {
+    match rewriter {
+        RewriterState::Absent => AutoMenu::GetModel,
+        RewriterState::Ready if offered.is_empty() => AutoMenu::Hidden,
+        RewriterState::Ready => AutoMenu::Switches(auto_switches(offered, chosen)),
+    }
+}
+
+/// What the panel's button of the automatic actions says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoLabel<'a> {
+    /// Nothing runs after Stop.
+    Off,
+    /// `first` runs first, `more` others after it.
+    On { first: &'a Action, more: usize },
+}
+
+/// The label for `menu`: by the switched-on actions in the order shown, the order they run in;
+/// an id the setting holds that no offered action has runs nothing, so it counts for nothing.
+pub fn auto_label<'a>(menu: &AutoMenu<'a>) -> AutoLabel<'a> {
+    let AutoMenu::Switches(switches) = menu else {
+        return AutoLabel::Off;
+    };
+    let mut on = switches
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(action, _)| *action);
+    match on.next() {
+        Some(first) => AutoLabel::On {
+            first,
+            more: on.count(),
+        },
+        None => AutoLabel::Off,
+    }
+}
+
+/// The words of `label` in `locale`: "Auto action", "Clean up", "Clean up +2".
+pub fn auto_text(locale: &str, label: AutoLabel) -> String {
+    match label {
+        AutoLabel::Off => text_in(locale, key!("dictation.panel.auto_none"), &[]),
+        AutoLabel::On { first, more: 0 } => shown_name(locale, first),
+        AutoLabel::On { first, more } => text_in(
+            locale,
+            key!("dictation.panel.auto_more"),
+            &[("action", &shown_name(locale, first)), ("count", &more)],
+        ),
+    }
 }
 
 /// The list to store when the switch of `id` turns `on`: the switched-on ids in the order
@@ -238,7 +304,7 @@ fn save_command(save: Save) -> Option<Command> {
 }
 
 /// The actions as the service offers them now.
-fn offered(cx: &App) -> Vec<Action> {
+pub(super) fn offered(cx: &App) -> Vec<Action> {
     cx.try_global::<DictationUi>()
         .map(|ui| ui.0.read(cx).actions.to_vec())
         .unwrap_or_default()
@@ -259,11 +325,7 @@ pub fn render_auto(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElemen
                     Switch::new(("dictation-auto-action", i))
                         .small()
                         .checked(on)
-                        .on_click(move |on, _, cx| {
-                            let chosen = dictation_settings(cx).auto_actions;
-                            let list = auto_actions_after(&offered(cx), &chosen, &id, *on);
-                            host::store("dictation.auto_actions", json!(list), cx);
-                        }),
+                        .on_click(move |on, _, cx| switch_auto(&id, *on, cx)),
                 )
                 .into_any_element()
         })
@@ -273,6 +335,13 @@ pub fn render_auto(_: &RenderOptions, _: &mut Window, cx: &mut App) -> AnyElemen
         .gap_1()
         .children(boxed(lines, "dictation-auto-action-list", cx))
         .into_any_element()
+}
+
+/// Turns the automatic run of action `id` on or off, as Settings and the panel do.
+pub(super) fn switch_auto(id: &str, on: bool, cx: &mut App) {
+    let chosen = dictation_settings(cx).auto_actions;
+    let list = auto_actions_after(&offered(cx), &chosen, id, on);
+    host::store("dictation.auto_actions", json!(list), cx);
 }
 
 /// One line of a list: `name` taking the room, the controls added after it at the edge.
@@ -731,6 +800,86 @@ mod tests {
         );
     }
 
+    /// The label of `menu` as (first id, others); `None` for `AutoLabel::Off`.
+    fn label_of(menu: &AutoMenu) -> Option<(String, usize)> {
+        match auto_label(menu) {
+            AutoLabel::Off => None,
+            AutoLabel::On { first, more } => Some((first.id.clone(), more)),
+        }
+    }
+
+    #[test]
+    fn the_panel_menu_offers_the_download_without_the_model_and_nothing_without_actions() {
+        let list = offered(false, 1);
+        let chosen = ids(&["clean_up"]);
+        assert_eq!(
+            auto_menu(RewriterState::Absent, &list, &chosen),
+            AutoMenu::GetModel
+        );
+        assert_eq!(
+            auto_menu(RewriterState::Absent, &[], &[]),
+            AutoMenu::GetModel,
+            "the download leads to the actions"
+        );
+        assert_eq!(
+            auto_menu(RewriterState::Ready, &[], &chosen),
+            AutoMenu::Hidden
+        );
+        assert_eq!(
+            auto_menu(RewriterState::Ready, &list, &chosen),
+            AutoMenu::Switches(auto_switches(&list, &chosen)),
+            "the same switches as Settings"
+        );
+        assert_eq!(
+            label_of(&auto_menu(RewriterState::Absent, &list, &chosen)),
+            None,
+            "nothing runs without the model"
+        );
+        assert_eq!(label_of(&AutoMenu::Hidden), None);
+    }
+
+    #[test]
+    fn the_panel_label_names_the_first_action_on_and_counts_the_others() {
+        let list = offered(false, 3);
+        let label =
+            |chosen: &[&str]| label_of(&auto_menu(RewriterState::Ready, &list, &ids(chosen)));
+        assert_eq!(label(&[]), None);
+        assert_eq!(label(&["summarize"]), Some(("summarize".into(), 0)));
+        assert_eq!(
+            label(&["clean_up", "summarize"]),
+            Some(("clean_up".into(), 1))
+        );
+        assert_eq!(
+            label(&["a0002", "as_prompt"]),
+            Some(("as_prompt".into(), 1)),
+            "named in the order shown, built-ins first"
+        );
+        assert_eq!(
+            label(&["clean_up", "as_prompt", "summarize", "a0000", "a0002"]),
+            Some(("clean_up".into(), 4))
+        );
+        assert_eq!(
+            label(&["a0009"]),
+            None,
+            "an action deleted since runs nothing"
+        );
+        assert_eq!(
+            label(&["a0009", "a0001"]),
+            Some(("a0001".into(), 0)),
+            "a deleted one is not counted"
+        );
+        let small = offered(true, 0);
+        assert_eq!(
+            label_of(&auto_menu(
+                RewriterState::Ready,
+                &small,
+                &ids(&["as_prompt", "summarize"])
+            )),
+            Some(("summarize".into(), 0)),
+            "a built-in the model is not offered does not run"
+        );
+    }
+
     #[test]
     fn stale_ids_are_dropped_and_a_built_in_the_model_lacks_keeps_its_place() {
         let list = offered(false, 1);
@@ -1018,5 +1167,34 @@ mod tests {
         assert_eq!(shown_name("uk", &clean), "Почистити");
         assert_eq!(shown_name("en", &clean), "Clean up");
         assert_eq!(shown_name("uk", &own("a0000", "Моя")), "Моя");
+    }
+
+    #[test]
+    fn the_panel_label_reads_neutral_one_name_or_a_name_and_the_count_of_the_rest() {
+        let list = offered(false, 3);
+        let text = |locale: &str, chosen: &[&str]| {
+            let menu = auto_menu(RewriterState::Ready, &list, &ids(chosen));
+            auto_text(locale, auto_label(&menu))
+        };
+        assert_eq!(text("en", &[]), "Auto action");
+        assert_eq!(text("en", &["clean_up"]), "Clean up");
+        assert_eq!(text("en", &["clean_up", "a0001"]), "Clean up +1");
+        assert_eq!(
+            text(
+                "en",
+                &["clean_up", "as_prompt", "summarize", "a0000", "a0001"]
+            ),
+            "Clean up +4"
+        );
+        assert_eq!(
+            text("en", &["a0002"]),
+            "Mine 2",
+            "the user's own by its name"
+        );
+        assert_eq!(text("en", &["a0009"]), "Auto action", "a deleted one");
+        assert_eq!(text("uk", &["clean_up", "summarize"]), "Почистити +1");
+        assert_eq!(text("uk", &[]), "Автодія");
+        let absent = auto_menu(RewriterState::Absent, &list, &ids(&["clean_up"]));
+        assert_eq!(auto_text("en", auto_label(&absent)), "Auto action");
     }
 }

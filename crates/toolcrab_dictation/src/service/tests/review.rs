@@ -53,6 +53,7 @@ fn tick(rig: &Rig, handle: &DictationHandle, ms: u64) {
 
 /// A dictation in review, done, with the user in Toolcrab's panel and a third app noted.
 fn in_review(rig: &Rig, handle: &DictationHandle, piece: u32) -> String {
+    *lock(&rig.outlet.toolcrab_active) = false;
     let id = rig.dictate(handle, &one(piece));
     wait_state(handle, &id, State::Done);
     *lock(&rig.outlet.toolcrab_active) = true;
@@ -487,4 +488,109 @@ fn a_second_paste_while_one_is_under_way_is_refused_and_the_text_goes_in_once() 
         ]
     );
     handle.shutdown();
+}
+
+/// A rig with Toolcrab itself in front (its main window, as macOS names it), started with
+/// `after`.
+fn in_toolcrab(name: &str, after: AfterStop) -> (Rig, DictationHandle) {
+    let (rig, handle) = started(name, after);
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("dev.toolcrab"));
+    *lock(&rig.outlet.toolcrab_active) = true;
+    (rig, handle)
+}
+
+#[test]
+fn a_dictation_started_in_toolcrab_stays_in_review_without_paste_in_every_mode() {
+    for after in AfterStop::ALL {
+        let (rig, handle) = in_toolcrab(&format!("review-home-{}", after.as_config()), after);
+        let id = handle.start_recording().unwrap();
+        assert!(handle.snapshot().recording_in_toolcrab, "{after:?}");
+        let speech = one(1);
+        rig.record(&id, &speech, speech.len());
+        handle.stop().unwrap();
+        assert!(!handle.snapshot().recording_in_toolcrab);
+        assert_eq!(
+            review(&handle),
+            Some(Review {
+                id: id.clone(),
+                app: None,
+                can_paste: false,
+                state: ReviewState::Open,
+            }),
+            "{after:?}: Toolcrab is no app to paste into"
+        );
+        assert_eq!(find(&handle, &id).app, None);
+        wait_state(&handle, &id, State::Done);
+        tick(&rig, &handle, PASTE_DELAY_MS + SEND_DELAY_MS * 3);
+        assert!(rig.outlet.calls().is_empty(), "{after:?}: nothing copied");
+        assert!(rig.glances.notices().is_empty(), "{after:?}");
+        assert_eq!(state(&handle), Some(ReviewState::Open), "{after:?}");
+
+        handle.review_close(&id, Some("Mine, kept.")).unwrap();
+        assert_eq!(review(&handle), None);
+        assert_eq!(
+            find(&handle, &id).text,
+            "Mine, kept.",
+            "{after:?}: the edit is saved"
+        );
+        assert!(
+            rig.outlet.calls().is_empty(),
+            "{after:?}: a close copies nothing"
+        );
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_dictation_started_in_another_app_with_toolcrab_in_the_back_pastes_as_set() {
+    let (rig, handle) = started("review-away", AfterStop::Paste);
+    let id = handle.start_recording().unwrap();
+    assert!(!handle.snapshot().recording_in_toolcrab);
+    let speech = one(1);
+    rig.record(&id, &speech, speech.len());
+    handle.stop().unwrap();
+    assert_eq!(review(&handle), None);
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(find(&handle, &id).app, Some(term()));
+    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_review_closed_before_its_text_delivers_nothing_once_the_text_comes() {
+    for (name, after, home) in [
+        ("review-early-home", AfterStop::Paste, true),
+        ("review-early-set", AfterStop::Review, false),
+    ] {
+        let (rig, handle) = if home {
+            in_toolcrab(name, after)
+        } else {
+            started(name, after)
+        };
+        *lock(&rig.engines.hold) = Some(1);
+        let id = rig.dictate(&handle, &one(1));
+        wait_for("the decode", || rig.engines.held.load(Ordering::SeqCst) > 0);
+        handle.review_close(&id, Some("too early")).unwrap();
+        *lock(&rig.engines.hold) = None;
+        wait_state(&handle, &id, State::Done);
+        tick(&rig, &handle, PASTE_DELAY_MS * 3);
+        assert_eq!(
+            find(&handle, &id).text,
+            "w1.",
+            "{name}: no text to edit yet"
+        );
+        assert!(
+            rig.outlet.calls().is_empty(),
+            "{name}: not copied, not pasted"
+        );
+        assert!(rig.glances.notices().is_empty(), "{name}");
+
+        let next = rig.dictate(&handle, &one(2));
+        wait_state(&handle, &next, State::Done);
+        assert!(
+            review(&handle).is_some(),
+            "{name}: only the closed one was held back"
+        );
+        handle.shutdown();
+    }
 }

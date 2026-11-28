@@ -41,6 +41,17 @@ impl AfterStop {
     }
 }
 
+/// What the stop of a dictation does by `after`: one started with Toolcrab itself in front
+/// (`Snapshot::recording_in_toolcrab`) has nothing to paste into and is kept in review. Its
+/// automatic actions still run there.
+pub fn ending(after: AfterStop, in_toolcrab: bool) -> AfterStop {
+    if in_toolcrab {
+        AfterStop::Review
+    } else {
+        after
+    }
+}
+
 /// What the dictation hotkey does while a review's text is ready (`[dictation] review_hotkey`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ReviewHotkey {
@@ -84,8 +95,8 @@ pub struct Review {
     /// The app in front at its start (`Dictation::app`); `None` when unknown.
     pub app: Option<AppId>,
     /// Paste and paste-and-send are offered: this session sends the paste keys and brings
-    /// another app to the front, and `app` is known. False (Wayland, an unknown app): copy only,
-    /// and a paste call copies and closes.
+    /// another app to the front, and `app` is known. False (Wayland, an unknown app, a dictation
+    /// started in Toolcrab): copy only, and a paste call copies and closes.
     pub can_paste: bool,
     pub state: ReviewState,
 }
@@ -371,6 +382,14 @@ mod tests {
         assert_eq!(ReviewHotkey::default(), ReviewHotkey::Paste);
         assert_eq!(ReviewHotkey::from_config("review"), None);
         assert_eq!(ReviewHotkey::from_config("New_dictation"), None);
+    }
+
+    #[test]
+    fn a_dictation_started_in_toolcrab_ends_in_review_whatever_the_setting() {
+        for after in AfterStop::ALL {
+            assert_eq!(ending(after, true), AfterStop::Review, "{after:?}");
+            assert_eq!(ending(after, false), after, "{after:?}: the setting holds");
+        }
     }
 
     #[test]

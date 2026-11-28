@@ -1090,13 +1090,18 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     assert_eq!(rig.outlet.calls()[1], Out::Paste);
     assert!(rig.glances.notices().is_empty(), "a paste says nothing");
 
+    // The user went to Toolcrab after the start: there was an app to paste into.
+    let copied = handle.start_recording().unwrap();
     *lock(&rig.outlet.toolcrab_active) = true;
-    let copied = rig.dictate(&handle, &one(2));
+    let speech = one(2);
+    rig.record(&copied, &speech, speech.len());
+    handle.stop().unwrap();
     wait_state(&handle, &copied, State::Done);
     wait_for("the notice", || rig.glances.notices() == [COPIED]);
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     assert_eq!(rig.outlet.calls()[2..], [Out::Copy("w2.".into())]);
+    *lock(&rig.outlet.toolcrab_active) = false;
 
     handle
         .apply_settings(DictationSettings {
@@ -1128,7 +1133,6 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
         Err(Error::Failed("the fake outlet fails".into()))
     );
     *lock(&rig.outlet.failing) = false;
-    *lock(&rig.outlet.toolcrab_active) = false;
     handle.copy(&kept).unwrap();
     handle.paste(&failing).unwrap();
     rig.clock.advance(PASTE_DELAY_MS);
@@ -2684,8 +2688,12 @@ fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does
     assert!(labels(&handle, &failed).is_empty(), "the paste failed");
     *lock(&rig.outlet.failing) = false;
 
+    // The user went to Toolcrab after the start: there was an app to paste into.
+    let copied = handle.start_recording().unwrap();
     *lock(&rig.outlet.toolcrab_active) = true;
-    let copied = rig.dictate(&handle, &one(3));
+    let speech = one(3);
+    rig.record(&copied, &speech, speech.len());
+    handle.stop().unwrap();
     wait_state(&handle, &copied, State::Done);
     wait_for("the notice", || {
         rig.glances.notices() == [PASTE_FAILED, COPIED]
