@@ -8,6 +8,7 @@
 //! download, and publishes a `Snapshot` after each change. Everything from outside comes in
 //! through `Deps`.
 
+pub mod actions;
 pub mod builtin;
 pub mod deliver;
 pub mod dictation;
@@ -19,19 +20,24 @@ pub mod recovery;
 pub mod replacements;
 pub mod retention;
 pub mod review;
+pub mod rewrite;
+mod running;
 pub mod store;
 pub mod tags;
 pub mod voice;
 pub mod worker;
 
+pub use actions::{Action, ActionError, SavedActions};
 pub use deliver::{Delivery, Moment, NotPasted};
-pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Waiting};
+pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Version, Waiting};
 pub use filter::Filter;
 pub use model_files::ModelRefusal;
 pub use outlet::{Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
 pub use review::{AfterStop, Review, ReviewFailure, ReviewHotkey, ReviewState};
+pub use rewrite::{NoRewriter, RewriteError, Rewriter, RewriterState};
+pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use voice::{PhraseError, UserPhrase};
@@ -68,6 +74,7 @@ use crate::DictationSettings;
 use drafts::{COMMAND_SILENCE, Drafts};
 use recovery::Decision;
 use review::ReviewStep;
+use running::{RewriteEvent, Rewriting};
 use store::Remembered;
 use voice::Command;
 use worker::{Job, ModelFiles, Report, Worker};
@@ -274,6 +281,8 @@ pub struct Deps {
     pub random: Box<dyn FnMut() -> u16 + Send>,
     pub glances: Box<dyn Glances>,
     pub keep_awake: Box<dyn KeepAwake>,
+    /// The language model of the text actions; `NoRewriter` until one is there.
+    pub rewriter: Arc<dyn Rewriter>,
 }
 
 /// The chosen model with the VAD file, as far as the service knows.
@@ -459,6 +468,14 @@ pub struct Snapshot {
     pub probe: Option<Probe>,
     /// The dictation in review (`AfterStop::Review`); `None` after a restart.
     pub review: Option<Review>,
+    /// Every text action: the built-in ones, then the user's (`actions::list`).
+    pub actions: Vec<Action>,
+    /// Whether text actions can run; `Absent`: they are not offered.
+    pub rewriter: RewriterState,
+    /// The text action at work; at most one in the app.
+    pub action: Option<Running>,
+    /// The last text action that gave no text, until the next run; not kept across restarts.
+    pub action_failure: Option<ActionFailure>,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -513,6 +530,14 @@ pub enum Error {
     NoReview(String),
     /// A review call other than a close while its paste is under way.
     Pasting,
+    /// A text action that cannot be added or changed, or is not there.
+    Action(ActionError),
+    /// A text action run without an action.
+    NoActionGiven,
+    /// A text action while another runs, or a change of the text it works on.
+    ActionRunning,
+    /// A text action without the language model (`RewriterState::Absent`).
+    NoRewriter,
     /// The service has shut down.
     Stopped,
 }
@@ -579,6 +604,10 @@ impl fmt::Display for Error {
             Self::NoModel => f.write_str("the speech model is not there"),
             Self::NoReview(id) => write!(f, "dictation {id} is not in review"),
             Self::Pasting => f.write_str("the text is being pasted"),
+            Self::Action(error) => write!(f, "text action: {error:?}"),
+            Self::NoActionGiven => f.write_str("no text action given"),
+            Self::ActionRunning => f.write_str("a text action is running"),
+            Self::NoRewriter => f.write_str("the language model is not there"),
             Self::Stopped => f.write_str("dictation is not running"),
         }
     }
@@ -640,6 +669,15 @@ enum Call {
     ProbeStart(Reply<u64>),
     ProbeStop(Reply<()>),
     ProbeCancel(Reply<()>),
+    /// Id, the chain of action ids, the edited text.
+    ActionRun(String, Vec<String>, Option<String>, Reply<()>),
+    ActionCancel(Reply<bool>),
+    Undo(String, Reply<()>),
+    ActionAdd(String, String, Reply<Action>),
+    /// Action id, the new name, the new instruction.
+    ActionUpdate(String, Option<String>, Option<String>, Reply<Action>),
+    ActionReset(String, Reply<Action>),
+    ActionRemove(String, Reply<Action>),
     #[cfg(test)]
     Inject(RecEvent, Reply<()>),
 }
@@ -660,6 +698,11 @@ enum Msg {
     Played {
         seq: u64,
         end: PlayEnd,
+    },
+    /// From the thread of text action step `seq`.
+    Rewrite {
+        seq: u64,
+        event: RewriteEvent,
     },
     /// The clock jumped.
     Tick,
@@ -732,6 +775,7 @@ impl DictationHandle {
             let _ = tick.send(Msg::Tick);
         }));
         let worker = Worker::start(deps.engines, clock.clone(), calls.clone())?;
+        let rewriter = deps.rewriter;
         let mut controller = Controller {
             store: Store::new(deps.root),
             models: deps.models,
@@ -774,6 +818,11 @@ impl DictationHandle {
             send_at: None,
             review: None,
             review_step: None,
+            rewriter,
+            saved_actions: SavedActions::default(),
+            rewriting: None,
+            rewrite_seq: 0,
+            action_failure: None,
             retention_at: 0,
             dirty: true,
             worker: Some(worker),
@@ -1030,6 +1079,61 @@ impl DictationHandle {
         self.call(Call::ProbeCancel)
     }
 
+    /// Every text action, as `Snapshot::actions`.
+    pub fn actions(&self) -> Vec<Action> {
+        self.read_snapshot(|snapshot| snapshot.actions.clone())
+    }
+
+    /// Runs the text actions `chain` in order on the text of Done dictation `id`, each on the
+    /// result before (`Snapshot::action`); `text`, when given, is saved first as `edit` does
+    /// and is the text the first works on. Each result replaces the text and keeps the one
+    /// before for `undo`; a failure (`Snapshot::action_failure`) or a cancel stops the chain
+    /// and keeps the results so far. Refused while another runs, without the language model,
+    /// for an unknown action and for a dictation without text.
+    pub fn action_run(&self, id: &str, chain: &[String], text: Option<&str>) -> Result<(), Error> {
+        let chain = chain.to_vec();
+        self.call(|reply| Call::ActionRun(id.into(), chain, text.map(Into::into), reply))
+    }
+
+    /// Cancels the text action at work and the rest of its chain: its text is dropped, the
+    /// results before stay. Whether one ran.
+    pub fn action_cancel(&self) -> Result<bool, Error> {
+        self.call(Call::ActionCancel)
+    }
+
+    /// Gives dictation `id` the text before its last text action, or its last edit after one,
+    /// back; refused when there is none and while an action works on it.
+    pub fn undo(&self, id: &str) -> Result<(), Error> {
+        self.call(|reply| Call::Undo(id.into(), reply))
+    }
+
+    /// Adds a text action of the user's; the action.
+    pub fn action_add(&self, name: &str, instruction: &str) -> Result<Action, Error> {
+        self.call(|reply| Call::ActionAdd(name.into(), instruction.into(), reply))
+    }
+
+    /// Changes the name and the instruction given of text action `action`; a built-in one
+    /// takes only an instruction. The action.
+    pub fn action_update(
+        &self,
+        action: &str,
+        name: Option<&str>,
+        instruction: Option<&str>,
+    ) -> Result<Action, Error> {
+        let (name, instruction) = (name.map(Into::into), instruction.map(Into::into));
+        self.call(|reply| Call::ActionUpdate(action.into(), name, instruction, reply))
+    }
+
+    /// Gives built-in text action `action` its shipped instruction back; the action.
+    pub fn action_reset(&self, action: &str) -> Result<Action, Error> {
+        self.call(|reply| Call::ActionReset(action.into(), reply))
+    }
+
+    /// Deletes text action `action` of the user's; the one deleted.
+    pub fn action_remove(&self, action: &str) -> Result<Action, Error> {
+        self.call(|reply| Call::ActionRemove(action.into(), reply))
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         lock(&self.shared.snapshot).clone()
     }
@@ -1208,6 +1312,12 @@ struct Controller {
     review: Option<Review>,
     /// The next step of a paste from review and when it is due.
     review_step: Option<(u64, ReviewStep)>,
+    rewriter: Arc<dyn Rewriter>,
+    saved_actions: SavedActions,
+    rewriting: Option<Rewriting>,
+    /// The seq of the last step of a text action.
+    rewrite_seq: u64,
+    action_failure: Option<ActionFailure>,
     retention_at: u64,
     dirty: bool,
     worker: Option<Worker>,
@@ -1228,6 +1338,7 @@ impl Controller {
                 self.paste_at,
                 self.send_at,
                 self.review_step.as_ref().map(|(at, _)| *at),
+                self.rewriting.as_ref().and_then(Rewriting::due),
                 Some(self.retention_at),
                 self.recording.as_ref().map(|_| now + LIVE_CHECK_MS),
                 self.probe
@@ -1283,6 +1394,10 @@ impl Controller {
                 state: p.state.clone(),
             }),
             review: self.review.clone(),
+            actions: actions::list(&self.saved_actions),
+            rewriter: self.rewriter.ready(),
+            action: self.rewriting.as_ref().map(Rewriting::running),
+            action_failure: self.action_failure.clone(),
             revision: 0,
         }
     }
@@ -1330,6 +1445,11 @@ impl Controller {
         for p in phrases {
             let _ = voice::add(&mut self.voice_phrases, p.command, &p.phrase);
         }
+        let saved = self.store.load_actions().unwrap_or_else(|error| {
+            eprintln!("toolcrab: the text actions start with the built-in ones: {error:#}");
+            SavedActions::default()
+        });
+        self.saved_actions = actions::checked(saved);
         let found = self.store.scan().unwrap_or_else(|error| {
             eprintln!("toolcrab: cannot read the dictations: {error:#}");
             Vec::new()
@@ -1405,6 +1525,7 @@ impl Controller {
             }
             Msg::Downloaded(result) => self.downloaded(result),
             Msg::Played { seq, end } => self.played(seq, end),
+            Msg::Rewrite { seq, event } => self.rewrite_event(seq, event),
             Msg::Tick => self.dirty = false,
             Msg::Shutdown(_) => unreachable!("handled by run"),
         }
@@ -1445,9 +1566,11 @@ impl Controller {
             Call::Edit(id, text, reply) => {
                 let at = self.clock.now_ms();
                 let mut changed = false;
-                let result = self.change(&id, |d| {
-                    changed = d.edit(&text, at)?;
-                    Ok(())
+                let result = self.not_rewriting(&id).and_then(|()| {
+                    self.change(&id, |d| {
+                        changed = d.edit(&text, at)?;
+                        Ok(())
+                    })
                 });
                 answer(reply, result.map(|()| changed))
             }
@@ -1561,6 +1684,28 @@ impl Controller {
                 self.probe_cancel();
                 answer(reply, Ok(()))
             }
+            Call::ActionRun(id, chain, text, reply) => {
+                answer(reply, self.action_run(&id, chain, text.as_deref()))
+            }
+            Call::ActionCancel(reply) => answer(reply, Ok(self.action_cancel())),
+            Call::Undo(id, reply) => answer(reply, self.undo(&id)),
+            Call::ActionAdd(name, instruction, reply) => {
+                answer(reply, self.action_add(&name, &instruction))
+            }
+            Call::ActionUpdate(action, name, instruction, reply) => {
+                let result = self.change_actions(|saved| {
+                    actions::update(saved, &action, name.as_deref(), instruction.as_deref())
+                });
+                answer(reply, result)
+            }
+            Call::ActionReset(action, reply) => answer(
+                reply,
+                self.change_actions(|saved| actions::reset(saved, &action)),
+            ),
+            Call::ActionRemove(action, reply) => answer(
+                reply,
+                self.change_actions(|saved| actions::remove(saved, &action)),
+            ),
             #[cfg(test)]
             Call::Inject(event, reply) => {
                 let id = self.recording.as_ref().map(|r| r.id.clone());
@@ -2033,6 +2178,9 @@ impl Controller {
     fn remove(&mut self, id: &str) -> Result<(), Error> {
         if let Some(current) = self.current.as_ref().filter(|c| c.id == id) {
             current.abort();
+        }
+        if let Some(rewriting) = self.rewriting.as_mut().filter(|r| r.is_on(id)) {
+            rewriting.cancel();
         }
         self.stop_playback_of(id);
         self.store
@@ -2827,6 +2975,7 @@ impl Controller {
     /// Does what the clock says is due: a delayed paste, retention.
     fn due(&mut self) {
         let now = self.clock.now_ms();
+        self.rewrite_due(now);
         if self.paste_at.is_some_and(|at| at <= now) {
             self.paste_at = None;
             let prompt = self.paste_prompt.take();
@@ -3045,6 +3194,9 @@ impl Controller {
         self.probe_cancel();
         self.stop_playback();
         self.worker = None;
+        if let Some(rewriting) = self.rewriting.take() {
+            rewriting.end();
+        }
         let mut last = self.snapshot(false);
         last.recording = None;
         self.shared.publish(last);

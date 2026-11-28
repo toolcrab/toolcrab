@@ -161,6 +161,7 @@ impl Controller {
     /// window's path: the same text changes nothing.
     pub(super) fn review_edit(&mut self, id: &str, text: Option<&str>) -> Result<(), Error> {
         let Some(text) = text else { return Ok(()) };
+        self.not_rewriting(id)?;
         let at = self.clock.now_ms();
         self.change(id, |d| d.edit(text, at).map(drop))
     }

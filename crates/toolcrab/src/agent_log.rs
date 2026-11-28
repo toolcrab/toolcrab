@@ -1718,6 +1718,20 @@ dictation.review_copy: changed | dictation.review_copy
 dictation.review_copy odd: dictation.review_copy x_number=1.5
 dictation.review_close: changed | dictation.review_close
 dictation.review_close odd: dictation.review_close x_number=1.5
+dictation.action_run: changed | dictation.action_run
+dictation.action_run odd: dictation.action_run x_number=1.5
+dictation.action_cancel: changed | dictation.action_cancel
+dictation.action_cancel odd: dictation.action_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.undo: changed | dictation.undo id=<id>
+dictation.undo odd: dictation.undo id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.action_add: changed | dictation.action_add
+dictation.action_add odd: dictation.action_add x_number=1.5
+dictation.action_update: changed | dictation.action_update
+dictation.action_update odd: dictation.action_update x_number=1.5
+dictation.action_reset: changed | dictation.action_reset action=<action>
+dictation.action_reset odd: dictation.action_reset action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.action_remove: changed | dictation.action_remove action=<action>
+dictation.action_remove odd: dictation.action_remove action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1
@@ -1884,6 +1898,9 @@ refused: blocked"#;
                 "dictation.review_paste Safe",
                 "dictation.review_copy Safe",
                 "dictation.review_close Safe",
+                "dictation.action_run Safe",
+                "dictation.action_add Safe",
+                "dictation.action_update Safe",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",
             ],

@@ -456,6 +456,7 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
         random: Box::new(service::random_part),
         glances: Box::new(notifier),
         keep_awake: Box::new(SystemAwake::default()),
+        rewriter: Arc::new(service::NoRewriter),
     })
 }
 
@@ -808,6 +809,63 @@ impl Feature for DictationFeature {
                         .map(|deleted| json!({ "id": id, "deleted": deleted })),
                 )
             }),
+            ACTIONS => return Ok(handle.read_snapshot(commands::actions)),
+            ACTION_RUN => {
+                let chain: Vec<String> = match &command.args["actions"] {
+                    Value::Array(ids) => ids
+                        .iter()
+                        .map(|id| id.as_str().map(str::to_string))
+                        .collect::<Option<_>>()
+                        .unwrap_or_default(),
+                    Value::String(one) => vec![one.clone()],
+                    _ => Vec::new(),
+                };
+                let text = command.args["text"].as_str().map(str::to_string);
+                calls.submit(move || {
+                    answer(
+                        handle
+                            .action_run(&id, &chain, text.as_deref())
+                            .map(|()| json!({ "id": id, "running": chain })),
+                    )
+                })
+            }
+            ACTION_CANCEL => calls.submit(move || {
+                answer(
+                    handle
+                        .action_cancel()
+                        .map(|cancelled| json!({ "cancelled": cancelled })),
+                )
+            }),
+            UNDO => calls.submit(move || {
+                answer(
+                    handle
+                        .undo(&id)
+                        .map(|()| json!({ "id": id, "undone": true })),
+                )
+            }),
+            ACTION_ADD | ACTION_UPDATE | ACTION_RESET | ACTION_REMOVE => {
+                let word = |key: &str| command.args[key].as_str().map(str::to_string);
+                let (action, name, instruction) =
+                    (word("action"), word("name"), word("instruction"));
+                let action = action.unwrap_or_default();
+                let which = command.name.clone();
+                calls.submit(move || {
+                    let result = match which.as_str() {
+                        ACTION_ADD => handle
+                            .action_add(
+                                name.as_deref().unwrap_or_default(),
+                                instruction.as_deref().unwrap_or_default(),
+                            )
+                            .map(|a| ("added", a)),
+                        ACTION_UPDATE => handle
+                            .action_update(&action, name.as_deref(), instruction.as_deref())
+                            .map(|a| ("updated", a)),
+                        ACTION_RESET => handle.action_reset(&action).map(|a| ("reset", a)),
+                        _ => handle.action_remove(&action).map(|a| ("removed", a)),
+                    };
+                    answer(result.map(|(done, a)| json!({ done: action_answer(&a) })))
+                })
+            }
             other => bail!("unknown command `{other}`"),
         };
         Ok(poll(number))
@@ -1076,6 +1134,77 @@ mod feature_tests {
         assert_eq!(dismissed.unwrap(), json!({ "dismissed": true }));
         let bad = run(&mut registry, LIST, json!({ "since": "2026-02-30" })).unwrap_err();
         assert!(bad.message.contains("2026-02-30"), "{}", bad.message);
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn text_actions_through_the_commands_run_undo_and_are_edited() {
+        let rig = Rc::new(rig("feature-actions"));
+        let id = "20261120T000000-0001";
+        saved(&rig.store(), id, service::State::Done, None);
+        let mut registry = feature(&rig, granted, || false);
+        let text = |registry: &mut Registry| {
+            run(registry, GET, json!({ "id": id })).map(|got| got["text"].clone())
+        };
+        let until = |registry: &mut Registry, done: &dyn Fn(&mut Registry) -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !done(registry) {
+                assert!(std::time::Instant::now() < deadline, "timed out");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        until(&mut registry, &|registry| text(registry).is_ok());
+        let listed = run(&mut registry, ACTIONS, json!({})).unwrap();
+        assert_eq!(listed["rewriter"], "absent");
+        assert_eq!(listed["actions"].as_array().unwrap().len(), 3);
+        let clean = json!({ "id": id, "actions": ["clean_up"] });
+        let refused = call(&mut registry, ACTION_RUN, clean.clone()).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "Text actions need the language model; download it first."
+        );
+        *rig.rewrite.state.lock().unwrap() = service::RewriterState::Ready;
+        let started = call(&mut registry, ACTION_RUN, clean).unwrap();
+        assert_eq!(started, json!({ "id": id, "running": ["clean_up"] }));
+        until(&mut registry, &|registry| {
+            text(registry).unwrap() == "KEPT."
+                && run(registry, ACTIONS, json!({})).unwrap()["running"].is_null()
+        });
+        let undone = call(&mut registry, UNDO, json!({ "id": id })).unwrap();
+        assert_eq!(undone, json!({ "id": id, "undone": true }));
+        assert_eq!(text(&mut registry).unwrap(), "Kept.");
+        let again = call(&mut registry, UNDO, json!({ "id": id })).unwrap_err();
+        assert_eq!(again.message, "There is nothing to undo.");
+        let none = call(&mut registry, ACTION_CANCEL, json!({})).unwrap();
+        assert_eq!(none, json!({ "cancelled": false }));
+        let mine = json!({ "name": "Formal", "instruction": "Make it formal." });
+        let added = call(&mut registry, ACTION_ADD, mine.clone()).unwrap();
+        assert_eq!(added["added"]["name"], "Formal");
+        let taken = call(&mut registry, ACTION_ADD, mine).unwrap_err();
+        assert_eq!(taken.message, "An action “Formal” exists already.");
+        let own = added["added"]["id"].as_str().unwrap().to_string();
+        let renamed = json!({ "action": own, "name": "Polite" });
+        let updated = call(&mut registry, ACTION_UPDATE, renamed).unwrap();
+        assert_eq!(updated["updated"]["name"], "Polite");
+        let builtin = json!({ "action": "summarize", "name": "Short" });
+        let refused = call(&mut registry, ACTION_UPDATE, builtin).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "A built-in action cannot be renamed or deleted."
+        );
+        let edited = json!({ "action": "summarize", "instruction": "One line." });
+        call(&mut registry, ACTION_UPDATE, edited).unwrap();
+        let reset = call(
+            &mut registry,
+            ACTION_RESET,
+            json!({ "action": "summarize" }),
+        );
+        assert_eq!(reset.unwrap()["reset"]["edited"], false);
+        let removed = call(&mut registry, ACTION_REMOVE, json!({ "action": own })).unwrap();
+        assert_eq!(removed["removed"]["name"], "Polite");
+        let empty = json!({ "id": id, "actions": [] });
+        let refused = call(&mut registry, ACTION_RUN, empty).unwrap_err();
+        assert!(refused.message.contains(ACTIONS), "{}", refused.message);
         registry.sync(&|_| false);
     }
 

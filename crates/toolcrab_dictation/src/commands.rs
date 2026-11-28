@@ -14,13 +14,15 @@ use toolcrab_platform::Permission;
 use toolcrab_speech::models::MODELS;
 use toolcrab_ui::key;
 
+use crate::service::actions::{self, ActionError};
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
 use crate::service::voice;
 use crate::service::{
-    Dictation, EntryError, Error, MicProblem, ModelRefusal, ModelState, NameError, PhraseError,
-    Refusal, Replacement, Snapshot, SpeakerProblem, Tag, UserPhrase,
+    Action, Dictation, EntryError, Error, MicProblem, ModelRefusal, ModelState, NameError,
+    PhraseError, Refusal, Replacement, RewriteError, RewriterState, Snapshot, SpeakerProblem, Tag,
+    UserPhrase,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -62,6 +64,31 @@ pub const PROBE_CANCEL: &str = "dictation.probe_cancel";
 pub const REVIEW_PASTE: &str = "dictation.review_paste";
 pub const REVIEW_COPY: &str = "dictation.review_copy";
 pub const REVIEW_CLOSE: &str = "dictation.review_close";
+/// Text actions: a language model rewrites a dictation's text (`service::actions`).
+pub const ACTIONS: &str = "dictation.actions";
+pub const ACTION_RUN: &str = "dictation.action_run";
+pub const ACTION_CANCEL: &str = "dictation.action_cancel";
+pub const UNDO: &str = "dictation.undo";
+pub const ACTION_ADD: &str = "dictation.action_add";
+pub const ACTION_UPDATE: &str = "dictation.action_update";
+pub const ACTION_RESET: &str = "dictation.action_reset";
+pub const ACTION_REMOVE: &str = "dictation.action_remove";
+
+/// The UI texts of a refused text action change or run (`action_refusal`, `refusal_text`).
+pub const ACTION_EMPTY_NAME: &str = key!("dictation.action.empty_name");
+pub const ACTION_NAME_TOO_LONG: &str = key!("dictation.action.name_too_long");
+pub const ACTION_NAME_TAKEN: &str = key!("dictation.action.name_taken");
+pub const ACTION_EMPTY_INSTRUCTION: &str = key!("dictation.action.empty_instruction");
+pub const ACTION_INSTRUCTION_TOO_LONG: &str = key!("dictation.action.instruction_too_long");
+pub const ACTION_TOO_MANY: &str = key!("dictation.action.too_many");
+pub const ACTION_BUILTIN: &str = key!("dictation.action.builtin");
+pub const ACTION_NO_MODEL: &str = key!("dictation.action.no_model");
+pub const ACTION_RUNNING: &str = key!("dictation.action.running");
+pub const ACTION_NOTHING_TO_UNDO: &str = key!("dictation.action.nothing_to_undo");
+/// The UI texts of a text action that gave no text (`action_failure_text`).
+pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
+pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
+pub const ACTION_FAILED: &str = key!("dictation.action.failed");
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -314,6 +341,73 @@ fn review_spec(name: &str, description: &str, effect: Effect, send: bool) -> Com
     .logs(LogArgs::Safe)
     .user_only()
 }
+
+const ACTION: (&str, &str) = ("action", "A text action's id (see dictation.actions).");
+
+fn action_run_spec() -> CommandSpec {
+    CommandSpec {
+        name: ACTION_RUN.into(),
+        description: "Rewrite a dictation's text with text actions on the local language model. \
+                      They run one after another, each on the result before; each result \
+                      replaces the text and keeps the one before for dictation.undo. One runs at \
+                      a time; only the user runs it."
+            .into(),
+        params: json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": DICTATION_ID.1 },
+                "actions": {
+                    "anyOf": [
+                        { "type": "string" },
+                        { "type": "array", "items": { "type": "string" } },
+                    ],
+                    "description": "An action's id, or a list of them run in order (see \
+                                    dictation.actions).",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "The text as edited in the window; saved as the dictation's \
+                                    edit first when it differs.",
+                },
+            },
+            "required": ["id", "actions"],
+            "x-positional": ["id"],
+        }),
+        effect: Effect::Changes,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::Safe)
+    .user_only()
+}
+
+fn action_update_spec() -> CommandSpec {
+    CommandSpec {
+        name: ACTION_UPDATE.into(),
+        description: "Rename a text action of yours or change the instruction of any action. A \
+                      built-in one takes only an instruction. Only the user runs it."
+            .into(),
+        params: json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "description": ACTION.1 },
+                "name": { "type": "string", "description": ACTION_NAME },
+                "instruction": { "type": "string", "description": ACTION_INSTRUCTION },
+            },
+            "required": ["action"],
+            "x-positional": ["action"],
+        }),
+        effect: Effect::Idempotent,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::Safe)
+    .user_only()
+}
+
+const ACTION_NAME: &str = "At most 40 characters; no other action's name, built-in ones included, \
+                           in any case.";
+const ACTION_INSTRUCTION: &str = "What the language model is told to do with the text, at most \
+                                  4000 characters. {LANG} in it becomes the English name of the \
+                                  dictation's main language.";
 
 fn plain(name: &str, description: &str, effect: Effect) -> CommandSpec {
     CommandSpec::without_params(name, description, effect).logs(LogArgs::All)
@@ -603,6 +697,53 @@ pub fn specs() -> Vec<CommandSpec> {
             Effect::Changes,
             false,
         ),
+        CommandSpec::without_params(
+            ACTIONS,
+            "List the text actions with their instructions. The built-in ones come first \
+             (`builtin`, `edited` when the user changed the instruction), then the user's. \
+             `rewriter` is \
+             ready or absent (no language model: actions cannot run); `running` is the action \
+             at work, `failure` the last one that gave no text.",
+            Effect::ReadOnly,
+        ),
+        action_run_spec(),
+        plain(
+            ACTION_CANCEL,
+            "Cancel the text action at work and the rest of its chain. The text stays as before \
+             it. Only the user runs it.",
+            Effect::Idempotent,
+        )
+        .user_only(),
+        id_spec(
+            UNDO,
+            "Undo a dictation's last text action, or an edit made after one. It steps back down \
+             to the text before the first action. Only the user runs it.",
+            Effect::Changes,
+        )
+        .user_only(),
+        words_spec(
+            ACTION_ADD,
+            "Add a text action of your own, at most 20. Only the user runs it.",
+            Effect::Changes,
+            &[("name", ACTION_NAME), ("instruction", ACTION_INSTRUCTION)],
+        )
+        .logs(LogArgs::Safe)
+        .user_only(),
+        action_update_spec(),
+        words_spec(
+            ACTION_RESET,
+            "Give a built-in text action its shipped instruction back. Only the user runs it.",
+            Effect::Idempotent,
+            &[ACTION],
+        )
+        .user_only(),
+        words_spec(
+            ACTION_REMOVE,
+            "Delete a text action of yours; built-in ones stay. Only the user runs it.",
+            Effect::Destructive,
+            &[ACTION],
+        )
+        .user_only(),
     ]
 }
 
@@ -830,6 +971,83 @@ pub fn replacement_refusal(locale: &str, error: &EntryError) -> String {
     }
 }
 
+/// The answer of a text action call that names `action`, with its instruction.
+pub fn action_answer(action: &Action) -> Value {
+    json!({
+        "id": action.id,
+        "name": action.name,
+        "instruction": action.instruction,
+        "builtin": action.builtin,
+        "edited": action.edited,
+    })
+}
+
+/// `actions`: every text action, whether they can run, the one at work and the last failure.
+pub fn actions(snapshot: &Snapshot) -> Value {
+    let list: Vec<Value> = snapshot.actions.iter().map(action_answer).collect();
+    let running = snapshot.action.as_ref().map(|r| {
+        json!({
+            "id": r.id,
+            "action": r.action,
+            "chain_left": r.chain_left,
+            "cancelling": r.cancelling,
+        })
+    });
+    let failure = snapshot
+        .action_failure
+        .as_ref()
+        .map(|f| json!({ "id": f.id, "action": f.action, "reason": f.error.to_string() }));
+    json!({
+        "actions": list,
+        "rewriter": match snapshot.rewriter {
+            RewriterState::Absent => "absent",
+            RewriterState::Ready => "ready",
+        },
+        "running": running,
+        "failure": failure,
+    })
+}
+
+/// The sentence for a refused change of the text actions, in `locale`.
+pub fn action_refusal(locale: &str, error: &ActionError) -> String {
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
+        toolcrab_ui::i18n::text_in(locale, key, args)
+    };
+    match error {
+        ActionError::EmptyName => text(ACTION_EMPTY_NAME, &[]),
+        ActionError::NameTooLong => {
+            text(ACTION_NAME_TOO_LONG, &[("max", &actions::MAX_NAME_CHARS)])
+        }
+        ActionError::NameTaken(name) => text(ACTION_NAME_TAKEN, &[("name", name)]),
+        ActionError::EmptyInstruction => text(ACTION_EMPTY_INSTRUCTION, &[]),
+        ActionError::InstructionTooLong => text(
+            ACTION_INSTRUCTION_TOO_LONG,
+            &[("max", &actions::MAX_INSTRUCTION_CHARS)],
+        ),
+        ActionError::TooMany => text(ACTION_TOO_MANY, &[("max", &actions::MAX_OWN)]),
+        ActionError::Builtin => text(ACTION_BUILTIN, &[]),
+        ActionError::NotBuiltin => "Only a built-in action has a shipped instruction.".into(),
+        ActionError::Unknown(id) => {
+            format!("No text action `{id}`; see {ACTIONS} for the ids.")
+        }
+    }
+}
+
+/// The sentence for a text action that gave no text (`Snapshot::action_failure`), in
+/// `locale`; `None` for a cancel.
+pub fn action_failure_text(locale: &str, error: &RewriteError) -> Option<String> {
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
+        toolcrab_ui::i18n::text_in(locale, key, args)
+    };
+    Some(match error {
+        RewriteError::Cancelled => return None,
+        RewriteError::NoModel => text(ACTION_NO_MODEL, &[]),
+        RewriteError::TooLong => text(ACTION_TOO_LONG, &[]),
+        RewriteError::Empty => text(ACTION_EMPTY_RESULT, &[]),
+        RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
+    })
+}
+
 /// The answer of a voice phrase call that names `entry`.
 pub fn voice_phrase_answer(entry: &UserPhrase) -> Value {
     json!({ "command": entry.command.key(), "phrase": entry.phrase })
@@ -903,6 +1121,10 @@ pub fn refusal_text(locale: &str, error: &Error) -> Option<String> {
         Error::Refused(Refusal::AlreadyRecording) => Some(text(PLAY_RECORDING)),
         Error::Refused(Refusal::NoAudio) => Some(text(AUDIO_GONE)),
         Error::Speaker(problem) => Some(speaker_text(locale, problem)),
+        Error::Refused(Refusal::NothingToUndo) => Some(text(ACTION_NOTHING_TO_UNDO)),
+        Error::Action(error) => Some(action_refusal(locale, error)),
+        Error::NoRewriter => Some(text(ACTION_NO_MODEL)),
+        Error::ActionRunning => Some(text(ACTION_RUNNING)),
         _ => None,
     }
 }
@@ -949,12 +1171,17 @@ pub fn text(snapshot: &Snapshot, id: &str) -> Result<Value, String> {
     Ok(json!({ "id": d.id, "state": word(d.state), "text": d.text }))
 }
 
+fn text_en(key: &str) -> String {
+    toolcrab_ui::i18n::text_in("en", key, &[])
+}
+
 /// Why a call changed nothing, for the CLI and agents.
 pub fn reason(error: &Error) -> String {
     match error {
         Error::Refused(Refusal::AlreadyRecording) => {
             "A dictation is already recording; stop it first.".into()
         }
+        Error::Refused(Refusal::NothingToUndo) => text_en(ACTION_NOTHING_TO_UNDO),
         Error::Refused(refusal) => format!("Refused: {refusal}."),
         Error::NotRecording => "No dictation is recording.".into(),
         Error::Unknown(id) => format!("No dictation `{id}`; see dictation.list for the ids."),
@@ -1001,6 +1228,10 @@ pub fn reason(error: &Error) -> String {
         Error::NoModel => "The speech model is not there; download it first.".into(),
         Error::NoReview(id) => format!("Dictation `{id}` is not in review."),
         Error::Pasting => "The text is being pasted; wait for it or close the review.".into(),
+        Error::Action(error) => action_refusal("en", error),
+        Error::NoActionGiven => format!("Give the id of at least one action; see {ACTIONS}."),
+        Error::ActionRunning => text_en(ACTION_RUNNING),
+        Error::NoRewriter => text_en(ACTION_NO_MODEL),
         Error::Stopped => "Dictation is not running; turn the module on in Settings.".into(),
     }
 }
@@ -1083,13 +1314,30 @@ mod tests {
             (REVIEW_PASTE, Effect::Changes, true, false, false),
             (REVIEW_COPY, Effect::Changes, true, false, false),
             (REVIEW_CLOSE, Effect::Changes, true, false, false),
+            (ACTIONS, Effect::ReadOnly, false, false, false),
+            (ACTION_RUN, Effect::Changes, true, false, false),
+            (ACTION_CANCEL, Effect::Idempotent, true, false, false),
+            (UNDO, Effect::Changes, true, false, false),
+            (ACTION_ADD, Effect::Changes, true, false, false),
+            (ACTION_UPDATE, Effect::Idempotent, true, false, false),
+            (ACTION_RESET, Effect::Idempotent, true, false, false),
+            (ACTION_REMOVE, Effect::Destructive, true, false, false),
         ]
         .map(|(name, effect, user, reads, open)| (name.to_string(), effect, user, reads, open));
         assert_eq!(table, want);
         for spec in specs() {
             assert!(spec.name.starts_with("dictation."), "{}", spec.name);
             assert!(spec.rules.gates.is_empty(), "{}", spec.name);
-            if [EDIT, REVIEW_PASTE, REVIEW_COPY, REVIEW_CLOSE].contains(&spec.name.as_str()) {
+            let private = [
+                EDIT,
+                REVIEW_PASTE,
+                REVIEW_COPY,
+                REVIEW_CLOSE,
+                ACTION_RUN,
+                ACTION_ADD,
+                ACTION_UPDATE,
+            ];
+            if private.contains(&spec.name.as_str()) {
                 assert_eq!(
                     spec.rules.log,
                     Some(LogArgs::Safe),
@@ -1118,9 +1366,110 @@ mod tests {
             REVIEW_PASTE,
             REVIEW_COPY,
             REVIEW_CLOSE,
+            ACTION_RUN,
+            ACTION_CANCEL,
+            UNDO,
+            ACTION_ADD,
+            ACTION_UPDATE,
+            ACTION_RESET,
+            ACTION_REMOVE,
         ];
         assert!(!offered.iter().any(|name| user.contains(&name.as_str())));
         assert_eq!(offered.len(), specs().len() - user.len());
+    }
+
+    #[test]
+    fn the_text_actions_answer_lists_every_action_and_what_runs() {
+        use crate::service::{ActionFailure, Running, SavedActions};
+        let mut snapshot = Snapshot {
+            actions: actions::list(&SavedActions::default()),
+            ..Snapshot::default()
+        };
+        let answer = actions(&snapshot);
+        assert_eq!(answer["rewriter"], "absent");
+        assert_eq!(answer["running"], Value::Null);
+        assert_eq!(answer["actions"].as_array().unwrap().len(), 3);
+        assert_eq!(answer["actions"][0]["id"], actions::CLEAN_UP);
+        assert_eq!(answer["actions"][0]["builtin"], true);
+        assert!(
+            answer["actions"][0]["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("{LANG}")
+        );
+        snapshot.rewriter = RewriterState::Ready;
+        snapshot.action = Some(Running {
+            id: "d".into(),
+            action: actions::SUMMARIZE.into(),
+            partial: "the secret words".into(),
+            chain_left: 1,
+            cancelling: false,
+        });
+        snapshot.action_failure = Some(ActionFailure {
+            id: "d".into(),
+            action: actions::CLEAN_UP.into(),
+            error: RewriteError::TooLong,
+        });
+        let answer = actions(&snapshot);
+        assert_eq!(answer["rewriter"], "ready");
+        assert_eq!(answer["running"]["chain_left"], 1);
+        assert!(
+            !answer.to_string().contains("the secret words"),
+            "no dictation text"
+        );
+        assert_eq!(
+            answer["failure"]["reason"],
+            "the text is too long for the language model"
+        );
+    }
+
+    #[test]
+    fn every_text_action_refusal_has_its_sentence() {
+        let says = |error: ActionError| action_refusal("en", &error);
+        assert_eq!(says(ActionError::EmptyName), "An action needs a name.");
+        assert_eq!(
+            says(ActionError::NameTooLong),
+            "An action name has at most 40 characters."
+        );
+        assert_eq!(
+            says(ActionError::NameTaken("Clean up".into())),
+            "An action “Clean up” exists already."
+        );
+        assert_eq!(
+            says(ActionError::InstructionTooLong),
+            "An instruction has at most 4000 characters."
+        );
+        assert_eq!(
+            says(ActionError::TooMany),
+            "You can have at most 20 actions of your own."
+        );
+        assert!(says(ActionError::Unknown("x".into())).contains(ACTIONS));
+        let ui = |error: Error| refusal_text("uk", &error).unwrap();
+        assert_eq!(
+            ui(Error::NoRewriter),
+            toolcrab_ui::i18n::text_in("uk", ACTION_NO_MODEL, &[])
+        );
+        assert_eq!(
+            ui(Error::Refused(Refusal::NothingToUndo)),
+            "Немає що скасовувати."
+        );
+        assert_eq!(
+            ui(Error::Action(ActionError::Builtin)),
+            "Вбудовану дію не можна перейменувати чи видалити."
+        );
+        assert_eq!(
+            reason(&Error::Refused(Refusal::NothingToUndo)),
+            "There is nothing to undo."
+        );
+        assert_eq!(
+            reason(&Error::ActionRunning),
+            "A text action is running; wait for it or cancel it."
+        );
+        assert_eq!(action_failure_text("en", &RewriteError::Cancelled), None);
+        assert_eq!(
+            action_failure_text("en", &RewriteError::Failed("boom".into())).as_deref(),
+            Some("The text action failed: boom")
+        );
     }
 
     #[test]
@@ -1175,6 +1524,7 @@ mod tests {
             audio: Audio::Kept,
             gaps: Vec::new(),
             error: None,
+            versions: Vec::new(),
         };
         d.chunks.push(Chunk {
             start: 0,

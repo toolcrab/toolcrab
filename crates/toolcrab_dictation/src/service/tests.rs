@@ -490,6 +490,7 @@ pub(crate) struct Rig {
     glances: FakeGlances,
     awake: FakeAwake,
     randoms: Arc<Mutex<VecDeque<u16>>>,
+    pub(crate) rewrite: Arc<rewrite::fake::Script>,
 }
 
 pub(crate) fn rig(name: &str) -> Rig {
@@ -511,6 +512,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
         randoms: Arc::default(),
+        rewrite: Arc::default(),
     }
 }
 
@@ -568,6 +570,10 @@ impl Rig {
             }),
             glances: Box::new(self.glances.clone()),
             keep_awake: Box::new(self.awake.clone()),
+            rewriter: Arc::new(rewrite::fake::FakeRewriter {
+                script: self.rewrite.clone(),
+                clock: self.clock.clone(),
+            }),
         }
     }
 
@@ -3198,6 +3204,7 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 mod builtin;
 mod probe;
 mod review;
+mod text_actions;
 
 #[test]
 fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {

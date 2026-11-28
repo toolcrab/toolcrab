@@ -2,7 +2,7 @@
 //! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its
 //! `audio.wav`, `state.json` with what outlives a dictation, `tags.json` with the tags and
 //! `replacements.json` with the replacements, `voice_phrases.json` with the user's phrases of
-//! the voice commands. There is no index: the list is a scan of the
+//! the voice commands, `actions.json` with the text actions (`actions::SavedActions`). There is no index: the list is a scan of the
 //! folders.
 
 use std::fs;
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use toolcrab_core::VersionedFile;
 use toolcrab_speech::wav;
 
+use super::actions::SavedActions;
 use super::dictation::Dictation;
 use super::replacements::Replacement;
 use super::tags::Tag;
@@ -52,6 +53,13 @@ const VOICE_PHRASES: VersionedFile = VersionedFile {
     not_this_file: "not a voice phrases file",
     unknown_version: "unknown voice phrases version",
     invalid: "invalid voice phrases",
+};
+
+const ACTIONS: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a text actions file",
+    unknown_version: "unknown text actions version",
+    invalid: "invalid text actions",
 };
 
 const SESSIONS: &str = "sessions";
@@ -100,6 +108,13 @@ pub struct SavedReplacements {
 struct VoicePhrasesFile {
     version: u32,
     phrases: Vec<UserPhrase>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ActionsFile {
+    version: u32,
+    #[serde(flatten)]
+    saved: SavedActions,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -299,6 +314,25 @@ impl Store {
             phrases: phrases.to_vec(),
         };
         VOICE_PHRASES.save(&self.voice_phrases_path(), &file)
+    }
+
+    fn actions_path(&self) -> PathBuf {
+        self.root.join("actions.json")
+    }
+
+    /// The saved `actions.json`; none of the user's without one. A broken one is moved aside
+    /// like a broken `dictation.json` and the caller starts with the built-in actions only.
+    pub fn load_actions(&self) -> Result<SavedActions> {
+        let saved = ACTIONS.load(&self.actions_path(), |file: ActionsFile| Ok(file.saved))?;
+        Ok(saved.unwrap_or_default())
+    }
+
+    pub fn save_actions(&self, saved: &SavedActions) -> Result<()> {
+        let file = ActionsFile {
+            version: ACTIONS.version,
+            saved: saved.clone(),
+        };
+        ACTIONS.save(&self.actions_path(), &file)
     }
 }
 
@@ -850,5 +884,62 @@ mod tests {
             ("One.", "One.".into())
         );
         assert_eq!(loaded, d);
+    }
+
+    #[test]
+    fn the_actions_are_saved_loaded_and_a_broken_file_is_moved_aside() {
+        use crate::service::actions::{self, AS_PROMPT};
+        let dir = TempDir::new("dictation-actions");
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(
+            store.load_actions().unwrap(),
+            SavedActions::default(),
+            "no file"
+        );
+        let mut saved = SavedActions::default();
+        actions::add(&mut saved, actions::new_id(1), "Formal", "Make it formal.").unwrap();
+        actions::update(&mut saved, AS_PROMPT, None, Some("Mine in {LANG}.")).unwrap();
+        store.save_actions(&saved).unwrap();
+        let path = dir.path().join("actions.json");
+        assert_mode(&path, 0o600);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("{\n  \"version\": 1,")
+        );
+        assert_eq!(store.load_actions().unwrap(), saved);
+        fs::write(&path, b"{\"version\":1}").unwrap();
+        assert_eq!(
+            store.load_actions().unwrap(),
+            SavedActions::default(),
+            "both lists may lack"
+        );
+        fs::write(&path, b"{\"version\":1,\"own\":[{\"id\":1}]}").unwrap();
+        let error = format!("{:#}", store.load_actions().unwrap_err());
+        assert!(
+            error.contains("moved to") && error.contains("invalid text actions"),
+            "{error}"
+        );
+        assert!(dir.path().join("actions.json.broken").exists());
+        assert_eq!(store.load_actions().unwrap(), SavedActions::default());
+    }
+
+    #[test]
+    fn versions_are_written_only_once_there_and_round_trip() {
+        let dir = TempDir::new("dictation-versions");
+        let store = Store::new(dir.path().to_path_buf());
+        let mut d = dictation::tests::in_state(dictation::State::Done);
+        d.edit("First.", 5).unwrap();
+        store.save(&d).unwrap();
+        let path = store.session_dir(&d.id).unwrap().join(JSON);
+        assert!(!fs::read_to_string(&path).unwrap().contains("versions"));
+        d.rewrite("Second.", "clean_up", 9).unwrap();
+        store.save(&d).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"versions\": [")
+        );
+        assert_eq!(store.load(&d.id).unwrap(), Some(d));
     }
 }

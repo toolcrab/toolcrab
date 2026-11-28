@@ -1,0 +1,311 @@
+//! A text action at work on a dictation (`actions`, `rewrite`): one at a time in the app, on a
+//! thread of its own beside the speech worker, so neither waits for the other. A chain runs its
+//! actions in order, each on the result before; each result is a version of its own
+//! (`Dictation::versions`), so Undo steps back one action at a time.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+
+use super::actions::{self, Action, SavedActions};
+use super::rewrite::{self, RewriteError, RewriterState};
+use super::{Controller, Error, ID_TRIES, Msg, Refusal};
+
+/// The partial answer in `Snapshot::action` changes at most this often. Ours.
+pub const PARTIAL_EVERY_MS: u64 = 100;
+
+/// The action at work, as the views see it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    /// The dictation.
+    pub id: String,
+    /// The action's id.
+    pub action: String,
+    /// The answer so far, at most `PARTIAL_EVERY_MS` behind.
+    pub partial: String,
+    /// The actions of the chain after this one.
+    pub chain_left: usize,
+    /// Cancelled; it ends soon and its text is dropped.
+    pub cancelling: bool,
+}
+
+/// The last action that gave no text, until the next run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionFailure {
+    pub id: String,
+    pub action: String,
+    pub error: RewriteError,
+}
+
+/// What the rewrite thread of step `seq` tells the controller.
+#[derive(Debug)]
+pub(super) enum RewriteEvent {
+    Piece(String),
+    /// The last message of the step.
+    End(Result<String, RewriteError>),
+}
+
+pub(super) struct Rewriting {
+    seq: u64,
+    id: String,
+    action: String,
+    /// The actions after this one.
+    chain: VecDeque<String>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    partial: String,
+    /// `Running::partial`.
+    shown: String,
+    shown_at: Option<u64>,
+    /// When `partial` is shown next.
+    due: Option<u64>,
+}
+
+impl Rewriting {
+    pub(super) fn running(&self) -> Running {
+        Running {
+            id: self.id.clone(),
+            action: self.action.clone(),
+            partial: self.shown.clone(),
+            chain_left: self.chain.len(),
+            cancelling: self.cancel.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn due(&self) -> Option<u64> {
+        self.due
+    }
+
+    pub(super) fn is_on(&self, id: &str) -> bool {
+        self.id == id
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.chain.clear();
+    }
+
+    /// Cancels and waits for the thread.
+    pub(super) fn end(mut self) {
+        self.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Controller {
+    /// Refuses a change of the text of `id` while an action works on it.
+    pub(super) fn not_rewriting(&self, id: &str) -> Result<(), Error> {
+        match &self.rewriting {
+            Some(r) if r.is_on(id) => Err(Error::ActionRunning),
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs `chain` on dictation `id`; `text`, when given, is saved first as an edit.
+    pub(super) fn action_run(
+        &mut self,
+        id: &str,
+        chain: Vec<String>,
+        text: Option<&str>,
+    ) -> Result<(), Error> {
+        if self.rewriting.is_some() {
+            return Err(Error::ActionRunning);
+        }
+        let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        self.list[i].can_rewrite()?;
+        if chain.is_empty() {
+            return Err(Error::NoActionGiven);
+        }
+        for action in &chain {
+            actions::find(&self.saved_actions, action).map_err(Error::Action)?;
+        }
+        if self.rewriter.ready() == RewriterState::Absent {
+            return Err(Error::NoRewriter);
+        }
+        if let Some(text) = text {
+            let at = self.clock.now_ms();
+            self.change(id, |d| d.edit(text, at).map(drop))?;
+        }
+        if self.list[i].text.trim().is_empty() {
+            return Err(Error::NoText);
+        }
+        self.action_failure = None;
+        let mut chain = VecDeque::from(chain);
+        let first = chain.pop_front().expect("checked above");
+        self.rewrite_step(id.into(), first, chain);
+        Ok(())
+    }
+
+    /// Starts `action` on the text of `id` as it is now.
+    fn rewrite_step(&mut self, id: String, action: String, chain: VecDeque<String>) {
+        self.dirty = true;
+        let (Some(i), Ok(found)) = (self.index(&id), actions::find(&self.saved_actions, &action))
+        else {
+            let error = RewriteError::Failed(format!("no action {action}"));
+            self.action_failure = Some(ActionFailure { id, action, error });
+            return;
+        };
+        let d = &self.list[i];
+        let system = rewrite::fill(&found.instruction, d);
+        let user = rewrite::message(&d.text);
+        self.rewrite_seq += 1;
+        let seq = self.rewrite_seq;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (rewriter, tx, flag) = (self.rewriter.clone(), self.tx.clone(), cancel.clone());
+        let spawned = thread::Builder::new()
+            .name("toolcrab-dictation-rewrite".into())
+            .spawn(move || {
+                let send = |event| drop(tx.send(Msg::Rewrite { seq, event }));
+                let mut on_piece = |piece: &str| send(RewriteEvent::Piece(piece.into()));
+                let result = rewriter.rewrite(&system, &user, &mut on_piece, &flag);
+                send(RewriteEvent::End(result));
+            });
+        match spawned {
+            Ok(thread) => {
+                self.rewriting = Some(Rewriting {
+                    seq,
+                    id,
+                    action,
+                    chain,
+                    cancel,
+                    thread: Some(thread),
+                    partial: String::new(),
+                    shown: String::new(),
+                    shown_at: None,
+                    due: None,
+                });
+            }
+            Err(error) => {
+                let error = RewriteError::Failed(error.to_string());
+                self.action_failure = Some(ActionFailure { id, action, error });
+            }
+        }
+    }
+
+    pub(super) fn rewrite_event(&mut self, seq: u64, event: RewriteEvent) {
+        let now = self.clock.now_ms();
+        let Some(r) = self.rewriting.as_mut().filter(|r| r.seq == seq) else {
+            self.dirty = false;
+            return;
+        };
+        match event {
+            RewriteEvent::Piece(piece) => {
+                r.partial.push_str(&piece);
+                match r.shown_at {
+                    Some(at) if now < at + PARTIAL_EVERY_MS => {
+                        r.due.get_or_insert(at + PARTIAL_EVERY_MS);
+                        self.dirty = false;
+                    }
+                    _ => {
+                        r.shown.clone_from(&r.partial);
+                        r.shown_at = Some(now);
+                        r.due = None;
+                    }
+                }
+            }
+            RewriteEvent::End(result) => self.rewritten(result),
+        }
+    }
+
+    /// Shows the partial answer that waited for `PARTIAL_EVERY_MS`.
+    pub(super) fn rewrite_due(&mut self, now: u64) {
+        if let Some(r) = &mut self.rewriting
+            && r.due.is_some_and(|due| due <= now)
+        {
+            r.shown.clone_from(&r.partial);
+            r.shown_at = Some(now);
+            r.due = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The step ended: its text becomes the dictation's and the chain goes on, or it stops.
+    fn rewritten(&mut self, result: Result<String, RewriteError>) {
+        let Some(mut r) = self.rewriting.take() else {
+            return;
+        };
+        if let Some(thread) = r.thread.take() {
+            let _ = thread.join();
+        }
+        let Some(i) = self.index(&r.id) else {
+            return;
+        };
+        let result = match result {
+            _ if r.cancel.load(Ordering::Relaxed) => return,
+            Err(RewriteError::Cancelled) => return,
+            Ok(text) => {
+                let at = self.clock.now_ms();
+                match self.list[i].rewrite(&text, &r.action, at) {
+                    Ok(_) => Ok(()),
+                    Err(Refusal::EmptyText) => Err(RewriteError::Empty),
+                    Err(refusal) => Err(RewriteError::Failed(refusal.to_string())),
+                }
+            }
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => {
+                self.save(&self.list[i]);
+                if let Some(next) = r.chain.pop_front() {
+                    self.rewrite_step(r.id, next, r.chain);
+                }
+            }
+            Err(error) => {
+                self.action_failure = Some(ActionFailure {
+                    id: r.id,
+                    action: r.action,
+                    error,
+                });
+            }
+        }
+    }
+
+    /// Cancels the action at work and the rest of its chain; whether one was.
+    pub(super) fn action_cancel(&mut self) -> bool {
+        match &mut self.rewriting {
+            Some(r) => {
+                r.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(super) fn undo(&mut self, id: &str) -> Result<(), Error> {
+        self.not_rewriting(id)?;
+        self.change(id, |d| d.undo())
+    }
+
+    fn new_action_id(&mut self) -> Result<String, Error> {
+        for _ in 0..ID_TRIES {
+            let id = actions::new_id((self.random)());
+            if !self.saved_actions.own.iter().any(|a| a.id == id) {
+                return Ok(id);
+            }
+        }
+        Err(Error::Failed("no free action id; try again".into()))
+    }
+
+    /// Applies `change` to a copy of the actions and writes it; the action it gives.
+    pub(super) fn change_actions(
+        &mut self,
+        change: impl FnOnce(&mut SavedActions) -> Result<Action, actions::ActionError>,
+    ) -> Result<Action, Error> {
+        let mut next = self.saved_actions.clone();
+        let action = change(&mut next).map_err(Error::Action)?;
+        self.store
+            .save_actions(&next)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.saved_actions = next;
+        self.dirty = true;
+        Ok(action)
+    }
+
+    pub(super) fn action_add(&mut self, name: &str, instruction: &str) -> Result<Action, Error> {
+        let id = self.new_action_id()?;
+        self.change_actions(|saved| actions::add(saved, id, name, instruction))
+    }
+}

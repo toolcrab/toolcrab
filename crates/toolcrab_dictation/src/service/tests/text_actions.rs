@@ -1,0 +1,380 @@
+//! Text actions on a dictation through the service: runs, chains, cancels, undo, the partial
+//! answer, the actions file.
+
+use super::*;
+use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
+use crate::service::rewrite::fake::{Answer, Step};
+use crate::service::rewrite::message;
+
+const ID: &str = "20261120T000000-0001";
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|id| id.to_string()).collect()
+}
+
+/// A rig with the Done dictation `ID` ("Kept.", English), the language model ready.
+fn started(name: &str) -> (Rig, DictationHandle) {
+    let rig = rig(name);
+    saved(&rig.store(), ID, State::Done, None);
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    let handle = rig.start();
+    (rig, handle)
+}
+
+fn answer(rig: &Rig, answer: Answer) {
+    lock(&rig.rewrite.answers).push_back(answer);
+}
+
+fn blocked(end: Result<String, RewriteError>) -> Answer {
+    Answer {
+        steps: vec![Step::Until(60_000)],
+        end,
+    }
+}
+
+fn calls(rig: &Rig) -> Vec<(String, String)> {
+    lock(&rig.rewrite.calls).clone()
+}
+
+fn finished(handle: &DictationHandle) -> Dictation {
+    wait_for("the action to end", || handle.snapshot().action.is_none());
+    find(handle, ID)
+}
+
+fn waiting(rig: &Rig) {
+    wait_for("the model to wait", || {
+        rig.rewrite.waiting.load(Ordering::SeqCst)
+    });
+}
+
+#[test]
+fn a_run_replaces_the_text_keeps_the_one_before_and_fills_in_the_language() {
+    let (rig, handle) = started("action-run");
+    answer(&rig, Answer::text("  Kept, cleaned. "));
+    assert_eq!(handle.action_run(ID, &ids(&[CLEAN_UP]), None), Ok(()));
+    let running = handle.snapshot().action.expect("running at once");
+    assert_eq!(
+        (running.id.as_str(), running.action.as_str()),
+        (ID, CLEAN_UP)
+    );
+    let d = finished(&handle);
+    assert_eq!(d.text, "Kept, cleaned.");
+    assert!(
+        d.edited_at.is_some(),
+        "an action result reads as an edited text"
+    );
+    assert_eq!(texts(&d), ["Kept."], "the recognition stays");
+    assert_eq!(d.versions.len(), 1);
+    assert_eq!(d.versions[0].text, "Kept.");
+    assert_eq!(d.versions[0].edited_at, None);
+    assert_eq!(d.versions[0].action.as_deref(), Some(CLEAN_UP));
+    let (system, user) = calls(&rig).remove(0);
+    assert!(system.contains("The transcript is in English."), "{system}");
+    assert!(!system.contains("{LANG}"));
+    assert_eq!(user, message("Kept."));
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.action_failure, None);
+    assert!(
+        snapshot.replacements.is_empty(),
+        "a result never teaches a replacement"
+    );
+}
+
+#[test]
+fn a_chain_runs_each_on_the_result_before_and_undo_steps_back_to_the_original() {
+    let (rig, handle) = started("action-chain");
+    answer(&rig, Answer::text("Step one."));
+    answer(&rig, Answer::text("Step two."));
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None)
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, "Step two.");
+    assert_eq!(calls(&rig)[1].1, message("Step one."));
+    let steps: Vec<_> = d.versions.iter().map(|v| v.action.as_deref()).collect();
+    assert_eq!(steps, [Some(CLEAN_UP), Some(SUMMARIZE)]);
+    assert_eq!(handle.undo(ID), Ok(()));
+    assert_eq!(find(&handle, ID).text, "Step one.");
+    assert_eq!(handle.undo(ID), Ok(()));
+    let back = find(&handle, ID);
+    assert_eq!((back.text.as_str(), back.edited_at), ("Kept.", None));
+    assert!(back.versions.is_empty());
+    assert_eq!(handle.undo(ID), Err(Error::Refused(Refusal::NothingToUndo)));
+    assert_eq!(
+        rig.store().load(ID).unwrap(),
+        Some(back),
+        "written each time"
+    );
+}
+
+#[test]
+fn the_text_given_is_saved_first_and_is_what_the_action_works_on() {
+    let (rig, handle) = started("action-text");
+    answer(&rig, Answer::text("Theirs."));
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), Some("  Typed by me. "))
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(calls(&rig)[0].1, message("Typed by me."));
+    assert_eq!(d.text, "Theirs.");
+    assert_eq!(d.versions[0].text, "Typed by me.");
+    assert!(
+        d.versions[0].edited_at.is_some(),
+        "the edit is a text of its own"
+    );
+    handle.undo(ID).unwrap();
+    assert_eq!(find(&handle, ID).text, "Typed by me.");
+    assert_eq!(
+        handle.action_run(ID, &ids(&[CLEAN_UP]), Some(" \n ")),
+        Err(Error::Refused(Refusal::EmptyText))
+    );
+    assert_eq!(calls(&rig).len(), 1, "a refused text runs nothing");
+}
+
+#[test]
+fn a_failure_in_a_chain_stops_it_and_keeps_the_steps_before() {
+    let (rig, handle) = started("action-fails");
+    answer(&rig, Answer::text("Step one."));
+    answer(
+        &rig,
+        Answer {
+            steps: vec![],
+            end: Err(RewriteError::Failed("out of memory".into())),
+        },
+    );
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE, AS_PROMPT]), None)
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, "Step one.");
+    assert_eq!(d.versions.len(), 1);
+    assert_eq!(calls(&rig).len(), 2, "the third never ran");
+    let failure = handle.snapshot().action_failure.unwrap();
+    assert_eq!(
+        (failure.id.as_str(), failure.action.as_str()),
+        (ID, SUMMARIZE)
+    );
+    assert_eq!(failure.error, RewriteError::Failed("out of memory".into()));
+    answer(&rig, Answer::text("   "));
+    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    assert_eq!(
+        handle.snapshot().action_failure,
+        None,
+        "a new run clears it"
+    );
+    finished(&handle);
+    let empty = handle.snapshot().action_failure.unwrap();
+    assert_eq!(empty.error, RewriteError::Empty, "no text is a failure");
+    assert_eq!(find(&handle, ID).text, "Step one.");
+}
+
+#[test]
+fn a_cancel_drops_the_step_at_work_and_keeps_the_steps_before() {
+    let (rig, handle) = started("action-cancel");
+    assert_eq!(handle.action_cancel(), Ok(false), "nothing runs");
+    answer(&rig, Answer::text("Step one."));
+    answer(&rig, blocked(Ok("Never.".into())));
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None)
+        .unwrap();
+    waiting(&rig);
+    let running = handle.snapshot().action.unwrap();
+    assert_eq!(
+        (running.action.as_str(), running.chain_left),
+        (SUMMARIZE, 0)
+    );
+    assert_eq!(handle.action_cancel(), Ok(true));
+    let d = finished(&handle);
+    assert_eq!(d.text, "Step one.");
+    assert_eq!(d.versions.len(), 1);
+    assert_eq!(
+        handle.snapshot().action_failure,
+        None,
+        "a cancel is no failure"
+    );
+    answer(&rig, blocked(Ok("Never.".into())));
+    handle.action_run(ID, &ids(&[AS_PROMPT]), None).unwrap();
+    waiting(&rig);
+    handle.action_cancel().unwrap();
+    assert_eq!(
+        finished(&handle).text,
+        "Step one.",
+        "the text stays as before"
+    );
+}
+
+#[test]
+fn one_action_at_a_time_and_its_text_is_not_changed_meanwhile() {
+    let rig = rig("action-one");
+    let other = "20261120T000000-0002";
+    saved(&rig.store(), ID, State::Done, None);
+    saved(&rig.store(), other, State::Done, None);
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    let handle = rig.start();
+    answer(&rig, blocked(Ok("Done.".into())));
+    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    assert_eq!(
+        handle.action_run(other, &ids(&[CLEAN_UP]), None),
+        Err(Error::ActionRunning)
+    );
+    assert_eq!(handle.edit(ID, "Mine."), Err(Error::ActionRunning));
+    assert_eq!(handle.undo(ID), Err(Error::ActionRunning));
+    assert_eq!(handle.edit(other, "Other."), Ok(true), "another dictation");
+    rig.clock.advance(60_000);
+    assert_eq!(finished(&handle).text, "Done.");
+    assert_eq!(calls(&rig).len(), 1);
+}
+
+#[test]
+fn deleting_the_dictation_cancels_its_action() {
+    let (rig, handle) = started("action-delete");
+    answer(&rig, blocked(Ok("Never.".into())));
+    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    waiting(&rig);
+    handle.delete(ID).unwrap();
+    wait_for("the action to end", || handle.snapshot().action.is_none());
+    let snapshot = handle.snapshot();
+    assert!(snapshot.dictations.is_empty());
+    assert_eq!(snapshot.action_failure, None);
+    assert_eq!(rig.store().load(ID).unwrap(), None, "not written back");
+}
+
+#[test]
+fn runs_that_cannot_start_are_refused_and_start_nothing() {
+    let rig = rig("action-refusals");
+    let failed = "20261120T000000-0002";
+    saved(&rig.store(), ID, State::Done, None);
+    // Without its audio it is found Failed.
+    saved(&rig.store(), failed, State::Pending, None);
+    let handle = rig.start();
+    let snapshot = handle.snapshot();
+    assert_eq!(snapshot.rewriter, RewriterState::Absent);
+    assert_eq!(snapshot.actions.len(), 3, "the built-in ones are listed");
+    let clean = ids(&[CLEAN_UP]);
+    assert_eq!(handle.action_run(ID, &clean, None), Err(Error::NoRewriter));
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    assert_eq!(
+        handle.action_run(failed, &clean, None),
+        Err(Error::Refused(Refusal::Wrong {
+            action: dictation::Action::Rewrite,
+            state: State::Failed,
+        }))
+    );
+    assert_eq!(
+        handle.action_run("20261120T000000-0009", &clean, None),
+        Err(Error::Unknown("20261120T000000-0009".into()))
+    );
+    assert_eq!(handle.action_run(ID, &[], None), Err(Error::NoActionGiven));
+    assert_eq!(
+        handle.action_run(ID, &ids(&[CLEAN_UP, "nope"]), None),
+        Err(Error::Action(ActionError::Unknown("nope".into())))
+    );
+    assert_eq!(handle.undo(ID), Err(Error::Refused(Refusal::NothingToUndo)));
+    assert!(calls(&rig).is_empty());
+    assert_eq!(handle.snapshot().action, None);
+    assert_eq!(find(&handle, ID).text, "Kept.");
+}
+
+#[test]
+fn the_partial_answer_reaches_the_snapshot_at_most_every_hundred_ms() {
+    let (rig, handle) = started("action-partial");
+    answer(
+        &rig,
+        Answer {
+            steps: vec![
+                Step::Piece("Hel"),
+                Step::Piece("lo"),
+                Step::Until(PARTIAL_EVERY_MS - 1),
+                Step::Piece(","),
+                Step::Until(1_000),
+            ],
+            end: Ok("Hello, world.".into()),
+        },
+    );
+    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    let partial = || handle.snapshot().action.map(|r| r.partial);
+    let pieces = |n: usize| {
+        wait_for("the pieces", || {
+            rig.rewrite.pieces.load(Ordering::SeqCst) == n
+        });
+        // Taken after the pieces: the controller has seen them.
+        handle.dismiss_language_hint().unwrap();
+    };
+    wait_for("the first piece", || partial().as_deref() == Some("Hel"));
+    pieces(2);
+    assert_eq!(partial().as_deref(), Some("Hel"), "the second waits");
+    rig.clock.advance(PARTIAL_EVERY_MS - 1);
+    pieces(3);
+    assert_eq!(partial().as_deref(), Some("Hel"), "99 ms is not yet");
+    rig.clock.advance(1);
+    wait_for("the pieces so far", || {
+        partial().as_deref() == Some("Hello,")
+    });
+    rig.clock.advance(1_000);
+    assert_eq!(finished(&handle).text, "Hello, world.");
+}
+
+#[test]
+fn versions_outlive_a_restart_and_an_old_file_without_them_loads() {
+    let (rig, handle) = started("action-restart");
+    assert!(find(&handle, ID).versions.is_empty(), "a file from before");
+    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    assert_eq!(finished(&handle).text, "KEPT.");
+    handle.shutdown();
+    let handle = rig.start();
+    assert_eq!(find(&handle, ID).versions.len(), 1);
+    handle.undo(ID).unwrap();
+    let d = find(&handle, ID);
+    assert_eq!((d.text.as_str(), d.edited_at), ("Kept.", None));
+}
+
+#[test]
+fn actions_are_added_changed_reset_removed_and_kept_across_a_restart() {
+    let (rig, handle) = started("action-edit");
+    let own = handle.action_add(" Formal ", "Make it formal.").unwrap();
+    assert_eq!((own.name.as_str(), own.builtin), ("Formal", false));
+    assert_eq!(
+        handle.action_add("formal", "x"),
+        Err(Error::Action(ActionError::NameTaken("Formal".into())))
+    );
+    assert_eq!(
+        handle.action_remove(CLEAN_UP),
+        Err(Error::Action(ActionError::Builtin))
+    );
+    let edited = handle
+        .action_update(SUMMARIZE, None, Some("One line."))
+        .unwrap();
+    assert!(edited.edited);
+    handle.action_update(&own.id, Some("Polite"), None).unwrap();
+    handle.shutdown();
+    let handle = rig.start();
+    let actions = handle.actions();
+    assert_eq!(actions.len(), 4);
+    assert_eq!(actions[2].instruction, "One line.");
+    assert_eq!(
+        (actions[3].name.as_str(), actions[3].instruction.as_str()),
+        ("Polite", "Make it formal.")
+    );
+    handle
+        .action_run(ID, std::slice::from_ref(&own.id), None)
+        .unwrap();
+    finished(&handle);
+    assert_eq!(calls(&rig)[0].0, "Make it formal.", "used as it is");
+    assert!(!handle.action_reset(SUMMARIZE).unwrap().edited);
+    assert_eq!(handle.action_remove(&own.id).unwrap().name, "Polite");
+    assert_eq!(handle.actions().len(), 3);
+    let saved = rig.store().load_actions().unwrap();
+    assert_eq!(saved, SavedActions::default(), "written each time");
+}
+
+#[test]
+fn a_broken_actions_file_leaves_the_built_in_actions() {
+    let rig = rig("action-broken");
+    fs::create_dir_all(rig.root()).unwrap();
+    fs::write(rig.root().join("actions.json"), b"{").unwrap();
+    let handle = rig.start();
+    let actions = handle.actions();
+    assert_eq!(actions.len(), 3);
+    assert!(actions.iter().all(|a| a.builtin && !a.edited));
+    assert!(rig.root().join("actions.json.broken").exists());
+}

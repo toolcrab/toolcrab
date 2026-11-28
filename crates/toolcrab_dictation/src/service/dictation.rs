@@ -177,6 +177,28 @@ pub struct Dictation {
     pub gaps: Vec<Gap>,
     /// Why it failed.
     pub error: Option<String>,
+    /// The texts before each text action and each edit after one, oldest first; `undo` steps
+    /// back through them. The first is the text before the first action, kept when the
+    /// stack is capped (`MAX_VERSIONS`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<Version>,
+}
+
+/// The most entries of `Dictation::versions`.
+pub const MAX_VERSIONS: usize = 20;
+
+/// A text of a dictation that a later step replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub text: String,
+    /// `Dictation::edited_at` with that text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<u64>,
+    /// The id of the text action (`actions::Action::id`) whose result replaced it; `None` when
+    /// an edit did.
+    pub action: Option<String>,
+    /// Unix ms of the replacement.
+    pub at: u64,
 }
 
 /// A change that does not apply.
@@ -196,6 +218,8 @@ pub enum Refusal {
     NoAudio,
     /// An edit to a text that is empty or only whitespace.
     EmptyText,
+    /// An undo without an earlier text.
+    NothingToUndo,
 }
 
 /// The changes `Refusal::Wrong` names.
@@ -212,6 +236,8 @@ pub enum Action {
     Retry,
     Recover,
     Edit,
+    Rewrite,
+    Undo,
 }
 
 impl fmt::Display for Refusal {
@@ -230,6 +256,7 @@ impl fmt::Display for Refusal {
             Self::BadChunk => write!(f, "a chunk needs text and an end after its start"),
             Self::NoAudio => write!(f, "the recording of this dictation is gone"),
             Self::EmptyText => write!(f, "the text is empty; delete the dictation instead"),
+            Self::NothingToUndo => write!(f, "there is nothing to undo"),
         }
     }
 }
@@ -267,6 +294,7 @@ pub fn start(
         audio: Audio::Kept,
         gaps: Vec::new(),
         error: None,
+        versions: Vec::new(),
     })
 }
 
@@ -423,8 +451,33 @@ impl Dictation {
     /// Replaces the text of a Done dictation with `text` trimmed at both ends, at unix ms `at`;
     /// whether it changed (the same text changes nothing). Refused for any other state: a
     /// Failed one is retried, which rebuilds its text from the chunks.
+    /// Once a text action ran, the text it replaces is kept in `versions` for `undo`.
     pub fn edit(&mut self, text: &str, at: u64) -> Result<bool, Refusal> {
         self.only_in(Action::Edit, &[State::Done])?;
+        let keep = !self.versions.is_empty();
+        self.replace(text, None, at, keep)
+    }
+
+    /// Refuses a text action on a dictation that is not Done.
+    pub fn can_rewrite(&self) -> Result<(), Refusal> {
+        self.only_in(Action::Rewrite, &[State::Done])
+    }
+
+    /// Replaces the text with the result `text` (trimmed) of text action `action` at unix ms
+    /// `at`, as an edit; the text before goes onto `versions`. Whether it changed: the same
+    /// text changes nothing.
+    pub fn rewrite(&mut self, text: &str, action: &str, at: u64) -> Result<bool, Refusal> {
+        self.can_rewrite()?;
+        self.replace(text, Some(action), at, true)
+    }
+
+    fn replace(
+        &mut self,
+        text: &str,
+        action: Option<&str>,
+        at: u64,
+        keep: bool,
+    ) -> Result<bool, Refusal> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Refusal::EmptyText);
@@ -432,9 +485,29 @@ impl Dictation {
         if text == self.text {
             return Ok(false);
         }
+        if keep {
+            if self.versions.len() >= MAX_VERSIONS {
+                self.versions.remove(1);
+            }
+            self.versions.push(Version {
+                text: std::mem::take(&mut self.text),
+                edited_at: self.edited_at,
+                action: action.map(str::to_string),
+                at,
+            });
+        }
         self.text = text.to_string();
         self.edited_at = Some(at);
         Ok(true)
+    }
+
+    /// Gives a Done dictation the text before its last text action or edit after one back.
+    pub fn undo(&mut self) -> Result<(), Refusal> {
+        self.only_in(Action::Undo, &[State::Done])?;
+        let last = self.versions.pop().ok_or(Refusal::NothingToUndo)?;
+        self.text = last.text;
+        self.edited_at = last.edited_at;
+        Ok(())
     }
 
     /// At start: an interrupted dictation (Recording or Transcribing) → Pending and
@@ -545,6 +618,9 @@ pub(crate) mod tests {
         only_in(Action::Retry, &[Failed], |d| d.retry());
         only_in(Action::Recover, &[Recording, Transcribing], |d| d.recover());
         only_in(Action::Edit, &[Done], |d| d.edit("New.", 5).map(drop));
+        only_in(Action::Rewrite, &[Done], |d| {
+            d.rewrite("New.", "clean_up", 5).map(drop)
+        });
     }
 
     #[test]
@@ -918,5 +994,89 @@ pub(crate) mod tests {
             Refusal::Backwards { consumed: 5, at: 3 }.to_string(),
             "sample 3 is before the 5 already decoded"
         );
+    }
+
+    fn recognized() -> Dictation {
+        let mut d = in_state(State::Transcribing);
+        d.append(chunk(0, 10, "Recognized.")).unwrap();
+        d.done().unwrap();
+        d
+    }
+
+    #[test]
+    fn an_action_result_keeps_the_text_before_and_undo_steps_back_to_the_recognition() {
+        let mut d = recognized();
+        assert_eq!(d.undo(), Err(Refusal::NothingToUndo));
+        assert_eq!(d.rewrite("  Clean. ", "clean_up", 5), Ok(true));
+        assert_eq!((d.text.as_str(), d.edited_at), ("Clean.", Some(5)));
+        assert_eq!(texts_of(&d), ["Recognized."], "the recognition stays");
+        assert_eq!(
+            d.rewrite("Clean.", "summarize", 6),
+            Ok(false),
+            "the same text"
+        );
+        assert_eq!(d.rewrite(" ", "summarize", 6), Err(Refusal::EmptyText));
+        assert_eq!(d.rewrite("Short.", "summarize", 7), Ok(true));
+        let actions: Vec<_> = d.versions.iter().map(|v| v.action.as_deref()).collect();
+        assert_eq!(actions, [Some("clean_up"), Some("summarize")]);
+        assert_eq!(d.undo(), Ok(()));
+        assert_eq!((d.text.as_str(), d.edited_at), ("Clean.", Some(5)));
+        assert_eq!(d.undo(), Ok(()));
+        assert_eq!((d.text.as_str(), d.edited_at), ("Recognized.", None));
+        assert_eq!(d.text, d.joined(), "the recognized text again");
+        assert_eq!(d.undo(), Err(Refusal::NothingToUndo));
+        for state in [
+            State::Recording,
+            State::Pending,
+            State::Transcribing,
+            State::Failed,
+        ] {
+            let mut other = in_state(state);
+            other.versions = recognized_versions();
+            let before = other.clone();
+            assert!(other.undo().is_err(), "{state:?}");
+            assert_eq!(other, before);
+        }
+    }
+
+    fn recognized_versions() -> Vec<Version> {
+        vec![Version {
+            text: "Old.".into(),
+            edited_at: None,
+            action: None,
+            at: 1,
+        }]
+    }
+
+    #[test]
+    fn an_edit_after_an_action_is_a_step_of_its_own_and_before_any_none() {
+        let mut d = recognized();
+        assert_eq!(d.edit("Typed.", 3), Ok(true));
+        assert!(d.versions.is_empty(), "an edit alone keeps no versions");
+        d.rewrite("Cleaned.", "clean_up", 4).unwrap();
+        d.edit("Cleaned, then typed.", 5).unwrap();
+        assert_eq!(d.versions.last().unwrap().action, None);
+        d.undo().unwrap();
+        assert_eq!(d.text, "Cleaned.");
+        d.undo().unwrap();
+        assert_eq!((d.text.as_str(), d.edited_at), ("Typed.", Some(3)));
+    }
+
+    #[test]
+    fn the_stack_holds_twenty_and_drops_the_oldest_but_never_the_first() {
+        let mut d = recognized();
+        for i in 0..MAX_VERSIONS {
+            d.rewrite(&format!("Step {i}."), "clean_up", i as u64)
+                .unwrap();
+        }
+        assert_eq!(d.versions.len(), MAX_VERSIONS);
+        assert_eq!(d.versions[1].text, "Step 0.", "nothing dropped at 20");
+        d.rewrite("One more.", "clean_up", 99).unwrap();
+        assert_eq!(d.versions.len(), MAX_VERSIONS);
+        assert_eq!(d.versions[0].text, "Recognized.", "the first stays");
+        assert_eq!(d.versions[1].text, "Step 1.", "the oldest after it went");
+        assert_eq!(d.versions.last().unwrap().text, "Step 19.");
+        while d.undo().is_ok() {}
+        assert_eq!((d.text.as_str(), d.edited_at), ("Recognized.", None));
     }
 }
