@@ -746,16 +746,14 @@ fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
             )
             .row(
                 Row::new(
-                    Text::SettingLabel(replacements::BUILTIN_SETTING),
-                    Control::custom(
-                        "dictation_builtin_replacements",
-                        replacements::render_builtin,
-                    ),
+                    Text::SettingLabel("dictation.builtin_replacements"),
+                    Control::switch("dictation.builtin_replacements", |cx| {
+                        dictation_settings(cx).builtin_replacements
+                    }),
                 )
                 .description(Text::Key(key!(
                     "settings.dictation.replacement_builtin_description"
-                )))
-                .vertical(),
+                ))),
             ),
         Group::new().row(
             Row::new(Text::SettingLabel("dictation.hotkey"), hotkey_field)
@@ -1149,6 +1147,36 @@ mod tests {
         assert_eq!(phrases_rows(&settings), 1);
         settings.set_key(ID, "voice_commands", false);
         assert_eq!(phrases_rows(&settings), 0, "hidden, not empty");
+    }
+
+    #[test]
+    fn the_built_in_replacements_are_one_switch_row_and_nothing_more() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        for on in [true, false] {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "builtin_replacements", on);
+            let rows: Vec<serde_json::Value> = (page.groups)(&settings, &Capabilities::ALL)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .map(Row::describe)
+                .filter(|row| row.to_string().contains("builtin"))
+                .collect();
+            assert_eq!(rows.len(), 1, "on={on}: {rows:?}");
+            let row = &rows[0];
+            assert_eq!(
+                row["control"],
+                json!({ "kind": "switch", "setting": "dictation.builtin_replacements" }),
+                "on={on}: no list, search or per-name switches"
+            );
+            assert_eq!(
+                row["vertical"], false,
+                "on={on}: the switch beside the title"
+            );
+            assert_eq!(
+                row["description"]["key"],
+                "settings.dictation.replacement_builtin_description"
+            );
+        }
     }
 
     #[test]

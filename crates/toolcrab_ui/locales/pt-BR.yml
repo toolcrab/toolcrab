@@ -226,7 +226,7 @@ settings:
       hotkey:
         label: "Atalho global"
       builtin_replacements:
-        label: "Substituições integradas"
+        label: "Escrever nomes de produtos corretamente"
     timer:
       sound:
         label: "Som no final"
@@ -462,12 +462,7 @@ settings:
     replacement_written: "Escrever como"
     replacement_add: "Adicionar"
     replacement_remove: "Remover esta substituição"
-    replacement_builtin_description: "Nomes comuns de produtos e ferramentas que o modelo de voz costuma escrever errado já saem certos desde o início. Suas próprias substituições têm prioridade."
-    replacement_builtin_names: "Mostrar %{count} nomes"
-    replacement_builtin_hide: "Ocultar a lista"
-    replacement_builtin_overridden: "Vale a sua"
-    replacement_builtin_search: "Buscar nomes"
-    replacement_builtin_none: "Nada encontrado"
+    replacement_builtin_description: "Nomes como Claude Code, GitHub ou ChatGPT são escritos do jeito usual mesmo quando o modelo de fala os ouve de outra forma. Suas próprias substituições têm prioridade."
   timer:
     sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."

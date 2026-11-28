@@ -259,7 +259,7 @@ pub fn settings() -> Vec<SettingSpec> {
         )),
         spec(
             "builtin_replacements",
-            "Built-in replacements",
+            "Write product names correctly",
             Kind::Bool,
             json!(defaults.builtin_replacements),
             "Common product and tool names the speech model writes wrongly become their right \

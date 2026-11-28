@@ -214,7 +214,7 @@ settings:
       hotkey:
         label: "グローバルホットキー"
       builtin_replacements:
-        label: "組み込みの置き換え"
+        label: "製品名を正しく書く"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -448,12 +448,7 @@ settings:
     replacement_written: "書き方"
     replacement_add: "追加"
     replacement_remove: "この置き換えを削除"
-    replacement_builtin_description: "音声モデルがよく書き間違える一般的な製品名やツール名を、最初から正しく書きます。自分で追加した置き換えが優先されます。"
-    replacement_builtin_names: "%{count} 件の名前を表示"
-    replacement_builtin_hide: "一覧を隠す"
-    replacement_builtin_overridden: "自分の置き換えを使用"
-    replacement_builtin_search: "名前を検索"
-    replacement_builtin_none: "見つかりません"
+    replacement_builtin_description: "Claude Code、GitHub、ChatGPT などの名前は、音声モデルが違って聞き取っても通常の表記で書かれます。自分で追加した置き換えが優先されます。"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"

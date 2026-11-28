@@ -228,7 +228,7 @@ settings:
       hotkey:
         label: "Global hotkey"
       builtin_replacements:
-        label: "Built-in replacements"
+        label: "Write product names correctly"
     timer:
       sound:
         label: "Sound at the end"
@@ -464,12 +464,7 @@ settings:
     replacement_written: "Write as"
     replacement_add: "Add"
     replacement_remove: "Remove this replacement"
-    replacement_builtin_description: "Common product and tool names the speech model often gets wrong are written right from the start. Your own replacements win over them."
-    replacement_builtin_names: "Show %{count} names"
-    replacement_builtin_hide: "Hide the list"
-    replacement_builtin_overridden: "Yours applies"
-    replacement_builtin_search: "Search names"
-    replacement_builtin_none: "Nothing found"
+    replacement_builtin_description: "Names such as Claude Code, GitHub or ChatGPT are written the usual way even when the speech model hears them differently. Your own replacements win."
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.

@@ -232,7 +232,7 @@ settings:
       hotkey:
         label: "Глобальная горячая клавиша"
       builtin_replacements:
-        label: "Встроенные замены"
+        label: "Писать названия продуктов правильно"
     timer:
       sound:
         label: "Звук в конце"
@@ -469,12 +469,7 @@ settings:
     replacement_written: "Писать как"
     replacement_add: "Добавить"
     replacement_remove: "Удалить замену"
-    replacement_builtin_description: "Распространённые названия продуктов и инструментов, которые модель часто пишет неверно, сразу пишутся правильно. Ваши собственные замены важнее встроенных."
-    replacement_builtin_names: "Показать названия (%{count})"
-    replacement_builtin_hide: "Скрыть список"
-    replacement_builtin_overridden: "Действует ваша"
-    replacement_builtin_search: "Поиск названий"
-    replacement_builtin_none: "Ничего не найдено"
+    replacement_builtin_description: "Названия вроде Claude Code, GitHub или ChatGPT пишутся привычным образом, даже если модель речи слышит их иначе. Ваши собственные замены важнее."
   timer:
     sound_description: "Один раз воспроизводит системный звук «Glass» с системной громкостью."
     default_minutes_description: "Минуты; кнопка быстрых действий запускает столько, когда ни один таймер не идёт."

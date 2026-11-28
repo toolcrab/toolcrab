@@ -220,7 +220,7 @@ settings:
       hotkey:
         label: "Globales Tastenkürzel"
       builtin_replacements:
-        label: "Integrierte Ersetzungen"
+        label: "Produktnamen richtig schreiben"
     timer:
       sound:
         label: "Ton am Ende"
@@ -455,12 +455,7 @@ settings:
     replacement_written: "Schreiben als"
     replacement_add: "Hinzufügen"
     replacement_remove: "Diese Ersetzung entfernen"
-    replacement_builtin_description: "Gängige Produkt- und Toolnamen, die das Sprachmodell oft falsch schreibt, werden von Anfang an richtig geschrieben. Deine eigenen Ersetzungen haben Vorrang."
-    replacement_builtin_names: "%{count} Namen anzeigen"
-    replacement_builtin_hide: "Liste ausblenden"
-    replacement_builtin_overridden: "Deine gilt"
-    replacement_builtin_search: "Namen suchen"
-    replacement_builtin_none: "Nichts gefunden"
+    replacement_builtin_description: "Namen wie Claude Code, GitHub oder ChatGPT werden wie üblich geschrieben, auch wenn das Sprachmodell sie anders hört. Deine eigenen Ersetzungen haben Vorrang."
   timer:
     sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
