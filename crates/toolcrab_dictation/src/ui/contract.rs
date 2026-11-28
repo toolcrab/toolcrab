@@ -18,7 +18,7 @@ use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, 
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
-use toolcrab_platform::{Capability, TrayMark};
+use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{Item, Severity, Target};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
@@ -271,14 +271,14 @@ impl FeatureUi for DictationFeatureUi {
             rank: 85,
             groups: {
                 let shared = self.shared.clone();
-                Rc::new(move |settings, _| {
+                Rc::new(move |settings, capabilities| {
                     let chosen = settings
                         .section::<DictationSettings>(ID)
                         .unwrap_or_default();
                     let others = shared
                         .read_snapshot(|s| removable(&s.downloaded, chosen.model().id))
                         .unwrap_or_default();
-                    page_groups(settings, &others)
+                    page_groups(settings, capabilities, &others)
                 })
             },
         })
@@ -575,8 +575,13 @@ fn days_label(days: AudioDays) -> String {
 
 /// The model and its file first, as nothing works without them; then the languages, the
 /// language of unclear speech, the replacements of heard words, the hotkey, the delivery, the panel's place and the audio kept.
-/// `others`: the downloaded models but the chosen one (`logic::removable`).
-fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
+/// `others`: the downloaded models but the chosen one (`logic::removable`); `capabilities`: the
+/// session's, or all of them for the golden file.
+fn page_groups(
+    settings: &Settings,
+    capabilities: &Capabilities,
+    others: &[&'static str],
+) -> Vec<Group> {
     let section = settings.section::<DictationSettings>(ID);
     let current = section.as_ref().cloned().unwrap_or_default();
     let fallback_options = std::iter::once((
@@ -624,7 +629,7 @@ fn page_groups(settings: &Settings, others: &[&'static str]) -> Vec<Group> {
     };
     let hotkey_field = toolcrab_ui::hotkeys::field(ID, hotkey, current.hotkey.clone());
     // Sending is an Enter after the paste keys: not offered where they are not.
-    let sends = toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste));
+    let sends = capabilities.offers(Some(Capability::SyntheticPaste));
     let after_options = AfterStop::ALL
         .into_iter()
         .filter(|after| sends || *after != AfterStop::PasteAndSend)
@@ -973,7 +978,7 @@ mod tests {
     #[test]
     fn the_other_models_row_shows_only_with_another_model_on_the_disk() {
         let kinds = |others: &[&'static str]| -> Vec<String> {
-            page_groups(&Settings::default(), others)[0]
+            page_groups(&Settings::default(), &Capabilities::ALL, others)[0]
                 .rows
                 .iter()
                 .map(|row| row.describe()["control"]["custom"].to_string())
@@ -1093,6 +1098,60 @@ mod tests {
             rows(AfterStop::Paste, false),
             ["dictation.after_stop", "dictation.copy"]
         );
+    }
+
+    #[test]
+    fn paste_and_send_is_offered_only_with_the_paste_keys_and_declared_everywhere() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let without = Capabilities::ALL.with(
+            Capability::SyntheticPaste,
+            toolcrab_platform::Support::Absent,
+        );
+        let options = |capabilities: &Capabilities, after: AfterStop| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "after_stop", after.as_config());
+            page.offered(&settings, capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .find_map(|row| match row.control {
+                    Control::Dropdown {
+                        setting: "dictation.after_stop",
+                        options,
+                        ..
+                    } => Some(options.into_iter().map(|(value, _)| value.to_string())),
+                    _ => None,
+                })
+                .unwrap()
+                .collect::<Vec<_>>()
+        };
+        for after in AfterStop::ALL {
+            assert_eq!(
+                options(&Capabilities::ALL, after),
+                ["paste", "paste_and_send", "review"]
+            );
+            assert_eq!(
+                options(&without, after),
+                ["paste", "review"],
+                "{after:?}: no Enter without the paste keys"
+            );
+            let mut settings = Settings::default();
+            settings.set_key(ID, "after_stop", after.as_config());
+            let declared = page.describe(&settings)["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|group| group["rows"].as_array().unwrap().clone())
+                .find(|row| row["control"]["setting"] == "dictation.after_stop")
+                .unwrap();
+            let values: Vec<&str> = declared["control"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|option| option[0].as_str().unwrap())
+                .collect();
+            // Not the machine's capabilities: the golden file is the same on every system.
+            assert_eq!(values, ["paste", "paste_and_send", "review"]);
+        }
     }
 
     #[test]
