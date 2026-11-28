@@ -291,22 +291,27 @@ pub fn dismiss_hint() -> Command {
 /// What the settings page lists under the voice commands switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoicePhrases {
-    /// Each command's name with the phrases of the chosen languages, in their order.
+    /// Each command's name with the main phrase of each chosen language, in their order; the
+    /// other phrases work too, unlisted.
     ByCommand(Vec<(String, Vec<&'static str>)>),
     /// None of the chosen languages has phrases: the line that names those that do.
     Elsewhere(String),
 }
 
-/// The phrases of the `chosen` languages (`voice::phrases`); `None` while voice commands are off.
+/// The first phrase of each `chosen` language per command (`voice::phrases`); `None` while
+/// voice commands are off.
 pub fn voice_phrases(on: bool, chosen: &[String]) -> Option<VoicePhrases> {
     if !on {
         return None;
     }
     let mut by_command: Vec<(voice::Command, Vec<&'static str>)> = Vec::new();
     for (command, phrases) in chosen.iter().flat_map(|lang| voice::phrases(lang)) {
+        let Some(&main) = phrases.first() else {
+            continue;
+        };
         match by_command.iter_mut().find(|(known, _)| known == command) {
-            Some((_, all)) => all.extend_from_slice(phrases),
-            None => by_command.push((*command, phrases.to_vec())),
+            Some((_, all)) => all.push(main),
+            None => by_command.push((*command, vec![main])),
         }
     }
     if by_command.is_empty() {
@@ -760,6 +765,83 @@ pub fn known_replacements(
     builtin_off: &[String],
 ) -> Vec<Replacement> {
     replacements::merged(mine, builtin::enabled(builtin_on, builtin_off))
+}
+
+/// One row of the built-in list: a name with every heard form that writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinName<'a> {
+    /// As its first form writes it.
+    pub written: &'a str,
+    /// In the list's order.
+    pub heard: Vec<&'a str>,
+    /// `Overridden` when the user's list overrides every form, `Off` when every other form
+    /// is off, else `On`: its switch sets all of them.
+    pub state: builtin::State,
+}
+
+/// The built-in `pairs` with their states (`builtin::states`) grouped by written name,
+/// ignoring case; the names in the order of their first form.
+pub fn builtin_names<'a>(
+    pairs: impl IntoIterator<Item = (&'a Replacement, builtin::State)>,
+) -> Vec<BuiltinName<'a>> {
+    let mut names: Vec<(String, BuiltinName<'a>, Vec<builtin::State>)> = Vec::new();
+    for (e, state) in pairs {
+        let key = replacements::fold(&e.written);
+        match names.iter_mut().find(|(known, _, _)| *known == key) {
+            Some((_, name, states)) => {
+                name.heard.push(&e.heard);
+                states.push(state);
+            }
+            None => {
+                let name = BuiltinName {
+                    written: &e.written,
+                    heard: vec![&e.heard],
+                    state,
+                };
+                names.push((key, name, vec![state]));
+            }
+        }
+    }
+    names
+        .into_iter()
+        .map(|(_, mut name, states)| {
+            let open = || states.iter().filter(|s| **s != builtin::State::Overridden);
+            name.state = if open().next().is_none() {
+                builtin::State::Overridden
+            } else if open().all(|s| *s == builtin::State::Off) {
+                builtin::State::Off
+            } else {
+                builtin::State::On
+            };
+            name
+        })
+        .collect()
+}
+
+/// The `names` whose name or a heard form contains `query` (cleaned, ignoring case); all of
+/// them for an empty query.
+pub fn builtin_matches<'n, 'a>(
+    names: &'n [BuiltinName<'a>],
+    query: &str,
+) -> Vec<&'n BuiltinName<'a>> {
+    let query = replacements::fold(query);
+    names
+        .iter()
+        .filter(|name| {
+            query.is_empty()
+                || std::iter::once(name.written)
+                    .chain(name.heard.iter().copied())
+                    .any(|text| replacements::fold(text).contains(&query))
+        })
+        .collect()
+}
+
+/// The command a built-in name's switch sends: every form of `written` on or off.
+pub fn builtin_name_switch(written: &str, on: bool) -> Command {
+    Command::new(
+        crate::commands::REPLACEMENT_BUILTIN,
+        json!({ "written": written, "on": on }),
+    )
 }
 
 /// Whether `known` already turns `heard` (any case and spacing) into exactly `written`.
@@ -1579,34 +1661,33 @@ mod tests {
         );
         assert_eq!(
             by_command[0].1,
-            ["stop recording", "stop dictation", "end recording"]
+            ["stop recording"],
+            "the main phrase only, not stop dictation or end recording"
         );
-        assert_eq!(by_command[1].1, ["new line"]);
+        assert_eq!(by_command[1].1, ["new line"], "a language's only phrase");
+        assert!(by_command.iter().all(|(_, said)| said.len() == 1));
     }
 
     #[test]
     fn voice_phrases_keep_the_order_of_the_chosen_languages() {
         let ru_uk = by_command(voice_phrases(true, &chosen(&["ru", "uk"])));
         assert_eq!(ru_uk.len(), 4, "the commands merge, not repeat");
-        assert_eq!(
-            ru_uk[1].1,
-            [
-                "новая строка",
-                "с новой строки",
-                "новий рядок",
-                "з нового рядка"
-            ]
-        );
+        assert_eq!(ru_uk[1].1, ["новая строка", "новий рядок"]);
         let uk_ru = by_command(voice_phrases(true, &chosen(&["uk", "ru"])));
-        assert_eq!(
-            uk_ru[1].1,
-            [
-                "новий рядок",
-                "з нового рядка",
-                "новая строка",
-                "с новой строки"
-            ]
-        );
+        assert_eq!(uk_ru[1].1, ["новий рядок", "новая строка"]);
+        let three = by_command(voice_phrases(true, &chosen(&["en", "uk", "ru"])));
+        assert_eq!(three[1].1, ["new line", "новий рядок", "новая строка"]);
+        assert!(three.iter().all(|(_, said)| said.len() == 3), "one each");
+        for (command, phrases) in voice::phrases("ru") {
+            let i = voice::phrases("en")
+                .iter()
+                .position(|(known, _)| known == command)
+                .unwrap();
+            assert_eq!(
+                three[i].1[2], phrases[0],
+                "the first of the language's list"
+            );
+        }
     }
 
     #[test]
@@ -1616,7 +1697,7 @@ mod tests {
             voice_phrases(true, &chosen(&["uk"])),
         );
         let de_en = by_command(voice_phrases(true, &chosen(&["de", "en"])));
-        assert_eq!(de_en[3].1, ["delete last", "delete that", "scratch that"]);
+        assert_eq!(de_en[3].1, ["delete last"]);
     }
 
     #[test]
@@ -3061,5 +3142,122 @@ mod tests {
             removable(&[TURBO_Q5, "turbo", SMALL_Q5], "other"),
             [TURBO_Q5, "turbo", SMALL_Q5]
         );
+    }
+
+    fn sample() -> Vec<Replacement> {
+        vec![
+            pair("ангуляр", "Angular"),
+            pair("гитхаб", "GitHub"),
+            pair("ангулер", "Angular"),
+            pair("фласк", "Flask"),
+            pair("гитхап", "github"),
+        ]
+    }
+
+    fn names_of<'a>(pairs: &'a [Replacement], states: &[builtin::State]) -> Vec<BuiltinName<'a>> {
+        builtin_names(pairs.iter().zip(states.iter().copied()))
+    }
+
+    #[test]
+    fn built_in_pairs_group_into_one_row_per_name() {
+        use builtin::State::On;
+        let pairs = sample();
+        let names = names_of(&pairs, &[On; 5]);
+        let rows: Vec<(&str, Vec<&str>)> =
+            names.iter().map(|n| (n.written, n.heard.clone())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Angular", vec!["ангуляр", "ангулер"]),
+                ("GitHub", vec!["гитхаб", "гитхап"]),
+                ("Flask", vec!["фласк"]),
+            ],
+            "first-seen order, forms of a name together even apart, the name in any case once"
+        );
+        assert!(builtin_names(std::iter::empty()).is_empty());
+        let shipped = builtin_names(builtin::states(&[], &[]));
+        let total: usize = shipped.iter().map(|n| n.heard.len()).sum();
+        assert_eq!(total, builtin::all().len(), "every pair in one row");
+        assert!(
+            shipped.len() < builtin::all().len() / 2,
+            "{}",
+            shipped.len()
+        );
+    }
+
+    #[test]
+    fn a_names_switch_is_off_only_when_every_form_is_off() {
+        use builtin::State::{Off, On, Overridden};
+        let pairs = sample();
+        let state = |states: [builtin::State; 5]| {
+            names_of(&pairs, &states)
+                .iter()
+                .map(|n| n.state)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(state([On; 5]), [On, On, On], "all on");
+        assert_eq!(state([Off; 5]), [Off, Off, Off], "all off");
+        assert_eq!(
+            state([Off, On, On, On, Off]),
+            [On, On, On],
+            "partly off from an old file reads as on"
+        );
+        assert_eq!(state([Off, Off, Off, On, On]), [Off, On, On]);
+        assert_eq!(
+            state([Overridden, On, Off, Overridden, On]),
+            [Off, On, Overridden],
+            "an overridden form does not count; all overridden shows so"
+        );
+        let shipped = |off: &[String]| {
+            builtin_names(builtin::states(&[], off))
+                .into_iter()
+                .find(|n| n.written == "Claude Code")
+                .unwrap()
+                .state
+        };
+        let forms: Vec<String> = builtin::named("Claude Code")
+            .iter()
+            .map(|e| replacements::fold(&e.heard))
+            .collect();
+        assert_eq!(shipped(&[]), On);
+        assert_eq!(shipped(&forms[..1]), On);
+        assert_eq!(shipped(&forms), Off);
+    }
+
+    #[test]
+    fn the_built_in_search_matches_a_name_or_a_heard_form_in_any_case() {
+        use builtin::State::On;
+        let pairs = sample();
+        let names = names_of(&pairs, &[On; 5]);
+        let found = |query: &str| {
+            builtin_matches(&names, query)
+                .iter()
+                .map(|n| n.written)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(""), ["Angular", "GitHub", "Flask"], "empty: all");
+        assert_eq!(found("   "), ["Angular", "GitHub", "Flask"], "spaces: all");
+        assert_eq!(found("git"), ["GitHub"], "by name");
+        assert_eq!(found("GITHUB"), ["GitHub"], "any case");
+        assert_eq!(found("ангу"), ["Angular"], "by a heard form");
+        assert_eq!(found("ГИТХАП"), ["GitHub"], "Cyrillic in any case");
+        assert_eq!(found("а"), ["Angular", "GitHub", "Flask"], "one letter");
+        assert_eq!(found("фласк "), ["Flask"], "trimmed");
+        assert!(found("python").is_empty(), "no match");
+    }
+
+    #[test]
+    fn a_names_switch_sends_the_name_with_the_new_state() {
+        let command = builtin_name_switch("Claude Code", false);
+        assert_eq!(command.name, crate::commands::REPLACEMENT_BUILTIN);
+        assert_eq!(
+            command.args,
+            json!({ "written": "Claude Code", "on": false })
+        );
+        let spec = crate::commands::specs()
+            .into_iter()
+            .find(|spec| spec.name == command.name)
+            .unwrap();
+        assert_eq!(toolcrab_core::validate_args(&spec, &command.args), Ok(()));
     }
 }

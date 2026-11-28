@@ -210,8 +210,8 @@ fn model_ids() -> String {
 fn builtin_spec() -> CommandSpec {
     CommandSpec {
         name: REPLACEMENT_BUILTIN.into(),
-        description: "Switch one built-in replacement on or off. The setting \
-                      dictation.builtin_replacements switches them all."
+        description: "Switch built-in replacements on or off: one by `heard`, a name by \
+                      `written`. The setting dictation.builtin_replacements switches them all."
             .into(),
         params: json!({
             "type": "object",
@@ -221,9 +221,14 @@ fn builtin_spec() -> CommandSpec {
                     "description": "The heard words of a built-in replacement (any case, see \
                                     builtin in dictation.replacements).",
                 },
+                "written": {
+                    "type": "string",
+                    "description": "Instead of heard: a built-in name (any case); every \
+                                    replacement that writes it switches.",
+                },
                 "on": { "type": "boolean", "description": "True: it applies; false: it does not." },
             },
-            "required": ["heard", "on"],
+            "required": ["on"],
             "x-positional": ["heard", "on"],
         }),
         effect: Effect::Idempotent,
@@ -776,6 +781,7 @@ pub fn reason(error: &Error) -> String {
         Error::TagName(error) => name_refusal("en", error),
         Error::SystemTag => "The Prompt tag is built in; it cannot be renamed or deleted.".into(),
         Error::UntaggedWithTags => "Give `untagged` or `tag`, not both.".into(),
+        Error::HeardAndWritten => "Give `heard` or `written`, not both.".into(),
         Error::Replacement(error) => replacement_refusal("en", error),
         Error::UnknownBuiltin(heard) => {
             format!("No built-in replacement of `{heard}`; see builtin in {REPLACEMENTS} for them.")
@@ -1042,6 +1048,8 @@ mod tests {
             Error::TagName(NameError::Taken("Work".into())),
             Error::SystemTag,
             Error::UntaggedWithTags,
+            Error::HeardAndWritten,
+            Error::UnknownBuiltin("x".into()),
             Error::Refused(Refusal::EmptyText),
             Error::Speaker(SpeakerProblem::NoDevice),
             Error::Speaker(SpeakerProblem::Failed("unplugged".into())),

@@ -449,9 +449,11 @@ settings:
     replacement_add: "追加"
     replacement_remove: "この置き換えを削除"
     replacement_builtin_description: "音声モデルがよく書き間違える一般的な製品名やツール名を、最初から正しく書きます。自分で追加した置き換えが優先されます。"
-    replacement_builtin_show: "%{count} 件すべて表示"
+    replacement_builtin_names: "%{count} 件の名前を表示"
     replacement_builtin_hide: "一覧を隠す"
     replacement_builtin_overridden: "自分の置き換えを使用"
+    replacement_builtin_search: "名前を検索"
+    replacement_builtin_none: "見つかりません"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"

@@ -43,6 +43,15 @@ pub fn find(heard: &str) -> Option<&'static Replacement> {
     all().iter().find(|e| replacements::fold(&e.heard) == key)
 }
 
+/// The built-in pairs that write `written` (cleaned, ignoring case), in the file's order.
+pub fn named(written: &str) -> Vec<&'static Replacement> {
+    let key = replacements::fold(written);
+    all()
+        .iter()
+        .filter(|e| replacements::fold(&e.written) == key)
+        .collect()
+}
+
 /// The built-in pairs that apply: none when `on` is false, else those whose folded `heard`
 /// is not in `off`.
 pub fn enabled(on: bool, off: &[String]) -> impl Iterator<Item = &'static Replacement> + '_ {
@@ -167,5 +176,22 @@ mod tests {
             "mine wins"
         );
         assert_eq!(state("cloudcode", &mine, &off), State::On);
+    }
+
+    #[test]
+    fn named_gives_every_form_of_a_name_in_any_case() {
+        let angular = named("Angular");
+        assert!(angular.len() > 1, "{angular:?}");
+        assert_eq!(angular[0].heard, "анголяр", "the file's order");
+        assert!(angular.iter().all(|e| e.written == "Angular"));
+        assert_eq!(named("  angular "), angular);
+        assert!(named("Angula").is_empty(), "the whole name only");
+        assert!(named("").is_empty());
+        let names: HashSet<String> = all()
+            .iter()
+            .map(|e| replacements::fold(&e.written))
+            .collect();
+        let forms: usize = names.iter().map(|n| named(n).len()).sum();
+        assert_eq!(forms, all().len(), "each pair under exactly one name");
     }
 }

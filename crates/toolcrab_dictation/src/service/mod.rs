@@ -429,8 +429,10 @@ pub enum Error {
     UntaggedWithTags,
     /// A replacement that cannot be used.
     Replacement(EntryError),
-    /// No built-in replacement has these heard words.
+    /// No built-in replacement has these heard words, or no built-in name is this.
     UnknownBuiltin(String),
+    /// A switch of the built-in pairs that names both the heard words and the name.
+    HeardAndWritten,
     /// A model file that is not to be deleted.
     Model(ModelRefusal),
     /// Copy or paste of a dictation without text.
@@ -480,6 +482,7 @@ impl fmt::Display for Error {
                 f.write_str("the written text is the heard words")
             }
             Self::UnknownBuiltin(heard) => write!(f, "no built-in replacement {heard}"),
+            Self::HeardAndWritten => f.write_str("both the heard words and the name are given"),
             Self::Model(refusal) => refusal.fmt(f),
             Self::NoText => f.write_str("the dictation has no text"),
             Self::Mic(MicProblem::NoDevice) => f.write_str("no microphone"),
@@ -537,7 +540,8 @@ enum Call {
     TagDelete(String, Reply<Tag>),
     ReplacementAdd(String, String, Reply<Replacement>),
     ReplacementRemove(String, Reply<Option<Replacement>>),
-    ReplacementBuiltin(String, bool, Reply<Replacement>),
+    /// The folded heard words of built-in pairs, switched together.
+    ReplacementBuiltin(Vec<String>, bool, Reply<()>),
     DeletePrompts(Reply<usize>),
     DismissHint(Reply<()>),
     Download(Reply<()>),
@@ -810,7 +814,29 @@ impl DictationHandle {
     /// Switches the built-in pair of `heard` (ignoring case) on or off; the pair.
     /// `Error::UnknownBuiltin` for heard words no built-in pair has.
     pub fn replacement_builtin(&self, heard: &str, on: bool) -> Result<Replacement, Error> {
-        self.call(|reply| Call::ReplacementBuiltin(heard.into(), on, reply))
+        let e = builtin::find(heard).ok_or_else(|| Error::UnknownBuiltin(heard.into()))?;
+        self.switch_builtin(&[e], on)?;
+        Ok(e.clone())
+    }
+
+    /// Switches every built-in pair that writes `written` (`builtin::named`) on or off at
+    /// once; those pairs. `Error::UnknownBuiltin` for a name no built-in pair writes.
+    pub fn replacement_builtin_name(
+        &self,
+        written: &str,
+        on: bool,
+    ) -> Result<Vec<Replacement>, Error> {
+        let pairs = builtin::named(written);
+        if pairs.is_empty() {
+            return Err(Error::UnknownBuiltin(written.into()));
+        }
+        self.switch_builtin(&pairs, on)?;
+        Ok(pairs.into_iter().cloned().collect())
+    }
+
+    fn switch_builtin(&self, pairs: &[&Replacement], on: bool) -> Result<(), Error> {
+        let keys = pairs.iter().map(|e| replacements::fold(&e.heard)).collect();
+        self.call(|reply| Call::ReplacementBuiltin(keys, on, reply))
     }
 
     /// Deletes every Done dictation with the built-in tag (`tags::PROMPT`), with its folder;
@@ -1238,8 +1264,8 @@ impl Controller {
                 };
                 answer(reply, result)
             }
-            Call::ReplacementBuiltin(heard, on, reply) => {
-                answer(reply, self.replacement_builtin(&heard, on))
+            Call::ReplacementBuiltin(keys, on, reply) => {
+                answer(reply, self.replacement_builtin(&keys, on))
             }
             Call::DeletePrompts(reply) => answer(reply, self.delete_prompts()),
             Call::DismissHint(reply) => {
@@ -1627,20 +1653,22 @@ impl Controller {
         Ok(())
     }
 
-    fn replacement_builtin(&mut self, heard: &str, on: bool) -> Result<Replacement, Error> {
-        let e = builtin::find(heard).ok_or_else(|| Error::UnknownBuiltin(heard.into()))?;
-        let key = replacements::fold(&e.heard);
-        if self.builtin_off.contains(&key) != on {
-            return Ok(e.clone());
-        }
+    /// Takes the folded heard words `keys` out of `builtin_off` or adds those missing.
+    fn replacement_builtin(&mut self, keys: &[String], on: bool) -> Result<(), Error> {
         let mut off = self.builtin_off.clone();
         if on {
-            off.retain(|k| *k != key);
+            off.retain(|k| !keys.contains(k));
         } else {
-            off.push(key);
+            for key in keys {
+                if !off.contains(key) {
+                    off.push(key.clone());
+                }
+            }
         }
-        self.save_replacements(self.replacements.clone(), off)?;
-        Ok(e.clone())
+        if off == self.builtin_off {
+            return Ok(());
+        }
+        self.save_replacements(self.replacements.clone(), off)
     }
 
     /// Prepares `matcher` for the user's replacements and the built-in pairs that apply.

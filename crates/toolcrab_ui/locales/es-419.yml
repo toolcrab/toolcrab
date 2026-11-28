@@ -463,9 +463,11 @@ settings:
     replacement_add: "Agregar"
     replacement_remove: "Quitar este reemplazo"
     replacement_builtin_description: "Los nombres comunes de productos y herramientas que el modelo de voz suele escribir mal se escriben bien desde el principio. Tus propios reemplazos tienen prioridad."
-    replacement_builtin_show: "Mostrar los %{count}"
+    replacement_builtin_names: "Mostrar %{count} nombres"
     replacement_builtin_hide: "Ocultar la lista"
     replacement_builtin_overridden: "Se usa el tuyo"
+    replacement_builtin_search: "Buscar nombres"
+    replacement_builtin_none: "No se encontró nada"
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."

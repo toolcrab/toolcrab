@@ -648,17 +648,28 @@ impl Feature for DictationFeature {
                 })
             }
             REPLACEMENT_BUILTIN => {
-                let heard = command.args["heard"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
+                let word = |key: &str| command.args[key].as_str().map(str::to_string);
+                let (heard, written) = (word("heard"), word("written"));
                 let on = command.args["on"].as_bool().unwrap_or(true);
                 calls.submit(move || {
-                    answer(handle.replacement_builtin(&heard, on).map(|e| {
-                        let mut entry = replacement_answer(&e);
-                        entry["on"] = json!(on);
-                        json!({ "builtin": entry })
-                    }))
+                    answer(match (heard, written) {
+                        (Some(_), Some(_)) => Err(service::Error::HeardAndWritten),
+                        (None, Some(written)) => {
+                            handle.replacement_builtin_name(&written, on).map(|list| {
+                                let heard: Vec<&str> =
+                                    list.iter().map(|e| e.heard.as_str()).collect();
+                                let name = &list[0].written;
+                                json!({ "builtin": { "written": name, "heard": heard, "on": on } })
+                            })
+                        }
+                        (heard, None) => handle
+                            .replacement_builtin(&heard.unwrap_or_default(), on)
+                            .map(|e| {
+                                let mut entry = replacement_answer(&e);
+                                entry["on"] = json!(on);
+                                json!({ "builtin": entry })
+                            }),
+                    })
                 })
             }
             REPLACEMENT_ADD | REPLACEMENT_REMOVE => {
@@ -1084,6 +1095,31 @@ mod feature_tests {
             "{}",
             refused.message
         );
+        let forms = service::builtin::named("Claude Code");
+        let by_name = json!({ "written": "claude CODE", "on": false });
+        let answer = call(&mut registry, REPLACEMENT_BUILTIN, by_name).unwrap();
+        assert_eq!(answer["builtin"]["written"], "Claude Code");
+        assert_eq!(answer["builtin"]["on"], false);
+        assert_eq!(
+            answer["builtin"]["heard"].as_array().unwrap().len(),
+            forms.len()
+        );
+        for e in &forms {
+            assert_eq!(state(&mut registry, &e.heard), "off", "{}", e.heard);
+        }
+        assert_eq!(state(&mut registry, "гитхап"), "on", "another name stays");
+        let by_name = json!({ "written": "Claude Code", "on": true });
+        call(&mut registry, REPLACEMENT_BUILTIN, by_name).unwrap();
+        for e in &forms {
+            assert_eq!(state(&mut registry, &e.heard), "on", "{}", e.heard);
+        }
+        let both = json!({ "heard": "клод кот", "written": "Claude Code", "on": false });
+        let refused = call(&mut registry, REPLACEMENT_BUILTIN, both).unwrap_err();
+        assert!(refused.message.contains("not both"), "{}", refused.message);
+        assert_eq!(state(&mut registry, "клод кот"), "on", "refused: unchanged");
+        let unknown = json!({ "written": "Claude", "on": false });
+        let refused = call(&mut registry, REPLACEMENT_BUILTIN, unknown).unwrap_err();
+        assert!(refused.message.contains("Claude"), "{}", refused.message);
         registry.sync(&|_| false);
     }
 

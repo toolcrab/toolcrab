@@ -74,6 +74,44 @@ fn an_unknown_built_in_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn a_name_switches_every_form_at_once_and_a_partly_off_one_completes() {
+    let rig = rig("builtin-name");
+    rig.install();
+    rig.say(&[(1, " Пишу в клод кот и в клод код.")]);
+    let handle = rig.start();
+    handle.replacement_builtin("клод кот", false).unwrap();
+    let forms = handle
+        .replacement_builtin_name("claude code", false)
+        .unwrap();
+    assert_eq!(
+        forms.len(),
+        crate::service::builtin::named("Claude Code").len()
+    );
+    let off = handle.snapshot().builtin_off;
+    assert_eq!(
+        off.len(),
+        forms.len(),
+        "the one already off is not added twice"
+    );
+    assert_eq!(off[0], "клод кот");
+    assert_eq!(text_of(&rig, &handle), "Пишу в клод кот и в клод код.");
+    handle
+        .replacement_builtin_name("Claude Code", true)
+        .unwrap();
+    assert!(handle.snapshot().builtin_off.is_empty());
+    assert_eq!(
+        text_of(&rig, &handle),
+        "Пишу в Claude Code и в Claude Code."
+    );
+    assert_eq!(
+        handle.replacement_builtin_name("Claude", false),
+        Err(Error::UnknownBuiltin("Claude".into()))
+    );
+    assert!(handle.snapshot().builtin_off.is_empty());
+    handle.shutdown();
+}
+
+#[test]
 fn with_the_setting_off_only_the_users_pairs_apply() {
     let rig = rig("builtin-master");
     rig.install();

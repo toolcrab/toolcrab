@@ -463,9 +463,11 @@ settings:
     replacement_add: "Ajouter"
     replacement_remove: "Retirer ce remplacement"
     replacement_builtin_description: "Les noms courants de produits et d'outils que le modèle vocal écrit souvent mal sont bien écrits dès le départ. Vos propres remplacements ont la priorité."
-    replacement_builtin_show: "Afficher les %{count}"
+    replacement_builtin_names: "Afficher %{count} noms"
     replacement_builtin_hide: "Masquer la liste"
     replacement_builtin_overridden: "Le vôtre s'applique"
+    replacement_builtin_search: "Rechercher un nom"
+    replacement_builtin_none: "Aucun résultat"
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes ; le bouton de la barre rapide démarre cette durée quand aucun minuteur n’est en cours."

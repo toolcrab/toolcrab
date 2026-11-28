@@ -470,9 +470,11 @@ settings:
     replacement_add: "Додати"
     replacement_remove: "Видалити заміну"
     replacement_builtin_description: "Поширені назви продуктів та інструментів, які модель часто пише неправильно, одразу пишуться правильно. Ваші власні заміни важливіші за вбудовані."
-    replacement_builtin_show: "Показати всі (%{count})"
+    replacement_builtin_names: "Показати назви (%{count})"
     replacement_builtin_hide: "Сховати список"
     replacement_builtin_overridden: "Діє ваша"
+    replacement_builtin_search: "Пошук назв"
+    replacement_builtin_none: "Нічого не знайдено"
   timer:
     sound_description: "Один раз відтворює системний звук «Glass» із системною гучністю."
     default_minutes_description: "Хвилини; кнопка швидких дій запускає стільки, коли жоден таймер не працює."
