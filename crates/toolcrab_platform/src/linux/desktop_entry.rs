@@ -83,6 +83,7 @@ pub(crate) fn install(app_id: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| {
             pairs
