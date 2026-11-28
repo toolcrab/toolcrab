@@ -37,7 +37,7 @@ const LIST_MAX_HEIGHT: f32 = 320.0;
 const INSTRUCTION_ROWS: (usize, usize) = (3, 8);
 
 /// The label of built-in action `id` in `locale`.
-fn builtin_label(locale: &str, id: &str) -> String {
+pub(super) fn builtin_label(locale: &str, id: &str) -> String {
     let named = Named {
         id: id.into(),
         name: id.into(),

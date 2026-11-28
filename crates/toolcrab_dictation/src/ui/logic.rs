@@ -330,15 +330,16 @@ pub fn voice_rows(chosen: &[String], own: &[UserPhrase]) -> Vec<VoiceRow> {
     rows.into()
 }
 
-/// The phrase the form of `command` sends, cleaned, or the refusal in `locale`; `own` is the
-/// user's phrases as the service lists them.
+/// The phrase the form of `command` sends, cleaned, or the refusal in `locale`; `own` and
+/// `commands` are the user's phrases and own commands as the service lists them.
 pub fn voice_phrase_to_add(
     locale: &str,
     own: &[UserPhrase],
+    commands: &[voice::OwnCommand],
     command: voice::Command,
     phrase: &str,
 ) -> Result<UserPhrase, String> {
-    voice::add(&mut own.to_vec(), &[], command, phrase)
+    voice::add(&mut own.to_vec(), commands, command, phrase)
         .map_err(|error| voice_phrase_refusal(locale, &error))
 }
 
@@ -1850,11 +1851,11 @@ mod tests {
         use voice::{Command as C, MAX_PHRASE_CHARS, PhraseError};
         let mine = [own(C::Stop, "that will do")];
         assert_eq!(
-            voice_phrase_to_add("en", &mine, C::NewLine, "  next \t one "),
+            voice_phrase_to_add("en", &mine, &[], C::NewLine, "  next \t one "),
             Ok(own(C::NewLine, "next one"))
         );
         let refused = |phrase: &str, command: C, error: PhraseError| {
-            let text = voice_phrase_to_add("ru", &mine, command, phrase).unwrap_err();
+            let text = voice_phrase_to_add("ru", &mine, &[], command, phrase).unwrap_err();
             assert_eq!(text, voice_phrase_refusal("ru", &error));
             assert_ne!(text, voice_phrase_refusal("en", &error), "translated");
             text
@@ -1877,6 +1878,33 @@ mod tests {
         assert!(mine_taken.contains("Остановить запись"), "{mine_taken}");
         refused("THAT WILL DO", C::Stop, PhraseError::Twice);
         assert_eq!(mine.len(), 1, "the list shown stays as it is");
+    }
+
+    #[test]
+    fn a_phrase_of_an_own_command_is_refused_for_a_built_in_one_before_it_is_sent() {
+        use voice::{Command as C, Effect, OwnCommand, PhraseError};
+        let commands = [OwnCommand {
+            id: "v0001".into(),
+            name: "Sign off".into(),
+            phrases: vec!["sign it off".into()],
+            effect: Effect::Insert {
+                text: "Best".into(),
+            },
+        }];
+        let text = voice_phrase_to_add("en", &[], &commands, C::NewLine, " Sign it, off! ");
+        assert_eq!(
+            text,
+            Err(voice_phrase_refusal(
+                "en",
+                &PhraseError::TakenByOwn("Sign off".into())
+            ))
+        );
+        assert_eq!(text, Err("This phrase already does “Sign off”.".into()));
+        assert!(
+            voice_phrase_to_add("en", &[], &commands, C::NewLine, "sign it off later").is_ok(),
+            "a longer phrase is another"
+        );
+        assert!(voice_phrase_to_add("en", &[], &[], C::NewLine, "sign it off").is_ok());
     }
 
     #[test]

@@ -280,7 +280,7 @@ const AFTER_STOP: &str = "dictation.after_stop";
 
 /// This session sends an Enter after the paste keys: what the "After stopping" setting offers
 /// paste-and-send by.
-fn sends() -> bool {
+pub(super) fn sends() -> bool {
     toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste))
 }
 

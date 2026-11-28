@@ -11,6 +11,7 @@ mod quick;
 mod replacements;
 mod section;
 mod text_actions;
+mod voice_commands;
 mod voice_phrases;
 
 use std::rc::Rc;
@@ -28,8 +29,8 @@ use toolcrab_ui::{key, t};
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
-    Action, Dictation, MicProblem, ModelState, Playing, Probe, Replacement, RewriterState,
-    SpeakerProblem, TagUse, TextModels, UserPhrase,
+    Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, Replacement,
+    RewriterState, SpeakerProblem, TagUse, TextModels, UserPhrase,
 };
 
 /// The least time between two updates of the model: a download reports every megabyte.
@@ -219,6 +220,8 @@ pub struct DictationModel {
     pub builtin_on: bool,
     /// `Snapshot::voice_phrases`.
     pub voice_phrases: Rc<Vec<UserPhrase>>,
+    /// `Snapshot::voice_commands`.
+    pub voice_commands: Rc<Vec<OwnCommandRow>>,
     /// `Snapshot::downloaded`.
     pub downloaded: Vec<&'static str>,
     /// `Snapshot::text_model`; `None` while the service does not run.
@@ -263,6 +266,7 @@ impl DictationModel {
                 builtin_off: Rc::default(),
                 builtin_on: false,
                 voice_phrases: Rc::default(),
+                voice_commands: Rc::default(),
                 downloaded: Vec::new(),
                 text_model: None,
                 probe: None,
@@ -383,6 +387,13 @@ impl DictationModel {
         }
         if *self.voice_phrases != voice_phrases {
             self.voice_phrases = Rc::new(voice_phrases);
+            changed = true;
+        }
+        let voice_commands = shared
+            .read_snapshot(|s| s.voice_commands.clone())
+            .unwrap_or_default();
+        if *self.voice_commands != voice_commands {
+            self.voice_commands = Rc::new(voice_commands);
             changed = true;
         }
         let probe = shared.read_snapshot(|s| s.probe.clone()).flatten();
