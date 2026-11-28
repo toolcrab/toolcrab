@@ -298,7 +298,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
-            ("dictation", 22),
+            ("dictation", 24),
             ("processes", 1),
             ("homebrew", 2),
         ]

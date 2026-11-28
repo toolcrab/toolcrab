@@ -1091,9 +1091,6 @@ pub(crate) mod tests {
         "audio.device_controls_open",
     ];
 
-    /// Settings on a page whose rows are not drawn yet; they come with the panel's text actions.
-    const ROWS_TO_COME: [&str; 2] = ["dictation.auto_actions", "dictation.send_preview"];
-
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
         let sections: [(&str, &[&str]); 11] = [
@@ -1592,8 +1589,11 @@ pub(crate) mod tests {
         flipped.set_key("island", "close_on_leave", !island.close_on_leave);
         let mut review = Settings::default();
         review.set_key("dictation", "after_stop", "review");
+        let mut sending = Settings::default();
+        sending.set_key("dictation", "after_stop", "paste_and_send");
+        sending.set_key("dictation", "auto_actions", vec!["clean_up"]);
         let mut names = BTreeSet::new();
-        for settings in [Settings::default(), flipped, review] {
+        for settings in [Settings::default(), flipped, review, sending] {
             for page in crate::settings_window::declared_pages() {
                 let described = page.describe(&settings);
                 for group in described["groups"].as_array().unwrap() {
@@ -1633,7 +1633,6 @@ pub(crate) mod tests {
             without,
             NO_SETTINGS_CONTROL
                 .iter()
-                .chain(&ROWS_TO_COME)
                 .map(|name| name.to_string())
                 .collect(),
             "a new setting needs a row on its feature's page, or a place in NO_SETTINGS_CONTROL"

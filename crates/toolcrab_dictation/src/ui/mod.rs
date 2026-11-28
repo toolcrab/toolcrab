@@ -10,6 +10,7 @@ pub mod panel_actions;
 mod quick;
 mod replacements;
 mod section;
+mod text_actions;
 mod voice_phrases;
 
 use std::rc::Rc;
@@ -27,8 +28,8 @@ use toolcrab_ui::{key, t};
 use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
-    Dictation, MicProblem, ModelState, Playing, Probe, Replacement, SpeakerProblem, TagUse,
-    TextModels, UserPhrase,
+    Action, Dictation, MicProblem, ModelState, Playing, Probe, Replacement, RewriterState,
+    SpeakerProblem, TagUse, TextModels, UserPhrase,
 };
 
 /// The least time between two updates of the model: a download reports every megabyte.
@@ -224,6 +225,10 @@ pub struct DictationModel {
     pub text_model: Option<TextModels>,
     /// `Snapshot::probe`.
     pub probe: Option<Probe>,
+    /// `Snapshot::actions`.
+    pub actions: Rc<Vec<Action>>,
+    /// `Snapshot::rewriter`.
+    pub rewriter: RewriterState,
 }
 
 impl DictationModel {
@@ -259,6 +264,8 @@ impl DictationModel {
                 downloaded: Vec::new(),
                 text_model: None,
                 probe: None,
+                actions: Rc::default(),
+                rewriter: RewriterState::default(),
             };
             model.follow(&shared);
             model
@@ -378,6 +385,13 @@ impl DictationModel {
         let probe = shared.read_snapshot(|s| s.probe.clone()).flatten();
         if self.probe != probe {
             self.probe = probe;
+            changed = true;
+        }
+        let (actions, rewriter) = shared
+            .read_snapshot(|s| (s.actions.clone(), s.rewriter))
+            .unwrap_or_default();
+        if *self.actions != actions || self.rewriter != rewriter {
+            (self.actions, self.rewriter) = (Rc::new(actions), rewriter);
             changed = true;
         }
         changed

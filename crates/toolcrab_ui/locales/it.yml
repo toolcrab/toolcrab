@@ -505,6 +505,17 @@ settings:
     text_model_keep_at_once: "Scarica subito dalla memoria"
     text_model_keep_five_minutes: "5 minuti"
     text_model_keep_while_running: "Finché l’app è aperta"
+    text_actions_group: "Azioni sul testo"
+    text_actions_absent: "Il modello di testo non è ancora scaricato: scaricalo qui sopra, in “Modello di testo”. Puoi già preparare le azioni qui."
+    auto_actions_description: "Le azioni attivate partono da sole dopo l’arresto, in quest’ordine, prima che il testo venga incollato o mostrato."
+    send_preview_description: "Se un’azione ha cambiato il testo, viene mostrato per due secondi prima dell’invio, così puoi fermarlo."
+    actions_list: "Azioni"
+    actions_list_description: "Cambia cosa un’azione chiede al modello di testo, oppure aggiungi le tue."
+    action_name: "Nome"
+    action_instruction: "Cosa deve fare il modello di testo con il testo"
+    action_lang_hint: "{LANG} indica la lingua in cui detti."
+    action_reset: "Ripristina l’originale"
+    action_add: "Aggiungi azione"
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.

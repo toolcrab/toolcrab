@@ -507,6 +507,17 @@ settings:
     text_model_keep_at_once: "Unload at once"
     text_model_keep_five_minutes: "5 minutes"
     text_model_keep_while_running: "While the app runs"
+    text_actions_group: "Text actions"
+    text_actions_absent: "The text model is not downloaded yet: download it above, under “Text model”. You can already set up the actions here."
+    auto_actions_description: "The switched-on actions run by themselves after Stop, in this order, before the text is pasted or shown."
+    send_preview_description: "When an action has changed the text, it is shown for two seconds before it is sent, so you can stop it."
+    actions_list: "Actions"
+    actions_list_description: "Change what an action asks the text model to do, or add your own."
+    action_name: "Name"
+    action_instruction: "What the text model should do with the text"
+    action_lang_hint: "{LANG} stands for the language you dictate in."
+    action_reset: "Restore the original"
+    action_add: "Add action"
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.

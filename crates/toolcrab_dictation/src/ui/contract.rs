@@ -30,6 +30,7 @@ use super::logic::{Advice, LanguageHint, advice, removable};
 use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
 use super::replacements;
+use super::text_actions;
 use super::voice_phrases;
 use super::{DictationModel, ModelView, language_name, model_view, model_view_with};
 use crate::commands::{
@@ -38,6 +39,7 @@ use crate::commands::{
 use crate::service::text_model::{self, TEXT_MODELS, TextModel, text_model};
 use crate::service::{
     AfterStop, AudioDays, DownloadFailure, FailureCause, Keep, ModelKind, ModelState, ReviewHotkey,
+    RewriterState,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
@@ -281,15 +283,16 @@ impl FeatureUi for DictationFeatureUi {
                     let chosen = settings
                         .section::<DictationSettings>(ID)
                         .unwrap_or_default();
-                    let (others, memory) = shared
+                    let (others, memory, rewriter) = shared
                         .read_snapshot(|s| {
                             (
                                 removable(&s.downloaded, chosen.model().id),
                                 s.text_model.memory,
+                                s.rewriter,
                             )
                         })
                         .unwrap_or_default();
-                    page_groups(settings, capabilities, &others, memory)
+                    page_groups(settings, capabilities, &others, memory, rewriter)
                 })
             },
         })
@@ -697,6 +700,51 @@ fn keep_label(keep: Keep) -> String {
     }
 }
 
+/// The text actions: the switches of those that run after Stop, "Show the text before sending"
+/// while it can matter (paste and send, some action switched on), and the list of the actions.
+/// With the text model `Absent`, a line on top says to download it in the group above.
+fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> Group {
+    let mut group = Group::new()
+        .title(Text::Key(key!("settings.dictation.text_actions_group")))
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.auto_actions"),
+                Control::custom("dictation_auto_actions", text_actions::render_auto),
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.auto_actions_description"
+            )))
+            .vertical(),
+        );
+    if rewriter == RewriterState::Absent {
+        group.description = Some(Text::Key(key!("settings.dictation.text_actions_absent")));
+    }
+    if current.after_stop() == AfterStop::PasteAndSend && !current.auto_actions.is_empty() {
+        group = group.row(
+            Row::new(
+                Text::SettingLabel("dictation.send_preview"),
+                Control::switch("dictation.send_preview", |cx| {
+                    dictation_settings(cx).send_preview
+                }),
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.send_preview_description"
+            )))
+            .needs(Some(Capability::SyntheticPaste)),
+        );
+    }
+    group.row(
+        Row::new(
+            Text::Key(key!("settings.dictation.actions_list")),
+            Control::custom("dictation_text_actions", text_actions::render_list),
+        )
+        .description(Text::Key(key!(
+            "settings.dictation.actions_list_description"
+        )))
+        .vertical(),
+    )
+}
+
 fn place_label(place: PanelPlace) -> String {
     match place {
         PanelPlace::BottomCentre => t!("settings.dictation.place_bottom_centre"),
@@ -786,13 +834,15 @@ fn days_label(days: AudioDays) -> String {
 /// language of unclear speech, the replacements of heard words, the hotkey, the delivery, the panel's place and the audio kept.
 /// `others`: the downloaded models but the chosen one (`logic::removable`); `capabilities`: the
 /// session's, or all of them for the golden file; `memory`: the machine's in bytes as the
-/// service has it, `None` while unknown (also for the golden file). The text model follows the
-/// speech model.
+/// service has it, `None` while unknown (also for the golden file); `rewriter`: whether the text
+/// model can run, `Absent` for the golden file. The text model follows the speech model, the
+/// text actions the delivery.
 fn page_groups(
     settings: &Settings,
     capabilities: &Capabilities,
     others: &[&'static str],
     memory: Option<u64>,
+    rewriter: RewriterState,
 ) -> Vec<Group> {
     let section = settings.section::<DictationSettings>(ID);
     let current = section.as_ref().cloned().unwrap_or_default();
@@ -1004,6 +1054,7 @@ fn page_groups(
                 .needs(Some(Capability::GlobalHotkeys)),
         ),
         delivery,
+        text_actions_group(&current, rewriter),
         panel_group(&current),
         Group::new()
             .row(
@@ -1201,11 +1252,17 @@ mod tests {
     #[test]
     fn the_other_models_row_shows_only_with_another_model_on_the_disk() {
         let kinds = |others: &[&'static str]| -> Vec<String> {
-            page_groups(&Settings::default(), &Capabilities::ALL, others, None)[0]
-                .rows
-                .iter()
-                .map(|row| row.describe()["control"]["custom"].to_string())
-                .collect()
+            page_groups(
+                &Settings::default(),
+                &Capabilities::ALL,
+                others,
+                None,
+                RewriterState::Absent,
+            )[0]
+            .rows
+            .iter()
+            .map(|row| row.describe()["control"]["custom"].to_string())
+            .collect()
         };
         let state = r#""dictation_model_state""#.to_string();
         assert_eq!(kinds(&[]), ["null".to_string(), state.clone()]);
@@ -1224,7 +1281,13 @@ mod tests {
     /// The rows of the text model group for a machine with `memory`: the setting or the custom
     /// kind of each, and the plain label of a model row.
     fn text_rows(settings: &Settings, memory: Option<u64>) -> Vec<String> {
-        let groups = page_groups(settings, &Capabilities::ALL, &[], memory);
+        let groups = page_groups(
+            settings,
+            &Capabilities::ALL,
+            &[],
+            memory,
+            RewriterState::Absent,
+        );
         let group = &groups[1];
         assert_eq!(
             group.title,
@@ -1279,8 +1342,14 @@ mod tests {
             text_rows(&settings, Some(16 * GIB)),
             [choice, advice, e2b, e4b, b12, keep]
         );
-        let options = |memory| match &page_groups(&settings, &Capabilities::ALL, &[], memory)[1]
-            .rows[0]
+        let options = |memory| match &page_groups(
+            &settings,
+            &Capabilities::ALL,
+            &[],
+            memory,
+            RewriterState::Absent,
+        )[1]
+        .rows[0]
             .control
         {
             Control::Dropdown { options, .. } => options.len(),
@@ -1723,6 +1792,112 @@ mod tests {
         }
     }
 
+    /// The group of the text actions with `after` and `auto` switched on, what the text model
+    /// `rewriter` is and `capabilities`: its description key and the setting or custom kind of
+    /// each row.
+    fn text_action_rows(
+        after: AfterStop,
+        auto: &[&str],
+        rewriter: RewriterState,
+        capabilities: &Capabilities,
+    ) -> (Option<&'static str>, Vec<String>) {
+        let mut settings = Settings::default();
+        settings.set_key(ID, "after_stop", after.as_config());
+        settings.set_key(ID, "auto_actions", auto.to_vec());
+        let groups = page_groups(&settings, &Capabilities::ALL, &[], None, rewriter);
+        let groups = toolcrab_ui::settings_page::offered(groups, capabilities);
+        let at = groups
+            .iter()
+            .position(|g| g.title == Some(Text::Key("settings.dictation.text_actions_group")))
+            .unwrap();
+        assert_eq!(
+            groups[at - 1].rows[0].setting(),
+            Some("dictation.after_stop"),
+            "right after the choice of what happens after stopping"
+        );
+        let group = &groups[at];
+        let description = match group.description {
+            Some(Text::Key(key)) => Some(key),
+            None => None,
+            _ => panic!("a key"),
+        };
+        let rows = group
+            .rows
+            .iter()
+            .map(|row| {
+                row.setting().map_or_else(
+                    || {
+                        row.describe()["control"]["custom"]
+                            .as_str()
+                            .unwrap()
+                            .to_string()
+                    },
+                    String::from,
+                )
+            })
+            .collect();
+        (description, rows)
+    }
+
+    #[test]
+    fn the_text_actions_show_the_send_preview_only_where_it_can_matter() {
+        let (auto, preview, list) = (
+            "dictation.auto_actions".to_string(),
+            "dictation.send_preview".to_string(),
+            "dictation_text_actions".to_string(),
+        );
+        let ready = RewriterState::Ready;
+        let all = &Capabilities::ALL;
+        assert_eq!(
+            text_action_rows(AfterStop::PasteAndSend, &["clean_up"], ready, all),
+            (None, vec![auto.clone(), preview.clone(), list.clone()])
+        );
+        for (after, chosen) in [
+            (AfterStop::PasteAndSend, &[][..]),
+            (AfterStop::Paste, &["clean_up"][..]),
+            (AfterStop::Review, &["clean_up", "summarize"][..]),
+        ] {
+            assert_eq!(
+                text_action_rows(after, chosen, ready, all).1,
+                [auto.clone(), list.clone()],
+                "{after:?} {chosen:?}: no preview to stop"
+            );
+        }
+        let without = Capabilities::ALL.with(
+            Capability::SyntheticPaste,
+            toolcrab_platform::Support::Absent,
+        );
+        assert_eq!(
+            text_action_rows(AfterStop::PasteAndSend, &["clean_up"], ready, &without).1,
+            [auto, list],
+            "nothing is sent without the paste keys"
+        );
+    }
+
+    #[test]
+    fn without_the_text_model_the_text_actions_say_so_and_stay() {
+        let rows = |rewriter| {
+            text_action_rows(
+                AfterStop::PasteAndSend,
+                &["clean_up"],
+                rewriter,
+                &Capabilities::ALL,
+            )
+        };
+        let (absent, shown) = rows(RewriterState::Absent);
+        assert_eq!(absent, Some("settings.dictation.text_actions_absent"));
+        assert_eq!(
+            shown,
+            rows(RewriterState::Ready).1,
+            "the actions can be prepared"
+        );
+        let text = t!("settings.dictation.text_actions_absent");
+        assert!(
+            text.contains("Text model"),
+            "{text}: names the group to go to"
+        );
+    }
+
     #[test]
     fn the_page_puts_the_model_first_and_offers_every_setting_once() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
@@ -1753,6 +1928,8 @@ mod tests {
                 Some("dictation.copy"),
                 Some("dictation.auto_paste"),
                 None,
+                Some("dictation.auto_actions"),
+                None,
                 Some("dictation.live_draft"),
                 Some("dictation.panel_place"),
                 Some("dictation.audio_days"),
@@ -1764,20 +1941,19 @@ mod tests {
         let mut review = Settings::default();
         review.set_key(ID, "after_stop", AfterStop::Review.as_config());
         let in_review = (page.groups)(&review, &Capabilities::ALL);
+        let mut sending = Settings::default();
+        sending.set_key(ID, "after_stop", AfterStop::PasteAndSend.as_config());
+        sending.set_key(ID, "auto_actions", vec!["clean_up"]);
+        let in_sending = (page.groups)(&sending, &Capabilities::ALL);
         let settings: std::collections::BTreeSet<&str> = groups
             .iter()
             .chain(&in_review)
+            .chain(&in_sending)
             .flat_map(|group| &group.rows)
             .filter_map(Row::setting)
             .collect();
-        // No rows yet for the automatic text actions; they come with the panel's actions.
-        let declared: std::collections::BTreeSet<String> = crate::settings()
-            .iter()
-            .map(SettingSpec::name)
-            .filter(|name| {
-                !["dictation.auto_actions", "dictation.send_preview"].contains(&name.as_str())
-            })
-            .collect();
+        let declared: std::collections::BTreeSet<String> =
+            crate::settings().iter().map(SettingSpec::name).collect();
         assert_eq!(
             settings
                 .iter()
