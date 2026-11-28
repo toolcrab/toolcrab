@@ -311,7 +311,21 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
     handle.review_paste(&id, None, false).unwrap();
     refused(&handle, &id, None, Error::Pasting);
     handle.review_close(&id, None).unwrap();
-    refused(&handle, &id, None, Error::NoReview(id.clone()));
+    // Closed, it opens its review again, with nothing to paste into.
+    handle.review_continue(&id, None, None).unwrap();
+    let review = handle.snapshot().review.unwrap();
+    assert_eq!(
+        (
+            review.id.as_str(),
+            review.app,
+            review.can_paste,
+            review.state
+        ),
+        (id.as_str(), None, false, ReviewState::Continuing)
+    );
+    handle.discard().unwrap();
+    assert_eq!(review_state(&handle), Some(ReviewState::Open));
+    handle.review_close(&id, None).unwrap();
 
     // Still being transcribed.
     *lock(&rig.engines.hold) = Some(2);
@@ -332,6 +346,7 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
     );
     *lock(&rig.engines.hold) = None;
     wait_state(&handle, &next, State::Done);
+    refused(&handle, &id, None, Error::NoReview(id.clone()));
 
     // Its audio is gone.
     fs::remove_file(rig.store().audio_path(&next).unwrap()).unwrap();
@@ -417,5 +432,25 @@ fn a_continuation_of_a_dictation_started_in_toolcrab_still_has_no_paste_target()
     assert_eq!((review.app, review.can_paste), (None, false));
     assert_eq!(find(&handle, &id).app, None);
     assert!(rig.outlet.calls().is_empty(), "nothing delivered");
+    handle.shutdown();
+}
+
+#[test]
+fn a_done_dictation_continues_into_its_own_review_with_nothing_to_paste_into() {
+    let rig = rig("continue-done");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    let handle = rig.start_with(with(AfterStop::Paste, &[]));
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(handle.snapshot().review, None, "pasted, no review");
+    let delivered = rig.outlet.calls();
+    handle.review_continue(&id, None, None).unwrap();
+    go_on(&rig, &handle, &id, ONE, &one(2));
+    let review = handle.snapshot().review.unwrap();
+    assert_eq!((review.id.as_str(), review.can_paste), (id.as_str(), false));
+    assert_eq!(find(&handle, &id).text, "w1. w2.", "at the end");
+    assert_eq!(rig.outlet.calls(), delivered, "nothing pasted by itself");
     handle.shutdown();
 }

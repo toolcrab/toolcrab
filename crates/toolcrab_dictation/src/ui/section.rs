@@ -47,8 +47,8 @@ use super::panel_actions::{
 };
 use crate::commands::{
     AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
-    PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, RETRY, TAG_ADD, TAG_DELETE, TAG_REMOVE,
-    TAG_RENAME, TOGGLE, action_failure_text, mic_access, name_refusal, speaker_text,
+    PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, RETRY, REVIEW_CONTINUE, TAG_ADD, TAG_DELETE,
+    TAG_REMOVE, TAG_RENAME, TOGGLE, action_failure_text, mic_access, name_refusal, speaker_text,
 };
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
@@ -1315,13 +1315,25 @@ impl DictationSection {
                 .disabled(locked)
                 .on_click(cx.listener(move |view, _, window, cx| view.start_edit(&id, window, cx)))
         });
+        let review_open = model.review.is_some();
+        let go_on = (editor.is_none()
+            && logic::can_continue(d, model.recording, review_open, actions.acting()))
+        .then(|| {
+            let id = d.id.clone();
+            Button::new(element("continue"))
+                .xsmall()
+                .ghost()
+                .label(t!("dictation.panel.continue"))
+                .on_click(move |_, _, cx| dispatch_on(REVIEW_CONTINUE, &id, cx))
+        });
         let mut controls = v_flex().gap_0p5().child(
             h_flex()
                 .h(px(logic::OPEN_CONTROLS_HEIGHT))
                 .gap_1()
                 .items_center()
                 .child(player_part)
-                .children(edit),
+                .children(edit)
+                .children(go_on),
         );
         let mut answer = None;
         if let Some(row_actions) = row_actions {

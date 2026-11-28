@@ -19,6 +19,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, DismissEvent, Entity, Focusable, FontFeatures, Global,
@@ -929,6 +931,58 @@ pub fn shown(phase: Phase, usable: bool, has_display: bool) -> bool {
     usable && has_display && phase != Phase::Idle
 }
 
+/// The action that closes the focused popup menu (its Escape).
+const MENU_CANCEL: &str = "ui::Cancel";
+
+/// What a press of Escape does to the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscapeDoes {
+    Nothing,
+    /// Closes the popup menu open in the panel; the panel stays.
+    CloseMenu,
+    /// Answers the Cancel button's question with "keep recording".
+    KeepRecording,
+    /// Stops the recording and closes the panel, keeping the words (`STOP` with `quiet`).
+    StopQuietly,
+    /// Stops the countdown of a paste-and-send: nothing is sent.
+    Hold,
+    /// Cancels the text action at work.
+    CancelAction,
+    /// As the review's ✕.
+    Close,
+}
+
+/// What Escape does in `phase` with `reviewed` in review, while a popup menu of the panel is
+/// open (`menu_open`) and while the Cancel button's question is up (`confirming`).
+pub fn escape_does(
+    phase: Phase,
+    reviewed: Option<&Reviewed>,
+    menu_open: bool,
+    confirming: bool,
+) -> EscapeDoes {
+    if menu_open {
+        return EscapeDoes::CloseMenu;
+    }
+    match phase {
+        Phase::Idle | Phase::Transcribing => EscapeDoes::Nothing,
+        Phase::Recording if confirming => EscapeDoes::KeepRecording,
+        Phase::Recording => EscapeDoes::StopQuietly,
+        Phase::Review { .. } => match reviewed {
+            Some(r) if matches!(r.review.state, ReviewState::Sending { .. }) => EscapeDoes::Hold,
+            Some(r) if r.actions.running.as_ref().is_some_and(|r| !r.cancelling) => {
+                EscapeDoes::CancelAction
+            }
+            _ => EscapeDoes::Close,
+        },
+    }
+}
+
+/// Whether the panel takes Escape from every app (`grab_escape`): only while its window is up
+/// (`window_open`) in a phase where Escape does something to it.
+pub fn takes_escape(phase: Phase, window_open: bool) -> bool {
+    window_open && matches!(phase, Phase::Recording | Phase::Review { .. })
+}
+
 /// `elapsed` as `m:ss`, or `h:mm:ss` from an hour on; rounded down.
 pub fn elapsed_text(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
@@ -979,13 +1033,29 @@ struct Panel {
     review_width: Option<u32>,
     /// The menu of the automatic actions is open; the recording window makes room for it.
     auto_open: bool,
+    /// Escape taken from every app while `takes_escape`; dropping it gives the key back.
+    escape: Option<Box<dyn toolcrab_platform::HotkeyRegistration>>,
+    /// Where the taken Escape's presses go (`install`).
+    escape_presses: Option<mpsc::UnboundedSender<()>>,
+    /// A failure to take Escape was logged; later ones are not.
+    escape_logged: bool,
 }
 
 impl Global for Panel {}
 
 /// Opens and closes the panel with `model`'s phase for the rest of the app's life. Call once.
 pub fn install(model: Entity<DictationModel>, shared: Arc<Shared>, cx: &mut App) {
-    cx.set_global(Panel::default());
+    let (presses, mut pressed) = mpsc::unbounded();
+    cx.set_global(Panel {
+        escape_presses: Some(presses),
+        ..Panel::default()
+    });
+    cx.spawn(async move |cx| {
+        while pressed.next().await.is_some() {
+            cx.update(escape);
+        }
+    })
+    .detach();
     sync(&model, &shared, cx);
     cx.observe(&model, move |model, cx| sync(&model, &shared, cx))
         .detach();
@@ -998,6 +1068,7 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
         let panel = std::mem::take(cx.global_mut::<Panel>());
         let kept = cx.global_mut::<Panel>();
         (kept.logged, kept.review_width) = (panel.logged, panel.review_width);
+        (kept.escape_presses, kept.escape_logged) = (panel.escape_presses, panel.escape_logged);
         if let Some(window) = panel.window {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
@@ -1106,8 +1177,54 @@ pub fn shape(
 }
 
 /// Opens, hides or resizes the panel's window as `panel_visible`, the suggestion, the draft and
-/// the review say now.
+/// the review say now, and takes or gives back Escape with it (`follow_escape`).
 fn place(model: &Entity<DictationModel>, cx: &mut App) {
+    place_window(model, cx);
+    follow_escape(model.read(cx).phase, cx);
+}
+
+/// Takes Escape from every app while `takes_escape` says so in `phase`, where the platform
+/// can (`escape_grab_offered`); gives it back the moment it does not.
+fn follow_escape(phase: Phase, cx: &mut App) {
+    let panel = cx.global::<Panel>();
+    let wanted =
+        toolcrab_platform::escape_grab_offered() && takes_escape(phase, panel.window.is_some());
+    if wanted == panel.escape.is_some() {
+        return;
+    }
+    if !wanted {
+        cx.global_mut::<Panel>().escape = None;
+        return;
+    }
+    let Some(presses) = panel.escape_presses.clone() else {
+        return;
+    };
+    match toolcrab_platform::grab_escape(Box::new(move || {
+        let _ = presses.unbounded_send(());
+    })) {
+        Ok(grab) => cx.global_mut::<Panel>().escape = Some(grab),
+        Err(error) => {
+            let panel = cx.global_mut::<Panel>();
+            if !panel.escape_logged {
+                panel.escape_logged = true;
+                eprintln!("toolcrab: Escape does not reach the dictation panel: {error:#}");
+            }
+        }
+    }
+}
+
+/// A press of the taken Escape: to the panel, as `escape_does` says.
+fn escape(cx: &mut App) {
+    let panel = cx.global::<Panel>();
+    let (Some(window), Some(view)) = (panel.window, panel.view.clone()) else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        view.update(cx, |view, cx| view.escape(window, cx));
+    });
+}
+
+fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     let phase = model.read(cx).phase;
     let above = Above {
         menu: cx.global::<Panel>().auto_open && phase == Phase::Recording,
@@ -2038,6 +2155,41 @@ impl PanelView {
         host::dispatch(command, cx);
     }
 
+    /// Escape pressed, in the field or anywhere while the panel takes it (`escape_does`).
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // gpui-component keeps the type of its menus' Cancel private.
+        let cancel = cx.build_action(MENU_CANCEL, None).ok();
+        let menu_open = cancel
+            .as_ref()
+            .is_some_and(|cancel| window.is_action_available(cancel.as_ref(), cx));
+        let model = self.model.read(cx);
+        match escape_does(
+            model.phase,
+            model.review.as_ref(),
+            menu_open,
+            self.confirming,
+        ) {
+            EscapeDoes::Nothing => {}
+            EscapeDoes::CloseMenu => {
+                if let Some(cancel) = cancel {
+                    window.dispatch_action(cancel, cx);
+                }
+            }
+            EscapeDoes::KeepRecording => {
+                self.confirming = false;
+                cx.notify();
+            }
+            EscapeDoes::StopQuietly => {
+                host::dispatch(Command::new(STOP, json!({ "quiet": true })), cx);
+            }
+            EscapeDoes::Hold => self.hold(cx),
+            EscapeDoes::CancelAction => {
+                host::dispatch(cancel_command(), cx);
+            }
+            EscapeDoes::Close => self.review_command(REVIEW_CLOSE, None, window, cx),
+        }
+    }
+
     /// Sends a text action command for the review open, made by `command` from its id and the
     /// field's text.
     fn action_command(
@@ -2148,9 +2300,7 @@ impl PanelView {
                 .capture_any_mouse_down(
                     cx.listener(|view, _, window, cx| view.take_keys(window, cx)),
                 )
-                .on_action(cx.listener(|view, _: &Escape, window, cx| {
-                    view.review_command(REVIEW_CLOSE, None, window, cx)
-                }))
+                .on_action(cx.listener(|view, _: &Escape, window, cx| view.escape(window, cx)))
                 .child(
                     Textarea::new(&field.state)
                         .small()
@@ -3221,6 +3371,59 @@ mod tests {
             let shown = bars(step as f32 / 100.0, BARS);
             let lit = shown.iter().take_while(|on| **on).count();
             assert!(shown[lit..].iter().all(|on| !on), "{step}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn escape_closes_a_menu_first_then_acts_by_phase() {
+        let review = Phase::Review { decoding: false };
+        let open = reviewed(ReviewState::Open, true, Some("words"));
+        let running = |cancelling| Reviewed {
+            actions: ReviewActions {
+                running: Some(Running {
+                    id: "a".into(),
+                    action: "clean_up".into(),
+                    partial: String::new(),
+                    chain_left: 0,
+                    cancelling,
+                }),
+                ..open.actions.clone()
+            },
+            ..open.clone()
+        };
+        let counting = reviewed(sending(10_000), true, Some("words"));
+        use EscapeDoes::*;
+        for (phase, r, confirming, want) in [
+            (Phase::Recording, None, false, StopQuietly),
+            (Phase::Recording, Some(&open), false, StopQuietly),
+            (Phase::Recording, None, true, KeepRecording),
+            (Phase::Transcribing, None, false, Nothing),
+            (Phase::Transcribing, None, true, Nothing),
+            (Phase::Idle, None, false, Nothing),
+            (review, Some(&open), false, Close),
+            (Phase::Review { decoding: true }, None, false, Close),
+            (review, Some(&counting), false, Hold),
+            (review, Some(&running(false)), false, CancelAction),
+            (review, Some(&running(true)), false, Close),
+        ] {
+            assert_eq!(escape_does(phase, r, false, confirming), want, "{phase:?}");
+            assert_eq!(
+                escape_does(phase, r, true, confirming),
+                CloseMenu,
+                "{phase:?}: an open menu goes first"
+            );
+        }
+    }
+
+    #[test]
+    fn escape_is_taken_only_while_the_window_is_up_and_escape_acts() {
+        for phase in [Phase::Recording, Phase::Review { decoding: true }] {
+            assert!(takes_escape(phase, true), "{phase:?}");
+            assert!(!takes_escape(phase, false), "{phase:?}: hidden");
+        }
+        for phase in [Phase::Transcribing, Phase::Idle] {
+            assert!(!takes_escape(phase, true), "{phase:?}");
+            assert!(!takes_escape(phase, false), "{phase:?}");
         }
     }
 

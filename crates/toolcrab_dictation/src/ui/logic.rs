@@ -939,6 +939,13 @@ pub fn full_text(d: &Dictation, query: &str) -> (String, Vec<Range<usize>>) {
     (text, ranges)
 }
 
+/// Whether the open row of `d` offers "Continue recording", as the service takes
+/// `dictation.review_continue` with no review open: a finished dictation with its audio, while
+/// nothing records, no review is open and no text action works on it (`acting`).
+pub fn can_continue(d: &Dictation, recording: bool, review_open: bool, acting: bool) -> bool {
+    d.state == State::Done && d.audio == Audio::Kept && !recording && !review_open && !acting
+}
+
 /// Whether the text of `d` can be edited: only a finished one (`Dictation::edit`).
 pub fn can_edit(d: &Dictation) -> bool {
     d.state == State::Done
@@ -2862,6 +2869,35 @@ mod tests {
         ] {
             assert!(!can_edit(&dictation_in(state, "Half")), "{state:?}");
         }
+    }
+
+    #[test]
+    fn only_a_finished_dictation_with_its_audio_continues_and_only_when_all_is_quiet() {
+        let mut done = dictation_in(State::Done, "Hello");
+        done.audio = Audio::Kept;
+        assert!(can_continue(&done, false, false, false));
+        assert!(
+            !can_continue(&done, true, false, false),
+            "something records"
+        );
+        assert!(!can_continue(&done, false, true, false), "a review is open");
+        assert!(
+            !can_continue(&done, false, false, true),
+            "an action works on it"
+        );
+        assert!(!can_continue(&done, true, true, true));
+        for state in [
+            State::Recording,
+            State::Pending,
+            State::Transcribing,
+            State::Failed,
+        ] {
+            let mut d = dictation_in(state, "Half");
+            d.audio = Audio::Kept;
+            assert!(!can_continue(&d, false, false, false), "{state:?}");
+        }
+        done.audio = Audio::Expired;
+        assert!(!can_continue(&done, false, false, false), "no audio");
     }
 
     #[test]

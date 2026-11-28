@@ -424,6 +424,57 @@ pub fn register_hotkeys(
     }
 }
 
+/// Whether `grab_escape` can take Escape here: on macOS and Windows. Not on Linux, where
+/// system-wide keys go through the desktop's portal, which asks the user for each one.
+pub fn escape_grab_offered() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// Takes a bare Escape from every app, the one in front too, until the registration is
+/// dropped; each press runs `on_press` (on the main thread on macOS, on the hotkey thread on
+/// Windows). Fails where `escape_grab_offered` is false and when another app holds the key.
+/// Main thread only.
+pub fn grab_escape(on_press: Box<dyn Fn() + Send>) -> Result<Box<dyn HotkeyRegistration>> {
+    let escape = Hotkey {
+        modifiers: Modifiers::default(),
+        key: Key::Escape,
+    };
+    #[cfg(target_os = "macos")]
+    return macos::register_hotkey(escape, on_press);
+
+    #[cfg(target_os = "windows")]
+    {
+        struct Held {
+            _hotkeys: Box<dyn Hotkeys>,
+        }
+        impl HotkeyRegistration for Held {}
+        const ID: &str = "escape";
+        let hotkeys = windows::hotkeys::register_hotkeys(
+            vec![HotkeyRequest {
+                id: ID,
+                description: String::new(),
+                preferred: Some(escape),
+            }],
+            Box::new(move |event| {
+                if matches!(event, HotkeyEvent::Pressed(_)) {
+                    on_press();
+                }
+            }),
+        );
+        return match hotkeys.status().binding(ID) {
+            HotkeyBinding::Active { .. } => Ok(Box::new(Held { _hotkeys: hotkeys })),
+            HotkeyBinding::Failed { message, .. } => Err(anyhow::anyhow!("{message}")),
+            HotkeyBinding::Unassigned => Err(anyhow::anyhow!("Escape was not registered")),
+        };
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (escape, on_press);
+        Err(Unsupported("a system-wide Escape").into())
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 struct NoHotkeys;
 

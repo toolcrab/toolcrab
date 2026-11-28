@@ -238,6 +238,7 @@ fn key_code(key: Key, layer: &[(u16, char)]) -> u32 {
         Key::Digit(d) => DIGITS[d as usize],
         Key::Function(n) => FUNCTION[(n - 1) as usize],
         Key::Space => 49,
+        Key::Escape => 53,
         Key::Twice(_) => unreachable!("a double tap is watched, not registered"),
     }
 }
@@ -275,6 +276,7 @@ mod tests {
             (Key::Function(12), 111),
             (Key::Function(20), 90),
             (Key::Space, 49),
+            (Key::Escape, 53),
         ] {
             assert_eq!(key_code(key, &[]), code, "{key:?}");
         }

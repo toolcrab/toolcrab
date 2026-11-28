@@ -563,6 +563,7 @@ fn stroke(hotkey: &Hotkey) -> Keystroke {
         Key::Digit(digit) => digit.to_string(),
         Key::Function(number) => format!("f{number}"),
         Key::Space => "space".into(),
+        Key::Escape => "escape".into(),
         Key::Twice(modifier) => match modifier {
             ModifierKey::Option => "alt",
             ModifierKey::Control => "ctrl",

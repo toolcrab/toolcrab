@@ -3264,6 +3264,7 @@ mod builtin;
 mod continuation;
 mod own_commands;
 mod probe;
+mod quiet_stop;
 mod review;
 mod text_actions;
 mod text_model;
@@ -3637,8 +3638,11 @@ fn a_stop_said_while_recording_stops_like_the_button_and_leaves_itself_out() {
         "the recording ended"
     );
 
-    // Said in the part the stop decodes, it only leaves itself out.
+    // Said in the part the stop decodes, it only leaves itself out. The hold keeps a live job
+    // from reaching the phrase before the stop.
+    *lock(&rig.engines.hold) = Some(3);
     let id = rig.dictate(&handle, &pieces(&[3, 2, 4]));
+    *lock(&rig.engines.hold) = None;
     let d = wait_state(&handle, &id, State::Done);
     assert_eq!(d.text, "w3. w4.");
     assert_eq!(rig.outlet.calls()[1..], [Out::Copy("w3. w4.".into())]);

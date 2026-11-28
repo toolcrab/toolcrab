@@ -27,6 +27,7 @@ pub fn preferred_trigger(hotkey: &Hotkey) -> Option<String> {
         Key::Digit(digit) => digit.to_string(),
         Key::Function(number) => format!("F{number}"),
         Key::Space => "space".into(),
+        Key::Escape => "Escape".into(),
         Key::Twice(_) => return None,
     });
     Some(parts.join("+"))

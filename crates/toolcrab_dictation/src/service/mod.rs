@@ -738,6 +738,7 @@ enum Call {
     Start(Reply<String>),
     Toggle(Reply<Toggled>),
     Stop(Reply<String>),
+    StopQuietly(Reply<String>),
     Discard(Reply<()>),
     Retry(String, Reply<()>),
     Delete(String, Reply<()>),
@@ -946,6 +947,7 @@ impl DictationHandle {
             review: None,
             review_step: None,
             closed_early: Vec::new(),
+            drop_if_empty: Vec::new(),
             rewriter,
             saved_actions: SavedActions::default(),
             rewriting: None,
@@ -1021,6 +1023,14 @@ impl DictationHandle {
     /// Stops the recording; its id. It is decoded once the model is there.
     pub fn stop(&self) -> Result<String, Error> {
         self.call(Call::Stop)
+    }
+
+    /// Stops the recording to keep it without handing it on: it is decoded and stays in the
+    /// list, but nothing is pasted, copied or announced, no review stays open and no text action
+    /// runs. A continuation keeps its merged text; a new dictation with no words is deleted with
+    /// its audio once decoded.
+    pub fn stop_quietly(&self) -> Result<String, Error> {
+        self.call(Call::StopQuietly)
     }
 
     /// Stops the recording and deletes it with its folder.
@@ -1534,6 +1544,8 @@ struct Controller {
     review_step: Option<(u64, ReviewStep)>,
     /// Dictations whose review was closed before their text was done: never delivered.
     closed_early: Vec<String>,
+    /// New dictations stopped quietly: deleted once done when no words were heard.
+    drop_if_empty: Vec<String>,
     rewriter: Arc<dyn Rewriter>,
     saved_actions: SavedActions,
     rewriting: Option<Rewriting>,
@@ -1784,6 +1796,7 @@ impl Controller {
                 answer(reply, result)
             }
             Call::Stop(reply) => answer(reply, self.stop(StopWith::default())),
+            Call::StopQuietly(reply) => answer(reply, self.stop_quietly()),
             Call::Discard(reply) => answer(reply, self.discard()),
             Call::Retry(id, reply) => {
                 let result = self.change(&id, Dictation::retry);
@@ -2131,6 +2144,16 @@ impl Controller {
 
     /// Stops the recording to end `with` (`StopWith::default`: as the button does).
     fn stop(&mut self, with: StopWith) -> Result<String, Error> {
+        self.end_with(with, false)
+    }
+
+    /// `Handle::stop_quietly`.
+    fn stop_quietly(&mut self) -> Result<String, Error> {
+        self.end_with(StopWith::default(), true)
+    }
+
+    /// Stops the recording to end `with`, or `quiet`ly (`Handle::stop_quietly`).
+    fn end_with(&mut self, with: StopWith, quiet: bool) -> Result<String, Error> {
         let in_toolcrab = self.recording.as_ref().is_some_and(|r| r.in_toolcrab);
         let (id, samples) = self.end_recording().ok_or(Error::NotRecording)?;
         let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
@@ -2157,8 +2180,16 @@ impl Controller {
         if waiting.is_none() {
             self.queue.push_back(id.clone());
         }
-        // A continuation stays in its review whatever the setting says now.
-        if !continued && review::ending(after, in_toolcrab) == AfterStop::Review {
+        if quiet {
+            if self.review.as_ref().is_some_and(|r| r.id == id) {
+                self.end_review();
+            }
+            self.closed_early.push(id.clone());
+            if !continued {
+                self.drop_if_empty.push(id.clone());
+            }
+        } else if !continued && review::ending(after, in_toolcrab) == AfterStop::Review {
+            // A continuation stays in its review whatever the setting says now.
             self.open_review(&id, ReviewState::Open);
         }
         self.dispatch();
@@ -3357,6 +3388,15 @@ impl Controller {
     fn deliver(&mut self, id: &str) {
         if let Some(i) = self.closed_early.iter().position(|c| c == id) {
             self.closed_early.swap_remove(i);
+            if let Some(i) = self.drop_if_empty.iter().position(|c| c == id) {
+                self.drop_if_empty.swap_remove(i);
+                let empty = self
+                    .index(id)
+                    .is_some_and(|i| self.list[i].text.trim().is_empty());
+                if empty && let Err(error) = self.remove(id) {
+                    eprintln!("toolcrab: dictation {id}: the empty one stays: {error}");
+                }
+            }
             return;
         }
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {

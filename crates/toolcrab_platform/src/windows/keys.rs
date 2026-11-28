@@ -19,6 +19,7 @@ pub const VK_SHIFT: u16 = 0x10;
 pub const VK_CONTROL: u16 = 0x11;
 pub const VK_MENU: u16 = 0x12;
 pub const VK_SPACE: u16 = 0x20;
+pub const VK_ESCAPE: u16 = 0x1B;
 pub const VK_LWIN: u16 = 0x5B;
 pub const VK_RWIN: u16 = 0x5C;
 pub const VK_F1: u16 = 0x70;
@@ -58,6 +59,7 @@ pub fn virtual_key(key: Key) -> Option<u16> {
         Key::Digit(d @ 0..=9) => Some(u16::from(b'0' + d)),
         Key::Function(n @ 1..=24) => Some(VK_F1 + u16::from(n - 1)),
         Key::Space => Some(VK_SPACE),
+        Key::Escape => Some(VK_ESCAPE),
         Key::Letter(_) | Key::Digit(_) | Key::Function(_) | Key::Twice(_) => None,
     }
 }
@@ -262,6 +264,7 @@ mod tests {
             (Key::Function(20), 0x83),
             (Key::Function(24), 0x87),
             (Key::Space, 0x20),
+            (Key::Escape, 0x1B),
         ] {
             assert_eq!(virtual_key(key), Some(code), "{key:?}");
         }

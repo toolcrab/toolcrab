@@ -182,7 +182,8 @@ impl Controller {
     /// Records more words into `id` in review, to go into `text` (the field's text, saved as
     /// the edit first; `None`: its text) at byte offset `at` (`dictation::caret`; `None`: the
     /// end) once decoded. Refused while anything records, a paste or a send is under way or a
-    /// text action works on it.
+    /// text action works on it. With no review open, a done `id` opens its own, with no paste
+    /// target: it is continued from Toolcrab's window.
     pub(super) fn review_continue(
         &mut self,
         id: &str,
@@ -192,7 +193,15 @@ impl Controller {
         if self.recording.is_some() {
             return Err(Refusal::AlreadyRecording.into());
         }
-        self.in_review(id, false)?;
+        let reopen = self.review.is_none();
+        let done = self
+            .index(id)
+            .is_some_and(|i| self.list[i].state == State::Done);
+        if !reopen {
+            self.in_review(id, false)?;
+        } else if !done {
+            return Err(Error::NoReview(id.into()));
+        }
         if self.preview_due().is_some() {
             return Err(Error::Sending);
         }
@@ -212,14 +221,23 @@ impl Controller {
             self.review_edit(id, Some(&field))?;
         }
         // The paste target stays the one of its first start, though Toolcrab is in front now.
-        let no_target = self.list[i].app.is_none();
+        let no_target = reopen || self.list[i].app.is_none();
         self.record(id, &audio, capture, Some(samples), no_target)?;
         if let Err(error) = self.change(id, |d| d.resume(&field, at, samples)) {
             self.end_recording();
             return Err(error);
         }
-        if let Some(review) = &mut self.review {
-            review.state = ReviewState::Continuing;
+        match &mut self.review {
+            Some(review) => review.state = ReviewState::Continuing,
+            None => {
+                self.review = Some(Review {
+                    id: id.into(),
+                    app: None,
+                    can_paste: false,
+                    state: ReviewState::Continuing,
+                });
+                self.dirty = true;
+            }
         }
         Ok(())
     }

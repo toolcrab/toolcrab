@@ -685,7 +685,17 @@ impl Feature for DictationFeature {
             PROBE_CANCEL => calls.submit(move || {
                 answer(handle.probe_cancel().map(|()| json!({ "cancelled": true })))
             }),
-            STOP => calls.submit(move || answer(handle.stop().map(|id| json!({ "stopped": id })))),
+            STOP => {
+                let quiet = command.args["quiet"].as_bool().unwrap_or(false);
+                calls.submit(move || {
+                    let stopped = if quiet {
+                        handle.stop_quietly()
+                    } else {
+                        handle.stop()
+                    };
+                    answer(stopped.map(|id| json!({ "stopped": id })))
+                })
+            }
             DISCARD => calls
                 .submit(move || answer(handle.discard().map(|()| json!({ "discarded": true })))),
             COPY => calls.submit(move || {

@@ -30,6 +30,8 @@ pub enum Key {
     /// F1..=F20.
     Function(u8),
     Space,
+    /// Escape; only `escape_grab` takes it, never a setting (`parse` does not read it).
+    Escape,
     /// The modifier pressed twice quickly on its own (`"opt+opt"`), with no other modifiers;
     /// Option, Control, Shift or Command.
     Twice(ModifierKey),
@@ -130,6 +132,7 @@ impl Hotkey {
             Key::Digit(digit) => digit.to_string(),
             Key::Function(number) => format!("f{number}"),
             Key::Space => "space".into(),
+            Key::Escape => "escape".into(),
             Key::Twice(modifier) => format!("{0}+{0}", word(modifier)),
         };
         modifiers
