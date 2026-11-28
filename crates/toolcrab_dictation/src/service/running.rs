@@ -163,18 +163,20 @@ impl Controller {
         Ok(())
     }
 
-    /// Starts the automatic actions on `id`, which was just transcribed, opening its review
-    /// unless `then` is `Stay`; false, and nothing runs, when none applies: the setting lists
-    /// none the chosen model is offered, the language model is not ready, or another action
-    /// runs.
-    pub(super) fn auto_actions(&mut self, id: &str, then: Then) -> bool {
+    /// Starts the automatic actions on `id`, which was just transcribed, and then `extra` unless
+    /// it is among them, opening its review unless `then` is `Stay`; false, and nothing runs,
+    /// when none applies: the setting lists none the chosen model is offered and `extra` is
+    /// none such either, the language model is not ready, or another action runs.
+    pub(super) fn auto_actions(&mut self, id: &str, then: Then, extra: Option<&str>) -> bool {
         let model = self.settings.text_model();
-        let mut chain: VecDeque<String> = self
-            .settings
-            .auto_actions
+        let listed = &self.settings.auto_actions;
+        let extra = extra.filter(|a| !listed.iter().any(|l| l == a));
+        let mut chain: VecDeque<String> = listed
             .iter()
+            .map(String::as_str)
+            .chain(extra)
             .filter(|a| actions::find(&self.saved_actions, a).is_ok() && actions::runs_on(a, model))
-            .cloned()
+            .map(str::to_string)
             .collect();
         let ready = self.rewriter.ready() == RewriterState::Ready;
         let Some(first) = chain

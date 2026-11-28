@@ -45,7 +45,7 @@ pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
 pub use toolcrab_llm::ModelKind;
-pub use voice::{PhraseError, UserPhrase};
+pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -82,7 +82,7 @@ use recovery::Decision;
 use review::ReviewStep;
 use running::{RewriteEvent, Rewriting, Then};
 use store::Remembered;
-use voice::Command;
+use voice::{Command, Does};
 use worker::{Job, ModelFiles, Report, Worker};
 
 /// While recording, the worker decodes the final chunks once the recording is this long (3 s):
@@ -512,6 +512,8 @@ pub struct Snapshot {
     /// The user's phrases of the voice commands, in the order added; they act beside the
     /// built-in ones while `voice_commands` is on.
     pub voice_phrases: Vec<UserPhrase>,
+    /// The user's own voice commands, in the order added; they act as `voice_phrases` do.
+    pub voice_commands: Vec<OwnCommandRow>,
     /// The last probe, until the next one or its cancel.
     pub probe: Option<Probe>,
     /// The dictation in review (`AfterStop::Review`); `None` after a restart.
@@ -529,6 +531,23 @@ pub struct Snapshot {
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
+}
+
+/// An own voice command as the views show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnCommandRow {
+    pub command: OwnCommand,
+    /// Its Stop names a text action that is not there any more: it only stops.
+    pub action_missing: bool,
+}
+
+/// What a change of an own voice command gives; `None` keeps that part.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandChange {
+    pub id: String,
+    pub name: Option<String>,
+    pub phrases: Option<Vec<String>>,
+    pub effect: Option<Effect>,
 }
 
 /// The last `Snapshot::revision` given out in this process.
@@ -556,6 +575,8 @@ pub enum Error {
     UnknownBuiltin(String),
     /// A phrase of the user's for a voice command that cannot be used.
     VoicePhrase(PhraseError),
+    /// An own voice command that cannot be added or changed.
+    VoiceCommand(CommandError),
     /// A switch of the built-in pairs that names both the heard words and the name.
     HeardAndWritten,
     /// A model file that is not to be deleted.
@@ -637,9 +658,32 @@ impl fmt::Display for Error {
             Self::VoicePhrase(PhraseError::Taken(other)) => {
                 write!(f, "the phrase says {} already", other.key())
             }
+            Self::VoicePhrase(PhraseError::TakenByOwn(name)) => {
+                write!(f, "the phrase says your command {name} already")
+            }
             Self::VoicePhrase(PhraseError::Twice) => {
                 f.write_str("the command has this phrase already")
             }
+            Self::VoiceCommand(CommandError::Phrase(phrase, error)) => {
+                write!(f, "{phrase}: ")?;
+                Self::VoicePhrase(error.clone()).fmt(f)
+            }
+            Self::VoiceCommand(CommandError::EmptyName) => f.write_str("the command has no name"),
+            Self::VoiceCommand(CommandError::NameTooLong) => write!(
+                f,
+                "the command name is longer than {} characters",
+                voice::MAX_NAME_CHARS
+            ),
+            Self::VoiceCommand(CommandError::NoPhrase) => f.write_str("the command has no phrase"),
+            Self::VoiceCommand(CommandError::EmptyText) => {
+                f.write_str("the text to insert is empty")
+            }
+            Self::VoiceCommand(CommandError::TextTooLong) => write!(
+                f,
+                "the text to insert is longer than {} characters",
+                voice::MAX_TEXT_CHARS
+            ),
+            Self::VoiceCommand(CommandError::Unknown(id)) => write!(f, "no voice command {id}"),
             Self::HeardAndWritten => f.write_str("both the heard words and the name are given"),
             Self::Model(refusal) => refusal.fmt(f),
             Self::NoText => f.write_str("the dictation has no text"),
@@ -719,6 +763,9 @@ enum Call {
     ReplacementBuiltin(Vec<String>, bool, Reply<()>),
     VoicePhraseAdd(Command, String, Reply<UserPhrase>),
     VoicePhraseRemove(Command, String, Reply<Option<UserPhrase>>),
+    VoiceCommandAdd(String, Vec<String>, Effect, Reply<OwnCommand>),
+    VoiceCommandUpdate(CommandChange, Reply<OwnCommand>),
+    VoiceCommandRemove(String, Reply<Option<OwnCommand>>),
     DeletePrompts(Reply<usize>),
     DismissHint(Reply<()>),
     Download(Reply<()>),
@@ -868,6 +915,7 @@ impl DictationHandle {
             replacements: Vec::new(),
             builtin_off: Vec::new(),
             voice_phrases: Vec::new(),
+            voice_commands: Vec::new(),
             matcher: Matcher::default(),
             stale: Vec::new(),
             recording: None,
@@ -1159,6 +1207,32 @@ impl DictationHandle {
         self.call(|reply| Call::VoicePhraseRemove(command, phrase.into(), reply))
     }
 
+    /// The user's own voice commands, as `Snapshot::voice_commands`.
+    pub fn voice_commands(&self) -> Vec<OwnCommandRow> {
+        self.read_snapshot(|snapshot| snapshot.voice_commands.clone())
+    }
+
+    /// Adds an own voice command (`voice::command_add`) with a new id; refused for a Stop whose
+    /// action is not there. It acts from the next chunk on.
+    pub fn voice_command_add(
+        &self,
+        name: &str,
+        phrases: &[String],
+        effect: Effect,
+    ) -> Result<OwnCommand, Error> {
+        self.call(|reply| Call::VoiceCommandAdd(name.into(), phrases.to_vec(), effect, reply))
+    }
+
+    /// Changes an own voice command as `voice_command_add` checks it; the command now.
+    pub fn voice_command_update(&self, change: CommandChange) -> Result<OwnCommand, Error> {
+        self.call(|reply| Call::VoiceCommandUpdate(change, reply))
+    }
+
+    /// Removes own voice command `id`; the one removed, `None` when there is none.
+    pub fn voice_command_remove(&self, id: &str) -> Result<Option<OwnCommand>, Error> {
+        self.call(|reply| Call::VoiceCommandRemove(id.into(), reply))
+    }
+
     fn switch_builtin(&self, pairs: &[&Replacement], on: bool) -> Result<(), Error> {
         let keys = pairs.iter().map(|e| replacements::fold(&e.heard)).collect();
         self.call(|reply| Call::ReplacementBuiltin(keys, on, reply))
@@ -1406,6 +1480,8 @@ struct Controller {
     builtin_off: Vec<String>,
     /// `Snapshot::voice_phrases`.
     voice_phrases: Vec<UserPhrase>,
+    /// The commands of `Snapshot::voice_commands`.
+    voice_commands: Vec<OwnCommand>,
     /// The user's replacements and the built-in pairs that apply, rebuilt when they change.
     matcher: Matcher,
     /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
@@ -1531,6 +1607,7 @@ impl Controller {
             builtin_off: self.builtin_off.clone(),
             builtin_on: self.settings.builtin_replacements,
             voice_phrases: self.voice_phrases.clone(),
+            voice_commands: self.command_rows(),
             probe: self.probe.as_ref().map(|p| Probe {
                 seq: p.seq,
                 state: p.state.clone(),
@@ -1586,8 +1663,13 @@ impl Controller {
         });
         // A file edited by hand keeps only the phrases `add` takes.
         for p in phrases {
-            let _ = voice::add(&mut self.voice_phrases, p.command, &p.phrase);
+            let _ = voice::add(&mut self.voice_phrases, &[], p.command, &p.phrase);
         }
+        let commands = self.store.load_voice_commands().unwrap_or_else(|error| {
+            eprintln!("toolcrab: the own voice commands start empty: {error:#}");
+            Vec::new()
+        });
+        self.voice_commands = voice::loaded(commands, &self.voice_phrases);
         let saved = self.store.load_actions().unwrap_or_else(|error| {
             eprintln!("toolcrab: the text actions start with the built-in ones: {error:#}");
             SavedActions::default()
@@ -1689,13 +1771,13 @@ impl Controller {
             Call::Start(reply) => answer(reply, self.start()),
             Call::Toggle(reply) => {
                 let result = if self.recording.is_some() {
-                    self.stop().map(Toggled::Stopped)
+                    self.stop(StopWith::default()).map(Toggled::Stopped)
                 } else {
                     self.start().map(Toggled::Started)
                 };
                 answer(reply, result)
             }
-            Call::Stop(reply) => answer(reply, self.stop()),
+            Call::Stop(reply) => answer(reply, self.stop(StopWith::default())),
             Call::Discard(reply) => answer(reply, self.discard()),
             Call::Retry(id, reply) => {
                 let result = self.change(&id, Dictation::retry);
@@ -1795,7 +1877,7 @@ impl Controller {
             }
             Call::VoicePhraseAdd(command, phrase, reply) => {
                 let mut next = self.voice_phrases.clone();
-                let result = voice::add(&mut next, command, &phrase)
+                let result = voice::add(&mut next, &self.voice_commands, command, &phrase)
                     .map_err(Error::VoicePhrase)
                     .and_then(|p| self.save_voice_phrases(next).map(|()| p));
                 answer(reply, result)
@@ -1804,6 +1886,22 @@ impl Controller {
                 let mut next = self.voice_phrases.clone();
                 let result = match voice::remove(&mut next, command, &phrase) {
                     Some(p) => self.save_voice_phrases(next).map(|()| Some(p)),
+                    None => Ok(None),
+                };
+                answer(reply, result)
+            }
+            Call::VoiceCommandAdd(name, phrases, effect, reply) => {
+                let result = self.voice_command_add(&name, &phrases, effect);
+                answer(reply, result)
+            }
+            Call::VoiceCommandUpdate(change, reply) => {
+                let result = self.voice_command_update(change);
+                answer(reply, result)
+            }
+            Call::VoiceCommandRemove(id, reply) => {
+                let mut next = self.voice_commands.clone();
+                let result = match voice::command_remove(&mut next, &id) {
+                    Some(c) => self.save_voice_commands(next).map(|()| Some(c)),
                     None => Ok(None),
                 };
                 answer(reply, result)
@@ -2025,7 +2123,8 @@ impl Controller {
         Some((id, samples))
     }
 
-    fn stop(&mut self) -> Result<String, Error> {
+    /// Stops the recording to end `with` (`StopWith::default`: as the button does).
+    fn stop(&mut self, with: StopWith) -> Result<String, Error> {
         let in_toolcrab = self.recording.as_ref().is_some_and(|r| r.in_toolcrab);
         let (id, samples) = self.end_recording().ok_or(Error::NotRecording)?;
         let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
@@ -2036,9 +2135,13 @@ impl Controller {
         current.inspect(|c| c.abort_draft());
         let live = current.is_some();
         let mut continued = false;
+        let after = with.ending.after(self.settings.after_stop());
         self.change(&id, |d| {
             continued = d.continued.is_some();
             d.stop(duration_ms, waiting)?;
+            if !continued && with != StopWith::default() {
+                d.stopped_by = Some(with);
+            }
             // The job running for it appends its chunks, which only Transcribing takes.
             if live && waiting.is_none() {
                 d.take(model)?;
@@ -2049,9 +2152,7 @@ impl Controller {
             self.queue.push_back(id.clone());
         }
         // A continuation stays in its review whatever the setting says now.
-        if !continued
-            && review::ending(self.settings.after_stop(), in_toolcrab) == AfterStop::Review
-        {
+        if !continued && review::ending(after, in_toolcrab) == AfterStop::Review {
             self.open_review(&id, ReviewState::Open);
         }
         self.dispatch();
@@ -2575,6 +2676,78 @@ impl Controller {
         Ok(())
     }
 
+    /// Writes the own voice commands file, then takes `commands`.
+    fn save_voice_commands(&mut self, commands: Vec<OwnCommand>) -> Result<(), Error> {
+        self.store
+            .save_voice_commands(&commands)
+            .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.voice_commands = commands;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Refuses a Stop whose action is not there.
+    fn check_effect(&self, effect: &Effect) -> Result<(), Error> {
+        match effect {
+            Effect::Stop(StopWith {
+                action: Some(action),
+                ..
+            }) => actions::find(&self.saved_actions, action)
+                .map(drop)
+                .map_err(Error::Action),
+            _ => Ok(()),
+        }
+    }
+
+    fn voice_command_add(
+        &mut self,
+        name: &str,
+        phrases: &[String],
+        effect: Effect,
+    ) -> Result<OwnCommand, Error> {
+        self.check_effect(&effect)?;
+        let id = (0..ID_TRIES)
+            .map(|_| voice::new_id((self.random)()))
+            .find(|id| !self.voice_commands.iter().any(|c| c.id == *id))
+            .ok_or_else(|| Error::Failed("no free voice command id; try again".into()))?;
+        let mut next = self.voice_commands.clone();
+        let made = voice::command_add(&mut next, &self.voice_phrases, id, name, phrases, effect)
+            .map_err(Error::VoiceCommand)?;
+        self.save_voice_commands(next).map(|()| made)
+    }
+
+    fn voice_command_update(&mut self, change: CommandChange) -> Result<OwnCommand, Error> {
+        if let Some(effect) = &change.effect {
+            self.check_effect(effect)?;
+        }
+        let mut next = self.voice_commands.clone();
+        let made = voice::command_update(
+            &mut next,
+            &self.voice_phrases,
+            &change.id,
+            change.name.as_deref(),
+            change.phrases.as_deref(),
+            change.effect,
+        )
+        .map_err(Error::VoiceCommand)?;
+        self.save_voice_commands(next).map(|()| made)
+    }
+
+    /// `Snapshot::voice_commands`.
+    fn command_rows(&self) -> Vec<OwnCommandRow> {
+        self.voice_commands
+            .iter()
+            .map(|c| OwnCommandRow {
+                action_missing: matches!(
+                    &c.effect,
+                    Effect::Stop(StopWith { action: Some(a), .. })
+                        if actions::find(&self.saved_actions, a).is_err()
+                ),
+                command: c.clone(),
+            })
+            .collect()
+    }
+
     /// Prepares `matcher` for the user's replacements and the built-in pairs that apply.
     fn rematch(&mut self) {
         let builtin = builtin::enabled(self.settings.builtin_replacements, &self.builtin_off);
@@ -2716,7 +2889,7 @@ impl Controller {
                     RecEvent::Failed(why) => MicProblem::Failed(why),
                     _ => MicProblem::DiskFull,
                 });
-                if let Err(error) = self.stop() {
+                if let Err(error) = self.stop(StopWith::default()) {
                     eprintln!("toolcrab: dictation {id}: {error}");
                 }
             }
@@ -2950,8 +3123,12 @@ impl Controller {
             return;
         }
         let Some(draft) = draft else { return };
-        let (on, own) = (self.settings.voice_commands, &self.voice_phrases);
-        let said = draft.text.as_deref().and_then(|t| command(t, on, own));
+        let on = self.settings.voice_commands;
+        let (own, commands) = (&self.voice_phrases, &self.voice_commands);
+        let said = draft
+            .text
+            .as_deref()
+            .and_then(|t| command(t, on, own, commands));
         let now = said_now(said, draft.silence).filter(|_| recording.drafts.is_last_ask(to));
         // Not yet paused long enough: the same speech is drafted again.
         if said.is_none() || now.is_some() {
@@ -2959,14 +3136,14 @@ impl Controller {
         }
         // The final chunk stays what does the command and the text: a Stop ends the recording,
         // whose last job then decodes it; any other command closes its chunk at `to`.
-        match now {
-            Some(Command::Stop) => {
-                if let Err(error) = self.stop() {
+        match now.map(|does| does.stops().ok_or(())) {
+            Some(Ok(with)) => {
+                if let Err(error) = self.stop(with) {
                     eprintln!("toolcrab: dictation {id} cannot stop: {error}");
                 }
                 return;
             }
-            Some(_) => recording.cut_at = Some(to),
+            Some(Err(())) => recording.cut_at = Some(to),
             None => {}
         }
         // A draft that is only a command shows nothing.
@@ -2999,14 +3176,14 @@ impl Controller {
                     recording.preview.clear();
                     recording.drafts.cleared();
                 }
-                let result = self.final_chunk(&id, chunk);
-                if let Err(error) = &result {
-                    eprintln!("toolcrab: dictation {id}: {error}");
-                } else if matches!(result, Ok(Some(Command::Stop)))
-                    && self.recording.as_ref().is_some_and(|r| r.id == id)
-                    && let Err(error) = self.stop()
-                {
-                    eprintln!("toolcrab: dictation {id} cannot stop: {error}");
+                match self.final_chunk(&id, chunk) {
+                    Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
+                    Ok(Some(with)) if self.recording.as_ref().is_some_and(|r| r.id == id) => {
+                        if let Err(error) = self.stop(with) {
+                            eprintln!("toolcrab: dictation {id} cannot stop: {error}");
+                        }
+                    }
+                    Ok(_) => {}
                 }
             }
             Report::Consumed { id, to } => {
@@ -3063,17 +3240,25 @@ impl Controller {
         self.dispatch();
     }
 
-    /// Adds final chunk `chunk` to `id`; returns the command it ends with (`voice::command`,
-    /// while they are on). The words before the phrase go in first, as a chunk of their own
-    /// (`words`) over their share of the samples by characters, so that the command comes after
-    /// them and `Command::DeleteLast` takes them out.
-    fn final_chunk(&mut self, id: &str, mut chunk: ChunkText) -> Result<Option<Command>, Error> {
+    /// Adds final chunk `chunk` to `id`; returns how the recording stops when the chunk ends
+    /// with a Stop (`voice::command`, while they are on). The words before the phrase go in
+    /// first, as a chunk of their own (`words`) over their share of the samples by characters,
+    /// so that the command comes after them and `Command::DeleteLast` takes them out. An own
+    /// command's insert is a chunk of words in place of the phrase, without replacements.
+    fn final_chunk(&mut self, id: &str, mut chunk: ChunkText) -> Result<Option<StopWith>, Error> {
         let on = self.settings.voice_commands;
-        let Some(said) = command(&chunk.text, on, &self.voice_phrases) else {
+        let own = (&self.voice_phrases, &self.voice_commands);
+        let Some(said) = command(&chunk.text, on, own.0, own.1) else {
             self.words(id, chunk)?;
             return Ok(None);
         };
-        let (said, before, phrase) = (said.command, said.before.to_owned(), said.phrase.to_owned());
+        let stops = said.does.stops();
+        let does = match said.does {
+            Does::Command(command) => Ok(command),
+            Does::Stop(_) => Ok(Command::Stop),
+            Does::Insert(text) => Err(text.to_owned()),
+        };
+        let (before, phrase) = (said.before.to_owned(), said.phrase.to_owned());
         let Span { start, end } = chunk.span;
         if !before.is_empty() && end - start >= 2 {
             let chars = |t: &str| t.chars().count() as u64;
@@ -3087,8 +3272,14 @@ impl Controller {
             chunk.span.start = mid;
             chunk.text = phrase;
         }
-        self.change(id, |d| d.command(chunk.into(), said))?;
-        Ok(Some(said))
+        match does {
+            Ok(command) => self.change(id, |d| d.command(chunk.into(), command))?,
+            Err(text) => {
+                chunk.text = text;
+                self.change(id, |d| d.append(chunk.into()))?;
+            }
+        }
+        Ok(stops)
     }
 
     /// Adds a final chunk of words to `id`, replaced (`replacements::apply`).
@@ -3160,13 +3351,14 @@ impl Controller {
             }
             return;
         }
-        let send = self.settings.after_stop() == AfterStop::PasteAndSend;
+        let with = d.stopped_by.clone().unwrap_or_default();
+        let send = with.ending.after(self.settings.after_stop()) == AfterStop::PasteAndSend;
         let then = match (in_review, send) {
             (true, _) => Then::Stay,
             (false, false) => Then::Paste,
             (false, true) => Then::Send,
         };
-        if !self.auto_actions(id, then) && !in_review {
+        if !self.auto_actions(id, then, with.action.as_deref()) && !in_review {
             self.hand_over(id, send);
         }
     }
@@ -3469,17 +3661,22 @@ fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<d
     Box::new(move || drop(reply.send(result)))
 }
 
-/// The voice command `text` ends with (`voice::command`, with the user's phrases `own`) while
-/// they are `on`.
-fn command<'t>(text: &'t str, on: bool, own: &[UserPhrase]) -> Option<voice::Said<'t>> {
-    on.then(|| voice::command(text, own)).flatten()
+/// The voice command `text` ends with (`voice::command`, with the user's phrases `own` and
+/// commands `commands`) while they are `on`.
+fn command<'a>(
+    text: &'a str,
+    on: bool,
+    own: &[UserPhrase],
+    commands: &'a [OwnCommand],
+) -> Option<voice::Said<'a>> {
+    on.then(|| voice::command(text, own, commands)).flatten()
 }
 
-/// The command a draft that ends with `said` does at once: after a pause of `silence` samples
-/// of at least `COMMAND_SILENCE`.
-fn said_now(said: Option<voice::Said<'_>>, silence: u32) -> Option<Command> {
+/// What a draft that ends with `said` does at once: after a pause of `silence` samples of at
+/// least `COMMAND_SILENCE`.
+fn said_now(said: Option<voice::Said<'_>>, silence: u32) -> Option<Does<'_>> {
     said.filter(|_| silence >= COMMAND_SILENCE)
-        .map(|said| said.command)
+        .map(|said| said.does)
 }
 
 /// Where the language choice of `d`'s next job starts, from the chunks it already has; it

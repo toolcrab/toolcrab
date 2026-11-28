@@ -2,8 +2,9 @@
 //! `sessions/<id>/dictation.json` (rewritten atomically after each change) beside its
 //! `audio.wav`, `state.json` with what outlives a dictation, `tags.json` with the tags and
 //! `replacements.json` with the replacements, `voice_phrases.json` with the user's phrases of
-//! the voice commands, `actions.json` with the text actions (`actions::SavedActions`). There is no index: the list is a scan of the
-//! folders.
+//! the built-in voice commands, `voice_commands.json` with the user's own voice commands,
+//! `actions.json` with the text actions (`actions::SavedActions`). There is no index: the list
+//! is a scan of the folders.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -18,7 +19,7 @@ use super::actions::SavedActions;
 use super::dictation::Dictation;
 use super::replacements::Replacement;
 use super::tags::Tag;
-use super::voice::UserPhrase;
+use super::voice::{OwnCommand, UserPhrase};
 
 const DICTATION: VersionedFile = VersionedFile {
     version: 1,
@@ -53,6 +54,13 @@ const VOICE_PHRASES: VersionedFile = VersionedFile {
     not_this_file: "not a voice phrases file",
     unknown_version: "unknown voice phrases version",
     invalid: "invalid voice phrases",
+};
+
+const VOICE_COMMANDS: VersionedFile = VersionedFile {
+    version: 1,
+    not_this_file: "not a voice commands file",
+    unknown_version: "unknown voice commands version",
+    invalid: "invalid voice commands",
 };
 
 const ACTIONS: VersionedFile = VersionedFile {
@@ -108,6 +116,12 @@ pub struct SavedReplacements {
 struct VoicePhrasesFile {
     version: u32,
     phrases: Vec<UserPhrase>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VoiceCommandsFile {
+    version: u32,
+    commands: Vec<OwnCommand>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -314,6 +328,26 @@ impl Store {
             phrases: phrases.to_vec(),
         };
         VOICE_PHRASES.save(&self.voice_phrases_path(), &file)
+    }
+
+    fn voice_commands_path(&self) -> PathBuf {
+        self.root.join("voice_commands.json")
+    }
+
+    /// The saved `voice_commands.json`; none without one. A broken one is moved aside like a
+    /// broken `dictation.json` and the caller starts without them; the phrases stay.
+    pub fn load_voice_commands(&self) -> Result<Vec<OwnCommand>> {
+        let path = self.voice_commands_path();
+        let commands = VOICE_COMMANDS.load(&path, |file: VoiceCommandsFile| Ok(file.commands))?;
+        Ok(commands.unwrap_or_default())
+    }
+
+    pub fn save_voice_commands(&self, commands: &[OwnCommand]) -> Result<()> {
+        let file = VoiceCommandsFile {
+            version: VOICE_COMMANDS.version,
+            commands: commands.to_vec(),
+        };
+        VOICE_COMMANDS.save(&self.voice_commands_path(), &file)
     }
 
     fn actions_path(&self) -> PathBuf {

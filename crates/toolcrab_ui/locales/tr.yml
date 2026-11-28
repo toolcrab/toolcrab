@@ -1102,6 +1102,12 @@ dictation:
     too_short: "Kısa bir sözcük konuşurken rastlantıyla geçebilir: iki sözcük ya da daha uzun bir sözcük kullanın."
     taken: "Bu ifade zaten “%{command}” komutunu yapıyor."
     twice: "Bu komutta bu ifade zaten var."
+  voice_command:
+    empty_name: "Bir sesli komutun adı olmalı."
+    name_too_long: "Bir komut adı en fazla %{max} karakter olabilir."
+    no_phrase: "Bir sesli komutun en az bir ifadesi olmalı."
+    empty_text: "Eklenecek metni yazın."
+    text_too_long: "Eklenecek metin en fazla %{max} karakter olabilir."
   action:
     empty_name: "Bir eylemin adı olmalı."
     name_too_long: "Eylem adı en fazla %{max} karakter olabilir."

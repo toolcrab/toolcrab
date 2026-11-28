@@ -656,6 +656,7 @@ impl Feature for DictationFeature {
             TAGS => return Ok(handle.read_snapshot(commands::tags)),
             REPLACEMENTS => return Ok(handle.read_snapshot(commands::replacements)),
             VOICE_PHRASES => return Ok(handle.read_snapshot(commands::voice_phrases)),
+            VOICE_COMMANDS => return Ok(handle.read_snapshot(commands::voice_commands)),
             GET => {
                 return commands::text(&handle.snapshot(), &id).map_err(|reason| anyhow!(reason));
             }
@@ -866,6 +867,52 @@ impl Feature for DictationFeature {
                     })
                 })
             }
+            VOICE_COMMAND_ADD | VOICE_COMMAND_UPDATE => {
+                let effect =
+                    voice_command_effect(&command.args).map_err(|reason| anyhow!(reason))?;
+                let phrases: Option<Vec<String>> = match &command.args["phrases"] {
+                    Value::Array(list) => list
+                        .iter()
+                        .map(|p| p.as_str().map(str::to_string))
+                        .collect(),
+                    Value::String(one) => Some(vec![one.clone()]),
+                    _ => None,
+                };
+                let name = command.args["name"].as_str().map(str::to_string);
+                let add = command.name == VOICE_COMMAND_ADD;
+                if add && effect.is_none() {
+                    bail!("Give `effect`: insert or stop.");
+                }
+                calls.submit(move || {
+                    answer(match (add, effect) {
+                        (true, Some(effect)) => handle
+                            .voice_command_add(
+                                name.as_deref().unwrap_or_default(),
+                                &phrases.unwrap_or_default(),
+                                effect,
+                            )
+                            .map(|c| json!({ "added": voice_command_answer(&c) })),
+                        (_, effect) => {
+                            let change = service::CommandChange {
+                                id,
+                                name,
+                                phrases,
+                                effect,
+                            };
+                            handle
+                                .voice_command_update(change)
+                                .map(|c| json!({ "updated": voice_command_answer(&c) }))
+                        }
+                    })
+                })
+            }
+            VOICE_COMMAND_REMOVE => calls.submit(move || {
+                answer(
+                    handle
+                        .voice_command_remove(&id)
+                        .map(|c| json!({ "removed": c.as_ref().map(voice_command_answer) })),
+                )
+            }),
             DELETE_PROMPTS => calls.submit(move || {
                 answer(
                     handle
@@ -1445,6 +1492,140 @@ mod feature_tests {
             json!({ "removed": { "command": "stop", "phrase": "that will do" } })
         );
         assert_eq!(list(&mut registry), json!({ "phrases": [] }));
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn own_voice_commands_through_the_commands_are_listed_added_changed_refused_and_removed() {
+        let rig = Rc::new(rig("feature-voice-commands"));
+        let mut registry = feature(&rig, granted, || false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, STATUS, json!({})).unwrap()["loaded"] != true {
+            assert!(std::time::Instant::now() < deadline, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let list = |registry: &mut Registry| run(registry, VOICE_COMMANDS, json!({})).unwrap();
+        assert_eq!(list(&mut registry), json!({ "commands": [] }));
+        let args = json!({
+            "name": " Signature ",
+            "phrases": "my  signature",
+            "effect": "insert",
+            "text": "Best,\nAlex ",
+        });
+        let added = call(&mut registry, VOICE_COMMAND_ADD, args).unwrap();
+        let id = added["added"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            added,
+            json!({ "added": {
+                "id": id,
+                "name": "Signature",
+                "phrases": ["my signature"],
+                "effect": { "kind": "insert", "text": "Best,\nAlex" },
+            } })
+        );
+        let mine = call(
+            &mut registry,
+            ACTION_ADD,
+            json!({ "name": "Mine", "instruction": "Do." }),
+        )
+        .unwrap()["added"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let args = json!({
+            "name": "Ship",
+            "phrases": ["ship it now", "send it off"],
+            "effect": "stop",
+            "action": mine,
+            "ending": "paste_and_send",
+        });
+        let ship = call(&mut registry, VOICE_COMMAND_ADD, args).unwrap()["added"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for (args, says) in [
+            (
+                json!({ "name": "X", "phrases": "new line", "effect": "insert", "text": "x" }),
+                "New line",
+            ),
+            (
+                json!({ "name": "X", "phrases": "MY signature", "effect": "insert", "text": "x" }),
+                "Signature",
+            ),
+            (
+                json!({ "name": "X", "phrases": [], "effect": "insert", "text": "x" }),
+                "phrase",
+            ),
+            (
+                json!({ "name": " ", "phrases": "fine words", "effect": "insert", "text": "x" }),
+                "name",
+            ),
+            (
+                json!({ "name": "X", "phrases": "fine words", "effect": "insert" }),
+                "text",
+            ),
+            (
+                json!({ "name": "X", "phrases": "fine words", "effect": "stop", "action": "nope" }),
+                "nope",
+            ),
+        ] {
+            let refused = call(&mut registry, VOICE_COMMAND_ADD, args.clone()).unwrap_err();
+            assert!(
+                refused.message.contains(says),
+                "{args}: {}",
+                refused.message
+            );
+        }
+        for (args, says) in [
+            (
+                json!({ "name": "X", "phrases": "fine words", "effect": "stop", "ending": "later" }),
+                "as_set",
+            ),
+            (
+                json!({ "name": "X", "phrases": "fine words", "text": "x" }),
+                "effect",
+            ),
+        ] {
+            let refused = run(&mut registry, VOICE_COMMAND_ADD, args.clone()).unwrap_err();
+            assert!(refused.to_string().contains(says), "{args}: {refused}");
+        }
+        call(&mut registry, ACTION_REMOVE, json!({ "action": mine })).unwrap();
+        let listed = list(&mut registry);
+        assert_eq!(listed["commands"].as_array().unwrap().len(), 2);
+        assert_eq!(listed["commands"][0]["action_missing"], false);
+        assert_eq!(
+            listed["commands"][1]["action_missing"], true,
+            "its action is gone"
+        );
+        assert_eq!(
+            listed["commands"][1]["effect"],
+            json!({ "kind": "stop", "action": mine, "ending": "paste_and_send" }),
+            "the command stays as it was"
+        );
+        let renamed = json!({ "id": ship, "name": "Send", "effect": "stop" });
+        let updated = call(&mut registry, VOICE_COMMAND_UPDATE, renamed).unwrap();
+        assert_eq!(updated["updated"]["name"], "Send");
+        assert_eq!(
+            updated["updated"]["phrases"],
+            json!(["ship it now", "send it off"])
+        );
+        assert_eq!(
+            updated["updated"]["effect"],
+            json!({ "kind": "stop", "action": null, "ending": "as_set" }),
+            "a given effect replaces the whole one"
+        );
+        let unknown = json!({ "id": "v0000", "name": "X" });
+        let refused = call(&mut registry, VOICE_COMMAND_UPDATE, unknown).unwrap_err();
+        assert!(refused.message.contains("v0000"), "{}", refused.message);
+        assert_eq!(
+            call(&mut registry, VOICE_COMMAND_REMOVE, json!({ "id": ship })).unwrap()["removed"]["id"],
+            json!(ship)
+        );
+        assert_eq!(
+            call(&mut registry, VOICE_COMMAND_REMOVE, json!({ "id": ship })).unwrap(),
+            json!({ "removed": null })
+        );
+        assert_eq!(list(&mut registry)["commands"][0]["id"], json!(id));
         registry.sync(&|_| false);
     }
 

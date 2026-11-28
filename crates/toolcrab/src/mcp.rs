@@ -1111,7 +1111,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            60,
+            64,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1342,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (102, 103));
+        assert_eq!((off.len(), on.len()), (106, 107));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1435,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            102
+            106
         );
     }
 
@@ -1680,6 +1680,10 @@ mod tests {
                 "dictation_voice_phrases",
                 "dictation_voice_phrase_add",
                 "dictation_voice_phrase_remove",
+                "dictation_voice_commands",
+                "dictation_voice_command_add",
+                "dictation_voice_command_update",
+                "dictation_voice_command_remove",
                 "dictation_delete_prompts",
                 "dictation_dismiss_language_hint",
                 "dictation_actions",
@@ -2204,7 +2208,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 103] = {
+    const EFFECTS: [(&str, Effect); 107] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2276,6 +2280,10 @@ mod tests {
             ("dictation_voice_phrases", ReadOnly),
             ("dictation_voice_phrase_add", Idempotent),
             ("dictation_voice_phrase_remove", Idempotent),
+            ("dictation_voice_commands", ReadOnly),
+            ("dictation_voice_command_add", Changes),
+            ("dictation_voice_command_update", Idempotent),
+            ("dictation_voice_command_remove", Destructive),
             ("dictation_delete_prompts", Destructive),
             ("dictation_dismiss_language_hint", Idempotent),
             ("dictation_actions", ReadOnly),

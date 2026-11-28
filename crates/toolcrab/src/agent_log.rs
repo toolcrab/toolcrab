@@ -1708,6 +1708,12 @@ dictation.voice_phrase_add: changed | dictation.voice_phrase_add command=stop ph
 dictation.voice_phrase_add odd: dictation.voice_phrase_add command=<command> phrase=<phrase> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.voice_phrase_remove: changed | dictation.voice_phrase_remove command=stop phrase=<phrase>
 dictation.voice_phrase_remove odd: dictation.voice_phrase_remove command=<command> phrase=<phrase> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.voice_command_add: changed | dictation.voice_command_add effect=insert ending=as_set
+dictation.voice_command_add odd: dictation.voice_command_add x_number=1.5
+dictation.voice_command_update: changed | dictation.voice_command_update effect=insert ending=as_set
+dictation.voice_command_update odd: dictation.voice_command_update x_number=1.5
+dictation.voice_command_remove: changed | dictation.voice_command_remove id=<id>
+dictation.voice_command_remove odd: dictation.voice_command_remove id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.delete_prompts: changed | dictation.delete_prompts
 dictation.delete_prompts odd: dictation.delete_prompts x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.dismiss_language_hint: changed | dictation.dismiss_language_hint
@@ -1905,6 +1911,8 @@ refused: blocked"#;
                 "clipboard.clear Safe",
                 "clipboard.app_rule Safe",
                 "dictation.edit Safe",
+                "dictation.voice_command_add Safe",
+                "dictation.voice_command_update Safe",
                 "dictation.review_paste Safe",
                 "dictation.review_copy Safe",
                 "dictation.review_close Safe",

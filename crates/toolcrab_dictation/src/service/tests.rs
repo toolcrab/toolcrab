@@ -3248,6 +3248,7 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 mod auto_actions;
 mod builtin;
 mod continuation;
+mod own_commands;
 mod probe;
 mod review;
 mod text_actions;
@@ -4042,13 +4043,21 @@ fn a_draft_does_its_command_from_the_pause_on_in_any_language_case_and_punctuati
             command: Command::Stop,
             phrase: "that will do".into(),
         }];
-        let said = command(text, true, &own);
-        assert_eq!(said_now(said, COMMAND_SILENCE), want, "{text:?}");
-        assert_eq!(said_now(said, u32::MAX), want, "{text:?}");
+        let said = command(text, true, &own, &[]);
+        assert_eq!(
+            said_now(said, COMMAND_SILENCE),
+            want.map(Does::Command),
+            "{text:?}"
+        );
+        assert_eq!(
+            said_now(said, u32::MAX),
+            want.map(Does::Command),
+            "{text:?}"
+        );
         assert_eq!(said_now(said, short), None, "{text:?}: a sample short");
         assert_eq!(said_now(said, 0), None, "{text:?}");
         assert_eq!(
-            said_now(command(text, false, &own), u32::MAX),
+            said_now(command(text, false, &own, &[]), u32::MAX),
             None,
             "{text:?}: off"
         );

@@ -1071,6 +1071,12 @@ dictation:
     too_short: "短い一語は話の中で偶然出てくることがあります。2語以上か、もっと長い語にしてください。"
     taken: "このフレーズはすでに「%{command}」に使われています。"
     twice: "このコマンドにはこのフレーズがすでにあります。"
+  voice_command:
+    empty_name: "音声コマンドには名前が必要です。"
+    name_too_long: "コマンド名は%{max}文字までです。"
+    no_phrase: "音声コマンドにはフレーズが1つ以上必要です。"
+    empty_text: "挿入するテキストを入力してください。"
+    text_too_long: "挿入するテキストは%{max}文字までです。"
   action:
     empty_name: "アクションには名前が必要です。"
     name_too_long: "アクション名は%{max}文字までです。"

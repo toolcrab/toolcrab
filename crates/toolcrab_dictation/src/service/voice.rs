@@ -3,7 +3,8 @@
 //! Pure; rules over the decoded text, in every language at once. The phrases ship in
 //! `phrases.tsv`, one `lang<TAB>command<TAB>phrase` per line, each phrase spelled as the speech
 //! model was seen to write it (compared in `normalize` form); a language's first phrase of a
-//! command is its main one. The user's own phrases (`UserPhrase`) take part like these.
+//! command is its main one. The user's own phrases (`UserPhrase`) and own commands
+//! (`OwnCommand`) take part like these; one phrase says one thing across all of them.
 
 use std::sync::OnceLock;
 
@@ -11,6 +12,8 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use serde::{Deserialize, Serialize};
+
+use super::review::AfterStop;
 
 const PHRASES: &str = include_str!("phrases.tsv");
 
@@ -63,7 +66,7 @@ pub struct UserPhrase {
 }
 
 /// Why a phrase of the user's is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PhraseError {
     /// No letter or digit.
     Empty,
@@ -71,10 +74,120 @@ pub enum PhraseError {
     TooLong,
     /// One short word (`long_enough`): said in passing, it would do the command.
     TooShort,
-    /// Already says this other command, built in or the user's.
+    /// Already says this other built-in command, by a built-in phrase or one of the user's.
     Taken(Command),
+    /// Already says the user's own command of this name (`OwnCommand::name`).
+    TakenByOwn(String),
     /// Already says this command.
     Twice,
+}
+
+/// The longest name of an own command, in characters after trimming and joining its spaces.
+pub const MAX_NAME_CHARS: usize = 40;
+/// The longest text an own command inserts, in characters after trimming.
+pub const MAX_TEXT_CHARS: usize = 2000;
+
+/// A voice command the user made: saying one of its phrases does its effect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnCommand {
+    /// From `new_id`; never changes.
+    pub id: String,
+    /// Trimmed, each run of whitespace one space; never empty.
+    pub name: String,
+    /// Each as `add` keeps a phrase; empty only after a load dropped the ones taken meanwhile.
+    pub phrases: Vec<String>,
+    pub effect: Effect,
+}
+
+/// What an own command does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Effect {
+    /// Puts `text` in the dictation in place of the phrase; the recording goes on. Trimmed,
+    /// never empty; line breaks inside are kept.
+    Insert { text: String },
+    /// Stops the recording as `Command::Stop` does, then ends this dictation as it says.
+    Stop(StopWith),
+}
+
+/// How a dictation stopped by an own command ends; the default is the built-in Stop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopWith {
+    /// A text action (`actions::Action::id`) run after the automatic ones, once; skipped as
+    /// they are when it is not there any more or cannot run.
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub ending: Ending,
+}
+
+/// The ending of a dictation stopped by an own command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    /// As the setting `after_stop` says.
+    #[default]
+    AsSet,
+    Review,
+    Paste,
+    PasteAndSend,
+}
+
+impl Ending {
+    pub const ALL: [Ending; 4] = [
+        Ending::AsSet,
+        Ending::Review,
+        Ending::Paste,
+        Ending::PasteAndSend,
+    ];
+
+    /// The word in commands and in the user's file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Ending::AsSet => "as_set",
+            Ending::Review => "review",
+            Ending::Paste => "paste",
+            Ending::PasteAndSend => "paste_and_send",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Ending> {
+        Ending::ALL.into_iter().find(|e| e.key() == key)
+    }
+
+    /// What the stop does with the setting `set`.
+    pub fn after(self, set: AfterStop) -> AfterStop {
+        match self {
+            Ending::AsSet => set,
+            Ending::Review => AfterStop::Review,
+            Ending::Paste => AfterStop::Paste,
+            Ending::PasteAndSend => AfterStop::PasteAndSend,
+        }
+    }
+}
+
+/// Why an own command is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandError {
+    /// The name is nothing but whitespace.
+    EmptyName,
+    /// Longer than `MAX_NAME_CHARS`.
+    NameTooLong,
+    /// No phrase given.
+    NoPhrase,
+    /// This phrase, as given, cannot be used.
+    Phrase(String, PhraseError),
+    /// The text to insert is nothing but whitespace.
+    EmptyText,
+    /// Longer than `MAX_TEXT_CHARS`.
+    TextTooLong,
+    /// No own command has this id.
+    Unknown(String),
+}
+
+/// An id for an own command from a random part, such as `v7f3a`.
+pub fn new_id(random: u16) -> String {
+    format!("v{random:04x}")
 }
 
 /// One language's phrases: each command with what says it, main phrase first, as written.
@@ -170,10 +283,31 @@ pub fn phrases(lang: &str) -> Phrases {
         .map_or(&[], |(_, by_command)| by_command.as_slice())
 }
 
+/// What a phrase that was said does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does<'a> {
+    Command(Command),
+    /// An own command's `Effect::Insert`: its text.
+    Insert(&'a str),
+    /// An own command's `Effect::Stop`.
+    Stop(&'a StopWith),
+}
+
+impl Does<'_> {
+    /// How the recording stops when it does; the built-in Stop as `StopWith::default`.
+    pub fn stops(self) -> Option<StopWith> {
+        match self {
+            Does::Command(Command::Stop) => Some(StopWith::default()),
+            Does::Stop(with) => Some(with.clone()),
+            Does::Command(_) | Does::Insert(_) => None,
+        }
+    }
+}
+
 /// A command said at the end of a text, and what was said before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Said<'a> {
-    pub command: Command,
+    pub does: Does<'a>,
     /// The text before the phrase as written, without the spaces and the dangling comma,
     /// semicolon, colon, dash or opening quote or bracket that led into it; empty when the
     /// phrase is the only words of the text.
@@ -182,22 +316,31 @@ pub struct Said<'a> {
     pub phrase: &'a str,
 }
 
-/// The command whose phrase, built in in any language or one of `own`, ends `text`, ignoring
-/// case, punctuation, spacing and the usual spelling variants (`normalize`); the phrase that
-/// covers the most text wins. `None` when no phrase ends the text, a phrase at its start or in
-/// its middle included.
-pub fn command<'t>(text: &'t str, own: &[UserPhrase]) -> Option<Said<'t>> {
+/// The command whose phrase, built in in any language, one of `own` or of `commands`, ends
+/// `text`, ignoring case, punctuation, spacing and the usual spelling variants (`normalize`);
+/// the phrase that covers the most text wins. `None` when no phrase ends the text, a phrase at
+/// its start or in its middle included.
+pub fn command<'a>(
+    text: &'a str,
+    own: &[UserPhrase],
+    commands: &'a [OwnCommand],
+) -> Option<Said<'a>> {
     let table = table();
     let keys = table.keys.iter().map(String::as_str);
-    let own: Vec<(Command, String)> = own
+    let mut theirs: Vec<(Does<'a>, String)> = own
         .iter()
-        .map(|p| (p.command, normalize(&p.phrase)))
+        .map(|p| (Does::Command(p.command), normalize(&p.phrase)))
         .collect();
-    let own = own.iter().map(|(command, key)| (*command, key.as_str()));
-    said(
-        text,
-        table.lines.iter().map(|l| l.command).zip(keys).chain(own),
-    )
+    for c in commands {
+        let does = match &c.effect {
+            Effect::Insert { text } => Does::Insert(text),
+            Effect::Stop(with) => Does::Stop(with),
+        };
+        theirs.extend(c.phrases.iter().map(|p| (does, normalize(p))));
+    }
+    let theirs = theirs.iter().map(|(does, key)| (*does, key.as_str()));
+    let builtin = table.lines.iter().map(|l| Does::Command(l.command));
+    said(text, builtin.zip(keys).chain(theirs))
 }
 
 /// A phrase of one word is safe only when long: at least 8 letters, or 2 in a script with
@@ -208,28 +351,45 @@ fn long_enough(key: &str) -> bool {
     key.contains(' ') || key.chars().count() >= shortest
 }
 
-/// The command that phrase `key` (`normalize` form) says already, built in or in `own`.
-fn meaning(key: &str, own: &[UserPhrase]) -> Option<Command> {
+/// Who says a phrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sayer<'a> {
+    Command(Command),
+    /// An own command, by its id.
+    Own(&'a str),
+}
+
+/// Who says phrase `key` (`normalize` form) already: built in, in `own` or in `commands`.
+fn meaning<'a>(key: &str, own: &[UserPhrase], commands: &'a [OwnCommand]) -> Option<Sayer<'a>> {
     let table = table();
-    table
+    let builtin = table
         .keys
         .iter()
         .zip(&table.lines)
         .find(|(k, _)| *k == key)
-        .map(|(_, l)| l.command)
-        .or_else(|| {
-            own.iter()
-                .find(|p| normalize(&p.phrase) == key)
-                .map(|p| p.command)
-        })
+        .map(|(_, l)| l.command);
+    let theirs = || {
+        own.iter()
+            .find(|p| normalize(&p.phrase) == key)
+            .map(|p| p.command)
+    };
+    if let Some(command) = builtin.or_else(theirs) {
+        return Some(Sayer::Command(command));
+    }
+    commands
+        .iter()
+        .find(|c| c.phrases.iter().any(|p| normalize(p) == key))
+        .map(|c| Sayer::Own(&c.id))
 }
 
-/// Adds `phrase` for `command` at the end of `own`, or why it is refused; the entry.
-pub fn add(
-    own: &mut Vec<UserPhrase>,
-    command: Command,
+/// `phrase` trimmed with its spaces joined, when `this` may take it beside every phrase built
+/// in, in `own` and in `commands`; or why not.
+fn check(
     phrase: &str,
-) -> Result<UserPhrase, PhraseError> {
+    own: &[UserPhrase],
+    commands: &[OwnCommand],
+    this: Sayer<'_>,
+) -> Result<String, PhraseError> {
     let phrase = phrase.split_whitespace().collect::<Vec<_>>().join(" ");
     let key = normalize(&phrase);
     if key.is_empty() {
@@ -241,15 +401,146 @@ pub fn add(
     if !long_enough(&key) {
         return Err(PhraseError::TooShort);
     }
-    match meaning(&key, own) {
-        Some(known) if known == command => Err(PhraseError::Twice),
-        Some(other) => Err(PhraseError::Taken(other)),
-        None => {
-            let entry = UserPhrase { command, phrase };
-            own.push(entry.clone());
-            Ok(entry)
+    match meaning(&key, own, commands) {
+        Some(known) if known == this => Err(PhraseError::Twice),
+        Some(Sayer::Command(other)) => Err(PhraseError::Taken(other)),
+        Some(Sayer::Own(id)) => {
+            let name = commands.iter().find(|c| c.id == id).map(|c| c.name.clone());
+            Err(PhraseError::TakenByOwn(name.unwrap_or_default()))
+        }
+        None => Ok(phrase),
+    }
+}
+
+/// Adds `phrase` for `command` at the end of `own`, or why it is refused (also when one of
+/// `commands` says it); the entry.
+pub fn add(
+    own: &mut Vec<UserPhrase>,
+    commands: &[OwnCommand],
+    command: Command,
+    phrase: &str,
+) -> Result<UserPhrase, PhraseError> {
+    let phrase = check(phrase, own, commands, Sayer::Command(command))?;
+    let entry = UserPhrase { command, phrase };
+    own.push(entry.clone());
+    Ok(entry)
+}
+
+/// Own command `id` named `name` with `phrases` and `effect`, each checked and cleaned, beside
+/// `own` and the other ones of `commands`.
+fn made(
+    commands: &[OwnCommand],
+    own: &[UserPhrase],
+    id: &str,
+    name: &str,
+    phrases: &[String],
+    effect: Effect,
+) -> Result<OwnCommand, CommandError> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err(CommandError::EmptyName);
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(CommandError::NameTooLong);
+    }
+    let effect = match effect {
+        Effect::Insert { text } => {
+            let text = text.trim();
+            if text.is_empty() {
+                return Err(CommandError::EmptyText);
+            }
+            if text.chars().count() > MAX_TEXT_CHARS {
+                return Err(CommandError::TextTooLong);
+            }
+            Effect::Insert { text: text.into() }
+        }
+        stop => stop,
+    };
+    if phrases.is_empty() {
+        return Err(CommandError::NoPhrase);
+    }
+    // The command itself goes last with its phrases so far, so that a repeat is `Twice`.
+    let mut all: Vec<OwnCommand> = commands.iter().filter(|c| c.id != id).cloned().collect();
+    all.push(OwnCommand {
+        id: id.into(),
+        name,
+        phrases: Vec::new(),
+        effect,
+    });
+    for phrase in phrases {
+        let cleaned = check(phrase, own, &all, Sayer::Own(id))
+            .map_err(|error| CommandError::Phrase(phrase.clone(), error))?;
+        all.last_mut().expect("pushed above").phrases.push(cleaned);
+    }
+    Ok(all.pop().expect("pushed above"))
+}
+
+/// Adds own command `id` (free, from `new_id`) at the end of `commands`; the command.
+pub fn command_add(
+    commands: &mut Vec<OwnCommand>,
+    own: &[UserPhrase],
+    id: String,
+    name: &str,
+    phrases: &[String],
+    effect: Effect,
+) -> Result<OwnCommand, CommandError> {
+    let made = made(commands, own, &id, name, phrases, effect)?;
+    commands.push(made.clone());
+    Ok(made)
+}
+
+/// Changes what is given of own command `id` in place, checked as `command_add` checks; the
+/// command as it is now.
+pub fn command_update(
+    commands: &mut [OwnCommand],
+    own: &[UserPhrase],
+    id: &str,
+    name: Option<&str>,
+    phrases: Option<&[String]>,
+    effect: Option<Effect>,
+) -> Result<OwnCommand, CommandError> {
+    let i = commands
+        .iter()
+        .position(|c| c.id == id)
+        .ok_or_else(|| CommandError::Unknown(id.into()))?;
+    let old = &commands[i];
+    let made = made(
+        commands,
+        own,
+        id,
+        name.unwrap_or(&old.name),
+        phrases.unwrap_or(&old.phrases),
+        effect.unwrap_or_else(|| old.effect.clone()),
+    )?;
+    commands[i] = made.clone();
+    Ok(made)
+}
+
+/// Removes own command `id`; the one removed.
+pub fn command_remove(commands: &mut Vec<OwnCommand>, id: &str) -> Option<OwnCommand> {
+    let i = commands.iter().position(|c| c.id == id)?;
+    Some(commands.remove(i))
+}
+
+/// `saved` as loaded beside `own`: each command keeps its name and effect and only the phrases
+/// `check` takes beside `own` and the commands before it, so a phrase taken meanwhile (a new
+/// built-in one, a file edited by hand) goes and the command stays. Repeated ids go.
+pub fn loaded(saved: Vec<OwnCommand>, own: &[UserPhrase]) -> Vec<OwnCommand> {
+    let mut out: Vec<OwnCommand> = Vec::new();
+    for mut c in saved {
+        if c.id.is_empty() || out.iter().any(|o| o.id == c.id) {
+            continue;
+        }
+        let phrases = std::mem::take(&mut c.phrases);
+        let id = c.id.clone();
+        out.push(c);
+        for phrase in phrases {
+            if let Ok(cleaned) = check(&phrase, own, &out, Sayer::Own(&id)) {
+                out.last_mut().expect("pushed above").phrases.push(cleaned);
+            }
         }
     }
+    out
 }
 
 /// Removes the phrase of `command` that is `phrase` in `normalize` form; the one removed.
@@ -267,7 +558,7 @@ pub fn remove(own: &mut Vec<UserPhrase>, command: Command, phrase: &str) -> Opti
 /// phrase must end the text on whole words.
 fn said<'t, 'p>(
     text: &'t str,
-    phrases: impl Iterator<Item = (Command, &'p str)>,
+    phrases: impl Iterator<Item = (Does<'t>, &'p str)>,
 ) -> Option<Said<'t>> {
     let units = units(text);
     let mut words: Vec<(usize, String)> = Vec::new();
@@ -281,8 +572,8 @@ fn said<'t, 'p>(
         offsets.push(letters.len());
         letters.push_str(&unit.text);
     }
-    let (command, first) = phrases
-        .filter_map(|(command, phrase)| {
+    let (does, first) = phrases
+        .filter_map(|(does, phrase)| {
             let first = if phrase.chars().any(unspaced) {
                 let phrase: String = phrase.split(' ').collect();
                 let cut = letters.len().checked_sub(phrase.len())?;
@@ -298,7 +589,7 @@ fn said<'t, 'p>(
                     .eq(phrase.split(' '));
                 ends.then(|| words[tail].0)?
             };
-            Some((command, first))
+            Some((does, first))
         })
         .min_by_key(|&(_, first)| first)?;
     let at = units[first].at;
@@ -335,7 +626,7 @@ fn said<'t, 'p>(
         })
     };
     Some(Said {
-        command,
+        does,
         before,
         phrase: &text[at..],
     })
@@ -462,19 +753,27 @@ mod tests {
 
     /// `super::command` with the built-in phrases alone.
     fn command(text: &str) -> Option<Said<'_>> {
-        super::command(text, &[])
+        super::command(text, &[], &[])
+    }
+
+    /// The built-in command `does` is.
+    fn cmd(does: Does<'_>) -> Command {
+        match does {
+            Does::Command(command) => command,
+            other => panic!("not a built-in command: {other:?}"),
+        }
     }
 
     /// The command `text` says as a whole.
     fn whole(text: &str) -> Option<Command> {
         command(text)
             .filter(|said| said.before.is_empty())
-            .map(|said| said.command)
+            .map(|said| cmd(said.does))
     }
 
     /// The text before the command `text` ends with, and the command.
     fn ends(text: &str) -> Option<(&str, Command)> {
-        command(text).map(|said| (said.before, said.command))
+        command(text).map(|said| (said.before, cmd(said.does)))
     }
 
     #[test]
@@ -601,7 +900,7 @@ mod tests {
             let shouted = format!("Okay. {}", l.phrase.to_uppercase());
             if !matches!(l.lang, "tr" | "az") {
                 assert_eq!(
-                    command(&shouted).map(|s| s.command),
+                    command(&shouted).map(|s| cmd(s.does)),
                     Some(l.command),
                     "{shouted}"
                 );
@@ -871,7 +1170,7 @@ mod tests {
     fn thai_marks_stay_in_the_word_and_the_longer_phrase_wins() {
         assert_eq!(normalize("ขึ้นบรรทัดใหม่"), "ขึ้นบรรทัดใหม่");
         let said = command("วันนี้ฉันเขียนบันทึก ขึ้นบรรทัดใหม่").unwrap();
-        assert_eq!(said.command, Command::NewLine);
+        assert_eq!(cmd(said.does), Command::NewLine);
         assert_eq!(said.before, "วันนี้ฉันเขียนบันทึก");
         assert_eq!(said.phrase, "ขึ้นบรรทัดใหม่");
         assert_eq!(whole("ขึ้น บรรทัด ใหม่"), Some(Command::NewLine));
@@ -924,7 +1223,7 @@ mod tests {
     }
 
     fn added(own: &mut Vec<UserPhrase>, command: Command, phrase: &str) -> String {
-        add(own, command, phrase).unwrap().phrase
+        add(own, &[], command, phrase).unwrap().phrase
     }
 
     #[test]
@@ -935,19 +1234,19 @@ mod tests {
         assert_eq!(added(&mut own, Command::Stop, &phrase(59)), phrase(59));
         assert_eq!(added(&mut own, Command::NewLine, &phrase(60)), phrase(60));
         assert_eq!(
-            add(&mut own, Command::Stop, &phrase(61)),
+            add(&mut own, &[], Command::Stop, &phrase(61)),
             Err(PhraseError::TooLong)
         );
         let long = format!("go {}", "ж".repeat(58));
         assert_eq!(
-            add(&mut own, Command::Stop, &long),
+            add(&mut own, &[], Command::Stop, &long),
             Err(PhraseError::TooLong),
             "characters, not bytes"
         );
         let padded = format!("  \t{}  \n", phrase(60).replace("go x", "go   x"));
         assert!(padded.chars().count() > 60);
         assert_eq!(
-            add(&mut own, Command::NewLine, &padded),
+            add(&mut own, &[], Command::NewLine, &padded),
             Err(PhraseError::Twice),
             "trimmed and joined, it is 60 and the one there"
         );
@@ -959,7 +1258,7 @@ mod tests {
         let mut own = Vec::new();
         for phrase in ["", " ", "\t\n", "?!…", " - , . "] {
             assert_eq!(
-                add(&mut own, Command::Stop, phrase),
+                add(&mut own, &[], Command::Stop, phrase),
                 Err(PhraseError::Empty),
                 "{phrase:?}"
             );
@@ -971,7 +1270,7 @@ mod tests {
         let mut own = Vec::new();
         for phrase in ["pause", "abcdefg", "Хватит", "Pause!!!", "a"] {
             assert_eq!(
-                add(&mut own, Command::Stop, phrase),
+                add(&mut own, &[], Command::Stop, phrase),
                 Err(PhraseError::TooShort),
                 "{phrase:?}"
             );
@@ -980,7 +1279,7 @@ mod tests {
         assert_eq!(added(&mut own, Command::Stop, "go on"), "go on");
         assert_eq!(added(&mut own, Command::NewLine, "linebreak"), "linebreak");
         assert_eq!(
-            add(&mut own, Command::NewLine, "停"),
+            add(&mut own, &[], Command::NewLine, "停"),
             Err(PhraseError::TooShort),
             "one sign"
         );
@@ -1003,13 +1302,13 @@ mod tests {
             ("Удали послёднее", Command::DeleteLast),
         ] {
             assert_eq!(
-                add(&mut own, Command::NewParagraph, phrase),
+                add(&mut own, &[], Command::NewParagraph, phrase),
                 Err(PhraseError::Taken(other)),
                 "{phrase}"
             );
         }
         assert_eq!(
-            add(&mut own, Command::NewLine, "neue zeile"),
+            add(&mut own, &[], Command::NewLine, "neue zeile"),
             Err(PhraseError::Twice),
             "a built-in phrase of the same command"
         );
@@ -1022,12 +1321,12 @@ mod tests {
         added(&mut own, Command::NewLine, "next one please");
         for variant in ["Next one, please.", "NEXT ONE PLEASE", " next  one please "] {
             assert_eq!(
-                add(&mut own, Command::Stop, variant),
+                add(&mut own, &[], Command::Stop, variant),
                 Err(PhraseError::Taken(Command::NewLine)),
                 "{variant}"
             );
             assert_eq!(
-                add(&mut own, Command::NewLine, variant),
+                add(&mut own, &[], Command::NewLine, variant),
                 Err(PhraseError::Twice),
                 "{variant}"
             );
@@ -1040,23 +1339,23 @@ mod tests {
         let mut own = Vec::new();
         added(&mut own, Command::Stop, "that will do");
         added(&mut own, Command::NewLine, "下行");
-        let said = super::command("Okay, all written. That will do!", &own).unwrap();
+        let said = super::command("Okay, all written. That will do!", &own, &[]).unwrap();
         assert_eq!(
-            (said.command, said.before, said.phrase),
+            (cmd(said.does), said.before, said.phrase),
             (Command::Stop, "Okay, all written.", "That will do!")
         );
         assert_eq!(
-            super::command("写完了下行", &own).map(|s| (s.before, s.command)),
+            super::command("写完了下行", &own, &[]).map(|s| (s.before, cmd(s.does))),
             Some(("写完了", Command::NewLine))
         );
         assert_eq!(
-            super::command("that will do it", &own),
+            super::command("that will do it", &own, &[]),
             None,
             "not at the end"
         );
         assert_eq!(command("Okay. That will do!"), None, "only with the phrase");
         assert_eq!(
-            super::command("new line", &own).map(|s| s.command),
+            super::command("new line", &own, &[]).map(|s| cmd(s.does)),
             Some(Command::NewLine),
             "the built-in ones stay"
         );
@@ -1067,7 +1366,7 @@ mod tests {
         );
         let removed = remove(&mut own, Command::Stop, "THAT, will do.").unwrap();
         assert_eq!(removed.phrase, "that will do");
-        assert_eq!(super::command("Okay. That will do!", &own), None);
+        assert_eq!(super::command("Okay. That will do!", &own, &[]), None);
         assert_eq!(remove(&mut own, Command::Stop, "that will do"), None);
         assert_eq!(own.len(), 1);
     }
@@ -1077,11 +1376,11 @@ mod tests {
         let mut own = Vec::new();
         added(&mut own, Command::Stop, "and a new line");
         assert_eq!(
-            super::command("Fine and a new line", &own).map(|s| (s.before, s.command)),
+            super::command("Fine and a new line", &own, &[]).map(|s| (s.before, cmd(s.does))),
             Some(("Fine", Command::Stop))
         );
         assert_eq!(
-            super::command("Fine, a new line", &own).map(|s| (s.before, s.command)),
+            super::command("Fine, a new line", &own, &[]).map(|s| (s.before, cmd(s.does))),
             Some(("Fine, a", Command::NewLine))
         );
     }
@@ -1095,5 +1394,352 @@ mod tests {
         }
         assert_eq!(Command::from_key("Stop"), None);
         assert_eq!(Command::from_key(""), None);
+    }
+
+    fn insert(text: &str) -> Effect {
+        Effect::Insert { text: text.into() }
+    }
+
+    fn stop(action: Option<&str>, ending: Ending) -> Effect {
+        Effect::Stop(StopWith {
+            action: action.map(str::to_string),
+            ending,
+        })
+    }
+
+    fn strings(list: &[&str]) -> Vec<String> {
+        list.iter().map(|p| p.to_string()).collect()
+    }
+
+    /// `commands` with one more, `id`, or the error.
+    fn made(
+        commands: &mut Vec<OwnCommand>,
+        own: &[UserPhrase],
+        id: &str,
+        said: &[&str],
+        effect: Effect,
+    ) -> Result<OwnCommand, CommandError> {
+        command_add(commands, own, id.into(), id, &strings(said), effect)
+    }
+
+    #[test]
+    fn an_own_commands_phrase_ends_a_text_like_a_built_in_one_and_says_its_effect() {
+        let mut commands = Vec::new();
+        made(
+            &mut commands,
+            &[],
+            "sig",
+            &["my signature"],
+            insert("Best,\nAlex"),
+        )
+        .unwrap();
+        let with = stop(Some("summarize"), Ending::PasteAndSend);
+        made(
+            &mut commands,
+            &[],
+            "send",
+            &["ship it now", "send it off"],
+            with,
+        )
+        .unwrap();
+        let said = |text| super::command(text, &[], &commands);
+        let alone = said("My signature.").unwrap();
+        assert_eq!(
+            (alone.does, alone.before),
+            (Does::Insert("Best,\nAlex"), "")
+        );
+        let end = said("Thanks for all. MY SIGNATURE!").unwrap();
+        assert_eq!(end.before, "Thanks for all.");
+        assert_eq!(end.phrase, "MY SIGNATURE!");
+        let comma = said("Send it to, my signature").unwrap();
+        assert_eq!(comma.before, "Send it to", "the dangling comma goes");
+        let StopWith { action, ending } =
+            &said("Okay, send it off.").unwrap().does.stops().unwrap();
+        assert_eq!(
+            (action.as_deref(), *ending),
+            (Some("summarize"), Ending::PasteAndSend)
+        );
+        assert_eq!(said("Okay, ship it now.").unwrap().before, "Okay");
+        assert_eq!(said("my signature please"), None, "not at the end");
+        assert_eq!(said("signature"), None);
+        assert_eq!(
+            said("new line").map(|s| cmd(s.does)),
+            Some(Command::NewLine),
+            "the built-in ones stay"
+        );
+        assert_eq!(
+            Does::Command(Command::Stop).stops(),
+            Some(StopWith::default())
+        );
+        assert_eq!(Does::Command(Command::NewLine).stops(), None);
+        assert_eq!(Does::Insert("x").stops(), None);
+    }
+
+    #[test]
+    fn one_phrase_says_one_thing_across_built_in_own_phrases_and_own_commands() {
+        let mut own = Vec::new();
+        added(&mut own, Command::Stop, "that will do");
+        let mut commands = Vec::new();
+        made(
+            &mut commands,
+            &own,
+            "sig",
+            &["my signature"],
+            insert("Alex"),
+        )
+        .unwrap();
+        let refused = |commands: &mut Vec<OwnCommand>, phrase: &str| {
+            made(commands, &own, "new", &[phrase], insert("x")).unwrap_err()
+        };
+        let phrase = |p: &str, e| CommandError::Phrase(p.into(), e);
+        assert_eq!(
+            refused(&mut commands, "Neue Zeile!"),
+            phrase("Neue Zeile!", PhraseError::Taken(Command::NewLine)),
+            "a built-in phrase, any language"
+        );
+        assert_eq!(
+            refused(&mut commands, "закончить запись"),
+            phrase("закончить запись", PhraseError::Taken(Command::Stop))
+        );
+        assert_eq!(
+            refused(&mut commands, "THAT will do"),
+            phrase("THAT will do", PhraseError::Taken(Command::Stop)),
+            "an own phrase of a built-in command"
+        );
+        assert_eq!(
+            refused(&mut commands, "My  signature."),
+            phrase("My  signature.", PhraseError::TakenByOwn("sig".into())),
+            "another own command"
+        );
+        assert_eq!(
+            add(
+                &mut own.clone(),
+                &commands,
+                Command::NewLine,
+                "my signature"
+            ),
+            Err(PhraseError::TakenByOwn("sig".into())),
+            "an own phrase of a built-in command checks the own commands too"
+        );
+        assert_eq!(
+            made(
+                &mut commands,
+                &own,
+                "two",
+                &["go on now", "Go on, now!"],
+                insert("x")
+            ),
+            Err(phrase("Go on, now!", PhraseError::Twice)),
+            "twice in one command"
+        );
+        assert_eq!(
+            refused(&mut commands, "pause"),
+            phrase("pause", PhraseError::TooShort)
+        );
+        assert_eq!(
+            refused(&mut commands, " ? "),
+            phrase(" ? ", PhraseError::Empty)
+        );
+        let long = format!("go {}", "x".repeat(MAX_PHRASE_CHARS - 2));
+        assert_eq!(
+            refused(&mut commands, &long),
+            phrase(&long, PhraseError::TooLong)
+        );
+        assert_eq!(commands.len(), 1, "nothing refused is kept");
+    }
+
+    #[test]
+    fn an_own_commands_name_text_and_phrases_are_cleaned_and_bounded() {
+        let mut commands = Vec::new();
+        let name = |n: usize| format!("N {}", "x".repeat(n - 2));
+        let text = |n: usize| format!("a{}b", "\n".repeat(n - 2));
+        let ok = command_add(
+            &mut commands,
+            &[],
+            "a".into(),
+            &format!("  {}  ", name(MAX_NAME_CHARS).replace("N ", "N \t ")),
+            &strings(&["  go   on now "]),
+            insert(&format!(" \n{}\t", text(MAX_TEXT_CHARS))),
+        )
+        .unwrap();
+        assert_eq!(ok.name, name(MAX_NAME_CHARS), "40 after joining its spaces");
+        assert_eq!(ok.phrases, ["go on now"]);
+        assert_eq!(
+            ok.effect,
+            insert(&text(MAX_TEXT_CHARS)),
+            "trimmed; breaks inside stay"
+        );
+        let try_one = |commands: &mut Vec<OwnCommand>, name: &str, said: &[&str], e: Effect| {
+            command_add(commands, &[], "b".into(), name, &strings(said), e)
+        };
+        for (name, said, effect, error) in [
+            (
+                " \t",
+                &["fine words"][..],
+                insert("x"),
+                CommandError::EmptyName,
+            ),
+            (
+                &name(MAX_NAME_CHARS + 1)[..],
+                &["fine words"][..],
+                insert("x"),
+                CommandError::NameTooLong,
+            ),
+            ("ok", &[][..], insert("x"), CommandError::NoPhrase),
+            (
+                "ok",
+                &["fine words"][..],
+                insert(" \n "),
+                CommandError::EmptyText,
+            ),
+            (
+                "ok",
+                &["fine words"][..],
+                insert(&text(MAX_TEXT_CHARS + 1)),
+                CommandError::TextTooLong,
+            ),
+        ] {
+            assert_eq!(
+                try_one(&mut commands, name, said, effect),
+                Err(error.clone()),
+                "{error:?}"
+            );
+        }
+        let multi = format!("ж{}ж", " ".repeat(5));
+        assert_eq!(
+            try_one(&mut commands, "ok", &["fine words"], insert(&multi))
+                .unwrap()
+                .effect,
+            insert(&multi),
+            "characters, not bytes; spaces inside stay"
+        );
+        assert_eq!(commands.len(), 2);
+    }
+
+    #[test]
+    fn an_update_changes_only_what_is_given_and_keeps_its_own_phrases() {
+        let mut commands = Vec::new();
+        made(
+            &mut commands,
+            &[],
+            "a",
+            &["my signature", "sign it off"],
+            insert("Alex"),
+        )
+        .unwrap();
+        made(
+            &mut commands,
+            &[],
+            "b",
+            &["my address"],
+            insert("Baker Street"),
+        )
+        .unwrap();
+        let renamed = command_update(&mut commands, &[], "a", Some(" Sig "), None, None).unwrap();
+        assert_eq!(renamed.name, "Sig");
+        assert_eq!(
+            renamed.phrases,
+            ["my signature", "sign it off"],
+            "its own: no Twice"
+        );
+        let order = stop(Some("clean_up"), Ending::Review);
+        let changed =
+            command_update(&mut commands, &[], "a", None, None, Some(order.clone())).unwrap();
+        assert_eq!((changed.name.as_str(), &changed.effect), ("Sig", &order));
+        let said = strings(&["My address"]);
+        assert_eq!(
+            command_update(&mut commands, &[], "a", None, Some(&said), None),
+            Err(CommandError::Phrase(
+                "My address".into(),
+                PhraseError::TakenByOwn("b".into())
+            ))
+        );
+        assert_eq!(
+            command_update(&mut commands, &[], "a", None, Some(&[]), None),
+            Err(CommandError::NoPhrase)
+        );
+        assert_eq!(
+            command_update(&mut commands, &[], "zz", Some("x"), None, None),
+            Err(CommandError::Unknown("zz".into()))
+        );
+        assert_eq!(commands[0], changed, "a refused update changes nothing");
+        let swapped = strings(&["just my address"]);
+        command_update(&mut commands, &[], "b", None, Some(&swapped), None).unwrap();
+        assert!(
+            super::command("my address", &[], &commands).is_none(),
+            "the old one goes"
+        );
+        assert_eq!(
+            command_remove(&mut commands, "b").map(|c| c.id).as_deref(),
+            Some("b")
+        );
+        assert_eq!(command_remove(&mut commands, "b"), None);
+        assert_eq!(commands.len(), 1);
+    }
+
+    #[test]
+    fn a_load_drops_only_the_phrases_taken_meanwhile_and_keeps_every_command() {
+        let mut own = Vec::new();
+        added(&mut own, Command::Stop, "that will do");
+        let saved = vec![
+            OwnCommand {
+                id: "a".into(),
+                name: "A".into(),
+                phrases: strings(&["new line", " my  signature ", "that will do", "x"]),
+                effect: insert("Alex"),
+            },
+            OwnCommand {
+                id: "b".into(),
+                name: "B".into(),
+                phrases: strings(&["MY SIGNATURE"]),
+                effect: stop(Some("gone_action"), Ending::Paste),
+            },
+            OwnCommand {
+                id: "a".into(),
+                name: "Again".into(),
+                phrases: strings(&["other words"]),
+                effect: insert("x"),
+            },
+        ];
+        let loaded = loaded(saved, &own);
+        assert_eq!(loaded.len(), 2, "a repeated id goes");
+        assert_eq!(loaded[0].phrases, ["my signature"]);
+        assert_eq!(
+            (loaded[1].phrases.len(), &loaded[1].effect),
+            (0, &stop(Some("gone_action"), Ending::Paste)),
+            "kept without phrases; its action is not checked here"
+        );
+    }
+
+    #[test]
+    fn effects_and_endings_keep_their_words_in_the_file() {
+        let json = serde_json::to_value(insert("Hi")).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "insert", "text": "Hi" }));
+        let json = serde_json::to_value(stop(None, Ending::AsSet)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "kind": "stop", "action": null, "ending": "as_set" })
+        );
+        let short: Effect = serde_json::from_value(serde_json::json!({ "kind": "stop" })).unwrap();
+        assert_eq!(
+            short,
+            stop(None, Ending::AsSet),
+            "both stop options may be left out"
+        );
+        for ending in Ending::ALL {
+            assert_eq!(Ending::from_key(ending.key()), Some(ending));
+            assert_eq!(
+                serde_json::to_value(ending).unwrap(),
+                serde_json::json!(ending.key())
+            );
+        }
+        assert_eq!(Ending::from_key("Review"), None);
+        for set in AfterStop::ALL {
+            assert_eq!(Ending::AsSet.after(set), set);
+            assert_eq!(Ending::Review.after(set), AfterStop::Review);
+            assert_eq!(Ending::Paste.after(set), AfterStop::Paste);
+            assert_eq!(Ending::PasteAndSend.after(set), AfterStop::PasteAndSend);
+        }
+        assert_eq!(new_id(0x7f3a), "v7f3a");
     }
 }

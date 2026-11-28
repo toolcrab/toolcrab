@@ -1126,6 +1126,12 @@ dictation:
     too_short: "One short word can come up in speech by chance: use two words or a longer word."
     taken: "This phrase already does “%{command}”."
     twice: "This command has this phrase already."
+  voice_command:
+    empty_name: "A voice command needs a name."
+    name_too_long: "A command name has at most %{max} characters."
+    no_phrase: "A voice command needs at least one phrase."
+    empty_text: "Type the text to insert."
+    text_too_long: "The text to insert has at most %{max} characters."
   action:
     empty_name: "An action needs a name."
     name_too_long: "An action name has at most %{max} characters."

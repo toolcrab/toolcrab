@@ -9,7 +9,7 @@ use toolcrab_speech::filter;
 use toolcrab_speech::language::Source;
 use toolcrab_speech::pipeline::ChunkText;
 
-use super::voice::Command;
+use super::voice::{Command, StopWith};
 
 /// Where a dictation is. `Dictation::recovered` is a flag beside it, not a state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +82,8 @@ pub struct Chunk {
     /// The raw probability of the chunk's own detection; `None` when it was not detected.
     pub p: Option<f32>,
     pub source: ChunkSource,
-    /// Never empty; the recognition, also for a marked chunk.
+    /// Never empty; the recognition, also for a marked chunk; the text an own command inserts
+    /// in place of its phrase (`voice::Effect::Insert`).
     pub text: String,
     /// A stock phrase was dropped from the text.
     pub dropped_stock: bool,
@@ -204,6 +205,10 @@ pub struct Dictation {
     /// are in `text` or it is cancelled; `None` otherwise. Meanwhile `text` stays as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued: Option<Continuation>,
+    /// The own Stop command that ended its recording (`voice::Effect::Stop`): its action and
+    /// ending apply to its delivery instead of the settings'. Never set for a continuation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StopWith>,
 }
 
 /// More words recorded into a Done dictation (`Dictation::resume`): appended to its audio and
@@ -333,6 +338,7 @@ pub fn start(
         error: None,
         versions: Vec::new(),
         continued: None,
+        stopped_by: None,
     })
 }
 

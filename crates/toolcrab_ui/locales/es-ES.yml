@@ -1133,6 +1133,12 @@ dictation:
     too_short: "Una palabra corta puede aparecer al hablar por casualidad: usa dos palabras o una palabra más larga."
     taken: "Esta frase ya hace «%{command}»."
     twice: "Este comando ya tiene esta frase."
+  voice_command:
+    empty_name: "Un comando de voz necesita un nombre."
+    name_too_long: "El nombre de un comando tiene como máximo %{max} caracteres."
+    no_phrase: "Un comando de voz necesita al menos una frase."
+    empty_text: "Escribe el texto que se insertará."
+    text_too_long: "El texto que se insertará tiene como máximo %{max} caracteres."
   action:
     empty_name: "Una acción necesita un nombre."
     name_too_long: "El nombre de una acción tiene como máximo %{max} caracteres."

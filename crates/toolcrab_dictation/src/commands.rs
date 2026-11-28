@@ -21,9 +21,9 @@ use crate::service::store::{civil_from_days, days_from_civil};
 use crate::service::text_model::text_model;
 use crate::service::voice;
 use crate::service::{
-    Action, Dictation, EntryError, Error, MicProblem, ModelKind, ModelRefusal, ModelState,
-    NameError, PhraseError, Refusal, Replacement, RewriteError, RewriterState, Snapshot,
-    SpeakerProblem, Tag, TextModels, UserPhrase,
+    Action, CommandError, Dictation, EntryError, Error, MicProblem, ModelKind, ModelRefusal,
+    ModelState, NameError, OwnCommand, PhraseError, Refusal, Replacement, RewriteError,
+    RewriterState, Snapshot, SpeakerProblem, Tag, TextModels, UserPhrase,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -59,6 +59,11 @@ pub const REPLACEMENT_BUILTIN: &str = "dictation.replacement_builtin";
 pub const VOICE_PHRASES: &str = "dictation.voice_phrases";
 pub const VOICE_PHRASE_ADD: &str = "dictation.voice_phrase_add";
 pub const VOICE_PHRASE_REMOVE: &str = "dictation.voice_phrase_remove";
+/// The user's own voice commands (`service::OwnCommand`).
+pub const VOICE_COMMANDS: &str = "dictation.voice_commands";
+pub const VOICE_COMMAND_ADD: &str = "dictation.voice_command_add";
+pub const VOICE_COMMAND_UPDATE: &str = "dictation.voice_command_update";
+pub const VOICE_COMMAND_REMOVE: &str = "dictation.voice_command_remove";
 pub const DELETE_PROMPTS: &str = "dictation.delete_prompts";
 pub const DISMISS_LANGUAGE_HINT: &str = "dictation.dismiss_language_hint";
 /// The "say the phrase" capture of the phrase form (`DictationHandle::probe_start`).
@@ -116,6 +121,13 @@ pub const VOICE_PHRASE_TOO_LONG: &str = key!("dictation.voice_phrase.too_long");
 pub const VOICE_PHRASE_TOO_SHORT: &str = key!("dictation.voice_phrase.too_short");
 pub const VOICE_PHRASE_TAKEN: &str = key!("dictation.voice_phrase.taken");
 pub const VOICE_PHRASE_TWICE: &str = key!("dictation.voice_phrase.twice");
+
+/// The UI texts of a refused own voice command (`CommandError`).
+pub const VOICE_COMMAND_EMPTY_NAME: &str = key!("dictation.voice_command.empty_name");
+pub const VOICE_COMMAND_NAME_TOO_LONG: &str = key!("dictation.voice_command.name_too_long");
+pub const VOICE_COMMAND_NO_PHRASE: &str = key!("dictation.voice_command.no_phrase");
+pub const VOICE_COMMAND_EMPTY_TEXT: &str = key!("dictation.voice_command.empty_text");
+pub const VOICE_COMMAND_TEXT_TOO_LONG: &str = key!("dictation.voice_command.text_too_long");
 
 /// The UI text of a start refused while the system asks for microphone access.
 pub const MIC_ASKED: &str = key!("dictation.refusal.mic_asked");
@@ -333,6 +345,82 @@ fn builtin_spec() -> CommandSpec {
         rules: Default::default(),
     }
     .logs(LogArgs::All)
+}
+
+/// `voice_command_add` (no `id`) or `voice_command_update` (an `id`, the rest optional).
+fn voice_command_spec(update: bool) -> CommandSpec {
+    let endings: Vec<&str> = voice::Ending::ALL.iter().map(|e| e.key()).collect();
+    let mut properties = json!({
+        "name": {
+            "type": "string",
+            "description": "The command's name, at most 40 characters.",
+        },
+        "phrases": {
+            "anyOf": [
+                { "type": "string" },
+                { "type": "array", "items": { "type": "string" } },
+            ],
+            "description": "What to say: a phrase or a list of them, each as in \
+                            dictation.voice_phrase_add and none that says another command, \
+                            built in or your own. An update replaces them all.",
+        },
+        "effect": {
+            "type": "string",
+            "enum": ["insert", "stop"],
+            "description": "insert puts text in place of the phrase and the recording goes \
+                            on; stop ends the recording as the stop phrase does.",
+        },
+        "text": {
+            "type": "string",
+            "description": "With insert: the text, at most 2000 characters; line breaks stay.",
+        },
+        "action": {
+            "type": "string",
+            "description": "With stop: a text action's id (see dictation.actions) run on the \
+                            text after the automatic ones; none by default.",
+        },
+        "ending": {
+            "type": "string",
+            "enum": endings,
+            "description": "With stop: what then happens to the text, instead of the setting \
+                            dictation.after_stop; as_set by default.",
+        },
+    });
+    let (name, description, effect, required, positional) = if update {
+        properties["id"] = json!({ "type": "string", "description": "The command's id (see dictation.voice_commands)." });
+        (
+            VOICE_COMMAND_UPDATE,
+            "Change a voice command of your own: its name, its phrases or its effect. An \
+             effect given replaces the whole effect, its text, action and ending included.",
+            Effect::Idempotent,
+            json!(["id"]),
+            json!(["id"]),
+        )
+    } else {
+        (
+            VOICE_COMMAND_ADD,
+            "Add a voice command of your own that inserts a text or stops the recording. \
+             It acts when one of its phrases ends a dictation's part while the setting \
+             dictation.voice_commands is on; a stop may run a text action and choose the \
+             ending.",
+            Effect::Changes,
+            json!(["name", "phrases", "effect"]),
+            json!(["name"]),
+        )
+    };
+    CommandSpec {
+        name: name.into(),
+        description: description.into(),
+        params: json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "x-positional": positional,
+        }),
+        effect,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::Safe)
 }
 
 fn voice_phrase_spec(name: &str, description: &str, phrase: &str) -> CommandSpec {
@@ -747,6 +835,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "Remove a phrase of your own from a voice command. Nothing changes when the command \
              has no such phrase of yours; built-in phrases stay.",
             "A phrase of the command (any case, see dictation.voice_phrases).",
+        ),
+        CommandSpec::without_params(
+            VOICE_COMMANDS,
+            "List your own voice commands with their phrases and effects. A stop whose text \
+             action is gone (action_missing) only stops.",
+            Effect::ReadOnly,
+        ),
+        voice_command_spec(false),
+        voice_command_spec(true),
+        words_spec(
+            VOICE_COMMAND_REMOVE,
+            "Delete a voice command of your own. Nothing changes when there is none.",
+            Effect::Destructive,
+            &[("id", "The command's id (see dictation.voice_commands).")],
         ),
         plain(
             DELETE_PROMPTS,
@@ -1177,6 +1279,63 @@ pub fn voice_phrases(snapshot: &Snapshot) -> Value {
     json!({ "phrases": list })
 }
 
+/// The answer of a voice command call that names `command`.
+pub fn voice_command_answer(command: &OwnCommand) -> Value {
+    json!({
+        "id": command.id,
+        "name": command.name,
+        "phrases": command.phrases,
+        "effect": word(&command.effect),
+    })
+}
+
+/// `voice_commands`: the user's own voice commands, in the order added.
+pub fn voice_commands(snapshot: &Snapshot) -> Value {
+    let list: Vec<Value> = snapshot
+        .voice_commands
+        .iter()
+        .map(|row| {
+            let mut entry = voice_command_answer(&row.command);
+            entry["action_missing"] = json!(row.action_missing);
+            entry
+        })
+        .collect();
+    json!({ "commands": list })
+}
+
+/// The effect the arguments `effect`, `text`, `action` and `ending` of a voice command call
+/// give; `None` without `effect`.
+pub fn voice_command_effect(args: &Value) -> Result<Option<voice::Effect>, String> {
+    let word = |key: &str| args[key].as_str();
+    let Some(kind) = word("effect") else {
+        return match ["text", "action", "ending"]
+            .iter()
+            .find(|k| !args[**k].is_null())
+        {
+            Some(key) => Err(format!("`{key}` goes with `effect`.")),
+            None => Ok(None),
+        };
+    };
+    match kind {
+        "insert" => Ok(Some(voice::Effect::Insert {
+            text: word("text").unwrap_or_default().into(),
+        })),
+        "stop" => {
+            let ending = match word("ending") {
+                None => voice::Ending::AsSet,
+                Some(key) => voice::Ending::from_key(key)
+                    .ok_or_else(|| format!("No ending `{key}`; see {VOICE_COMMAND_ADD}."))?,
+            };
+            let action = word("action").map(str::to_string);
+            Ok(Some(voice::Effect::Stop(voice::StopWith {
+                action,
+                ending,
+            })))
+        }
+        other => Err(format!("No effect `{other}`: insert or stop.")),
+    }
+}
+
 /// The name of voice command `command` as the settings page shows it, in `locale`.
 pub fn voice_command_name(locale: &str, command: voice::Command) -> String {
     let key = match command {
@@ -1201,7 +1360,34 @@ pub fn voice_phrase_refusal(locale: &str, error: &PhraseError) -> String {
             let name = voice_command_name(locale, *other);
             text(VOICE_PHRASE_TAKEN, &[("command", &name)])
         }
+        PhraseError::TakenByOwn(name) => text(VOICE_PHRASE_TAKEN, &[("command", name)]),
         PhraseError::Twice => text(VOICE_PHRASE_TWICE, &[]),
+    }
+}
+
+/// The sentence for a refused own voice command, in `locale`.
+pub fn voice_command_refusal(locale: &str, error: &CommandError) -> String {
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
+        toolcrab_ui::i18n::text_in(locale, key, args)
+    };
+    match error {
+        CommandError::EmptyName => text(VOICE_COMMAND_EMPTY_NAME, &[]),
+        CommandError::NameTooLong => text(
+            VOICE_COMMAND_NAME_TOO_LONG,
+            &[("max", &voice::MAX_NAME_CHARS)],
+        ),
+        CommandError::NoPhrase => text(VOICE_COMMAND_NO_PHRASE, &[]),
+        CommandError::Phrase(phrase, error) => {
+            format!("“{phrase}”: {}", voice_phrase_refusal(locale, error))
+        }
+        CommandError::EmptyText => text(VOICE_COMMAND_EMPTY_TEXT, &[]),
+        CommandError::TextTooLong => text(
+            VOICE_COMMAND_TEXT_TOO_LONG,
+            &[("max", &voice::MAX_TEXT_CHARS)],
+        ),
+        CommandError::Unknown(id) => {
+            format!("No voice command `{id}`; see {VOICE_COMMANDS} for them.")
+        }
     }
 }
 
@@ -1332,6 +1518,7 @@ pub fn reason(error: &Error) -> String {
         Error::HeardAndWritten => "Give `heard` or `written`, not both.".into(),
         Error::Replacement(error) => replacement_refusal("en", error),
         Error::VoicePhrase(error) => voice_phrase_refusal("en", error),
+        Error::VoiceCommand(error) => voice_command_refusal("en", error),
         Error::UnknownBuiltin(heard) => {
             format!("No built-in replacement of `{heard}`; see builtin in {REPLACEMENTS} for them.")
         }
@@ -1447,6 +1634,22 @@ mod tests {
             (VOICE_PHRASES, Effect::ReadOnly, false, false, false),
             (VOICE_PHRASE_ADD, Effect::Idempotent, false, false, false),
             (VOICE_PHRASE_REMOVE, Effect::Idempotent, false, false, false),
+            (VOICE_COMMANDS, Effect::ReadOnly, false, false, false),
+            (VOICE_COMMAND_ADD, Effect::Changes, false, false, false),
+            (
+                VOICE_COMMAND_UPDATE,
+                Effect::Idempotent,
+                false,
+                false,
+                false,
+            ),
+            (
+                VOICE_COMMAND_REMOVE,
+                Effect::Destructive,
+                false,
+                false,
+                false,
+            ),
             (DELETE_PROMPTS, Effect::Destructive, false, false, false),
             (
                 DISMISS_LANGUAGE_HINT,
@@ -1486,6 +1689,8 @@ mod tests {
                 ACTION_RUN,
                 ACTION_ADD,
                 ACTION_UPDATE,
+                VOICE_COMMAND_ADD,
+                VOICE_COMMAND_UPDATE,
             ];
             if private.contains(&spec.name.as_str()) {
                 assert_eq!(
@@ -1528,6 +1733,42 @@ mod tests {
         ];
         assert!(!offered.iter().any(|name| user.contains(&name.as_str())));
         assert_eq!(offered.len(), specs().len() - user.len());
+    }
+
+    #[test]
+    fn a_refused_own_voice_command_says_why_in_the_locale() {
+        let en = |e: &CommandError| voice_command_refusal("en", e);
+        assert_eq!(
+            en(&CommandError::EmptyName),
+            "A voice command needs a name."
+        );
+        assert!(en(&CommandError::NameTooLong).contains("40"));
+        assert!(en(&CommandError::TextTooLong).contains("2000"));
+        let taken = CommandError::Phrase(
+            "New line".into(),
+            PhraseError::Taken(voice::Command::NewLine),
+        );
+        assert_eq!(
+            en(&taken),
+            "“New line”: This phrase already does “New line”."
+        );
+        let own = CommandError::Phrase("x y".into(), PhraseError::TakenByOwn("Sig".into()));
+        assert_eq!(en(&own), "“x y”: This phrase already does “Sig”.");
+        assert!(en(&CommandError::Unknown("v1".into())).contains(VOICE_COMMANDS));
+        for error in [
+            CommandError::EmptyName,
+            CommandError::NameTooLong,
+            CommandError::NoPhrase,
+            CommandError::EmptyText,
+            CommandError::TextTooLong,
+        ] {
+            assert_ne!(en(&error), voice_command_refusal("uk", &error), "{error:?}");
+            assert!(!en(&error).contains("%{"), "{error:?}");
+        }
+        assert_eq!(
+            reason(&Error::VoiceCommand(CommandError::NoPhrase)),
+            en(&CommandError::NoPhrase)
+        );
     }
 
     #[test]
@@ -1679,6 +1920,7 @@ mod tests {
             error: None,
             versions: Vec::new(),
             continued: None,
+            stopped_by: None,
         };
         d.chunks.push(Chunk {
             start: 0,

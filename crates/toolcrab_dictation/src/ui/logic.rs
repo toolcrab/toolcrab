@@ -338,7 +338,7 @@ pub fn voice_phrase_to_add(
     command: voice::Command,
     phrase: &str,
 ) -> Result<UserPhrase, String> {
-    voice::add(&mut own.to_vec(), command, phrase)
+    voice::add(&mut own.to_vec(), &[], command, phrase)
         .map_err(|error| voice_phrase_refusal(locale, &error))
 }
 
