@@ -268,6 +268,9 @@ struct EngineState {
     preview_aborts: AtomicUsize,
     /// The text decodes and drafts give a piece instead of ` w{id}.` / ` d{id}`.
     words: Mutex<Vec<(u32, &'static str)>>,
+    /// The text a piece's decodes after its first give, before `words` (a closed draft span
+    /// is decoded as a final chunk is, so the first decode is the draft's).
+    redecoded: Mutex<Vec<(u32, &'static str)>>,
 }
 
 impl EngineState {
@@ -354,8 +357,19 @@ impl Recognizer for FakeRec {
         if *lock(&self.0.fail) == Some(id) {
             return Err(format!("piece {id} cannot be decoded").into());
         }
-        lock(&self.0.decoded).push((id, lang.0));
-        let text = self.0.words(id).unwrap_or_else(|| format!(" w{id}."));
+        let mut decoded = lock(&self.0.decoded);
+        let again = decoded.iter().any(|d| d.0 == id);
+        decoded.push((id, lang.0));
+        drop(decoded);
+        let redecoded = lock(&self.0.redecoded)
+            .iter()
+            .find(|w| w.0 == id)
+            .map(|w| w.1);
+        let text = redecoded
+            .filter(|_| again)
+            .map(str::to_owned)
+            .or_else(|| self.0.words(id))
+            .unwrap_or_else(|| format!(" w{id}."));
         Ok(vec![Segment::sure(text, whole(audio))])
     }
 
@@ -3379,6 +3393,11 @@ impl Rig {
     fn say(&self, words: &[(u32, &'static str)]) {
         lock(&self.engines.words).extend_from_slice(words);
     }
+
+    /// The decodes of these pieces after their first (the draft's) write them so.
+    fn decode_again(&self, words: &[(u32, &'static str)]) {
+        lock(&self.engines.redecoded).extend_from_slice(words);
+    }
 }
 
 /// 3 s pieces `ids`, each with 500 ms of silence on both sides, then 2.5 s of silence.
@@ -3891,6 +3910,43 @@ fn a_stop_that_ends_a_draft_stops_after_its_pause_without_waiting_for_its_final_
     );
     assert_eq!(rig.outlet.calls(), [Out::Copy("Вот и всё".into())]);
     assert!(rig.decoded().iter().all(|&p| p == 2));
+    handle.shutdown();
+}
+
+#[test]
+fn a_stop_phrase_the_draft_heard_leaves_the_text_though_the_final_decode_writes_it_otherwise() {
+    let rig = rig("voice-draft-stop-misheard");
+    rig.install();
+    rig.say(&[(2, " Вот и всё, закончить запись.")]);
+    rig.decode_again(&[(2, " Вот и всё, закончить запиши.")]);
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = said_then_paused(2);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the stop", || find(&handle, &id).state != State::Recording);
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "Вот и всё");
+    assert_eq!(texts(&d), ["Вот и всё", "закончить запиши."]);
+    assert_eq!(marks(&d), [None, Some(Mark::Command(Command::Stop))]);
+    assert_eq!(rig.outlet.calls(), [Out::Copy("Вот и всё".into())]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_stop_by_the_button_keeps_a_last_sentence_that_only_looks_like_a_stop_phrase() {
+    let rig = rig("voice-button-stop-near-phrase");
+    rig.install();
+    rig.say(&[(2, " Вот и всё, закончить запиши.")]);
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = said_then_paused(2);
+    rig.record(&id, &speech, speech.len());
+    handle.stop().unwrap();
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "Вот и всё, закончить запиши.");
+    assert_eq!(marks(&d), [None]);
     handle.shutdown();
 }
 

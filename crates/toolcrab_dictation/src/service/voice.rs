@@ -561,14 +561,10 @@ fn said<'t, 'p>(
     phrases: impl Iterator<Item = (Does<'t>, &'p str)>,
 ) -> Option<Said<'t>> {
     let units = units(text);
-    let mut words: Vec<(usize, String)> = Vec::new();
+    let words = words(&units);
     let mut letters = String::new();
     let mut offsets = Vec::with_capacity(units.len());
-    for (i, unit) in units.iter().enumerate() {
-        match words.last_mut() {
-            Some((_, word)) if unit.glued => word.push_str(&unit.text),
-            _ => words.push((i, unit.text.clone())),
-        }
+    for unit in &units {
         offsets.push(letters.len());
         letters.push_str(&unit.text);
     }
@@ -592,6 +588,28 @@ fn said<'t, 'p>(
             Some((does, first))
         })
         .min_by_key(|&(_, first)| first)?;
+    let (before, phrase) = split(text, &units, first);
+    Some(Said {
+        does,
+        before,
+        phrase,
+    })
+}
+
+/// The words of `units`: each word's first unit and its letters.
+fn words(units: &[Unit]) -> Vec<(usize, String)> {
+    let mut words: Vec<(usize, String)> = Vec::new();
+    for (i, unit) in units.iter().enumerate() {
+        match words.last_mut() {
+            Some((_, word)) if unit.glued => word.push_str(&unit.text),
+            _ => words.push((i, unit.text.clone())),
+        }
+    }
+    words
+}
+
+/// `text` (whose `units` they are) cut before unit `first`: `Said::before` and `Said::phrase`.
+fn split<'t>(text: &'t str, units: &[Unit], first: usize) -> (&'t str, &'t str) {
     let at = units[first].at;
     let before = if first == 0 {
         ""
@@ -625,11 +643,65 @@ fn said<'t, 'p>(
                 )
         })
     };
-    Some(Said {
-        does,
-        before,
-        phrase: &text[at..],
-    })
+    (before, &text[at..])
+}
+
+/// The largest share of differing letters (`close_tail`) at which a tail of several words
+/// still counts as the phrase.
+const CLOSE_SHARE: f32 = 0.34;
+
+/// `text` split as `Said::before` and `Said::phrase` when its last words are close to
+/// `phrase`, a phrase the live draft already heard (`command`) that the final decode of the
+/// same audio wrote a little differently: over the last N words, N±1 (N: the phrase's
+/// words), compared in `normalize` form, either at most `CLOSE_SHARE` of the joined letters
+/// differ or, for three words or more, all but one of the N words are the same. A phrase of
+/// one word may differ by one letter only. `None` when no tail is close enough, and for
+/// phrases in scripts written without spaces, so that no words are cut on a weak match.
+pub fn close_tail<'t>(text: &'t str, phrase: &str) -> Option<(&'t str, &'t str)> {
+    let key = normalize(phrase);
+    if key.is_empty() || key.chars().any(unspaced) {
+        return None;
+    }
+    let wanted: Vec<&str> = key.split(' ').collect();
+    let n = wanted.len();
+    let wanted_letters: Vec<char> = wanted.concat().chars().collect();
+    let units = units(text);
+    let words = words(&units);
+    let (_, m) = [n, n.saturating_sub(1), n + 1]
+        .into_iter()
+        .filter(|&m| m >= 1 && m <= words.len() && (n > 1 || m == 1))
+        .filter_map(|m| {
+            let tail = &words[words.len() - m..];
+            let letters: Vec<char> = tail.iter().flat_map(|w| w.1.chars()).collect();
+            let differ = edit_distance(&letters, &wanted_letters);
+            let close = if n == 1 {
+                differ <= 1
+            } else {
+                let share = differ as f32 / letters.len().max(wanted_letters.len()) as f32;
+                let same = tail.iter().zip(&wanted).filter(|(w, p)| w.1 == **p).count();
+                share <= CLOSE_SHARE || (m == n && n >= 3 && same + 1 >= n)
+            };
+            close.then_some((differ, m))
+        })
+        .min()?;
+    Some(split(text, &units, words[words.len() - m].0))
+}
+
+/// The Levenshtein distance of `a` and `b`.
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (diagonal + usize::from(ca != cb))
+                .min(row[j] + 1)
+                .min(row[j + 1] + 1);
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
 }
 
 /// `text` in the form phrases are stored and compared in: its letters and digits, each with
@@ -1741,5 +1813,120 @@ mod tests {
             assert_eq!(Ending::PasteAndSend.after(set), AfterStop::PasteAndSend);
         }
         assert_eq!(new_id(0x7f3a), "v7f3a");
+    }
+
+    #[test]
+    fn a_tail_written_as_the_phrase_splits_as_an_exact_match_does() {
+        let text = "Send the report, finish and paste.";
+        assert_eq!(
+            close_tail(text, "finish and paste"),
+            Some(("Send the report", "finish and paste."))
+        );
+        assert_eq!(
+            close_tail("Finish and paste.", "finish and paste"),
+            Some(("", "Finish and paste.")),
+            "the phrase alone leaves nothing before it"
+        );
+    }
+
+    #[test]
+    fn one_misheard_word_of_the_phrase_is_still_cut() {
+        assert_eq!(
+            close_tail("Send the report. Finish and pace.", "finish and paste"),
+            Some(("Send the report.", "Finish and pace."))
+        );
+        assert_eq!(
+            close_tail("Send it, finish and banana", "finish and paste"),
+            Some(("Send it", "finish and banana")),
+            "three words, two the same"
+        );
+        assert_eq!(
+            close_tail("Send it. Finish, and pace.", "finish and paste"),
+            Some(("Send it.", "Finish, and pace.")),
+            "a comma inside the phrase"
+        );
+    }
+
+    #[test]
+    fn a_phrase_written_in_one_word_more_or_less_is_cut_whole() {
+        assert_eq!(
+            close_tail("Send it. Finish and pay stay.", "finish and paste"),
+            Some(("Send it.", "Finish and pay stay.")),
+            "one word more"
+        );
+        assert_eq!(
+            close_tail("Send it. Finish and paste.", "finish and paste it"),
+            Some(("Send it.", "Finish and paste.")),
+            "one word less"
+        );
+        assert_eq!(
+            close_tail("Send it to a finish and paste", "finish and paste"),
+            Some(("Send it to a", "finish and paste")),
+            "the closest tail wins over one that takes a word more"
+        );
+    }
+
+    #[test]
+    fn a_different_ending_is_never_cut() {
+        for text in [
+            "I will finish the report tomorrow.",
+            "Finish and",
+            "pace",
+            "",
+            "Paste it and finish later.",
+        ] {
+            assert_eq!(close_tail(text, "finish and paste"), None, "{text}");
+        }
+        assert_eq!(
+            close_tail("Stop the music", "stop it"),
+            None,
+            "two words, one different"
+        );
+        assert_eq!(close_tail("anything", ""), None, "no phrase");
+        assert_eq!(
+            close_tail("把它粘贴", "粘贴"),
+            None,
+            "scripts without spaces are left out"
+        );
+    }
+
+    #[test]
+    fn a_one_word_phrase_takes_one_letter_off_at_most() {
+        assert_eq!(
+            close_tail("Done. Finished.", "finished"),
+            Some(("Done.", "Finished."))
+        );
+        assert_eq!(
+            close_tail("Done. Finishes.", "finished"),
+            Some(("Done.", "Finishes."))
+        );
+        assert_eq!(
+            close_tail("Done. Finish.", "finished"),
+            None,
+            "two letters off"
+        );
+        assert_eq!(
+            close_tail("Done. Fin ished.", "finished"),
+            None,
+            "never two words"
+        );
+        assert_eq!(
+            close_tail("Finished it", "finished"),
+            None,
+            "not at the end"
+        );
+    }
+
+    #[test]
+    fn cyrillic_phrases_compare_as_latin_ones_do() {
+        assert_eq!(
+            close_tail("Пишу звіт. Закінчити запит.", "закінчити запис"),
+            Some(("Пишу звіт.", "Закінчити запит."))
+        );
+        assert_eq!(
+            close_tail("Пишу отчёт, закончить запись", "закончить запись"),
+            Some(("Пишу отчёт", "закончить запись"))
+        );
+        assert_eq!(close_tail("Пишу звіт завтра.", "закінчити запис"), None);
     }
 }

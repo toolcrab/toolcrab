@@ -629,6 +629,33 @@ fn own_commands_survive_a_restart_and_a_broken_or_hand_made_file_keeps_the_phras
 }
 
 #[test]
+fn an_own_stop_phrase_the_draft_heard_leaves_the_text_though_the_final_decode_mishears_it() {
+    let drafts = DictationSettings {
+        live_draft: true,
+        ..with(AfterStop::Review, &[])
+    };
+    let (rig, handle) = started("own-draft-misheard", drafts, RewriterState::Absent);
+    rig.say(&[(2, " Send the report, finish and paste.")]);
+    rig.decode_again(&[(2, " Send the report. Finish and pace.")]);
+    handle
+        .voice_command_add(
+            "Ship",
+            &strings(&["finish and paste"]),
+            stop(None, Ending::Paste),
+        )
+        .unwrap();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = said_then_paused(2);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the stop", || find(&handle, &id).state != State::Recording);
+    let d = wait_state(&handle, &id, State::Done);
+    assert_eq!(d.text, "Send the report.");
+    assert_eq!(d.stopped_by.map(|with| with.ending), Some(Ending::Paste));
+    handle.shutdown();
+}
+
+#[test]
 fn a_draft_that_ends_with_an_own_phrase_closes_its_insert_or_stops_with_its_ending() {
     let drafts = DictationSettings {
         live_draft: true,

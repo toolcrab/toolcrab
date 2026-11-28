@@ -304,9 +304,10 @@ pub fn settings() -> Vec<SettingSpec> {
             "Voice commands",
             Kind::Bool,
             json!(defaults.voice_commands),
-            "A phrase such as \"new line\" or \"stop recording\", said alone after a short pause, \
-             is done instead of written (English, Russian and Ukrainian). Off: it is written as \
-             words.",
+            "A command phrase at the end of what was said, followed by a pause, is done instead \
+             of written: the built-in ones such as \"new line\" or \"stop recording\" (English, \
+             Ukrainian, Russian), the user's own phrases (dictation.voice_phrases) and own \
+             commands (dictation.voice_commands). Off: they are written as words.",
         ),
         toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",

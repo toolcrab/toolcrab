@@ -919,6 +919,7 @@ impl DictationHandle {
             matcher: Matcher::default(),
             stale: Vec::new(),
             recording: None,
+            draft_stop: None,
             probe: None,
             probe_seq: 0,
             slow_drafts: Vec::new(),
@@ -1487,6 +1488,11 @@ struct Controller {
     /// Tag ids that dictation files may still name though no tag has them (`tags::id_free`).
     stale: Vec<String>,
     recording: Option<Recording>,
+    /// The dictation a draft stopped with a Stop phrase, and the phrase as the draft wrote it:
+    /// its final text loses a tail close to it (`voice::close_tail`) though the final decode
+    /// wrote it differently. Kept until such a tail or the exact phrase is cut, or its last
+    /// job ends.
+    draft_stop: Option<(String, String)>,
     probe: Option<Probing>,
     probe_seq: u64,
     /// The models whose drafts were too slow in this run of the service (`Drafts::took`).
@@ -3138,8 +3144,10 @@ impl Controller {
         // whose last job then decodes it; any other command closes its chunk at `to`.
         match now.map(|does| does.stops().ok_or(())) {
             Some(Ok(with)) => {
-                if let Err(error) = self.stop(with) {
-                    eprintln!("toolcrab: dictation {id} cannot stop: {error}");
+                let phrase = said.map(|said| said.phrase.to_owned()).unwrap_or_default();
+                match self.stop(with) {
+                    Ok(_) => self.draft_stop = Some((id.to_owned(), phrase)),
+                    Err(error) => eprintln!("toolcrab: dictation {id} cannot stop: {error}"),
                 }
                 return;
             }
@@ -3248,11 +3256,24 @@ impl Controller {
     fn final_chunk(&mut self, id: &str, mut chunk: ChunkText) -> Result<Option<StopWith>, Error> {
         let on = self.settings.voice_commands;
         let own = (&self.voice_phrases, &self.voice_commands);
-        let Some(said) = command(&chunk.text, on, own.0, own.1) else {
+        let heard = self.draft_stop.as_ref().filter(|(of, _)| of == id);
+        let said = command(&chunk.text, on, own.0, own.1).or_else(|| {
+            let (before, phrase) = voice::close_tail(&chunk.text, &heard?.1)?;
+            let does = Does::Command(Command::Stop);
+            Some(voice::Said {
+                does,
+                before,
+                phrase,
+            })
+        });
+        let Some(said) = said else {
             self.words(id, chunk)?;
             return Ok(None);
         };
         let stops = said.does.stops();
+        if stops.is_some() {
+            self.draft_stop.take_if(|(of, _)| of == id);
+        }
         let does = match said.does {
             Does::Command(command) => Ok(command),
             Does::Stop(_) => Ok(Command::Stop),
@@ -3295,9 +3316,11 @@ impl Controller {
     }
 
     fn take_current(&mut self, id: &str) -> Option<Current> {
-        self.current
-            .take_if(|current| current.id == id)
-            .filter(|current| !current.abort.load(Ordering::Relaxed))
+        let current = self.current.take_if(|current| current.id == id);
+        if current.as_ref().is_some_and(|current| current.last) {
+            self.draft_stop.take_if(|(of, _)| of == id);
+        }
+        current.filter(|current| !current.abort.load(Ordering::Relaxed))
     }
 
     fn failed(&mut self, id: &str, error: String) {

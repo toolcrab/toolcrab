@@ -124,6 +124,18 @@ const FLOOR_DB: f32 = -60.0;
 const ASK_AFTER: Duration = Duration::from_secs(10);
 /// How often the app in front is read while a dictation is busy.
 const FRONT_POLL: Duration = Duration::from_millis(250);
+/// How long, in ms, the review's paste and copy buttons ignore clicks after the panel came back
+/// from a continuation: its Cancel sits where they are, so a double click would paste.
+pub const RETURN_GUARD_MS: u64 = 600;
+
+/// Whether a click on the review's paste and copy buttons at `now_ms` is ignored, the panel
+/// having come back from a continuation at `returned_at_ms` (`None`: it did not); a clock set
+/// back guards nothing.
+pub fn guards(now_ms: u64, returned_at_ms: Option<u64>) -> bool {
+    returned_at_ms
+        .and_then(|at| now_ms.checked_sub(at))
+        .is_some_and(|since| since < RETURN_GUARD_MS)
+}
 
 /// Where the panel opens (`[dictation] panel_place`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1478,6 +1490,10 @@ struct PanelView {
     takes_keys: bool,
     /// The continuation asked for, to put the cursor after its words once they are in.
     continued: Option<Continued>,
+    /// The recording in `phase` continues a review.
+    continuing: bool,
+    /// When (`now_ms`) the panel last came back from a continuation's recording (`guards`).
+    returned_at_ms: Option<u64>,
     _model: Subscription,
 }
 
@@ -1516,6 +1532,8 @@ impl PanelView {
             field: None,
             takes_keys: true,
             continued: None,
+            continuing: false,
+            returned_at_ms: None,
             _model: observed,
         };
         view.follow(cx);
@@ -1529,11 +1547,22 @@ impl PanelView {
                 r.review.id == continued.id && r.review.state == ReviewState::Continuing
             });
         }
+        let continuing = self
+            .model
+            .read(cx)
+            .review
+            .as_ref()
+            .is_some_and(|r| r.review.state == ReviewState::Continuing);
         if phase != self.phase {
+            let continued = std::mem::take(&mut self.continuing);
+            if continued && matches!(phase, Phase::Review { .. }) {
+                self.returned_at_ms = Some(now_ms());
+            }
             self.phase = phase;
             self.confirming = false;
             cx.global_mut::<Panel>().auto_open = false;
         }
+        self.continuing |= phase == Phase::Recording && continuing;
         let every = tick_every(phase, self.model.read(cx).review.as_ref());
         if self.tick.as_ref().map(|(at, _)| *at) == every {
             return;
@@ -1946,6 +1975,19 @@ impl PanelView {
 
     /// Sends review command `name` with the field's text, after giving the keyboard back so a
     /// paste reaches the app.
+    /// `review_command` for a click on Paste and send, Paste or Copy; none while `guards`.
+    fn clicked(
+        &mut self,
+        name: &'static str,
+        send: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !guards(now_ms(), self.returned_at_ms) {
+            self.review_command(name, send, window, cx);
+        }
+    }
+
     fn review_command(
         &mut self,
         name: &'static str,
@@ -2254,21 +2296,19 @@ impl PanelView {
                             }))
                     }
                     ReviewAction::Send => button.loading(pasting(true)).on_click(cx.listener(
-                        |view, _, window, cx| {
-                            view.review_command(REVIEW_PASTE, Some(true), window, cx)
-                        },
+                        |view, _, window, cx| view.clicked(REVIEW_PASTE, Some(true), window, cx),
                     )),
                     ReviewAction::Paste => {
                         button
                             .primary()
                             .loading(pasting(false))
                             .on_click(cx.listener(|view, _, window, cx| {
-                                view.review_command(REVIEW_PASTE, Some(false), window, cx)
+                                view.clicked(REVIEW_PASTE, Some(false), window, cx)
                             }))
                     }
                     ReviewAction::Copy => {
                         button.ghost().on_click(cx.listener(|view, _, window, cx| {
-                            view.review_command(REVIEW_COPY, None, window, cx)
+                            view.clicked(REVIEW_COPY, None, window, cx)
                         }))
                     }
                 }
@@ -2500,6 +2540,22 @@ mod tests {
             dictations: vec![one],
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn the_review_buttons_ignore_clicks_for_a_moment_after_a_continuation_only() {
+        let at = 1_000_000;
+        assert!(!guards(at, None), "no continuation, no guard");
+        assert!(guards(at, Some(at)), "at once");
+        assert!(guards(at + RETURN_GUARD_MS / 2, Some(at)));
+        assert!(
+            guards(at + RETURN_GUARD_MS - 1, Some(at)),
+            "last guarded ms"
+        );
+        assert!(!guards(at + RETURN_GUARD_MS, Some(at)), "over");
+        assert!(!guards(at + 60_000, Some(at)));
+        assert!(!guards(at - 1, Some(at)), "a clock set back guards nothing");
+        assert!(!guards(0, Some(u64::MAX)));
     }
 
     #[test]
