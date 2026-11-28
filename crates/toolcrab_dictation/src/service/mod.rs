@@ -14,6 +14,7 @@ pub mod deliver;
 pub mod dictation;
 pub mod drafts;
 pub mod filter;
+pub mod holder;
 pub mod model_files;
 pub mod outlet;
 pub mod recovery;
@@ -24,6 +25,7 @@ pub mod rewrite;
 mod running;
 pub mod store;
 pub mod tags;
+pub mod text_model;
 pub mod voice;
 pub mod worker;
 
@@ -31,6 +33,7 @@ pub use actions::{Action, ActionError, SavedActions};
 pub use deliver::{Delivery, Moment, NotPasted};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Version, Waiting};
 pub use filter::Filter;
+pub use holder::{Held, Holder, TextHolder};
 pub use model_files::ModelRefusal;
 pub use outlet::{Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
@@ -40,6 +43,8 @@ pub use rewrite::{NoRewriter, RewriteError, Rewriter, RewriterState};
 pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
+pub use text_model::Keep;
+pub use toolcrab_llm::ModelKind;
 pub use voice::{PhraseError, UserPhrase};
 
 use std::collections::VecDeque;
@@ -72,6 +77,7 @@ use toolcrab_speech::{LangCode, SAMPLE_RATE, Span, wav};
 
 use crate::DictationSettings;
 use drafts::{COMMAND_SILENCE, Drafts};
+use model_files::{Downloads, Slot};
 use recovery::Decision;
 use review::ReviewStep;
 use running::{RewriteEvent, Rewriting};
@@ -283,6 +289,44 @@ pub struct Deps {
     pub keep_awake: Box<dyn KeepAwake>,
     /// The language model of the text actions; `NoRewriter` until one is there.
     pub rewriter: Arc<dyn Rewriter>,
+    /// Holds the text model, its files in `models` / `text_model::TEXT_DIR`.
+    pub text: Arc<dyn TextHolder>,
+    /// The machine's memory in bytes, for the text model advice; `None` when unknown.
+    pub memory: Option<u64>,
+}
+
+/// The text models as the service knows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextModels {
+    /// The setting `text_model`.
+    pub chosen: ModelKind,
+    /// `text_model::advised` for `memory`; `None` when it is unknown.
+    pub advised: Option<ModelKind>,
+    /// `Deps::memory`.
+    pub memory: Option<u64>,
+    /// Every model of `text_model::TEXT_MODELS`, in its order.
+    pub models: Vec<TextModelState>,
+    /// The model in memory.
+    pub loaded: Option<ModelKind>,
+}
+
+impl Default for TextModels {
+    fn default() -> Self {
+        Self {
+            chosen: text_model::DEFAULT_TEXT_MODEL,
+            advised: None,
+            memory: None,
+            models: Vec::new(),
+            loaded: None,
+        }
+    }
+}
+
+/// A text model's file, as far as the service knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextModelState {
+    pub kind: ModelKind,
+    pub state: ModelState,
 }
 
 /// The chosen model with the VAD file, as far as the service knows.
@@ -476,6 +520,7 @@ pub struct Snapshot {
     pub action: Option<Running>,
     /// The last text action that gave no text, until the next run; not kept across restarts.
     pub action_failure: Option<ActionFailure>,
+    pub text_model: TextModels,
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
@@ -665,6 +710,9 @@ enum Call {
     Download(Reply<()>),
     Cancel(Reply<()>),
     ModelDelete(String, Reply<bool>),
+    TextDownload(ModelKind, Reply<()>),
+    TextCancel(Reply<()>),
+    TextDelete(ModelKind, Reply<bool>),
     Settings(Box<DictationSettings>, Reply<()>),
     ProbeStart(Reply<u64>),
     ProbeStop(Reply<()>),
@@ -690,10 +738,13 @@ enum Msg {
     },
     Work(Report),
     Progress {
+        slot: Slot,
         done: u64,
         total: u64,
     },
-    Downloaded(Result<(), DownloadError>),
+    Downloaded(Slot, Result<(), DownloadError>),
+    /// The text holder's `Held` changed.
+    TextHeld,
     /// Playback `seq` ended by itself.
     Played {
         seq: u64,
@@ -754,6 +805,8 @@ pub struct DictationHandle {
     calls: Sender<Msg>,
     shared: Arc<Shared>,
     clock: Arc<dyn Clock>,
+    text: Arc<dyn TextHolder>,
+    text_dir: PathBuf,
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
@@ -776,6 +829,13 @@ impl DictationHandle {
         }));
         let worker = Worker::start(deps.engines, clock.clone(), calls.clone())?;
         let rewriter = deps.rewriter;
+        let text_dir = deps.models.join(text_model::TEXT_DIR);
+        let handle_text_dir = text_dir.clone();
+        let held = calls.clone();
+        deps.text.on_change(Box::new(move || {
+            let _ = held.send(Msg::TextHeld);
+        }));
+        let text = deps.text.clone();
         let mut controller = Controller {
             store: Store::new(deps.root),
             models: deps.models,
@@ -806,8 +866,12 @@ impl DictationHandle {
             resume: None,
             model: ModelState::Missing,
             downloaded: Vec::new(),
-            download: None,
-            download_error: None,
+            downloads: Downloads::default(),
+            text: deps.text.clone(),
+            text_dir,
+            text_downloads: Downloads::default(),
+            text_states: Vec::new(),
+            memory: deps.memory,
             mic: None,
             playback: None,
             play_seq: 0,
@@ -829,6 +893,8 @@ impl DictationHandle {
             tx: calls.clone(),
             shared: shared.clone(),
         };
+        controller.configure_text();
+        controller.refresh_text();
         let thread = thread::Builder::new()
             .name("toolcrab-dictation".into())
             .spawn(move || controller.run(&inbox))?;
@@ -836,8 +902,38 @@ impl DictationHandle {
             calls,
             shared,
             clock,
+            text,
+            text_dir: handle_text_dir,
             thread: Arc::new(Mutex::new(Some(thread))),
         })
+    }
+
+    /// The text model in memory, for the text actions.
+    pub fn text_holder(&self) -> Arc<dyn TextHolder> {
+        self.text.clone()
+    }
+
+    /// Downloads the file of text model `kind`; nothing when it is there or coming. Another
+    /// text model's download stops (its part is kept) and this one follows.
+    pub fn text_model_download(&self, kind: ModelKind) -> Result<(), Error> {
+        self.call(|reply| Call::TextDownload(kind, reply))
+    }
+
+    /// Stops the text model's download; the part kept on disk lets the next one resume.
+    pub fn text_model_cancel(&self) -> Result<(), Error> {
+        self.call(Call::TextCancel)
+    }
+
+    /// Deletes the file of text model `kind`, the chosen one too, after taking it out of memory
+    /// (waits for an answer that runs); `false` when it was not there. Refused while it
+    /// downloads.
+    pub fn text_model_delete(&self, kind: ModelKind) -> Result<bool, Error> {
+        let mut result = Err(Error::Stopped);
+        let path = self.text_dir.join(text_model::text_model(kind).file.file);
+        self.text.without(&path, &mut || {
+            result = self.call(|reply| Call::TextDelete(kind, reply));
+        });
+        result
     }
 
     fn call<T>(&self, call: impl FnOnce(Reply<T>) -> Call) -> Result<T, Error> {
@@ -1246,15 +1342,6 @@ struct Playback {
     player: Player,
 }
 
-struct Download {
-    model: &'static str,
-    cancel: Arc<AtomicBool>,
-    /// Asked for again after a cancel that the thread may already have taken.
-    again: bool,
-    done: u64,
-    total: u64,
-}
-
 struct Controller {
     store: Store,
     models: PathBuf,
@@ -1294,8 +1381,16 @@ struct Controller {
     model: ModelState,
     /// `Snapshot::downloaded`.
     downloaded: Vec<&'static str>,
-    download: Option<Download>,
-    download_error: Option<DownloadFailure>,
+    /// Of the speech model.
+    downloads: Downloads,
+    text: Arc<dyn TextHolder>,
+    /// The text models' folder.
+    text_dir: PathBuf,
+    text_downloads: Downloads,
+    /// `TextModels::models`.
+    text_states: Vec<TextModelState>,
+    /// `Deps::memory`.
+    memory: Option<u64>,
     mic: Option<MicProblem>,
     playback: Option<Playback>,
     play_seq: u64,
@@ -1398,6 +1493,7 @@ impl Controller {
             rewriter: self.rewriter.ready(),
             action: self.rewriting.as_ref().map(Rewriting::running),
             action_failure: self.action_failure.clone(),
+            text_model: self.text_models(),
             revision: 0,
         }
     }
@@ -1514,16 +1610,24 @@ impl Controller {
             Msg::Rec { id, event } if id == PROBE => self.probe_event(event),
             Msg::Rec { id, event } => self.recorder_event(&id, event),
             Msg::Work(report) => self.report(report),
-            Msg::Progress { done, total } => {
-                if let Some(download) = &mut self.download
-                    && !download.cancel.load(Ordering::Relaxed)
-                {
-                    download.done = done;
-                    download.total = total;
-                }
+            Msg::Progress {
+                slot: Slot::Speech,
+                done,
+                total,
+            } => {
+                self.downloads.progress(done, total);
                 self.refresh_model();
             }
-            Msg::Downloaded(result) => self.downloaded(result),
+            Msg::Progress {
+                slot: Slot::Text,
+                done,
+                total,
+            } => {
+                self.text_downloads.progress(done, total);
+                self.refresh_text();
+            }
+            Msg::Downloaded(slot, result) => self.downloaded(slot, result),
+            Msg::TextHeld => {}
             Msg::Played { seq, end } => self.played(seq, end),
             Msg::Rewrite { seq, event } => self.rewrite_event(seq, event),
             Msg::Tick => self.dirty = false,
@@ -1654,21 +1758,34 @@ impl Controller {
                 answer(reply, Ok(()))
             }
             Call::Cancel(reply) => {
-                if let Some(download) = &mut self.download {
-                    download.cancel.store(true, Ordering::Relaxed);
-                    download.again = false;
-                }
+                self.downloads.cancel();
                 self.refresh_model();
                 self.rewait();
                 answer(reply, Ok(()))
             }
             Call::ModelDelete(id, reply) => {
-                let downloading = self.download.as_ref().map(|d| d.model);
+                let downloading = self.downloads.running();
                 let result =
                     model_files::delete(&self.models, &id, self.settings.model().id, downloading);
                 if result.is_ok() {
                     self.refresh_model();
                 }
+                answer(reply, result)
+            }
+            Call::TextDownload(kind, reply) => {
+                self.start_text_download(kind);
+                answer(reply, Ok(()))
+            }
+            Call::TextCancel(reply) => {
+                self.text_downloads.cancel();
+                self.refresh_text();
+                answer(reply, Ok(()))
+            }
+            Call::TextDelete(kind, reply) => {
+                let model = text_model::text_model(kind).file;
+                let result =
+                    model_files::remove(&self.text_dir, &model, self.text_downloads.running());
+                self.refresh_text();
                 answer(reply, result)
             }
             Call::Settings(settings, reply) => {
@@ -2531,17 +2648,8 @@ impl Controller {
         let installed = models::installed(&self.models);
         self.downloaded = model_files::downloaded(&installed);
         let has = |model: &Model| installed.iter().any(|m| m.id == model.id);
-        self.model = match &self.download {
-            _ if has(self.settings.model()) && has(&VAD) => ModelState::Ready,
-            Some(download) if !download.cancel.load(Ordering::Relaxed) => ModelState::Downloading {
-                done: download.done,
-                total: download.total,
-            },
-            _ => match &self.download_error {
-                Some(why) => ModelState::Failed(why.clone()),
-                None => ModelState::Missing,
-            },
-        };
+        let chosen = self.settings.model();
+        self.model = self.downloads.state(chosen.id, has(chosen) && has(&VAD));
         self.dirty = true;
     }
 
@@ -3092,15 +3200,13 @@ impl Controller {
             }
         }
         if model_changed {
-            if let Some(download) = &mut self.download {
-                download.cancel.store(true, Ordering::Relaxed);
-                download.again = false;
-            }
-            self.download_error = None;
+            self.downloads.cancel();
+            self.downloads.clear_failure();
         }
         if days_changed {
             self.retention();
         }
+        self.configure_text();
         self.refresh_model();
         self.rewait();
     }
@@ -3110,76 +3216,93 @@ impl Controller {
             return;
         }
         let model = self.settings.model();
-        if let Some(download) = &mut self.download {
-            // The running thread may or may not have taken the cancel: if it did, `again`
-            // starts the next download when it reports.
-            if download.model != model.id {
-                download.cancel.store(true, Ordering::Relaxed);
-                download.again = true;
-            } else if download.cancel.swap(false, Ordering::Relaxed) {
-                download.again = true;
-            }
-            self.refresh_model();
-            self.rewait();
-            return;
-        }
         let installed = models::installed(&self.models);
         let missing: Vec<Model> = [VAD, *model]
             .into_iter()
             .filter(|m| !installed.iter().any(|i| i.id == m.id))
             .collect();
-        let total: u64 = missing.iter().map(|m| m.bytes).sum();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let thread_cancel = cancel.clone();
-        let fetch = self.fetch.clone();
-        let dir = self.models.clone();
-        let tx = self.tx.clone();
-        let spawned = thread::Builder::new()
-            .name("toolcrab-dictation-download".into())
-            .spawn(move || {
-                let mut before = 0;
-                for model in &missing {
-                    let progress = |done: u64, _: u64| {
-                        let _ = tx.send(Msg::Progress {
-                            done: before + done,
-                            total,
-                        });
-                    };
-                    if let Err(error) = fetch.fetch(model, &dir, &thread_cancel, &progress) {
-                        let _ = tx.send(Msg::Downloaded(Err(error)));
-                        return;
-                    }
-                    before += model.bytes;
-                }
-                let _ = tx.send(Msg::Downloaded(Ok(())));
-            });
-        if let Err(error) = spawned {
-            self.download_error = Some(DownloadFailure {
-                cause: FailureCause::Unexpected,
-                detail: format!("cannot start the download: {error}"),
-            });
-        } else {
-            self.download = Some(Download {
-                model: model.id,
-                cancel,
-                again: false,
-                done: 0,
-                total,
-            });
-            self.download_error = None;
-        }
+        self.downloads.start(
+            model.id,
+            missing,
+            self.models.clone(),
+            self.fetch.clone(),
+            self.tx.clone(),
+            Slot::Speech,
+        );
         self.refresh_model();
         self.rewait();
     }
 
-    fn downloaded(&mut self, result: Result<(), DownloadError>) {
-        let again = self.download.take().is_some_and(|d| d.again);
-        self.download_error = result.err().as_ref().and_then(DownloadFailure::of);
-        self.refresh_model();
-        if again {
-            self.start_download();
-        } else {
-            self.rewait();
+    fn downloaded(&mut self, slot: Slot, result: Result<(), DownloadError>) {
+        match slot {
+            Slot::Speech => {
+                let again = self.downloads.finished(result);
+                self.refresh_model();
+                if again.is_some() {
+                    self.start_download();
+                } else {
+                    self.rewait();
+                }
+            }
+            Slot::Text => {
+                let again = self.text_downloads.finished(result);
+                self.refresh_text();
+                if let Some(kind) = again.and_then(ModelKind::from_id) {
+                    self.start_text_download(kind);
+                }
+            }
+        }
+    }
+
+    /// Downloads the file of text model `kind`; nothing when it is there or coming.
+    fn start_text_download(&mut self, kind: ModelKind) {
+        let model = text_model::text_model(kind).file;
+        if !model_files::present(&self.text_dir, &model) {
+            self.text_downloads.start(
+                model.id,
+                vec![model],
+                self.text_dir.clone(),
+                self.fetch.clone(),
+                self.tx.clone(),
+                Slot::Text,
+            );
+        }
+        self.refresh_text();
+    }
+
+    /// The path of text model `kind`'s file.
+    fn text_path(&self, kind: ModelKind) -> PathBuf {
+        self.text_dir.join(text_model::text_model(kind).file.file)
+    }
+
+    /// Gives the holder the chosen text model and how long it stays.
+    fn configure_text(&self) {
+        let kind = self.settings.text_model();
+        self.text
+            .configure(kind, self.text_path(kind), self.settings.text_model_keep());
+    }
+
+    fn refresh_text(&mut self) {
+        self.text_states = text_model::TEXT_MODELS
+            .iter()
+            .map(|model| TextModelState {
+                kind: model.kind,
+                state: self.text_downloads.state(
+                    model.file.id,
+                    model_files::present(&self.text_dir, &model.file),
+                ),
+            })
+            .collect();
+        self.dirty = true;
+    }
+
+    fn text_models(&self) -> TextModels {
+        TextModels {
+            chosen: self.settings.text_model(),
+            advised: self.memory.map(text_model::advised),
+            memory: self.memory,
+            models: self.text_states.clone(),
+            loaded: self.text.state().loaded,
         }
     }
 
@@ -3187,9 +3310,8 @@ impl Controller {
         if let Some(current) = &self.current {
             current.abort();
         }
-        if let Some(download) = &self.download {
-            download.cancel.store(true, Ordering::Relaxed);
-        }
+        self.downloads.cancel();
+        self.text_downloads.cancel();
         self.end_recording();
         self.probe_cancel();
         self.stop_playback();

@@ -231,6 +231,10 @@ settings:
         label: "Atajo global"
       builtin_replacements:
         label: "Escribir bien los nombres de productos"
+      text_model:
+        label: "Modelo de texto"
+      text_model_keep:
+        label: "Mantener el modelo de texto en memoria"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -486,6 +490,17 @@ settings:
     replacement_add: "Agregar"
     replacement_remove: "Quitar este reemplazo"
     replacement_builtin_description: "Nombres como Claude Code, GitHub o ChatGPT se escriben de la forma habitual aunque el modelo de voz los escuche de otra manera. Tus propios reemplazos tienen prioridad."
+    text_model_group: "Modelo de texto"
+    text_model_description: "Reescribe el texto dictado en esta computadora, sin internet. Se descarga una sola vez."
+    text_model_advice: "Para esta computadora"
+    text_model_in_memory: "Descargado · en memoria"
+    text_model_delete: "Elimina el archivo para liberar espacio en disco. Se puede volver a descargar"
+    text_model_advice_large: "Escribe mejor y usa más memoria"
+    text_model_advice_better: "Recomendado para esta computadora. %{model} escribe mejor, pero usa más memoria y es más lento"
+    text_model_keep_description: "Cuánto tiempo queda el modelo en memoria después de reescribir un texto. Volver a cargarlo tarda uno o dos segundos."
+    text_model_keep_at_once: "Quitar de memoria enseguida"
+    text_model_keep_five_minutes: "5 minutos"
+    text_model_keep_while_running: "Mientras la app esté abierta"
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."

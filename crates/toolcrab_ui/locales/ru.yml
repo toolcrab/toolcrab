@@ -237,6 +237,10 @@ settings:
         label: "Глобальная горячая клавиша"
       builtin_replacements:
         label: "Писать названия продуктов правильно"
+      text_model:
+        label: "Текстовая модель"
+      text_model_keep:
+        label: "Держать текстовую модель в памяти"
     timer:
       sound:
         label: "Звук в конце"
@@ -493,6 +497,17 @@ settings:
     replacement_add: "Добавить"
     replacement_remove: "Удалить замену"
     replacement_builtin_description: "Названия вроде Claude Code, GitHub или ChatGPT пишутся привычным образом, даже если модель речи слышит их иначе. Ваши собственные замены важнее."
+    text_model_group: "Текстовая модель"
+    text_model_description: "Переписывает надиктованный текст на этом компьютере, без интернета. Скачивается один раз."
+    text_model_advice: "Для этого компьютера"
+    text_model_in_memory: "Скачана · в памяти"
+    text_model_delete: "Удалить файл, чтобы освободить место на диске. Его можно скачать снова"
+    text_model_advice_large: "Пишет лучше всех и занимает больше всего памяти"
+    text_model_advice_better: "Рекомендуется для этого компьютера. %{model} пишет лучше, но занимает больше памяти и работает медленнее"
+    text_model_keep_description: "Сколько модель остаётся в памяти после того, как переписала текст. Повторная загрузка занимает секунду-две."
+    text_model_keep_at_once: "Выгружать сразу"
+    text_model_keep_five_minutes: "5 минут"
+    text_model_keep_while_running: "Пока работает приложение"
   timer:
     sound_description: "Один раз воспроизводит системный звук «Glass» с системной громкостью."
     default_minutes_description: "Минуты; кнопка быстрых действий запускает столько, когда ни один таймер не идёт."

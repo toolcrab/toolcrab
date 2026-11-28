@@ -225,6 +225,10 @@ settings:
         label: "Genel kısayol"
       builtin_replacements:
         label: "Ürün adlarını doğru yaz"
+      text_model:
+        label: "Metin modeli"
+      text_model_keep:
+        label: "Metin modelini bellekte tut"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -479,6 +483,17 @@ settings:
     replacement_add: "Ekle"
     replacement_remove: "Bu değiştirmeyi kaldır"
     replacement_builtin_description: "Claude Code, GitHub veya ChatGPT gibi adlar, konuşma modeli onları farklı duysa bile alışılmış biçimde yazılır. Kendi değiştirmeleriniz önceliklidir."
+    text_model_group: "Metin modeli"
+    text_model_description: "Dikte edilen metni bu bilgisayarda, internet olmadan yeniden yazar. Bir kez indirilir."
+    text_model_advice: "Bu bilgisayar için"
+    text_model_in_memory: "İndirildi · bellekte"
+    text_model_delete: "Disk alanı açmak için dosyayı silin. Yeniden indirilebilir"
+    text_model_advice_large: "En iyi yazar ve en çok belleği kullanır"
+    text_model_advice_better: "Bu bilgisayar için önerilir. %{model} daha iyi yazar ama daha çok bellek kullanır ve daha yavaştır"
+    text_model_keep_description: "Model bir metni yeniden yazdıktan sonra bellekte ne kadar kalır. Yeniden yüklemek bir iki saniye sürer."
+    text_model_keep_at_once: "Hemen boşalt"
+    text_model_keep_five_minutes: "5 dakika"
+    text_model_keep_while_running: "Uygulama çalıştığı sürece"
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."

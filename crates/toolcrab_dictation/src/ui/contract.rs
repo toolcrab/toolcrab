@@ -31,10 +31,13 @@ use super::panel::PanelPlace;
 use super::quick::{QUICK_ID, quick_item};
 use super::replacements;
 use super::voice_phrases;
-use super::{DictationModel, language_name, model_view};
-use crate::commands::{MODEL_DELETE, TOGGLE};
+use super::{DictationModel, ModelView, language_name, model_view, model_view_with};
+use crate::commands::{
+    MODEL_DELETE, TEXT_MODEL_CANCEL, TEXT_MODEL_DELETE, TEXT_MODEL_DOWNLOAD, TOGGLE,
+};
+use crate::service::text_model::{self, TEXT_MODELS, TextModel, text_model};
 use crate::service::{
-    AfterStop, AudioDays, DownloadFailure, FailureCause, ModelState, ReviewHotkey,
+    AfterStop, AudioDays, DownloadFailure, FailureCause, Keep, ModelKind, ModelState, ReviewHotkey,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
@@ -278,10 +281,15 @@ impl FeatureUi for DictationFeatureUi {
                     let chosen = settings
                         .section::<DictationSettings>(ID)
                         .unwrap_or_default();
-                    let others = shared
-                        .read_snapshot(|s| removable(&s.downloaded, chosen.model().id))
+                    let (others, memory) = shared
+                        .read_snapshot(|s| {
+                            (
+                                removable(&s.downloaded, chosen.model().id),
+                                s.text_model.memory,
+                            )
+                        })
                         .unwrap_or_default();
-                    page_groups(settings, capabilities, &others)
+                    page_groups(settings, capabilities, &others, memory)
                 })
             },
         })
@@ -303,7 +311,9 @@ impl FeatureUi for DictationFeatureUi {
             | "live_draft"
             | "language_hint"
             | "voice_commands"
-            | "builtin_replacements" => apply,
+            | "builtin_replacements"
+            | "text_model"
+            | "text_model_keep" => apply,
             _ => return None,
         })
     }
@@ -447,10 +457,60 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
         .and_then(|ui| ui.0.read(cx).model.clone());
     let model = dictation_settings(cx).model();
     let view = model_view(&state.clone().unwrap_or_default(), model.bytes);
+    state_row(row, view, state.is_some(), 0, json!({}), None, cx)
+}
+
+/// The row of text model `kind`: as the speech model's, with a button that deletes its file once
+/// it is there.
+fn text_model_state(kind: ModelKind, slot: usize, cx: &App) -> Div {
+    let text = cx
+        .try_global::<DictationUi>()
+        .and_then(|ui| ui.0.read(cx).text_model.clone());
+    let state = text.as_ref().and_then(|text| {
+        text.models
+            .iter()
+            .find(|model| model.kind == kind)
+            .map(|model| model.state.clone())
+    });
+    let mut view = model_view_with(
+        &state.clone().unwrap_or_default(),
+        text_model(kind).file.bytes,
+        TEXT_MODEL_DOWNLOAD,
+        TEXT_MODEL_CANCEL,
+    );
+    if text.as_ref().is_some_and(|text| text.loaded == Some(kind)) {
+        view.text = t!("settings.dictation.text_model_in_memory");
+    }
+    let args = json!({ "id": kind.id() });
+    let row = h_flex().justify_end();
+    state_row(
+        row,
+        view,
+        state.is_some(),
+        slot,
+        args.clone(),
+        Some(args),
+        cx,
+    )
+}
+
+/// Fills `row` with `view`: the progress, a mark, the text and the button, which dispatches its
+/// command with `args` and is disabled unless the service `runs`. With `delete`, a model that is
+/// there gets a button that dispatches `TEXT_MODEL_DELETE` with it. `slot` keeps the element ids
+/// of several rows apart.
+fn state_row(
+    row: Div,
+    view: ModelView,
+    runs: bool,
+    slot: usize,
+    args: serde_json::Value,
+    delete: Option<serde_json::Value>,
+    cx: &App,
+) -> Div {
     let mut row = row.min_h_6().gap_2().items_center();
     if let Some(fraction) = view.fraction {
         row = row.child(
-            Progress::new("dictation-model-progress")
+            Progress::new(("dictation-model-progress", slot))
                 .w_20()
                 .value(fraction * 100.0),
         );
@@ -468,7 +528,7 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
     };
     let detail = view.detail.filter(|detail| !detail.trim().is_empty());
     let mut text = text
-        .id("dictation-model-text")
+        .id(("dictation-model-text", slot))
         .when(view.shortens || detail.is_some(), |text| {
             let full = match &detail {
                 Some(detail) => format!("{}\n{detail}", view.text),
@@ -488,16 +548,151 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
     }
     row = row.child(text);
     if let Some((label, command)) = view.button {
-        let button = Button::new("dictation-model-action")
+        let button = Button::new(("dictation-model-action", slot))
             .label(label)
             .small()
-            .disabled(state.is_none());
+            .flex_none()
+            .disabled(!runs);
         let button = if alerted { button.primary() } else { button };
         row = row.child(button.on_click(move |_, _, cx| {
-            host::dispatch(Command::new(command, json!({})), cx);
+            host::dispatch(Command::new(command, args.clone()), cx);
         }));
+    } else if let Some(args) = delete {
+        row = row.child(
+            icon_button(
+                ("dictation-text-model-delete", slot),
+                Lucide::Trash,
+                t!("settings.dictation.text_model_delete"),
+            )
+            .flex_none()
+            .disabled(!runs)
+            .on_click(move |_, _, cx| {
+                host::dispatch(Command::new(TEXT_MODEL_DELETE, args.clone()), cx);
+            }),
+        );
     }
     row
+}
+
+/// What the text model advice says for a machine with `memory` bytes when `chosen` is chosen,
+/// and the model it offers to switch to.
+fn text_advice(memory: u64, chosen: ModelKind) -> (String, Option<ModelKind>) {
+    let advised = text_model::advised(memory);
+    let large = ModelKind::Gemma4_12b;
+    let better = text_model::offered(large, Some(memory));
+    if chosen == large && better {
+        return (t!("settings.dictation.text_model_advice_large"), None);
+    }
+    if chosen == advised {
+        let text = if better {
+            t!(
+                "settings.dictation.text_model_advice_better",
+                model = text_model(large).name
+            )
+        } else {
+            t!("settings.dictation.model_advice_fits")
+        };
+        return (text, None);
+    }
+    (
+        t!(
+            "settings.dictation.model_advice_switch",
+            model = text_model(advised).name
+        ),
+        Some(advised),
+    )
+}
+
+/// The text model group: the choice, one row per model the machine is offered, the advice for
+/// a machine with `memory` bytes (none when unknown) and how long the model stays in memory.
+fn text_model_group(current: &DictationSettings, memory: Option<u64>) -> Group {
+    let offered: Vec<&'static TextModel> = TEXT_MODELS
+        .iter()
+        .filter(|model| text_model::offered(model.kind, memory))
+        .collect();
+    let options = offered
+        .iter()
+        .map(|model| (SharedString::from(model.kind.id()), model.name.into()))
+        .collect();
+    let choice = Control::words("dictation.text_model", options, |cx| {
+        SharedString::from(dictation_settings(cx).text_model().id())
+    });
+    let keep_options = Keep::ALL
+        .into_iter()
+        .map(|keep| {
+            (
+                SharedString::from(keep.as_config()),
+                keep_label(keep).into(),
+            )
+        })
+        .collect();
+    let keep = Control::words("dictation.text_model_keep", keep_options, |cx| {
+        SharedString::from(dictation_settings(cx).text_model_keep().as_config())
+    });
+    let mut group = Group::new()
+        .title(Text::Key(key!("settings.dictation.text_model_group")))
+        .row(
+            Row::new(Text::SettingLabel("dictation.text_model"), choice)
+                .description(Text::Key(key!("settings.dictation.text_model_description"))),
+        );
+    if let Some(memory) = memory {
+        let (text, switch) = text_advice(memory, current.text_model());
+        group = group.row(Row::new(
+            Text::Key(key!("settings.dictation.text_model_advice")),
+            Control::custom("dictation_text_model_advice", move |_, _, cx| {
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text.clone()),
+                    )
+                    .when_some(switch, |line, kind| {
+                        line.child(
+                            Button::new("dictation-text-model-advice")
+                                .label(t!("settings.dictation.model_advice_use"))
+                                .small()
+                                .flex_none()
+                                .on_click(move |_, _, cx| {
+                                    host::store("dictation.text_model", json!(kind.id()), cx)
+                                }),
+                        )
+                    })
+                    .into_any_element()
+            }),
+        ));
+    }
+    for (i, model) in offered.into_iter().enumerate() {
+        let kind = model.kind;
+        let label = format!(
+            "{} · {}",
+            model.name,
+            toolcrab_ui::i18n::bytes(model.file.bytes)
+        );
+        group = group.row(Row::new(
+            Text::Plain(label),
+            Control::custom("dictation_text_model_state", move |_, _, cx| {
+                text_model_state(kind, i + 1, cx).into_any_element()
+            }),
+        ));
+    }
+    group.row(
+        Row::new(Text::SettingLabel("dictation.text_model_keep"), keep).description(Text::Key(
+            key!("settings.dictation.text_model_keep_description"),
+        )),
+    )
+}
+
+fn keep_label(keep: Keep) -> String {
+    match keep {
+        Keep::AtOnce => t!("settings.dictation.text_model_keep_at_once"),
+        Keep::FiveMinutes => t!("settings.dictation.text_model_keep_five_minutes"),
+        Keep::WhileRunning => t!("settings.dictation.text_model_keep_while_running"),
+    }
 }
 
 fn place_label(place: PanelPlace) -> String {
@@ -588,11 +783,14 @@ fn days_label(days: AudioDays) -> String {
 /// The model and its file first, as nothing works without them; then the languages, the
 /// language of unclear speech, the replacements of heard words, the hotkey, the delivery, the panel's place and the audio kept.
 /// `others`: the downloaded models but the chosen one (`logic::removable`); `capabilities`: the
-/// session's, or all of them for the golden file.
+/// session's, or all of them for the golden file; `memory`: the machine's in bytes as the
+/// service has it, `None` while unknown (also for the golden file). The text model follows the
+/// speech model.
 fn page_groups(
     settings: &Settings,
     capabilities: &Capabilities,
     others: &[&'static str],
+    memory: Option<u64>,
 ) -> Vec<Group> {
     let section = settings.section::<DictationSettings>(ID);
     let current = section.as_ref().cloned().unwrap_or_default();
@@ -772,6 +970,7 @@ fn page_groups(
     }
     vec![
         model,
+        text_model_group(&current, memory),
         languages,
         Group::new()
             .row(
@@ -1000,7 +1199,7 @@ mod tests {
     #[test]
     fn the_other_models_row_shows_only_with_another_model_on_the_disk() {
         let kinds = |others: &[&'static str]| -> Vec<String> {
-            page_groups(&Settings::default(), &Capabilities::ALL, others)[0]
+            page_groups(&Settings::default(), &Capabilities::ALL, others, None)[0]
                 .rows
                 .iter()
                 .map(|row| row.describe()["control"]["custom"].to_string())
@@ -1018,6 +1217,139 @@ mod tests {
             ["null".to_string(), state, others],
             "one row for all"
         );
+    }
+
+    /// The rows of the text model group for a machine with `memory`: the setting or the custom
+    /// kind of each, and the plain label of a model row.
+    fn text_rows(settings: &Settings, memory: Option<u64>) -> Vec<String> {
+        let groups = page_groups(settings, &Capabilities::ALL, &[], memory);
+        let group = &groups[1];
+        assert_eq!(
+            group.title,
+            Some(Text::Key("settings.dictation.text_model_group"))
+        );
+        group
+            .rows
+            .iter()
+            .map(|row| match (row.setting(), &row.label) {
+                (Some(setting), _) => setting.to_string(),
+                (None, Text::Plain(label)) => label.split(" · ").next().unwrap().to_string(),
+                (None, _) => row.describe()["control"]["custom"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            })
+            .collect()
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn the_text_model_group_offers_what_the_machine_can_use() {
+        let settings = Settings::default();
+        let choice = "dictation.text_model".to_string();
+        let keep = "dictation.text_model_keep".to_string();
+        let advice = "dictation_text_model_advice".to_string();
+        let (e2b, e4b, b12) = (
+            "Gemma 4 E2B".to_string(),
+            "Gemma 4 E4B".to_string(),
+            "Gemma 4 12B".to_string(),
+        );
+        assert_eq!(
+            text_rows(&settings, None),
+            [choice.clone(), e2b.clone(), e4b.clone(), keep.clone()],
+            "unknown memory: no advice, no 12B"
+        );
+        for memory in [0, 8 * GIB, 16 * GIB - 1] {
+            assert_eq!(
+                text_rows(&settings, Some(memory)),
+                [
+                    choice.clone(),
+                    advice.clone(),
+                    e2b.clone(),
+                    e4b.clone(),
+                    keep.clone()
+                ],
+                "{memory}"
+            );
+        }
+        assert_eq!(
+            text_rows(&settings, Some(16 * GIB)),
+            [choice, advice, e2b, e4b, b12, keep]
+        );
+        let options = |memory| match &page_groups(&settings, &Capabilities::ALL, &[], memory)[1]
+            .rows[0]
+            .control
+        {
+            Control::Dropdown { options, .. } => options.len(),
+            _ => panic!("the choice is a dropdown"),
+        };
+        assert_eq!(options(Some(16 * GIB - 1)), 2);
+        assert_eq!(options(Some(16 * GIB)), 3);
+    }
+
+    #[test]
+    fn the_text_model_advice_follows_the_memory_and_the_choice() {
+        let (e2b, e4b, b12) = (
+            ModelKind::Gemma4E2b,
+            ModelKind::Gemma4E4b,
+            ModelKind::Gemma4_12b,
+        );
+        let switch = |name: &str| format!("Recommended for this computer: {name}");
+        assert_eq!(
+            text_advice(8 * GIB - 1, e4b),
+            (switch("Gemma 4 E2B"), Some(e2b))
+        );
+        assert_eq!(
+            text_advice(8 * GIB - 1, e2b),
+            ("Recommended for this computer".into(), None)
+        );
+        assert_eq!(
+            text_advice(8 * GIB, e4b),
+            ("Recommended for this computer".into(), None)
+        );
+        assert_eq!(
+            text_advice(8 * GIB, e2b),
+            (switch("Gemma 4 E4B"), Some(e4b))
+        );
+        assert_eq!(
+            text_advice(16 * GIB - 1, b12),
+            (switch("Gemma 4 E4B"), Some(e4b)),
+            "a 12B it is not offered"
+        );
+        let (better, none) = text_advice(16 * GIB, e4b);
+        assert!(better.contains("Gemma 4 12B") && better.contains("writes better"));
+        assert_eq!(none, None);
+        assert_eq!(
+            text_advice(16 * GIB, b12),
+            ("Writes best, and uses the most memory".into(), None)
+        );
+        assert_eq!(
+            text_advice(64 * GIB, e2b),
+            (switch("Gemma 4 E4B"), Some(e4b))
+        );
+    }
+
+    #[test]
+    fn a_text_model_row_uses_the_text_model_commands() {
+        let view = |state| {
+            model_view_with(&state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL)
+                .button
+                .map(|(_, command)| command)
+        };
+        assert_eq!(view(ModelState::Missing), Some(TEXT_MODEL_DOWNLOAD));
+        assert_eq!(
+            view(ModelState::Downloading { done: 1, total: 10 }),
+            Some(TEXT_MODEL_CANCEL)
+        );
+        assert_eq!(
+            view(ModelState::Failed(DownloadFailure {
+                cause: FailureCause::Network,
+                detail: String::new(),
+            })),
+            Some(TEXT_MODEL_DOWNLOAD)
+        );
+        assert_eq!(view(ModelState::Ready), None, "Delete takes its place");
     }
 
     #[test]
@@ -1403,6 +1735,10 @@ mod tests {
             [
                 Some("dictation.model"),
                 None,
+                Some("dictation.text_model"),
+                None,
+                None,
+                Some("dictation.text_model_keep"),
                 Some("dictation.languages"),
                 Some("dictation.fallback_language"),
                 Some("dictation.language_hint"),

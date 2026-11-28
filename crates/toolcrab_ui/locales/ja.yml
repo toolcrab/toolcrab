@@ -219,6 +219,10 @@ settings:
         label: "グローバルホットキー"
       builtin_replacements:
         label: "製品名を正しく書く"
+      text_model:
+        label: "テキストモデル"
+      text_model_keep:
+        label: "テキストモデルをメモリに保持"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -472,6 +476,17 @@ settings:
     replacement_add: "追加"
     replacement_remove: "この置き換えを削除"
     replacement_builtin_description: "Claude Code、GitHub、ChatGPT などの名前は、音声モデルが違って聞き取っても通常の表記で書かれます。自分で追加した置き換えが優先されます。"
+    text_model_group: "テキストモデル"
+    text_model_description: "口述したテキストをこのコンピュータ上で書き直します。インターネットは不要です。ダウンロードは一度だけです。"
+    text_model_advice: "このコンピュータには"
+    text_model_in_memory: "ダウンロード済み · メモリ上"
+    text_model_delete: "ファイルを削除してディスク容量を空けます。もう一度ダウンロードできます"
+    text_model_advice_large: "最も上手に書けますが、メモリを最も多く使います"
+    text_model_advice_better: "このコンピュータにおすすめ。%{model} はより上手に書けますが、メモリを多く使い、遅くなります"
+    text_model_keep_description: "テキストを書き直した後、モデルをメモリに置いておく時間です。読み込み直すには 1〜2 秒かかります。"
+    text_model_keep_at_once: "すぐに解放"
+    text_model_keep_five_minutes: "5 分"
+    text_model_keep_while_running: "アプリの実行中"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"

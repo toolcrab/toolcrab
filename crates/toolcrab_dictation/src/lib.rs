@@ -1,7 +1,7 @@
 //! Dictation: speech recorded from the microphone, turned into text on this machine and copied
 //! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
 //! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
-//! `<app data>/models/`, which is kept out of backups. `service` holds the logic and must not
+//! `<app data>/models/` and the text models in its `text/`, which is kept out of backups. `service` holds the logic and must not
 //! import gpui; `ui` holds what the app shows (no section yet: the hotkey, the tray mark and the
 //! settings page).
 
@@ -29,9 +29,10 @@ use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
 use service::review::{AfterStop, ReviewHotkey};
+use service::text_model::{DEFAULT_TEXT_MODEL, TEXT_MODELS};
 use service::{
-    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
-    SystemOutlet, WhisperEngines,
+    CpalMicrophone, CpalSpeaker, Deps, DictationHandle, Holder, HttpFetch, Keep, KeepAwake,
+    ModelKind, SystemClock, SystemOutlet, WhisperEngines,
 };
 use ui::panel::PanelPlace;
 
@@ -80,6 +81,10 @@ pub struct DictationSettings {
     pub voice_commands: bool,
     /// The built-in replacements apply (`service::builtin`) beside the user's own.
     pub builtin_replacements: bool,
+    /// A `toolcrab_llm::ModelKind` id: the text model of the text actions.
+    pub text_model: String,
+    /// A `service::Keep` word: how long the text model stays in memory.
+    pub text_model_keep: String,
 }
 
 impl Default for DictationSettings {
@@ -100,6 +105,8 @@ impl Default for DictationSettings {
             language_hint: true,
             voice_commands: true,
             builtin_replacements: true,
+            text_model: DEFAULT_TEXT_MODEL.id().into(),
+            text_model_keep: Keep::default().as_config().into(),
         }
     }
 }
@@ -158,6 +165,16 @@ impl DictationSettings {
     /// What the hotkey does in review; the default for an unknown word.
     pub fn review_hotkey(&self) -> ReviewHotkey {
         ReviewHotkey::from_config(&self.review_hotkey).unwrap_or_default()
+    }
+
+    /// The text model; the default for an unknown id.
+    pub fn text_model(&self) -> ModelKind {
+        ModelKind::from_id(&self.text_model).unwrap_or(DEFAULT_TEXT_MODEL)
+    }
+
+    /// How long the text model stays in memory; the default for an unknown word.
+    pub fn text_model_keep(&self) -> Keep {
+        Keep::from_config(&self.text_model_keep).unwrap_or_default()
     }
 
     /// Where the recording panel opens; the default for an unknown word.
@@ -303,6 +320,24 @@ pub fn settings() -> Vec<SettingSpec> {
              spelling, beside your own replacements, which win. Each can be switched off with \
              dictation.replacement_builtin.",
         ),
+        spec(
+            "text_model",
+            "Text model",
+            Kind::Enum(TEXT_MODELS.iter().map(|model| model.kind.id()).collect()),
+            json!(defaults.text_model),
+            "The model on this computer that rewrites dictated text; it is downloaded once. \
+             gemma-4-e2b is the lightest, gemma-4-e4b suits 8 GB of memory and more, gemma-4-12b \
+             writes better and needs 16 GB.",
+        ),
+        spec(
+            "text_model_keep",
+            "Keep the text model in memory",
+            Kind::Enum(Keep::ALL.map(Keep::as_config).to_vec()),
+            json!(defaults.text_model_keep),
+            "How long the text model stays in memory after it answers: at_once (unloaded after \
+             each answer), five_minutes (after five minutes without one) or while_running (until \
+             the app quits). Loading it again takes a second or two.",
+        ),
     ]
 }
 
@@ -444,7 +479,10 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
     let data = toolcrab_platform::app_dirs()?.data;
     let models = data.join("models");
     keep_out_of_backups(&models);
+    let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
     Ok(Deps {
+        text: Holder::start(toolcrab_llm::llama::Llama, clock.clone())?,
+        memory: toolcrab_platform::machine_facts().memory,
         root: data.join(ID),
         models,
         microphone: Box::new(CpalMicrophone),
@@ -452,7 +490,7 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
         engines: Box::new(WhisperEngines),
         fetch: Arc::new(HttpFetch(UreqHttp::new())),
         outlet: Box::new(SystemOutlet::new()?),
-        clock: Arc::new(SystemClock),
+        clock,
         random: Box::new(service::random_part),
         glances: Box::new(notifier),
         keep_awake: Box::new(SystemAwake::default()),
@@ -866,6 +904,35 @@ impl Feature for DictationFeature {
                     answer(result.map(|(done, a)| json!({ done: action_answer(&a) })))
                 })
             }
+            TEXT_MODEL_DOWNLOAD | TEXT_MODEL_DELETE => {
+                let kind = commands::text_kind(&id)
+                    .map_err(|reason| anyhow!(reason))?
+                    .unwrap_or_else(|| handle.snapshot().text_model.chosen);
+                if command.name == TEXT_MODEL_DOWNLOAD {
+                    calls.submit(move || {
+                        answer(
+                            handle
+                                .text_model_download(kind)
+                                .map(|()| json!({ "id": kind.id(), "downloading": true })),
+                        )
+                    })
+                } else {
+                    calls.submit(move || {
+                        answer(
+                            handle
+                                .text_model_delete(kind)
+                                .map(|deleted| json!({ "id": kind.id(), "deleted": deleted })),
+                        )
+                    })
+                }
+            }
+            TEXT_MODEL_CANCEL => calls.submit(move || {
+                answer(
+                    handle
+                        .text_model_cancel()
+                        .map(|()| json!({ "cancelled": true })),
+                )
+            }),
             other => bail!("unknown command `{other}`"),
         };
         Ok(poll(number))
@@ -1437,6 +1504,42 @@ mod feature_tests {
         assert_eq!(stopped.code, ErrorCode::FeatureNotRunning);
     }
 
+    #[test]
+    fn the_text_model_commands_take_an_id_or_the_chosen_model() {
+        let rig = Rc::new(rig("feature-text-model"));
+        let mut registry = feature(&rig, granted, || false);
+        let unknown = run(&mut registry, TEXT_MODEL_DOWNLOAD, json!({ "id": "gpt" })).unwrap_err();
+        assert!(
+            unknown.message.contains("No text model `gpt`")
+                && unknown.message.contains("gemma-4-e2b"),
+            "{}",
+            unknown.message
+        );
+        let deleted = call(
+            &mut registry,
+            TEXT_MODEL_DELETE,
+            json!({ "id": "gemma-4-12b" }),
+        );
+        assert_eq!(
+            deleted.unwrap(),
+            json!({ "id": "gemma-4-12b", "deleted": false })
+        );
+        let chosen = call(&mut registry, TEXT_MODEL_DOWNLOAD, json!({})).unwrap();
+        assert_eq!(chosen, json!({ "id": "gemma-4-e4b", "downloading": true }));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while run(&mut registry, STATUS, json!({})).unwrap()["text_model"]["models"][1]["state"]
+            != "ready"
+        {
+            assert!(std::time::Instant::now() < deadline, "the download");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            call(&mut registry, TEXT_MODEL_CANCEL, json!({})).unwrap(),
+            json!({ "cancelled": true })
+        );
+        registry.sync(&|_| false);
+    }
+
     static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
     fn count_request() -> bool {
@@ -1671,8 +1774,12 @@ mod tests {
             panel_place: "top".into(),
             after_stop: "later".into(),
             review_hotkey: "send".into(),
+            text_model: "gemma-3".into(),
+            text_model_keep: "".into(),
             ..DictationSettings::default()
         };
+        assert_eq!(settings.text_model(), ModelKind::Gemma4E4b);
+        assert_eq!(settings.text_model_keep(), Keep::FiveMinutes);
         assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
         assert_eq!(settings.after_stop(), AfterStop::Paste);
         assert_eq!(settings.review_hotkey(), ReviewHotkey::Paste);
@@ -1690,7 +1797,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 15);
+        assert_eq!(specs.len(), 17);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1715,6 +1822,15 @@ mod tests {
             assert!(ok("model", json!(model.id)));
         }
         assert!(!ok("model", json!("silero-v5.1.2")), "the VAD is no choice");
+        for kind in ModelKind::ALL {
+            assert!(ok("text_model", json!(kind.id())));
+        }
+        assert!(!ok("text_model", json!("gemma-4-E4B")), "ids match exactly");
+        assert!(!ok("text_model", json!(MODELS[0].id)), "no speech model");
+        for keep in ["at_once", "five_minutes", "while_running"] {
+            assert!(ok("text_model_keep", json!(keep)));
+        }
+        assert!(!ok("text_model_keep", json!("forever")));
         for days in ["1", "7", "30", "forever"] {
             assert!(ok("audio_days", json!(days)));
         }

@@ -1111,7 +1111,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            57,
+            60,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1342,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (99, 100));
+        assert_eq!((off.len(), on.len()), (102, 103));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1435,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            99
+            102
         );
     }
 
@@ -1665,6 +1665,9 @@ mod tests {
                 "dictation_model_download",
                 "dictation_model_cancel",
                 "dictation_model_delete",
+                "dictation_text_model_download",
+                "dictation_text_model_cancel",
+                "dictation_text_model_delete",
                 "dictation_tags",
                 "dictation_tag_add",
                 "dictation_tag_remove",
@@ -2201,7 +2204,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 100] = {
+    const EFFECTS: [(&str, Effect); 103] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2258,6 +2261,9 @@ mod tests {
             ("dictation_model_download", Changes),
             ("dictation_model_cancel", Changes),
             ("dictation_model_delete", Destructive),
+            ("dictation_text_model_download", Changes),
+            ("dictation_text_model_cancel", Changes),
+            ("dictation_text_model_delete", Destructive),
             ("dictation_tags", ReadOnly),
             ("dictation_tag_add", Idempotent),
             ("dictation_tag_remove", Idempotent),
@@ -2308,11 +2314,12 @@ mod tests {
     };
 
     /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
-    /// dictation downloads its speech model.
-    const OPEN_WORLD: [&str; 3] = [
+    /// dictation downloads its speech and text models.
+    const OPEN_WORLD: [&str; 4] = [
         "homebrew_outdated",
         "homebrew_refresh",
         "dictation_model_download",
+        "dictation_text_model_download",
     ];
 
     #[test]

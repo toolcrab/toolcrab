@@ -231,6 +231,10 @@ settings:
         label: "Scorciatoia globale"
       builtin_replacements:
         label: "Scrivere correttamente i nomi dei prodotti"
+      text_model:
+        label: "Modello di testo"
+      text_model_keep:
+        label: "Tieni il modello di testo in memoria"
     timer:
       sound:
         label: "Suono alla fine"
@@ -486,6 +490,17 @@ settings:
     replacement_add: "Aggiungi"
     replacement_remove: "Togli questa sostituzione"
     replacement_builtin_description: "Nomi come Claude Code, GitHub o ChatGPT vengono scritti nel modo consueto anche quando il modello vocale li sente diversamente. Le tue sostituzioni hanno la precedenza."
+    text_model_group: "Modello di testo"
+    text_model_description: "Riscrive il testo dettato su questo computer, senza internet. Si scarica una volta sola."
+    text_model_advice: "Per questo computer"
+    text_model_in_memory: "Scaricato · in memoria"
+    text_model_delete: "Elimina il file per liberare spazio su disco. Si può scaricare di nuovo"
+    text_model_advice_large: "Scrive meglio e usa più memoria"
+    text_model_advice_better: "Consigliato per questo computer. %{model} scrive meglio, ma usa più memoria ed è più lento"
+    text_model_keep_description: "Per quanto tempo il modello resta in memoria dopo aver riscritto un testo. Ricaricarlo richiede un secondo o due."
+    text_model_keep_at_once: "Scarica subito dalla memoria"
+    text_model_keep_five_minutes: "5 minuti"
+    text_model_keep_while_running: "Finché l’app è aperta"
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.

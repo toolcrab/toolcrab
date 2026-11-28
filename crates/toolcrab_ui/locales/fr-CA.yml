@@ -231,6 +231,10 @@ settings:
         label: "Raccourci global"
       builtin_replacements:
         label: "Écrire correctement les noms de produits"
+      text_model:
+        label: "Modèle de texte"
+      text_model_keep:
+        label: "Garder le modèle de texte en mémoire"
     timer:
       sound:
         label: "Son à la fin"
@@ -486,6 +490,17 @@ settings:
     replacement_add: "Ajouter"
     replacement_remove: "Retirer ce remplacement"
     replacement_builtin_description: "Les noms comme Claude Code, GitHub ou ChatGPT s'écrivent de la façon habituelle, même si le modèle vocal les entend autrement. Vos propres remplacements ont priorité."
+    text_model_group: "Modèle de texte"
+    text_model_description: "Réécrit le texte dicté sur cet ordinateur, sans Internet. Il est téléchargé une seule fois."
+    text_model_advice: "Pour cet ordinateur"
+    text_model_in_memory: "Téléchargé · en mémoire"
+    text_model_delete: "Supprimer le fichier pour libérer de l’espace disque. Il peut être téléchargé à nouveau"
+    text_model_advice_large: "Écrit le mieux et utilise le plus de mémoire"
+    text_model_advice_better: "Recommandé pour cet ordinateur. %{model} écrit mieux, mais utilise plus de mémoire et est plus lent"
+    text_model_keep_description: "Combien de temps le modèle reste en mémoire après avoir réécrit un texte. Le recharger prend une seconde ou deux."
+    text_model_keep_at_once: "Libérer tout de suite"
+    text_model_keep_five_minutes: "5 minutes"
+    text_model_keep_while_running: "Tant que l’app est ouverte"
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes; le bouton de la barre rapide démarre cette durée quand aucune minuterie n’est en cours."

@@ -231,6 +231,10 @@ settings:
         label: "Atalho global"
       builtin_replacements:
         label: "Escrever nomes de produtos corretamente"
+      text_model:
+        label: "Modelo de texto"
+      text_model_keep:
+        label: "Manter o modelo de texto na memória"
     timer:
       sound:
         label: "Som no final"
@@ -486,6 +490,17 @@ settings:
     replacement_add: "Adicionar"
     replacement_remove: "Remover esta substituição"
     replacement_builtin_description: "Nomes como Claude Code, GitHub ou ChatGPT são escritos do jeito usual mesmo quando o modelo de fala os ouve de outra forma. Suas próprias substituições têm prioridade."
+    text_model_group: "Modelo de texto"
+    text_model_description: "Reescreve o texto ditado neste computador, sem internet. É baixado uma única vez."
+    text_model_advice: "Para este computador"
+    text_model_in_memory: "Baixado · na memória"
+    text_model_delete: "Apague o arquivo para liberar espaço em disco. Ele pode ser baixado de novo"
+    text_model_advice_large: "Escreve melhor e usa mais memória"
+    text_model_advice_better: "Recomendado para este computador. %{model} escreve melhor, mas usa mais memória e é mais lento"
+    text_model_keep_description: "Quanto tempo o modelo fica na memória depois de reescrever um texto. Carregá-lo de novo leva um ou dois segundos."
+    text_model_keep_at_once: "Liberar na hora"
+    text_model_keep_five_minutes: "5 minutos"
+    text_model_keep_while_running: "Enquanto o app estiver aberto"
   timer:
     sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."

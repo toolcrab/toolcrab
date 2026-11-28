@@ -233,6 +233,10 @@ settings:
         label: "Global hotkey"
       builtin_replacements:
         label: "Write product names correctly"
+      text_model:
+        label: "Text model"
+      text_model_keep:
+        label: "Keep the text model in memory"
     timer:
       sound:
         label: "Sound at the end"
@@ -488,6 +492,17 @@ settings:
     replacement_add: "Add"
     replacement_remove: "Remove this replacement"
     replacement_builtin_description: "Names such as Claude Code, GitHub or ChatGPT are written the usual way even when the speech model hears them differently. Your own replacements win."
+    text_model_group: "Text model"
+    text_model_description: "Rewrites dictated text on this computer, without the internet. It is downloaded once."
+    text_model_advice: "For this computer"
+    text_model_in_memory: "Downloaded · in memory"
+    text_model_delete: "Delete the file to free disk space. It can be downloaded again"
+    text_model_advice_large: "Writes best, and uses the most memory"
+    text_model_advice_better: "Recommended for this computer. %{model} writes better, but uses more memory and is slower"
+    text_model_keep_description: "How long the model stays in memory after it rewrites a text. Loading it again takes a second or two."
+    text_model_keep_at_once: "Unload at once"
+    text_model_keep_five_minutes: "5 minutes"
+    text_model_keep_while_running: "While the app runs"
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.

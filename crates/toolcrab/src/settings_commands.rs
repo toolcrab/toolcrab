@@ -1478,6 +1478,20 @@ pub(crate) mod tests {
                         };
                         Some(settings.panel_place().as_config().into())
                     }
+                    "dictation.text_model" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            text_model: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.text_model().id().into())
+                    }
+                    "dictation.text_model_keep" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            text_model_keep: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.text_model_keep().as_config().into())
+                    }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");

@@ -18,11 +18,12 @@ use crate::service::actions::{self, ActionError};
 use crate::service::builtin;
 use crate::service::filter::{self, Filter};
 use crate::service::store::{civil_from_days, days_from_civil};
+use crate::service::text_model::text_model;
 use crate::service::voice;
 use crate::service::{
-    Action, Dictation, EntryError, Error, MicProblem, ModelRefusal, ModelState, NameError,
-    PhraseError, Refusal, Replacement, RewriteError, RewriterState, Snapshot, SpeakerProblem, Tag,
-    UserPhrase,
+    Action, Dictation, EntryError, Error, MicProblem, ModelKind, ModelRefusal, ModelState,
+    NameError, PhraseError, Refusal, Replacement, RewriteError, RewriterState, Snapshot,
+    SpeakerProblem, Tag, TextModels, UserPhrase,
 };
 
 pub const TOGGLE: &str = "dictation.toggle";
@@ -42,6 +43,10 @@ pub const PLAY_STOP: &str = "dictation.play_stop";
 pub const MODEL_DOWNLOAD: &str = "dictation.model_download";
 pub const MODEL_CANCEL: &str = "dictation.model_cancel";
 pub const MODEL_DELETE: &str = "dictation.model_delete";
+/// The text model's file (`service::text_model`); it is chosen by the setting `text_model`.
+pub const TEXT_MODEL_DOWNLOAD: &str = "dictation.text_model_download";
+pub const TEXT_MODEL_CANCEL: &str = "dictation.text_model_cancel";
+pub const TEXT_MODEL_DELETE: &str = "dictation.text_model_delete";
 pub const TAGS: &str = "dictation.tags";
 pub const TAG_ADD: &str = "dictation.tag_add";
 pub const TAG_REMOVE: &str = "dictation.tag_remove";
@@ -251,6 +256,49 @@ fn list_spec() -> CommandSpec {
 /// The ids of the catalog models, for the CLI and agents.
 fn model_ids() -> String {
     MODELS.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
+}
+
+/// The ids of the text models, for the CLI and agents.
+fn text_model_ids() -> String {
+    ModelKind::ALL.map(ModelKind::id).join(", ")
+}
+
+/// The text model `id` names; `None` for an empty one.
+pub fn text_kind(id: &str) -> Result<Option<ModelKind>, String> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    ModelKind::from_id(id)
+        .map(Some)
+        .ok_or_else(|| format!("No text model `{id}`; the ids are {}.", text_model_ids()))
+}
+
+fn text_model_download_spec() -> CommandSpec {
+    CommandSpec {
+        name: TEXT_MODEL_DOWNLOAD.into(),
+        description: "Download the file of a text model, the one that rewrites dictated text. It \
+                      resumes a stopped one; one text model downloads at a time, so another one's \
+                      download stops (and resumes later)."
+            .into(),
+        params: json!({
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "description": format!(
+                        "The model's id: {}. Without it, the chosen one (setting \
+                         dictation.text_model).",
+                        text_model_ids()
+                    ),
+                },
+            },
+            "x-positional": ["id"],
+        }),
+        effect: Effect::Changes,
+        rules: Default::default(),
+    }
+    .logs(LogArgs::All)
+    .reaching_out()
 }
 
 fn builtin_spec() -> CommandSpec {
@@ -540,6 +588,25 @@ pub fn specs() -> Vec<CommandSpec> {
                 &format!(
                     "The model's id, as dictation.status names the chosen one: {}.",
                     model_ids()
+                ),
+            )],
+        ),
+        text_model_download_spec(),
+        plain(
+            TEXT_MODEL_CANCEL,
+            "Stop the download of a text model; the next one resumes it.",
+            Effect::Changes,
+        ),
+        words_spec(
+            TEXT_MODEL_DELETE,
+            "Delete the downloaded file of a text model, the chosen one too. It is taken out of \
+             memory first and can be downloaded again; refused while it downloads.",
+            Effect::Destructive,
+            &[(
+                "id",
+                &format!(
+                    "The model's id, as dictation.status lists them: {}.",
+                    text_model_ids()
                 ),
             )],
         ),
@@ -1138,22 +1205,48 @@ fn mic_word(problem: &MicProblem) -> Value {
     }
 }
 
-/// `status`: what records for how long, the model, the microphone and how many dictations.
-pub fn status(snapshot: &Snapshot, elapsed: Option<Duration>) -> Value {
-    let model = match &snapshot.model {
+fn model_state_word(state: &ModelState) -> Value {
+    match state {
         ModelState::Missing => json!({ "state": "missing" }),
         ModelState::Downloading { done, total } => {
             json!({ "state": "downloading", "done_bytes": done, "total_bytes": total })
         }
         ModelState::Ready => json!({ "state": "ready" }),
         ModelState::Failed(why) => json!({ "state": "failed", "reason": why.detail }),
-    };
-    let mut model = model;
+    }
+}
+
+/// The `text_model` part of `status`: the chosen and the advised model, and each model's file
+/// and whether it is in memory.
+fn text_model_status(text: &TextModels) -> Value {
+    let models: Vec<Value> = text
+        .models
+        .iter()
+        .map(|model| {
+            let mut word = model_state_word(&model.state);
+            word["id"] = json!(model.kind.id());
+            word["bytes"] = json!(text_model(model.kind).file.bytes);
+            word["in_memory"] = json!(text.loaded == Some(model.kind));
+            word
+        })
+        .collect();
+    json!({
+        "chosen": text.chosen.id(),
+        "advised": text.advised.map(ModelKind::id),
+        "models": models,
+    })
+}
+
+/// `status`: what records for how long, the speech and the text model, the microphone and how
+/// many dictations.
+pub fn status(snapshot: &Snapshot, elapsed: Option<Duration>) -> Value {
+    let mut model = model_state_word(&snapshot.model);
     model["id"] = json!(snapshot.model_id);
     json!({
         "recording": snapshot.recording,
         "recording_seconds": elapsed.map(|elapsed| elapsed.as_secs()),
         "model": model,
+        "text_model": text_model_status(&snapshot.text_model),
         "microphone": snapshot.mic.as_ref().map(mic_word),
         "dictations": snapshot.dictations.len(),
         "loaded": snapshot.loaded,
@@ -1202,7 +1295,7 @@ pub fn reason(error: &Error) -> String {
             "That is the chosen speech model; choose another one first.".into()
         }
         Error::Model(ModelRefusal::Downloading) => {
-            "That speech model is downloading; cancel the download first.".into()
+            "That model is downloading; cancel the download first.".into()
         }
         Error::NoText => "The dictation has no text (yet).".into(),
         Error::Mic(MicProblem::NoDevice) => {
@@ -1288,6 +1381,9 @@ mod tests {
             (MODEL_DOWNLOAD, Effect::Changes, false, false, true),
             (MODEL_CANCEL, Effect::Changes, false, false, false),
             (MODEL_DELETE, Effect::Destructive, false, false, false),
+            (TEXT_MODEL_DOWNLOAD, Effect::Changes, false, false, true),
+            (TEXT_MODEL_CANCEL, Effect::Changes, false, false, false),
+            (TEXT_MODEL_DELETE, Effect::Destructive, false, false, false),
             (TAGS, Effect::ReadOnly, false, false, false),
             (TAG_ADD, Effect::Idempotent, false, false, false),
             (TAG_REMOVE, Effect::Idempotent, false, false, false),

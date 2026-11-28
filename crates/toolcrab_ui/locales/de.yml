@@ -225,6 +225,10 @@ settings:
         label: "Globales Tastenkürzel"
       builtin_replacements:
         label: "Produktnamen richtig schreiben"
+      text_model:
+        label: "Textmodell"
+      text_model_keep:
+        label: "Textmodell im Speicher behalten"
     timer:
       sound:
         label: "Ton am Ende"
@@ -479,6 +483,17 @@ settings:
     replacement_add: "Hinzufügen"
     replacement_remove: "Diese Ersetzung entfernen"
     replacement_builtin_description: "Namen wie Claude Code, GitHub oder ChatGPT werden wie üblich geschrieben, auch wenn das Sprachmodell sie anders hört. Deine eigenen Ersetzungen haben Vorrang."
+    text_model_group: "Textmodell"
+    text_model_description: "Überarbeitet diktierten Text auf diesem Computer, ohne Internet. Es wird einmal heruntergeladen."
+    text_model_advice: "Für diesen Computer"
+    text_model_in_memory: "Heruntergeladen · im Speicher"
+    text_model_delete: "Datei löschen, um Speicherplatz freizugeben. Sie kann erneut heruntergeladen werden"
+    text_model_advice_large: "Schreibt am besten und braucht den meisten Arbeitsspeicher"
+    text_model_advice_better: "Empfohlen für diesen Computer. %{model} schreibt besser, braucht aber mehr Arbeitsspeicher und ist langsamer"
+    text_model_keep_description: "Wie lange das Modell nach dem Überarbeiten eines Textes im Speicher bleibt. Erneutes Laden dauert ein bis zwei Sekunden."
+    text_model_keep_at_once: "Sofort entladen"
+    text_model_keep_five_minutes: "5 Minuten"
+    text_model_keep_while_running: "Solange die App läuft"
   timer:
     sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."

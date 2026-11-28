@@ -18,6 +18,7 @@ toolcrab_core = { path = "crates/toolcrab_core" }
 toolcrab_dictation = { path = "crates/toolcrab_dictation" }
 toolcrab_homebrew = { path = "crates/toolcrab_homebrew" }
 toolcrab_ipc = { path = "crates/toolcrab_ipc" }
+toolcrab_llm = { path = "crates/toolcrab_llm" }
 toolcrab_monitor = { path = "crates/toolcrab_monitor" }
 toolcrab_platform = { path = "crates/toolcrab_platform" }
 toolcrab_processes = { path = "crates/toolcrab_processes" }

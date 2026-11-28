@@ -491,11 +491,13 @@ pub(crate) struct Rig {
     awake: FakeAwake,
     randoms: Arc<Mutex<VecDeque<u16>>>,
     pub(crate) rewrite: Arc<rewrite::fake::Script>,
+    pub(crate) text: Arc<Holder<toolcrab_llm::fake::FakeEngine>>,
 }
 
 pub(crate) fn rig(name: &str) -> Rig {
     let clock = Arc::new(FakeClock::default());
     clock.now.store(T0, Ordering::SeqCst);
+    let text_clock: Arc<dyn Clock> = clock.clone();
     let engines = Arc::new(EngineState {
         steady: clock.steady.clone(),
         ..EngineState::default()
@@ -513,6 +515,11 @@ pub(crate) fn rig(name: &str) -> Rig {
         awake: FakeAwake::default(),
         randoms: Arc::default(),
         rewrite: Arc::default(),
+        text: Holder::start(
+            toolcrab_llm::fake::FakeEngine::new(Arc::new(toolcrab_llm::fake::RealClock)),
+            text_clock,
+        )
+        .unwrap(),
     }
 }
 
@@ -574,6 +581,8 @@ impl Rig {
                 script: self.rewrite.clone(),
                 clock: self.clock.clone(),
             }),
+            text: self.text.clone(),
+            memory: Some(16 << 30),
         }
     }
 
@@ -3205,6 +3214,7 @@ mod builtin;
 mod probe;
 mod review;
 mod text_actions;
+mod text_model;
 
 #[test]
 fn replacements_apply_to_the_next_chunk_and_the_saved_text_stays() {

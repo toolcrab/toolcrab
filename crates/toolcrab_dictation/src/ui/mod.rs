@@ -28,7 +28,7 @@ use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
     Dictation, MicProblem, ModelState, Playing, Probe, Replacement, SpeakerProblem, TagUse,
-    UserPhrase,
+    TextModels, UserPhrase,
 };
 
 /// The least time between two updates of the model: a download reports every megabyte.
@@ -112,14 +112,25 @@ pub struct ModelView {
     pub detail: Option<String>,
 }
 
-/// The row of a model of `size` bytes in `state`. Progress past the total counts as the total.
+/// The row of the speech model of `size` bytes in `state`. Progress past the total counts as the
+/// total.
 pub fn model_view(state: &ModelState, size: u64) -> ModelView {
+    model_view_with(state, size, MODEL_DOWNLOAD, MODEL_CANCEL)
+}
+
+/// `model_view` whose buttons dispatch `download` (also to try again) and `cancel`.
+pub fn model_view_with(
+    state: &ModelState,
+    size: u64,
+    download: &'static str,
+    cancel: &'static str,
+) -> ModelView {
     let button = |key: &str, command| Some((t!(key), command));
     match state {
         ModelState::Missing => ModelView {
             text: t!("settings.dictation.model_missing", size = bytes(size)),
             fraction: None,
-            button: button(key!("settings.dictation.model_download"), MODEL_DOWNLOAD),
+            button: button(key!("settings.dictation.model_download"), download),
             alert: Some(Severity::Warning),
             shortens: false,
             detail: None,
@@ -139,7 +150,7 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
             ModelView {
                 text: format!("{} · {progress}", percent((fraction * 100.0).floor())),
                 fraction: Some(fraction as f32),
-                button: button(key!("settings.dictation.model_cancel"), MODEL_CANCEL),
+                button: button(key!("settings.dictation.model_cancel"), cancel),
                 alert: None,
                 shortens: false,
                 detail: None,
@@ -159,7 +170,7 @@ pub fn model_view(state: &ModelState, size: u64) -> ModelView {
                 reason = contract::failure_reason(why)
             ),
             fraction: None,
-            button: button(key!("settings.dictation.model_retry"), MODEL_DOWNLOAD),
+            button: button(key!("settings.dictation.model_retry"), download),
             alert: Some(Severity::Error),
             shortens: true,
             detail: Some(why.detail.clone()),
@@ -209,6 +220,8 @@ pub struct DictationModel {
     pub voice_phrases: Rc<Vec<UserPhrase>>,
     /// `Snapshot::downloaded`.
     pub downloaded: Vec<&'static str>,
+    /// `Snapshot::text_model`; `None` while the service does not run.
+    pub text_model: Option<TextModels>,
     /// `Snapshot::probe`.
     pub probe: Option<Probe>,
 }
@@ -244,6 +257,7 @@ impl DictationModel {
                 builtin_on: false,
                 voice_phrases: Rc::default(),
                 downloaded: Vec::new(),
+                text_model: None,
                 probe: None,
             };
             model.follow(&shared);
@@ -350,6 +364,11 @@ impl DictationModel {
         }
         if self.downloaded != downloaded {
             self.downloaded = downloaded;
+            changed = true;
+        }
+        let text_model = shared.read_snapshot(|s| s.text_model.clone());
+        if self.text_model != text_model {
+            self.text_model = text_model;
             changed = true;
         }
         if *self.voice_phrases != voice_phrases {
