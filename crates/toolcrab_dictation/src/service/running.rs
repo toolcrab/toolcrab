@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use super::actions::{self, Action, SavedActions};
+use super::review::{ReviewState, SEND_PREVIEW_MS};
 use super::rewrite::{self, RewriteError, RewriterState};
 use super::{Controller, Error, ID_TRIES, Msg, Refusal};
 
@@ -38,6 +39,19 @@ pub struct ActionFailure {
     pub error: RewriteError,
 }
 
+/// What a chain run by itself on a dictation just transcribed (`[dictation] auto_actions`) does
+/// once it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Then {
+    /// The dictation is in review: it stays there.
+    Stay,
+    /// Pasted as a stop pastes; after a failure or a cancel, shown in review instead.
+    Paste,
+    /// As `Paste`, with an Enter after; with `send_preview`, shown as `ReviewState::Sending`
+    /// first.
+    Send,
+}
+
 /// What the rewrite thread of step `seq` tells the controller.
 #[derive(Debug)]
 pub(super) enum RewriteEvent {
@@ -52,6 +66,8 @@ pub(super) struct Rewriting {
     action: String,
     /// The actions after this one.
     chain: VecDeque<String>,
+    /// Set for a chain run by itself after Stop.
+    then: Option<Then>,
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     partial: String,
@@ -119,8 +135,14 @@ impl Controller {
         if chain.is_empty() {
             return Err(Error::NoActionGiven);
         }
+        let model = self.settings.text_model();
         for action in &chain {
             actions::find(&self.saved_actions, action).map_err(Error::Action)?;
+            if !actions::runs_on(action, model) {
+                return Err(Error::Action(actions::ActionError::TooSmallModel(
+                    action.clone(),
+                )));
+            }
         }
         if self.rewriter.ready() == RewriterState::Absent {
             return Err(Error::NoRewriter);
@@ -135,16 +157,70 @@ impl Controller {
         self.action_failure = None;
         let mut chain = VecDeque::from(chain);
         let first = chain.pop_front().expect("checked above");
-        self.rewrite_step(id.into(), first, chain);
+        self.rewrite_step(id.into(), first, chain, None);
         Ok(())
     }
 
+    /// Starts the automatic actions on `id`, which was just transcribed; false, and nothing
+    /// runs, when none applies: the setting lists none the chosen model is offered, the
+    /// language model is not ready, or another action runs.
+    pub(super) fn auto_actions(&mut self, id: &str, then: Then) -> bool {
+        let model = self.settings.text_model();
+        let mut chain: VecDeque<String> = self
+            .settings
+            .auto_actions
+            .iter()
+            .filter(|a| actions::find(&self.saved_actions, a).is_ok() && actions::runs_on(a, model))
+            .cloned()
+            .collect();
+        let ready = self.rewriter.ready() == RewriterState::Ready;
+        let Some(first) = chain
+            .pop_front()
+            .filter(|_| ready && self.rewriting.is_none())
+        else {
+            return false;
+        };
+        self.action_failure = None;
+        self.rewrite_step(id.into(), first, chain, Some(then));
+        true
+    }
+
+    /// Cancels an automatic chain; its dictation keeps the text it has and is not delivered.
+    pub(super) fn cancel_auto_actions(&mut self) {
+        if let Some(r) = self.rewriting.as_mut().filter(|r| r.then.is_some()) {
+            r.then = None;
+            r.cancel();
+            self.dirty = true;
+        }
+    }
+
+    /// An automatic chain on `id` ended, `done` when every step gave its text.
+    fn auto_ended(&mut self, id: &str, then: Option<Then>, done: bool) {
+        match then {
+            None | Some(Then::Stay) => {}
+            Some(Then::Paste) if done => self.hand_over(id, false),
+            Some(Then::Send) if done && self.settings.send_preview => {
+                let until_ms = self.clock.now_ms() + SEND_PREVIEW_MS;
+                self.open_review(id, ReviewState::Sending { until_ms });
+            }
+            Some(Then::Send) if done => self.hand_over(id, true),
+            Some(Then::Paste | Then::Send) => self.open_review(id, ReviewState::Open),
+        }
+    }
+
     /// Starts `action` on the text of `id` as it is now.
-    fn rewrite_step(&mut self, id: String, action: String, chain: VecDeque<String>) {
+    fn rewrite_step(
+        &mut self,
+        id: String,
+        action: String,
+        chain: VecDeque<String>,
+        then: Option<Then>,
+    ) {
         self.dirty = true;
         let (Some(i), Ok(found)) = (self.index(&id), actions::find(&self.saved_actions, &action))
         else {
             let error = RewriteError::Failed(format!("no action {action}"));
+            self.auto_ended(&id, then, false);
             self.action_failure = Some(ActionFailure { id, action, error });
             return;
         };
@@ -170,6 +246,7 @@ impl Controller {
                     id,
                     action,
                     chain,
+                    then,
                     cancel,
                     thread: Some(thread),
                     partial: String::new(),
@@ -180,6 +257,7 @@ impl Controller {
             }
             Err(error) => {
                 let error = RewriteError::Failed(error.to_string());
+                self.auto_ended(&id, then, false);
                 self.action_failure = Some(ActionFailure { id, action, error });
             }
         }
@@ -234,8 +312,8 @@ impl Controller {
             return;
         };
         let result = match result {
-            _ if r.cancel.load(Ordering::Relaxed) => return,
-            Err(RewriteError::Cancelled) => return,
+            _ if r.cancel.load(Ordering::Relaxed) => return self.auto_ended(&r.id, r.then, false),
+            Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, r.then, false),
             Ok(text) => {
                 let at = self.clock.now_ms();
                 match self.list[i].rewrite(&text, &r.action, at) {
@@ -249,11 +327,13 @@ impl Controller {
         match result {
             Ok(()) => {
                 self.save(&self.list[i]);
-                if let Some(next) = r.chain.pop_front() {
-                    self.rewrite_step(r.id, next, r.chain);
+                match r.chain.pop_front() {
+                    Some(next) => self.rewrite_step(r.id, next, r.chain, r.then),
+                    None => self.auto_ended(&r.id, r.then, true),
                 }
             }
             Err(error) => {
+                self.auto_ended(&r.id, r.then, false);
                 self.action_failure = Some(ActionFailure {
                     id: r.id,
                     action: r.action,

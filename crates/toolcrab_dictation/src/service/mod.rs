@@ -39,7 +39,7 @@ pub use outlet::{Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
 pub use review::{AfterStop, Review, ReviewFailure, ReviewHotkey, ReviewState};
-pub use rewrite::{NoRewriter, RewriteError, Rewriter, RewriterState};
+pub use rewrite::{ModelRewriter, NoRewriter, RewriteError, Rewriter, RewriterState};
 pub use running::{ActionFailure, PARTIAL_EVERY_MS, Running};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
@@ -80,7 +80,7 @@ use drafts::{COMMAND_SILENCE, Drafts};
 use model_files::{Downloads, Slot};
 use recovery::Decision;
 use review::ReviewStep;
-use running::{RewriteEvent, Rewriting};
+use running::{RewriteEvent, Rewriting, Then};
 use store::Remembered;
 use voice::Command;
 use worker::{Job, ModelFiles, Report, Worker};
@@ -287,7 +287,8 @@ pub struct Deps {
     pub random: Box<dyn FnMut() -> u16 + Send>,
     pub glances: Box<dyn Glances>,
     pub keep_awake: Box<dyn KeepAwake>,
-    /// The language model of the text actions; `NoRewriter` until one is there.
+    /// The language model of the text actions, told whether the chosen text model is there
+    /// (`Rewriter::model_present`).
     pub rewriter: Arc<dyn Rewriter>,
     /// Holds the text model, its files in `models` / `text_model::TEXT_DIR`.
     pub text: Arc<dyn TextHolder>,
@@ -512,7 +513,8 @@ pub struct Snapshot {
     pub probe: Option<Probe>,
     /// The dictation in review (`AfterStop::Review`); `None` after a restart.
     pub review: Option<Review>,
-    /// Every text action: the built-in ones, then the user's (`actions::list`).
+    /// The text actions the chosen text model is offered: the built-in ones, then the user's
+    /// (`actions::offered`).
     pub actions: Vec<Action>,
     /// Whether text actions can run; `Absent`: they are not offered.
     pub rewriter: RewriterState,
@@ -693,6 +695,7 @@ enum Call {
     ReviewPaste(String, Option<String>, bool, Reply<()>),
     ReviewCopy(String, Option<String>, Reply<()>),
     ReviewClose(String, Option<String>, Reply<()>),
+    ReviewHold(String, Reply<bool>),
     Play(String, Option<u64>, Reply<Playing>),
     PlayStop(Reply<Option<String>>),
     TagAdd(String, String, Reply<Tag>),
@@ -1009,6 +1012,12 @@ impl DictationHandle {
     /// is saved first. The dictation stays.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
+    }
+
+    /// Stops the countdown of `ReviewState::Sending`: the review becomes `Open`. Whether one
+    /// ran; refused as `review_paste` is for a dictation not in review.
+    pub fn review_hold(&self, id: &str) -> Result<bool, Error> {
+        self.call(|reply| Call::ReviewHold(id.into(), reply))
     }
 
     /// Plays the recording of dictation `id` from `from_ms` (0 when `None`) to its end,
@@ -1433,6 +1442,7 @@ impl Controller {
                 self.paste_at,
                 self.send_at,
                 self.review_step.as_ref().map(|(at, _)| *at),
+                self.preview_due(),
                 self.rewriting.as_ref().and_then(Rewriting::due),
                 Some(self.retention_at),
                 self.recording.as_ref().map(|_| now + LIVE_CHECK_MS),
@@ -1489,7 +1499,7 @@ impl Controller {
                 state: p.state.clone(),
             }),
             review: self.review.clone(),
-            actions: actions::list(&self.saved_actions),
+            actions: actions::offered(&self.saved_actions, self.settings.text_model()),
             rewriter: self.rewriter.ready(),
             action: self.rewriting.as_ref().map(Rewriting::running),
             action_failure: self.action_failure.clone(),
@@ -1705,6 +1715,7 @@ impl Controller {
                 }
                 answer(reply, result)
             }
+            Call::ReviewHold(id, reply) => answer(reply, self.review_hold(&id)),
             Call::Play(id, from_ms, reply) => answer(reply, self.play(&id, from_ms)),
             Call::PlayStop(reply) => answer(reply, Ok(self.stop_playback())),
             Call::TagAdd(id, name, reply) => answer(reply, self.tag_add(&id, &name)),
@@ -1911,6 +1922,7 @@ impl Controller {
             worker.preload(self.files());
         }
         self.end_review();
+        self.cancel_auto_actions();
         Ok(id)
     }
 
@@ -1961,15 +1973,7 @@ impl Controller {
             self.queue.push_back(id.clone());
         }
         if self.settings.after_stop() == AfterStop::Review {
-            let app = self.index(&id).and_then(|i| self.list[i].app.clone());
-            let can_paste =
-                app.is_some() && self.outlet.paste_offered() && self.outlet.activate_offered();
-            self.review = Some(Review {
-                id: id.clone(),
-                app,
-                can_paste,
-                state: ReviewState::Open,
-            });
+            self.open_review(&id, ReviewState::Open);
         }
         self.dispatch();
         Ok(id)
@@ -3048,9 +3052,24 @@ impl Controller {
             }
             return;
         }
-        if in_review {
-            return;
+        let send = self.settings.after_stop() == AfterStop::PasteAndSend;
+        let then = match (in_review, send) {
+            (true, _) => Then::Stay,
+            (false, false) => Then::Paste,
+            (false, true) => Then::Send,
+        };
+        if !self.auto_actions(id, then) && !in_review {
+            self.hand_over(id, send);
         }
+    }
+
+    /// Copies the text of `id` and pastes it, with an Enter after when `send`, as `deliver`
+    /// decides, or says why not.
+    pub(super) fn hand_over(&mut self, id: &str, send: bool) {
+        let Some(d) = self.index(id).map(|i| &self.list[i]) else {
+            return;
+        };
+        let notice = |key| Notice::new(NOTICE, Glyph::Dictation, Label::key(key));
         let moment = self.outlet.moment();
         let delivery = deliver::decide(d, self.settings.copy, self.settings.auto_paste, &moment);
         let copied = match delivery {
@@ -3067,7 +3086,7 @@ impl Controller {
             (Ok(()), Delivery::CopyAndPaste) => {
                 self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
                 self.paste_prompt = Some(id.into());
-                self.paste_send = self.settings.after_stop() == AfterStop::PasteAndSend;
+                self.paste_send = send;
             }
             (Ok(()), _) => {
                 let wanted = self.settings.auto_paste && self.outlet.paste_offered();
@@ -3115,6 +3134,7 @@ impl Controller {
         if self.review_step.as_ref().is_some_and(|(at, _)| *at <= now) {
             self.review_due(now);
         }
+        self.preview_ended(now);
         if self.retention_at <= now {
             self.retention();
         }
@@ -3280,6 +3300,17 @@ impl Controller {
         let kind = self.settings.text_model();
         self.text
             .configure(kind, self.text_path(kind), self.settings.text_model_keep());
+        self.tell_rewriter();
+    }
+
+    /// Tells the rewriter whether the chosen text model's file is complete.
+    fn tell_rewriter(&self) {
+        let chosen = self.settings.text_model();
+        let present = self
+            .text_states
+            .iter()
+            .any(|model| model.kind == chosen && model.state == ModelState::Ready);
+        self.rewriter.model_present(present);
     }
 
     fn refresh_text(&mut self) {
@@ -3293,6 +3324,7 @@ impl Controller {
                 ),
             })
             .collect();
+        self.tell_rewriter();
         self.dirty = true;
     }
 

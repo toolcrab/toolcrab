@@ -237,6 +237,10 @@ settings:
         label: "Text model"
       text_model_keep:
         label: "Keep the text model in memory"
+      auto_actions:
+        label: "Text actions after stopping"
+      send_preview:
+        label: "Show the text before sending"
     timer:
       sound:
         label: "Sound at the end"

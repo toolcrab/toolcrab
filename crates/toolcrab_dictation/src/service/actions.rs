@@ -4,6 +4,7 @@
 //! checked here, the controller writes `actions.json`.
 
 use serde::{Deserialize, Serialize};
+use toolcrab_llm::ModelKind;
 
 pub const CLEAN_UP: &str = "clean_up";
 pub const AS_PROMPT: &str = "as_prompt";
@@ -102,6 +103,8 @@ pub enum ActionError {
     NotBuiltin,
     /// No action has this id.
     Unknown(String),
+    /// The chosen text model cannot do this action well (`runs_on`); the action's id.
+    TooSmallModel(String),
 }
 
 /// An id for an action of the user's from a random part, such as `a7f3a`. Built-in ids hold an
@@ -184,6 +187,20 @@ pub fn list(saved: &SavedActions) -> Vec<Action> {
         edited: false,
     });
     builtins.chain(own).collect()
+}
+
+/// Whether text model `kind` is offered action `id`: `AS_PROMPT` asks too much of
+/// `ModelKind::Gemma4E2b`; every other action runs on every model.
+pub fn runs_on(id: &str, kind: ModelKind) -> bool {
+    !(id == AS_PROMPT && kind == ModelKind::Gemma4E2b)
+}
+
+/// `list` without the actions `kind` is not offered (`runs_on`).
+pub fn offered(saved: &SavedActions, kind: ModelKind) -> Vec<Action> {
+    list(saved)
+        .into_iter()
+        .filter(|a| runs_on(&a.id, kind))
+        .collect()
 }
 
 /// The action `id`.
@@ -304,6 +321,25 @@ mod tests {
             add(&mut saved, new_id(i as u16), &format!("Mine {i}"), "Do it.").unwrap();
         }
         saved
+    }
+
+    #[test]
+    fn only_the_smallest_model_goes_without_as_a_prompt_and_own_actions_stay() {
+        let saved = with_own(1);
+        let ids =
+            |kind| -> Vec<String> { offered(&saved, kind).into_iter().map(|a| a.id).collect() };
+        let all: Vec<String> = list(&saved).into_iter().map(|a| a.id).collect();
+        assert_eq!(ids(ModelKind::Gemma4E4b), all);
+        assert_eq!(ids(ModelKind::Gemma4_12b), all);
+        assert_eq!(ids(ModelKind::Gemma4E2b), [CLEAN_UP, SUMMARIZE, "a0000"]);
+        for kind in ModelKind::ALL {
+            assert!(runs_on(CLEAN_UP, kind) && runs_on(SUMMARIZE, kind) && runs_on("a0000", kind));
+            assert_eq!(
+                runs_on(AS_PROMPT, kind),
+                kind != ModelKind::Gemma4E2b,
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]

@@ -2,9 +2,11 @@
 //! engine behind `Rewriter`, the language hint of an instruction and the message the model gets.
 
 use std::fmt;
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::dictation::{Chunk, Dictation};
+use super::holder::TextHolder;
 
 /// A local language model. Called on a thread of its own, one call at a time.
 pub trait Rewriter: Send + Sync {
@@ -21,6 +23,10 @@ pub trait Rewriter: Send + Sync {
 
     /// Whether a call can run now; cheap, asked at every snapshot.
     fn ready(&self) -> RewriterState;
+
+    /// Whether the file of the chosen text model is there and complete; the service tells it
+    /// at its start and after each change. An engine without such a file ignores it.
+    fn model_present(&self, _present: bool) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -60,7 +66,7 @@ impl fmt::Display for RewriteError {
 
 impl std::error::Error for RewriteError {}
 
-/// The engine until a real one is wired: never ready.
+/// An engine that is never ready.
 pub struct NoRewriter;
 
 impl Rewriter for NoRewriter {
@@ -76,6 +82,62 @@ impl Rewriter for NoRewriter {
 
     fn ready(&self) -> RewriterState {
         RewriterState::Absent
+    }
+}
+
+/// The rewriter over the text model of `TextHolder`: ready while the chosen model's file is
+/// there, as `model_present` was last told.
+pub struct ModelRewriter {
+    holder: Arc<dyn TextHolder>,
+    present: AtomicBool,
+}
+
+impl ModelRewriter {
+    /// Not ready until `model_present(true)`.
+    pub fn new(holder: Arc<dyn TextHolder>) -> Self {
+        Self {
+            holder,
+            present: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Rewriter for ModelRewriter {
+    fn rewrite(
+        &self,
+        system: &str,
+        user: &str,
+        on_piece: &mut dyn FnMut(&str),
+        cancel: &AtomicBool,
+    ) -> Result<String, RewriteError> {
+        self.holder
+            .run(system, user, on_piece, cancel)
+            .map_err(rewrite_error)
+    }
+
+    fn ready(&self) -> RewriterState {
+        if self.present.load(Ordering::Acquire) {
+            RewriterState::Ready
+        } else {
+            RewriterState::Absent
+        }
+    }
+
+    fn model_present(&self, present: bool) {
+        self.present.store(present, Ordering::Release);
+    }
+}
+
+/// The rewrite error of an engine error.
+pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
+    use toolcrab_llm::Error as E;
+    match error {
+        E::ModelMissing(_) | E::ModelUnreadable { .. } => RewriteError::NoModel,
+        E::TooLong { .. } => RewriteError::TooLong,
+        E::Cancelled => RewriteError::Cancelled,
+        error @ (E::Unfinished { .. } | E::OutOfMemory | E::Engine(_)) => {
+            RewriteError::Failed(error.to_string())
+        }
     }
 }
 
@@ -282,6 +344,145 @@ mod tests {
             lang: lang.into(),
             ..chunk(start, end, "words")
         }
+    }
+
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use toolcrab_llm::{Error as LlmError, ModelKind};
+
+    use crate::service::holder::Held;
+    use crate::service::text_model::Keep;
+
+    /// A holder that gives each piece, then the scripted end, and notes what it was asked.
+    #[derive(Default)]
+    struct ScriptedHolder {
+        end: Mutex<Option<Result<String, LlmError>>>,
+        asked: Mutex<Vec<(String, String, bool)>>,
+    }
+
+    impl TextHolder for ScriptedHolder {
+        fn run(
+            &self,
+            system: &str,
+            user: &str,
+            on_token: &mut dyn FnMut(&str),
+            cancel: &AtomicBool,
+        ) -> Result<String, LlmError> {
+            let cancelled = cancel.load(Ordering::SeqCst);
+            self.asked
+                .lock()
+                .unwrap()
+                .push((system.into(), user.into(), cancelled));
+            on_token("Pi");
+            on_token("ece");
+            self.end.lock().unwrap().take().unwrap()
+        }
+
+        fn state(&self) -> Held {
+            Held::default()
+        }
+
+        fn configure(&self, _: ModelKind, _: PathBuf, _: Keep) {}
+
+        fn without(&self, _: &Path, then: &mut dyn FnMut()) {
+            then();
+        }
+
+        fn on_change(&self, _: Box<dyn Fn() + Send + Sync>) {}
+    }
+
+    fn rewritten(end: Result<String, LlmError>) -> (Result<String, RewriteError>, String) {
+        let holder = Arc::new(ScriptedHolder::default());
+        *holder.end.lock().unwrap() = Some(end);
+        let rewriter = ModelRewriter::new(holder.clone());
+        let mut pieces = String::new();
+        let result = rewriter.rewrite(
+            "sys",
+            "user",
+            &mut |piece| pieces.push_str(piece),
+            &AtomicBool::new(true),
+        );
+        assert_eq!(
+            holder.asked.lock().unwrap().as_slice(),
+            [("sys".to_string(), "user".to_string(), true)],
+            "the call and its cancel flag go through as they are"
+        );
+        (result, pieces)
+    }
+
+    #[test]
+    fn the_model_rewriter_passes_the_answer_and_its_pieces_through() {
+        let (result, pieces) = rewritten(Ok("Done.".into()));
+        assert_eq!(result, Ok("Done.".into()));
+        assert_eq!(pieces, "Piece");
+    }
+
+    #[test]
+    fn every_engine_error_becomes_its_rewrite_error() {
+        let path = PathBuf::from("/m/model.gguf");
+        let failed = |error: LlmError| RewriteError::Failed(error.to_string());
+        let cases = [
+            (LlmError::ModelMissing(path.clone()), RewriteError::NoModel),
+            (
+                LlmError::ModelUnreadable {
+                    path,
+                    reason: "bad magic".into(),
+                },
+                RewriteError::NoModel,
+            ),
+            (
+                LlmError::TooLong {
+                    tokens: 9_000,
+                    limit: 8_192,
+                },
+                RewriteError::TooLong,
+            ),
+            (LlmError::Cancelled, RewriteError::Cancelled),
+            (
+                LlmError::Unfinished {
+                    partial: "half".into(),
+                },
+                failed(LlmError::Unfinished {
+                    partial: "half".into(),
+                }),
+            ),
+            (LlmError::OutOfMemory, failed(LlmError::OutOfMemory)),
+            (
+                LlmError::Engine("decode -1".into()),
+                failed(LlmError::Engine("decode -1".into())),
+            ),
+        ];
+        for (error, want) in cases {
+            let shown = error.to_string();
+            assert_eq!(rewritten(Err(error)).0, Err(want.clone()), "{shown}");
+            if let RewriteError::Failed(why) = want {
+                assert!(!why.is_empty() && why == shown, "the engine's words: {why}");
+            }
+        }
+        assert!(
+            rewrite_error(LlmError::Engine("decode -1".into()))
+                .to_string()
+                .contains("decode -1")
+        );
+    }
+
+    #[test]
+    fn the_model_rewriter_is_ready_exactly_while_it_was_told_the_model_is_there() {
+        let rewriter = ModelRewriter::new(Arc::new(ScriptedHolder::default()));
+        assert_eq!(rewriter.ready(), RewriterState::Absent, "until told");
+        rewriter.model_present(true);
+        assert_eq!(rewriter.ready(), RewriterState::Ready);
+        rewriter.model_present(true);
+        assert_eq!(rewriter.ready(), RewriterState::Ready, "told twice");
+        rewriter.model_present(false);
+        assert_eq!(rewriter.ready(), RewriterState::Absent);
+        let none = NoRewriter;
+        none.model_present(true);
+        assert_eq!(
+            none.ready(),
+            RewriterState::Absent,
+            "no engine, never ready"
+        );
     }
 
     #[test]

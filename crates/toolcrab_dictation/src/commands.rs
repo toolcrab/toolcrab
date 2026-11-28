@@ -69,6 +69,8 @@ pub const PROBE_CANCEL: &str = "dictation.probe_cancel";
 pub const REVIEW_PASTE: &str = "dictation.review_paste";
 pub const REVIEW_COPY: &str = "dictation.review_copy";
 pub const REVIEW_CLOSE: &str = "dictation.review_close";
+/// Stops the countdown of a previewed paste-and-send (`service::ReviewState::Sending`).
+pub const REVIEW_HOLD: &str = "dictation.review_hold";
 /// Text actions: a language model rewrites a dictation's text (`service::actions`).
 pub const ACTIONS: &str = "dictation.actions";
 pub const ACTION_RUN: &str = "dictation.action_run";
@@ -764,6 +766,13 @@ pub fn specs() -> Vec<CommandSpec> {
             Effect::Changes,
             false,
         ),
+        id_spec(
+            REVIEW_HOLD,
+            "Stop the countdown before a previewed text is pasted and sent. The review stays \
+             open; only the user runs it.",
+            Effect::Idempotent,
+        )
+        .user_only(),
         CommandSpec::without_params(
             ACTIONS,
             "List the text actions with their instructions. The built-in ones come first \
@@ -1097,6 +1106,10 @@ pub fn action_refusal(locale: &str, error: &ActionError) -> String {
         ActionError::Unknown(id) => {
             format!("No text action `{id}`; see {ACTIONS} for the ids.")
         }
+        ActionError::TooSmallModel(id) => format!(
+            "The chosen text model is too small for the text action `{id}`; choose a larger one \
+             in the setting dictation.text_model."
+        ),
     }
 }
 
@@ -1410,6 +1423,7 @@ mod tests {
             (REVIEW_PASTE, Effect::Changes, true, false, false),
             (REVIEW_COPY, Effect::Changes, true, false, false),
             (REVIEW_CLOSE, Effect::Changes, true, false, false),
+            (REVIEW_HOLD, Effect::Idempotent, true, false, false),
             (ACTIONS, Effect::ReadOnly, false, false, false),
             (ACTION_RUN, Effect::Changes, true, false, false),
             (ACTION_CANCEL, Effect::Idempotent, true, false, false),
@@ -1462,6 +1476,7 @@ mod tests {
             REVIEW_PASTE,
             REVIEW_COPY,
             REVIEW_CLOSE,
+            REVIEW_HOLD,
             ACTION_RUN,
             ACTION_CANCEL,
             UNDO,
@@ -1540,6 +1555,7 @@ mod tests {
             "You can have at most 20 actions of your own."
         );
         assert!(says(ActionError::Unknown("x".into())).contains(ACTIONS));
+        assert!(says(ActionError::TooSmallModel("as_prompt".into())).contains("`as_prompt`"));
         let ui = |error: Error| refusal_text("uk", &error).unwrap();
         assert_eq!(
             ui(Error::NoRewriter),

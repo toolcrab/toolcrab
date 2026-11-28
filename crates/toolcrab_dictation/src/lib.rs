@@ -85,6 +85,12 @@ pub struct DictationSettings {
     pub text_model: String,
     /// A `service::Keep` word: how long the text model stays in memory.
     pub text_model_keep: String,
+    /// Text action ids (`service::actions`) run in this order on each dictation once it is
+    /// transcribed, before it is delivered; unknown ids are skipped. Empty: none.
+    pub auto_actions: Vec<String>,
+    /// With `after_stop = paste_and_send` and automatic actions, the result is shown for
+    /// `service::review::SEND_PREVIEW_MS` before it is sent; off: sent at once.
+    pub send_preview: bool,
 }
 
 impl Default for DictationSettings {
@@ -107,6 +113,8 @@ impl Default for DictationSettings {
             builtin_replacements: true,
             text_model: DEFAULT_TEXT_MODEL.id().into(),
             text_model_keep: Keep::default().as_config().into(),
+            auto_actions: Vec::new(),
+            send_preview: true,
         }
     }
 }
@@ -338,6 +346,25 @@ pub fn settings() -> Vec<SettingSpec> {
              each answer), five_minutes (after five minutes without one) or while_running (until \
              the app quits). Loading it again takes a second or two.",
         ),
+        spec(
+            "auto_actions",
+            "Text actions after stopping",
+            Kind::List { members: None },
+            json!(defaults.auto_actions),
+            "Text action ids (see dictation.actions) run in this order on each dictation once it \
+             is transcribed, before it is pasted or shown; unknown ids are skipped. Runs only \
+             while the text model is there. A failure or a cancel shows the text in the panel \
+             instead of pasting it.",
+        ),
+        spec(
+            "send_preview",
+            "Show the text before sending",
+            Kind::Bool,
+            json!(defaults.send_preview),
+            "With after_stop = paste_and_send and text actions after stopping, the panel shows \
+             the result for two seconds before it is pasted and sent; it can be held or sent at \
+             once. Off: sent at once.",
+        ),
     ]
 }
 
@@ -480,8 +507,11 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
     let models = data.join("models");
     keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
+    let text: Arc<dyn service::TextHolder> =
+        Holder::start(toolcrab_llm::llama::Llama, clock.clone())?;
     Ok(Deps {
-        text: Holder::start(toolcrab_llm::llama::Llama, clock.clone())?,
+        rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
+        text,
         memory: toolcrab_platform::machine_facts().memory,
         root: data.join(ID),
         models,
@@ -494,7 +524,6 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
         random: Box::new(service::random_part),
         glances: Box::new(notifier),
         keep_awake: Box::new(SystemAwake::default()),
-        rewriter: Arc::new(service::NoRewriter),
     })
 }
 
@@ -710,6 +739,13 @@ impl Feature for DictationFeature {
                     })
                 })
             }
+            REVIEW_HOLD => calls.submit(move || {
+                answer(
+                    handle
+                        .review_hold(&id)
+                        .map(|held| json!({ "id": id, "held": held })),
+                )
+            }),
             PLAY => {
                 let from_ms = command.args["from_ms"].as_u64();
                 calls.submit(move || {
@@ -1726,6 +1762,12 @@ mod tests {
             "apart from audio_days"
         );
         assert!(!section.copy && section.auto_paste);
+        assert!(section.auto_actions.is_empty() && section.send_preview);
+        settings.set_key(ID, "auto_actions", vec!["summarize", "clean_up"]);
+        settings.set_key(ID, "send_preview", false);
+        let chained = read(&settings).unwrap();
+        assert_eq!(chained.auto_actions, ["summarize", "clean_up"], "in order");
+        assert!(!chained.send_preview);
         assert_eq!(section.panel_place(), PanelPlace::BottomCentre, "not set");
         settings.set_key(ID, "panel_place", "caret");
         assert_eq!(read(&settings).unwrap().panel_place(), PanelPlace::Caret);
@@ -1797,7 +1839,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 17);
+        assert_eq!(specs.len(), 19);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1831,6 +1873,18 @@ mod tests {
             assert!(ok("text_model_keep", json!(keep)));
         }
         assert!(!ok("text_model_keep", json!("forever")));
+        assert!(ok("auto_actions", json!([])));
+        assert!(
+            ok("auto_actions", json!(["clean_up", "a1f00", "not_yet"])),
+            "own ids too"
+        );
+        assert!(
+            !ok("auto_actions", json!(["clean_up", "clean_up"])),
+            "each once"
+        );
+        assert!(!ok("auto_actions", json!("clean_up")), "a list");
+        assert!(ok("send_preview", json!(false)));
+        assert!(!ok("send_preview", json!("no")));
         for days in ["1", "7", "30", "forever"] {
             assert!(ok("audio_days", json!(days)));
         }

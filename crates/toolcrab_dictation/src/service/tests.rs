@@ -3210,6 +3210,7 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
         .collect()
 }
 
+mod auto_actions;
 mod builtin;
 mod probe;
 mod review;

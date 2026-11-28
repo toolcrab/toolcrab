@@ -25,7 +25,8 @@ pub struct TextModel {
     pub memory: u64,
 }
 
-/// The text models, smallest first. Gemma 4, Q4_K_M, from unsloth's GGUF builds.
+/// The text models, smallest first. Gemma 4, Q4_K_M, from unsloth's GGUF builds, each URL pinned
+/// to the commit whose file has `bytes` and `sha256`.
 pub const TEXT_MODELS: [TextModel; 3] = [
     TextModel {
         kind: ModelKind::Gemma4E2b,
@@ -35,7 +36,7 @@ pub const TEXT_MODELS: [TextModel; 3] = [
             file: "gemma-4-E2B-it-Q4_K_M.gguf",
             bytes: 3_106_738_272,
             sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
-            url: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
+            url: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q4_K_M.gguf",
         },
         memory: 0,
     },
@@ -47,7 +48,7 @@ pub const TEXT_MODELS: [TextModel; 3] = [
             file: "gemma-4-E4B-it-Q4_K_M.gguf",
             bytes: 4_977_171_584,
             sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
-            url: "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf",
+            url: "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",
         },
         memory: E4B_MIN_MEMORY,
     },
@@ -59,7 +60,7 @@ pub const TEXT_MODELS: [TextModel; 3] = [
             file: "gemma-4-12b-it-Q4_K_M.gguf",
             bytes: 7_121_861_440,
             sha256: "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
-            url: "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf",
+            url: "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cfff751157913579611efad8462ac1be606/gemma-4-12b-it-Q4_K_M.gguf",
         },
         memory: LARGE_MIN_MEMORY,
     },
@@ -173,6 +174,12 @@ mod tests {
             );
             assert!(
                 model.file.url.starts_with("https://") && model.file.url.ends_with(model.file.file)
+            );
+            let commit = model.file.url.rsplit('/').nth(1).unwrap();
+            assert!(
+                commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+                "pinned to a commit, not a branch: {}",
+                model.file.url
             );
             assert!(model.file.file.ends_with(".gguf"));
             assert!(

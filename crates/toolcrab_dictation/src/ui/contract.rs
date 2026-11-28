@@ -313,7 +313,9 @@ impl FeatureUi for DictationFeatureUi {
             | "voice_commands"
             | "builtin_replacements"
             | "text_model"
-            | "text_model_keep" => apply,
+            | "text_model_keep"
+            | "auto_actions"
+            | "send_preview" => apply,
             _ => return None,
         })
     }
@@ -1768,8 +1770,14 @@ mod tests {
             .flat_map(|group| &group.rows)
             .filter_map(Row::setting)
             .collect();
-        let declared: std::collections::BTreeSet<String> =
-            crate::settings().iter().map(SettingSpec::name).collect();
+        // No rows yet for the automatic text actions; they come with the panel's actions.
+        let declared: std::collections::BTreeSet<String> = crate::settings()
+            .iter()
+            .map(SettingSpec::name)
+            .filter(|name| {
+                !["dictation.auto_actions", "dictation.send_preview"].contains(&name.as_str())
+            })
+            .collect();
         assert_eq!(
             settings
                 .iter()

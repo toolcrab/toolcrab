@@ -235,6 +235,10 @@ settings:
         label: "Modelo de texto"
       text_model_keep:
         label: "Manter o modelo de texto na memória"
+      auto_actions:
+        label: "Ações de texto ao parar"
+      send_preview:
+        label: "Mostrar o texto antes de enviar"
     timer:
       sound:
         label: "Som no final"

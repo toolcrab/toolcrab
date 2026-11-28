@@ -97,6 +97,9 @@ pub enum ReviewState {
     Pasting { send: bool },
     /// The last paste did not happen; the text is on the clipboard, the review stays open.
     Failed(ReviewFailure),
+    /// The result of the automatic actions of a paste-and-send (`[dictation] send_preview`):
+    /// pasted and sent by itself at `until_ms` (`Clock::now_ms`) unless held first.
+    Sending { until_ms: u64 },
 }
 
 /// Why a paste from review did not happen.
@@ -118,6 +121,9 @@ pub const ACTIVATE_WAIT_MS: u64 = 1_000;
 /// From the paste keys to the Enter of a paste-and-send (review or `AfterStop::PasteAndSend`): 250 ms, so that the app has taken the
 /// pasted text (some read the clipboard asynchronously) before Enter sends it. Ours.
 pub const SEND_DELAY_MS: u64 = 250;
+
+/// How long the result of the automatic actions is shown before a paste-and-send: 2 s. Ours.
+pub const SEND_PREVIEW_MS: u64 = 2_000;
 
 /// Whether review of a dictation started in `origin` is lost now that `front` is in front and
 /// Toolcrab is active or not: another known app took the front. Toolcrab itself (the user
@@ -270,6 +276,58 @@ impl Controller {
             review.state = ReviewState::Failed(why);
         }
         self.dirty = true;
+    }
+
+    /// Opens the review of `id` in `state`, as a stop with `AfterStop::Review` does.
+    pub(super) fn open_review(&mut self, id: &str, state: ReviewState) {
+        let app = self.index(id).and_then(|i| self.list[i].app.clone());
+        let can_paste =
+            app.is_some() && self.outlet.paste_offered() && self.outlet.activate_offered();
+        self.review = Some(Review {
+            id: id.into(),
+            app,
+            can_paste,
+            state,
+        });
+        self.dirty = true;
+    }
+
+    /// When the preview of a paste-and-send ends (`ReviewState::Sending`).
+    pub(super) fn preview_due(&self) -> Option<u64> {
+        match self.review.as_ref()?.state {
+            ReviewState::Sending { until_ms } => Some(until_ms),
+            _ => None,
+        }
+    }
+
+    /// Pastes and sends the previewed text once its time is up.
+    pub(super) fn preview_ended(&mut self, now: u64) {
+        let Some(id) = self
+            .review
+            .as_ref()
+            .filter(|_| self.preview_due().is_some_and(|at| at <= now))
+            .map(|r| r.id.clone())
+        else {
+            return;
+        };
+        if let Err(error) = self.review_paste(&id, None, true) {
+            eprintln!("toolcrab: dictation {id}: the previewed text is not sent: {error}");
+            self.review_hold(&id).ok();
+        }
+    }
+
+    /// Stops the countdown of a previewed paste-and-send; the review stays open. Whether one
+    /// ran.
+    pub(super) fn review_hold(&mut self, id: &str) -> Result<bool, Error> {
+        self.in_review(id, false)?;
+        match &mut self.review {
+            Some(review) if matches!(review.state, ReviewState::Sending { .. }) => {
+                review.state = ReviewState::Open;
+                self.dirty = true;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     pub(super) fn end_review(&mut self) {

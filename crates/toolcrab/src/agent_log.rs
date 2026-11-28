@@ -1724,6 +1724,8 @@ dictation.review_copy: changed | dictation.review_copy
 dictation.review_copy odd: dictation.review_copy x_number=1.5
 dictation.review_close: changed | dictation.review_close
 dictation.review_close odd: dictation.review_close x_number=1.5
+dictation.review_hold: changed | dictation.review_hold id=<id>
+dictation.review_hold odd: dictation.review_hold id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.action_run: changed | dictation.action_run
 dictation.action_run odd: dictation.action_run x_number=1.5
 dictation.action_cancel: changed | dictation.action_cancel

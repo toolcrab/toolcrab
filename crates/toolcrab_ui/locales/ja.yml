@@ -223,6 +223,10 @@ settings:
         label: "テキストモデル"
       text_model_keep:
         label: "テキストモデルをメモリに保持"
+      auto_actions:
+        label: "停止後のテキスト操作"
+      send_preview:
+        label: "送信前にテキストを表示"
     timer:
       sound:
         label: "終了時のサウンド"

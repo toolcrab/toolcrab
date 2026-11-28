@@ -229,6 +229,10 @@ settings:
         label: "Metin modeli"
       text_model_keep:
         label: "Metin modelini bellekte tut"
+      auto_actions:
+        label: "Durdurduktan sonra metin eylemleri"
+      send_preview:
+        label: "Göndermeden önce metni göster"
     timer:
       sound:
         label: "Sonunda ses çal"

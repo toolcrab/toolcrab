@@ -241,6 +241,10 @@ settings:
         label: "Текстовая модель"
       text_model_keep:
         label: "Держать текстовую модель в памяти"
+      auto_actions:
+        label: "Действия с текстом после остановки"
+      send_preview:
+        label: "Показывать текст перед отправкой"
     timer:
       sound:
         label: "Звук в конце"
