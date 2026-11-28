@@ -16,6 +16,7 @@ pub mod drafts;
 pub mod filter;
 pub mod holder;
 pub mod model_files;
+pub mod note;
 pub mod outlet;
 pub mod recovery;
 pub mod replacements;
@@ -35,6 +36,7 @@ pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Version, Waiti
 pub use filter::Filter;
 pub use holder::{Held, Holder, TextHolder};
 pub use model_files::ModelRefusal;
+pub use note::{NoteState, SavedNote};
 pub use outlet::{Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
@@ -518,6 +520,9 @@ pub struct Snapshot {
     pub probe: Option<Probe>,
     /// The dictation in review (`AfterStop::Review`); `None` after a restart.
     pub review: Option<Review>,
+    /// The line the panel shows after a quiet stop, until its time is up, the next start or
+    /// `DictationHandle::note_close`.
+    pub saved_note: Option<SavedNote>,
     /// The text actions the chosen text model is offered: the built-in ones, then the user's
     /// (`actions::offered`).
     pub actions: Vec<Action>,
@@ -739,6 +744,7 @@ enum Call {
     Toggle(Reply<Toggled>),
     Stop(Reply<String>),
     StopQuietly(Reply<String>),
+    NoteClose(Reply<()>),
     Discard(Reply<()>),
     Retry(String, Reply<()>),
     Delete(String, Reply<()>),
@@ -948,6 +954,7 @@ impl DictationHandle {
             review_step: None,
             closed_early: Vec::new(),
             drop_if_empty: Vec::new(),
+            saved_note: None,
             rewriter,
             saved_actions: SavedActions::default(),
             rewriting: None,
@@ -1031,6 +1038,12 @@ impl DictationHandle {
     /// its audio once decoded.
     pub fn stop_quietly(&self) -> Result<String, Error> {
         self.call(Call::StopQuietly)
+    }
+
+    /// Closes the panel's line about the last quiet stop (`Snapshot::saved_note`) before its
+    /// time is up.
+    pub fn note_close(&self) -> Result<(), Error> {
+        self.call(Call::NoteClose)
     }
 
     /// Stops the recording and deletes it with its folder.
@@ -1546,6 +1559,8 @@ struct Controller {
     closed_early: Vec<String>,
     /// New dictations stopped quietly: deleted once done when no words were heard.
     drop_if_empty: Vec<String>,
+    /// `Snapshot::saved_note`.
+    saved_note: Option<SavedNote>,
     rewriter: Arc<dyn Rewriter>,
     saved_actions: SavedActions,
     rewriting: Option<Rewriting>,
@@ -1573,6 +1588,7 @@ impl Controller {
                 self.send_at,
                 self.review_step.as_ref().map(|(at, _)| *at),
                 self.preview_due(),
+                self.note_until(),
                 self.rewriting.as_ref().and_then(Rewriting::due),
                 Some(self.retention_at),
                 self.recording.as_ref().map(|_| now + LIVE_CHECK_MS),
@@ -1631,6 +1647,7 @@ impl Controller {
                 state: p.state.clone(),
             }),
             review: self.review.clone(),
+            saved_note: self.saved_note.clone(),
             actions: actions::offered(&self.saved_actions, self.settings.text_model()),
             rewriter: self.rewriter.ready(),
             action: self.rewriting.as_ref().map(Rewriting::running),
@@ -1797,6 +1814,10 @@ impl Controller {
             }
             Call::Stop(reply) => answer(reply, self.stop(StopWith::default())),
             Call::StopQuietly(reply) => answer(reply, self.stop_quietly()),
+            Call::NoteClose(reply) => {
+                self.note_close();
+                answer(reply, Ok(()))
+            }
             Call::Discard(reply) => answer(reply, self.discard()),
             Call::Retry(id, reply) => {
                 let result = self.change(&id, Dictation::retry);
@@ -2024,6 +2045,7 @@ impl Controller {
         if self.recording.is_some() {
             return Err(Refusal::AlreadyRecording.into());
         }
+        self.note_close();
         let now = self.clock.now_ms();
         // Toolcrab is no app to paste into; macOS names it as the front app, Windows does not.
         let in_toolcrab = self.outlet.toolcrab_active();
@@ -2188,9 +2210,10 @@ impl Controller {
             if !continued {
                 self.drop_if_empty.push(id.clone());
             }
+            self.note_stopped(&id, continued || waiting.is_some());
         } else if !continued && review::ending(after, in_toolcrab) == AfterStop::Review {
             // A continuation stays in its review whatever the setting says now.
-            self.open_review(&id, ReviewState::Open);
+            self.open_review(&id, ReviewState::Open, false);
         }
         self.dispatch();
         Ok(id)
@@ -3393,9 +3416,16 @@ impl Controller {
                 let empty = self
                     .index(id)
                     .is_some_and(|i| self.list[i].text.trim().is_empty());
-                if empty && let Err(error) = self.remove(id) {
-                    eprintln!("toolcrab: dictation {id}: the empty one stays: {error}");
-                }
+                let removed = empty
+                    && self
+                        .remove(id)
+                        .inspect_err(|error| {
+                            eprintln!("toolcrab: dictation {id}: the empty one stays: {error}");
+                        })
+                        .is_ok();
+                self.note_decoded(id, removed);
+            } else {
+                self.note_decoded(id, false);
             }
             return;
         }
@@ -3498,6 +3528,7 @@ impl Controller {
             self.review_due(now);
         }
         self.preview_ended(now);
+        self.note_due(now);
         if self.retention_at <= now {
             self.retention();
         }

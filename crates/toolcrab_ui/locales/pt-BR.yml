@@ -239,6 +239,8 @@ settings:
         label: "Ações de texto ao parar"
       send_preview:
         label: "Mostrar o texto antes de enviar"
+      saved_note_seconds:
+        label: "Mostrar que o Esc guardou a gravação"
     timer:
       sound:
         label: "Som no final"
@@ -530,6 +532,9 @@ settings:
     text_actions_absent: "O modelo de texto ainda não foi baixado: baixe-o acima, em “Modelo de texto”. Você já pode preparar as ações aqui."
     auto_actions_description: "As ações ativadas rodam sozinhas depois de parar, nesta ordem, antes de o texto ser colado ou mostrado."
     send_preview_description: "Quando uma ação mudou o texto, ele aparece por dois segundos antes de ser enviado, para você poder interromper."
+    saved_note_description: "Depois que você para uma gravação com Esc, o painel mostra por este tempo que ela ficou salva em Ditado."
+    saved_note_off: "Desativado"
+    saved_note_seconds: "%{seconds} s"
     actions_list: "Ações"
     actions_list_description: "Mude o que uma ação pede ao modelo de texto, ou adicione as suas."
     action_name: "Nome"
@@ -1206,6 +1211,11 @@ dictation:
     close_tooltip: "Fechar sem colar; o texto fica na lista"
     paste_yourself: "Não é possível colar o texto daqui: copie e cole você mesmo."
     saved_in_list: "Salvo em Ditado. Copie para colar onde quiser."
+    saving: "Salvando…"
+    saved_note: "Salvo em Ditado"
+    open: "Abrir"
+    open_tooltip: "Mostrar em Ditado"
+    note_close_tooltip: "Fechar"
     clean_up: "Limpar"
     as_prompt: "Como prompt"
     summarize: "Resumir"

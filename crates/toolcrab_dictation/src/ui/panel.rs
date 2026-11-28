@@ -13,7 +13,8 @@
 //! more words into it, at the field's cursor (`continues`, `continue_at`): the panel is the
 //! recording one again, without either choice, then the review with the merged text. It takes
 //! the keyboard from the app the user dictates into only when the user clicks into that field,
-//! and gives it back before a paste.
+//! and gives it back before a paste. After Escape stopped a recording it says for a few seconds
+//! that the recording is kept in the list, with Open and ✕ (`note_line`).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -50,13 +51,13 @@ use super::panel_actions::{
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
 use crate::commands::{
-    DISCARD, REVIEW_CLOSE, REVIEW_CONTINUE, REVIEW_COPY, REVIEW_HOLD, REVIEW_PASTE, STOP, TOGGLE,
-    action_failure_text,
+    DISCARD, NOTE_CLOSE, REVIEW_CLOSE, REVIEW_CONTINUE, REVIEW_COPY, REVIEW_HOLD, REVIEW_PASTE,
+    STOP, TOGGLE, action_failure_text,
 };
 use crate::service::{
-    AfterStop, Audio, Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED,
-    Review, ReviewFailure, ReviewHotkey, ReviewState, RewriterState, Snapshot, State, dictation,
-    review,
+    AfterStop, Audio, Dictation, EMPTY, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE,
+    NoteState, PASTE_FAILED, Review, ReviewFailure, ReviewHotkey, ReviewState, RewriterState,
+    Snapshot, State, dictation, review,
 };
 use crate::{ID, Shared};
 
@@ -69,6 +70,11 @@ pub enum Phase {
     Transcribing,
     /// A stopped dictation is in review (`Snapshot::review`); `decoding` as in `Transcribing`.
     Review {
+        decoding: bool,
+    },
+    /// After a quiet stop (`Snapshot::saved_note`); `decoding` as in `Transcribing`.
+    Note {
+        state: NoteState,
         decoding: bool,
     },
 }
@@ -232,6 +238,11 @@ pub fn phase(snapshot: &Snapshot) -> Phase {
         Phase::Review {
             decoding: decoding_any,
         }
+    } else if let Some(note) = &snapshot.saved_note {
+        Phase::Note {
+            state: note.state,
+            decoding: decoding_any,
+        }
     } else if decoding_any {
         Phase::Transcribing
     } else {
@@ -267,6 +278,9 @@ pub fn origin(snapshot: &Snapshot) -> Option<AppId> {
 /// has words yet. For a continuation: the kept text up to its insert place, and all its new
 /// words (`Dictation::added` and the preview) as the draft, as none is in the text yet.
 pub fn draft(snapshot: &Snapshot) -> Option<(&str, String)> {
+    if matches!(phase(snapshot), Phase::Note { .. }) {
+        return None;
+    }
     let d = busy(snapshot)?;
     let recording = snapshot.recording.as_ref() == Some(&d.id);
     let preview = if recording {
@@ -507,6 +521,20 @@ const SAVED_IN_LIST: &str = key!("dictation.panel.saved_in_list");
 /// The line during the countdown of a paste-and-send, and once its time is up.
 const SENDING_IN: &str = key!("dictation.panel.sending_in");
 const SENDING_NOW: &str = key!("dictation.panel.sending_now");
+/// The note after a quiet stop (`note_line`).
+const SAVING: &str = key!("dictation.panel.saving");
+const SAVED_NOTE: &str = key!("dictation.panel.saved_note");
+
+/// What the note after a quiet stop in `state` says: the key of its text, and whether it offers
+/// Open, which shows the dictation in the main window; only once it is kept. Its ✕ is always
+/// there.
+pub fn note_line(state: NoteState) -> (&'static str, bool) {
+    match state {
+        NoteState::Saving => (SAVING, false),
+        NoteState::Saved { .. } => (SAVED_NOTE, true),
+        NoteState::NothingHeard { .. } => (EMPTY, false),
+    }
+}
 
 /// The dictation in review as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -919,7 +947,7 @@ pub fn panel_visible(
     match phase {
         Phase::Idle => false,
         Phase::Review { .. } => true,
-        Phase::Recording | Phase::Transcribing => {
+        Phase::Recording | Phase::Transcribing | Phase::Note { .. } => {
             toolcrab_active || origin.is_none() || front.is_none() || front == origin
         }
     }
@@ -950,6 +978,8 @@ pub enum EscapeDoes {
     CancelAction,
     /// As the review's ✕.
     Close,
+    /// As the ✕ of the note after a quiet stop.
+    CloseNote,
 }
 
 /// What Escape does in `phase` with `reviewed` in review, while a popup menu of the panel is
@@ -967,6 +997,7 @@ pub fn escape_does(
         Phase::Idle | Phase::Transcribing => EscapeDoes::Nothing,
         Phase::Recording if confirming => EscapeDoes::KeepRecording,
         Phase::Recording => EscapeDoes::StopQuietly,
+        Phase::Note { .. } => EscapeDoes::CloseNote,
         Phase::Review { .. } => match reviewed {
             Some(r) if matches!(r.review.state, ReviewState::Sending { .. }) => EscapeDoes::Hold,
             Some(r) if r.actions.running.as_ref().is_some_and(|r| !r.cancelling) => {
@@ -978,7 +1009,8 @@ pub fn escape_does(
 }
 
 /// Whether the panel takes Escape from every app (`grab_escape`): only while its window is up
-/// (`window_open`) in a phase where Escape does something to it.
+/// (`window_open`) in a phase where Escape does something to it. Never for the note after a
+/// quiet stop, which leaves the key to the app in front and closes by itself.
 pub fn takes_escape(phase: Phase, window_open: bool) -> bool {
     window_open && matches!(phase, Phase::Recording | Phase::Review { .. })
 }
@@ -2187,6 +2219,7 @@ impl PanelView {
                 host::dispatch(cancel_command(), cx);
             }
             EscapeDoes::Close => self.review_command(REVIEW_CLOSE, None, window, cx),
+            EscapeDoes::CloseNote => dispatch(NOTE_CLOSE, cx),
         }
     }
 
@@ -2578,6 +2611,49 @@ impl PanelView {
         )
     }
 
+    /// The note after a quiet stop: its line, then Open where it offers it and ✕ at the edge.
+    fn note(&self, state: NoteState, cx: &mut Context<Self>) -> gpui::Div {
+        let (key, open) = note_line(state);
+        let muted = cx.theme().muted_foreground;
+        let glyph = match state {
+            NoteState::Saving => Spinner::new().small().color(muted).into_any_element(),
+            NoteState::Saved { .. } => Icon::from(IconName::Check)
+                .small()
+                .text_color(muted)
+                .into_any_element(),
+            NoteState::NothingHeard { .. } => Icon::from(Lucide::MicOff)
+                .small()
+                .text_color(muted)
+                .into_any_element(),
+        };
+        let open = open.then(|| {
+            Button::new("dictation-note-open")
+                .small()
+                .ghost()
+                .label(t!("dictation.panel.open"))
+                .tooltip(t!("dictation.panel.open_tooltip"))
+                .on_click(|_, _, cx| {
+                    dispatch(NOTE_CLOSE, cx);
+                    host::show_tool(ID, cx);
+                })
+        });
+        h_flex()
+            .flex_1()
+            .gap_2()
+            .items_center()
+            .child(glyph)
+            .child(div().flex_1().child(t!(key)))
+            .children(open)
+            .child(
+                icon_button(
+                    "dictation-note-close",
+                    IconName::Close,
+                    t!("dictation.panel.note_close_tooltip"),
+                )
+                .on_click(|_, _, cx| dispatch(NOTE_CLOSE, cx)),
+            )
+    }
+
     fn transcribing(&self, cx: &mut Context<Self>) -> gpui::Div {
         let muted = cx.theme().muted_foreground;
         h_flex()
@@ -2611,6 +2687,7 @@ impl Render for PanelView {
             Phase::Review { .. } => return self.review(window, cx),
             Phase::Recording => self.recording(height, window, cx),
             Phase::Transcribing | Phase::Idle => self.transcribing(cx),
+            Phase::Note { state, .. } => self.note(state, cx),
         };
         let theme = cx.theme();
         // Anchored to the bottom of a box that clips: the newest words stay in view.
@@ -2766,7 +2843,11 @@ mod tests {
     #[test]
     fn the_panel_hides_only_while_a_third_app_is_in_front() {
         let (a, b) = (AppId::bundle("a"), AppId::bundle("b"));
-        for phase in [Phase::Recording, Phase::Transcribing] {
+        let note = Phase::Note {
+            state: NoteState::Saving,
+            decoding: true,
+        };
+        for phase in [Phase::Recording, Phase::Transcribing, note] {
             assert!(panel_visible(phase, Some(&a), Some(&a), false), "{phase:?}");
             assert!(
                 !panel_visible(phase, Some(&a), Some(&b), false),
@@ -3421,10 +3502,86 @@ mod tests {
             assert!(takes_escape(phase, true), "{phase:?}");
             assert!(!takes_escape(phase, false), "{phase:?}: hidden");
         }
-        for phase in [Phase::Transcribing, Phase::Idle] {
+        let notes = [
+            NoteState::Saving,
+            NoteState::Saved { until_ms: 1 },
+            NoteState::NothingHeard { until_ms: 1 },
+        ]
+        .map(|state| Phase::Note {
+            state,
+            decoding: false,
+        });
+        for phase in [Phase::Transcribing, Phase::Idle].into_iter().chain(notes) {
             assert!(!takes_escape(phase, true), "{phase:?}");
             assert!(!takes_escape(phase, false), "{phase:?}");
         }
+        for phase in notes {
+            assert_eq!(
+                escape_does(phase, None, false, false),
+                EscapeDoes::CloseNote,
+                "only an Escape that reaches the panel itself closes the note"
+            );
+            assert_eq!(escape_does(phase, None, true, false), EscapeDoes::CloseMenu);
+        }
+    }
+
+    fn noted(state: NoteState, decoding: State) -> Snapshot {
+        Snapshot {
+            saved_note: Some(crate::service::SavedNote {
+                id: "a".into(),
+                state,
+            }),
+            ..with(decoding, None, false)
+        }
+    }
+
+    #[test]
+    fn the_note_after_a_quiet_stop_says_what_is_true_and_hides_the_draft() {
+        let saved = NoteState::Saved { until_ms: 5 };
+        let empty = NoteState::NothingHeard { until_ms: 5 };
+        assert_eq!(note_line(NoteState::Saving), (SAVING, false), "no Open yet");
+        assert_eq!(note_line(saved), (SAVED_NOTE, true), "Open once kept");
+        assert_eq!(note_line(empty), (EMPTY, false), "nothing to open");
+        let mut snapshot = noted(NoteState::Saving, State::Transcribing);
+        snapshot.dictations[0].text = "Heard so far".into();
+        assert_eq!(
+            phase(&snapshot),
+            Phase::Note {
+                state: NoteState::Saving,
+                decoding: true,
+            },
+            "the note, not the transcribing look"
+        );
+        assert_eq!(draft(&snapshot), None, "one line, no draft");
+        assert_eq!(
+            phase(&noted(saved, State::Done)),
+            Phase::Note {
+                state: saved,
+                decoding: false,
+            }
+        );
+        assert!(shown(phase(&noted(empty, State::Done)), true, true));
+        let mut recording = noted(saved, State::Recording);
+        recording.saved_note = None;
+        assert_eq!(phase(&recording), Phase::Recording, "a new start ends it");
+        assert_eq!(phase(&with(State::Done, None, false)), Phase::Idle, "gone");
+    }
+
+    #[test]
+    fn a_continued_review_with_its_app_offers_the_paste_endings() {
+        let mut review = Review {
+            id: "a".into(),
+            app: Some(AppId::bundle("chat")),
+            can_paste: true,
+            state: ReviewState::Open,
+        };
+        assert!(!no_paste_target(&review));
+        assert_eq!(review_line(&review), None, "no copy-only line");
+        assert!(!ending_choices(true, no_paste_target(&review)).is_empty());
+        review.app = None;
+        review.can_paste = false;
+        assert!(ending_choices(true, no_paste_target(&review)).is_empty());
+        assert_eq!(review_line(&review), Some(SAVED_IN_LIST));
     }
 
     #[test]

@@ -239,6 +239,8 @@ settings:
         label: "Acciones de texto al detener"
       send_preview:
         label: "Mostrar el texto antes de enviar"
+      saved_note_seconds:
+        label: "Mostrar que Escape guardó la grabación"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -530,6 +532,9 @@ settings:
     text_actions_absent: "El modelo de texto aún no está descargado: descárgalo arriba, en “Modelo de texto”. Ya puedes preparar las acciones aquí."
     auto_actions_description: "Las acciones activadas se ejecutan solas al detener, en este orden, antes de pegar o mostrar el texto."
     send_preview_description: "Si una acción cambió el texto, se muestra dos segundos antes de enviarlo, para que puedas detenerlo."
+    saved_note_description: "Después de detener una grabación con Escape, el panel indica durante este tiempo que está guardada en Dictado."
+    saved_note_off: "Desactivado"
+    saved_note_seconds: "%{seconds} s"
     actions_list: "Acciones"
     actions_list_description: "Cambia lo que una acción le pide al modelo de texto, o agrega las tuyas."
     action_name: "Nombre"
@@ -1206,6 +1211,11 @@ dictation:
     close_tooltip: "Cerrar sin pegar; el texto queda en la lista"
     paste_yourself: "El texto no se puede pegar desde aquí: cópialo y pégalo tú mismo."
     saved_in_list: "Guardado en Dictado. Cópialo para pegarlo donde quieras."
+    saving: "Guardando…"
+    saved_note: "Guardado en Dictado"
+    open: "Abrir"
+    open_tooltip: "Mostrarlo en Dictado"
+    note_close_tooltip: "Cerrar"
     clean_up: "Limpiar"
     as_prompt: "Como prompt"
     summarize: "Resumir"

@@ -318,7 +318,8 @@ impl FeatureUi for DictationFeatureUi {
             | "text_model"
             | "text_model_keep"
             | "auto_actions"
-            | "send_preview" => apply,
+            | "send_preview"
+            | "saved_note_seconds" => apply,
             _ => return None,
         })
     }
@@ -801,7 +802,8 @@ fn permission_need(current: &DictationSettings) -> Option<PermissionNeed> {
     )
 }
 
-/// The panel's draft switch and place, and the permission row when only the caret needs it;
+/// The panel's draft switch, its place, how long it says Escape kept a recording, and the
+/// permission row when only the caret needs it;
 /// with pasting on, the delivery rows above have it.
 fn panel_group(current: &DictationSettings) -> Group {
     let options = PanelPlace::ALL
@@ -819,6 +821,18 @@ fn panel_group(current: &DictationSettings) -> Group {
     let live_draft = Control::switch("dictation.live_draft", |cx| {
         dictation_settings(cx).live_draft
     });
+    let note_options = crate::SAVED_NOTE_CHOICES
+        .into_iter()
+        .map(|seconds| {
+            (
+                SharedString::from(seconds.to_string()),
+                note_label(seconds).into(),
+            )
+        })
+        .collect();
+    let note = Control::integers("dictation.saved_note_seconds", note_options, |cx| {
+        SharedString::from((dictation_settings(cx).saved_note_ms() / 1000).to_string())
+    });
     let group = Group::new()
         .row(
             Row::new(Text::SettingLabel("dictation.live_draft"), live_draft)
@@ -830,6 +844,11 @@ fn panel_group(current: &DictationSettings) -> Group {
                     "settings.dictation.panel_place_description"
                 )))
                 .needs(Some(Capability::CaretPosition)),
+        )
+        .row(
+            Row::new(Text::SettingLabel("dictation.saved_note_seconds"), note)
+                .description(Text::Key(key!("settings.dictation.saved_note_description")))
+                .needs(Some(Capability::OverlayWindows)),
         );
     match permission_need(current) {
         Some(need @ PermissionNeed::Caret) => group.row(
@@ -840,6 +859,15 @@ fn panel_group(current: &DictationSettings) -> Group {
             .needs(Some(Capability::CaretPosition)),
         ),
         _ => group,
+    }
+}
+
+/// The label of a `saved_note_seconds` choice.
+fn note_label(seconds: i64) -> String {
+    if seconds == 0 {
+        t!("settings.dictation.saved_note_off")
+    } else {
+        t!("settings.dictation.saved_note_seconds", seconds = seconds)
     }
 }
 
@@ -2107,6 +2135,7 @@ mod tests {
                 None,
                 Some("dictation.live_draft"),
                 Some("dictation.panel_place"),
+                Some("dictation.saved_note_seconds"),
                 Some("dictation.audio_days"),
                 Some("dictation.prompt_days"),
             ],

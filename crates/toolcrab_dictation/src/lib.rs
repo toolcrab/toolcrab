@@ -91,6 +91,9 @@ pub struct DictationSettings {
     /// With `after_stop = paste_and_send` and automatic actions, the result is shown for
     /// `service::review::SEND_PREVIEW_MS` before it is sent; off: sent at once.
     pub send_preview: bool,
+    /// Seconds the panel says a recording stopped with Escape is kept (`saved_note_ms`); 0:
+    /// no note.
+    pub saved_note_seconds: i64,
 }
 
 impl Default for DictationSettings {
@@ -115,6 +118,7 @@ impl Default for DictationSettings {
             text_model_keep: Keep::default().as_config().into(),
             auto_actions: Vec::new(),
             send_preview: true,
+            saved_note_seconds: DEFAULT_SAVED_NOTE_SECONDS,
         }
     }
 }
@@ -189,7 +193,23 @@ impl DictationSettings {
     pub fn panel_place(&self) -> PanelPlace {
         PanelPlace::from_config(&self.panel_place).unwrap_or_default()
     }
+
+    /// How long the note after a quiet stop shows, in ms; 0: none. The default for a value
+    /// outside `0..=MAX_SAVED_NOTE_SECONDS`.
+    pub fn saved_note_ms(&self) -> u64 {
+        let seconds = u64::try_from(self.saved_note_seconds)
+            .ok()
+            .filter(|s| *s <= MAX_SAVED_NOTE_SECONDS as u64)
+            .unwrap_or(DEFAULT_SAVED_NOTE_SECONDS as u64);
+        seconds * 1000
+    }
 }
+
+/// `saved_note_seconds`: its default, its largest value and the choices the Settings page offers
+/// (0 is off).
+pub const DEFAULT_SAVED_NOTE_SECONDS: i64 = 4;
+pub const MAX_SAVED_NOTE_SECONDS: i64 = 15;
+pub const SAVED_NOTE_CHOICES: [i64; 5] = [0, 2, 4, 6, 10];
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -365,6 +385,17 @@ pub fn settings() -> Vec<SettingSpec> {
             "With after_stop = paste_and_send and text actions after stopping, the panel shows \
              the result for two seconds before it is pasted and sent; it can be held or sent at \
              once. Off: sent at once.",
+        ),
+        spec(
+            "saved_note_seconds",
+            "Show that Escape kept the recording",
+            Kind::Integer {
+                min: 0,
+                max: MAX_SAVED_NOTE_SECONDS,
+            },
+            json!(defaults.saved_note_seconds),
+            "Seconds the panel shows, after Escape stopped a recording, that it is kept in the \
+             Dictation list (or that nothing was heard); 0: the panel closes at once.",
         ),
     ]
 }
@@ -698,6 +729,8 @@ impl Feature for DictationFeature {
             }
             DISCARD => calls
                 .submit(move || answer(handle.discard().map(|()| json!({ "discarded": true })))),
+            NOTE_CLOSE => calls
+                .submit(move || answer(handle.note_close().map(|()| json!({ "closed": true })))),
             COPY => calls.submit(move || {
                 answer(
                     handle
@@ -1942,6 +1975,39 @@ mod tests {
     }
 
     #[test]
+    fn the_saved_note_lasts_the_set_seconds_and_a_value_out_of_range_is_the_default() {
+        let ms = |seconds: i64| {
+            DictationSettings {
+                saved_note_seconds: seconds,
+                ..DictationSettings::default()
+            }
+            .saved_note_ms()
+        };
+        assert_eq!(DictationSettings::default().saved_note_ms(), 4_000);
+        assert_eq!(ms(0), 0, "off");
+        assert_eq!(ms(1), 1_000);
+        assert_eq!(ms(15), 15_000);
+        for broken in [-1, 16, i64::MIN, i64::MAX] {
+            assert_eq!(ms(broken), 4_000, "{broken}");
+        }
+        for choice in SAVED_NOTE_CHOICES {
+            assert_eq!(ms(choice), choice as u64 * 1000);
+        }
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "saved_note_seconds", 99);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(
+            section.saved_note_ms(),
+            4_000,
+            "a stored value out of range"
+        );
+        settings.set_key(ID, "saved_note_seconds", "six");
+        let (section, errors) = settings.section_by_key::<DictationSettings>(ID);
+        assert_eq!(errors.len(), 1, "a broken value is reported");
+        assert_eq!(section.saved_note_ms(), 4_000, "and is the default");
+    }
+
+    #[test]
     fn the_section_reads_defaults_explicit_values_and_rejects_wrong_types() {
         let mut settings = toolcrab_core::Settings::default();
         let read = |settings: &toolcrab_core::Settings| settings.section::<DictationSettings>(ID);
@@ -2050,7 +2116,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 19);
+        assert_eq!(specs.len(), 20);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -2096,6 +2162,12 @@ mod tests {
         assert!(!ok("auto_actions", json!("clean_up")), "a list");
         assert!(ok("send_preview", json!(false)));
         assert!(!ok("send_preview", json!("no")));
+        for seconds in [0, 1, 4, 15] {
+            assert!(ok("saved_note_seconds", json!(seconds)), "{seconds}");
+        }
+        for broken in [json!(-1), json!(16), json!("4"), json!(4.5), json!(true)] {
+            assert!(!ok("saved_note_seconds", broken.clone()), "{broken}");
+        }
         for days in ["1", "7", "30", "forever"] {
             assert!(ok("audio_days", json!(days)));
         }

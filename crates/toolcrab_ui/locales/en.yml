@@ -241,6 +241,8 @@ settings:
         label: "Text actions after stopping"
       send_preview:
         label: "Show the text before sending"
+      saved_note_seconds:
+        label: "Show that Escape kept the recording"
     timer:
       sound:
         label: "Sound at the end"
@@ -532,6 +534,9 @@ settings:
     text_actions_absent: "The text model is not downloaded yet: download it above, under “Text model”. You can already set up the actions here."
     auto_actions_description: "The switched-on actions run by themselves after Stop, in this order, before the text is pasted or shown."
     send_preview_description: "When an action has changed the text, it is shown for two seconds before it is sent, so you can stop it."
+    saved_note_description: "After you stop a recording with Escape, the panel says for this long that it is kept in Dictation."
+    saved_note_off: "Off"
+    saved_note_seconds: "%{seconds} s"
     actions_list: "Actions"
     actions_list_description: "Change what an action asks the text model to do, or add your own."
     action_name: "Name"
@@ -1199,6 +1204,11 @@ dictation:
     close_tooltip: "Close without pasting; the text stays in the list"
     paste_yourself: "The text cannot be pasted from here: copy it and paste it yourself."
     saved_in_list: "Saved in Dictation. Copy it to paste it anywhere."
+    saving: "Saving…"
+    saved_note: "Saved in Dictation"
+    open: "Open"
+    open_tooltip: "Show it in Dictation"
+    note_close_tooltip: "Close"
     clean_up: "Clean up"
     as_prompt: "As a prompt"
     summarize: "Summarize"

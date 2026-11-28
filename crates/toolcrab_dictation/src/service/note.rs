@@ -1,0 +1,98 @@
+//! The panel's line after a quiet stop (`DictationHandle::stop_quietly`): that the recording is
+//! kept in the list, or that nothing was heard, for `[dictation] saved_note_seconds`.
+
+use super::{Controller, State};
+
+/// What the panel says about the dictation stopped quietly (`Snapshot::saved_note`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedNote {
+    /// The dictation stopped.
+    pub id: String,
+    pub state: NoteState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteState {
+    /// Its words are still being decoded: whether it is kept is not known yet.
+    Saving,
+    /// It is kept in the list; shown until `until_ms` (`Clock::now_ms`).
+    Saved { until_ms: u64 },
+    /// No words were heard, so it was deleted; shown until `until_ms`.
+    NothingHeard { until_ms: u64 },
+}
+
+impl NoteState {
+    /// When it goes by itself; `None` while saving.
+    pub fn until_ms(self) -> Option<u64> {
+        match self {
+            Self::Saving => None,
+            Self::Saved { until_ms } | Self::NothingHeard { until_ms } => Some(until_ms),
+        }
+    }
+}
+
+impl Controller {
+    /// The note for `id` just stopped quietly: saved at once when its words are known to be kept
+    /// (`kept`: a continuation, or one waiting for the speech model), else saving. None with
+    /// `saved_note_seconds = 0`.
+    pub(super) fn note_stopped(&mut self, id: &str, kept: bool) {
+        let ms = self.settings.saved_note_ms();
+        self.saved_note = (ms > 0).then(|| SavedNote {
+            id: id.into(),
+            state: if kept {
+                NoteState::Saved {
+                    until_ms: self.clock.now_ms() + ms,
+                }
+            } else {
+                NoteState::Saving
+            },
+        });
+        self.dirty = true;
+    }
+
+    /// The decoding of `id` ended: kept, or deleted as `empty`.
+    pub(super) fn note_decoded(&mut self, id: &str, empty: bool) {
+        let until_ms = self.clock.now_ms() + self.settings.saved_note_ms();
+        if let Some(note) = self
+            .saved_note
+            .as_mut()
+            .filter(|n| n.id == id && n.state == NoteState::Saving)
+        {
+            note.state = if empty {
+                NoteState::NothingHeard { until_ms }
+            } else {
+                NoteState::Saved { until_ms }
+            };
+            self.dirty = true;
+        }
+    }
+
+    /// Ends the note: its time is up at `now`, its dictation failed (kept: saved) or went.
+    pub(super) fn note_due(&mut self, now: u64) {
+        let Some(note) = &self.saved_note else {
+            return;
+        };
+        let state = self.index(&note.id).map(|i| self.list[i].state);
+        match note.state {
+            NoteState::Saving if state.is_none() => self.note_close(),
+            NoteState::Saving if state == Some(State::Failed) => {
+                let id = note.id.clone();
+                self.note_decoded(&id, false);
+            }
+            NoteState::Saving => {}
+            other if other.until_ms().is_some_and(|at| at <= now) => self.note_close(),
+            _ => {}
+        }
+    }
+
+    /// When the note goes by itself.
+    pub(super) fn note_until(&self) -> Option<u64> {
+        self.saved_note.as_ref()?.state.until_ms()
+    }
+
+    pub(super) fn note_close(&mut self) {
+        if self.saved_note.take().is_some() {
+            self.dirty = true;
+        }
+    }
+}

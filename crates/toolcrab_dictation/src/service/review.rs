@@ -182,8 +182,9 @@ impl Controller {
     /// Records more words into `id` in review, to go into `text` (the field's text, saved as
     /// the edit first; `None`: its text) at byte offset `at` (`dictation::caret`; `None`: the
     /// end) once decoded. Refused while anything records, a paste or a send is under way or a
-    /// text action works on it. With no review open, a done `id` opens its own, with no paste
-    /// target: it is continued from Toolcrab's window.
+    /// text action works on it. With no review open, a done `id` opens its own, continued from
+    /// Toolcrab's window: it pastes into the app it started in while that app runs
+    /// (`open_review`).
     pub(super) fn review_continue(
         &mut self,
         id: &str,
@@ -193,6 +194,7 @@ impl Controller {
         if self.recording.is_some() {
             return Err(Refusal::AlreadyRecording.into());
         }
+        self.note_close();
         let reopen = self.review.is_none();
         let done = self
             .index(id)
@@ -221,23 +223,18 @@ impl Controller {
             self.review_edit(id, Some(&field))?;
         }
         // The paste target stays the one of its first start, though Toolcrab is in front now.
-        let no_target = reopen || self.list[i].app.is_none();
-        self.record(id, &audio, capture, Some(samples), no_target)?;
+        let target = match &self.review {
+            Some(review) => review.app.clone(),
+            None => self.paste_target(id, true).0,
+        };
+        self.record(id, &audio, capture, Some(samples), target.is_none())?;
         if let Err(error) = self.change(id, |d| d.resume(&field, at, samples)) {
             self.end_recording();
             return Err(error);
         }
         match &mut self.review {
             Some(review) => review.state = ReviewState::Continuing,
-            None => {
-                self.review = Some(Review {
-                    id: id.into(),
-                    app: None,
-                    can_paste: false,
-                    state: ReviewState::Continuing,
-                });
-                self.dirty = true;
-            }
+            None => self.open_review(id, ReviewState::Continuing, true),
         }
         Ok(())
     }
@@ -390,11 +387,22 @@ impl Controller {
         self.dirty = true;
     }
 
-    /// Opens the review of `id` in `state`, as a stop with `AfterStop::Review` does.
-    pub(super) fn open_review(&mut self, id: &str, state: ReviewState) {
-        let app = self.index(id).and_then(|i| self.list[i].app.clone());
+    /// The paste target of a review of `id` (`Review::app`, `Review::can_paste`): the app it
+    /// started in; one opened `later` from the list keeps it only while it runs.
+    fn paste_target(&self, id: &str, later: bool) -> (Option<AppId>, bool) {
+        let app = self
+            .index(id)
+            .and_then(|i| self.list[i].app.clone())
+            .filter(|app| !later || self.outlet.running(app));
         let can_paste =
             app.is_some() && self.outlet.paste_offered() && self.outlet.activate_offered();
+        (app, can_paste)
+    }
+
+    /// Opens the review of `id` in `state`, as a stop with `AfterStop::Review` does; `later`:
+    /// from the list, long after its stop (`paste_target`).
+    pub(super) fn open_review(&mut self, id: &str, state: ReviewState, later: bool) {
+        let (app, can_paste) = self.paste_target(id, later);
         self.review = Some(Review {
             id: id.into(),
             app,

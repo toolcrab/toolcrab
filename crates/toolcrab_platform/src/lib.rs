@@ -461,11 +461,11 @@ pub fn grab_escape(on_press: Box<dyn Fn() + Send>) -> Result<Box<dyn HotkeyRegis
                 }
             }),
         );
-        return match hotkeys.status().binding(ID) {
+        match hotkeys.status().binding(ID) {
             HotkeyBinding::Active { .. } => Ok(Box::new(Held { _hotkeys: hotkeys })),
             HotkeyBinding::Failed { message, .. } => Err(anyhow::anyhow!("{message}")),
             HotkeyBinding::Unassigned => Err(anyhow::anyhow!("Escape was not registered")),
-        };
+        }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

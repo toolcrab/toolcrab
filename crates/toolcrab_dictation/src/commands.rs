@@ -30,6 +30,8 @@ pub const TOGGLE: &str = "dictation.toggle";
 pub const START: &str = "dictation.start";
 pub const STOP: &str = "dictation.stop";
 pub const DISCARD: &str = "dictation.discard";
+/// Closes the panel's line about the last quiet stop (`service::SavedNote`).
+pub const NOTE_CLOSE: &str = "dictation.note_close";
 pub const STATUS: &str = "dictation.status";
 pub const LIST: &str = "dictation.list";
 pub const GET: &str = "dictation.get";
@@ -486,7 +488,8 @@ fn review_continue_spec() -> CommandSpec {
     let mut spec = review_spec(
         REVIEW_CONTINUE,
         "Record more words into the dictation in review, or into a done one. With no review \
-         open, its review opens with nothing to paste into. The words are added to its \
+         open, its review opens and pastes into the app the dictation started in while that app \
+         runs, else only copies. The words are added to its \
          recording and go into its text at the caret once transcribed. Stop and cancel work as for a new \
          recording; a cancel keeps the text as it was. The review stays open: nothing is \
          pasted by itself. Only the user runs it; agents never record.",
@@ -624,6 +627,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stop the dictation that records and delete it with its audio.",
             Effect::Changes,
         ),
+        plain(
+            NOTE_CLOSE,
+            "Close the panel's note that a quietly stopped recording is kept. Only the user \
+             runs it.",
+            Effect::Idempotent,
+        )
+        .user_only(),
         CommandSpec {
             name: STATUS.into(),
             description: "Show the recording, the speech model and the microphone state. Never \
@@ -1621,6 +1631,7 @@ mod tests {
             (START, Effect::Changes, true, false, false),
             (STOP, Effect::Changes, false, false, false),
             (DISCARD, Effect::Changes, false, false, false),
+            (NOTE_CLOSE, Effect::Idempotent, true, false, false),
             (STATUS, Effect::ReadOnly, false, false, false),
             (LIST, Effect::ReadOnly, false, false, false),
             (GET, Effect::ReadOnly, false, true, false),
@@ -1730,6 +1741,7 @@ mod tests {
         let user = [
             TOGGLE,
             START,
+            NOTE_CLOSE,
             PROBE_START,
             PROBE_STOP,
             PROBE_CANCEL,

@@ -311,7 +311,7 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
     handle.review_paste(&id, None, false).unwrap();
     refused(&handle, &id, None, Error::Pasting);
     handle.review_close(&id, None).unwrap();
-    // Closed, it opens its review again, with nothing to paste into.
+    // Closed, it opens its review again, into the terminal that still runs.
     handle.review_continue(&id, None, None).unwrap();
     let review = handle.snapshot().review.unwrap();
     assert_eq!(
@@ -321,7 +321,7 @@ fn a_continuation_is_refused_where_it_cannot_go_on_and_changes_nothing() {
             review.can_paste,
             review.state
         ),
-        (id.as_str(), None, false, ReviewState::Continuing)
+        (id.as_str(), Some(term()), true, ReviewState::Continuing)
     );
     handle.discard().unwrap();
     assert_eq!(review_state(&handle), Some(ReviewState::Open));
@@ -435,8 +435,91 @@ fn a_continuation_of_a_dictation_started_in_toolcrab_still_has_no_paste_target()
     handle.shutdown();
 }
 
+/// A dictation of piece 1 started with `front` in front, stopped quietly (Escape) and done,
+/// then continued from the list with Toolcrab's window in front and the terminal quit or not
+/// (`gone`); the id once the continuation is merged and its review open.
+fn continued_from_list(
+    rig: &Rig,
+    handle: &DictationHandle,
+    front: Option<AppId>,
+    gone: bool,
+) -> String {
+    *lock(&rig.outlet.frontmost) = front;
+    let id = handle.start_recording().unwrap();
+    rig.record(&id, &one(1), ONE);
+    handle.stop_quietly().unwrap();
+    wait_state(handle, &id, State::Done);
+    assert_eq!(handle.snapshot().review, None);
+    toolcrab_in_front(rig);
+    *lock(&rig.outlet.gone) = gone;
+    handle.review_continue(&id, None, None).unwrap();
+    go_on(rig, handle, &id, ONE, &one(2));
+    id
+}
+
+fn from_list(name: &str) -> (Rig, DictationHandle) {
+    let rig = rig(name);
+    rig.install();
+    *lock(&rig.outlet.can_paste) = true;
+    let handle = rig.start_with(with(AfterStop::Paste, &[]));
+    (rig, handle)
+}
+
+fn target(handle: &DictationHandle) -> (Option<AppId>, bool) {
+    let review = handle.snapshot().review.expect("a review");
+    (review.app, review.can_paste)
+}
+
 #[test]
-fn a_done_dictation_continues_into_its_own_review_with_nothing_to_paste_into() {
+fn a_dictation_continued_from_the_list_pastes_into_its_app_while_it_runs() {
+    let (rig, handle) = from_list("continue-list");
+    let id = continued_from_list(&rig, &handle, Some(term()), false);
+    assert_eq!(target(&handle), (Some(term()), true), "as if never closed");
+    assert!(rig.outlet.calls().is_empty(), "nothing pasted by itself");
+    handle.review_paste(&id, None, false).unwrap();
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::Copy("w1. w2.".into()), Out::Activate(term())]
+    );
+    for _ in 0..2 {
+        rig.clock.advance(PASTE_DELAY_MS);
+        handle.apply_settings(with(AfterStop::Paste, &[])).unwrap();
+    }
+    assert_eq!(rig.outlet.calls()[2..], [Out::Paste], "into the terminal");
+    assert_eq!(handle.snapshot().review, None);
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_continued_from_the_list_only_copies_once_its_app_quit() {
+    let (rig, handle) = from_list("continue-list-gone");
+    let id = continued_from_list(&rig, &handle, Some(term()), true);
+    assert_eq!(target(&handle), (None, false));
+    assert_eq!(
+        find(&handle, &id).app,
+        Some(term()),
+        "its origin stays recorded"
+    );
+    handle.review_paste(&id, None, false).unwrap();
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::Copy("w1. w2.".into())],
+        "copy only"
+    );
+    assert_eq!(handle.snapshot().review, None);
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_with_no_app_known_continued_from_the_list_only_copies() {
+    let (rig, handle) = from_list("continue-list-unknown");
+    continued_from_list(&rig, &handle, None, false);
+    assert_eq!(target(&handle), (None, false));
+    handle.shutdown();
+}
+
+#[test]
+fn a_delivered_dictation_continued_from_the_list_keeps_its_app_too() {
     let rig = rig("continue-done");
     rig.install();
     *lock(&rig.outlet.frontmost) = Some(term());
@@ -446,10 +529,14 @@ fn a_done_dictation_continues_into_its_own_review_with_nothing_to_paste_into() {
     wait_state(&handle, &id, State::Done);
     assert_eq!(handle.snapshot().review, None, "pasted, no review");
     let delivered = rig.outlet.calls();
+    toolcrab_in_front(&rig);
     handle.review_continue(&id, None, None).unwrap();
+    assert!(
+        !handle.snapshot().recording_in_toolcrab,
+        "there is an app to paste into"
+    );
     go_on(&rig, &handle, &id, ONE, &one(2));
-    let review = handle.snapshot().review.unwrap();
-    assert_eq!((review.id.as_str(), review.can_paste), (id.as_str(), false));
+    assert_eq!(target(&handle), (Some(term()), true));
     assert_eq!(find(&handle, &id).text, "w1. w2.", "at the end");
     assert_eq!(rig.outlet.calls(), delivered, "nothing pasted by itself");
     handle.shutdown();

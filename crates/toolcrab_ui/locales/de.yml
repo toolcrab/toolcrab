@@ -233,6 +233,8 @@ settings:
         label: "Textaktionen nach dem Stoppen"
       send_preview:
         label: "Text vor dem Senden zeigen"
+      saved_note_seconds:
+        label: "Zeigen, dass Escape die Aufnahme behält"
     timer:
       sound:
         label: "Ton am Ende"
@@ -523,6 +525,9 @@ settings:
     text_actions_absent: "Das Textmodell ist noch nicht heruntergeladen: Lade es oben unter „Textmodell“ herunter. Die Aktionen kannst du hier schon einrichten."
     auto_actions_description: "Die eingeschalteten Aktionen laufen nach dem Stoppen von selbst, in dieser Reihenfolge, bevor der Text eingefügt oder gezeigt wird."
     send_preview_description: "Hat eine Aktion den Text geändert, wird er zwei Sekunden lang gezeigt, bevor er gesendet wird – so kannst du es noch stoppen."
+    saved_note_description: "Nachdem du eine Aufnahme mit Escape beendet hast, zeigt das Panel so lange, dass sie in „Diktat“ gespeichert ist."
+    saved_note_off: "Aus"
+    saved_note_seconds: "%{seconds} s"
     actions_list: "Aktionen"
     actions_list_description: "Ändere, worum eine Aktion das Textmodell bittet, oder füge eigene hinzu."
     action_name: "Name"
@@ -1175,6 +1180,11 @@ dictation:
     close_tooltip: "Schließen ohne Einfügen; der Text bleibt in der Liste"
     paste_yourself: "Von hier aus kann nicht eingefügt werden: Text kopieren und selbst einfügen."
     saved_in_list: "In „Diktat“ gespeichert. Kopieren, um es überall einzufügen."
+    saving: "Wird gespeichert…"
+    saved_note: "In „Diktat“ gespeichert"
+    open: "Öffnen"
+    open_tooltip: "In „Diktat“ zeigen"
+    note_close_tooltip: "Schließen"
     clean_up: "Aufräumen"
     as_prompt: "Als Prompt"
     summarize: "Zusammenfassen"

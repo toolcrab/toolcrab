@@ -227,6 +227,8 @@ settings:
         label: "停止後のテキスト操作"
       send_preview:
         label: "送信前にテキストを表示"
+      saved_note_seconds:
+        label: "Esc で録音を残したことを表示"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -516,6 +518,9 @@ settings:
     text_actions_absent: "テキストモデルはまだダウンロードされていません。上の「テキストモデル」でダウンロードしてください。操作はここで先に準備できます。"
     auto_actions_description: "オンにした操作は、停止後にこの順番で自動的に実行され、そのあとテキストがペーストまたは表示されます。"
     send_preview_description: "操作でテキストが変わったときは、送信の前に 2 秒間表示されるので、そこで止められます。"
+    saved_note_description: "Esc で録音を止めたあと、音声入力に保存されたことをこの時間だけパネルに表示します。"
+    saved_note_off: "オフ"
+    saved_note_seconds: "%{seconds} 秒"
     actions_list: "操作"
     actions_list_description: "操作がテキストモデルに頼む内容を変えたり、自分の操作を追加したりできます。"
     action_name: "名前"
@@ -1144,6 +1149,11 @@ dictation:
     close_tooltip: "貼り付けずに閉じる（テキストは一覧に残ります）"
     paste_yourself: "ここからは貼り付けできません。テキストをコピーしてご自身で貼り付けてください。"
     saved_in_list: "音声入力に保存しました。コピーすれば、どこにでも貼り付けられます。"
+    saving: "保存中…"
+    saved_note: "音声入力に保存しました"
+    open: "開く"
+    open_tooltip: "音声入力で表示"
+    note_close_tooltip: "閉じる"
     clean_up: "整える"
     as_prompt: "プロンプトにする"
     summarize: "要約"

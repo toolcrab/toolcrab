@@ -187,7 +187,7 @@ impl Controller {
         };
         self.action_failure = None;
         if then != Then::Stay {
-            self.open_review(id, ReviewState::Open);
+            self.open_review(id, ReviewState::Open, false);
         }
         self.rewrite_step(id.into(), first, chain, Some(then));
         true
@@ -214,13 +214,13 @@ impl Controller {
             }
             Some(Then::Send) if done && self.settings.send_preview => {
                 let until_ms = self.clock.now_ms() + SEND_PREVIEW_MS;
-                self.open_review(id, ReviewState::Sending { until_ms });
+                self.open_review(id, ReviewState::Sending { until_ms }, false);
             }
             Some(Then::Send) if done => {
                 self.end_review();
                 self.hand_over(id, true);
             }
-            Some(Then::Paste | Then::Send) => self.open_review(id, ReviewState::Open),
+            Some(Then::Paste | Then::Send) => self.open_review(id, ReviewState::Open, false),
         }
     }
 

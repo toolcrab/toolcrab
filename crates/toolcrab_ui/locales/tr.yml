@@ -233,6 +233,8 @@ settings:
         label: "Durdurduktan sonra metin eylemleri"
       send_preview:
         label: "Göndermeden önce metni göster"
+      saved_note_seconds:
+        label: "Escape'in kaydı tuttuğunu göster"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -523,6 +525,9 @@ settings:
     text_actions_absent: "Metin modeli henüz indirilmedi: yukarıda, “Metin modeli” altında indirin. Eylemleri burada şimdiden hazırlayabilirsiniz."
     auto_actions_description: "Açık eylemler, durdurduktan sonra bu sırayla kendiliğinden çalışır; metin ondan sonra yapıştırılır veya gösterilir."
     send_preview_description: "Bir eylem metni değiştirdiyse, metin gönderilmeden önce iki saniye gösterilir; böylece durdurabilirsiniz."
+    saved_note_description: "Bir kaydı Escape ile durdurduktan sonra panel, kaydın Dikte'de saklandığını bu süre boyunca gösterir."
+    saved_note_off: "Kapalı"
+    saved_note_seconds: "%{seconds} sn"
     actions_list: "Eylemler"
     actions_list_description: "Bir eylemin metin modelinden ne istediğini değiştirin ya da kendi eylemlerinizi ekleyin."
     action_name: "Ad"
@@ -1175,6 +1180,11 @@ dictation:
     close_tooltip: "Yapıştırmadan kapat; metin listede kalır"
     paste_yourself: "Metin buradan yapıştırılamıyor: kopyalayıp kendiniz yapıştırın."
     saved_in_list: "Dikte'ye kaydedildi. Her yere yapıştırmak için kopyalayın."
+    saving: "Kaydediliyor…"
+    saved_note: "Dikte'ye kaydedildi"
+    open: "Aç"
+    open_tooltip: "Dikte'de göster"
+    note_close_tooltip: "Kapat"
     clean_up: "Temizle"
     as_prompt: "İstem olarak"
     summarize: "Özetle"

@@ -239,6 +239,8 @@ settings:
         label: "Azioni sul testo dopo l'arresto"
       send_preview:
         label: "Mostra il testo prima dell'invio"
+      saved_note_seconds:
+        label: "Mostra che Esc ha tenuto la registrazione"
     timer:
       sound:
         label: "Suono alla fine"
@@ -530,6 +532,9 @@ settings:
     text_actions_absent: "Il modello di testo non è ancora scaricato: scaricalo qui sopra, in “Modello di testo”. Puoi già preparare le azioni qui."
     auto_actions_description: "Le azioni attivate partono da sole dopo l’arresto, in quest’ordine, prima che il testo venga incollato o mostrato."
     send_preview_description: "Se un’azione ha cambiato il testo, viene mostrato per due secondi prima dell’invio, così puoi fermarlo."
+    saved_note_description: "Dopo che hai fermato una registrazione con Esc, il pannello indica per questo tempo che è salvata in Dettatura."
+    saved_note_off: "No"
+    saved_note_seconds: "%{seconds} s"
     actions_list: "Azioni"
     actions_list_description: "Cambia cosa un’azione chiede al modello di testo, oppure aggiungi le tue."
     action_name: "Nome"
@@ -1209,6 +1214,11 @@ dictation:
     close_tooltip: "Chiudi senza incollare; il testo resta nell’elenco"
     paste_yourself: "Da qui il testo non si può incollare: copialo e incollalo tu."
     saved_in_list: "Salvato in Dettatura. Copialo per incollarlo dove vuoi."
+    saving: "Salvataggio…"
+    saved_note: "Salvato in Dettatura"
+    open: "Apri"
+    open_tooltip: "Mostralo in Dettatura"
+    note_close_tooltip: "Chiudi"
     clean_up: "Ripulisci"
     as_prompt: "Come prompt"
     summarize: "Riassumi"

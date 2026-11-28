@@ -158,11 +158,21 @@ pub enum MainButton {
 pub fn main_button(phase: Phase, running: bool, steps: &[Step]) -> MainButton {
     match phase {
         Phase::Recording => MainButton::Stop,
-        Phase::Transcribing | Phase::Review { decoding: true } => MainButton::Transcribing,
-        Phase::Idle | Phase::Review { decoding: false } if !running => MainButton::Dictate {
+        Phase::Transcribing
+        | Phase::Review { decoding: true }
+        | Phase::Note { decoding: true, .. } => MainButton::Transcribing,
+        Phase::Idle
+        | Phase::Review { decoding: false }
+        | Phase::Note {
+            decoding: false, ..
+        } if !running => MainButton::Dictate {
             blocked: Some(Blocker::NotRunning),
         },
-        Phase::Idle | Phase::Review { decoding: false } => MainButton::Dictate {
+        Phase::Idle
+        | Phase::Review { decoding: false }
+        | Phase::Note {
+            decoding: false, ..
+        } => MainButton::Dictate {
             blocked: steps
                 .iter()
                 .find(|step| step.required() && !step.done())
@@ -197,13 +207,19 @@ pub enum QuickButton {
 pub fn quick_button(phase: Phase, steps: &[Step]) -> QuickButton {
     match phase {
         Phase::Recording => QuickButton::Stop,
-        Phase::Transcribing | Phase::Review { decoding: true } => QuickButton::Transcribing,
-        Phase::Idle | Phase::Review { decoding: false }
-            if steps.iter().any(|step| step.required() && !step.done()) =>
-        {
-            QuickButton::Setup
-        }
-        Phase::Idle | Phase::Review { decoding: false } => QuickButton::Dictate,
+        Phase::Transcribing
+        | Phase::Review { decoding: true }
+        | Phase::Note { decoding: true, .. } => QuickButton::Transcribing,
+        Phase::Idle
+        | Phase::Review { decoding: false }
+        | Phase::Note {
+            decoding: false, ..
+        } if steps.iter().any(|step| step.required() && !step.done()) => QuickButton::Setup,
+        Phase::Idle
+        | Phase::Review { decoding: false }
+        | Phase::Note {
+            decoding: false, ..
+        } => QuickButton::Dictate,
     }
 }
 
@@ -1472,6 +1488,32 @@ mod tests {
         assert!(!mic(false, true).done() && mic(false, true).required());
         assert!(!hotkey(None).done() && !hotkey(None).required());
         assert!(hotkey(Some("f5")).done());
+    }
+
+    #[test]
+    fn the_note_after_a_quiet_stop_keeps_the_buttons_of_what_decodes() {
+        use crate::service::NoteState;
+        for state in [NoteState::Saving, NoteState::Saved { until_ms: 1 }] {
+            let note = |decoding| Phase::Note { state, decoding };
+            assert_eq!(main_button(note(true), true, &[]), MainButton::Transcribing);
+            assert_eq!(quick_button(note(true), &[]), QuickButton::Transcribing);
+            assert_eq!(
+                main_button(note(false), true, &[]),
+                MainButton::Dictate { blocked: None },
+                "a new dictation may start, which ends the note"
+            );
+            assert_eq!(
+                main_button(note(false), false, &[]),
+                MainButton::Dictate {
+                    blocked: Some(Blocker::NotRunning)
+                }
+            );
+            assert_eq!(quick_button(note(false), &[]), QuickButton::Dictate);
+            assert_eq!(
+                quick_button(note(false), &[model(false)]),
+                QuickButton::Setup
+            );
+        }
     }
 
     #[test]

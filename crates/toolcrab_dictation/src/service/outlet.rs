@@ -29,6 +29,8 @@ pub trait Outlet: Send {
     }
     /// Asks the system to bring `app` to the front; it may land a moment later.
     fn activate(&self, app: &AppId) -> Result<()>;
+    /// `app` runs now with a window to bring forward (`toolcrab_platform::running_apps`).
+    fn running(&self, app: &AppId) -> bool;
     /// Sends Enter to the app in front, as `paste` sends the paste keys.
     fn press_enter(&self) -> Result<()>;
 
@@ -89,6 +91,12 @@ impl Outlet for SystemOutlet {
         toolcrab_platform::activate_app(app)
     }
 
+    fn running(&self, app: &AppId) -> bool {
+        toolcrab_platform::running_apps()
+            .iter()
+            .any(|running| running.app_id.as_ref() == Some(app))
+    }
+
     fn press_enter(&self) -> Result<()> {
         toolcrab_platform::press_enter()
     }
@@ -126,7 +134,7 @@ mod fake {
         pub failing: Arc<Mutex<bool>>,
         /// `activate_offered` is false while set (Wayland).
         pub no_activation: Arc<Mutex<bool>>,
-        /// An activation fails while set: the app is gone.
+        /// An activation fails and no app runs while set: the app is gone.
         pub gone: Arc<Mutex<bool>>,
         /// An activation is taken but the app stays in the back while set; else it comes to
         /// the front at once and Toolcrab is no longer active.
@@ -183,6 +191,10 @@ mod fake {
                 *self.toolcrab_active.lock().unwrap() = false;
             }
             Ok(())
+        }
+
+        fn running(&self, _: &AppId) -> bool {
+            !*self.gone.lock().unwrap()
         }
 
         fn press_enter(&self) -> Result<()> {

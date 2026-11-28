@@ -239,6 +239,8 @@ settings:
         label: "Actions de texte après l’arrêt"
       send_preview:
         label: "Afficher le texte avant l’envoi"
+      saved_note_seconds:
+        label: "Indiquer qu’Échap a gardé l’enregistrement"
     timer:
       sound:
         label: "Son à la fin"
@@ -530,6 +532,9 @@ settings:
     text_actions_absent: "Le modèle de texte n’est pas encore téléchargé : téléchargez-le plus haut, sous « Modèle de texte ». Vous pouvez déjà préparer les actions ici."
     auto_actions_description: "Les actions activées s’exécutent d’elles-mêmes après l’arrêt, dans cet ordre, avant que le texte soit collé ou affiché."
     send_preview_description: "Quand une action a modifié le texte, il est affiché deux secondes avant l’envoi, pour que vous puissiez l’arrêter."
+    saved_note_description: "Après l’arrêt d’un enregistrement avec Échap, le panneau indique pendant cette durée qu’il est conservé dans Dictée."
+    saved_note_off: "Désactivé"
+    saved_note_seconds: "%{seconds} s"
     actions_list: "Actions"
     actions_list_description: "Modifiez ce qu’une action demande au modèle de texte, ou ajoutez les vôtres."
     action_name: "Nom"
@@ -1206,6 +1211,11 @@ dictation:
     close_tooltip: "Fermer sans coller; le texte reste dans la liste"
     paste_yourself: "Impossible de coller le texte d’ici: copiez-le et collez-le vous-même."
     saved_in_list: "Enregistré dans Dictée. Copiez-le pour le coller où vous voulez."
+    saving: "Enregistrement…"
+    saved_note: "Enregistré dans Dictée"
+    open: "Ouvrir"
+    open_tooltip: "L’afficher dans Dictée"
+    note_close_tooltip: "Fermer"
     clean_up: "Nettoyer"
     as_prompt: "En prompt"
     summarize: "Résumer"
