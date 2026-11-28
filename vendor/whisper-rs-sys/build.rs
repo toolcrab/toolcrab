@@ -102,6 +102,14 @@ fn main() {
 
     println!("cargo:rerun-if-changed=wrapper.h");
 
+    // toolcrab: the ggml package llama-cpp-sys-2 built and installed; whisper.cpp builds against it
+    // and links none of its own, so the program holds one ggml.
+    let ggml_cmake_dir = PathBuf::from(
+        env::var("DEP_LLAMA_GGML_CMAKE_DIR")
+            .expect("llama-cpp-sys-2 exports no ggml package (DEP_LLAMA_GGML_CMAKE_DIR)"),
+    );
+    let ggml_include = ggml_cmake_dir.join("../../include");
+
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let whisper_root = out.join("whisper.cpp");
 
@@ -141,7 +149,7 @@ fn main() {
 
         #[cfg(feature = "metal")]
         {
-            bindings = bindings.header("whisper.cpp/ggml/include/ggml-metal.h");
+            bindings = bindings.header(ggml_include.join("ggml-metal.h").to_str().unwrap());
         }
         #[cfg(feature = "vulkan")]
         {
@@ -153,7 +161,7 @@ fn main() {
         let bindings = bindings
             .clang_arg("-I./whisper.cpp/")
             .clang_arg("-I./whisper.cpp/include")
-            .clang_arg("-I./whisper.cpp/ggml/include")
+            .clang_arg(format!("-I{}", ggml_include.display()))
             .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
             .generate();
 
@@ -187,6 +195,8 @@ fn main() {
         .define("WHISPER_ALL_WARNINGS_3RD_PARTY", "OFF")
         .define("WHISPER_BUILD_TESTS", "OFF")
         .define("WHISPER_BUILD_EXAMPLES", "OFF")
+        .define("WHISPER_USE_SYSTEM_GGML", "ON")
+        .define("ggml_DIR", ggml_cmake_dir.join("ggml"))
         .very_verbose(true)
         .pic(true);
 
@@ -305,44 +315,8 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", destination.display());
     if cfg!(feature = "intel-sycl") {
         println!("cargo:rustc-link-lib=whisper");
-        println!("cargo:rustc-link-lib=ggml");
-        println!("cargo:rustc-link-lib=ggml-base");
-        println!("cargo:rustc-link-lib=ggml-cpu");
     } else {
         println!("cargo:rustc-link-lib=static=whisper");
-        println!("cargo:rustc-link-lib=static=ggml");
-        println!("cargo:rustc-link-lib=static=ggml-base");
-        println!("cargo:rustc-link-lib=static=ggml-cpu");
-    }
-    if cfg!(target_os = "macos") || cfg!(feature = "openblas") {
-        println!("cargo:rustc-link-lib=static=ggml-blas");
-    }
-    if cfg!(feature = "vulkan") {
-        if cfg!(feature = "intel-sycl") {
-            println!("cargo:rustc-link-lib=ggml-vulkan");
-        } else {
-            println!("cargo:rustc-link-lib=static=ggml-vulkan");
-        }
-    }
-
-    if cfg!(feature = "hipblas") {
-        println!("cargo:rustc-link-lib=static=ggml-hip");
-    }
-
-    if cfg!(feature = "metal") {
-        println!("cargo:rustc-link-lib=static=ggml-metal");
-    }
-
-    if cfg!(feature = "cuda") {
-        println!("cargo:rustc-link-lib=static=ggml-cuda");
-    }
-
-    if cfg!(feature = "openblas") {
-        println!("cargo:rustc-link-lib=static=ggml-blas");
-    }
-
-    if cfg!(feature = "intel-sycl") {
-        println!("cargo:rustc-link-lib=ggml-sycl");
     }
 
     println!(

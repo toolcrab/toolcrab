@@ -45,18 +45,23 @@ repository = "https://codeberg.org/tazz4843/whisper-rs"
 
 [features]
 coreml = []
-cuda = []
+cuda = ["llama-cpp-sys-2/cuda"]
 force-debug = []
 hipblas = []
 intel-sycl = []
-metal = []
+metal = ["llama-cpp-sys-2/metal"]
 openblas = []
-openmp = []
-vulkan = []
+openmp = ["llama-cpp-sys-2/openmp"]
+vulkan = ["llama-cpp-sys-2/vulkan"]
 
 [lib]
 name = "whisper_rs_sys"
 path = "src/lib.rs"
+
+# toolcrab: whisper.cpp is built against the ggml of llama.cpp, so one program holds one ggml.
+[dependencies.llama-cpp-sys-2]
+version = "=0.1.161"
+default-features = false
 
 [build-dependencies.bindgen]
 version = "0.72"

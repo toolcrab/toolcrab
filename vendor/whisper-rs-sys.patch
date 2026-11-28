@@ -1,8 +1,15 @@
-whisper-rs-sys 0.15.0 (crates.io) with this change, vendored in whisper-rs-sys/ and used through
+whisper-rs-sys 0.15.0 (crates.io) with these changes, vendored in whisper-rs-sys/ and used through
 [patch.crates-io] in the workspace Cargo.toml. On a whisper-rs upgrade: copy the new crate from the
 cargo registry to vendor/whisper-rs-sys and run `patch -p1 -d vendor/whisper-rs-sys < vendor/whisper-rs-sys.patch`.
 
-whisper_encode_internal skips an encode whose input (the mel window and the audio context) is the
+1. One ggml in the program: whisper.cpp builds with WHISPER_USE_SYSTEM_GGML against the ggml that
+llama-cpp-sys-2 (=0.1.161, the one llama-cpp-2 uses) builds and installs; its path comes as
+DEP_LLAMA_GGML_CMAKE_DIR, so llama-cpp-sys-2 is a dependency, and whisper-rs-sys links no ggml of
+its own. The features metal / openmp / cuda / vulkan pass on to llama-cpp-sys-2, which builds ggml
+for both; whisper.cpp 1.8.3 builds and runs on its ggml 0.26.0. Without this both carried a ggml
+(0.9.5 and 0.26.0) and the linker silently kept one for both. The bundled whisper.cpp/ggml is unused.
+
+2. whisper_encode_internal skips an encode whose input (the mel window and the audio context) is the
 one the state encoded last, as kv_cross still holds its output: a language detection followed by
 whisper_full on the same audio runs the encoder once.
 
@@ -98,3 +105,141 @@ whisper_full on the same audio runs the encoder once.
  
      return !(abort_callback && abort_callback(abort_callback_data));
  }
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -45,19 +45,24 @@ repository = "https://codeberg.org/tazz4843/whisper-rs"
+ 
+ [features]
+ coreml = []
+-cuda = []
++cuda = ["llama-cpp-sys-2/cuda"]
+ force-debug = []
+ hipblas = []
+ intel-sycl = []
+-metal = []
++metal = ["llama-cpp-sys-2/metal"]
+ openblas = []
+-openmp = []
+-vulkan = []
++openmp = ["llama-cpp-sys-2/openmp"]
++vulkan = ["llama-cpp-sys-2/vulkan"]
+ 
+ [lib]
+ name = "whisper_rs_sys"
+ path = "src/lib.rs"
+ 
++# toolcrab: whisper.cpp is built against the ggml of llama.cpp, so one program holds one ggml.
++[dependencies.llama-cpp-sys-2]
++version = "=0.1.161"
++default-features = false
++
+ [build-dependencies.bindgen]
+ version = "0.72"
+ 
+--- a/build.rs
++++ b/build.rs
+@@ -102,6 +102,14 @@ fn main() {
+ 
+     println!("cargo:rerun-if-changed=wrapper.h");
+ 
++    // toolcrab: the ggml package llama-cpp-sys-2 built and installed; whisper.cpp builds against it
++    // and links none of its own, so the program holds one ggml.
++    let ggml_cmake_dir = PathBuf::from(
++        env::var("DEP_LLAMA_GGML_CMAKE_DIR")
++            .expect("llama-cpp-sys-2 exports no ggml package (DEP_LLAMA_GGML_CMAKE_DIR)"),
++    );
++    let ggml_include = ggml_cmake_dir.join("../../include");
++
+     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+     let whisper_root = out.join("whisper.cpp");
+ 
+@@ -141,7 +149,7 @@ fn main() {
+ 
+         #[cfg(feature = "metal")]
+         {
+-            bindings = bindings.header("whisper.cpp/ggml/include/ggml-metal.h");
++            bindings = bindings.header(ggml_include.join("ggml-metal.h").to_str().unwrap());
+         }
+         #[cfg(feature = "vulkan")]
+         {
+@@ -153,7 +161,7 @@ fn main() {
+         let bindings = bindings
+             .clang_arg("-I./whisper.cpp/")
+             .clang_arg("-I./whisper.cpp/include")
+-            .clang_arg("-I./whisper.cpp/ggml/include")
++            .clang_arg(format!("-I{}", ggml_include.display()))
+             .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+             .generate();
+ 
+@@ -187,6 +195,8 @@ fn main() {
+         .define("WHISPER_ALL_WARNINGS_3RD_PARTY", "OFF")
+         .define("WHISPER_BUILD_TESTS", "OFF")
+         .define("WHISPER_BUILD_EXAMPLES", "OFF")
++        .define("WHISPER_USE_SYSTEM_GGML", "ON")
++        .define("ggml_DIR", ggml_cmake_dir.join("ggml"))
+         .very_verbose(true)
+         .pic(true);
+ 
+@@ -305,44 +315,8 @@ fn main() {
+     println!("cargo:rustc-link-search=native={}", destination.display());
+     if cfg!(feature = "intel-sycl") {
+         println!("cargo:rustc-link-lib=whisper");
+-        println!("cargo:rustc-link-lib=ggml");
+-        println!("cargo:rustc-link-lib=ggml-base");
+-        println!("cargo:rustc-link-lib=ggml-cpu");
+     } else {
+         println!("cargo:rustc-link-lib=static=whisper");
+-        println!("cargo:rustc-link-lib=static=ggml");
+-        println!("cargo:rustc-link-lib=static=ggml-base");
+-        println!("cargo:rustc-link-lib=static=ggml-cpu");
+-    }
+-    if cfg!(target_os = "macos") || cfg!(feature = "openblas") {
+-        println!("cargo:rustc-link-lib=static=ggml-blas");
+-    }
+-    if cfg!(feature = "vulkan") {
+-        if cfg!(feature = "intel-sycl") {
+-            println!("cargo:rustc-link-lib=ggml-vulkan");
+-        } else {
+-            println!("cargo:rustc-link-lib=static=ggml-vulkan");
+-        }
+-    }
+-
+-    if cfg!(feature = "hipblas") {
+-        println!("cargo:rustc-link-lib=static=ggml-hip");
+-    }
+-
+-    if cfg!(feature = "metal") {
+-        println!("cargo:rustc-link-lib=static=ggml-metal");
+-    }
+-
+-    if cfg!(feature = "cuda") {
+-        println!("cargo:rustc-link-lib=static=ggml-cuda");
+-    }
+-
+-    if cfg!(feature = "openblas") {
+-        println!("cargo:rustc-link-lib=static=ggml-blas");
+-    }
+-
+-    if cfg!(feature = "intel-sycl") {
+-        println!("cargo:rustc-link-lib=ggml-sycl");
+     }
+ 
+     println!(
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,3 +3,6 @@
+ #![allow(non_snake_case)]
+ 
+ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
++
++// toolcrab: links the ggml that whisper.cpp is built against.
++use llama_cpp_sys_2 as _;
+--- a/wrapper.h
++++ b/wrapper.h
+@@ -1,5 +1,5 @@
+ #include <include/whisper.h>
+-#include <ggml/include/ggml.h>
++#include <ggml.h>
+ 
+ #ifdef GGML_USE_VULKAN
+ #include "ggml-vulkan.h"

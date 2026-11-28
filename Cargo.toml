@@ -58,6 +58,9 @@ ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 # whisper.cpp for dictation; bindgen generates the bindings at build time, so libclang is needed.
 # GPU features are set per OS by toolcrab_speech.
 whisper-rs = "=0.16.0"
+# llama.cpp for the text actions; not semver-stable, so pinned. Its ggml is the one whisper.cpp is
+# built against (vendor/whisper-rs-sys). GPU features are set per OS by toolcrab_llm.
+llama-cpp-2 = { version = "=0.1.161", default-features = false }
 uuid = { version = "1", features = ["v4"] }
 # Password strength estimate for the clipboard's "likely password" check; no builder API needed.
 zxcvbn = { version = "=3.1.1", default-features = false }
@@ -84,6 +87,7 @@ embed-resource = "=3.0.12"
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 
 [patch.crates-io]
-# whisper-rs-sys 0.15.0 with one change to whisper.cpp: an encode of the input already encoded
-# in the state is skipped. The change: vendor/whisper-rs-sys.patch.
+# whisper-rs-sys 0.15.0 with two changes: an encode of the input already encoded in the state is
+# skipped, and whisper.cpp builds against the ggml of llama-cpp-sys-2 (one ggml in the program).
+# The changes: vendor/whisper-rs-sys.patch.
 whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
