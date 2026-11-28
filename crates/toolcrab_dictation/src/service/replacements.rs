@@ -2,6 +2,7 @@
 //! and draft text, and the pair learned from an edit of a dictation. Pure: entries are cleaned
 //! and matched here, the controller writes the file.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -116,23 +117,38 @@ fn token_end(text: &str, at: usize, token: &[char]) -> Option<usize> {
     None
 }
 
-/// The end of `words` (each lowercase chars) read from `text[at..]`, any whitespace between
-/// them, ending on a word boundary when the last word ends in a word character.
-fn match_end(text: &str, at: usize, words: &[Vec<char>]) -> Option<usize> {
-    let mut end = at;
-    for (i, word) in words.iter().enumerate() {
-        if i > 0 {
-            let gap = text[end..].len() - text[end..].trim_start().len();
-            if gap == 0 {
-                return None;
-            }
-            end += gap;
-        }
-        end = token_end(text, end, word)?;
+fn is_dash(c: char) -> bool {
+    matches!(c, '-' | '‐' | '‑' | '‒' | '–' | '—')
+}
+
+/// The end of `words` (each lowercase chars) read from `text[at..]`, ending on a word boundary
+/// when the last word ends in a word character, and whether every gap was whitespace. Between
+/// two words: any whitespace, one hyphen or dash, or nothing; the longest reading wins, then
+/// the one with only whitespace gaps.
+fn match_end(text: &str, at: usize, words: &[Vec<char>]) -> Option<(usize, bool)> {
+    let (first, rest) = words.split_first()?;
+    let end = token_end(text, at, first)?;
+    if rest.is_empty() {
+        let last = text[..end].chars().next_back()?;
+        let after = text[end..].chars().next();
+        return (!is_word(last) || !after.is_some_and(is_word)).then_some((end, true));
     }
-    let last = text[..end].chars().next_back()?;
-    let after = text[end..].chars().next();
-    (!is_word(last) || !after.is_some_and(is_word)).then_some(end)
+    let tail = &text[end..];
+    let space = tail.len() - tail.trim_start().len();
+    let dash = tail
+        .chars()
+        .next()
+        .filter(|&c| is_dash(c))
+        .map_or(0, char::len_utf8);
+    [(space, true), (dash, false)]
+        .into_iter()
+        .filter(|&(gap, _)| gap > 0)
+        .chain([(0, false)])
+        .filter_map(|(gap, spaced)| {
+            let (end, exact) = match_end(text, end + gap, rest)?;
+            Some((end, exact && spaced))
+        })
+        .max()
 }
 
 /// `entries` followed by those of `more` whose `heard` (ignoring case) none of `entries` has.
@@ -201,9 +217,11 @@ impl Matcher {
                         .iter()
                         .filter_map(|&i| {
                             let (words, written) = &self.patterns[i];
-                            Some((match_end(text, at, words)?, written.as_str()))
+                            let (end, exact) = match_end(text, at, words)?;
+                            Some((end, exact, Reverse(i), written.as_str()))
                         })
-                        .max_by_key(|&(end, _)| end)
+                        .max_by_key(|&(end, exact, i, _)| (end, exact, i))
+                        .map(|(end, .., written)| (end, written))
                 });
             match best {
                 Some((end, written)) => {
@@ -232,9 +250,10 @@ impl Matcher {
     }
 }
 
-/// `text` with each `heard` of `entries` (ignoring case, whole words, any whitespace between
-/// them) made its `written`, left to right in one pass, the longest match winning at a place;
-/// a written text is never matched again. An empty `written` takes the words out with the
+/// `text` with each `heard` of `entries` (ignoring case, whole words, with any whitespace, one
+/// hyphen or dash, or nothing between them) made its `written`, left to right in one pass, the
+/// longest match winning at a place, then one read with only whitespace between its words, then
+/// the earlier entry; a written text is never matched again. An empty `written` takes the words out with the
 /// space before them, and the space after at the start of the text or of a line. Without a
 /// match, `text` as it is.
 pub fn apply(text: &str, entries: &[Replacement]) -> String {
@@ -270,8 +289,13 @@ fn apply_plain(text: &str, entries: &[Replacement]) -> String {
             .then(|| {
                 patterns
                     .iter()
-                    .filter_map(|(words, written)| Some((match_end(text, at, words)?, *written)))
-                    .max_by_key(|&(end, _)| end)
+                    .enumerate()
+                    .filter_map(|(i, (words, written))| {
+                        let (end, exact) = match_end(text, at, words)?;
+                        Some((end, exact, Reverse(i), *written))
+                    })
+                    .max_by_key(|&(end, exact, i, _)| (end, exact, i))
+                    .map(|(end, .., written)| (end, written))
             })
             .flatten();
         match best {
@@ -480,11 +504,6 @@ mod tests {
             "Claude Code",
             "across a line break"
         );
-        assert_eq!(
-            run("клодкод", &pairs),
-            "клодкод",
-            "some whitespace is needed"
-        );
         assert_eq!(run("клод кодекс", &pairs), "клод кодекс");
         assert_eq!(
             run("клод, код", &pairs),
@@ -494,11 +513,78 @@ mod tests {
     }
 
     #[test]
+    fn several_heard_words_match_joined_or_hyphenated_in_any_mix() {
+        let pairs = [("клод код", "Claude Code")];
+        assert_eq!(run("клодкод", &pairs), "Claude Code");
+        assert_eq!(run("Клодкод.", &pairs), "Claude Code.");
+        assert_eq!(run("КЛОД-КОД", &pairs), "Claude Code");
+        assert_eq!(
+            run("клод—код и клод–код", &pairs),
+            "Claude Code и Claude Code"
+        );
+        assert_eq!(
+            run("«клодкод», (клод-код)!", &pairs),
+            "«Claude Code», (Claude Code)!"
+        );
+        assert_eq!(
+            run("клодкодер", &pairs),
+            "клодкодер",
+            "inside a longer word"
+        );
+        assert_eq!(run("преклодкод", &pairs), "преклодкод");
+        assert_eq!(run("клод--код", &pairs), "клод--код", "one dash at most");
+        assert_eq!(
+            run("клод - код", &pairs),
+            "клод - код",
+            "a dash between spaces"
+        );
+        assert_eq!(run("клод-\nкод", &pairs), "клод-\nкод");
+        assert_eq!(run("код", &[("код", "code")]), "code", "one word as it was");
+        let three = [("чат джи пи ти", "ChatGPT")];
+        for (text, want) in [
+            ("чатджипити", "ChatGPT"),
+            ("чат джипити", "ChatGPT"),
+            ("чат джи-пи-ти", "ChatGPT"),
+            ("чат-джи пити", "ChatGPT"),
+            ("Чат-джи-пи-ти?", "ChatGPT?"),
+        ] {
+            assert_eq!(run(text, &three), want, "{text:?}");
+        }
+        assert_eq!(run("чатджипитиш", &three), "чатджипитиш");
+    }
+
+    #[test]
+    fn an_explicit_heard_beats_a_joined_one_and_the_earlier_entry_a_later_one() {
+        let pairs = [("клод код", "Claude Code"), ("клодкод", "the explicit")];
+        assert_eq!(
+            run("клодкод", &pairs),
+            "the explicit",
+            "an explicit later one"
+        );
+        assert_eq!(run("клод код", &pairs), "Claude Code");
+        assert_eq!(
+            run("клод-код", &pairs),
+            "Claude Code",
+            "only one reads a dash"
+        );
+        let pairs = [("клод-код", "the explicit"), ("клод код", "Claude Code")];
+        assert_eq!(run("клод-код", &pairs), "the explicit", "a hyphen in heard");
+        let pairs = [("гит хаб", "first"), ("гитх аб", "second")];
+        assert_eq!(run("гитхаб", &pairs), "first", "two joined: the earlier");
+        let mine = list(&[("клодкод", "my Claude")]);
+        let all = merged(&mine, &list(&[("клод код", "Claude Code")]));
+        assert_eq!(apply("клодкод и клод код", &all), "my Claude и Claude Code");
+    }
+
+    #[test]
     fn the_longest_match_wins_and_nothing_cascades() {
         let pairs = [("клод", "Claude"), ("клод код", "Claude Code")];
         assert_eq!(run("клод код и клод", &pairs), "Claude Code и Claude");
+        assert_eq!(run("клод-код-клод", &pairs), "Claude Code-Claude");
         let chain = [("a", "b"), ("b", "c")];
         assert_eq!(run("a b", &chain), "b c", "a written b is not read again");
+        let joined = [("a b", "c d"), ("c d", "e")];
+        assert_eq!(run("ab", &joined), "c d", "nor a joined one");
         assert_eq!(run("a", &[("a", "a a")]), "a a");
     }
 
@@ -660,6 +746,10 @@ mod tests {
             "🦀 crab🦀",
             "Ünïcødé текст без замен",
             "клодкод клод_код 1клод",
+            "Клодкод. клод-код клод—код клодкодер клод--код клод - код",
+            "сіплюсплюс сі-плюс плюс сі плюсплюс сіплюс",
+            "гідхабкопайлот гідхаб-копайлот копайлот",
+            "c-sharp csharp c—sharp",
         ];
         for text in texts {
             assert_eq!(
@@ -673,6 +763,8 @@ mod tests {
         for text in texts.iter().chain(&[
             "пишу на пайтон в пайчарм, деплою на хироку и версел",
             "Кубернетис, кубернетіс; КЛИКХАУС!",
+            "Клодкод и чатджипити на гитхаб, гитхабкопайлот, клод-код, чат джи-пи-ти",
+            "гитхаб гит-хаб гитхабкопайлотер макос мак-ос",
         ]) {
             assert_eq!(
                 Matcher::new(shipped).apply(text),
@@ -681,5 +773,13 @@ mod tests {
             );
         }
         assert_eq!(Matcher::new(&[]).apply("клод"), "клод");
+        assert_eq!(
+            Matcher::new(shipped).apply("Клодкод и чатджипити на гитхаб"),
+            "Claude Code и ChatGPT на GitHub"
+        );
+        assert_eq!(
+            Matcher::new(shipped).apply("гитхабкопайлот, клод-код"),
+            "GitHub Copilot, Claude Code"
+        );
     }
 }
