@@ -1154,6 +1154,7 @@ dictation:
     shorter_tooltip: "Daha az satır göster"
     close_tooltip: "Yapıştırmadan kapat; metin listede kalır"
     paste_yourself: "Metin buradan yapıştırılamıyor: kopyalayıp kendiniz yapıştırın."
+    saved_in_list: "Dikte'ye kaydedildi. Her yere yapıştırmak için kopyalayın."
     clean_up: "Temizle"
     as_prompt: "İstem olarak"
     summarize: "Özetle"

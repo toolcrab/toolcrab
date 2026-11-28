@@ -1188,6 +1188,7 @@ dictation:
     shorter_tooltip: "Mostra meno righe"
     close_tooltip: "Chiudi senza incollare; il testo resta nell’elenco"
     paste_yourself: "Da qui il testo non si può incollare: copialo e incollalo tu."
+    saved_in_list: "Salvato in Dettatura. Copialo per incollarlo dove vuoi."
     clean_up: "Ripulisci"
     as_prompt: "Come prompt"
     summarize: "Riassumi"

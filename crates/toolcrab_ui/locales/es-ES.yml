@@ -1185,6 +1185,7 @@ dictation:
     shorter_tooltip: "Mostrar menos líneas"
     close_tooltip: "Cerrar sin pegar; el texto queda en la lista"
     paste_yourself: "El texto no se puede pegar desde aquí: cópialo y pégalo tú."
+    saved_in_list: "Guardado en Dictado. Cópialo para pegarlo donde quieras."
     clean_up: "Limpiar"
     as_prompt: "Como prompt"
     summarize: "Resumir"

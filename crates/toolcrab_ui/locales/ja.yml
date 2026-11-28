@@ -1123,6 +1123,7 @@ dictation:
     shorter_tooltip: "表示する行を減らす"
     close_tooltip: "貼り付けずに閉じる（テキストは一覧に残ります）"
     paste_yourself: "ここからは貼り付けできません。テキストをコピーしてご自身で貼り付けてください。"
+    saved_in_list: "音声入力に保存しました。コピーすれば、どこにでも貼り付けられます。"
     clean_up: "整える"
     as_prompt: "プロンプトにする"
     summarize: "要約"

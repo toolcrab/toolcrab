@@ -21,14 +21,15 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FontFeatures, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    px, size,
+    App, AppContext, Bounds, Context, DismissEvent, Entity, Focusable, FontFeatures, Global,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Task, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, div, point, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::spinner::Spinner;
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, h_flex, v_flex,
@@ -97,6 +98,10 @@ const HINT_HEIGHT: f64 = 34.0;
 /// Room over the recording panel for the open menu of the automatic actions, in points; a
 /// longer menu scrolls.
 const AUTO_MENU_ROOM: f64 = 200.0;
+/// Space between that open menu and the panel's box, in points.
+const AUTO_MENU_GAP: f64 = 4.0;
+/// Height of a small button (gpui-component's `Size::Small`), in points.
+const SMALL_BUTTON: f64 = 24.0;
 /// The widest the button of the automatic actions grows in the recording row, in points; the
 /// row's fixed controls keep their room.
 const AUTO_MAX_WIDTH: f64 = 120.0;
@@ -288,10 +293,11 @@ pub fn after_stop_choices(sends: bool) -> Vec<AfterStop> {
         .collect()
 }
 
-/// The choices the recording panel offers for its dictation: none for one started with Toolcrab
-/// in front, whose stop always shows the text (`review::ending`), so the control is hidden.
-pub fn recording_choices(sends: bool, in_toolcrab: bool) -> Vec<AfterStop> {
-    if in_toolcrab {
+/// The "After stopping" choices the panel offers beside a dictation: none for one with no app
+/// to paste into (`no_target`: started with Toolcrab in front, whose stop always shows the
+/// text, `review::ending`; in review, `no_paste_target`), so the control is hidden there.
+pub fn ending_choices(sends: bool, no_target: bool) -> Vec<AfterStop> {
+    if no_target {
         Vec::new()
     } else {
         after_stop_choices(sends)
@@ -330,7 +336,7 @@ pub fn recording_row(
     }
     RecordingRow {
         ending: review::ending(after, in_toolcrab),
-        choices: recording_choices(sends, in_toolcrab),
+        choices: ending_choices(sends, in_toolcrab),
         auto: true,
         continuing,
     }
@@ -483,6 +489,7 @@ fn give_keys_back(window: &mut Window) {
 
 /// The line under the review field when the text cannot be pasted from here.
 const PASTE_YOURSELF: &str = key!("dictation.panel.paste_yourself");
+const SAVED_IN_LIST: &str = key!("dictation.panel.saved_in_list");
 /// The line during the countdown of a paste-and-send, and once its time is up.
 const SENDING_IN: &str = key!("dictation.panel.sending_in");
 const SENDING_NOW: &str = key!("dictation.panel.sending_now");
@@ -690,8 +697,15 @@ fn kept(field: Option<&str>) -> Option<&str> {
     field.filter(|text| !text.trim().is_empty())
 }
 
-/// The key of the line over the review's buttons: why the last paste did not happen, else that
-/// the user pastes the copy themselves where the panel cannot paste; `None` otherwise.
+/// Whether `review` has no app to paste into at all: its dictation started with Toolcrab in
+/// front (or in an app not known), so nothing is pasted for it, unlike a paste that failed.
+pub fn no_paste_target(review: &Review) -> bool {
+    review.app.is_none()
+}
+
+/// The key of the line over the review's buttons: why the last paste did not happen; else, with
+/// `no_paste_target`, that the text is kept and Copy takes it; else that the user pastes the copy
+/// themselves where the panel cannot paste; `None` otherwise.
 pub fn review_line(review: &Review) -> Option<&'static str> {
     match &review.state {
         ReviewState::Failed(why) => Some(match why {
@@ -701,6 +715,7 @@ pub fn review_line(review: &Review) -> Option<&'static str> {
             ReviewFailure::Failed(_) => PASTE_FAILED,
         }),
         ReviewState::Sending { .. } => Some(SENDING_IN),
+        _ if no_paste_target(review) => Some(SAVED_IN_LIST),
         _ if !review.can_paste => Some(PASTE_YOURSELF),
         _ => None,
     }
@@ -824,6 +839,14 @@ pub fn panel_size(above: Above) -> (f64, f64) {
     let hint = if above.hint { HINT_HEIGHT } else { 0.0 };
     let menu = if above.menu { AUTO_MENU_ROOM } else { 0.0 };
     (SIZE.0, SIZE.1 + draft + hint + menu)
+}
+
+/// How far above the button of the automatic actions in the control row its menu opens, in
+/// points, so that it stands in the clear room over a panel box `box_height` tall
+/// (`panel_size` without the menu): the draft and the row stay in view.
+pub fn auto_menu_offset(box_height: f64) -> f64 {
+    let button_top = (SIZE.1 + SMALL_BUTTON) / 2.0;
+    box_height - button_top + AUTO_MENU_GAP
 }
 
 /// What the panel's window is sized for.
@@ -1528,7 +1551,8 @@ impl PanelView {
         });
     }
 
-    fn recording(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// The control row of a recording in a panel box `box_height` tall.
+    fn recording(&self, box_height: f64, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme();
         let (lit, unlit) = (theme.foreground, theme.border);
         let meter = h_flex().h(px(14.0)).gap(px(2.0)).items_end().children(
@@ -1613,7 +1637,9 @@ impl PanelView {
                 self.auto_control(
                     "dictation-panel-auto",
                     gpui::Anchor::BottomRight,
+                    Some(box_height),
                     Some(AUTO_MAX_WIDTH),
+                    window,
                     cx,
                 )
             })
@@ -1697,14 +1723,17 @@ impl PanelView {
     }
 
     /// The button of the automatic actions (`[dictation] auto_actions`), its menu of check items
-    /// opening from its `anchor` corner, at most `max_w` points wide; `None` where there is
+    /// opening from its `anchor` corner — over the whole panel box when `above_box` gives that
+    /// box's height (`auto_menu_offset`) — at most `max_w` points wide; `None` where there is
     /// nothing to switch (`text_actions::auto_menu`). It stores the setting as the Settings page
-    /// does.
+    /// does. No tooltip while the menu is open: it would cover the menu.
     fn auto_control(
         &self,
         id: &'static str,
         anchor: gpui::Anchor,
+        above_box: Option<f64>,
         max_w: Option<f64>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let rewriter = self.model.read(cx).rewriter;
@@ -1724,6 +1753,7 @@ impl PanelView {
             ),
         };
         let model = self.model.clone();
+        let open = cx.global::<Panel>().auto_open;
         let button = Button::new(id)
             .small()
             .ghost()
@@ -1732,34 +1762,72 @@ impl PanelView {
             .label(text_actions::auto_text(&locale, label))
             .selected(label != AutoLabel::Off)
             .when_some(max_w, |button, max_w| button.max_w(px(max_w as f32)))
-            .tooltip(toolcrab_ui::tooltip::text(t!(
-                "dictation.panel.auto_tooltip"
-            )))
-            .dropdown_menu_with_anchor(anchor, move |menu, window, _| {
-                // Inside the panel's window: the recording one grows for it (`AUTO_MENU_ROOM`).
-                let room = f32::from(window.viewport_size().height) - SIZE.1 as f32;
-                let menu = menu.max_h(px(room)).scrollable(true);
-                match &items {
-                    None => menu.item(
-                        PopupMenuItem::new(t!(GET_MODEL))
-                            .on_click(|_, _, cx| host::show_settings(ID, cx)),
-                    ),
-                    Some(items) => items.iter().fold(menu, |menu, (id, name, on)| {
-                        let (id, on) = (id.clone(), *on);
-                        menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(on)
-                                .on_click(move |_, _, cx| text_actions::switch_auto(&id, !on, cx)),
-                        )
-                    }),
-                }
+            .when(!open, |button| {
+                button.tooltip(toolcrab_ui::tooltip::text(t!(
+                    "dictation.panel.auto_tooltip"
+                )))
+            });
+        let build = move |menu: PopupMenu, window: &mut Window| {
+            // Inside the panel's window: the recording one grows for it (`AUTO_MENU_ROOM`).
+            let room = match above_box {
+                Some(_) => AUTO_MENU_ROOM - AUTO_MENU_GAP,
+                None => f64::from(f32::from(window.viewport_size().height)) - SIZE.1,
+            };
+            let menu = menu.max_h(px(room as f32)).scrollable(true);
+            match &items {
+                None => menu.item(
+                    PopupMenuItem::new(t!(GET_MODEL))
+                        .on_click(|_, _, cx| host::show_settings(ID, cx)),
+                ),
+                Some(items) => items.iter().fold(menu, |menu, (id, name, on)| {
+                    let (id, on) = (id.clone(), *on);
+                    menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(on)
+                            .on_click(move |_, _, cx| text_actions::switch_auto(&id, !on, cx)),
+                    )
+                }),
+            }
+        };
+        // `DropdownMenu` takes no offset, so the menu is held here as it holds it: built once
+        // per opening, dropped when it is dismissed.
+        let held = window.use_keyed_state(SharedString::from(format!("{id}-menu")), cx, |_, _| {
+            None::<Entity<PopupMenu>>
+        });
+        let popover = Popover::new(SharedString::from(format!("{id}-popover")))
+            .appearance(false)
+            .overlay_closable(false)
+            .anchor(anchor)
+            .when_some(above_box, |popover, height| {
+                popover.offset(px(auto_menu_offset(height) as f32))
             })
+            .trigger(button)
             .on_open_change(move |open, _, cx| {
                 cx.global_mut::<Panel>().auto_open = *open;
                 let model = model.clone();
                 cx.defer(move |cx| place(&model, cx));
+            })
+            .content(move |_, window, cx| {
+                if let Some(menu) = held.read(cx).clone() {
+                    return menu;
+                }
+                let build = build.clone();
+                let menu = PopupMenu::build(window, cx, move |menu, window, _| build(menu, window));
+                held.update(cx, |held, _| *held = Some(menu.clone()));
+                menu.focus_handle(cx).focus(window, cx);
+                let popover = cx.entity().downgrade();
+                let held = held.downgrade();
+                window
+                    .subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
+                        if let Some(popover) = popover.upgrade() {
+                            popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+                        }
+                        _ = held.update(cx, |held, _| *held = None);
+                    })
+                    .detach();
+                menu
             });
-        Some(button.into_any_element())
+        Some(popover.into_any_element())
     }
 
     /// The field's text for review `id`; `None` before it is filled.
@@ -1979,8 +2047,26 @@ impl PanelView {
             .px_2()
             .gap_1()
             .items_center()
-            .children(self.after_stop_control(after_stop_choices(sends), sends, cx))
-            .children(self.auto_control("dictation-review-auto", gpui::Anchor::TopLeft, None, cx))
+            .children(
+                self.after_stop_control(
+                    ending_choices(
+                        sends,
+                        reviewed
+                            .as_ref()
+                            .is_some_and(|r| no_paste_target(&r.review)),
+                    ),
+                    sends,
+                    cx,
+                ),
+            )
+            .children(self.auto_control(
+                "dictation-review-auto",
+                gpui::Anchor::TopLeft,
+                None,
+                None,
+                window,
+                cx,
+            ))
             .child(div().flex_1())
             .child(
                 icon_button(
@@ -2321,9 +2407,19 @@ impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let draft = model.draft.clone();
-        let content = match model.phase {
+        let phase = model.phase;
+        let hint = language_hint(cx);
+        // Fixed heights from the bottom: in a window shorter than `panel_size` the suggestion
+        // and the draft give way at the top, never the control row. Over the box, the window's
+        // clear room for the open menu (`Above::menu`).
+        let (_, height) = panel_size(Above {
+            menu: false,
+            hint: hint.is_some(),
+            draft: draft.is_some(),
+        });
+        let content = match phase {
             Phase::Review { .. } => return self.review(window, cx),
-            Phase::Recording => self.recording(cx),
+            Phase::Recording => self.recording(height, window, cx),
             Phase::Transcribing | Phase::Idle => self.transcribing(cx),
         };
         let theme = cx.theme();
@@ -2352,7 +2448,7 @@ impl Render for PanelView {
                         .child(draft),
                 )
         });
-        let hint = language_hint(cx).map(|hint| {
+        let hint = hint.map(|hint| {
             h_flex()
                 .flex_none()
                 .h(px(HINT_HEIGHT as f32))
@@ -2361,14 +2457,6 @@ impl Render for PanelView {
                 .border_b_1()
                 .border_color(theme.border)
                 .child(language_hint_view(&hint, true, cx))
-        });
-        // Fixed heights from the bottom: in a window shorter than `panel_size` the suggestion
-        // and the draft give way at the top, never the control row. Over the box, the window's
-        // clear room for the open menu (`Above::menu`).
-        let (_, height) = panel_size(Above {
-            menu: false,
-            hint: hint.is_some(),
-            draft: text.is_some(),
         });
         let panel = v_flex()
             .flex_none()
@@ -2725,6 +2813,34 @@ mod tests {
             );
         }
         const { assert!(!Above::ALL.menu, "the caret side is chosen for what stays") };
+    }
+
+    #[test]
+    fn the_open_menu_of_the_automatic_actions_stands_over_the_whole_box() {
+        // From the box's bottom: the centred button's top, then the menu's bottom over it.
+        let button_top = SIZE.1 / 2.0 + SMALL_BUTTON / 2.0;
+        assert_eq!(
+            auto_menu_offset(SIZE.1),
+            AUTO_MENU_GAP + SIZE.1 - button_top
+        );
+        for above in Above::EVERY {
+            let box_height = panel_size(above).1;
+            let menu_bottom = button_top + auto_menu_offset(box_height);
+            assert_eq!(
+                menu_bottom,
+                box_height + AUTO_MENU_GAP,
+                "clear of the draft and the suggestion, {above:?}"
+            );
+            let window = panel_size(Above {
+                menu: true,
+                ..above
+            })
+            .1;
+            assert!(
+                menu_bottom + (AUTO_MENU_ROOM - AUTO_MENU_GAP) <= window,
+                "the menu's most height fits the room, {above:?}"
+            );
+        }
     }
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
@@ -3427,6 +3543,26 @@ mod tests {
             Some(PASTE_YOURSELF),
             "copy only: the user pastes"
         );
+        let nowhere = |state| {
+            review_line(&Review {
+                app: None,
+                ..review(state, false)
+            })
+        };
+        assert_eq!(
+            nowhere(ReviewState::Open),
+            Some(SAVED_IN_LIST),
+            "started in Toolcrab: kept, Copy takes it"
+        );
+        assert_eq!(
+            nowhere(ReviewState::Pasting { send: false }),
+            Some(SAVED_IN_LIST)
+        );
+        assert_eq!(
+            nowhere(ReviewState::Failed(ReviewFailure::NoAccess)),
+            Some(NOT_PASTED_ACCESS),
+            "a failure still says why"
+        );
         for key in [
             NOT_PASTED_ACCESS,
             NOT_PASTED_GONE,
@@ -3546,11 +3682,22 @@ mod tests {
     fn a_recording_started_in_toolcrab_offers_no_ending_and_its_stop_says_show() {
         for sends in [false, true] {
             assert_eq!(
-                recording_choices(sends, false),
+                ending_choices(sends, false),
                 after_stop_choices(sends),
                 "with an app to paste into, as set"
             );
-            assert_eq!(recording_choices(sends, true), [], "no control at all");
+            assert_eq!(ending_choices(sends, true), [], "no control at all");
+            for (app, can_paste) in [(None, false), (Some(AppId::bundle("term")), false)] {
+                let reviewed = Review {
+                    app: app.clone(),
+                    ..review(ReviewState::Open, can_paste)
+                };
+                assert_eq!(
+                    ending_choices(sends, no_paste_target(&reviewed)).is_empty(),
+                    app.is_none(),
+                    "in review: hidden only with no app to paste into, {app:?}"
+                );
+            }
             for after in AfterStop::ALL {
                 assert_eq!(
                     stop_tooltip(review::ending(after, true), sends),
@@ -4179,7 +4326,7 @@ mod tests {
                         first,
                         RecordingRow {
                             ending: review::ending(after, in_toolcrab),
-                            choices: recording_choices(sends, in_toolcrab),
+                            choices: ending_choices(sends, in_toolcrab),
                             auto: true,
                             continuing: false,
                         },

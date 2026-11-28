@@ -1178,6 +1178,7 @@ dictation:
     shorter_tooltip: "Show fewer lines"
     close_tooltip: "Close without pasting; the text stays in the list"
     paste_yourself: "The text cannot be pasted from here: copy it and paste it yourself."
+    saved_in_list: "Saved in Dictation. Copy it to paste it anywhere."
     clean_up: "Clean up"
     as_prompt: "As a prompt"
     summarize: "Summarize"

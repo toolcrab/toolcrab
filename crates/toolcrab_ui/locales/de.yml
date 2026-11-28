@@ -1154,6 +1154,7 @@ dictation:
     shorter_tooltip: "Weniger Zeilen zeigen"
     close_tooltip: "Schließen ohne Einfügen; der Text bleibt in der Liste"
     paste_yourself: "Von hier aus kann nicht eingefügt werden: Text kopieren und selbst einfügen."
+    saved_in_list: "In „Diktat“ gespeichert. Kopieren, um es überall einzufügen."
     clean_up: "Aufräumen"
     as_prompt: "Als Prompt"
     summarize: "Zusammenfassen"

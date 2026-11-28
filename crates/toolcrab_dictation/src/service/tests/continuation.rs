@@ -92,7 +92,7 @@ fn continued_words_go_in_at_the_caret_of_the_field_and_undo_takes_them_out() {
 
     go_on(&rig, &handle, &id, ONE, &one(2));
     let d = find(&handle, &id);
-    assert_eq!(d.text, "w1. w2. tail");
+    assert_eq!(d.text, "w1. w2 tail", "before a lower-case word: no period");
     assert_eq!(
         texts(&d),
         ["w1.", "w2."],
@@ -122,7 +122,7 @@ fn the_merged_dictation_reads_back_whole_after_a_restart() {
     handle.review_continue(&id, None, Some(0)).unwrap();
     go_on(&rig, &handle, &id, ONE, &one(2));
     let merged = find(&handle, &id);
-    assert_eq!(merged.text, "w2. w1.");
+    assert_eq!(merged.text, "w2 w1.");
     handle.shutdown();
 
     let handle = rig.start_with(with(AfterStop::Review, &[]));
@@ -224,7 +224,7 @@ fn a_caret_off_a_char_or_past_the_end_puts_the_words_at_the_end_twice_in_a_row()
     handle.review_continue(&id, None, Some(12)).unwrap();
     go_on(&rig, &handle, &id, 3 * ONE, &one(4));
     let d = find(&handle, &id);
-    assert_eq!(d.text, "Привіт w4. w1. w2. w3.");
+    assert_eq!(d.text, "Привіт w4 w1. w2. w3.");
     assert_eq!(texts(&d), ["w1.", "w2.", "w3.", "w4."]);
     assert_eq!(samples_of(&rig, &id), 4 * ONE as u32);
     for back in ["Привіт w1. w2. w3.", "Привіт w1. w2.", "Привіт w1."] {

@@ -338,7 +338,7 @@ pub fn start(
 
 /// `text` trimmed at both ends as an edit is (`Dictation::edit`), with byte offset `at` in
 /// `text` moved into it: an `at` past the end or off a char boundary is the end, one in the
-/// trimmed whitespace the nearer end.
+/// trimmed whitespace the nearer end, one strictly inside a word the end of that word.
 pub fn caret(text: &str, at: usize) -> (&str, usize) {
     let at = if text.is_char_boundary(at) {
         at
@@ -347,7 +347,31 @@ pub fn caret(text: &str, at: usize) -> (&str, usize) {
     };
     let lead = text.len() - text.trim_start().len();
     let kept = text.trim();
-    (kept, at.saturating_sub(lead).min(kept.len()))
+    let at = at.saturating_sub(lead).min(kept.len());
+    (kept, word_end(kept, at))
+}
+
+/// Apostrophes and hyphens that join the letters on both sides into one word.
+const JOINERS: &[char] = &['\'', '’', '-', '‐'];
+
+/// The end of the word that byte offset `at` (a char boundary) of `text` stands strictly
+/// inside: a letter or digit, or a joiner between two, on both sides; else `at`.
+fn word_end(text: &str, at: usize) -> usize {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let alnum = |i: usize| chars.get(i).is_some_and(|&(_, c)| c.is_alphanumeric());
+    let in_word = |i: usize| {
+        alnum(i)
+            || (chars.get(i).is_some_and(|&(_, c)| JOINERS.contains(&c))
+                && i > 0
+                && alnum(i - 1)
+                && alnum(i + 1))
+    };
+    let i = chars.partition_point(|&(b, _)| b < at);
+    if i == 0 || !in_word(i - 1) || !in_word(i) {
+        return at;
+    }
+    let end = (i..).find(|&j| !in_word(j)).unwrap_or(chars.len());
+    chars.get(end).map_or(text.len(), |&(b, _)| b)
 }
 
 /// Punctuation that takes no space before it.
@@ -362,8 +386,10 @@ const SENTENCE_END: &[char] = &['.', '!', '?', '…'];
 /// `words` (trimmed) put into `text` at byte offset `at` (the end when past it or off a char
 /// boundary). The spaces and tabs around `at` give way to one space on each side, but none at
 /// an end of `text`, after a line break or an opening bracket or quote, or before a line break
-/// or punctuation; before punctuation the sentence end of `words` goes too. Words that come to
-/// nothing leave `text` as it is.
+/// or punctuation. `words` come as a sentence: in the middle of one (`mid_sentence`) their
+/// first letter goes lower case unless the first word `keeps_capital`; before punctuation or a
+/// sentence that `goes_on` their sentence end goes. A proper name first is lower-cased too.
+/// Words that come to nothing leave `text` as it is.
 pub fn insert(text: &str, at: usize, words: &str) -> String {
     let at = if text.is_char_boundary(at) {
         at
@@ -377,11 +403,19 @@ pub fn insert(text: &str, at: usize, words: &str) -> String {
         right.trim_start_matches(blank),
     );
     let mut words = words.trim();
-    if right.starts_with(CLOSING) && !right.starts_with('\n') {
+    if right.starts_with(CLOSING) && !right.starts_with('\n') || goes_on(right) {
         words = words.trim_end_matches(SENTENCE_END).trim_end();
     }
     if words.is_empty() {
         return text.to_string();
+    }
+    let lowered: String;
+    if mid_sentence(left) && !keeps_capital(words) {
+        let mut chars = words.chars();
+        lowered = chars.next().map_or_else(String::new, |first| {
+            first.to_lowercase().chain(chars).collect()
+        });
+        words = &lowered;
     }
     let before = if left.is_empty() || left.ends_with(OPENING) {
         ""
@@ -394,6 +428,45 @@ pub fn insert(text: &str, at: usize, words: &str) -> String {
         " "
     };
     format!("{left}{before}{words}{after}{right}")
+}
+
+/// Closing brackets and quotes that may follow a sentence end.
+const AFTER_END: &[char] = &[')', ']', '}', '»', '”', '"', '\''];
+
+/// Whether `left`, the text before an insert without its trailing spaces and tabs, stops in the
+/// middle of a sentence: not empty, and not after a sentence end (closing brackets and quotes
+/// after it aside) or a line break.
+fn mid_sentence(left: &str) -> bool {
+    let left = left.trim_end_matches(AFTER_END);
+    !(left.is_empty() || left.ends_with(SENTENCE_END) || left.ends_with('\n'))
+}
+
+/// Whether `right`, the text after an insert without its leading spaces and tabs, carries a
+/// sentence on: it starts with a lower-case letter or a digit.
+fn goes_on(right: &str) -> bool {
+    right
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_lowercase() || c.is_numeric())
+}
+
+/// Whether the first word of `words` keeps its capital in the middle of a sentence: an acronym
+/// (two or more letters, all capitals) or the English "I" (alone, or as in "I'm").
+fn keeps_capital(words: &str) -> bool {
+    let first = words.split_whitespace().next().unwrap_or("");
+    let letters: Vec<char> = first.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.len() >= 2 && letters.iter().all(|c| c.is_uppercase()) {
+        return true;
+    }
+    let mut rest = match first.strip_prefix('I') {
+        Some(rest) => rest.chars(),
+        None => return false,
+    };
+    match rest.next() {
+        None => true,
+        Some('\'' | '’') => rest.next().is_some_and(|c| c.is_ascii_alphabetic()),
+        Some(c) => !c.is_alphabetic(),
+    }
 }
 
 impl Dictation {
@@ -1253,7 +1326,7 @@ pub(crate) mod tests {
         assert_eq!(caret("  Hi there \n", 1), ("Hi there", 0), "in the lead");
         assert_eq!(caret("  Hi there \n", 11), ("Hi there", 8), "in the tail");
         // "Привіт": two bytes a letter.
-        assert_eq!(caret("Привіт", 4), ("Привіт", 4), "between letters");
+        assert_eq!(caret("Привіт", 4), ("Привіт", 12), "between letters");
         assert_eq!(
             caret("Привіт", 3),
             ("Привіт", 12),
@@ -1263,6 +1336,32 @@ pub(crate) mod tests {
         assert_eq!(caret("", 0), ("", 0));
         assert_eq!(caret("", 7), ("", 0));
         assert_eq!(caret("   ", 2), ("", 0));
+    }
+
+    #[test]
+    fn a_caret_strictly_inside_a_word_moves_to_its_end() {
+        let at = |text: &str, at: usize| caret(text, at).1;
+        let text = "Please order four chairs";
+        assert_eq!(at(text, 16), 17, "fou|r: the end of four");
+        assert_eq!(at(text, 13), 13, "the start of a word stays");
+        assert_eq!(at(text, 17), 17, "its end stays");
+        assert_eq!(at(text, 1), 6, "inside the first word");
+        assert_eq!(at(text, 23), 24, "inside the last word: the text end");
+        assert_eq!(at("Order 42 now", 7), 8, "digits are a word");
+        assert_eq!(at("a1b c", 1), 3, "letters and digits mixed");
+        assert_eq!(at("Купи чотири стільці", 15), 21, "Cyrillic: чот|ири");
+        assert_eq!(at("Купи чотири стільці", 9), 9, "Cyrillic word start");
+        assert_eq!(at("I don't know", 4), 7, "do|n't: past the apostrophe");
+        assert_eq!(at("I don't know", 5), 7, "don|'t");
+        assert_eq!(at("I don't know", 6), 7, "don'|t");
+        assert_eq!(at("I don’t know", 5), 9, "a typographic apostrophe");
+        assert_eq!(at("a well-known fact", 6), 12, "well|-known");
+        assert_eq!(at("п'ять", 2), 9, "п|'ять");
+        assert_eq!(at("Wait - now", 5), 5, "a spaced dash joins nothing");
+        assert_eq!(at("Yes, no.", 3), 3, "before a comma");
+        assert_eq!(at("end-", 3), 3, "a trailing hyphen is no word");
+        assert_eq!(at("x--y", 1), 1, "two hyphens join nothing");
+        assert_eq!(at("a😀b", 1), 1, "an emoji is no letter");
     }
 
     #[test]
@@ -1365,6 +1464,149 @@ pub(crate) mod tests {
         twice = insert(&twice, 9, "and round");
         assert_eq!(twice, "Hello big and round world.", "no double spaces");
         assert!(!twice.contains("  "));
+    }
+
+    #[test]
+    fn inserted_words_take_the_case_and_the_end_of_the_sentence_they_go_into() {
+        let cases = [
+            (
+                "Please order four chairs",
+                17,
+                "Comfortable wooden.",
+                "Please order four comfortable wooden chairs",
+                "mid sentence, it goes on",
+            ),
+            (
+                "Купи чотири стільці",
+                21,
+                "Зручні дерев'яні.",
+                "Купи чотири зручні дерев'яні стільці",
+                "Cyrillic mid",
+            ),
+            (
+                "Order chairs. Then tables.",
+                0,
+                "First.",
+                "First. Order chairs. Then tables.",
+                "the text start before a capital: as said",
+            ),
+            (
+                "order chairs",
+                0,
+                "Please.",
+                "Please order chairs",
+                "the text start before a lower case word",
+            ),
+            (
+                "Order chairs.",
+                13,
+                "Then tables.",
+                "Order chairs. Then tables.",
+                "the end, after a sentence end",
+            ),
+            (
+                "Order chairs",
+                12,
+                "Wooden ones.",
+                "Order chairs wooden ones.",
+                "the end, mid sentence: the end mark stays",
+            ),
+            (
+                "Order chairs. Then tables.",
+                13,
+                "Quickly.",
+                "Order chairs. Quickly. Then tables.",
+                "between sentences",
+            ),
+            (
+                "One\nTwo",
+                4,
+                "Start.",
+                "One\nStart. Two",
+                "after a line break: a sentence start",
+            ),
+            (
+                "Він сказав «Так.» потім",
+                31,
+                "Добре.",
+                "Він сказав «Так.» Добре потім",
+                "after a closed quote with a sentence end",
+            ),
+            (
+                "Order chairs Then",
+                12,
+                "Wooden ones.",
+                "Order chairs wooden ones. Then",
+                "before a capital: the end mark stays",
+            ),
+            (
+                "Order chairs 4 of them",
+                12,
+                "Wooden.",
+                "Order chairs wooden 4 of them",
+                "before a digit",
+            ),
+            (
+                "Plug it into port",
+                12,
+                "USB first.",
+                "Plug it into USB first port",
+                "an acronym keeps its capitals",
+            ),
+            (
+                "Plug it into port",
+                12,
+                "A port.",
+                "Plug it into a port port",
+                "one capital is no acronym",
+            ),
+            (
+                "So this is what",
+                10,
+                "I think.",
+                "So this is I think what",
+                "the English I",
+            ),
+            (
+                "So this is what",
+                10,
+                "I'm sure.",
+                "So this is I'm sure what",
+                "I with an apostrophe",
+            ),
+            (
+                "So this is what",
+                10,
+                "It is.",
+                "So this is it is what",
+                "a word starting with I",
+            ),
+            (
+                "Ось що",
+                7,
+                "Із радістю.",
+                "Ось із радістю що",
+                "the Cyrillic І is no English I",
+            ),
+            (
+                "Order chairs and tables",
+                12,
+                "Big ones. Small ones!",
+                "Order chairs big ones. Small ones and tables",
+                "only the last sentence end goes",
+            ),
+            ("", 0, "First words.", "First words.", "empty text: as said"),
+            (
+                "Call today",
+                4,
+                "Maria.",
+                "Call maria today",
+                "a proper name first goes lower case too",
+            ),
+        ];
+        for (text, at, words, want, case) in cases {
+            assert_eq!(insert(text, at, words), want, "{case}");
+        }
     }
 
     /// A Done dictation of "One. Two." over samples 0..20, continued at `at` of `kept`.
@@ -1496,9 +1738,9 @@ pub(crate) mod tests {
         d.take("turbo").unwrap();
         d.done(3).unwrap();
         assert_eq!(d.text, "Zero. One. Two.");
-        let json = serde_json::to_string(&continued("Kept.", 2)).unwrap();
+        let json = serde_json::to_string(&continued("Kept.", 5)).unwrap();
         let back: Dictation = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.continued.map(|c| (c.from, c.at)), Some((20, 2)));
+        assert_eq!(back.continued.map(|c| (c.from, c.at)), Some((20, 5)));
         let plain = serde_json::to_string(&in_state(State::Done)).unwrap();
         assert!(!plain.contains("continued"), "absent from a plain one");
     }

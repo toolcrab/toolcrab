@@ -1185,6 +1185,7 @@ dictation:
     shorter_tooltip: "Afficher moins de lignes"
     close_tooltip: "Fermer sans coller; le texte reste dans la liste"
     paste_yourself: "Impossible de coller le texte d’ici: copiez-le et collez-le vous-même."
+    saved_in_list: "Enregistré dans Dictée. Copiez-le pour le coller où vous voulez."
     clean_up: "Nettoyer"
     as_prompt: "En prompt"
     summarize: "Résumer"
