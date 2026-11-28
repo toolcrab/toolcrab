@@ -4,7 +4,7 @@
 //! tray mark while one records. It has no widget.
 
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -191,7 +191,6 @@ impl FeatureUi for DictationFeatureUi {
             model,
             self.shared.clone(),
             at.presentation,
-            at.close.clone(),
             cx,
         ))
     }
@@ -342,78 +341,62 @@ pub(super) fn model_label(id: &str) -> String {
     format!("{} · {}", model_name(id), toolcrab_ui::i18n::bytes(bytes))
 }
 
-/// The model `models::suggest` offers this computer, worked out once; `None` when its memory
-/// cannot be read.
-fn this_computer() -> Option<Suggestion> {
-    static SUGGESTION: OnceLock<Option<Suggestion>> = OnceLock::new();
-    *SUGGESTION.get_or_init(|| {
-        Some(models::suggest(&Facts {
-            memory: toolcrab_platform::machine_facts().memory?,
-            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
-            apple_silicon: cfg!(all(target_os = "macos", target_arch = "aarch64")),
-        }))
-    })
+/// The model `models::suggest` offers a computer with `memory` bytes and this one's cores;
+/// `None` while the memory is unknown.
+fn suggestion(memory: Option<u64>) -> Option<Suggestion> {
+    Some(models::suggest(&Facts {
+        memory: memory?,
+        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        apple_silicon: cfg!(all(target_os = "macos", target_arch = "aarch64")),
+    }))
 }
 
-/// The text of `advice`, the model it offers to switch to, and whether it warns.
-fn advice_text(advice: Advice) -> (String, Option<&'static str>, bool) {
+/// The text of `advice` and the model it offers to switch to.
+fn advice_text(advice: Advice) -> (String, Option<&'static str>) {
     match advice {
-        Advice::Fits { light: false } => (t!("settings.dictation.model_advice_fits"), None, false),
-        Advice::Fits { light: true } => (
-            t!("settings.dictation.model_advice_fits_light"),
-            None,
-            false,
-        ),
+        Advice::Fits { light: false } => (t!("settings.dictation.model_advice_fits"), None),
+        Advice::Fits { light: true } => (t!("settings.dictation.model_advice_fits_light"), None),
         Advice::Switch { id, light } => {
             let key = if light {
                 key!("settings.dictation.model_advice_switch_light")
             } else {
                 key!("settings.dictation.model_advice_switch")
             };
-            (t!(key, model = model_name(id)), Some(id), false)
+            (t!(key, model = model_name(id)), Some(id))
         }
-        Advice::Slow => (t!("settings.dictation.model_advice_slow"), None, true),
+        Advice::Slow => (t!("settings.dictation.model_advice_slow"), None),
     }
 }
 
-/// The chosen model's state with what can be done about it, disabled while the service does
-/// not run as the commands need it; under it, what suits this computer.
-fn model_state_field() -> Control {
-    Control::custom("dictation_model_state", |_, _, cx| {
-        let row = h_flex().justify_end();
-        let advice = this_computer().map(|s| advice(dictation_settings(cx).model().id, s));
-        v_flex()
-            .items_end()
-            .gap_1()
-            .child(model_state(row, cx))
-            .when_some(advice, |block, advice| block.child(advice_line(advice, cx)))
-            .into_any_element()
-    })
-}
-
-/// One quiet line of `advice`, with a button that chooses the model it names.
-fn advice_line(advice: Advice, cx: &App) -> Div {
-    let (text, switch, warns) = advice_text(advice);
-    let theme = cx.theme();
-    let color = if warns {
-        theme.warning
-    } else {
-        theme.muted_foreground
-    };
-    h_flex()
-        .justify_end()
-        .gap_2()
-        .items_center()
-        .child(div().min_w_0().text_xs().text_color(color).child(text))
-        .when_some(switch, |line, id| {
-            line.child(
-                Button::new("dictation-model-advice")
-                    .label(t!("settings.dictation.model_advice_use"))
-                    .small()
-                    .flex_none()
-                    .on_click(move |_, _, cx| host::store("dictation.model", json!(id), cx)),
-            )
-        })
+/// The "Model file" row: the chosen model's state with what can be done about it, disabled
+/// while the service does not run as the commands need it, and a button that chooses the
+/// model advised for this computer; the advice is the row's description, so it wraps under the
+/// label.
+fn model_state_row(advice: Option<Advice>) -> Row {
+    let (text, switch) = advice.map(advice_text).unzip();
+    let switch = switch.flatten();
+    let row = Row::new(
+        Text::Key(key!("settings.dictation.model_state")),
+        Control::custom("dictation_model_state", move |_, _, cx| {
+            model_state(h_flex().justify_end(), cx)
+                .when_some(switch, |row, id| {
+                    row.child(
+                        Button::new("dictation-model-advice")
+                            .label(t!("settings.dictation.model_advice_use"))
+                            .small()
+                            .flex_none()
+                            .on_click(move |_, _, cx| {
+                                host::store("dictation.model", json!(id), cx)
+                            }),
+                    )
+                })
+                .into_any_element()
+        }),
+    );
+    match text {
+        Some(text) => row.description(Text::Plain(text)),
+        None => row,
+    }
 }
 
 /// The downloaded models other than the chosen one, each with a button that deletes its file.
@@ -1017,9 +1000,8 @@ fn page_groups(
             Row::new(Text::SettingLabel("dictation.model"), model_field)
                 .description(Text::Key(key!("settings.dictation.model_description"))),
         )
-        .row(Row::new(
-            Text::Key(key!("settings.dictation.model_state")),
-            model_state_field(),
+        .row(model_state_row(
+            suggestion(memory).map(|s| advice(current.model().id, s)),
         ));
     if !others.is_empty() {
         model = model.row(
@@ -1630,13 +1612,13 @@ mod tests {
     fn each_advice_has_its_text_and_only_a_switch_has_a_model() {
         assert_eq!(
             advice_text(Advice::Fits { light: false }),
-            ("Recommended for this computer".into(), None, false)
+            ("Recommended for this computer".into(), None)
         );
-        let (light, model, warns) = advice_text(Advice::Fits { light: true });
+        let (light, model) = advice_text(Advice::Fits { light: true });
         assert!(
             light.starts_with("Recommended for this computer") && light.contains("less accurate")
         );
-        assert_eq!((model, warns), (None, false));
+        assert_eq!(model, None);
         assert_eq!(
             advice_text(Advice::Switch {
                 id: SMALL_Q5,
@@ -1645,18 +1627,52 @@ mod tests {
             (
                 format!("Recommended for this computer: {}", model_name(SMALL_Q5)),
                 Some(SMALL_Q5),
-                false
             )
         );
-        let (text, model, warns) = advice_text(Advice::Switch {
+        let (text, model) = advice_text(Advice::Switch {
             id: SMALL_Q5,
             light: true,
         });
         assert!(text.contains(&model_name(SMALL_Q5)) && text.contains("Less accurate"));
-        assert_eq!((model, warns), (Some(SMALL_Q5), false));
-        let (slow, model, warns) = advice_text(Advice::Slow);
+        assert_eq!(model, Some(SMALL_Q5));
+        let (slow, model) = advice_text(Advice::Slow);
         assert!(slow.contains("slow"));
-        assert_eq!((model, warns), (None, true));
+        assert_eq!(model, None);
+    }
+
+    #[test]
+    fn the_speech_model_advice_is_the_model_file_rows_description() {
+        let row = |memory| {
+            page_groups(
+                &Settings::default(),
+                &Capabilities::ALL,
+                &[],
+                memory,
+                RewriterState::Absent,
+            )[0]
+            .rows[1]
+                .clone()
+        };
+        let unknown = row(None);
+        assert_eq!(unknown.label.text(), "Model file");
+        assert!(unknown.description.is_none(), "unknown memory: no advice");
+        assert_eq!(
+            unknown.describe()["control"]["custom"],
+            "dictation_model_state"
+        );
+        for gib in [1, 4, 8, 16, 64] {
+            let known = row(Some(gib * GIB));
+            let expected = advice(
+                DictationSettings::default().model().id,
+                suggestion(Some(gib * GIB)).unwrap(),
+            );
+            let Some(Text::Plain(text)) = &known.description else {
+                panic!("{gib} GiB: the advice is a plain description");
+            };
+            assert_eq!(*text, advice_text(expected).0, "{gib} GiB");
+            assert!(!known.vertical, "{gib} GiB: the row keeps its layout");
+        }
+        assert!(suggestion(None).is_none());
     }
 
     #[test]

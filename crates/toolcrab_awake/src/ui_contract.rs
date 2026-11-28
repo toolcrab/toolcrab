@@ -57,7 +57,11 @@ impl FeatureUi for AwakeFeatureUi {
             return Vec::new();
         }
         let handle = cx.global::<AwakeUi>().0.clone();
-        vec![crate::ui::quick_item(handle, Rc::new(host::dispatch), cx)]
+        vec![crate::ui::quick_item(
+            handle,
+            Rc::new(host::dispatch_from_quick),
+            cx,
+        )]
     }
 }
 

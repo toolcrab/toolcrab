@@ -213,7 +213,7 @@ impl FeatureUi for ClipboardFeatureUi {
     ) -> Option<Section> {
         Some(section(
             model(cx),
-            Rc::new(host::dispatch),
+            host::dispatcher(at.presentation),
             at.close.clone(),
             at.presentation,
             at.debug.clone(),

@@ -10,7 +10,7 @@ use toolcrab_ui::{Lucide, QuickItem, QuickShape, ShowSection, host, tokens};
 use super::DictationModel;
 use super::logic::{QuickButton, quick_button, quick_tooltip};
 use super::panel;
-use super::section::{has_hotkeys, steps, toggle_from_panel};
+use super::section::{has_hotkeys, steps, toggle_from};
 use crate::ID;
 
 /// Its id in `[popover] quick` and `[island] quick`.
@@ -77,7 +77,7 @@ impl Render for QuickDictate {
                     host::show_tool(ID, cx);
                 }
             } else {
-                toggle_from_panel(model.clone(), host::close_panels, cx);
+                toggle_from(host::QUICK_STRIP, model.clone(), cx);
             }
         });
         let warning = cx.theme().warning;

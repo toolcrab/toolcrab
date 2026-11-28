@@ -30,7 +30,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::{Capability, Permission, SystemSetting};
 use toolcrab_ui::calendar;
 use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
-use toolcrab_ui::{CloseSection, Lucide, Presentation, Section, host, icon_button, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, t, tokens};
 
 use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
@@ -211,10 +211,9 @@ pub fn section(
     model: Entity<DictationModel>,
     shared: Arc<Shared>,
     presentation: Presentation,
-    close: CloseSection,
     cx: &mut App,
 ) -> Section {
-    let view = cx.new(|cx| DictationSection::new(model, shared, presentation, close, cx));
+    let view = cx.new(|cx| DictationSection::new(model, shared, presentation, cx));
     Section {
         id: ID,
         title_key: toolcrab_ui::key!("dictation.section.title"),
@@ -248,16 +247,16 @@ fn toggle(model: &Entity<DictationModel>, cx: &mut App) {
     }
 }
 
-/// A start or stop from a panel (the section's button, the quick item): `close` the panel, then
-/// toggle once the focus left Toolcrab, so the app the user dictates into is in front when the
-/// recording starts (it is the one pasted into) or stops (the paste needs it in front again).
-pub(super) fn toggle_from_panel(
-    model: Entity<DictationModel>,
-    close: impl FnOnce(&mut App),
-    cx: &mut App,
-) {
+/// A start or stop from `from` (the section's button, the quick item). When it closes the
+/// panel (`host::close_before`), the toggle waits until the focus left Toolcrab, so the app the
+/// user dictates into is in front when the recording starts (it is the one pasted into) or
+/// stops (the paste needs it in front again).
+pub(super) fn toggle_from(from: Presentation, model: Entity<DictationModel>, cx: &mut App) {
     model.update(cx, |model, _| model.refusal = None);
-    close(cx);
+    if !host::close_before(from, TOGGLE, cx) {
+        toggle(&model, cx);
+        return;
+    }
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(toolcrab_platform::PASTE_DELAY)
@@ -272,12 +271,12 @@ pub(super) fn toggle_from_panel(
     .detach();
 }
 
-fn dispatch_on(name: &'static str, id: &str, cx: &mut App) {
-    host::dispatch(Command::new(name, json!({ "id": id })), cx);
+fn dispatch_on(from: Presentation, name: &'static str, id: &str, cx: &mut App) {
+    host::dispatch_from(from, Command::new(name, json!({ "id": id })), cx);
 }
 
-fn dispatch_with(name: &'static str, args: serde_json::Value, cx: &mut App) {
-    host::dispatch(Command::new(name, args), cx);
+fn dispatch_with(from: Presentation, name: &'static str, args: serde_json::Value, cx: &mut App) {
+    host::dispatch_from(from, Command::new(name, args), cx);
 }
 
 /// A refused tag name, in the app's language.
@@ -335,7 +334,6 @@ pub struct DictationSection {
     model: Entity<DictationModel>,
     shared: Arc<Shared>,
     presentation: Presentation,
-    close: CloseSection,
     /// Redraws the level and the time once; set again by each draw while recording, so nothing
     /// ticks while the section is not drawn.
     tick: Option<Task<()>>,
@@ -372,7 +370,6 @@ impl DictationSection {
         model: Entity<DictationModel>,
         shared: Arc<Shared>,
         presentation: Presentation,
-        close: CloseSection,
         cx: &mut Context<Self>,
     ) -> Self {
         let observed = cx.observe(&model, |_, _, cx| cx.notify());
@@ -380,7 +377,6 @@ impl DictationSection {
             model,
             shared,
             presentation,
-            close,
             tick: None,
             permission_watch: None,
             fields: None,
@@ -610,9 +606,10 @@ impl DictationSection {
 
     /// Always on the offer: adds its pair and hides it.
     fn take_offer(&mut self, cx: &mut Context<Self>) {
+        let from = self.presentation;
         if let Some(offer) = self.offer.take() {
             let args = json!({ "heard": offer.heard, "written": offer.written });
-            dispatch_with(REPLACEMENT_ADD, args, cx);
+            dispatch_with(from, REPLACEMENT_ADD, args, cx);
         }
         cx.notify();
     }
@@ -642,13 +639,14 @@ impl DictationSection {
     /// Adds the tag named in the popover's field to the row it is open for and closes the
     /// popover; a refused name stays with its error.
     fn add_new_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.presentation;
         let (Some(id), Some(fields)) = (self.tagging.clone(), &self.fields) else {
             return;
         };
         let typed = fields.new_tag.read(cx).value().to_string();
         match logic::name_to_add(&typed) {
             Ok(name) => {
-                dispatch_with(TAG_ADD, json!({ "id": id, "tag": name }), cx);
+                dispatch_with(from, TAG_ADD, json!({ "id": id, "tag": name }), cx);
                 self.set_tagging(None, window, cx);
             }
             Err(error) => {
@@ -672,6 +670,7 @@ impl DictationSection {
     }
 
     fn save_rename(&mut self, cx: &mut Context<Self>) {
+        let from = self.presentation;
         let (Manage::Rename(id), Some(fields)) = (self.manage.clone(), &self.fields) else {
             return;
         };
@@ -679,7 +678,7 @@ impl DictationSection {
         let tags = self.model.read(cx).tags.clone();
         match logic::name_to_rename(&tags, &id, &typed) {
             Ok(name) => {
-                dispatch_with(TAG_RENAME, json!({ "tag": id, "name": name }), cx);
+                dispatch_with(from, TAG_RENAME, json!({ "tag": id, "name": name }), cx);
                 self.manage = Manage::List;
                 self.rename_error = None;
             }
@@ -694,16 +693,9 @@ impl DictationSection {
         cx.notify();
     }
 
-    /// The click on the main button: in the main window it toggles at once; in a panel the
-    /// panel closes first.
-    fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if logic::closes_surface(self.presentation) {
-            let close = self.close.clone();
-            toggle_from_panel(self.model.clone(), |cx| close(window, cx), cx);
-        } else {
-            self.model.update(cx, |model, _| model.refusal = None);
-            toggle(&self.model, cx);
-        }
+    /// The click on the main button.
+    fn press(&mut self, cx: &mut Context<Self>) {
+        toggle_from(self.presentation, self.model.clone(), cx);
     }
 
     fn allow_microphone(&mut self, cx: &mut Context<Self>) {
@@ -785,7 +777,7 @@ impl DictationSection {
                 .label(t!("dictation.panel.transcribing"))
                 .disabled(true),
         }
-        .on_click(cx.listener(|view, _, window, cx| view.press(window, cx)));
+        .on_click(cx.listener(|view, _, _, cx| view.press(cx)));
         let row = h_flex()
             .gap(px(tokens::GAP))
             .items_center()
@@ -1006,6 +998,7 @@ impl DictationSection {
         tags: Vec<Tag>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let from = self.presentation;
         let (editing, controls) = match open {
             Some((editing, controls)) => (editing, Some(controls)),
             None => (None, None),
@@ -1123,7 +1116,7 @@ impl DictationSection {
             Button::new(element("retry"))
                 .xsmall()
                 .label(t!("settings.dictation.model_retry"))
-                .on_click(move |_, _, cx| dispatch_on(RETRY, &id, cx))
+                .on_click(move |_, _, cx| dispatch_on(from, RETRY, &id, cx))
         });
         let menu_id = id.to_string();
         let more = icon_button(
@@ -1136,7 +1129,7 @@ impl DictationSection {
             menu.item(
                 PopupMenuItem::new(t!("dictation.section.delete"))
                     .icon(Lucide::Trash)
-                    .on_click(move |_, _, cx| dispatch_on(DELETE, &id, cx)),
+                    .on_click(move |_, _, cx| dispatch_on(from, DELETE, &id, cx)),
             )
         });
         let copy_id = id.to_string();
@@ -1149,7 +1142,7 @@ impl DictationSection {
             .is_some_and(|r| r.id == id);
         let copy = icon_button(element("copy"), Lucide::Copy, t!("dictation.section.copy"))
             .disabled(!row.can_copy || acting)
-            .on_click(move |_, _, cx| dispatch_on(COPY, &copy_id, cx));
+            .on_click(move |_, _, cx| dispatch_on(from, COPY, &copy_id, cx));
         let group = element("row");
         let tagging = self.tagging.as_deref() == Some(id);
         h_flex()
@@ -1188,6 +1181,7 @@ impl DictationSection {
         window: &Window,
         cx: &Context<Self>,
     ) -> (Option<AnyElement>, AnyElement) {
+        let from = self.presentation;
         let theme = cx.theme();
         let model = self.model.read(cx);
         let player = logic::player(
@@ -1237,7 +1231,7 @@ impl DictationSection {
                         Lucide::Square,
                         t!("dictation.section.play_stop"),
                     )
-                    .on_click(|_, _, cx| dispatch_with(PLAY_STOP, json!({}), cx))
+                    .on_click(move |_, _, cx| dispatch_with(from, PLAY_STOP, json!({}), cx))
                 } else {
                     let tooltip = if can_play {
                         t!("dictation.section.play")
@@ -1247,7 +1241,7 @@ impl DictationSection {
                     let id = id.clone();
                     icon_button(element("play"), Lucide::Play, tooltip)
                         .disabled(!can_play)
-                        .on_click(move |_, _, cx| dispatch_on(PLAY, &id, cx))
+                        .on_click(move |_, _, cx| dispatch_on(from, PLAY, &id, cx))
                 };
                 let measured = self.bar.clone();
                 let measure = canvas(
@@ -1281,6 +1275,7 @@ impl DictationSection {
                                 let x = f32::from(event.position.x) - left;
                                 if let Some(from_ms) = logic::seek_ms(x, width, duration_ms) {
                                     dispatch_with(
+                                        from,
                                         PLAY,
                                         json!({ "id": id, "from_ms": from_ms }),
                                         cx,
@@ -1324,7 +1319,7 @@ impl DictationSection {
                 .xsmall()
                 .ghost()
                 .label(t!("dictation.panel.continue"))
-                .on_click(move |_, _, cx| dispatch_on(REVIEW_CONTINUE, &id, cx))
+                .on_click(move |_, _, cx| dispatch_on(from, REVIEW_CONTINUE, &id, cx))
         });
         let mut controls = v_flex().gap_0p5().child(
             h_flex()
@@ -1551,6 +1546,7 @@ impl DictationSection {
     }
 
     fn tag_menu(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let from = self.presentation;
         let model = self.model.read(cx);
         let Some(dictation) = model.listed.iter().find(|d| d.id == id) else {
             return div().into_any_element();
@@ -1573,9 +1569,14 @@ impl DictationSection {
                     .checked(on)
                     .on_click(move |checked, _, cx| {
                         if *checked {
-                            dispatch_with(TAG_ADD, json!({ "id": row, "tag": tag.name }), cx);
+                            dispatch_with(from, TAG_ADD, json!({ "id": row, "tag": tag.name }), cx);
                         } else {
-                            dispatch_with(TAG_REMOVE, json!({ "id": row, "tag": tag.id }), cx);
+                            dispatch_with(
+                                from,
+                                TAG_REMOVE,
+                                json!({ "id": row, "tag": tag.id }),
+                                cx,
+                            );
                         }
                     })
                     .into_any_element()
@@ -1646,6 +1647,7 @@ impl DictationSection {
     }
 
     fn manage_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let from = self.presentation;
         let tags = logic::system_first(&self.model.read(cx).tags);
         let divider = tags.len() > 1;
         let rows: Vec<AnyElement> = tags
@@ -1729,6 +1731,7 @@ impl DictationSection {
                                             .label(t!("dictation.section.delete"))
                                             .on_click(cx.listener(move |view, _, _, cx| {
                                                 dispatch_with(
+                                                    from,
                                                     TAG_DELETE,
                                                     json!({ "tag": delete_id }),
                                                     cx,
@@ -1804,6 +1807,7 @@ impl DictationSection {
     /// finished prompts exist "Delete all prompts", asked once in place; a line under it while
     /// `divider` (user tags follow).
     fn prompt_entry(&self, count: usize, divider: bool, cx: &Context<Self>) -> AnyElement {
+        let from = self.presentation;
         let theme = cx.theme();
         let deletable = self.model.read(cx).deletable_prompts;
         let head = h_flex()
@@ -1856,8 +1860,8 @@ impl DictationSection {
                                     .xsmall()
                                     .danger()
                                     .label(t!("dictation.section.delete"))
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        dispatch_with(DELETE_PROMPTS, json!({}), cx);
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        dispatch_with(from, DELETE_PROMPTS, json!({}), cx);
                                         view.set_manage(Manage::List, cx);
                                     })),
                             ),
@@ -2100,7 +2104,9 @@ impl Render for DictationSection {
             self.shown_open.as_deref(),
             shown_open.as_deref(),
         ) {
-            cx.defer(|cx| dispatch_with(PLAY_STOP, json!({}), cx));
+            cx.defer(|cx| {
+                host::dispatch(Command::new(PLAY_STOP, json!({})), cx);
+            });
         }
         self.shown_open = shown_open;
         let recording = self.model.read(cx).phase == Phase::Recording;

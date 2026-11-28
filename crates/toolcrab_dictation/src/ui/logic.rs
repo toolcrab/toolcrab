@@ -11,7 +11,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Permission;
 use toolcrab_ui::calendar::{self, Day};
-use toolcrab_ui::{Presentation, key, t, tokens};
+use toolcrab_ui::{key, t, tokens};
 
 use super::language_name;
 use super::language_picker::static_code;
@@ -183,13 +183,6 @@ pub fn main_button(phase: Phase, running: bool, steps: &[Step]) -> MainButton {
         },
     }
 }
-
-/// Whether a start or stop from the section shown in `presentation` closes that surface first:
-/// the popover and the island do, the main window stays open.
-pub fn closes_surface(presentation: Presentation) -> bool {
-    presentation != Presentation::Window
-}
-
 /// What the quick-strip button is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickButton {
@@ -1473,13 +1466,6 @@ mod tests {
             quick_button(Phase::Idle, &[model(true), paste(false)]),
             QuickButton::Dictate
         );
-    }
-
-    #[test]
-    fn a_panel_closes_before_the_toggle_and_the_main_window_stays() {
-        assert!(closes_surface(Presentation::Popover));
-        assert!(closes_surface(Presentation::Island));
-        assert!(!closes_surface(Presentation::Window));
     }
 
     #[test]

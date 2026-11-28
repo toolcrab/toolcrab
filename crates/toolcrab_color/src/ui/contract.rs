@@ -103,8 +103,8 @@ impl FeatureUi for ColorFeatureUi {
         let model = cx.global::<ColorUi>().0.clone();
         Some(super::section(
             model,
-            Rc::new(host::dispatch),
-            at.close.clone(),
+            host::dispatcher(at.presentation),
+            at.presentation,
             window,
             cx,
         ))
@@ -130,11 +130,7 @@ impl FeatureUi for ColorFeatureUi {
         if !ids.contains(&super::QUICK_ID) {
             return Vec::new();
         }
-        vec![super::quick_item(
-            Rc::new(host::dispatch),
-            Rc::new(host::close_panels),
-            cx,
-        )]
+        vec![super::quick_item(Rc::new(host::dispatch_from_quick), cx)]
     }
 
     fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
