@@ -431,6 +431,8 @@ settings:
     voice_new_line: "Nouvelle ligne"
     voice_new_paragraph: "Nouveau paragraphe"
     voice_delete_last: "Supprimer le dernier passage"
+    voice_stop_and_paste: "Arrêter et coller"
+    voice_stop_and_send: "Arrêter, coller et envoyer"
     voice_phrase_add: "Ajouter une phrase"
     voice_phrase_placeholder: "Tapez la phrase ou dites-la"
     voice_phrase_save: "Ajouter"

@@ -28,14 +28,20 @@ pub enum Command {
     NewParagraph,
     /// Takes the nearest earlier chunk that still gives text (or a break) out of the text.
     DeleteLast,
+    /// Stops the recording as `Stop` does and pastes the text, whatever `after_stop` says.
+    StopAndPaste,
+    /// Stops the recording as `Stop` does, pastes the text and sends it.
+    StopAndSend,
 }
 
 impl Command {
-    pub const ALL: [Command; 4] = [
+    pub const ALL: [Command; 6] = [
         Command::Stop,
         Command::NewLine,
         Command::NewParagraph,
         Command::DeleteLast,
+        Command::StopAndPaste,
+        Command::StopAndSend,
     ];
 
     /// The name in `phrases.tsv`, in commands and in the user's file.
@@ -45,7 +51,24 @@ impl Command {
             Command::NewLine => "new_line",
             Command::NewParagraph => "new_paragraph",
             Command::DeleteLast => "delete_last",
+            Command::StopAndPaste => "stop_and_paste",
+            Command::StopAndSend => "stop_and_send",
         }
+    }
+
+    /// How saying it stops the recording, as an own command's `Effect::Stop` would; `None`
+    /// when it does not stop.
+    pub fn stops(self) -> Option<StopWith> {
+        let ending = match self {
+            Command::Stop => Ending::AsSet,
+            Command::StopAndPaste => Ending::Paste,
+            Command::StopAndSend => Ending::PasteAndSend,
+            Command::NewLine | Command::NewParagraph | Command::DeleteLast => return None,
+        };
+        Some(StopWith {
+            action: None,
+            ending,
+        })
     }
 
     /// The command named `key` (`Command::key`).
@@ -294,12 +317,12 @@ pub enum Does<'a> {
 }
 
 impl Does<'_> {
-    /// How the recording stops when it does; the built-in Stop as `StopWith::default`.
+    /// How the recording stops when it does (`Command::stops`).
     pub fn stops(self) -> Option<StopWith> {
         match self {
-            Does::Command(Command::Stop) => Some(StopWith::default()),
+            Does::Command(command) => command.stops(),
             Does::Stop(with) => Some(with.clone()),
-            Does::Command(_) | Does::Insert(_) => None,
+            Does::Insert(_) => None,
         }
     }
 }
@@ -1045,6 +1068,77 @@ mod tests {
         for (said, want) in cases {
             for phrase in said {
                 assert_eq!(whole(phrase), Some(want), "{phrase}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_with_paste_or_send_said_at_the_end_wins_over_the_plain_stop_inside_it() {
+        use Command::{Stop, StopAndPaste as Paste, StopAndSend as Send};
+        for (text, before, want) in [
+            ("stop and paste", "", Paste),
+            ("Stop recording and send.", "", Send),
+            (
+                "That's the list, stop recording and paste!",
+                "That's the list",
+                Paste,
+            ),
+            ("Вот и всё — закончи запись и вставь.", "Вот и всё", Paste),
+            ("Готово, закончить запись и отправить", "Готово", Send),
+            ("Ну все, закінчи запис і встав", "Ну все", Paste),
+            ("Добре, закінчити запис і надіслати", "Добре", Send),
+            (
+                "これで終わり。録音を停止して貼り付け",
+                "これで終わり。",
+                Paste,
+            ),
+            ("好了停止录音并发送", "好了", Send),
+            ("خلاص، أوقف التسجيل وأرسل", "خلاص", Send),
+            ("זהו, עצור הקלטה והדבק", "זהו", Paste),
+        ] {
+            assert_eq!(ends(text), Some((before, want)), "{text}");
+        }
+        for (text, want) in [
+            ("stop recording", Stop),
+            ("закончить запись", Stop),
+            ("録音を停止", Stop),
+            ("أوقف التسجيل", Stop),
+        ] {
+            assert_eq!(whole(text), Some(want), "{text}: the plain stop stays");
+        }
+        for text in [
+            "stop and paste the rest later",
+            "stop recording and paste it here",
+            "закончи запись и вставь сюда",
+            "录音停止して貼り付けてから",
+            "and paste",
+            "и отправь",
+        ] {
+            assert_eq!(command(text), None, "{text}: not at the end");
+        }
+        assert_eq!(
+            ends("stop recording, and send"),
+            Some(("", Send)),
+            "a comma inside is no break"
+        );
+        let with = |ending| {
+            Some(StopWith {
+                action: None,
+                ending,
+            })
+        };
+        assert_eq!(Stop.stops(), Some(StopWith::default()));
+        assert_eq!(Paste.stops(), with(Ending::Paste));
+        assert_eq!(Send.stops(), with(Ending::PasteAndSend));
+        assert_eq!(Command::DeleteLast.stops(), None);
+    }
+
+    #[test]
+    fn every_language_says_stop_and_paste_and_send_with_more_than_one_phrase() {
+        for (lang, by_command) in &table().by_lang {
+            for command in [Command::StopAndPaste, Command::StopAndSend] {
+                let said = &by_command.iter().find(|(c, _)| *c == command).unwrap().1;
+                assert!((2..=4).contains(&said.len()), "{lang} {command:?}");
             }
         }
     }

@@ -438,6 +438,8 @@ settings:
     voice_new_line: "Новая строка"
     voice_new_paragraph: "Новый абзац"
     voice_delete_last: "Удалить последний фрагмент"
+    voice_stop_and_paste: "Остановить и вставить"
+    voice_stop_and_send: "Остановить, вставить и отправить"
     voice_phrase_add: "Добавить фразу"
     voice_phrase_placeholder: "Введите фразу или произнесите её"
     voice_phrase_save: "Добавить"

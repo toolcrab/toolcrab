@@ -718,11 +718,22 @@ impl Feature for DictationFeature {
             }),
             STOP => {
                 let quiet = command.args["quiet"].as_bool().unwrap_or(false);
+                let ending = match command.args["ending"].as_str() {
+                    None => service::Ending::AsSet,
+                    Some(_) if quiet => {
+                        return Err(anyhow!(
+                            "`ending` does not go with `quiet`: a quiet stop hands nothing on."
+                        ));
+                    }
+                    Some(key) => service::Ending::from_key(key).ok_or_else(|| {
+                        anyhow!("No ending `{key}`: review, paste or paste_and_send.")
+                    })?,
+                };
                 calls.submit(move || {
                     let stopped = if quiet {
                         handle.stop_quietly()
                     } else {
-                        handle.stop()
+                        handle.stop_to(ending)
                     };
                     answer(stopped.map(|id| json!({ "stopped": id })))
                 })
@@ -1188,6 +1199,32 @@ mod feature_tests {
         );
         assert_eq!(state(&mut registry, &id), "", "gone");
         let error = call(&mut registry, STOP, json!({})).unwrap_err();
+        assert!(
+            error.message.contains("No dictation is recording"),
+            "{}",
+            error.message
+        );
+        for ending in ["review", "paste", "paste_and_send"] {
+            let error = call(&mut registry, STOP, json!({ "ending": ending })).unwrap_err();
+            assert!(
+                error.message.contains("No dictation is recording"),
+                "{ending}: taken, then nothing to stop: {}",
+                error.message
+            );
+        }
+        for ending in [json!("as_set"), json!("Paste"), json!(""), json!(1)] {
+            let error = call(&mut registry, STOP, json!({ "ending": ending })).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgs, "{ending}");
+        }
+        let error = call(
+            &mut registry,
+            STOP,
+            json!({ "quiet": true, "ending": "paste" }),
+        );
+        let error = error.unwrap_err();
+        assert!(error.message.contains("`quiet`"), "{}", error.message);
+        let quiet_without = json!({ "quiet": false, "ending": "review" });
+        let error = call(&mut registry, STOP, quiet_without).unwrap_err();
         assert!(
             error.message.contains("No dictation is recording"),
             "{}",

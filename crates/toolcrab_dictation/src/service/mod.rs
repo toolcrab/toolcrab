@@ -742,7 +742,7 @@ type Reply<T> = Sender<Result<T, Error>>;
 enum Call {
     Start(Reply<String>),
     Toggle(Reply<Toggled>),
-    Stop(Reply<String>),
+    Stop(Ending, Reply<String>),
     StopQuietly(Reply<String>),
     NoteClose(Reply<()>),
     Discard(Reply<()>),
@@ -1029,7 +1029,13 @@ impl DictationHandle {
 
     /// Stops the recording; its id. It is decoded once the model is there.
     pub fn stop(&self) -> Result<String, Error> {
-        self.call(Call::Stop)
+        self.stop_to(Ending::AsSet)
+    }
+
+    /// Stops the recording to end as `ending` says, as an own command's `Effect::Stop` with
+    /// that ending does; its id.
+    pub fn stop_to(&self, ending: Ending) -> Result<String, Error> {
+        self.call(|reply| Call::Stop(ending, reply))
     }
 
     /// Stops the recording to keep it without handing it on: it is decoded and stays in the
@@ -1812,7 +1818,13 @@ impl Controller {
                 };
                 answer(reply, result)
             }
-            Call::Stop(reply) => answer(reply, self.stop(StopWith::default())),
+            Call::Stop(ending, reply) => {
+                let with = StopWith {
+                    action: None,
+                    ending,
+                };
+                answer(reply, self.stop(with))
+            }
             Call::StopQuietly(reply) => answer(reply, self.stop_quietly()),
             Call::NoteClose(reply) => {
                 self.note_close();

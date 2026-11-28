@@ -424,6 +424,8 @@ settings:
     voice_new_line: "Neue Zeile"
     voice_new_paragraph: "Neuer Absatz"
     voice_delete_last: "Letzten Teil löschen"
+    voice_stop_and_paste: "Beenden und einfügen"
+    voice_stop_and_send: "Beenden, einfügen und senden"
     voice_phrase_add: "Phrase hinzufügen"
     voice_phrase_placeholder: "Phrase eingeben oder sagen"
     voice_phrase_save: "Hinzufügen"

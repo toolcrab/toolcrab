@@ -424,6 +424,8 @@ settings:
     voice_new_line: "Yeni satır"
     voice_new_paragraph: "Yeni paragraf"
     voice_delete_last: "Son parçayı sil"
+    voice_stop_and_paste: "Durdur ve yapıştır"
+    voice_stop_and_send: "Durdur, yapıştır ve gönder"
     voice_phrase_add: "İfade ekle"
     voice_phrase_placeholder: "İfadeyi yazın veya söyleyin"
     voice_phrase_save: "Ekle"

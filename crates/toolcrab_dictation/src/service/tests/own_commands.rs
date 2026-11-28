@@ -1,5 +1,6 @@
 //! The user's own voice commands end to end: an insert in place of its phrase, a stop with its
-//! own action and ending, the phrase rules across every kind and the file across restarts.
+//! own action and ending, the phrase rules across every kind and the file across restarts; and
+//! the built-in stops with an ending, which take the same stop.
 
 use super::*;
 use crate::service::actions::{CLEAN_UP, SUMMARIZE};
@@ -697,5 +698,149 @@ fn a_draft_that_ends_with_an_own_phrase_closes_its_insert_or_stops_with_its_endi
     let kept = d.stopped_by.clone().expect("kept for the delivery");
     assert_eq!(kept.ending, Ending::Review);
     assert!(rig.outlet.calls().is_empty(), "kept in review, not pasted");
+    handle.shutdown();
+}
+
+#[test]
+fn a_built_in_stop_and_paste_or_send_ends_as_it_says_whatever_after_stop_says() {
+    for set in AfterStop::ALL {
+        for (said, ending) in [
+            (" Okay, stop and paste.", Ending::Paste),
+            (" Okay, закончи запись и отправь!", Ending::PasteAndSend),
+        ] {
+            let name = format!("built-in-stop-{}-{}", set.as_config(), ending.key());
+            let settings = with(set, &[]);
+            let (rig, handle) = started(&name, settings.clone(), RewriterState::Absent);
+            rig.say(&[(2, said)]);
+            let d = said_stop(&rig, &handle, &[1, 2, 3]);
+            assert_eq!(d.text, "w1. Okay w3.", "{name}: the phrase is no text");
+            let with = StopWith {
+                action: None,
+                ending,
+            };
+            assert_eq!(d.stopped_by, Some(with), "{name}");
+            assert_eq!(review_state(&handle), None, "{name}: no review, no preview");
+            tick(&rig, &handle, &settings, PASTE_DELAY_MS);
+            tick(&rig, &handle, &settings, SEND_DELAY_MS);
+            let mut want = vec![Out::Copy("w1. Okay w3.".into()), Out::Paste];
+            if ending == Ending::PasteAndSend {
+                want.push(Out::Enter);
+            }
+            assert_eq!(rig.outlet.calls(), want, "{name}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn without_a_paste_target_a_built_in_stop_and_paste_or_send_stays_in_review_as_an_own_one() {
+    for (i, said) in [" Stop and paste.", " Stop recording and send."]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("built-in-stop-home-{i}");
+        let settings = with(AfterStop::Paste, &[]);
+        let (rig, handle) = started(&name, settings.clone(), RewriterState::Absent);
+        *lock(&rig.outlet.frontmost) = Some(AppId::bundle("dev.toolcrab"));
+        *lock(&rig.outlet.toolcrab_active) = true;
+        rig.say(&[(2, said)]);
+        let d = said_stop(&rig, &handle, &[1, 2, 3]);
+        assert_eq!(d.text, "w1. w3.", "{name}");
+        let review = handle.snapshot().review.expect("kept in review");
+        assert_eq!(
+            (review.can_paste, review.state),
+            (false, ReviewState::Open),
+            "{name}"
+        );
+        tick(
+            &rig,
+            &handle,
+            &settings,
+            PASTE_DELAY_MS + SEND_PREVIEW_MS + SEND_DELAY_MS,
+        );
+        assert!(rig.outlet.calls().is_empty(), "{name}: nothing pasted");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_stop_to_an_ending_ends_as_it_says_and_as_set_is_the_plain_stop() {
+    for (ending, set) in [
+        (Ending::Review, AfterStop::Paste),
+        (Ending::Paste, AfterStop::Review),
+        (Ending::AsSet, AfterStop::Review),
+    ] {
+        let name = format!("stop-to-{}", ending.key());
+        let settings = with(set, &[]);
+        let (rig, handle) = started(&name, settings.clone(), RewriterState::Absent);
+        let id = handle.start_recording().unwrap();
+        wait_for("the preload", || rig.loads() >= 1);
+        let speech = pieces(&[1, 2]);
+        rig.record(&id, &speech, speech.len());
+        assert_eq!(handle.stop_to(ending), Ok(id.clone()), "{name}");
+        wait_state(&handle, &id, State::Done);
+        let d = find(&handle, &id);
+        let want = (ending != Ending::AsSet).then_some(StopWith {
+            action: None,
+            ending,
+        });
+        assert_eq!(d.stopped_by, want, "{name}");
+        tick(&rig, &handle, &settings, PASTE_DELAY_MS);
+        if ending.after(set) == AfterStop::Review {
+            assert_eq!(review_state(&handle), Some(ReviewState::Open), "{name}");
+            assert!(rig.outlet.calls().is_empty(), "{name}");
+        } else {
+            assert_eq!(review_state(&handle), None, "{name}");
+            assert_eq!(
+                rig.outlet.calls(),
+                [Out::Copy(d.text.clone()), Out::Paste],
+                "{name}"
+            );
+        }
+        assert_eq!(handle.stop_to(ending), Err(Error::NotRecording), "{name}");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn saved_phrases_now_taken_by_stop_and_paste_or_send_go_on_load_and_their_command_stays() {
+    let (rig, handle) = started("built-in-stop-taken", settings(), RewriterState::Absent);
+    handle.shutdown();
+    fs::create_dir_all(rig.root()).unwrap();
+    let phrases = r#"{"version":1,"phrases":[{"command":"stop","phrase":"Stop and paste"},
+        {"command":"new_line","phrase":"go on now"},
+        {"command":"stop","phrase":"закончи запись и вставь"}]}"#;
+    fs::write(rig.root().join("voice_phrases.json"), phrases).unwrap();
+    let commands = r#"{"version":1,"commands":[
+        {"id":"v1","name":"Ship","phrases":["stop recording and send","ship it now"],
+         "effect":{"kind":"stop","ending":"paste_and_send"}},
+        {"id":"v2","name":"Paste","phrases":["STOP AND PASTE"],"effect":{"kind":"stop"}}]}"#;
+    fs::write(rig.root().join("voice_commands.json"), commands).unwrap();
+    let handle = rig.start();
+    assert_eq!(
+        handle.voice_phrases(),
+        [UserPhrase {
+            command: Command::NewLine,
+            phrase: "go on now".into()
+        }],
+        "the built-in phrase wins; the others stay"
+    );
+    let kept: Vec<(String, Vec<String>)> = handle
+        .voice_commands()
+        .into_iter()
+        .map(|r| (r.command.id, r.command.phrases))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("v1".into(), strings(&["ship it now"])),
+            ("v2".into(), Vec::new())
+        ],
+        "taken phrases go, the commands stay"
+    );
+    assert_eq!(
+        handle.voice_phrase_add(Command::Stop, "stop and send"),
+        Err(Error::VoicePhrase(PhraseError::Taken(Command::StopAndSend)))
+    );
     handle.shutdown();
 }

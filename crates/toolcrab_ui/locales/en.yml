@@ -433,6 +433,8 @@ settings:
     voice_new_line: "New line"
     voice_new_paragraph: "New paragraph"
     voice_delete_last: "Delete the last part"
+    voice_stop_and_paste: "Stop and paste"
+    voice_stop_and_send: "Stop, paste and send"
     voice_phrase_add: "Add phrase"
     voice_phrase_placeholder: "Type the phrase or say it"
     voice_phrase_save: "Add"

@@ -438,7 +438,9 @@ fn voice_phrase_spec(name: &str, description: &str, phrase: &str) -> CommandSpec
                     "enum": commands,
                     "description": "The voice command: stop ends the recording, new_line and \
                                     new_paragraph break the text, delete_last takes the last \
-                                    part out.",
+                                    part out, stop_and_paste ends it and pastes the text and \
+                                    stop_and_send also sends it, whatever \
+                                    dictation.after_stop says.",
                 },
                 "phrase": { "type": "string", "description": phrase },
             },
@@ -612,6 +614,12 @@ pub fn specs() -> Vec<CommandSpec> {
                         "description": "Keep the text in the list only: nothing is pasted, \
                                         copied or sent, no review opens, no text action runs; \
                                         a new dictation with no words is deleted.",
+                    },
+                    "ending": {
+                        "type": "string",
+                        "enum": ["review", "paste", "paste_and_send"],
+                        "description": "What then happens to the text, instead of the setting \
+                                        dictation.after_stop; as set by default. Not with quiet.",
                     },
                 },
             }),
@@ -1368,6 +1376,8 @@ pub fn voice_command_name(locale: &str, command: voice::Command) -> String {
         voice::Command::NewLine => key!("settings.dictation.voice_new_line"),
         voice::Command::NewParagraph => key!("settings.dictation.voice_new_paragraph"),
         voice::Command::DeleteLast => key!("settings.dictation.voice_delete_last"),
+        voice::Command::StopAndPaste => key!("settings.dictation.voice_stop_and_paste"),
+        voice::Command::StopAndSend => key!("settings.dictation.voice_stop_and_send"),
     };
     toolcrab_ui::i18n::text_in(locale, key, &[])
 }

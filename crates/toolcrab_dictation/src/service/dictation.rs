@@ -110,7 +110,15 @@ impl Chunk {
             None => Some(Piece::Words(&self.text)),
             Some(Mark::Command(Command::NewLine)) => Some(Piece::Break("\n")),
             Some(Mark::Command(Command::NewParagraph)) => Some(Piece::Break("\n\n")),
-            Some(Mark::Command(Command::Stop | Command::DeleteLast) | Mark::Deleted) => None,
+            Some(
+                Mark::Command(
+                    Command::Stop
+                    | Command::StopAndPaste
+                    | Command::StopAndSend
+                    | Command::DeleteLast,
+                )
+                | Mark::Deleted,
+            ) => None,
         }
     }
 }

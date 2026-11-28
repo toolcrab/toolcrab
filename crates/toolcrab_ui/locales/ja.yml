@@ -417,6 +417,8 @@ settings:
     voice_new_line: "改行"
     voice_new_paragraph: "新しい段落"
     voice_delete_last: "最後の部分を削除"
+    voice_stop_and_paste: "停止してペースト"
+    voice_stop_and_send: "停止、ペーストして送信"
     voice_phrase_add: "フレーズを追加"
     voice_phrase_placeholder: "フレーズを入力するか、話してください"
     voice_phrase_save: "追加"

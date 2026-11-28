@@ -438,6 +438,8 @@ settings:
     voice_new_line: "Новий рядок"
     voice_new_paragraph: "Новий абзац"
     voice_delete_last: "Видалити останній фрагмент"
+    voice_stop_and_paste: "Зупинити й вставити"
+    voice_stop_and_send: "Зупинити, вставити й надіслати"
     voice_phrase_add: "Додати фразу"
     voice_phrase_placeholder: "Введіть фразу або промовте її"
     voice_phrase_save: "Додати"

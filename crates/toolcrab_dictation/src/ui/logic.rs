@@ -1810,7 +1810,9 @@ mod tests {
                 "Stop recording",
                 "New line",
                 "New paragraph",
-                "Delete the last part"
+                "Delete the last part",
+                "Stop and paste",
+                "Stop, paste and send"
             ]
         );
         assert_eq!(
@@ -1825,7 +1827,11 @@ mod tests {
     #[test]
     fn voice_phrases_keep_the_order_of_the_chosen_languages() {
         let ru_uk = by_command(&chosen(&["ru", "uk"]));
-        assert_eq!(ru_uk.len(), 4, "the commands merge, not repeat");
+        assert_eq!(ru_uk.len(), 6, "the commands merge, not repeat");
+        assert_eq!(
+            ru_uk[4].1,
+            ["закончить запись и вставить", "закінчити запис і вставити"]
+        );
         assert_eq!(ru_uk[1].1, ["новая строка", "новий рядок"]);
         let uk_ru = by_command(&chosen(&["uk", "ru"]));
         assert_eq!(uk_ru[1].1, ["новий рядок", "новая строка"]);

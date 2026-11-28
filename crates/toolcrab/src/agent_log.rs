@@ -1660,8 +1660,8 @@ dictation.toggle: changed | dictation.toggle
 dictation.toggle odd: dictation.toggle x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.start: changed | dictation.start
 dictation.start odd: dictation.start x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
-dictation.stop: changed | dictation.stop quiet=true
-dictation.stop odd: dictation.stop quiet=<quiet> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.stop: changed | dictation.stop quiet=true ending=review
+dictation.stop odd: dictation.stop quiet=<quiet> ending=<ending> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.discard: changed | dictation.discard
 dictation.discard odd: dictation.discard x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.note_close: changed | dictation.note_close
