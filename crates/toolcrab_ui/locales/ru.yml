@@ -219,6 +219,8 @@ settings:
         label: "Хранить промпты"
       after_stop:
         label: "После остановки"
+      review_hotkey:
+        label: "Горячая клавиша, когда текст показан"
       copy:
         label: "Копировать текст"
       auto_paste:
@@ -471,6 +473,10 @@ settings:
     after_stop_paste: "Сразу вставить"
     after_stop_paste_and_send: "Вставить и отправить"
     after_stop_review: "Сначала показать текст"
+    review_hotkey_description: "Что делает горячая клавиша диктовки, когда текст готов в панели. Где панель не может вставить текст, клавиша копирует его."
+    review_hotkey_paste: "Вставить"
+    review_hotkey_paste_and_send: "Вставить и отправить"
+    review_hotkey_new_dictation: "Начать новую диктовку"
     copy_description: "Законченная диктовка копирует свой текст в буфер обмена."
     auto_paste_description: "Также вставляет его, если приложение, которое было на переднем плане в начале диктовки, всё ещё там."
     panel_place_description: "Где открывается панель записи. Если приложение не сообщает, где его текстовый курсор, она открывается внизу по центру."
@@ -1132,9 +1138,14 @@ dictation:
     not_pasted_app: "Не вставлено: впереди другое приложение"
     not_pasted_gone: "Не вставлено: приложение уже закрыто"
   panel:
-    done: "Готово"
+    stop: "Стоп"
     cancel: "Отменить"
-    done_tooltip: "Остановить и вставить текст"
+    stop_paste_tooltip: "Остановить и вставить текст"
+    stop_send_tooltip: "Остановить, вставить и отправить"
+    stop_review_tooltip: "Остановить и показать текст"
+    after_review: "После остановки: показать текст"
+    after_paste: "После остановки: вставить"
+    after_send: "После остановки: вставить и отправить"
     cancel_tooltip: "Удалить эту запись"
     transcribing: "Распознавание…"
     delete_question: "Удалить запись?"

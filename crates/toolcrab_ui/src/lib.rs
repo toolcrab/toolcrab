@@ -578,7 +578,10 @@ gpui_kit_assets::icon_assets!(
         House,
         Lock,
         Bot,
-        Pencil
+        Pencil,
+        SquarePen,
+        ClipboardPaste,
+        SendHorizontal
     ]
 );
 

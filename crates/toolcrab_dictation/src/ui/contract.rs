@@ -33,7 +33,9 @@ use super::replacements;
 use super::voice_phrases;
 use super::{DictationModel, language_name, model_view};
 use crate::commands::{MODEL_DELETE, TOGGLE};
-use crate::service::{AfterStop, AudioDays, DownloadFailure, FailureCause, ModelState};
+use crate::service::{
+    AfterStop, AudioDays, DownloadFailure, FailureCause, ModelState, ReviewHotkey,
+};
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
 /// The texts of the service's notices; the service names them by these keys.
@@ -137,12 +139,6 @@ pub fn failure_reason(failure: &DownloadFailure) -> String {
     }
 }
 
-/// What the hotkey does: `dispatch` the toggle. Always handled, so no panel opens.
-fn press(dispatch: impl FnOnce(Command) -> bool) -> bool {
-    dispatch(Command::new(TOGGLE, json!({})));
-    true
-}
-
 /// Gives the feature the saved settings (at start and after every change).
 fn apply(cx: &mut App) {
     if let Some(shared) = cx.try_global::<SharedGlobal>() {
@@ -224,8 +220,15 @@ impl FeatureUi for DictationFeatureUi {
         Some(dictation_settings(cx).hotkey).filter(|text| !text.trim().is_empty())
     }
 
+    /// Always handled, so no panel opens.
     fn hotkey_action(&self, cx: &mut App) -> bool {
-        press(|command| host::dispatch(command, cx))
+        match cx.try_global::<DictationUi>().map(|ui| ui.0.clone()) {
+            Some(model) => super::panel::hotkey_press(&model, cx),
+            None => {
+                host::dispatch(Command::new(TOGGLE, json!({})), cx);
+            }
+        }
+        true
     }
 
     fn tray_mark(&self, cx: &App) -> Option<TrayMark> {
@@ -293,6 +296,7 @@ impl FeatureUi for DictationFeatureUi {
             | "audio_days"
             | "prompt_days"
             | "after_stop"
+            | "review_hotkey"
             | "copy"
             | "auto_paste"
             | "panel_place"
@@ -503,6 +507,14 @@ fn place_label(place: PanelPlace) -> String {
     }
 }
 
+fn review_hotkey_label(press: ReviewHotkey) -> String {
+    match press {
+        ReviewHotkey::Paste => t!("settings.dictation.review_hotkey_paste"),
+        ReviewHotkey::PasteAndSend => t!("settings.dictation.review_hotkey_paste_and_send"),
+        ReviewHotkey::NewDictation => t!("settings.dictation.review_hotkey_new_dictation"),
+    }
+}
+
 fn after_stop_label(after: AfterStop) -> String {
     match after {
         AfterStop::Paste => t!("settings.dictation.after_stop_paste"),
@@ -648,6 +660,26 @@ fn page_groups(
             .description(Text::Key(key!("settings.dictation.after_stop_description"))),
     );
     let review = current.after_stop() == AfterStop::Review;
+    if review {
+        let options = ReviewHotkey::ALL
+            .into_iter()
+            .filter(|press| sends || *press != ReviewHotkey::PasteAndSend)
+            .map(|press| {
+                (
+                    SharedString::from(press.as_config()),
+                    review_hotkey_label(press).into(),
+                )
+            })
+            .collect();
+        let field = Control::words("dictation.review_hotkey", options, |cx| {
+            SharedString::from(dictation_settings(cx).review_hotkey().as_config())
+        });
+        delivery = delivery.row(
+            Row::new(Text::SettingLabel("dictation.review_hotkey"), field).description(Text::Key(
+                key!("settings.dictation.review_hotkey_description"),
+            )),
+        );
+    }
     if !review {
         delivery = delivery.row(
             Row::new(
@@ -794,16 +826,6 @@ mod tests {
     use super::*;
     use crate::service;
     use toolcrab_platform::Capabilities;
-
-    #[test]
-    fn the_hotkey_dispatches_the_toggle_and_is_always_handled() {
-        let mut sent = Vec::new();
-        assert!(press(|command| {
-            sent.push(command);
-            false
-        }));
-        assert_eq!(sent, [Command::new(TOGGLE, json!({}))]);
-    }
 
     #[test]
     fn a_language_to_add_needs_attention_and_leads_to_the_section() {
@@ -1155,6 +1177,86 @@ mod tests {
     }
 
     #[test]
+    fn the_review_hotkey_row_shows_only_in_review_and_is_declared_everywhere() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let without = Capabilities::ALL.with(
+            Capability::SyntheticPaste,
+            toolcrab_platform::Support::Absent,
+        );
+        let settings_with = |after: AfterStop| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "after_stop", after.as_config());
+            settings
+        };
+        let options = |capabilities: &Capabilities, after: AfterStop| {
+            page.offered(&settings_with(after), capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .find_map(|row| match row.control {
+                    Control::Dropdown {
+                        setting: "dictation.review_hotkey",
+                        options,
+                        ..
+                    } => Some(
+                        options
+                            .into_iter()
+                            .map(|(value, _)| value.to_string())
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+        };
+        for after in [AfterStop::Paste, AfterStop::PasteAndSend] {
+            assert_eq!(options(&Capabilities::ALL, after), None, "{after:?}");
+            assert_eq!(options(&without, after), None, "{after:?}");
+        }
+        assert_eq!(
+            options(&Capabilities::ALL, AfterStop::Review).unwrap(),
+            ["paste", "paste_and_send", "new_dictation"]
+        );
+        assert_eq!(
+            options(&without, AfterStop::Review).unwrap(),
+            ["paste", "new_dictation"],
+            "no Enter without the paste keys"
+        );
+        let declared = |after: AfterStop| {
+            page.describe(&settings_with(after))["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|group| group["rows"].as_array().unwrap().clone())
+                .find(|row| row["control"]["setting"] == "dictation.review_hotkey")
+        };
+        for after in [AfterStop::Paste, AfterStop::PasteAndSend] {
+            assert_eq!(declared(after), None, "{after:?}");
+        }
+        let row = declared(AfterStop::Review).unwrap();
+        let values: Vec<&str> = row["control"]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option[0].as_str().unwrap())
+            .collect();
+        // Not the machine's capabilities: the golden file is the same on every system.
+        assert_eq!(values, ["paste", "paste_and_send", "new_dictation"]);
+        let rows = |capabilities: &Capabilities| {
+            page.offered(&settings_with(AfterStop::Review), capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .filter_map(|row| row.setting())
+                .skip_while(|setting| *setting != "dictation.after_stop")
+                .take(2)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&Capabilities::ALL),
+            ["dictation.after_stop", "dictation.review_hotkey"],
+            "right under the choice it belongs to"
+        );
+        assert_eq!(rows(&without), rows(&Capabilities::ALL));
+    }
+
+    #[test]
     fn the_one_permission_row_says_whether_it_is_for_pasting_the_caret_or_both() {
         let need = |copy: bool, auto_paste: bool, place: PanelPlace| {
             let mut settings = Settings::default();
@@ -1321,8 +1423,12 @@ mod tests {
             "the permission follows the paste switch"
         );
         assert!(groups.iter().all(|group| !group.rows.is_empty()));
+        let mut review = Settings::default();
+        review.set_key(ID, "after_stop", AfterStop::Review.as_config());
+        let in_review = (page.groups)(&review, &Capabilities::ALL);
         let settings: std::collections::BTreeSet<&str> = groups
             .iter()
+            .chain(&in_review)
             .flat_map(|group| &group.rows)
             .filter_map(Row::setting)
             .collect();

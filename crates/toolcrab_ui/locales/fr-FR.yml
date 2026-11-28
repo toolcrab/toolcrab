@@ -213,6 +213,8 @@ settings:
         label: "Garder les prompts"
       after_stop:
         label: "Après l’arrêt"
+      review_hotkey:
+        label: "Raccourci clavier quand le texte est affiché"
       copy:
         label: "Copier le texte"
       auto_paste:
@@ -464,6 +466,10 @@ settings:
     after_stop_paste: "Coller tout de suite"
     after_stop_paste_and_send: "Coller et envoyer"
     after_stop_review: "Afficher d’abord le texte"
+    review_hotkey_description: "Ce que fait le raccourci clavier de la dictée quand le texte est prêt dans le panneau. Là où le panneau ne peut pas coller, le raccourci copie le texte."
+    review_hotkey_paste: "Coller"
+    review_hotkey_paste_and_send: "Coller et envoyer"
+    review_hotkey_new_dictation: "Commencer une nouvelle dictée"
     copy_description: "Une dictée terminée met son texte dans le presse-papiers."
     auto_paste_description: "La colle aussi si l’app au premier plan au début de la dictée l’est toujours."
     panel_place_description: "Où s’ouvre le panneau d’enregistrement. Si l’app n’indique pas où se trouve son curseur de texte, il s’ouvre en bas au centre."
@@ -1101,9 +1107,14 @@ dictation:
     not_pasted_app: "Non collé : une autre app est au premier plan"
     not_pasted_gone: "Non collé : l’app n’est plus ouverte"
   panel:
-    done: "Terminé"
+    stop: "Arrêter"
     cancel: "Annuler"
-    done_tooltip: "Arrêter et insérer le texte"
+    stop_paste_tooltip: "Arrêter et coller le texte"
+    stop_send_tooltip: "Arrêter, coller et envoyer"
+    stop_review_tooltip: "Arrêter et afficher le texte"
+    after_review: "Après l’arrêt : afficher le texte"
+    after_paste: "Après l’arrêt : coller"
+    after_send: "Après l’arrêt : coller et envoyer"
     cancel_tooltip: "Supprimer cet enregistrement"
     transcribing: "Transcription…"
     delete_question: "Supprimer l’enregistrement ?"

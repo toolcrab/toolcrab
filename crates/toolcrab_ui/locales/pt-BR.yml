@@ -213,6 +213,8 @@ settings:
         label: "Manter prompts"
       after_stop:
         label: "Ao parar"
+      review_hotkey:
+        label: "Atalho com o texto à mostra"
       copy:
         label: "Copiar o texto"
       auto_paste:
@@ -464,6 +466,10 @@ settings:
     after_stop_paste: "Colar na hora"
     after_stop_paste_and_send: "Colar e enviar"
     after_stop_review: "Mostrar o texto antes"
+    review_hotkey_description: "O que o atalho do ditado faz quando o texto está pronto no painel. Onde o painel não pode colar, o atalho copia o texto."
+    review_hotkey_paste: "Colar"
+    review_hotkey_paste_and_send: "Colar e enviar"
+    review_hotkey_new_dictation: "Começar um novo ditado"
     copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
     auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
     panel_place_description: "Onde o painel de gravação abre. Se o app não informar onde está o cursor de texto, ele abre embaixo, no centro."
@@ -1101,9 +1107,14 @@ dictation:
     not_pasted_app: "Não colado: outro app está na frente"
     not_pasted_gone: "Não colado: o app não está mais aberto"
   panel:
-    done: "Concluir"
+    stop: "Parar"
     cancel: "Cancelar"
-    done_tooltip: "Parar e inserir o texto"
+    stop_paste_tooltip: "Parar e colar o texto"
+    stop_send_tooltip: "Parar, colar e enviar"
+    stop_review_tooltip: "Parar e mostrar o texto"
+    after_review: "Ao parar: mostrar o texto"
+    after_paste: "Ao parar: colar"
+    after_send: "Ao parar: colar e enviar"
     cancel_tooltip: "Descartar esta gravação"
     transcribing: "Transcrevendo…"
     delete_question: "Descartar a gravação?"

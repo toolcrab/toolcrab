@@ -207,6 +207,8 @@ settings:
         label: "Promptları sakla"
       after_stop:
         label: "Durdurduktan sonra"
+      review_hotkey:
+        label: "Metin gösterilirken kısayol tuşu"
       copy:
         label: "Metni kopyala"
       auto_paste:
@@ -457,6 +459,10 @@ settings:
     after_stop_paste: "Hemen yapıştır"
     after_stop_paste_and_send: "Yapıştır ve gönder"
     after_stop_review: "Önce metni göster"
+    review_hotkey_description: "Metin panelde hazır olduğunda dikte kısayol tuşunun yaptığı. Panelin yapıştıramadığı yerlerde kısayol tuşu metni kopyalar."
+    review_hotkey_paste: "Yapıştır"
+    review_hotkey_paste_and_send: "Yapıştır ve gönder"
+    review_hotkey_new_dictation: "Yeni dikte başlat"
     copy_description: "Biten bir dikte metnini panoya koyar."
     auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
     panel_place_description: "Kayıt panelinin açıldığı yer. Uygulama metin imlecinin yerini bildirmezse panel altta ortada açılır."
@@ -1070,9 +1076,14 @@ dictation:
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
     not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
   panel:
-    done: "Bitti"
+    stop: "Durdur"
     cancel: "İptal"
-    done_tooltip: "Durdur ve metni ekle"
+    stop_paste_tooltip: "Durdur ve metni yapıştır"
+    stop_send_tooltip: "Durdur, yapıştır ve gönder"
+    stop_review_tooltip: "Durdur ve metni göster"
+    after_review: "Durdurunca: metni göster"
+    after_paste: "Durdurunca: yapıştır"
+    after_send: "Durdurunca: yapıştır ve gönder"
     cancel_tooltip: "Bu kaydı sil"
     transcribing: "Yazıya dökülüyor…"
     delete_question: "Kayıt silinsin mi?"

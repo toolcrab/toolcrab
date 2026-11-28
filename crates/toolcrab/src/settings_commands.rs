@@ -1464,6 +1464,13 @@ pub(crate) mod tests {
                         };
                         Some(settings.after_stop().as_config().into())
                     }
+                    "dictation.review_hotkey" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            review_hotkey: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.review_hotkey().as_config().into())
+                    }
                     "dictation.panel_place" => {
                         let settings = toolcrab_dictation::DictationSettings {
                             panel_place: word.to_string(),
@@ -1566,8 +1573,10 @@ pub(crate) mod tests {
         let mut flipped = Settings::default();
         flipped.set_key("island", "open_on_hover", !island.open_on_hover);
         flipped.set_key("island", "close_on_leave", !island.close_on_leave);
+        let mut review = Settings::default();
+        review.set_key("dictation", "after_stop", "review");
         let mut names = BTreeSet::new();
-        for settings in [Settings::default(), flipped] {
+        for settings in [Settings::default(), flipped, review] {
             for page in crate::settings_window::declared_pages() {
                 let described = page.describe(&settings);
                 for group in described["groups"].as_array().unwrap() {

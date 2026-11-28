@@ -31,7 +31,7 @@ pub use model_files::ModelRefusal;
 pub use outlet::{Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
-pub use review::{AfterStop, Review, ReviewFailure, ReviewState};
+pub use review::{AfterStop, Review, ReviewFailure, ReviewHotkey, ReviewState};
 pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use voice::{PhraseError, UserPhrase};

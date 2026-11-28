@@ -213,6 +213,8 @@ settings:
         label: "Conservar prompts"
       after_stop:
         label: "Al detener"
+      review_hotkey:
+        label: "Función rápida con el texto a la vista"
       copy:
         label: "Copiar el texto"
       auto_paste:
@@ -464,6 +466,10 @@ settings:
     after_stop_paste: "Pegar al momento"
     after_stop_paste_and_send: "Pegar y enviar"
     after_stop_review: "Mostrar antes el texto"
+    review_hotkey_description: "Lo que hace la función rápida del dictado cuando el texto está listo en el panel. Donde el panel no puede pegar, la función rápida copia el texto."
+    review_hotkey_paste: "Pegar"
+    review_hotkey_paste_and_send: "Pegar y enviar"
+    review_hotkey_new_dictation: "Iniciar un dictado nuevo"
     copy_description: "Un dictado terminado pone su texto en el portapapeles."
     auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
     panel_place_description: "Dónde se abre el panel de grabación. Si la app no indica dónde está su cursor de texto, se abre abajo en el centro."
@@ -1101,9 +1107,14 @@ dictation:
     not_pasted_app: "No se ha pegado: hay otra app delante"
     not_pasted_gone: "No se ha pegado: la app ya no está abierta"
   panel:
-    done: "Listo"
+    stop: "Detener"
     cancel: "Cancelar"
-    done_tooltip: "Detener e insertar el texto"
+    stop_paste_tooltip: "Detener y pegar el texto"
+    stop_send_tooltip: "Detener, pegar y enviar"
+    stop_review_tooltip: "Detener y mostrar el texto"
+    after_review: "Al detener: mostrar el texto"
+    after_paste: "Al detener: pegar"
+    after_send: "Al detener: pegar y enviar"
     cancel_tooltip: "Descartar esta grabación"
     transcribing: "Transcribiendo…"
     delete_question: "¿Descartar la grabación?"

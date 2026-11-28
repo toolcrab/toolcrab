@@ -207,6 +207,8 @@ settings:
         label: "Prompts behalten"
       after_stop:
         label: "Nach dem Stoppen"
+      review_hotkey:
+        label: "Tastaturkurzbefehl bei angezeigtem Text"
       copy:
         label: "Text kopieren"
       auto_paste:
@@ -457,6 +459,10 @@ settings:
     after_stop_paste: "Sofort einfügen"
     after_stop_paste_and_send: "Einfügen und senden"
     after_stop_review: "Erst den Text zeigen"
+    review_hotkey_description: "Was der Tastaturkurzbefehl des Diktats tut, sobald der Text im Panel bereitsteht. Wo das Panel nicht einfügen kann, kopiert er den Text."
+    review_hotkey_paste: "Einfügen"
+    review_hotkey_paste_and_send: "Einfügen und senden"
+    review_hotkey_new_dictation: "Neues Diktat beginnen"
     copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
     auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
     panel_place_description: "Wo das Aufnahme-Panel erscheint. Wenn die App nicht verrät, wo ihr Textcursor steht, erscheint es unten in der Mitte."
@@ -1070,9 +1076,14 @@ dictation:
     not_pasted_app: "Nicht eingefügt: eine andere App ist vorne"
     not_pasted_gone: "Nicht eingefügt: Die App ist nicht mehr geöffnet"
   panel:
-    done: "Fertig"
+    stop: "Stopp"
     cancel: "Abbrechen"
-    done_tooltip: "Beenden und den Text einfügen"
+    stop_paste_tooltip: "Beenden und den Text einfügen"
+    stop_send_tooltip: "Beenden, einfügen und senden"
+    stop_review_tooltip: "Beenden und den Text zeigen"
+    after_review: "Nach dem Beenden: Text zeigen"
+    after_paste: "Nach dem Beenden: einfügen"
+    after_send: "Nach dem Beenden: einfügen und senden"
     cancel_tooltip: "Diese Aufnahme verwerfen"
     transcribing: "Wird transkribiert…"
     delete_question: "Aufnahme verwerfen?"

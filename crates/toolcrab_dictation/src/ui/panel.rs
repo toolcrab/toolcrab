@@ -1,14 +1,18 @@
 //! The recording panel: a small window at the bottom centre of the primary display (or by the
-//! text caret, `PanelPlace`) while a dictation records or awaits its text, with the buttons that
-//! finish or discard it, and over them the suggestion to add a language heard while there is
-//! one. After a stop in review (`Snapshot::review`) it grows into a field with the text and
-//! the buttons that paste, copy or close it. It takes the keyboard from the app the user
-//! dictates into only when the user clicks into that field, and gives it back before a paste.
+//! text caret, `PanelPlace`) while a dictation records or awaits its text. Recording, its row
+//! holds the level, the time, the "After stopping" choice (`[dictation] after_stop`: show the
+//! text, paste, paste and send; stored like the Settings page, so it holds from this stop on),
+//! Stop, whose tooltip says what follows, and Cancel, which asks first on a long recording; the
+//! draft and the suggestion to add a language heard grow it upward. After a stop in review
+//! (`Snapshot::review`) it grows into a field with the text, the same choice in its top row (for
+//! the next dictation), and Paste and send, Paste and Copy at the right edge; the dictation
+//! hotkey then does what `[dictation] review_hotkey` says (`press`). It takes the keyboard from
+//! the app the user dictates into only when the user clicks into that field, and gives it back
+//! before a paste.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontFeatures, Global, InteractiveElement,
     IntoElement, ParentElement, Render, Styled, Subscription, Task, Window,
@@ -18,7 +22,9 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Root, Sizable, h_flex, v_flex};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, h_flex, v_flex,
+};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability, Caret, CaretSide, Display, ScreenRect};
@@ -27,10 +33,10 @@ use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, t};
 use super::DictationModel;
 use super::contract::dictation_settings;
 use super::section::{language_hint, language_hint_view};
-use crate::commands::{DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_PASTE, STOP};
+use crate::commands::{DISCARD, REVIEW_CLOSE, REVIEW_COPY, REVIEW_PASTE, STOP, TOGGLE};
 use crate::service::{
-    Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED, Review,
-    ReviewFailure, ReviewState, Snapshot, State, review,
+    AfterStop, Dictation, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE, PASTE_FAILED, Review,
+    ReviewFailure, ReviewHotkey, ReviewState, Snapshot, State, review,
 };
 use crate::{ID, Shared};
 
@@ -225,6 +231,128 @@ pub fn draft(snapshot: &Snapshot) -> Option<(&str, &str)> {
     (!text.is_empty() || !preview.is_empty()).then_some((text, preview))
 }
 
+/// The setting the panel's "After stopping" control stores.
+const AFTER_STOP: &str = "dictation.after_stop";
+
+/// This session sends an Enter after the paste keys: what the "After stopping" setting offers
+/// paste-and-send by.
+fn sends() -> bool {
+    toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste))
+}
+
+/// The panel's "After stopping" choices in their order; paste-and-send only where the session
+/// `sends`, as on the Settings page.
+pub fn after_stop_choices(sends: bool) -> Vec<AfterStop> {
+    [AfterStop::Review, AfterStop::Paste, AfterStop::PasteAndSend]
+        .into_iter()
+        .filter(|after| sends || *after != AfterStop::PasteAndSend)
+        .collect()
+}
+
+/// The choice `after` shows as: where the session does not send, paste-and-send pastes only.
+pub fn after_stop_shown(after: AfterStop, sends: bool) -> AfterStop {
+    match after {
+        AfterStop::PasteAndSend if !sends => AfterStop::Paste,
+        after => after,
+    }
+}
+
+/// The key of the Stop button's tooltip: what the stop leads to.
+pub fn stop_tooltip(after: AfterStop, sends: bool) -> &'static str {
+    match after_stop_shown(after, sends) {
+        AfterStop::Paste => key!("dictation.panel.stop_paste_tooltip"),
+        AfterStop::PasteAndSend => key!("dictation.panel.stop_send_tooltip"),
+        AfterStop::Review => key!("dictation.panel.stop_review_tooltip"),
+    }
+}
+
+/// What a press of the dictation hotkey does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    /// Starts or stops a dictation; a start ends a review.
+    Toggle,
+    /// The review's paste, with an Enter after it when `send`.
+    Paste { send: bool },
+    /// The review's copy: the panel cannot paste it.
+    Copy,
+    /// Nothing: the text is still decoding, a paste is under way, or the field is blank.
+    Ignore,
+}
+
+/// The press in `phase` with `reviewed` in review, its field holding `field` (`None` before it
+/// is filled: the dictation's text is pasted), by the `review_hotkey` setting where the session
+/// `sends`.
+pub fn press(
+    phase: Phase,
+    reviewed: Option<&Reviewed>,
+    field: Option<&str>,
+    hotkey: ReviewHotkey,
+    sends: bool,
+) -> Press {
+    let Some(reviewed) = reviewed.filter(|_| matches!(phase, Phase::Review { .. })) else {
+        return Press::Toggle;
+    };
+    if hotkey == ReviewHotkey::NewDictation {
+        return Press::Toggle;
+    }
+    let pasting = matches!(reviewed.review.state, ReviewState::Pasting { .. });
+    if reviewed.text.is_none() || pasting || field.is_some_and(|f| kept(Some(f)).is_none()) {
+        return Press::Ignore;
+    }
+    if !reviewed.review.can_paste {
+        return Press::Copy;
+    }
+    Press::Paste {
+        send: hotkey == ReviewHotkey::PasteAndSend && sends,
+    }
+}
+
+/// The command of `press` for review `id` with the field's `field`; `None` for `Ignore`.
+pub fn press_command(press: Press, id: &str, field: Option<&str>) -> Option<Command> {
+    Some(match press {
+        Press::Toggle => Command::new(TOGGLE, json!({})),
+        Press::Paste { send } => Command::new(REVIEW_PASTE, review_args(id, field, Some(send))),
+        Press::Copy => Command::new(REVIEW_COPY, review_args(id, field, None)),
+        Press::Ignore => return None,
+    })
+}
+
+/// The dictation hotkey, with the review and its field as the panel shows them now.
+pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
+    let (phase, reviewed) = {
+        let model = model.read(cx);
+        (model.phase, model.review.clone())
+    };
+    let id = reviewed
+        .as_ref()
+        .map(|r| r.review.id.clone())
+        .unwrap_or_default();
+    let panel = cx.try_global::<Panel>();
+    let field = panel
+        .and_then(|panel| panel.view.as_ref())
+        .and_then(|view| view.read(cx).text(&id, cx));
+    let window = panel.and_then(|panel| panel.window);
+    let hotkey = dictation_settings(cx).review_hotkey();
+    let press = press(phase, reviewed.as_ref(), field.as_deref(), hotkey, sends());
+    if matches!(press, Press::Paste { .. } | Press::Copy)
+        && let Some(window) = window
+    {
+        let _ = window.update(cx, |_, window, _| give_keys_back(window));
+    }
+    if let Some(command) = press_command(press, &id, field.as_deref()) {
+        host::dispatch(command, cx);
+    }
+}
+
+/// Gives the keyboard back to the app in front, so that a paste reaches it.
+fn give_keys_back(window: &mut Window) {
+    if let Err(error) = toolcrab_platform::unfocus_overlay(window)
+        && !toolcrab_platform::is_unsupported(&error)
+    {
+        eprintln!("toolcrab: {error:#}");
+    }
+}
+
 /// The line under the review field when the text cannot be pasted from here.
 const PASTE_YOURSELF: &str = key!("dictation.panel.paste_yourself");
 
@@ -254,7 +382,7 @@ pub fn fills(filled_for: Option<&str>, reviewed: &Reviewed) -> bool {
     reviewed.text.is_some() && filled_for != Some(reviewed.review.id.as_str())
 }
 
-/// The review's buttons that need the text, nearest the right edge: Copy always, then these.
+/// The review's buttons that need the text: Copy always, these where the session has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReviewButtons {
     pub paste: bool,
@@ -278,6 +406,29 @@ pub fn review_buttons(review: &Review, field: Option<&str>, sends: bool) -> Revi
         send: review.can_paste && sends,
         enabled: kept(field).is_some() && pasting.is_none(),
         pasting,
+    }
+}
+
+/// A button of the review's right group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewAction {
+    Send,
+    Paste,
+    Copy,
+}
+
+impl ReviewButtons {
+    /// The right group from left to right: Copy, always there, at the edge; the ones a session
+    /// may lack to its left.
+    pub fn order(&self) -> Vec<ReviewAction> {
+        [
+            (self.send, ReviewAction::Send),
+            (self.paste, ReviewAction::Paste),
+            (true, ReviewAction::Copy),
+        ]
+        .into_iter()
+        .filter_map(|(shown, action)| shown.then_some(action))
+        .collect()
     }
 }
 
@@ -892,19 +1043,22 @@ impl PanelView {
                         })),
                 );
         }
-        let done_tooltip = match hotkey(cx) {
-            Some(keys) => format!("{} ({keys})", t!("dictation.panel.done_tooltip")),
-            None => t!("dictation.panel.done_tooltip"),
+        let sends = sends();
+        let next = t!(stop_tooltip(dictation_settings(cx).after_stop(), sends));
+        let stop_tooltip = match hotkey(cx) {
+            Some(keys) => format!("{next} ({keys})"),
+            None => next,
         };
         row.child(meter)
             .child(time)
             .child(div().flex_1())
+            .child(self.after_stop_control(sends, cx))
             .child(
-                Button::new("dictation-panel-done")
+                Button::new("dictation-panel-stop")
                     .primary()
                     .small()
-                    .label(t!("dictation.panel.done"))
-                    .tooltip(toolcrab_ui::tooltip::text(done_tooltip))
+                    .label(t!("dictation.panel.stop"))
+                    .tooltip(toolcrab_ui::tooltip::text(stop_tooltip))
                     .on_click(|_, _, cx| dispatch(STOP, cx)),
             )
             .child(
@@ -924,6 +1078,44 @@ impl PanelView {
                         }
                     })),
             )
+    }
+
+    /// The "After stopping" choices, the one in force selected; a click stores it like the
+    /// Settings page, so it holds for the recording under way and the next ones.
+    fn after_stop_control(&self, sends: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let current = after_stop_shown(dictation_settings(cx).after_stop(), sends);
+        h_flex()
+            .flex_none()
+            .p(px(1.0))
+            .gap(px(1.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(cx.theme().border)
+            .children(after_stop_choices(sends).into_iter().map(|after| {
+                let (id, icon, tooltip) = match after {
+                    AfterStop::Review => (
+                        "dictation-after-review",
+                        Lucide::SquarePen,
+                        t!("dictation.panel.after_review"),
+                    ),
+                    AfterStop::Paste => (
+                        "dictation-after-paste",
+                        Lucide::ClipboardPaste,
+                        t!("dictation.panel.after_paste"),
+                    ),
+                    AfterStop::PasteAndSend => (
+                        "dictation-after-send",
+                        Lucide::SendHorizontal,
+                        t!("dictation.panel.after_send"),
+                    ),
+                };
+                icon_button(id, icon, tooltip)
+                    .selected(after == current)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        host::store(AFTER_STOP, json!(after.as_config()), cx);
+                        cx.notify();
+                    }))
+            }))
     }
 
     /// The field's text for review `id`; `None` before it is filled.
@@ -1000,11 +1192,7 @@ impl PanelView {
             return;
         };
         let text = self.text(&id, cx);
-        if let Err(error) = toolcrab_platform::unfocus_overlay(window)
-            && !toolcrab_platform::is_unsupported(&error)
-        {
-            eprintln!("toolcrab: {error:#}");
-        }
+        give_keys_back(window);
         let args = review_args(&id, text.as_deref(), send);
         host::dispatch(Command::new(name, args), cx);
     }
@@ -1013,7 +1201,7 @@ impl PanelView {
         self.sync_field(window, cx);
         let reviewed = self.model.read(cx).review.clone();
         let tall = cx.global::<Panel>().tall;
-        let sends = toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste));
+        let sends = sends();
         let buttons = reviewed
             .as_ref()
             .map(|r| {
@@ -1031,13 +1219,15 @@ impl PanelView {
         } else {
             t!("dictation.panel.taller_tooltip")
         };
+        // The choice is for the next dictation; the top row keeps it apart from this one's buttons.
         let top = h_flex()
             .flex_none()
             .h(px(REVIEW_TOP as f32))
             .px_2()
             .gap_1()
             .items_center()
-            .justify_end()
+            .child(self.after_stop_control(sends, cx))
+            .child(div().flex_1())
             .child(
                 icon_button(
                     "dictation-review-size",
@@ -1100,50 +1290,50 @@ impl PanelView {
             .items_center()
             // The next stage's action buttons go into this left group.
             .child(h_flex().flex_1().min_w_0().gap_2())
-            .child(
-                Button::new("dictation-review-copy")
-                    .ghost()
+            .children(buttons.order().into_iter().map(|action| {
+                let (id, label, tooltip) = match action {
+                    ReviewAction::Send => (
+                        "dictation-review-send",
+                        t!("dictation.panel.paste_send"),
+                        t!("dictation.panel.paste_send_tooltip"),
+                    ),
+                    ReviewAction::Paste => (
+                        "dictation-review-paste",
+                        t!("dictation.panel.paste"),
+                        t!("dictation.panel.paste_tooltip"),
+                    ),
+                    ReviewAction::Copy => (
+                        "dictation-review-copy",
+                        t!("dictation.panel.copy"),
+                        t!("dictation.panel.copy_tooltip"),
+                    ),
+                };
+                let button = Button::new(id)
                     .small()
-                    .label(t!("dictation.panel.copy"))
-                    .tooltip(toolcrab_ui::tooltip::text(t!(
-                        "dictation.panel.copy_tooltip"
-                    )))
-                    .disabled(!buttons.enabled)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.review_command(REVIEW_COPY, None, window, cx)
-                    })),
-            )
-            .when(buttons.paste, |row| {
-                row.child(
-                    Button::new("dictation-review-paste")
-                        .primary()
-                        .small()
-                        .label(t!("dictation.panel.paste"))
-                        .tooltip(toolcrab_ui::tooltip::text(t!(
-                            "dictation.panel.paste_tooltip"
-                        )))
-                        .loading(pasting(false))
-                        .disabled(!buttons.enabled)
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.review_command(REVIEW_PASTE, Some(false), window, cx)
-                        })),
-                )
-            })
-            .when(buttons.send, |row| {
-                row.child(
-                    Button::new("dictation-review-send")
-                        .small()
-                        .label(t!("dictation.panel.paste_send"))
-                        .tooltip(toolcrab_ui::tooltip::text(t!(
-                            "dictation.panel.paste_send_tooltip"
-                        )))
-                        .loading(pasting(true))
-                        .disabled(!buttons.enabled)
-                        .on_click(cx.listener(|view, _, window, cx| {
+                    .label(label)
+                    .tooltip(toolcrab_ui::tooltip::text(tooltip))
+                    .disabled(!buttons.enabled);
+                match action {
+                    ReviewAction::Send => button.loading(pasting(true)).on_click(cx.listener(
+                        |view, _, window, cx| {
                             view.review_command(REVIEW_PASTE, Some(true), window, cx)
-                        })),
-                )
-            });
+                        },
+                    )),
+                    ReviewAction::Paste => {
+                        button
+                            .primary()
+                            .loading(pasting(false))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.review_command(REVIEW_PASTE, Some(false), window, cx)
+                            }))
+                    }
+                    ReviewAction::Copy => {
+                        button.ghost().on_click(cx.listener(|view, _, window, cx| {
+                            view.review_command(REVIEW_COPY, None, window, cx)
+                        }))
+                    }
+                }
+            }));
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -2245,5 +2435,273 @@ mod tests {
             review_args("a", Some("t"), Some(true)),
             json!({ "id": "a", "text": "t", "send": true })
         );
+    }
+
+    #[test]
+    fn the_stop_tooltip_says_what_follows_the_stop() {
+        let cases = [
+            (AfterStop::Paste, true, "dictation.panel.stop_paste_tooltip"),
+            (
+                AfterStop::Paste,
+                false,
+                "dictation.panel.stop_paste_tooltip",
+            ),
+            (
+                AfterStop::PasteAndSend,
+                true,
+                "dictation.panel.stop_send_tooltip",
+            ),
+            (
+                AfterStop::PasteAndSend,
+                false,
+                "dictation.panel.stop_paste_tooltip",
+            ),
+            (
+                AfterStop::Review,
+                true,
+                "dictation.panel.stop_review_tooltip",
+            ),
+            (
+                AfterStop::Review,
+                false,
+                "dictation.panel.stop_review_tooltip",
+            ),
+        ];
+        for (after, sends, key) in cases {
+            assert_eq!(stop_tooltip(after, sends), key, "{after:?} sends={sends}");
+        }
+    }
+
+    #[test]
+    fn the_after_stop_choices_offer_sending_only_where_the_session_sends() {
+        assert_eq!(
+            after_stop_choices(true),
+            [AfterStop::Review, AfterStop::Paste, AfterStop::PasteAndSend]
+        );
+        assert_eq!(
+            after_stop_choices(false),
+            [AfterStop::Review, AfterStop::Paste],
+            "no Enter without the paste keys"
+        );
+        for sends in [false, true] {
+            let choices = after_stop_choices(sends);
+            for after in AfterStop::ALL {
+                let shown = after_stop_shown(after, sends);
+                assert!(
+                    choices.contains(&shown),
+                    "{after:?} sends={sends}: one choice is always selected"
+                );
+            }
+        }
+        assert_eq!(
+            after_stop_shown(AfterStop::PasteAndSend, true),
+            AfterStop::PasteAndSend
+        );
+        assert_eq!(
+            after_stop_shown(AfterStop::PasteAndSend, false),
+            AfterStop::Paste
+        );
+        assert!(
+            crate::settings()
+                .iter()
+                .any(|spec| spec.name() == AFTER_STOP),
+            "the control stores the registry's setting"
+        );
+    }
+
+    #[test]
+    fn the_review_buttons_keep_copy_at_the_right_edge() {
+        use ReviewAction::{Copy, Paste, Send};
+        let order = |can_paste, sends| {
+            review_buttons(&review(ReviewState::Open, can_paste), Some("t"), sends).order()
+        };
+        assert_eq!(order(true, true), [Send, Paste, Copy]);
+        assert_eq!(order(true, false), [Paste, Copy], "sending not offered");
+        assert_eq!(order(false, true), [Copy], "cannot paste from here");
+        assert_eq!(order(false, false), [Copy]);
+        for state in [
+            ReviewState::Pasting { send: true },
+            ReviewState::Failed(ReviewFailure::NotInFront),
+        ] {
+            let buttons = review_buttons(&review(state, true), None, true);
+            assert_eq!(buttons.order(), [Send, Paste, Copy], "never reshuffled");
+        }
+    }
+
+    fn pressed(
+        state: ReviewState,
+        can_paste: bool,
+        text: Option<&str>,
+        field: Option<&str>,
+        hotkey: ReviewHotkey,
+        sends: bool,
+    ) -> Press {
+        let reviewed = reviewed(state, can_paste, text);
+        let phase = Phase::Review {
+            decoding: text.is_none(),
+        };
+        press(phase, Some(&reviewed), field, hotkey, sends)
+    }
+
+    #[test]
+    fn the_hotkey_in_review_does_what_review_hotkey_says_once_the_text_is_ready() {
+        let (open, text) = (ReviewState::Open, Some("words"));
+        let at = |field, hotkey, sends| pressed(open.clone(), true, text, field, hotkey, sends);
+        assert_eq!(
+            at(Some("words"), ReviewHotkey::Paste, true),
+            Press::Paste { send: false }
+        );
+        assert_eq!(
+            at(Some("words"), ReviewHotkey::PasteAndSend, true),
+            Press::Paste { send: true }
+        );
+        assert_eq!(
+            at(Some("words"), ReviewHotkey::PasteAndSend, false),
+            Press::Paste { send: false },
+            "sending not offered: a paste"
+        );
+        assert_eq!(
+            at(Some("words"), ReviewHotkey::NewDictation, true),
+            Press::Toggle
+        );
+        assert_eq!(
+            at(None, ReviewHotkey::Paste, true),
+            Press::Paste { send: false },
+            "no field yet: the dictation's own text"
+        );
+        for blank in ["", "  ", "\n"] {
+            assert_eq!(
+                at(Some(blank), ReviewHotkey::Paste, true),
+                Press::Ignore,
+                "the user emptied the field: {blank:?}"
+            );
+        }
+        assert_eq!(
+            at(Some(""), ReviewHotkey::NewDictation, true),
+            Press::Toggle,
+            "a new dictation needs no text"
+        );
+    }
+
+    #[test]
+    fn the_hotkey_in_review_never_pastes_twice_nor_before_the_text() {
+        for hotkey in [ReviewHotkey::Paste, ReviewHotkey::PasteAndSend] {
+            assert_eq!(
+                pressed(ReviewState::Open, true, None, None, hotkey, true),
+                Press::Ignore,
+                "{hotkey:?}: still decoding, no recording either"
+            );
+            for send in [false, true] {
+                let busy = ReviewState::Pasting { send };
+                assert_eq!(
+                    pressed(busy, true, Some("w"), Some("w"), hotkey, true),
+                    Press::Ignore,
+                    "{hotkey:?}: a paste is under way"
+                );
+            }
+            let failed = ReviewState::Failed(ReviewFailure::NotInFront);
+            assert!(
+                matches!(
+                    pressed(failed, true, Some("w"), Some("w"), hotkey, true),
+                    Press::Paste { .. }
+                ),
+                "after a failed paste: again, as the button"
+            );
+        }
+        assert_eq!(
+            pressed(
+                ReviewState::Open,
+                true,
+                None,
+                None,
+                ReviewHotkey::NewDictation,
+                true
+            ),
+            Press::Toggle,
+            "the setting asks for a new one even while decoding"
+        );
+    }
+
+    #[test]
+    fn the_hotkey_copies_where_the_review_cannot_paste() {
+        for hotkey in [ReviewHotkey::Paste, ReviewHotkey::PasteAndSend] {
+            for sends in [false, true] {
+                assert_eq!(
+                    pressed(
+                        ReviewState::Open,
+                        false,
+                        Some("w"),
+                        Some("w"),
+                        hotkey,
+                        sends
+                    ),
+                    Press::Copy,
+                    "{hotkey:?} sends={sends}"
+                );
+            }
+        }
+        assert_eq!(
+            pressed(
+                ReviewState::Open,
+                false,
+                None,
+                None,
+                ReviewHotkey::Paste,
+                true
+            ),
+            Press::Ignore,
+            "nothing to copy yet"
+        );
+    }
+
+    #[test]
+    fn outside_review_the_hotkey_toggles() {
+        let open = reviewed(ReviewState::Open, true, Some("w"));
+        for phase in [Phase::Idle, Phase::Recording, Phase::Transcribing] {
+            for hotkey in ReviewHotkey::ALL {
+                assert_eq!(press(phase, None, None, hotkey, true), Press::Toggle);
+                assert_eq!(
+                    press(phase, Some(&open), Some("w"), hotkey, true),
+                    Press::Toggle,
+                    "{phase:?}: a recording wins"
+                );
+            }
+        }
+        let phase = Phase::Review { decoding: false };
+        assert_eq!(
+            press(phase, None, None, ReviewHotkey::Paste, true),
+            Press::Toggle
+        );
+    }
+
+    #[test]
+    fn the_press_sends_the_fields_text_as_the_buttons_do() {
+        assert_eq!(
+            press_command(Press::Toggle, "", None),
+            Some(Command::new(TOGGLE, json!({})))
+        );
+        assert_eq!(
+            press_command(Press::Paste { send: true }, "a", Some("edited")),
+            Some(Command::new(
+                REVIEW_PASTE,
+                json!({ "id": "a", "text": "edited", "send": true })
+            ))
+        );
+        assert_eq!(
+            press_command(Press::Paste { send: false }, "a", None),
+            Some(Command::new(
+                REVIEW_PASTE,
+                json!({ "id": "a", "send": false })
+            )),
+            "the dictation keeps its text"
+        );
+        assert_eq!(
+            press_command(Press::Copy, "a", Some("edited")),
+            Some(Command::new(
+                REVIEW_COPY,
+                json!({ "id": "a", "text": "edited" })
+            ))
+        );
+        assert_eq!(press_command(Press::Ignore, "a", Some("edited")), None);
     }
 }

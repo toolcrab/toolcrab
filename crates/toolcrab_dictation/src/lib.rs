@@ -28,7 +28,7 @@ use toolcrab_speech::models::{MODELS, Model, TURBO_Q5};
 use calls::{Answer, Calls};
 use commands::*;
 use service::retention::AudioDays;
-use service::review::AfterStop;
+use service::review::{AfterStop, ReviewHotkey};
 use service::{
     CpalMicrophone, CpalSpeaker, Deps, DictationHandle, HttpFetch, KeepAwake, SystemClock,
     SystemOutlet, WhisperEngines,
@@ -60,6 +60,8 @@ pub struct DictationSettings {
     pub prompt_days: String,
     /// An `AfterStop` word: deliver a stopped dictation or keep it in review.
     pub after_stop: String,
+    /// A `ReviewHotkey` word: what the hotkey does while a review's text is ready.
+    pub review_hotkey: String,
     /// Put the text of a finished dictation on the clipboard (not in review).
     pub copy: bool,
     /// Also paste it (see `service::deliver`).
@@ -89,6 +91,7 @@ impl Default for DictationSettings {
             audio_days: AudioDays::default().as_config().into(),
             prompt_days: AudioDays::default().as_config().into(),
             after_stop: AfterStop::default().as_config().into(),
+            review_hotkey: ReviewHotkey::default().as_config().into(),
             copy: true,
             auto_paste: true,
             hotkey: String::new(),
@@ -150,6 +153,11 @@ impl DictationSettings {
     /// What a stopped dictation does; the default for an unknown word.
     pub fn after_stop(&self) -> AfterStop {
         AfterStop::from_config(&self.after_stop).unwrap_or_default()
+    }
+
+    /// What the hotkey does in review; the default for an unknown word.
+    pub fn review_hotkey(&self) -> ReviewHotkey {
+        ReviewHotkey::from_config(&self.review_hotkey).unwrap_or_default()
     }
 
     /// Where the recording panel opens; the default for an unknown word.
@@ -215,6 +223,16 @@ pub fn settings() -> Vec<SettingSpec> {
              paste_and_send: the same, and Enter is pressed after a paste that happened. review: \
              the panel keeps the text to read and edit, then pastes it into the app the \
              dictation started in, or copies it.",
+        ),
+        spec(
+            "review_hotkey",
+            "Hotkey while the text is shown",
+            Kind::Enum(ReviewHotkey::ALL.map(ReviewHotkey::as_config).to_vec()),
+            json!(defaults.review_hotkey),
+            "With after_stop = review, a press of the hotkey once the text is ready: paste (as \
+             the Paste button, the text as corrected), paste_and_send (as Paste and send; paste \
+             where sending is not offered) or new_dictation (starts the next one). Where the \
+             panel cannot paste, the press copies.",
         ),
         spec(
             "copy",
@@ -1523,10 +1541,12 @@ mod tests {
             prompt_days: "".into(),
             panel_place: "top".into(),
             after_stop: "later".into(),
+            review_hotkey: "send".into(),
             ..DictationSettings::default()
         };
         assert_eq!(settings.panel_place(), PanelPlace::BottomCentre);
         assert_eq!(settings.after_stop(), AfterStop::Paste);
+        assert_eq!(settings.review_hotkey(), ReviewHotkey::Paste);
         assert_eq!(settings.fallback(), None, "cy is not offered");
         assert_eq!(settings.model().id, TURBO_Q5);
         assert_eq!(settings.audio_days(), AudioDays::Seven);
@@ -1541,7 +1561,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 14);
+        assert_eq!(specs.len(), 15);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -1554,6 +1574,11 @@ mod tests {
         assert!(ok("after_stop", json!("review")));
         assert!(ok("after_stop", json!("paste_and_send")));
         assert!(!ok("after_stop", json!("send")));
+        for press in ["paste", "paste_and_send", "new_dictation"] {
+            assert!(ok("review_hotkey", json!(press)));
+        }
+        assert!(!ok("review_hotkey", json!("review")));
+        assert!(!ok("review_hotkey", json!("")));
         assert!(ok("fallback_language", json!("auto")));
         assert!(ok("fallback_language", json!("mk")));
         assert!(!ok("fallback_language", json!("cy")));

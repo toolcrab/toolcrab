@@ -219,6 +219,8 @@ settings:
         label: "Зберігати промпти"
       after_stop:
         label: "Після зупинки"
+      review_hotkey:
+        label: "Гаряча клавіша, коли текст показано"
       copy:
         label: "Копіювати текст"
       auto_paste:
@@ -471,6 +473,10 @@ settings:
     after_stop_paste: "Одразу вставити"
     after_stop_paste_and_send: "Вставити й надіслати"
     after_stop_review: "Спершу показати текст"
+    review_hotkey_description: "Що робить гаряча клавіша диктування, коли текст готовий у панелі. Де панель не може вставити текст, клавіша копіює його."
+    review_hotkey_paste: "Вставити"
+    review_hotkey_paste_and_send: "Вставити й надіслати"
+    review_hotkey_new_dictation: "Почати нове диктування"
     copy_description: "Завершене диктування копіює свій текст у буфер обміну."
     auto_paste_description: "Також вставляє його, якщо програма, що була на передньому плані на початку диктування, досі там."
     panel_place_description: "Де відкривається панель запису. Якщо програма не повідомляє, де її текстовий курсор, панель відкривається внизу посередині."
@@ -1132,9 +1138,14 @@ dictation:
     not_pasted_app: "Не вставлено: попереду інший застосунок"
     not_pasted_gone: "Не вставлено: застосунок уже закрито"
   panel:
-    done: "Готово"
+    stop: "Стоп"
     cancel: "Скасувати"
-    done_tooltip: "Зупинити й вставити текст"
+    stop_paste_tooltip: "Зупинити й вставити текст"
+    stop_send_tooltip: "Зупинити, вставити й надіслати"
+    stop_review_tooltip: "Зупинити й показати текст"
+    after_review: "Після зупинки: показати текст"
+    after_paste: "Після зупинки: вставити"
+    after_send: "Після зупинки: вставити й надіслати"
     cancel_tooltip: "Видалити цей запис"
     transcribing: "Розпізнавання…"
     delete_question: "Видалити запис?"

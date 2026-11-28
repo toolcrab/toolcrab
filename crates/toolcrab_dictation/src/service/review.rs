@@ -41,6 +41,37 @@ impl AfterStop {
     }
 }
 
+/// What the dictation hotkey does while a review's text is ready (`[dictation] review_hotkey`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReviewHotkey {
+    /// The Paste button's action.
+    #[default]
+    Paste,
+    /// The Paste and send button's action; `Paste` where sending is not offered.
+    PasteAndSend,
+    /// Starts the next dictation, which ends the review.
+    NewDictation,
+}
+
+impl ReviewHotkey {
+    pub const ALL: [Self; 3] = [Self::Paste, Self::PasteAndSend, Self::NewDictation];
+
+    /// The config word.
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Self::Paste => "paste",
+            Self::PasteAndSend => "paste_and_send",
+            Self::NewDictation => "new_dictation",
+        }
+    }
+
+    pub fn from_config(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|press| press.as_config() == word)
+    }
+}
+
 /// The dictation in review: from its stop until a paste lands, a copy, a close, the next start,
 /// its delete, a failed or empty transcription. Never kept across restarts of the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +303,12 @@ mod tests {
         assert_eq!(AfterStop::default(), AfterStop::Paste);
         assert_eq!(AfterStop::from_config("Review"), None, "words are exact");
         assert_eq!(AfterStop::from_config(""), None);
+        for press in ReviewHotkey::ALL {
+            assert_eq!(ReviewHotkey::from_config(press.as_config()), Some(press));
+        }
+        assert_eq!(ReviewHotkey::default(), ReviewHotkey::Paste);
+        assert_eq!(ReviewHotkey::from_config("review"), None);
+        assert_eq!(ReviewHotkey::from_config("New_dictation"), None);
     }
 
     #[test]

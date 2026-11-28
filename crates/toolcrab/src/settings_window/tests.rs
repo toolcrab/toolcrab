@@ -1675,6 +1675,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.live_draft",
             "dictation.model",
             "dictation.prompt_days",
+            "dictation.review_hotkey",
             "dictation.voice_commands",
             "features.dictation",
             "features.homebrew",

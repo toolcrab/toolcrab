@@ -429,3 +429,62 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     );
     handle.shutdown();
 }
+
+#[test]
+fn the_choice_changed_while_recording_decides_at_its_stop() {
+    for (before, after, opens) in [
+        (AfterStop::Paste, AfterStop::Review, true),
+        (AfterStop::Review, AfterStop::Paste, false),
+        (AfterStop::PasteAndSend, AfterStop::Review, true),
+    ] {
+        let name = format!("review-switch-{}-{}", before.as_config(), after.as_config());
+        let (rig, handle) = started(&name, before);
+        let id = handle.start_recording().unwrap();
+        let speech = one(1);
+        rig.record(&id, &speech, speech.len());
+        handle.apply_settings(with(after)).unwrap();
+        assert_eq!(handle.stop(), Ok(id.clone()));
+        assert_eq!(
+            review(&handle).map(|r| r.id),
+            opens.then(|| id.clone()),
+            "{before:?} then {after:?}"
+        );
+        wait_state(&handle, &id, State::Done);
+        rig.clock.advance(PASTE_DELAY_MS * 3);
+        handle.apply_settings(with(after)).unwrap();
+        assert_eq!(
+            rig.outlet.calls().is_empty(),
+            opens,
+            "{before:?} then {after:?}: delivered only without the review"
+        );
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn a_second_paste_while_one_is_under_way_is_refused_and_the_text_goes_in_once() {
+    let (rig, handle) = started("review-twice", AfterStop::Review);
+    let id = in_review(&rig, &handle, 1);
+    handle.review_paste(&id, Some("Mine."), true).unwrap();
+    for send in [true, false] {
+        assert_eq!(
+            handle.review_paste(&id, Some("Mine."), send),
+            Err(Error::Pasting),
+            "a second press, send={send}"
+        );
+    }
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    tick(&rig, &handle, SEND_DELAY_MS);
+    assert_eq!(review(&handle), None);
+    assert_eq!(
+        rig.outlet.calls(),
+        [
+            Out::Copy("Mine.".into()),
+            Out::Activate(term()),
+            Out::Paste,
+            Out::Enter
+        ]
+    );
+    handle.shutdown();
+}

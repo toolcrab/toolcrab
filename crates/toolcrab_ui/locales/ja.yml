@@ -201,6 +201,8 @@ settings:
         label: "プロンプトの保存期間"
       after_stop:
         label: "停止後"
+      review_hotkey:
+        label: "テキスト表示中のホットキー"
       copy:
         label: "テキストをコピー"
       auto_paste:
@@ -450,6 +452,10 @@ settings:
     after_stop_paste: "すぐにペースト"
     after_stop_paste_and_send: "ペーストして送信"
     after_stop_review: "先にテキストを表示"
+    review_hotkey_description: "パネルにテキストが用意できたときに音声入力のホットキーが行うこと。パネルから貼り付けられない環境では、テキストをコピーします。"
+    review_hotkey_paste: "貼り付け"
+    review_hotkey_paste_and_send: "貼り付けて送信"
+    review_hotkey_new_dictation: "新しい音声入力を開始"
     copy_description: "終わった音声入力のテキストをクリップボードにコピーします。"
     auto_paste_description: "開始時に手前にあったアプリがまだ手前にあれば、ペーストもします。"
     panel_place_description: "録音パネルを開く場所です。アプリがテキストカーソルの位置を伝えない場合は、画面下部の中央に開きます。"
@@ -1039,9 +1045,14 @@ dictation:
     not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
     not_pasted_gone: "ペーストされませんでした：アプリはもう開いていません"
   panel:
-    done: "完了"
+    stop: "停止"
     cancel: "キャンセル"
-    done_tooltip: "停止してテキストを入力"
+    stop_paste_tooltip: "停止してテキストを貼り付け"
+    stop_send_tooltip: "停止して貼り付け、送信"
+    stop_review_tooltip: "停止してテキストを表示"
+    after_review: "停止後：テキストを表示"
+    after_paste: "停止後：貼り付け"
+    after_send: "停止後：貼り付けて送信"
     cancel_tooltip: "この録音を破棄"
     transcribing: "文字起こし中…"
     delete_question: "録音を破棄しますか？"

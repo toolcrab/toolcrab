@@ -215,6 +215,8 @@ settings:
         label: "Keep prompts"
       after_stop:
         label: "After stopping"
+      review_hotkey:
+        label: "Hotkey while the text is shown"
       copy:
         label: "Copy the text"
       auto_paste:
@@ -466,6 +468,10 @@ settings:
     after_stop_paste: "Paste at once"
     after_stop_paste_and_send: "Paste and send"
     after_stop_review: "Show the text first"
+    review_hotkey_description: "What the dictation hotkey does once the text is ready in the panel. Where the panel cannot paste, the hotkey copies the text."
+    review_hotkey_paste: "Paste"
+    review_hotkey_paste_and_send: "Paste and send"
+    review_hotkey_new_dictation: "Start a new dictation"
     copy_description: "A finished dictation puts its text on the clipboard."
     auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
     panel_place_description: "Where the recording panel opens. Where the app does not say where its text caret is, it opens at the bottom centre."
@@ -1094,9 +1100,14 @@ dictation:
     not_pasted_app: "Not pasted: another app is in front"
     not_pasted_gone: "Not pasted: the app is no longer open"
   panel:
-    done: "Done"
+    stop: "Stop"
     cancel: "Cancel"
-    done_tooltip: "Stop and insert the text"
+    stop_paste_tooltip: "Stop and paste the text"
+    stop_send_tooltip: "Stop, paste and send"
+    stop_review_tooltip: "Stop and show the text"
+    after_review: "After stopping: show the text"
+    after_paste: "After stopping: paste"
+    after_send: "After stopping: paste and send"
     cancel_tooltip: "Discard this recording"
     transcribing: "Transcribing…"
     delete_question: "Delete the recording?"
