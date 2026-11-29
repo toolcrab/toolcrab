@@ -37,6 +37,7 @@
     "audio.permission.open": "Open System Settings",
     "audio.permission.open_tooltip": "Open Privacy & Security → Screen & System Audio Recording",
     "audio.microphone_permission.text": "Microphone access is off for Toolcrab. Allow it in System Settings → Privacy & Security → Microphone.",
+    "dictation.refusal.mic_blocked": "Microphone access is off for Toolcrab. Allow it in System Settings → Privacy & Security → Microphone, then start the dictation again.",
     "audio.microphone_permission.open": "Open System Settings",
     "audio.microphone_permission.open_tooltip": "Open Privacy & Security → Microphone",
     "awake.quick.title": "Keep the Mac awake",
@@ -44,7 +45,8 @@
     "homebrew.card.terminal_tooltip": "It needs your password. Copies “%{command}” and opens Terminal: paste it there.",
     "homebrew.refusal.pinned": "%{name} is pinned. Unpin it in Terminal first.",
     "menus.window.minimize": "Minimize",
-    "settings.island.sections_description": "The tray menu shows every section; the island only the ones turned on here, in the order you turned them on."
+    "settings.island.sections_description": "The tray menu shows every section; the island only the ones turned on here, in the order you turned them on.",
+    "settings.hotkeys.needs_modifier": "Add ⌘, ⌥ or ⌃: without them a letter, digit or Space would take over typing."
   },
   "uk": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — наступна; перетягніть, щоб змінити порядок, або ⌥⇧← / ⌥⇧→)",
@@ -84,6 +86,7 @@
     "audio.permission.open": "Відкрити Системні параметри",
     "audio.permission.open_tooltip": "Відкрити Приватність і безпека → Запис екрана й системного аудіо",
     "audio.microphone_permission.text": "Доступ до мікрофона для Toolcrab вимкнено. Дозвольте його в Системних параметрах → Приватність і безпека → Мікрофон.",
+    "dictation.refusal.mic_blocked": "Доступ до мікрофона для Toolcrab вимкнено. Дозвольте його в Системних параметрах → Приватність і безпека → Мікрофон, потім почніть диктування знову.",
     "audio.microphone_permission.open": "Відкрити Системні параметри",
     "audio.microphone_permission.open_tooltip": "Відкрити Приватність і безпека → Мікрофон",
     "awake.quick.title": "Не давати Mac заснути",
@@ -91,7 +94,8 @@
     "homebrew.card.terminal_tooltip": "Потрібен пароль. Копіює «%{command}» і відкриває Термінал: вставте команду там.",
     "homebrew.refusal.pinned": "%{name} закріплено. Спершу відкріпіть його в Терміналі.",
     "menus.window.minimize": "Згорнути",
-    "settings.island.sections_description": "Меню в смузі меню показує всі розділи; острів — лише ввімкнені тут, у порядку ввімкнення."
+    "settings.island.sections_description": "Меню в смузі меню показує всі розділи; острів — лише ввімкнені тут, у порядку ввімкнення.",
+    "settings.hotkeys.needs_modifier": "Додайте ⌘, ⌥ або ⌃: без них літера, цифра чи пробіл заважали б звичайному введенню."
   },
   "ru": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — следующая; перетащите, чтобы изменить порядок, или ⌥⇧← / ⌥⇧→)",
@@ -131,6 +135,7 @@
     "audio.permission.open": "Открыть Системные настройки",
     "audio.permission.open_tooltip": "Открыть Конфиденциальность и безопасность → Запись экрана и системного аудио",
     "audio.microphone_permission.text": "Доступ к микрофону для Toolcrab выключен. Разрешите его в Системных настройках → Конфиденциальность и безопасность → Микрофон.",
+    "dictation.refusal.mic_blocked": "Доступ к микрофону для Toolcrab выключен. Разрешите его в Системных настройках → Конфиденциальность и безопасность → Микрофон, затем начните диктовку снова.",
     "audio.microphone_permission.open": "Открыть Системные настройки",
     "audio.microphone_permission.open_tooltip": "Открыть Конфиденциальность и безопасность → Микрофон",
     "awake.quick.title": "Не давать Mac уснуть",
@@ -138,7 +143,8 @@
     "homebrew.card.terminal_tooltip": "Нужен пароль. Копирует «%{command}» и открывает Терминал: вставьте команду там.",
     "homebrew.refusal.pinned": "%{name} закреплён. Сначала открепите его в Терминале.",
     "menus.window.minimize": "Свернуть",
-    "settings.island.sections_description": "Меню в строке меню показывает все разделы; остров — только включённые здесь, в порядке включения."
+    "settings.island.sections_description": "Меню в строке меню показывает все разделы; остров — только включённые здесь, в порядке включения.",
+    "settings.hotkeys.needs_modifier": "Добавьте ⌘, ⌥ или ⌃: без них буква, цифра или пробел мешали бы обычному вводу."
   },
   "de": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ nächster; zum Sortieren ziehen oder ⌥⇧← / ⌥⇧→)",
@@ -178,6 +184,7 @@
     "audio.permission.open": "Systemeinstellungen öffnen",
     "audio.permission.open_tooltip": "Datenschutz & Sicherheit → Bildschirm- & Systemaudioaufnahme öffnen",
     "audio.microphone_permission.text": "Der Mikrofonzugriff ist für Toolcrab aus. In Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon erlauben.",
+    "dictation.refusal.mic_blocked": "Der Mikrofonzugriff ist für Toolcrab aus. In Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon erlauben, dann das Diktat erneut starten.",
     "audio.microphone_permission.open": "Systemeinstellungen öffnen",
     "audio.microphone_permission.open_tooltip": "Datenschutz & Sicherheit → Mikrofon öffnen",
     "awake.quick.title": "Mac wach halten",
@@ -185,7 +192,8 @@
     "homebrew.card.terminal_tooltip": "Erfordert Ihr Passwort. Kopiert „%{command}“ und öffnet Terminal: dort einsetzen.",
     "homebrew.refusal.pinned": "%{name} ist angeheftet. Zuerst im Terminal lösen.",
     "menus.window.minimize": "Im Dock ablegen",
-    "settings.island.sections_description": "Das Menü in der Menüleiste zeigt jeden Abschnitt, die Island nur die hier eingeschalteten, in der Reihenfolge des Einschaltens."
+    "settings.island.sections_description": "Das Menü in der Menüleiste zeigt jeden Abschnitt, die Island nur die hier eingeschalteten, in der Reihenfolge des Einschaltens.",
+    "settings.hotkeys.needs_modifier": "Mit ⌘, ⌥ oder ⌃ kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren."
   },
   "es-419": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -225,6 +233,7 @@
     "audio.permission.open": "Abrir Configuración del Sistema",
     "audio.permission.open_tooltip": "Abrir Privacidad y seguridad → Grabación de pantalla y audio del sistema",
     "audio.microphone_permission.text": "El acceso al micrófono está desactivado para Toolcrab. Permítelo en Configuración del Sistema → Privacidad y seguridad → Micrófono.",
+    "dictation.refusal.mic_blocked": "El acceso al micrófono está desactivado para Toolcrab. Permítelo en Configuración del Sistema → Privacidad y seguridad → Micrófono y vuelve a iniciar el dictado.",
     "audio.microphone_permission.open": "Abrir Configuración del Sistema",
     "audio.microphone_permission.open_tooltip": "Abrir Privacidad y seguridad → Micrófono",
     "awake.quick.title": "Mantener activa la Mac",
@@ -232,7 +241,8 @@
     "homebrew.card.terminal_tooltip": "Requiere tu contraseña. Copia “%{command}” y abre Terminal: pégalo ahí.",
     "homebrew.refusal.pinned": "%{name} está fijado. Primero hay que liberarlo en Terminal.",
     "menus.window.minimize": "Minimizar",
-    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
+    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron.",
+    "settings.hotkeys.needs_modifier": "Agrega ⌘, ⌥ o ⌃: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
   },
   "es-ES": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -272,6 +282,7 @@
     "audio.permission.open": "Abrir Ajustes del Sistema",
     "audio.permission.open_tooltip": "Abrir Privacidad y seguridad → Grabación de pantalla y audio del sistema",
     "audio.microphone_permission.text": "El acceso al micrófono está desactivado para Toolcrab. Permítelo en Ajustes del Sistema → Privacidad y seguridad → Micrófono.",
+    "dictation.refusal.mic_blocked": "El acceso al micrófono está desactivado para Toolcrab. Permítelo en Ajustes del Sistema → Privacidad y seguridad → Micrófono y vuelve a iniciar el dictado.",
     "audio.microphone_permission.open": "Abrir Ajustes del Sistema",
     "audio.microphone_permission.open_tooltip": "Abrir Privacidad y seguridad → Micrófono",
     "awake.quick.title": "Mantener activo el Mac",
@@ -279,7 +290,8 @@
     "homebrew.card.terminal_tooltip": "Requiere tu contraseña. Copia “%{command}” y abre Terminal: pégalo allí.",
     "homebrew.refusal.pinned": "%{name} está fijado. Primero hay que liberarlo en Terminal.",
     "menus.window.minimize": "Minimizar",
-    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron."
+    "settings.island.sections_description": "El menú de la barra de menús muestra todas las secciones; la isla, solo las activadas aquí, en el orden en que se activaron.",
+    "settings.hotkeys.needs_modifier": "Añade ⌘, ⌥ o ⌃: sin ellas, una letra, un dígito o Espacio interferiría con la escritura."
   },
   "fr-CA": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -319,6 +331,7 @@
     "audio.permission.open": "Ouvrir Réglages Système",
     "audio.permission.open_tooltip": "Ouvrir Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système",
     "audio.microphone_permission.text": "L’accès au microphone est désactivé pour Toolcrab. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Micro.",
+    "dictation.refusal.mic_blocked": "L’accès au microphone est désactivé pour Toolcrab. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Micro, puis relancez la dictée.",
     "audio.microphone_permission.open": "Ouvrir Réglages Système",
     "audio.microphone_permission.open_tooltip": "Ouvrir Confidentialité et sécurité → Micro",
     "awake.quick.title": "Garder le Mac éveillé",
@@ -326,7 +339,8 @@
     "homebrew.card.terminal_tooltip": "Votre mot de passe est requis. Copie « %{command} » et ouvre Terminal : collez-la à cet endroit.",
     "homebrew.refusal.pinned": "%{name} est épinglé. Désépinglez-le d’abord dans Terminal.",
     "menus.window.minimize": "Placer dans le Dock",
-    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
+    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées.",
+    "settings.hotkeys.needs_modifier": "Ajoutez ⌘, ⌥ ou ⌃ : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
   },
   "fr-FR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant ; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -366,6 +380,7 @@
     "audio.permission.open": "Ouvrir Réglages Système",
     "audio.permission.open_tooltip": "Ouvrir Confidentialité et sécurité → Enregistrement de l’écran et de l’audio du système",
     "audio.microphone_permission.text": "L’accès au micro est désactivé pour Toolcrab. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Micro.",
+    "dictation.refusal.mic_blocked": "L’accès au micro est désactivé pour Toolcrab. Autorisez-le dans Réglages Système → Confidentialité et sécurité → Micro, puis relancez la dictée.",
     "audio.microphone_permission.open": "Ouvrir Réglages Système",
     "audio.microphone_permission.open_tooltip": "Ouvrir Confidentialité et sécurité → Micro",
     "awake.quick.title": "Garder le Mac éveillé",
@@ -373,7 +388,8 @@
     "homebrew.card.terminal_tooltip": "Votre mot de passe est requis. Copie « %{command} » et ouvre Terminal : collez-la à cet endroit.",
     "homebrew.refusal.pinned": "%{name} est épinglé. Désépinglez-le d’abord dans Terminal.",
     "menus.window.minimize": "Placer dans le Dock",
-    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections ; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées."
+    "settings.island.sections_description": "Le menu de la barre des menus affiche toutes les sections ; l’îlot seulement celles activées ici, dans l’ordre où vous les avez activées.",
+    "settings.hotkeys.needs_modifier": "Ajoutez ⌘, ⌥ ou ⌃ : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie."
   },
   "it": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ successivo; trascina per riordinare, o ⌥⇧← / ⌥⇧→)",
@@ -413,6 +429,7 @@
     "audio.permission.open": "Apri Impostazioni di Sistema",
     "audio.permission.open_tooltip": "Apri Privacy e sicurezza → Registrazione schermo e audio di sistema",
     "audio.microphone_permission.text": "L’accesso al microfono è disattivato per Toolcrab. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → Microfono.",
+    "dictation.refusal.mic_blocked": "L’accesso al microfono è disattivato per Toolcrab. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → Microfono, poi avvia di nuovo la dettatura.",
     "audio.microphone_permission.open": "Apri Impostazioni di Sistema",
     "audio.microphone_permission.open_tooltip": "Apri Privacy e sicurezza → Microfono",
     "awake.quick.title": "Mantieni attivo il Mac",
@@ -420,7 +437,8 @@
     "homebrew.card.terminal_tooltip": "Serve la tua password. Copia “%{command}” e apre Terminale: incollalo lì.",
     "homebrew.refusal.pinned": "%{name} è bloccato. Prima sbloccalo nel Terminale.",
     "menus.window.minimize": "Contrai",
-    "settings.island.sections_description": "Il menu della barra mostra tutte le sezioni; l'isola solo quelle attivate qui, nell'ordine in cui le hai attivate."
+    "settings.island.sections_description": "Il menu della barra mostra tutte le sezioni; l'isola solo quelle attivate qui, nell'ordine in cui le hai attivate.",
+    "settings.hotkeys.needs_modifier": "Aggiungi ⌘, ⌥ o ⌃: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."
   },
   "ja": {
     "ui.tabs.tooltip": "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）",
@@ -460,6 +478,7 @@
     "audio.permission.open": "システム設定を開く",
     "audio.permission.open_tooltip": "「プライバシーとセキュリティ」→「画面とシステムオーディオ録音」を開く",
     "audio.microphone_permission.text": "Toolcrabのマイクへのアクセスがオフです。「システム設定」→「プライバシーとセキュリティ」→「マイク」で許可してください。",
+    "dictation.refusal.mic_blocked": "Toolcrabのマイクへのアクセスがオフです。「システム設定」→「プライバシーとセキュリティ」→「マイク」で許可してから、もう一度音声入力を開始してください。",
     "audio.microphone_permission.open": "システム設定を開く",
     "audio.microphone_permission.open_tooltip": "「プライバシーとセキュリティ」→「マイク」を開く",
     "awake.quick.title": "Macをスリープさせない",
@@ -467,7 +486,8 @@
     "homebrew.card.terminal_tooltip": "パスワードが必要です。「%{command}」をコピーしてターミナルを開きます。そこにペーストしてください。",
     "homebrew.refusal.pinned": "%{name}はピン留めされています。先にターミナルでピン留めを解除してください。",
     "menus.window.minimize": "しまう",
-    "settings.island.sections_description": "メニューバーのメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。"
+    "settings.island.sections_description": "メニューバーのメニューにはすべてのセクションが表示されます。アイランドには、ここでオンにしたものだけが、オンにした順に表示されます。",
+    "settings.hotkeys.needs_modifier": "⌘、⌥、⌃のいずれかを加えてください。ないと文字・数字・スペースが通常の入力を妨げます。"
   },
   "pt-BR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ próxima; arraste para reordenar ou ⌥⇧← / ⌥⇧→)",
@@ -507,6 +527,7 @@
     "audio.permission.open": "Abrir Ajustes do Sistema",
     "audio.permission.open_tooltip": "Abrir Privacidade e Segurança → Gravação de Tela e Áudio do Sistema",
     "audio.microphone_permission.text": "O acesso ao microfone está desativado para o Toolcrab. Permita em Ajustes do Sistema → Privacidade e Segurança → Microfone.",
+    "dictation.refusal.mic_blocked": "O acesso ao microfone está desativado para o Toolcrab. Permita em Ajustes do Sistema → Privacidade e Segurança → Microfone e inicie o ditado de novo.",
     "audio.microphone_permission.open": "Abrir Ajustes do Sistema",
     "audio.microphone_permission.open_tooltip": "Abrir Privacidade e Segurança → Microfone",
     "awake.quick.title": "Manter o Mac ativo",
@@ -514,7 +535,8 @@
     "homebrew.card.terminal_tooltip": "Requer sua senha. Copia “%{command}” e abre o Terminal: cole lá.",
     "homebrew.refusal.pinned": "%{name} está fixado. Desafixe-o primeiro no Terminal.",
     "menus.window.minimize": "Minimizar",
-    "settings.island.sections_description": "O menu na barra de menus mostra todas as seções; a ilha, só as ativadas aqui, na ordem em que você as ativou."
+    "settings.island.sections_description": "O menu na barra de menus mostra todas as seções; a ilha, só as ativadas aqui, na ordem em que você as ativou.",
+    "settings.hotkeys.needs_modifier": "Adicione ⌘, ⌥ ou ⌃: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação."
   },
   "tr": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)",
@@ -554,6 +576,7 @@
     "audio.permission.open": "Sistem Ayarları'nı Aç",
     "audio.permission.open_tooltip": "Gizlilik ve Güvenlik → Ekran ve Sistem Sesi Kaydı bölümünü aç",
     "audio.microphone_permission.text": "Toolcrab için mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik → Mikrofon bölümünde izin verin.",
+    "dictation.refusal.mic_blocked": "Toolcrab için mikrofon erişimi kapalı. Sistem Ayarları → Gizlilik ve Güvenlik → Mikrofon bölümünde izin verin, sonra dikteyi yeniden başlatın.",
     "audio.microphone_permission.open": "Sistem Ayarları'nı Aç",
     "audio.microphone_permission.open_tooltip": "Gizlilik ve Güvenlik → Mikrofon bölümünü aç",
     "awake.quick.title": "Mac'i uyanık tut",
@@ -561,6 +584,7 @@
     "homebrew.card.terminal_tooltip": "Parolanız gerekiyor. “%{command}” komutunu kopyalar ve Terminal'i açar: oraya yapıştırın.",
     "homebrew.refusal.pinned": "%{name} sabitlenmiş. Önce Terminal'de sabitlemesini kaldırın.",
     "menus.window.minimize": "Küçült",
-    "settings.island.sections_description": "Menü çubuğu menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir."
+    "settings.island.sections_description": "Menü çubuğu menüsü her bölümü gösterir; ada yalnızca burada açılanları, açtığınız sırayla gösterir.",
+    "settings.hotkeys.needs_modifier": "⌘, ⌥ veya ⌃ ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller."
   }
 }

@@ -6,8 +6,8 @@
 //! formats, the naming of apps, the machine load's arithmetic, the process table's rules, the
 //! colour loupe's rules, the settings pages, the media sessions' names, the sound model, the
 //! per-app volume's rules and the overlay's rules are plain Rust, so they build and are tested on
-//! every OS; `shell`, `monitors`, `hotkeys`, `paste`, `clipboard`, `apps`, `imaging`, `awake`,
-//! `sampler`, `processes`, `autostart`, `color`, `audio`, `audio_boost`, `overlay` and
+//! every OS; `shell`, `monitors`, `hotkeys`, `paste`, `caret`, `clipboard`, `apps`, `imaging`,
+//! `awake`, `sampler`, `processes`, `autostart`, `color`, `audio`, `audio_boost`, `overlay` and
 //! `console` (its Win32 half) talk to Win32, `media` to WinRT.
 
 pub mod app_names;
@@ -22,6 +22,8 @@ pub mod audio_model;
 pub(crate) mod autostart;
 #[cfg(target_os = "windows")]
 pub(crate) mod awake;
+#[cfg(target_os = "windows")]
+pub(crate) mod caret;
 #[cfg(target_os = "windows")]
 pub(crate) mod clipboard;
 #[cfg(target_os = "windows")]
@@ -74,6 +76,33 @@ pub(crate) fn clipboard_support() -> crate::Support {
     } else {
         crate::Support::Available
     }
+}
+
+/// Seconds east of UTC of a local time read at about the same moment as a UTC time, both as
+/// `[year, month, day, hour, minute, second]`; rounded to a quarter hour, as every time zone is,
+/// so a second that ticked between the two reads does not show.
+pub fn offset_between(local: [i64; 6], utc: [i64; 6]) -> i32 {
+    let days = match local[..3].cmp(&utc[..3]) {
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+        std::cmp::Ordering::Less => -1,
+    };
+    let seconds = |t: [i64; 6]| t[3] * 3600 + t[4] * 60 + t[5];
+    let raw = days * 86_400 + seconds(local) - seconds(utc);
+    let quarter = 900;
+    i32::try_from((raw + raw.signum() * quarter / 2) / quarter * quarter).unwrap_or(0)
+}
+
+/// Seconds east of UTC of local time now.
+#[cfg(target_os = "windows")]
+pub(crate) fn utc_offset_now() -> i32 {
+    use ::windows::Win32::Foundation::SYSTEMTIME;
+    use ::windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+    let fields =
+        |t: SYSTEMTIME| [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(i64::from);
+    // SAFETY: both only return the system's clock.
+    let (local, utc) = unsafe { (GetLocalTime(), GetSystemTime()) };
+    offset_between(fields(local), fields(utc))
 }
 
 /// Opens `url` (a web page or a `ms-settings:` page) with the program the user set for it.
@@ -129,4 +158,42 @@ fn shell_open(url: &str) -> anyhow::Result<()> {
         unsafe { CoUninitialize() };
     }
     opened.map_err(|error| anyhow::anyhow!("could not open {url}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offset_between;
+
+    #[test]
+    fn the_offset_counts_the_day_boundary_and_hides_a_tick_between_the_reads() {
+        let at = |d: i64, h: i64, m: i64, s: i64| [2026, 11, d, h, m, s];
+        assert_eq!(offset_between(at(26, 9, 0, 0), at(26, 9, 0, 0)), 0);
+        assert_eq!(offset_between(at(26, 11, 0, 0), at(26, 9, 0, 0)), 7200);
+        assert_eq!(
+            offset_between(at(26, 1, 0, 0), at(25, 23, 0, 0)),
+            7200,
+            "past midnight"
+        );
+        assert_eq!(
+            offset_between(at(25, 19, 0, 0), at(26, 0, 0, 0)),
+            -18_000,
+            "New York"
+        );
+        assert_eq!(
+            offset_between(at(26, 14, 45, 0), at(26, 9, 0, 0)),
+            20_700,
+            "Nepal"
+        );
+        assert_eq!(
+            offset_between(at(26, 11, 0, 1), at(26, 9, 0, 0)),
+            7200,
+            "a tick"
+        );
+        assert_eq!(offset_between(at(26, 3, 59, 59), at(26, 9, 0, 0)), -18_000);
+        assert_eq!(
+            offset_between([2027, 1, 1, 0, 30, 0], [2026, 12, 31, 22, 30, 0]),
+            7200,
+            "across a new year"
+        );
+    }
 }

@@ -53,6 +53,7 @@ pub fn all_features() -> AppFeatures {
     app.add(toolcrab_monitor::MonitorFeature::default());
     app.add(toolcrab_processes::ProcessesFeature::default());
     app.add(toolcrab_homebrew::HomebrewFeature::default());
+    app.add(toolcrab_dictation::DictationFeature::default().with_notifier(notifier.clone()));
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));
     app.add(toolcrab_media::MediaFeature::default());
     app
@@ -119,9 +120,11 @@ fn install_host(cx: &mut App) {
         is_running: |cx, id| cx.global::<Features>().0.is_running(id),
         show_tool: main_window::show_tool,
         show_settings: |page, cx| main_window::show_settings(SettingsPage(page), cx),
+        leaves_panels: crate::panel_commands::leaves_panels,
         close_panels,
         config_path: settings::config_path,
         expected_width,
+        rebind_hotkeys: crate::tray::rebind_hotkeys,
     });
 }
 
@@ -138,11 +141,15 @@ pub(crate) fn expected_width(presentation: Presentation, island: Option<f32>) ->
 }
 
 /// Closes the popover and the island, so a screen sample (the colour loupe) does not see them.
+/// Deferred: a window cannot be updated from its own event handler (a quick item's click), so
+/// an immediate close of the surface that was clicked would do nothing.
 pub fn close_panels(cx: &mut App) {
-    if popover::is_open(cx) {
-        popover::close(cx);
-    }
-    island::collapse(cx);
+    cx.defer(|cx| {
+        if popover::is_open(cx) {
+            popover::close(cx);
+        }
+        island::collapse(cx);
+    });
 }
 
 /// Registers every feature, makes their UI, starts the enabled ones and stops them all when the
@@ -196,12 +203,21 @@ fn name_clipboard_agents(cx: &mut App) {
     });
 }
 
-/// Runs a command for the UI through the registry. Errors are printed; true on success.
+/// Runs a command for the UI through the registry. Errors are printed with the command's name,
+/// arguments refused as a warning; true on success.
 pub fn dispatch(command: Command, cx: &mut App) -> bool {
+    let name = command.name.clone();
     match cx.global_mut::<Features>().0.dispatch(command) {
         Ok(_) => true,
+        Err(error) if error.code == toolcrab_core::ErrorCode::InvalidArgs => {
+            eprintln!(
+                "toolcrab: warning: {name} refused its arguments: {}",
+                error.message
+            );
+            false
+        }
         Err(error) => {
-            eprintln!("toolcrab: {}", error.message);
+            eprintln!("toolcrab: {name}: {}", error.message);
             false
         }
     }

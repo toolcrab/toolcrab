@@ -15,7 +15,9 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::{CloseSection, Lucide, QuickItem, QuickShape, Section, icon_button, t, tokens};
+use toolcrab_ui::{
+    Lucide, Presentation, QuickItem, QuickShape, Section, host, icon_button, t, tokens,
+};
 
 use crate::ColorHandle;
 use crate::service::color::Rgb;
@@ -24,9 +26,6 @@ use logic::*;
 
 /// Runs a command in the app; true when it succeeded. The app reports errors itself.
 pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
-
-/// Closes the popover and the island (before the loupe shows).
-pub type ClosePanels = Rc<dyn Fn(&mut App)>;
 
 pub const QUICK_ID: &str = "color.pick";
 
@@ -86,11 +85,11 @@ fn pick_after_closing(dispatch: Dispatch, cx: &mut App) {
 pub fn section(
     model: Entity<ColorModel>,
     dispatch: Dispatch,
-    close: CloseSection,
+    from: Presentation,
     window: &mut Window,
     cx: &mut App,
 ) -> Section {
-    let view = cx.new(|cx| ColorSection::new(model, dispatch, close, window, cx));
+    let view = cx.new(|cx| ColorSection::new(model, dispatch, from, window, cx));
     let height_view = view.clone();
     let focus_view = view.clone();
     Section {
@@ -110,7 +109,7 @@ pub fn section(
 pub struct ColorSection {
     model: Entity<ColorModel>,
     dispatch: Dispatch,
-    close: CloseSection,
+    from: Presentation,
     input: Entity<InputState>,
     compare: Entity<InputState>,
     /// The inputs' placeholders as last set (colour, compare); set again when the language
@@ -128,7 +127,7 @@ impl ColorSection {
     fn new(
         model: Entity<ColorModel>,
         dispatch: Dispatch,
-        close: CloseSection,
+        from: Presentation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -156,7 +155,7 @@ impl ColorSection {
         Self {
             model,
             dispatch,
-            close,
+            from,
             input,
             compare,
             placeholders,
@@ -266,7 +265,7 @@ impl Render for ColorSection {
         let entity = cx.entity();
 
         let dispatch = self.dispatch.clone();
-        let close = self.close.clone();
+        let from = self.from;
         let header = h_flex()
             .h(px(HEADER_HEIGHT))
             .gap(px(tokens::GAP))
@@ -279,8 +278,8 @@ impl Render for ColorSection {
                     .small()
                     .tab_stop(true)
                     .tooltip(toolcrab_ui::tooltip::text(t!("color.section.pick_tooltip")))
-                    .on_click(move |_, window, cx| {
-                        close(window, cx);
+                    .on_click(move |_, _, cx| {
+                        host::close_before(from, crate::PICK, cx);
                         pick_after_closing(dispatch.clone(), cx);
                     }),
             )
@@ -504,11 +503,8 @@ impl Render for ColorSection {
 }
 
 /// The quick-strip button: closes the panels, then shows the loupe.
-pub fn quick_item(dispatch: Dispatch, close_panels: ClosePanels, cx: &mut App) -> QuickItem {
-    let view = cx.new(|_| QuickPick {
-        dispatch,
-        close_panels,
-    });
+pub fn quick_item(dispatch: Dispatch, cx: &mut App) -> QuickItem {
+    let view = cx.new(|_| QuickPick { dispatch });
     QuickItem {
         id: QUICK_ID,
         title_key: toolcrab_ui::key!("color.quick.pick.title"),
@@ -519,12 +515,11 @@ pub fn quick_item(dispatch: Dispatch, close_panels: ClosePanels, cx: &mut App) -
 
 struct QuickPick {
     dispatch: Dispatch,
-    close_panels: ClosePanels,
 }
 
 impl Render for QuickPick {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (dispatch, close_panels) = (self.dispatch.clone(), self.close_panels.clone());
+        let dispatch = self.dispatch.clone();
         toolcrab_ui::quick_toggle(
             "quick-color-pick",
             Lucide::Pipette,
@@ -533,7 +528,7 @@ impl Render for QuickPick {
             t!("color.section.pick_tooltip"),
         )
         .on_click(move |_, _, cx| {
-            close_panels(cx);
+            host::close_before(host::QUICK_STRIP, crate::PICK, cx);
             pick_after_closing(dispatch.clone(), cx);
         })
     }

@@ -285,6 +285,7 @@ fn module_phrase(id: &str) -> Option<&'static str> {
         "monitor" => "a CPU and memory monitor",
         "processes" => "processes and ports",
         "homebrew" => "outdated Homebrew packages",
+        "dictation" => "dictations (agents never start one)",
         "timer" => "timers",
         "media" => "media play, pause and next",
         _ => return None,
@@ -1101,7 +1102,7 @@ mod tests {
             modules(&settings)
                 .iter()
                 .map(|(_, name, _)| *name)
-                .filter(|name| *name == "Timer")
+                .filter(|name| ["Dictation", "Timer"].contains(name))
                 .collect::<Vec<_>>()
         );
         let linux_like = Capabilities::NONE
@@ -1110,13 +1111,14 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            27,
+            64,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
             tray_only.iter().all(|name| {
                 [
                     "homebrew.",
+                    "dictation.",
                     "timer.",
                     "settings.",
                     "toolcrab.",
@@ -1340,7 +1342,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (69, 70));
+        assert_eq!((off.len(), on.len()), (106, 107));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1433,7 +1435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            69
+            106
         );
     }
 
@@ -1648,6 +1650,43 @@ mod tests {
                 "processes_ports",
                 "homebrew_outdated",
                 "homebrew_refresh",
+                "dictation_stop",
+                "dictation_discard",
+                "dictation_status",
+                "dictation_list",
+                "dictation_get",
+                "dictation_copy",
+                "dictation_paste",
+                "dictation_retry",
+                "dictation_delete",
+                "dictation_edit",
+                "dictation_play",
+                "dictation_play_stop",
+                "dictation_model_download",
+                "dictation_model_cancel",
+                "dictation_model_delete",
+                "dictation_text_model_download",
+                "dictation_text_model_cancel",
+                "dictation_text_model_delete",
+                "dictation_tags",
+                "dictation_tag_add",
+                "dictation_tag_remove",
+                "dictation_tag_rename",
+                "dictation_tag_delete",
+                "dictation_replacements",
+                "dictation_replacement_add",
+                "dictation_replacement_remove",
+                "dictation_replacement_builtin",
+                "dictation_voice_phrases",
+                "dictation_voice_phrase_add",
+                "dictation_voice_phrase_remove",
+                "dictation_voice_commands",
+                "dictation_voice_command_add",
+                "dictation_voice_command_update",
+                "dictation_voice_command_remove",
+                "dictation_delete_prompts",
+                "dictation_dismiss_language_hint",
+                "dictation_actions",
                 "timer_start",
                 "timer_list",
                 "timer_pause",
@@ -2169,7 +2208,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 70] = {
+    const EFFECTS: [(&str, Effect); 107] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2211,6 +2250,43 @@ mod tests {
             ("processes_stop", Destructive),
             ("homebrew_outdated", ReadOnly),
             ("homebrew_refresh", ReadOnly),
+            ("dictation_stop", Changes),
+            ("dictation_discard", Changes),
+            ("dictation_status", ReadOnly),
+            ("dictation_list", ReadOnly),
+            ("dictation_get", ReadOnly),
+            ("dictation_copy", Changes),
+            ("dictation_paste", Changes),
+            ("dictation_retry", Changes),
+            ("dictation_delete", Destructive),
+            ("dictation_edit", Idempotent),
+            ("dictation_play", Changes),
+            ("dictation_play_stop", Idempotent),
+            ("dictation_model_download", Changes),
+            ("dictation_model_cancel", Changes),
+            ("dictation_model_delete", Destructive),
+            ("dictation_text_model_download", Changes),
+            ("dictation_text_model_cancel", Changes),
+            ("dictation_text_model_delete", Destructive),
+            ("dictation_tags", ReadOnly),
+            ("dictation_tag_add", Idempotent),
+            ("dictation_tag_remove", Idempotent),
+            ("dictation_tag_rename", Idempotent),
+            ("dictation_tag_delete", Destructive),
+            ("dictation_replacements", ReadOnly),
+            ("dictation_replacement_add", Idempotent),
+            ("dictation_replacement_remove", Idempotent),
+            ("dictation_replacement_builtin", Idempotent),
+            ("dictation_voice_phrases", ReadOnly),
+            ("dictation_voice_phrase_add", Idempotent),
+            ("dictation_voice_phrase_remove", Idempotent),
+            ("dictation_voice_commands", ReadOnly),
+            ("dictation_voice_command_add", Changes),
+            ("dictation_voice_command_update", Idempotent),
+            ("dictation_voice_command_remove", Destructive),
+            ("dictation_delete_prompts", Destructive),
+            ("dictation_dismiss_language_hint", Idempotent),
+            ("dictation_actions", ReadOnly),
             ("timer_start", Changes),
             ("timer_list", ReadOnly),
             ("timer_pause", Idempotent),
@@ -2245,8 +2321,14 @@ mod tests {
         ]
     };
 
-    /// The tools that may reach outside this Mac: Homebrew's reads may download its index.
-    const OPEN_WORLD: [&str; 2] = ["homebrew_outdated", "homebrew_refresh"];
+    /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
+    /// dictation downloads its speech and text models.
+    const OPEN_WORLD: [&str; 4] = [
+        "homebrew_outdated",
+        "homebrew_refresh",
+        "dictation_model_download",
+        "dictation_text_model_download",
+    ];
 
     #[test]
     fn every_tool_is_annotated_as_reviewed() {
@@ -2987,8 +3069,8 @@ mod tests {
             "Toolcrab is a desktop app on the user's own computer; these tools act in the running \
              app. It covers clipboard history, per-app volume and mute, the output device, \
              microphone mute, keeping the computer awake, a colour picker, a CPU and memory \
-             monitor, processes and ports, outdated Homebrew packages, timers, media play, pause \
-             and next, and its own windows and settings. Each command is a tool: its name with _ \
+             monitor, processes and ports, outdated Homebrew packages, dictations (agents never \
+             start one), timers, media play, pause and next, and its own windows and settings. Each command is a tool: its name with _ \
              for the dot (clipboard.list is clipboard_list). Modules on: M. The user turns \
              modules on and off in Settings → Modules. Call settings_list to see every option \
              and its allowed values, or toolcrab_capabilities for everything at once. By default \

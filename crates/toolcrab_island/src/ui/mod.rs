@@ -512,6 +512,8 @@ enum Signal {
 /// What the ears show, kept while they fade out after the item went.
 struct EarItem {
     glyph: Glyph,
+    /// The glyph is drawn in the danger colour: a dictation records.
+    recording: bool,
     text: Option<gpui::SharedString>,
     detail: Option<EarDetail>,
 }
@@ -1432,6 +1434,7 @@ impl Render for IslandView {
         let now = self.now();
         let progress = self.progress.value(now);
         let peek = self.peek.value(now).max(0.0);
+        let danger = cx.theme().danger;
         if self.built {
             let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
             if (width - self.content_width.target()).abs() > 0.5
@@ -1509,7 +1512,7 @@ impl Render for IslandView {
                 .held
                 .iter()
                 .zip(&held)
-                .map(|(rect, activity)| (*rect, strip_mark_colour(activity.glyph)))
+                .map(|(rect, activity)| (*rect, strip_mark_colour(activity.glyph, danger)))
                 .collect();
             let track = if self.hovered() {
                 STRIP_HOVERED
@@ -1682,7 +1685,7 @@ impl Render for IslandView {
         let ears = frame
             .ear_content
             .zip(self.ear_item.as_ref())
-            .map(|((layout, opacity), item)| render_ears(item, layout, opacity));
+            .map(|((layout, opacity), item)| render_ears(item, layout, opacity, danger));
 
         div()
             .key_context(CONTEXT)
@@ -1726,8 +1729,9 @@ const STRIP_LEFT: gpui::Hsla = gpui::Hsla {
     a: 1.0,
 };
 
-/// The colour of a holding activity's segment on the strip.
-fn strip_mark_colour(glyph: Glyph) -> gpui::Hsla {
+/// The colour of a holding activity's segment on the strip; a recording takes the theme's
+/// `danger`.
+fn strip_mark_colour(glyph: Glyph, danger: gpui::Hsla) -> gpui::Hsla {
     match glyph {
         Glyph::Coffee => gpui::Hsla {
             h: 36.0 / 360.0,
@@ -1735,6 +1739,7 @@ fn strip_mark_colour(glyph: Glyph) -> gpui::Hsla {
             l: 0.55,
             a: 1.0,
         },
+        Glyph::Dictation => danger,
         _ => gpui::Hsla {
             h: 0.0,
             s: 0.0,
@@ -1753,6 +1758,7 @@ fn ear_item(item: &Item<'_>) -> EarItem {
     match item {
         Item::Notice(notice) => EarItem {
             glyph: notice.glyph,
+            recording: false,
             text: clean(&notice.text),
             detail: notice.detail.as_ref().map(|detail| match detail {
                 Detail::Text(text) => EarDetail::Text(clean(text).unwrap_or_default()),
@@ -1761,6 +1767,7 @@ fn ear_item(item: &Item<'_>) -> EarItem {
         },
         Item::Activity(activity) => EarItem {
             glyph: activity.glyph,
+            recording: activity.glyph == Glyph::Dictation,
             text: activity.text.as_ref().and_then(clean),
             detail: None,
         },
@@ -1798,6 +1805,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Display => Some(Lucide::Monitor),
         Glyph::Lock => Some(Lucide::Lock),
         Glyph::Agent => Some(Lucide::Bot),
+        Glyph::Dictation => Some(Lucide::MicAudioLines),
         Glyph::Swatch(_) => None,
     }
 }
@@ -1821,10 +1829,16 @@ fn glyph_element(glyph: Glyph, foreground: gpui::Hsla) -> gpui::AnyElement {
     }
 }
 
-/// The icon and text (left part) and the detail or meter (right part) of an ear item.
-fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElement {
+/// The icon and text (left part) and the detail or meter (right part) of an ear item; a
+/// recording's glyph in `danger`.
+fn render_ears(
+    item: &EarItem,
+    layout: EarLayout,
+    opacity: f32,
+    danger: gpui::Hsla,
+) -> gpui::AnyElement {
     let foreground = gpui::white();
-    let icon = glyph_element(item.glyph, foreground);
+    let icon = glyph_element(item.glyph, if item.recording { danger } else { foreground });
     let text = item.text.clone().map(|text| {
         div()
             .min_w_0()
@@ -1888,6 +1902,31 @@ fn render_ears(item: &EarItem, layout: EarLayout, opacity: f32) -> gpui::AnyElem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_recording_draws_its_glyph_in_the_danger_colour() {
+        use toolcrab_core::notice::{Activity, Notice, Priority};
+        let activity = |glyph| Activity {
+            id: "a",
+            glyph,
+            text: None,
+            priority: Priority::High,
+            left: None,
+        };
+        let recording = activity(Glyph::Dictation);
+        assert!(ear_item(&Item::Activity(&recording)).recording);
+        let awake = activity(Glyph::Coffee);
+        assert!(!ear_item(&Item::Activity(&awake)).recording);
+        let copied = Notice::new("dictation.done", Glyph::Dictation, "Copied");
+        assert!(
+            !ear_item(&Item::Notice(&copied)).recording,
+            "what became of a dictation is no recording"
+        );
+        let danger = gpui::red();
+        assert_eq!(strip_mark_colour(Glyph::Dictation, danger), danger);
+        assert_ne!(strip_mark_colour(Glyph::Coffee, danger), danger);
+        assert_ne!(strip_mark_colour(Glyph::Timer, danger), danger);
+    }
 
     #[test]
     fn labels_are_looked_up_and_plain_text_is_kept() {

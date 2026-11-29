@@ -25,8 +25,9 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT,
 };
 use ::windows::Win32::UI::Shell::{
-    DefSubclassProc, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-    RemoveWindowSubclass, SHQueryUserNotificationState, SetWindowSubclass,
+    DefSubclassProc, GetWindowSubclass, QUNS_BUSY, QUNS_PRESENTATION_MODE,
+    QUNS_RUNNING_D3D_FULL_SCREEN, RemoveWindowSubclass, SHQueryUserNotificationState,
+    SetWindowSubclass,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetForegroundWindow,
@@ -44,7 +45,7 @@ use super::monitors::{monitor, monitors, primary_dpi};
 use super::overlay_model::{
     Below, SLOW_POLL, Sample, ShellState, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, click_through,
     cover_command, covers_island, events_for_watcher, excludes_from_capture, frame_pixels,
-    next_foreground, overlay_style, pointer_events, poll_interval,
+    next_foreground, overlay_style, panel_style, pointer_events, poll_interval,
 };
 use super::screens::scale;
 use crate::{ModifierKey, PointerEvent, PointerWatch, ScreenRect, ScreenWatch};
@@ -124,20 +125,7 @@ pub(crate) fn set_overlay_frame(
     frame: ScreenRect,
 ) -> Result<()> {
     let window = hwnd_of(window)?;
-    let (x, y, width, height) = frame_pixels(frame, primary_scale());
-    // SAFETY: a live window of this thread; plain values.
-    unsafe {
-        SetWindowPos(
-            window,
-            Some(HWND_TOPMOST),
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE,
-        )
-    }
-    .context("cannot place the island window")?;
+    place_topmost(window, frame).context("cannot place the island window")?;
     let before = exstyle(window);
     let style = overlay_style(before);
     if style == before {
@@ -145,8 +133,7 @@ pub(crate) fn set_overlay_frame(
     }
     // Before the style changes, so that a failure leaves the window as it was and the next call
     // tries again.
-    // SAFETY: a live window of this thread; `overlay_proc` takes no data.
-    if !unsafe { SetWindowSubclass(window, Some(overlay_proc), SUBCLASS_ID, 0) }.as_bool() {
+    if !subclass(window) {
         bail!("cannot keep the island window from being activated");
     }
     set_exstyle(window, style);
@@ -162,6 +149,64 @@ pub(crate) fn set_overlay_frame(
         crate::capabilities::withdraw(crate::Capability::OverlayWindows);
         bail!("cannot make the island window layered: {error}");
     }
+    drop_frame(window);
+    OVERLAY.store(window.0 as isize, Ordering::SeqCst);
+    apply_cover();
+    Ok(())
+}
+
+/// Makes the window a panel (once) and places it at `frame` (global points) above every window
+/// that is not topmost; unlike the overlay it is not layered and the screen watch leaves it be.
+pub(crate) fn set_panel_frame(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: ScreenRect,
+) -> Result<()> {
+    let window = hwnd_of(window)?;
+    place_topmost(window, frame).context("cannot place the panel window")?;
+    // SAFETY: a live window of this thread; asks only whether `overlay_proc` is installed.
+    let installed =
+        unsafe { GetWindowSubclass(window, Some(overlay_proc), SUBCLASS_ID, None) }.as_bool();
+    let before = exstyle(window);
+    let style = panel_style(before);
+    if installed && style == before {
+        return Ok(());
+    }
+    if !installed && !subclass(window) {
+        bail!("cannot keep the panel window from being activated");
+    }
+    if style != before {
+        set_exstyle(window, style);
+    }
+    drop_frame(window);
+    Ok(())
+}
+
+/// Moves the window to `frame` (global points, at the primary monitor's scale) on top of every
+/// window that is not topmost, without activating it.
+fn place_topmost(window: HWND, frame: ScreenRect) -> ::windows::core::Result<()> {
+    let (x, y, width, height) = frame_pixels(frame, primary_scale());
+    // SAFETY: a live window of this thread; plain values.
+    unsafe {
+        SetWindowPos(
+            window,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE,
+        )
+    }
+}
+
+/// Installs `overlay_proc`; false when Windows refuses.
+fn subclass(window: HWND) -> bool {
+    // SAFETY: a live window of this thread; `overlay_proc` takes no data.
+    unsafe { SetWindowSubclass(window, Some(overlay_proc), SUBCLASS_ID, 0) }.as_bool()
+}
+
+/// Removes the frame Windows draws and has the client area recalculated through `overlay_proc`.
+fn drop_frame(window: HWND) {
     remove_dwm_frame(window);
     // SAFETY: a live window of this thread; only asks Windows to recalculate the client area.
     let _ = unsafe {
@@ -175,9 +220,6 @@ pub(crate) fn set_overlay_frame(
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         )
     };
-    OVERLAY.store(window.0 as isize, Ordering::SeqCst);
-    apply_cover();
-    Ok(())
 }
 
 /// Takes away the border, the shadow and the rounded corners Windows 11 draws round a top-level

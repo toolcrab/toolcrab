@@ -421,6 +421,9 @@ fn check_agent_command(
     if caller == Caller::Cli {
         return Ok(());
     }
+    if let Some(refusal) = user_only_refusal(spec) {
+        return Err(refusal);
+    }
     if let Some((_, refusal)) = refused_gates(specs, spec, command, settings, names_private)
         .into_iter()
         .next()
@@ -433,6 +436,17 @@ fn check_agent_command(
         Caller::Mcp,
         setting::privacy_write(settings),
     )
+}
+
+/// The refusal of an agent's call of a `user_only` feature command (`dictation.start`): no
+/// switch and no grant lets it run.
+fn user_only_refusal(spec: Option<&CommandSpec>) -> Option<String> {
+    let spec = spec.filter(|spec| spec.rules.user_only)?;
+    Some(format!(
+        "Refused: only the user runs `{}`, never an agent. Tell the user what you need and let \
+         them do it.",
+        spec.name
+    ))
 }
 
 /// The switches of `spec`'s gates the agent's `command` needs and finds off, each with its
@@ -485,6 +499,9 @@ fn check_agent_call(
     asking: Asking,
     once: &mut Once,
 ) -> Result<Option<Value>, CommandError> {
+    if let Some(refusal) = user_only_refusal(spec) {
+        return Err(failed(refusal));
+    }
     let gates = refused_gates(specs, spec, command, settings, names_private);
     let table = check_table_command(
         specs,
@@ -776,6 +793,72 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
     spec
 }
 
+/// The defaults that came with the `<key>_offered` records: a saved list without a record was
+/// offered every other default.
+const NEW_WITH_THE_RECORDS: [&str; 2] = ["dictation", "dictation.dictate"];
+
+/// Adds to each saved list whose new defaults are offered once (`[island] sections`,
+/// `[island] quick`, `[popover] quick`) the defaults `capabilities` offers that it was not
+/// offered yet (`choice::with_new_defaults`), and records them in `<key>_offered` beside it.
+/// Whether a saved list changed.
+pub(crate) fn offer_new_defaults(
+    settings: &mut Settings,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> bool {
+    use crate::quick::{Place, setting as quick_setting};
+    let island_sections = toolcrab_island::settings(&crate::popover::section_ids())
+        .into_iter()
+        .find(|spec| spec.key == "sections");
+    let specs = [
+        Some(quick_setting(Place::Popover)),
+        Some(quick_setting(Place::Island)),
+    ];
+    let mut changed = false;
+    for spec in specs.into_iter().chain([island_sections]).flatten() {
+        let spec = narrowed(&spec, capabilities);
+        let record_key = format!("{}_offered", spec.key);
+        let stored = |key: &str| {
+            let list = settings.other.get(spec.section)?.get(key)?.as_array()?;
+            Some(
+                list.iter()
+                    .filter_map(|id| id.as_str().map(str::to_string))
+                    .collect::<Vec<String>>(),
+            )
+        };
+        let (saved, record) = (stored(spec.key), stored(&record_key));
+        let defaults: Vec<&str> = spec
+            .default
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let order = match &spec.kind {
+            Kind::List {
+                members: Some(members),
+            } => members.clone(),
+            _ => Vec::new(),
+        };
+        let offered = record.clone().unwrap_or_else(|| {
+            defaults
+                .iter()
+                .filter(|id| !NEW_WITH_THE_RECORDS.contains(id))
+                .map(|id| id.to_string())
+                .collect()
+        });
+        let (list, offered) =
+            toolcrab_core::choice::with_new_defaults(saved.as_deref(), &offered, &defaults, &order);
+        if let Some(list) = list.filter(|list| Some(list) != saved.as_ref()) {
+            settings.set_key(spec.section, spec.key, list);
+            changed = true;
+        }
+        if record.as_ref() != Some(&offered) {
+            settings.set_key(spec.section, &record_key, offered);
+        }
+    }
+    changed
+}
+
 /// What `settings.list` and `settings.get` show of `spec` with `settings`: a stored list
 /// without the words of what `capabilities` lacks (they stay in the file, for a system that
 /// has them).
@@ -908,9 +991,9 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("", "theme") | ("general", "hide_from_capture" | "tab_order") => nothing,
         // Read when the popover opens, at each notice, at each request, or at a (MCP) start.
         ("popover", "quick" | "section")
-        | ("general", "hotkey")
-        | ("island", "notify_copy" | "notify_volume" | "hotkey")
+        | ("island", "notify_copy" | "notify_volume")
         | ("agents", _) => nothing,
+        ("general" | "island", "hotkey") => crate::tray::rebind_hotkeys,
         ("general", "language") => crate::language::apply,
         ("general", "launch_at_login") => crate::login_item::apply,
         ("general", "theme_light" | "theme_dark") => crate::theme::apply,
@@ -1010,7 +1093,7 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 10] = [
+        let sections: [(&str, &[&str]); 11] = [
             (
                 "clipboard",
                 field_names::<toolcrab_clipboard::ClipboardSettings>(),
@@ -1018,6 +1101,10 @@ pub(crate) mod tests {
             ("audio", field_names::<toolcrab_audio::AudioSettings>()),
             ("island", field_names::<toolcrab_island::IslandSettings>()),
             ("timer", field_names::<toolcrab_timer::TimerSettings>()),
+            (
+                toolcrab_dictation::ID,
+                field_names::<toolcrab_dictation::DictationSettings>(),
+            ),
             ("color", field_names::<toolcrab_color::ColorSettings>()),
             (
                 "monitor",
@@ -1340,6 +1427,71 @@ pub(crate) mod tests {
                     "color.copy_format" => Format::from_name(word).map(|f| f.name().into()),
                     "processes.view" => Some(View::parse(Some(word)).name().into()),
                     "processes.sort" => Sort::parse(word).map(|sort| sort.name().into()),
+                    "dictation.fallback_language" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            languages: vec![word.to_string()],
+                            fallback_language: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(
+                            settings
+                                .fallback()
+                                .map_or(toolcrab_dictation::AUTO.into(), |code| code.0),
+                        )
+                    }
+                    "dictation.model" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            model: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.model().id.into())
+                    }
+                    "dictation.audio_days" => {
+                        toolcrab_dictation::service::AudioDays::from_config(word)
+                            .map(|days| days.as_config().into())
+                    }
+                    "dictation.prompt_days" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            prompt_days: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.prompt_days().as_config().into())
+                    }
+                    "dictation.after_stop" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            after_stop: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.after_stop().as_config().into())
+                    }
+                    "dictation.review_hotkey" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            review_hotkey: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.review_hotkey().as_config().into())
+                    }
+                    "dictation.panel_place" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            panel_place: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.panel_place().as_config().into())
+                    }
+                    "dictation.text_model" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            text_model: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.text_model().id().into())
+                    }
+                    "dictation.text_model_keep" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            text_model_keep: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.text_model_keep().as_config().into())
+                    }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");
@@ -1377,6 +1529,17 @@ pub(crate) mod tests {
                     }
                     "color.formats" => {
                         Format::from_name(member).is_some_and(|format| format.name() == *member)
+                    }
+                    "dictation.languages" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            languages: vec![member.to_string()],
+                            ..Default::default()
+                        };
+                        settings
+                            .languages()
+                            .iter()
+                            .map(|code| code.0.as_str())
+                            .eq([*member])
                     }
                     other => panic!("no parser known for the list `{other}`; add it here"),
                 };
@@ -1424,8 +1587,13 @@ pub(crate) mod tests {
         let mut flipped = Settings::default();
         flipped.set_key("island", "open_on_hover", !island.open_on_hover);
         flipped.set_key("island", "close_on_leave", !island.close_on_leave);
+        let mut review = Settings::default();
+        review.set_key("dictation", "after_stop", "review");
+        let mut sending = Settings::default();
+        sending.set_key("dictation", "after_stop", "paste_and_send");
+        sending.set_key("dictation", "auto_actions", vec!["clean_up"]);
         let mut names = BTreeSet::new();
-        for settings in [Settings::default(), flipped] {
+        for settings in [Settings::default(), flipped, review, sending] {
             for page in crate::settings_window::declared_pages() {
                 let described = page.describe(&settings);
                 for group in described["groups"].as_array().unwrap() {
@@ -1463,7 +1631,10 @@ pub(crate) mod tests {
         let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
         assert_eq!(
             without,
-            NO_SETTINGS_CONTROL.map(String::from).into(),
+            NO_SETTINGS_CONTROL
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
             "a new setting needs a row on its feature's page, or a place in NO_SETTINGS_CONTROL"
         );
     }
@@ -1672,7 +1843,43 @@ pub(crate) mod tests {
             .map(|spec| spec.name)
             .collect();
         reads.sort();
-        assert_eq!(reads, [toolcrab_clipboard::GET, toolcrab_clipboard::LIST]);
+        assert_eq!(
+            reads,
+            [
+                toolcrab_clipboard::GET,
+                toolcrab_clipboard::LIST,
+                toolcrab_dictation::commands::GET
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dictation_search_needs_the_permission_dictation_get_needs() {
+        use crate::agents::permission::{Verdict, decide};
+        use toolcrab_core::setting::AgentPermission;
+        use toolcrab_dictation::commands::{GET, LIST};
+        let (list, get) = (declared(LIST).unwrap(), declared(GET).unwrap());
+        for clipboard_reads in [false, true] {
+            let permission = AgentPermission {
+                clipboard_reads,
+                ..AgentPermission::ALLOWED
+            };
+            let verdict =
+                |reads: bool| decide(Caller::Mcp, "codex", permission, reads) == Verdict::Run;
+            let get_runs = verdict(get.reads_content_in(&json!({ "id": "x" })));
+            assert_eq!(get_runs, clipboard_reads);
+            let search = json!({ "query": "milk", "tag": "work" });
+            assert_eq!(
+                verdict(list.reads_content_in(&search)),
+                get_runs,
+                "{clipboard_reads}"
+            );
+            let plain = json!({ "tag": "work", "since": "2026-11-26" });
+            assert!(
+                verdict(list.reads_content_in(&plain)),
+                "no text, no permission"
+            );
+        }
     }
 
     #[test]
@@ -1946,9 +2153,11 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 10, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 11, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
+        assert!(!everything.contains(&"dictation.auto_paste".to_string()));
+        assert!(everything.contains(&"dictation.copy".to_string()));
         assert!(everything.contains(&"clipboard.privacy".to_string()));
         let clipboard =
             names(list(&specs, Some("clipboard"), &settings, &lacks, &session).unwrap());
@@ -3137,6 +3346,45 @@ pub(crate) mod tests {
         toolcrab_core::setting::AgentPermission::ALLOWED;
 
     #[test]
+    fn an_agent_never_starts_a_dictation_whatever_its_record_and_switches_say() {
+        use toolcrab_dictation::commands::{START, STOP, TOGGLE};
+        let all_on = "[agents]\nprivacy_write = true\nreveal_passwords = true\n";
+        let reads = toolcrab_core::setting::AgentPermission {
+            clipboard_reads: true,
+            ..NO_READS
+        };
+        for name in [TOGGLE, START] {
+            for config in ["", all_on] {
+                let refused = guard(name, json!({}), Caller::Mcp, config).unwrap_err();
+                assert!(refused.starts_with("Refused: only the user"), "{refused}");
+                assert!(refused.contains(name), "{refused}");
+                assert_eq!(guard(name, json!({}), Caller::Cli, config), Ok(()));
+            }
+            let mut once = Once::default();
+            for permission in [NO_READS, reads] {
+                let error = agent_call(
+                    &mut once,
+                    Instant::now(),
+                    permission,
+                    name,
+                    json!({}),
+                    all_on,
+                    &[],
+                )
+                .unwrap_err();
+                assert_eq!(error.code, ErrorCode::Failed, "never allowed once");
+                assert!(error.message.starts_with("Refused: only the user"));
+            }
+            assert_eq!(once.recorded(), 0, "nothing to ask the user");
+        }
+        assert_eq!(
+            guard(STOP, json!({}), Caller::Mcp, ""),
+            Ok(()),
+            "a stop is allowed"
+        );
+    }
+
+    #[test]
     fn a_clipboard_read_refused_by_the_agents_record_may_be_allowed_once() {
         let (mut once, now) = (Once::default(), Instant::now());
         let get = toolcrab_clipboard::GET;
@@ -3437,5 +3685,209 @@ pub(crate) mod tests {
         assert_eq!(error.code, ErrorCode::Failed);
         assert!(!error.message.contains("Toolcrab asked the user"));
         assert!(once.waiting(now).is_empty());
+    }
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// `[section] key` of `settings` as words; `None` when absent.
+    fn stored(settings: &Settings, section: &str, key: &str) -> Option<Vec<String>> {
+        let list = settings.other.get(section)?.get(key)?.as_array()?;
+        Some(
+            list.iter()
+                .filter_map(|id| id.as_str().map(str::to_string))
+                .collect(),
+        )
+    }
+
+    /// A config saved before the records: the lists of a real one.
+    fn saved_before_the_records() -> Settings {
+        let mut settings = Settings::default();
+        settings.set_key(
+            "island",
+            "quick",
+            words(&[
+                "audio.output_mute",
+                "audio.mic_mute",
+                "awake.keep",
+                "color.pick",
+                "monitor.gpu",
+                "monitor.memory",
+            ]),
+        );
+        settings.set_key(
+            "island",
+            "sections",
+            words(&["audio", "clipboard", "monitor", "color"]),
+        );
+        settings.set_key(
+            "popover",
+            "quick",
+            words(&[
+                "audio.output_mute",
+                "awake.keep",
+                "audio.mic_mute",
+                "monitor.gpu",
+                "monitor.memory",
+                "clipboard.privacy",
+            ]),
+        );
+        settings
+    }
+
+    #[test]
+    fn a_list_saved_before_the_records_gets_dictation_once_at_its_rank() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_before_the_records();
+        assert!(offer_new_defaults(&mut settings, &all));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&[
+                "audio.output_mute",
+                "awake.keep",
+                "audio.mic_mute",
+                "dictation.dictate",
+                "monitor.gpu",
+                "monitor.memory",
+                "clipboard.privacy",
+            ]),
+            "before the first saved item ranked after it"
+        );
+        assert_eq!(
+            stored(&settings, "island", "quick").unwrap(),
+            words(&[
+                "audio.output_mute",
+                "audio.mic_mute",
+                "awake.keep",
+                "dictation.dictate",
+                "color.pick",
+                "monitor.gpu",
+                "monitor.memory",
+            ])
+        );
+        assert_eq!(
+            stored(&settings, "island", "sections").unwrap(),
+            words(&["audio", "clipboard", "monitor", "color", "dictation"])
+        );
+        assert_eq!(
+            stored(&settings, "island", "sections_offered").unwrap(),
+            words(&["audio", "dictation"])
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick_offered"),
+            Some(
+                crate::quick::defaults()
+                    .into_iter()
+                    .map(String::from)
+                    .collect()
+            )
+        );
+        let once = settings.clone();
+        assert!(!offer_new_defaults(&mut settings, &all), "the next load");
+        assert_eq!(settings, once);
+    }
+
+    #[test]
+    fn dictation_removed_after_the_add_stays_removed() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_before_the_records();
+        offer_new_defaults(&mut settings, &all);
+        settings.set_key("island", "sections", words(&["audio"]));
+        settings.set_key("popover", "quick", Vec::<String>::new());
+        let removed = settings.clone();
+        for _ in 0..2 {
+            assert!(!offer_new_defaults(&mut settings, &all));
+            assert_eq!(settings, removed);
+        }
+    }
+
+    #[test]
+    fn a_list_that_has_dictation_or_is_absent_is_left_as_it_is() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = Settings::default();
+        settings.set_key("island", "sections", words(&["dictation", "audio"]));
+        assert!(!offer_new_defaults(&mut settings, &all));
+        assert_eq!(
+            stored(&settings, "island", "sections").unwrap(),
+            words(&["dictation", "audio"]),
+            "not duplicated"
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick"),
+            None,
+            "absent stays absent"
+        );
+        assert_eq!(stored(&settings, "island", "quick"), None);
+        let island = Settings::default()
+            .section::<toolcrab_island::IslandSettings>("island")
+            .unwrap();
+        assert_eq!(
+            toolcrab_island::shown_sections(
+                island.sections.as_deref(),
+                &crate::popover::section_ids()
+            ),
+            ["audio", "dictation"],
+            "the defaults, dictation in the island too"
+        );
+        assert!(crate::quick::defaults().contains(&"dictation.dictate"));
+    }
+
+    #[test]
+    fn a_default_of_a_feature_this_system_lacks_is_neither_added_nor_recorded() {
+        use toolcrab_platform::{Capabilities, Support};
+        let mut settings = Settings::default();
+        let recorded: Vec<String> = crate::quick::defaults()
+            .into_iter()
+            .filter(|id| *id != "audio.output_mute")
+            .map(String::from)
+            .collect();
+        settings.set_key("popover", "quick", words(&["x.unknown"]));
+        settings.set_key("popover", "quick_offered", recorded.clone());
+        let without = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+        assert!(!offer_new_defaults(&mut settings, &without));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&["x.unknown"]),
+            "an unknown id stays, nothing is added"
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick_offered").unwrap(),
+            recorded
+        );
+        assert!(
+            offer_new_defaults(&mut settings, &Capabilities::ALL),
+            "once it has it"
+        );
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&["x.unknown", "audio.output_mute"]),
+            "an unknown id has no rank: the end"
+        );
+    }
+
+    #[test]
+    fn an_emptied_list_with_a_record_stays_empty() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_before_the_records();
+        offer_new_defaults(&mut settings, &all);
+        for (section, key) in [
+            ("island", "sections"),
+            ("island", "quick"),
+            ("popover", "quick"),
+        ] {
+            settings.set_key(section, key, Vec::<String>::new());
+        }
+        assert!(!offer_new_defaults(&mut settings, &all));
+        for (section, key) in [
+            ("island", "sections"),
+            ("island", "quick"),
+            ("popover", "quick"),
+        ] {
+            assert_eq!(
+                stored(&settings, section, key),
+                Some(Vec::new()),
+                "{section}.{key}"
+            );
+        }
     }
 }

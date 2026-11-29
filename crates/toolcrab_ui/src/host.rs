@@ -2,6 +2,7 @@
 //! The app installs one `Host` before any feature UI runs; the free functions here read it.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{App, Global};
 use serde::de::DeserializeOwned;
@@ -26,6 +27,9 @@ pub struct Host {
     pub store: fn(&str, Value, &mut App),
     /// Runs a command through the feature registry; false (logged) when it fails.
     pub dispatch: fn(Command, &mut App) -> bool,
+    /// Whether command `name`, sent from the popover or the island, closes them: the user's
+    /// attention moves elsewhere (the app's one list).
+    pub leaves_panels: fn(&str) -> bool,
     pub is_running: fn(&App, &str) -> bool,
     /// Opens a tool (a feature id) in the main window.
     pub show_tool: fn(&'static str, &mut App),
@@ -38,6 +42,8 @@ pub struct Host {
     /// A section's width before it is first measured, at `presentation`; `island` is the
     /// width it asks for in the island (`None`: the island's usual width).
     pub expected_width: fn(Presentation, Option<f32>) -> f32,
+    /// Registers the app's global hotkeys again as the settings give them now.
+    pub rebind_hotkeys: fn(&mut App),
 }
 
 impl Global for Host {}
@@ -120,6 +126,57 @@ pub fn dispatch(command: Command, cx: &mut App) -> bool {
     (host(cx).dispatch)(command, cx)
 }
 
+/// Runs `command` sent from a section shown in `from`: from the popover or the island, a
+/// command of `Host::leaves_panels` that succeeds closes them. True on success.
+pub fn dispatch_from(from: Presentation, command: Command, cx: &mut App) -> bool {
+    let leaves = leaves_panel(from, &command.name, cx);
+    let succeeded = dispatch(command, cx);
+    if closes_after(leaves, succeeded) {
+        close_panels(cx);
+    }
+    succeeded
+}
+
+/// Where a quick item's commands come from: it sits in the popover or the island.
+pub const QUICK_STRIP: Presentation = Presentation::Popover;
+
+/// `dispatch_from` for a quick item.
+pub fn dispatch_from_quick(command: Command, cx: &mut App) -> bool {
+    dispatch_from(QUICK_STRIP, command, cx)
+}
+
+/// Runs a command in the app; true when it succeeded (the app reports errors itself).
+pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;
+
+/// `dispatch_from(from, …)` as a value, for a section's views.
+pub fn dispatcher(from: Presentation) -> Dispatch {
+    Rc::new(move |command, cx| dispatch_from(from, command, cx))
+}
+
+/// Whether command `name` sent from `from` closes the panels (`Host::leaves_panels`).
+pub fn leaves_panel(from: Presentation, name: &str, cx: &App) -> bool {
+    leaves(from, name, host(cx).leaves_panels)
+}
+
+/// For a command that must run without the panels (the loupe samples the screen, a dictation
+/// pastes into the app in front): closes them now when `name` sent from `from` leaves them,
+/// before the caller runs it; true when they close.
+pub fn close_before(from: Presentation, name: &str, cx: &mut App) -> bool {
+    let leaves = leaves_panel(from, name, cx);
+    if leaves {
+        close_panels(cx);
+    }
+    leaves
+}
+
+fn leaves(from: Presentation, name: &str, listed: fn(&str) -> bool) -> bool {
+    from != Presentation::Window && listed(name)
+}
+
+fn closes_after(leaves: bool, succeeded: bool) -> bool {
+    leaves && succeeded
+}
+
 pub fn is_running(cx: &App, id: &str) -> bool {
     (host(cx).is_running)(cx, id)
 }
@@ -140,6 +197,58 @@ pub fn config_path(cx: &App) -> Option<PathBuf> {
     (host(cx).config_path)(cx)
 }
 
+pub fn rebind_hotkeys(cx: &mut App) {
+    (host(cx).rebind_hotkeys)(cx)
+}
+
 pub fn expected_width(cx: &App, presentation: Presentation, island: Option<f32>) -> f32 {
     (host(cx).expected_width)(presentation, island)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(name: &str) -> bool {
+        name == "dictation.toggle"
+    }
+
+    fn closes(from: Presentation, name: &str, succeeded: bool) -> bool {
+        closes_after(leaves(from, name, listed), succeeded)
+    }
+
+    #[test]
+    fn a_listed_command_that_succeeds_closes_the_popover_and_the_island() {
+        assert!(closes(Presentation::Popover, "dictation.toggle", true));
+        assert!(closes(Presentation::Island, "dictation.toggle", true));
+    }
+
+    #[test]
+    fn an_unlisted_command_keeps_them_open() {
+        for from in [Presentation::Popover, Presentation::Island] {
+            assert!(!closes(from, "audio.volume", true), "{from:?}");
+            assert!(!closes(from, "", true), "{from:?}: empty name");
+            assert!(
+                !closes(from, "dictation.toggle.x", true),
+                "{from:?}: only the exact name"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_command_closes_nothing() {
+        for from in [Presentation::Popover, Presentation::Island] {
+            assert!(!closes(from, "dictation.toggle", false), "{from:?}");
+        }
+    }
+
+    #[test]
+    fn the_main_window_never_closes_anything() {
+        assert!(!closes(Presentation::Window, "dictation.toggle", true));
+        assert!(!leaves(Presentation::Window, "dictation.toggle", listed));
+        assert!(
+            leaves(Presentation::Island, "dictation.toggle", listed),
+            "before the call"
+        );
+    }
 }

@@ -22,7 +22,7 @@ use ::windows::Win32::UI::Shell::SHDefExtractIconW;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetIconInfo,
     GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HICON, ICONINFO,
-    IsWindowVisible, WS_EX_TOOLWINDOW,
+    IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use ::windows::core::{BOOL, HSTRING, Owned, PWSTR};
 
@@ -63,6 +63,35 @@ pub(crate) fn frontmost_app() -> Option<AppId> {
         return None;
     }
     app_names::app_id(&window_app(window)?.1)
+}
+
+/// Makes the topmost taskbar window of `app` the foreground window, restored when minimized.
+/// Windows grants it while Toolcrab has the foreground (the user clicked into it).
+pub(crate) fn activate_app(app: &AppId) -> anyhow::Result<()> {
+    if !usable() {
+        return Err(crate::Unsupported("bringing another app to the front").into());
+    }
+    let window = top_level_windows()
+        .into_iter()
+        .filter(|window| is_app_window(*window))
+        .find(|window| {
+            window_app(*window)
+                .and_then(|(_, exe)| app_names::app_id(&exe))
+                .as_ref()
+                == Some(app)
+        })
+        .ok_or_else(|| anyhow::anyhow!("{app} has no open window"))?;
+    // SAFETY: requests about a window that may be gone, which Windows then refuses.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+        anyhow::ensure!(
+            SetForegroundWindow(window).as_bool(),
+            "Windows kept another window in the foreground"
+        );
+    }
+    Ok(())
 }
 
 /// The apps with a top-level window on the taskbar; a process this user cannot open is left
@@ -403,7 +432,7 @@ impl ScreenDc {
     fn new() -> Option<Self> {
         // SAFETY: no window asks for the whole screen's context; `drop` releases it.
         let dc = unsafe { GetDC(None) };
-        (!dc.is_invalid()).then_some(Self(dc))
+        (!dc.is_invalid()).then(|| Self(dc))
     }
 }
 

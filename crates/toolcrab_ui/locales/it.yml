@@ -59,6 +59,9 @@ features:
   color:
     name: Selettore colore
     description: Preleva un colore dallo schermo, copialo in vari formati e verificane il contrasto.
+  dictation:
+    name: "Dettatura"
+    description: "Dalla voce al testo su questo dispositivo, copiato o incollato nell’app in primo piano."
   homebrew:
     name: Homebrew
     description: Pacchetti di Homebrew obsoleti, con Aggiorna e Aggiorna Homebrew.
@@ -197,6 +200,47 @@ settings:
     monitor:
       models:
         label: "Mostra i modelli locali caricati (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Lingue"
+      fallback_language:
+        label: "Quando la lingua non è chiara"
+      model:
+        label: "Modello vocale"
+      audio_days:
+        label: "Conserva le registrazioni"
+      prompt_days:
+        label: "Conserva i prompt"
+      after_stop:
+        label: "Dopo l’arresto"
+      review_hotkey:
+        label: "Abbreviazione con il testo mostrato"
+      copy:
+        label: "Copia il testo"
+      auto_paste:
+        label: "Incolla automaticamente"
+      panel_place:
+        label: "Posizione del pannello"
+      live_draft:
+        label: "Mostra il testo mentre parli"
+      language_hint:
+        label: "Suggerisci altre lingue"
+      voice_commands:
+        label: "Comandi vocali"
+      hotkey:
+        label: "Scorciatoia globale"
+      builtin_replacements:
+        label: "Scrivere correttamente i nomi dei prodotti"
+      text_model:
+        label: "Modello di testo"
+      text_model_keep:
+        label: "Tieni il modello di testo in memoria"
+      auto_actions:
+        label: "Azioni sul testo dopo l'arresto"
+      send_preview:
+        label: "Mostra il testo prima dell'invio"
+      saved_note_seconds:
+        label: "Mostra che Esc ha tenuto la registrazione"
     timer:
       sound:
         label: "Suono alla fine"
@@ -226,10 +270,27 @@ settings:
   hotkeys:
     none: Nessuna
     assign: "Assegna i tasti"
+    change: "Modifica…"
+    change_tooltip: "Apri le impostazioni del desktop per le scorciatoie globali di Toolcrab"
+    set_up: "Configura…"
+    set_up_tooltip: "Aggiungi Toolcrab al menu delle app del desktop, poi chiedi i tasti al desktop"
+    desktop_assigns: "Questo tasto lo assegna il desktop."
     desktop_description: "Questo tasto lo assegna il desktop. Cambialo in Impostazioni → App → Toolcrab → Scorciatoie globali."
-    desktop_file_missing: "il desktop assegna i tasti solo a un Toolcrab installato."
-    unsupported: "il desktop non offre scorciatoie globali."
-    failed: "il desktop non è riuscito a impostare i tasti; il log dice perché."
+    desktop_file_missing: "Il desktop assegna i tasti solo alle app del suo menu."
+    set_up_description: "«Configura…» aggiunge Toolcrab lì."
+    unsupported: "Il desktop non offre scorciatoie globali."
+    failed: "Il desktop non è riuscito a impostare i tasti; il log dice perché."
+    record: "Registra"
+    press_keys: "Premi i tasti…"
+    clear: "Cancella"
+    suggestions: "Suggerimenti"
+    twice: "due volte"
+    with_fn: "da premere con Fn"
+    fn_note: "Premi Fn + %{key}: per impostazione predefinita i tasti F funzionano come tasti multimediali."
+    needs_modifier:
+      macos: "Aggiungi %{cmd_key}, %{alt_key} o %{ctrl_key}: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."
+      others: "Aggiungi %{ctrl_key} o %{alt_key}: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione."
+    unsupported_key: "Usa come tasto una lettera, una cifra, Spazio o F1–F20."
   pages:
     general: Generali
     modules: Moduli
@@ -239,12 +300,13 @@ settings:
     island: Isola
     color: Colore
     monitor: Monitoraggio
+    dictation: "Dettatura"
     timer: Timer
     processes: Processi
     homebrew: Homebrew
   general:
     hotkey_none: Nessuna
-    hotkey_description: "Apre o chiude il pannello di Toolcrab da qualsiasi app, come un clic sulla sua icona. Impostala come `[general] hotkey` nel file di configurazione (per esempio \"ctrl+opt+cmd+t\"), poi riavvia Toolcrab."
+    hotkey_description: "Apre o chiude il pannello di Toolcrab da qualsiasi app, come un clic sulla sua icona."
     theme:
       system: Sistema
       light: Chiaro
@@ -282,6 +344,8 @@ settings:
     accessibility_why:
       macos: Per incollare serve Accessibilità, così Toolcrab può premere ⌘V al posto tuo nell'app attiva.
       others: "Per incollare, Toolcrab preme %{cmd}V al posto tuo nell'app attiva. Il sistema lo chiede una volta: attiva l'interazione remota e condividi. Dopo ogni incolla, in alto sullo schermo compare per qualche secondo un indicatore di condivisione."
+    accessibility_why_caret: "Per mostrare il pannello vicino al cursore serve Accessibilità, così Toolcrab può sapere dov'è il cursore nell'app attiva."
+    accessibility_why_both: "Per incollare e mostrare il pannello vicino al cursore serve Accessibilità, così Toolcrab può incollare al posto tuo e sapere dov'è il cursore nell'app attiva."
     allow_accessibility:
       macos: Consenti in Impostazioni di Sistema…
       others: "Consenti…"
@@ -290,7 +354,7 @@ settings:
       others: "Mostra la richiesta di permesso del sistema per Toolcrab"
     hotkey_none: Nessuna
     hotkey_invalid: Sezione [clipboard] non valida
-    hotkey_description: Apre gli appunti da qualsiasi app. Modificala come `[clipboard] hotkey` nel file di configurazione, poi riavvia Toolcrab.
+    hotkey_description: "Apre gli appunti da qualsiasi app."
     config_file: File di configurazione
     config_file_description: Le impostazioni che qui non hanno ancora un controllo si trovano in questo file.
     config_unknown: Sconosciuto (HOME non è impostata)
@@ -343,7 +407,7 @@ settings:
     show_activities_description: Piccole icone che restano finché qualcosa è in corso, come Mantieni attivo.
     strip_thickness_description: "Quanto è spessa la linea sottile in alto sullo schermo finché l'isola è chiusa. Un sottile bordo scuro si aggiunge all'esterno."
     hotkey_none: Nessuna
-    hotkey_description: Apre l'isola da qualsiasi app. Impostala come `[island] hotkey` nel file di configurazione (per esempio "ctrl+opt+cmd+i"), poi riavvia Toolcrab.
+    hotkey_description: "Apre l'isola da qualsiasi app."
     delay: "%{seconds} s"
     points: "%{points} pt"
   color:
@@ -355,6 +419,137 @@ settings:
     models_description:
       macos: Chiede ai runner su questo Mac (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato.
       others: "Chiede ai runner su questo %{computer} (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato."
+  dictation:
+    weaker_languages: "Lingue più deboli"
+    weaker_warning: "Il modello conosce peggio le lingue contrassegnate: il testo risulta nettamente peggiore che nelle altre."
+    fallback_auto: "L’ipotesi migliore del modello"
+    fallback_description: "Per il parlato di cui il modello non riconosce con certezza la lingua: la sua ipotesi migliore tra le lingue scelte, o sempre la lingua scelta qui."
+    language_hint_description: "Se detti in una lingua che non hai scelto, propone di aggiungerla."
+    voice_commands_description: "Pronuncia un comando alla fine di una frase, poi fai una pausa: viene eseguito invece di essere scritto. Aggiungi qui sotto i tuoi comandi."
+    voice_phrases: "Cosa dire"
+    voice_stop: "Interrompi la registrazione"
+    voice_new_line: "Nuova riga"
+    voice_new_paragraph: "Nuovo paragrafo"
+    voice_delete_last: "Elimina l'ultima parte"
+    voice_stop_and_paste: "Interrompi e incolla"
+    voice_stop_and_send: "Interrompi, incolla e invia"
+    voice_phrase_add: "Aggiungi frase"
+    voice_phrase_placeholder: "Scrivi la frase o dilla"
+    voice_phrase_save: "Aggiungi"
+    voice_phrase_cancel: "Annulla"
+    voice_phrase_remove: "Togli questa frase"
+    voice_phrase_say: "Di’ la frase"
+    voice_phrase_listening: "In ascolto… Fai clic per fermare"
+    voice_phrase_decoding: "Riconoscimento della frase…"
+    voice_phrase_nothing: "Non si è sentito nulla. Ripeti la frase, un po’ più vicino al microfono."
+    voice_phrase_busy: "Non mentre una dettatura registra o viene trascritta."
+    voice_phrase_no_model: "Il modello vocale non è ancora scaricato."
+    voice_phrase_failed: "Impossibile riconoscere la frase: %{reason}"
+    voice_command_add: "Aggiungi comando"
+    voice_command_name: "Nome del comando"
+    voice_command_text: "Testo da inserire; gli a capo restano"
+    voice_command_insert: "Inserisci un testo"
+    voice_command_stop: "Interrompi la registrazione"
+    voice_command_then_run: "Poi esegui"
+    voice_command_no_action: "Nessuna azione"
+    voice_command_and_then: "E poi"
+    voice_command_as_set: "Come impostato in «%{setting}»"
+    voice_command_inserts: "Inserisce: «%{text}»"
+    voice_command_stops: "Interrompe la registrazione"
+    voice_command_action_missing: "l’azione sul testo è stata eliminata"
+    voice_command_edit: "Modifica questo comando"
+    voice_command_delete: "Elimina questo comando"
+    model_description: "Trasforma la voce in testo su questo dispositivo; non viene inviato nulla. Si scarica una volta."
+    model_turbo_q5: "Turbo, compatto"
+    model_turbo: "Turbo, completo"
+    model_small: "Small, per dispositivi senza una GPU veloce"
+    model_state: "File del modello"
+    model_missing: "Non scaricato · %{size}"
+    model_progress: "%{done} di %{total}"
+    model_ready: "Scaricato"
+    model_failed: "Download non riuscito: %{reason}"
+    download_failure:
+      network: "nessuna connessione a Internet, oppure si è interrotta"
+      server: "il server ha risposto con l'errore %{status}"
+      disk_full: "il disco è pieno"
+      disk: "impossibile leggere o scrivere la cartella dei modelli"
+      corrupt: "il file scaricato era danneggiato ed è stato rimosso"
+      unexpected: "si è verificato un errore imprevisto"
+    model_download: "Scarica"
+    model_cancel: "Annulla"
+    model_retry: "Riprova"
+    model_advice_fits: "Consigliato per questo computer"
+    model_advice_fits_light: "Consigliato per questo computer: meno preciso dei modelli più grandi, ma qui funziona bene"
+    model_advice_switch: "Consigliato per questo computer: %{model}"
+    model_advice_switch_light: "Consigliato per questo computer: %{model}. Meno preciso dei modelli più grandi, ma qui funziona bene"
+    model_advice_use: "Usa"
+    model_advice_slow: "La dettatura sarà lenta su questo computer"
+    other_models: "Altri modelli scaricati"
+    other_model_delete: "Elimina il file per liberare spazio. Si può scaricare di nuovo"
+    languages_more: "+%{count}"
+    languages_filter: "Cerca una lingua"
+    audio_days_description: "Per quanto si conserva l’audio di una dettatura trascritta. Il suo testo si conserva sempre."
+    prompt_days_description: "Le dettature con l’etichetta «Prompt» vengono eliminate dopo questo tempo."
+    keep_one: "1 giorno"
+    keep_seven: "7 giorni"
+    keep_thirty: "30 giorni"
+    keep_forever: "Per sempre"
+    after_stop_description: "Incolla subito: il testo viene copiato e incollato appena è pronto. Incolla e invia: dopo l’incolla viene premuto anche Invio. Mostra prima il testo: il pannello resta aperto con il testo, che puoi correggere e poi incollare nell’app in cui è iniziata la dettatura."
+    after_stop_paste: "Incolla subito"
+    after_stop_paste_and_send: "Incolla e invia"
+    after_stop_review: "Mostra prima il testo"
+    review_hotkey_description: "Cosa fa l’abbreviazione della dettatura quando il testo è pronto nel pannello. Dove il pannello non può incollare, l’abbreviazione copia il testo."
+    review_hotkey_paste: "Incolla"
+    review_hotkey_paste_and_send: "Incolla e invia"
+    review_hotkey_new_dictation: "Avvia una nuova dettatura"
+    copy_description: "Una dettatura finita mette il suo testo negli appunti."
+    auto_paste_description: "Lo incolla anche se l’app in primo piano all’inizio della dettatura lo è ancora."
+    panel_place_description: "Dove si apre il pannello di registrazione. Se l’app non indica dove si trova il suo cursore di testo, si apre in basso al centro."
+    live_draft_description: "Mostra una bozza delle tue parole mentre parli. Si disattiva da solo su hardware lento."
+    place_bottom_centre: "In basso al centro"
+    place_caret: "Vicino al cursore"
+    hotkey_invalid: "Sezione [dictation] non valida"
+    hotkey_description: "Avvia e ferma una dettatura da qualsiasi app."
+    replacements: "Sostituzioni"
+    replacements_description: "In ogni nuova dettatura, le parole che il modello sente male vengono scritte come intendi, per esempio «cloud code» → «Claude Code». Un «Scrivi come» vuoto toglie le parole."
+    replacement_removed: "(tolto)"
+    replacement_heard: "Sentito"
+    replacement_written: "Scrivi come"
+    replacement_add: "Aggiungi"
+    replacement_remove: "Togli questa sostituzione"
+    replacement_builtin_description: "Nomi come Claude Code, GitHub o ChatGPT vengono scritti nel modo consueto anche quando il modello vocale li sente diversamente. Le tue sostituzioni hanno la precedenza."
+    text_model_group: "Modello di testo"
+    text_model_description: "Riscrive il testo dettato su questo computer, senza internet. Si scarica una volta sola."
+    text_model_advice: "Per questo computer"
+    text_model_in_memory: "Scaricato · in memoria"
+    text_model_delete: "Elimina il file per liberare spazio su disco. Si può scaricare di nuovo"
+    text_model_advice_large: "Scrive meglio e usa più memoria"
+    text_model_advice_better: "Consigliato per questo computer. Il modello grande scrive meglio, ma usa più memoria ed è più lento"
+    text_model_missing: "Non scaricato"
+    text_model_small: "Piccolo"
+    text_model_standard: "Standard"
+    text_model_large: "Grande"
+    text_model_small_row: "Piccolo — veloce, correzione di base"
+    text_model_standard_row: "Standard — consigliato per la maggior parte dei computer"
+    text_model_large_row: "Grande — qualità migliore, richiede più memoria"
+    text_model_keep_description: "Per quanto tempo il modello resta in memoria dopo aver riscritto un testo. Ricaricarlo richiede un secondo o due."
+    text_model_keep_at_once: "Scarica subito dalla memoria"
+    text_model_keep_five_minutes: "5 minuti"
+    text_model_keep_while_running: "Finché l’app è aperta"
+    text_actions_group: "Azioni sul testo"
+    text_actions_absent: "Il modello di testo non è ancora scaricato: scaricalo qui sopra, in “Modello di testo”. Puoi già preparare le azioni qui."
+    auto_actions_description: "Le azioni attivate partono da sole dopo l’arresto, in quest’ordine, prima che il testo venga incollato o mostrato."
+    send_preview_description: "Se un’azione ha cambiato il testo, viene mostrato per due secondi prima dell’invio, così puoi fermarlo."
+    saved_note_description: "Dopo che hai fermato una registrazione con Esc, il pannello indica per questo tempo che è salvata in Dettatura."
+    saved_note_off: "No"
+    saved_note_seconds: "%{seconds} s"
+    actions_list: "Azioni"
+    actions_list_description: "Cambia cosa un’azione chiede al modello di testo, oppure aggiungi le tue."
+    action_name: "Nome"
+    action_instruction: "Cosa deve fare il modello di testo con il testo"
+    action_lang_hint: "{LANG} indica la lingua in cui detti."
+    action_reset: "Ripristina l’originale"
+    action_add: "Aggiungi azione"
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.
@@ -567,6 +762,10 @@ attention:
         one: "%{agent} ha eliminato %{count} voce degli appunti: puoi recuperarla"
         many: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
         other: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
+  dictation:
+    model_missing: "Dettatura: scarica il modello vocale"
+    model_failed: "Dettatura: il download del modello non è riuscito"
+    language_hint: "Dettatura: %{language} non è tra le tue lingue"
   accessibility:
     missing:
       macos: Manca il permesso di Accessibilità (incolla e tasti multimediali)
@@ -873,6 +1072,198 @@ color:
   quick:
     pick:
       title: Preleva un colore
+
+dictation:
+  quick:
+    title: "Dettatura"
+    dictate_key: "Detta (%{key})"
+    stop: "Ferma la dettatura"
+    setup: "Configura la dettatura"
+  section:
+    title: "Dettatura"
+    dictate: "Detta"
+    stop: "Ferma"
+    needs_model: "Scarica prima il modello vocale."
+    needs_microphone: "Consenti prima il microfono."
+    not_running: "La dettatura non è ancora attiva."
+    start_failed: "La dettatura non è partita; il registro dice perché."
+    hint_paste: "Metti il cursore in un campo di testo, premi il pulsante, parla, poi premilo di nuovo. Il testo compare lì."
+    hint_paste_key: "Metti il cursore in un campo di testo, premi il pulsante o %{key}, parla, poi premilo di nuovo. Il testo compare lì."
+    hint_copy: "Premi il pulsante, parla, poi premilo di nuovo. Il testo viene copiato ed elencato qui sotto."
+    hint_copy_key: "Premi il pulsante o %{key}, parla, poi premilo di nuovo. Il testo viene copiato ed elencato qui sotto."
+    hint_save: "Premi il pulsante, parla, poi premilo di nuovo. Il testo viene elencato qui sotto."
+    hint_save_key: "Premi il pulsante o %{key}, parla, poi premilo di nuovo. Il testo viene elencato qui sotto."
+    mic_silent: "Il microfono non sente nulla. Controlla il dispositivo di ingresso nelle impostazioni audio del sistema."
+    mic_no_device: "Nessun microfono. Collegane uno o scegli un dispositivo di ingresso nelle impostazioni audio del sistema."
+    mic_failed: "Il microfono non funziona: %{reason}"
+    mic_disk_full: "Il disco è pieno; la registrazione si è fermata."
+    setup: "Prima della prima dettatura"
+    step_model: "Modello vocale"
+    change: "Cambia"
+    change_tooltip: "Scegli un altro modello nelle Impostazioni"
+    step_microphone: "Microfono"
+    step_paste: "Incolla nelle app"
+    paste_ask: "Toolcrab ha bisogno del tuo permesso per incollare il testo al posto tuo."
+    microphone_allowed: "Consentito"
+    microphone_ask: "Toolcrab ha bisogno del tuo permesso per sentirti."
+    microphone_blocked: "Bloccato nelle impostazioni di sistema"
+    allow: "Consenti"
+    step_hotkey: "Scorciatoia"
+    hotkey_none: "Non impostata"
+    set_key: "Imposta un tasto"
+    today: "Oggi"
+    yesterday: "Ieri"
+    empty: "Ancora nessuna dettatura."
+    waiting_model: "In attesa del modello vocale"
+    copy: "Copia"
+    more: "Altro"
+    delete: "Elimina"
+    search: "Cerca nelle dettature"
+    no_matches: "Nessun risultato"
+    untagged: "Senza etichetta"
+    tags: "Etichette"
+    new_tag: "Nuova etichetta"
+    add_tag: "Aggiungi"
+    manage_tags: "Gestisci etichette"
+    rename_tag: "Rinomina"
+    save: "Salva"
+    cancel: "Annulla"
+    delete_tag_question: "Eliminare l’etichetta «%{name}»? Viene tolta da tutte le dettature; le dettature restano."
+    edit: "Modifica"
+    edited: "modificata"
+    play: "Riproduci la registrazione"
+    play_stop: "Ferma la riproduzione"
+    prompts_hidden:
+      one: "%{count} prompt è nascosto"
+      many: "%{count} prompt sono nascosti"
+      other: "%{count} prompt sono nascosti"
+    show_prompts: "Mostra i prompt"
+    delete_prompts: "Elimina tutti i prompt (%{count})"
+    delete_prompts_question:
+      one: "Eliminare %{count} dettatura?"
+      many: "Eliminare %{count} dettature?"
+      other: "Eliminare %{count} dettature?"
+    replace_offer: "Scrivere sempre «%{heard}» come «%{written}»?"
+    replace_always: "Sempre"
+    replace_dismiss: "Non ora"
+    learned: "Ora si scrive sempre: %{heard} → %{written}"
+    learned_remove: "Togli"
+  tags:
+    prompt: "Prompt"
+  tag:
+    empty: "Un’etichetta deve avere un nome."
+    too_long: "Il nome di un’etichetta ha al massimo %{max} caratteri."
+    taken: "L’etichetta «%{name}» esiste già."
+  replacement:
+    empty: "Una sostituzione deve avere le parole sentite."
+    heard_too_long: "Le parole sentite hanno al massimo %{max} caratteri."
+    written_too_long: "Il testo scritto ha al massimo %{max} caratteri."
+    same: "Il testo scritto è uguale alle parole sentite."
+  voice_phrase:
+    empty: "Scrivi la frase da dire."
+    too_long: "Una frase ha al massimo %{max} caratteri."
+    too_short: "Una parola breve può capitare per caso mentre parli: usa due parole o una parola più lunga."
+    taken: "Questa frase fa già «%{command}»."
+    twice: "Questo comando ha già questa frase."
+  voice_command:
+    empty_name: "Un comando vocale ha bisogno di un nome."
+    name_too_long: "Il nome di un comando ha al massimo %{max} caratteri."
+    no_phrase: "Un comando vocale ha bisogno di almeno una frase."
+    empty_text: "Scrivi il testo da inserire."
+    text_too_long: "Il testo da inserire ha al massimo %{max} caratteri."
+  action:
+    empty_name: "Un’azione deve avere un nome."
+    name_too_long: "Il nome di un’azione ha al massimo %{max} caratteri."
+    name_taken: "L’azione “%{name}” esiste già."
+    empty_instruction: "Un’azione deve avere un’istruzione."
+    instruction_too_long: "Un’istruzione ha al massimo %{max} caratteri."
+    too_many: "Puoi avere al massimo %{max} azioni tue."
+    builtin: "Un’azione integrata non si può rinominare né eliminare."
+    no_model: "Le azioni sul testo richiedono il modello di testo; scaricalo prima."
+    running: "È in corso un’azione sul testo; attendi che finisca o annullala."
+    nothing_to_undo: "Non c’è niente da annullare."
+    too_long: "Il testo è troppo lungo per il modello di testo."
+    empty_result: "Il modello di testo non ha restituito testo."
+    failed: "L’azione sul testo non è riuscita: %{reason}"
+  notice:
+    copied: "Dettatura copiata"
+    saved: "Dettatura salvata"
+    empty: "Nessun suono"
+    failed: "Dettatura non riuscita"
+    copy_failed: "Impossibile copiare la dettatura"
+    paste_failed: "Impossibile incollare la dettatura"
+    not_pasted_access: "Non incollato: incollare non è ancora consentito"
+    not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
+    not_pasted_gone: "Non incollato: l’app non è più aperta"
+  panel:
+    stop: "Stop"
+    cancel: "Annulla"
+    stop_paste_tooltip: "Interrompi e incolla il testo"
+    stop_send_tooltip: "Interrompi, incolla e invia"
+    stop_review_tooltip: "Interrompi e mostra il testo"
+    after_review: "Dopo l’arresto: mostra il testo"
+    after_paste: "Dopo l’arresto: incolla"
+    after_send: "Dopo l’arresto: incolla e invia"
+    cancel_tooltip: "Scarta questa registrazione"
+    transcribing: "Trascrizione…"
+    delete_question: "Scartare la registrazione?"
+    continue: "Continua a registrare"
+    continue_tooltip: "Detta altro; le nuove parole vanno dove si trova il cursore"
+    continue_cancel_tooltip: "Scarta le nuove parole; il testo resta com’era"
+    continue_delete_question: "Scartare le nuove parole?"
+    delete: "Scarta"
+    keep: "Tieni"
+    copy: "Copia"
+    copy_tooltip: "Copia il testo e chiudi il pannello"
+    paste: "Incolla"
+    paste_tooltip: "Incolla il testo nell’app in cui hai iniziato a dettare"
+    paste_send: "Incolla e invia"
+    paste_send_tooltip: "Incolla il testo, poi premi Invio per inviarlo"
+    taller_tooltip: "Mostra più righe"
+    shorter_tooltip: "Mostra meno righe"
+    close_tooltip: "Chiudi senza incollare; il testo resta nell’elenco"
+    paste_yourself: "Da qui il testo non si può incollare: copialo e incollalo tu."
+    saved_in_list: "Salvato in Dettatura. Copialo per incollarlo dove vuoi."
+    saving: "Salvataggio…"
+    saved_note: "Salvato in Dettatura"
+    open: "Apri"
+    open_tooltip: "Mostralo in Dettatura"
+    note_close_tooltip: "Chiudi"
+    clean_up: "Ripulisci"
+    as_prompt: "Come prompt"
+    summarize: "Riassumi"
+    more: "Altro"
+    undo: "Annulla %{action}"
+    undo_edit: "Annulla la modifica"
+    action_cancel: "Interrompi %{action}"
+    get_model: "Scarica il modello di testo per ripulire il testo"
+    get_model_settings: "Apri Impostazioni"
+    auto_none: "Azione automatica"
+    auto_more: "%{action} +%{count}"
+    auto_tooltip: "Le azioni scelte vengono eseguite sul testo subito dopo Stop"
+    sending_in: "Invio tra %{seconds} s…"
+    sending_now: "Invio…"
+    dont_send: "Non inviare"
+    dont_send_tooltip: "Ferma il conto alla rovescia e tieni qui il testo per modificarlo"
+    send_now: "Invia ora"
+    send_now_tooltip: "Incolla il testo e invialo ora"
+  language_hint:
+    only: "Sembra %{language}. La dettatura è impostata solo su %{chosen}."
+    several: "Sembra %{language}. %{language} non è tra le tue lingue di dettatura."
+    short: "Sembra %{language}."
+    add: "Aggiungi %{language}"
+    settings: "Impostazioni lingua"
+    dismiss: "Chiudi"
+  refusal:
+    mic_asked: "Il sistema chiede ora l’accesso al microfono. Consentilo per Toolcrab, poi avvia di nuovo la dettatura."
+    mic_blocked:
+      macos: "L’accesso al microfono è disattivato per Toolcrab. Consentilo in Impostazioni di Sistema → Privacy e sicurezza → Microfono, poi avvia di nuovo la dettatura."
+      others: "L’accesso al microfono è disattivato per Toolcrab. Consentilo in %{settings_app}, poi avvia di nuovo la dettatura."
+    edit_empty: "Il testo è vuoto. Per togliere la dettatura, eliminala."
+    play_recording: "È in corso la registrazione di una dettatura. Fermala, poi riproduci la registrazione."
+    audio_gone: "La registrazione di questa dettatura è stata rimossa; il suo testo resta."
+    no_output: "Nessuna uscita audio. Collega altoparlanti o cuffie, oppure scegli un dispositivo di uscita nelle impostazioni audio."
+    output_failed: "L’uscita audio non ha funzionato: %{reason}"
 
 homebrew:
   section:

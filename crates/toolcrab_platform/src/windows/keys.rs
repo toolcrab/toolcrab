@@ -1,9 +1,11 @@
 //! The keys as Win32 numbers: a `Hotkey` as `RegisterHotKey`'s modifier flags and virtual key,
-//! what its failure code means, and the key presses of a paste (Ctrl+V) as plain data.
+//! what its failure code means, and the key presses of a paste (Ctrl+V) and of an Enter as
+//! plain data.
 
 use anyhow::anyhow;
 
 use crate::hotkey::{Hotkey, Key, Modifiers};
+use crate::{ModifierKey, TapInput};
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -12,8 +14,12 @@ pub const MOD_WIN: u32 = 0x0008;
 /// Holding the combination down reports one press, not one per key repeat.
 pub const MOD_NOREPEAT: u32 = 0x4000;
 
+pub const VK_RETURN: u16 = 0x0D;
+pub const VK_SHIFT: u16 = 0x10;
 pub const VK_CONTROL: u16 = 0x11;
+pub const VK_MENU: u16 = 0x12;
 pub const VK_SPACE: u16 = 0x20;
+pub const VK_ESCAPE: u16 = 0x1B;
 pub const VK_LWIN: u16 = 0x5B;
 pub const VK_RWIN: u16 = 0x5C;
 pub const VK_F1: u16 = 0x70;
@@ -53,8 +59,27 @@ pub fn virtual_key(key: Key) -> Option<u16> {
         Key::Digit(d @ 0..=9) => Some(u16::from(b'0' + d)),
         Key::Function(n @ 1..=24) => Some(VK_F1 + u16::from(n - 1)),
         Key::Space => Some(VK_SPACE),
-        Key::Letter(_) | Key::Digit(_) | Key::Function(_) => None,
+        Key::Escape => Some(VK_ESCAPE),
+        Key::Letter(_) | Key::Digit(_) | Key::Function(_) | Key::Twice(_) => None,
     }
+}
+
+/// What a press or release (`up`) of virtual key `key` is to a double-tap watch: a modifier's
+/// left, right and unsided codes are one key; another key counts only when pressed (`None`
+/// for its release).
+pub fn tap_input(key: u16, up: bool) -> Option<TapInput> {
+    let modifier = match key {
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => ModifierKey::Shift,
+        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => ModifierKey::Control,
+        VK_MENU | VK_LMENU | VK_RMENU => ModifierKey::Option,
+        VK_LWIN | VK_RWIN => ModifierKey::Command,
+        _ => return (!up).then_some(TapInput::Other),
+    };
+    Some(if up {
+        TapInput::Up(modifier)
+    } else {
+        TapInput::Down(modifier)
+    })
 }
 
 /// `RegisterHotKey`'s modifier flags and virtual key for `hotkey`.
@@ -127,6 +152,24 @@ fn stroke(key: u16, up: bool) -> KeyStroke {
 /// they cannot turn Ctrl+V into another shortcut; then Ctrl+V. The released modifiers are not
 /// pressed again: a key the user lets go meanwhile would stay down.
 pub fn paste_strokes(held: impl Fn(u16) -> bool) -> Vec<KeyStroke> {
+    released_then(
+        held,
+        &[
+            stroke(VK_CONTROL, false),
+            stroke(VK_V, false),
+            stroke(VK_V, true),
+            stroke(VK_CONTROL, true),
+        ],
+    )
+}
+
+/// The key presses of an Enter: the held modifiers released as for a paste (Shift+Enter or
+/// Ctrl+Enter mean something else in many apps), then Enter.
+pub fn enter_strokes(held: impl Fn(u16) -> bool) -> Vec<KeyStroke> {
+    released_then(held, &[stroke(VK_RETURN, false), stroke(VK_RETURN, true)])
+}
+
+fn released_then(held: impl Fn(u16) -> bool, keys: &[KeyStroke]) -> Vec<KeyStroke> {
     let held: Vec<u16> = HELD_MODIFIERS
         .into_iter()
         .filter(|&key| held(key))
@@ -139,13 +182,7 @@ pub fn paste_strokes(held: impl Fn(u16) -> bool) -> Vec<KeyStroke> {
         .into_iter()
         .flatten();
     let releases = held.into_iter().map(|key| stroke(key, true));
-    let paste = [
-        stroke(VK_CONTROL, false),
-        stroke(VK_V, false),
-        stroke(VK_V, true),
-        stroke(VK_CONTROL, true),
-    ];
-    mask.chain(releases).chain(paste).collect()
+    mask.chain(releases).chain(keys.iter().copied()).collect()
 }
 
 /// Whether the app of `own_pid` still has the focus, given the process of the foreground window
@@ -162,6 +199,28 @@ mod tests {
 
     fn hotkey(text: &str) -> Hotkey {
         Hotkey::parse(text).unwrap().unwrap()
+    }
+
+    #[test]
+    fn an_enter_releases_the_held_modifiers_first_and_is_never_extended() {
+        let enter = [(VK_RETURN, false), (VK_RETURN, true)];
+        let plain = enter_strokes(|_| false);
+        assert_eq!(
+            plain.iter().map(|s| (s.key, s.up)).collect::<Vec<_>>(),
+            enter
+        );
+        assert!(plain.iter().all(|s| !s.extended));
+        let shifted = enter_strokes(|key| key == VK_LSHIFT);
+        assert_eq!(
+            shifted.iter().map(|s| (s.key, s.up)).collect::<Vec<_>>(),
+            [(VK_LSHIFT, true), enter[0], enter[1]]
+        );
+        let alt = enter_strokes(|key| key == VK_LMENU);
+        assert_eq!(
+            alt[0].key, VK_MASK,
+            "Alt's release must not open the menu bar"
+        );
+        assert_eq!(alt.len(), 5);
     }
 
     #[test]
@@ -205,14 +264,37 @@ mod tests {
             (Key::Function(20), 0x83),
             (Key::Function(24), 0x87),
             (Key::Space, 0x20),
+            (Key::Escape, 0x1B),
         ] {
             assert_eq!(virtual_key(key), Some(code), "{key:?}");
         }
     }
 
     #[test]
+    fn both_sides_of_a_modifier_are_one_key_and_other_keys_count_only_pressed() {
+        for (codes, modifier) in [
+            ([VK_SHIFT, VK_LSHIFT, VK_RSHIFT], ModifierKey::Shift),
+            ([VK_CONTROL, VK_LCONTROL, VK_RCONTROL], ModifierKey::Control),
+            ([VK_MENU, VK_LMENU, VK_RMENU], ModifierKey::Option),
+            ([VK_LWIN, VK_RWIN, VK_RWIN], ModifierKey::Command),
+        ] {
+            for code in codes {
+                assert_eq!(tap_input(code, false), Some(TapInput::Down(modifier)));
+                assert_eq!(tap_input(code, true), Some(TapInput::Up(modifier)));
+            }
+        }
+        for code in [
+            0x00, 0x0F, 0x13, 0x41, VK_SPACE, VK_F1, 0x5D, 0x9F, 0xA6, VK_MASK, 0xFF,
+        ] {
+            assert_eq!(tap_input(code, false), Some(TapInput::Other), "{code:#x}");
+            assert_eq!(tap_input(code, true), None, "{code:#x}");
+        }
+    }
+
+    #[test]
     fn a_key_without_a_windows_code_is_refused() {
         for key in [
+            Key::Twice(ModifierKey::Control),
             Key::Letter('A'),
             Key::Letter('ж'),
             Key::Letter('1'),

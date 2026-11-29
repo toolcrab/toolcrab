@@ -4,10 +4,14 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, px};
+use gpui::prelude::*;
+use gpui::{AnyElement, App, Axis, Pixels, SharedString, Styled, Window, div, px};
+use gpui_component::button::Button;
+use gpui_component::label::Label;
 use gpui_component::setting::{
     NumberFieldOptions, RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
 };
+use gpui_component::{ActiveTheme, Sizable, StyledExt, v_flex};
 use serde_json::{Value, json};
 use toolcrab_core::Settings;
 use toolcrab_platform::{Capabilities, Capability};
@@ -37,6 +41,66 @@ pub fn capped<E: Styled>(element: E, layout: Axis) -> E {
         Axis::Horizontal => element.max_w(FIELD_MAX_W),
         Axis::Vertical => element,
     }
+}
+
+/// What a page asks the paste permission for; it picks the text that says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionNeed {
+    Paste,
+    /// Finding the caret (Accessibility on macOS).
+    Caret,
+    PasteAndCaret,
+}
+
+impl PermissionNeed {
+    /// The need of a page that pastes for the user (`paste`) and finds the caret with the
+    /// permission (`caret`); `None` when it needs no permission row.
+    pub fn of(paste: bool, caret: bool) -> Option<Self> {
+        match (paste, caret) {
+            (true, true) => Some(Self::PasteAndCaret),
+            (true, false) => Some(Self::Paste),
+            (false, true) => Some(Self::Caret),
+            (false, false) => None,
+        }
+    }
+
+    /// The key of the text that says why the permission is needed.
+    pub fn why_key(self) -> &'static str {
+        match self {
+            Self::Paste => crate::key!("settings.clipboard.accessibility_why"),
+            Self::Caret => crate::key!("settings.clipboard.accessibility_why_caret"),
+            Self::PasteAndCaret => crate::key!("settings.clipboard.accessibility_why_both"),
+        }
+    }
+}
+
+/// The paste permission (Accessibility on macOS, the Remote Desktop portal on Linux): "allowed",
+/// or why `need` needs it with a button that asks the system. Shown beside a paste switch.
+pub fn paste_permission(need: PermissionNeed) -> Control {
+    Control::custom("accessibility", move |options, _, _| {
+        if toolcrab_platform::accessibility_granted() {
+            return div()
+                .text_xs()
+                .child(t!("settings.clipboard.accessibility_allowed"))
+                .into_any_element();
+        }
+        capped(v_flex(), options.layout())
+            .gap_1()
+            .items_end()
+            .child(div().text_xs().child(t!(need.why_key())))
+            .child(
+                capped(Button::new("allow-accessibility"), options.layout())
+                    .label(t!("settings.clipboard.allow_accessibility"))
+                    .small()
+                    .tooltip(crate::tooltip::text(t!(
+                        "settings.clipboard.allow_accessibility_tooltip"
+                    )))
+                    .on_click(|_, _, _| {
+                        toolcrab_platform::request_accessibility();
+                    }),
+            )
+            .into_any_element()
+    })
 }
 
 /// The label of registry setting `name` (`section.key`, or `theme`) in the user's language.
@@ -104,6 +168,8 @@ pub type WriteChoice = Rc<dyn Fn(&str, &App) -> Option<Value>>;
 pub type Groups = Rc<dyn Fn(&Settings, &Capabilities) -> Vec<Group>>;
 /// Draws a control the declared kinds cannot express (a read-only text, a button, a list).
 pub type Draw = Rc<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
+/// A text read at each draw, already in the user's language.
+pub type ReadDescription = Rc<dyn Fn(&App) -> String>;
 
 /// A control and the registry setting it writes (`section.key`). Each `write` gives the value
 /// to store; `None` stores nothing.
@@ -140,8 +206,15 @@ pub enum Control {
         read: ReadText,
         write: WriteText,
     },
-    /// Drawn by the feature; `kind` names it in the golden file.
-    Custom { kind: &'static str, draw: Draw },
+    /// Drawn by the feature; `kind` names it in the golden file. `note`, already in the user's
+    /// language, is shown as a line under the row's description. `description`, when set, is
+    /// shown in place of the row's own (which the golden file and the search keep).
+    Custom {
+        kind: &'static str,
+        draw: Draw,
+        note: Option<String>,
+        description: Option<ReadDescription>,
+    },
 }
 
 impl Control {
@@ -189,7 +262,30 @@ impl Control {
         Control::Custom {
             kind,
             draw: Rc::new(draw),
+            note: None,
+            description: None,
         }
+    }
+
+    /// A custom control with `note` under the row's description; other controls are kept as
+    /// they are.
+    pub fn note(mut self, note: Option<String>) -> Self {
+        if let Control::Custom { note: slot, .. } = &mut self {
+            *slot = note;
+        }
+        self
+    }
+
+    /// A custom control whose row shows `description` as it reads at each draw in place of the
+    /// row's own; other controls are kept as they are.
+    pub fn live_description(mut self, description: impl Fn(&App) -> String + 'static) -> Self {
+        if let Control::Custom {
+            description: slot, ..
+        } = &mut self
+        {
+            *slot = Some(Rc::new(description));
+        }
+        self
     }
 
     fn describe(&self) -> Value {
@@ -220,7 +316,14 @@ impl Control {
                 "step": step,
             }),
             Control::Input { setting, .. } => json!({ "kind": "input", "setting": setting }),
-            Control::Custom { kind, .. } => json!({ "kind": "custom", "custom": kind }),
+            Control::Custom {
+                kind, note: None, ..
+            } => json!({ "kind": "custom", "custom": kind }),
+            Control::Custom {
+                kind,
+                note: Some(note),
+                ..
+            } => json!({ "kind": "custom", "custom": kind, "note": note }),
         }
     }
 }
@@ -414,8 +517,27 @@ fn render_group(group: Group, layout: Axis) -> SettingGroup {
     rendered.items(group.rows.into_iter().map(|row| render_row(row, layout)))
 }
 
+/// The muted text under `row`'s label: its description, then its control's note on a line of
+/// its own.
+fn shown_description(row: &Row) -> Option<String> {
+    let note = match &row.control {
+        Control::Custom { note, .. } => note.clone(),
+        _ => None,
+    };
+    with_note(row.description.as_ref().map(Text::text), note)
+}
+
+/// `description`, then `note` on a line of its own.
+fn with_note(description: Option<String>, note: Option<String>) -> Option<String> {
+    match (description, note) {
+        (Some(description), Some(note)) => Some(format!("{description}\n{note}")),
+        (description, note) => description.or(note),
+    }
+}
+
 fn render_row(row: Row, layout: Axis) -> SettingItem {
     let label = row.label.text();
+    let description = shown_description(&row);
     let mut item = match row.control {
         Control::Switch {
             setting,
@@ -488,16 +610,172 @@ fn render_row(row: Row, layout: Axis) -> SettingItem {
                 layout,
             ),
         ),
-        Control::Custom { draw, .. } => SettingItem::new(
-            label,
-            SettingField::render(move |options, window, cx| draw(options, window, cx)),
-        ),
+        Control::Custom {
+            draw,
+            note,
+            description: live,
+            ..
+        } => {
+            let live = live.map(|live| (live, note));
+            return custom_row(label, description, live, row.vertical, draw);
+        }
     };
     if row.vertical {
         item = item.layout(Axis::Vertical);
     }
-    if let Some(description) = row.description {
-        item = item.description(description.text());
+    if let Some(description) = description {
+        item = item.description(description);
     }
     item
+}
+
+/// A row with a custom control, drawn as gpui-component draws an item except that the control
+/// keeps its whole width and the text wraps in what is left. gpui-component's text column
+/// cannot shrink below its unwrapped line (up to 60 % of the row), so a wide control next to a
+/// long description was pushed past the window's edge. `description` is what the search finds
+/// and, without `live` (the control's description with its note), what shows under the label.
+fn custom_row(
+    label: String,
+    description: Option<String>,
+    live: Option<(ReadDescription, Option<String>)>,
+    vertical: bool,
+    draw: Draw,
+) -> SettingItem {
+    let keywords: Vec<String> = [Some(label.clone()), description.clone()]
+        .into_iter()
+        .flatten()
+        .collect();
+    SettingItem::render(move |options, window, cx| {
+        let layout = if vertical || options.layout() == Axis::Vertical {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
+        let horizontal = layout == Axis::Horizontal;
+        let field = draw(&options.with_layout(layout), window, cx);
+        let shown = match &live {
+            Some((live, note)) => with_note(Some(live(cx)), note.clone()),
+            None => description.clone(),
+        };
+        let text = v_flex()
+            .map(|this| {
+                if horizontal {
+                    this.flex_1().min_w_0().max_w_3_5()
+                } else {
+                    this.w_full()
+                }
+            })
+            .child(Label::new(label.clone()).text_sm())
+            .when_some(shown, |this, description| {
+                this.child(
+                    div()
+                        .size_full()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(description),
+                )
+            });
+        div()
+            .w_full()
+            .map(|this| {
+                if horizontal {
+                    this.h_flex().justify_between().items_center()
+                } else {
+                    this.v_flex()
+                }
+            })
+            .gap_3()
+            .child(text)
+            .child(div().flex_none().child(field))
+    })
+    .keywords(keywords)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{LANGUAGES, text_in};
+
+    #[test]
+    fn the_permission_says_what_it_is_needed_for_and_no_need_has_no_row() {
+        let need = |paste, caret| PermissionNeed::of(paste, caret).map(PermissionNeed::why_key);
+        assert_eq!(need(false, false), None);
+        assert_eq!(
+            need(true, false),
+            Some("settings.clipboard.accessibility_why")
+        );
+        assert_eq!(
+            need(false, true),
+            Some("settings.clipboard.accessibility_why_caret")
+        );
+        assert_eq!(
+            need(true, true),
+            Some("settings.clipboard.accessibility_why_both")
+        );
+        let [paste, caret, both] = [
+            PermissionNeed::Paste,
+            PermissionNeed::Caret,
+            PermissionNeed::PasteAndCaret,
+        ]
+        .map(|need| text_in("en", need.why_key(), &[]));
+        assert!(
+            paste.to_lowercase().contains("past") && !paste.contains("caret"),
+            "{paste}"
+        );
+        assert!(
+            caret.contains("caret") && !caret.to_lowercase().contains("past"),
+            "{caret}"
+        );
+        assert!(both.contains("caret") && both.contains("Pasting"), "{both}");
+        for language in LANGUAGES {
+            for need in [PermissionNeed::Caret, PermissionNeed::PasteAndCaret] {
+                let key = need.why_key();
+                let text = text_in(language.code, key, &[]);
+                assert!(
+                    !text.is_empty() && text != key,
+                    "{key} in {}",
+                    language.code
+                );
+                if language.code != "en" {
+                    assert_ne!(text, text_in("en", key, &[]), "{key} in {}", language.code);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_controls_note_is_a_line_of_its_own_under_the_description() {
+        let custom = |note: Option<&str>| {
+            Control::custom("hotkey", |_, _, _| gpui::Empty.into_any_element())
+                .note(note.map(str::to_string))
+        };
+        let row = |description: Option<&str>, control: Control| {
+            let row = Row::new(Text::Plain("Global hotkey".into()), control);
+            match description {
+                Some(text) => row.description(Text::Plain(text.into())),
+                None => row,
+            }
+        };
+        let shown = |description, control| shown_description(&row(description, control));
+        assert_eq!(
+            shown(Some("Starts a dictation."), custom(Some("Press Fn + F5."))),
+            Some("Starts a dictation.\nPress Fn + F5.".into())
+        );
+        assert_eq!(
+            shown(None, custom(Some("Press Fn + F5."))),
+            Some("Press Fn + F5.".into())
+        );
+        assert_eq!(
+            shown(Some("Starts a dictation."), custom(None)),
+            Some("Starts a dictation.".into())
+        );
+        assert_eq!(shown(None, custom(None)), None);
+        let switch = Control::switch("dictation.enabled", |_| true).note(Some("ignored".into()));
+        assert_eq!(shown(Some("On."), switch), Some("On.".into()));
+        assert_eq!(
+            custom(Some("Press Fn + F5.")).describe()["note"],
+            "Press Fn + F5."
+        );
+        assert!(custom(None).describe().get("note").is_none());
+    }
 }

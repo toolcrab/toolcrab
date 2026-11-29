@@ -21,8 +21,8 @@ pub fn items() -> Vec<QuickSpec> {
     crate::features::uis().quick_items()
 }
 
-/// Shown when the config does not say, in this order. A saved list is kept as it is: an item
-/// made a default later is ticked by hand there.
+/// Shown when the config does not say, in this order. A saved list gets an item made a default
+/// later once, at load (`settings_commands::offer_new_defaults`).
 pub fn defaults() -> Vec<&'static str> {
     items()
         .into_iter()
@@ -321,7 +321,8 @@ mod tests {
                 "audio.output_mute",
                 "audio.mic_mute",
                 "awake.keep",
-                "clipboard.privacy"
+                "clipboard.privacy",
+                "dictation.dictate"
             ]
         );
         for id in defaults() {
@@ -348,12 +349,16 @@ mod tests {
     fn privacy_mode_is_a_default_next_to_keep_awake_and_needs_the_clipboard() {
         let defaults = defaults();
         assert_eq!(owner(PRIVACY), "clipboard");
-        assert_eq!(defaults[2..], ["awake.keep", PRIVACY], "next to keep awake");
+        assert_eq!(
+            defaults[2..4],
+            ["awake.keep", PRIVACY],
+            "next to keep awake"
+        );
         assert_eq!(decided(None, &all(), &[]), defaults, "no saved list");
         assert_eq!(
             decided(Some(&list(&[MUTE, "awake.keep"])), &all(), &[]),
             [MUTE, "awake.keep"],
-            "a saved list stays as saved: no migration"
+            "a saved list stays as saved when shown"
         );
         assert_eq!(
             decided(Some(&list(&[PRIVACY, MUTE])), &all(), &[]),
@@ -366,7 +371,7 @@ mod tests {
             .collect();
         assert_eq!(
             decided(None, &without_clipboard, &[]),
-            defaults[..3],
+            [&defaults[..3], &defaults[4..]].concat(),
             "the clipboard feature is off: the default lacks it"
         );
         assert_eq!(
@@ -376,13 +381,28 @@ mod tests {
         );
         assert_eq!(
             toggled(None, &defaults, PRIVACY, false),
-            list(&defaults[..3]),
+            list(&[&defaults[..3], &defaults[4..]].concat()),
             "unticking it from the defaults writes the rest"
         );
         assert_eq!(
             toggled(Some(&list(&[MUTE])), &defaults, PRIVACY, true),
             list(&[MUTE, PRIVACY]),
             "ticking it in a saved list adds it last"
+        );
+    }
+
+    #[test]
+    fn dictation_is_the_last_default_and_a_saved_list_does_not_gain_it() {
+        const DICTATE: &str = "dictation.dictate";
+        assert_eq!(owner(DICTATE), "dictation");
+        assert_eq!(defaults().last(), Some(&DICTATE));
+        let saved = list(&defaults()[..4]);
+        assert_eq!(decided(Some(&saved), &all(), &[]), defaults()[..4]);
+        let without_dictation: Vec<&str> = all().into_iter().filter(|id| *id != DICTATE).collect();
+        assert_eq!(
+            decided(None, &without_dictation, &[]),
+            defaults()[..4],
+            "the dictation feature is off: the default lacks it"
         );
     }
 
@@ -568,7 +588,13 @@ mod tests {
             assert_eq!(shape(id), toolcrab_monitor::ui::logic::indicator_shape());
             assert_eq!(shape(id).kind, QuickKind::Indicator);
         }
-        for id in ["awake.keep", "color.pick", "audio.output", PRIVACY] {
+        for id in [
+            "awake.keep",
+            "color.pick",
+            "audio.output",
+            PRIVACY,
+            "dictation.dictate",
+        ] {
             assert_eq!(shape(id), QuickShape::TOGGLE, "{id}");
         }
         let strip = [shape(MUTE), timers, shape(MEDIA)];
@@ -598,18 +624,18 @@ mod tests {
         let at = |panel| quick_layout(&shapes, crate::popover::content_width(panel));
         assert_eq!(
             at(toolcrab_platform::sizes::MACOS_PANEL_WIDTH),
-            [vec![0..5], vec![5..7], vec![7..8, 8..9, 9..10]],
-            "five toggles; the two indicators; the timer, media and the output toggle"
+            [vec![0..6], vec![6..8], vec![8..9, 9..10, 10..11]],
+            "six toggles; the two indicators; the timer, media and the output toggle"
         );
         assert_eq!(
             at(toolcrab_platform::sizes::LINUX_PANEL_WIDTH),
-            [vec![0..5, 5..7], vec![7..8, 8..9, 9..10]],
+            [vec![0..6, 6..8], vec![8..9, 9..10, 10..11]],
             "Linux's wider popover puts the indicators beside the toggles"
         );
         let defaults: Vec<QuickShape> = defaults().iter().map(|id| shape(id)).collect();
         assert_eq!(
             quick_layout(&defaults, width),
-            [vec![0..4]],
+            [vec![0..5]],
             "the default strip is one row"
         );
     }
@@ -631,6 +657,7 @@ mod tests {
                 "Mute the microphone",
                 "Keep the Mac awake",
                 "Privacy mode",
+                "Dictation",
                 "Pick a colour",
                 "GPU load",
                 "Memory use",

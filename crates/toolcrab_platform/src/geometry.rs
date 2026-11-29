@@ -68,12 +68,135 @@ impl Display {
 /// The display that holds the centre of `rect` (a display's left and top edges count as on it,
 /// the right and bottom ones as on the next), else the first one (the primary display).
 pub fn display_under(rect: ScreenRect, displays: &[Display]) -> Option<&Display> {
+    display_holding(rect, displays).or(displays.first())
+}
+
+/// The display that holds the centre of `rect`, as `display_under` counts edges; `None` when
+/// it is off every display.
+pub fn display_holding(rect: ScreenRect, displays: &[Display]) -> Option<&Display> {
     let (x, y) = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
     let on = |r: ScreenRect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
-    displays
+    displays.iter().find(|display| on(display.frame))
+}
+
+/// The tallest caret taken for one: a line of very large text.
+pub const MAX_CARET_HEIGHT: f64 = 400.0;
+
+/// Whether `rect`, as an app reports its text caret, can be one: finite, not negative, as tall
+/// as a line (above 0, at most `MAX_CARET_HEIGHT`) and not at the origin, where apps that do
+/// not know put an empty rect.
+pub fn caret_known(rect: ScreenRect) -> bool {
+    [rect.x, rect.y, rect.width, rect.height]
         .iter()
-        .find(|display| on(display.frame))
-        .or(displays.first())
+        .all(|value| value.is_finite())
+        && rect.width >= 0.0
+        && rect.height > 0.0
+        && rect.height <= MAX_CARET_HEIGHT
+        && !(rect.x == 0.0 && rect.y == 0.0)
+}
+
+/// The text caret of the focused app and, when the app tells, the frame of the text element it
+/// is in (global points, y down). The field is as the app reports it, unchecked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Caret {
+    pub caret: ScreenRect,
+    pub field: Option<ScreenRect>,
+}
+
+/// The tallest text element a window placed by the caret keeps clear of as a whole; a taller
+/// one is a multi-line editor or a document, where only the caret's line is kept clear, so
+/// the window stays by the text.
+pub const MAX_FIELD_HEIGHT: f64 = 160.0;
+
+/// The band a window `height` tall placed by `caret` in `visible` keeps clear of, `gap` away:
+/// the caret's own rect, or, when the field is usable and the window fits below or above it,
+/// a rect with the caret's left edge and width spanning the field and the caret from top to
+/// bottom, so the window covers no part of a one-line field. Usable: finite, wider and taller
+/// than 0, at most `MAX_FIELD_HEIGHT` tall, overlapping or touching the caret (which also puts
+/// it on the caret's display). Feed the result to `caret_side` and `near_caret` in place of
+/// the caret. A negative gap counts as zero.
+pub fn caret_clearance(caret: Caret, visible: ScreenRect, height: f64, gap: f64) -> ScreenRect {
+    let line = caret.caret;
+    let Some(field) = caret.field.filter(|field| field_usable(*field, line)) else {
+        return line;
+    };
+    let top = field.y.min(line.y);
+    let bottom = (field.y + field.height).max(line.y + line.height);
+    let gap = gap.max(0.0);
+    let below = visible.y + visible.height - (bottom + gap);
+    let above = top - gap - visible.y;
+    if below >= height || above >= height {
+        ScreenRect {
+            y: top,
+            height: bottom - top,
+            ..line
+        }
+    } else {
+        line
+    }
+}
+
+fn field_usable(field: ScreenRect, caret: ScreenRect) -> bool {
+    [field.x, field.y, field.width, field.height]
+        .iter()
+        .all(|value| value.is_finite())
+        && field.width > 0.0
+        && field.height > 0.0
+        && field.height <= MAX_FIELD_HEIGHT
+        && field.x <= caret.x + caret.width
+        && caret.x <= field.x + field.width
+        && field.y <= caret.y + caret.height
+        && caret.y <= field.y + field.height
+}
+
+/// The side of the caret's line a window goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaretSide {
+    Below,
+    Above,
+}
+
+/// Where a window `height` tall goes by `caret` in `visible`, `gap` away from the caret's line:
+/// below when it fits there, else above when it fits there, else the side with more room.
+/// A negative gap counts as zero.
+pub fn caret_side(caret: ScreenRect, visible: ScreenRect, height: f64, gap: f64) -> CaretSide {
+    let gap = gap.max(0.0);
+    let below = visible.y + visible.height - (caret.y + caret.height + gap);
+    let above = caret.y - gap - visible.y;
+    if below >= height || (above < height && below >= above) {
+        CaretSide::Below
+    } else {
+        CaretSide::Above
+    }
+}
+
+/// A `(width, height)` rect on `side` of `caret`, `gap` from its line, its left edge at the
+/// caret's (global points, y down): below, its top edge stays put whatever its height; above,
+/// its bottom edge. Stays inside `visible`: it is pushed back in, and a side that does not fit
+/// shrinks to `visible`'s. A negative gap counts as zero.
+pub fn near_caret(
+    caret: ScreenRect,
+    visible: ScreenRect,
+    size: (f64, f64),
+    gap: f64,
+    side: CaretSide,
+) -> ScreenRect {
+    let width = size.0.clamp(0.0, visible.width.max(0.0));
+    let height = size.1.clamp(0.0, visible.height.max(0.0));
+    let gap = gap.max(0.0);
+    let y = match side {
+        CaretSide::Below => caret.y + caret.height + gap,
+        CaretSide::Above => caret.y - gap - height,
+    };
+    ScreenRect {
+        x: caret
+            .x
+            .min(visible.x + visible.width - width)
+            .max(visible.x),
+        y: y.min(visible.y + visible.height - height).max(visible.y),
+        width,
+        height,
+    }
 }
 
 /// A stand-in for the tray icon's frame from the point `(x, y)` (global points) where a tray
@@ -99,9 +222,487 @@ pub fn click_anchor(x: f64, y: f64, displays: &[Display]) -> Option<ScreenRect> 
     })
 }
 
+/// A `(width, height)` rect centred horizontally in `visible` with its bottom edge `margin`
+/// above `visible`'s bottom edge (global points, y down, so the bottom edge is the larger y).
+/// Stays inside `visible`: the margin gives way first, then the size shrinks to `visible`'s.
+/// A negative margin counts as zero.
+pub fn bottom_centre(visible: ScreenRect, size: (f64, f64), margin: f64) -> ScreenRect {
+    let width = size.0.clamp(0.0, visible.width.max(0.0));
+    let height = size.1.clamp(0.0, visible.height.max(0.0));
+    let bottom = visible.y + visible.height - margin.max(0.0);
+    ScreenRect {
+        x: visible.x + (visible.width - width) / 2.0,
+        y: (bottom - height).max(visible.y),
+        width,
+        height,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn bottom_centre_sits_centred_a_margin_above_the_bottom_edge() {
+        let visible = rect(0.0, 24.0, 1512.0, 900.0);
+        assert_eq!(
+            bottom_centre(visible, (300.0, 60.0), 16.0),
+            rect(606.0, 848.0, 300.0, 60.0)
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 60.0), 0.0),
+            rect(606.0, 864.0, 300.0, 60.0),
+            "zero margin: on the bottom edge"
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 60.0), -10.0),
+            bottom_centre(visible, (300.0, 60.0), 0.0),
+            "a negative margin counts as zero"
+        );
+    }
+
+    #[test]
+    fn bottom_centre_follows_a_display_left_of_and_above_the_primary() {
+        let visible = rect(-1920.0, -200.0, 1920.0, 1040.0);
+        assert_eq!(
+            bottom_centre(visible, (320.0, 64.0), 20.0),
+            rect(-1120.0, 756.0, 320.0, 64.0)
+        );
+    }
+
+    #[test]
+    fn bottom_centre_keeps_fractional_sizes() {
+        let placed = bottom_centre(rect(0.0, 0.0, 1000.0, 800.0), (300.5, 60.25), 12.5);
+        assert_eq!(placed, rect(349.75, 727.25, 300.5, 60.25));
+    }
+
+    #[test]
+    fn bottom_centre_stays_inside_a_visible_area_too_small_for_it() {
+        let visible = rect(100.0, 50.0, 200.0, 70.0);
+        assert_eq!(
+            bottom_centre(visible, (150.0, 60.0), 16.0),
+            rect(125.0, 50.0, 150.0, 60.0),
+            "the margin gives way first"
+        );
+        assert_eq!(
+            bottom_centre(visible, (150.0, 60.0), 10.0),
+            rect(125.0, 50.0, 150.0, 60.0),
+            "exactly enough room"
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 100.0), 16.0),
+            visible,
+            "then the size"
+        );
+        assert_eq!(
+            bottom_centre(visible, (300.0, 40.0), 16.0),
+            rect(100.0, 64.0, 200.0, 40.0),
+            "only the side that does not fit shrinks"
+        );
+        let empty = rect(10.0, 20.0, 0.0, 0.0);
+        assert_eq!(
+            bottom_centre(empty, (300.0, 60.0), 16.0),
+            rect(10.0, 20.0, 0.0, 0.0)
+        );
+    }
+
+    /// The visible area of a 1512 × 948 display under a 24 point menu bar.
+    const SCREEN: ScreenRect = ScreenRect {
+        x: 0.0,
+        y: 24.0,
+        width: 1512.0,
+        height: 900.0,
+    };
+    const PANEL: (f64, f64) = (400.0, 40.0);
+
+    /// Side and frame of `PANEL` by `caret` on `SCREEN`, 8 points away.
+    fn by(caret: ScreenRect) -> (CaretSide, ScreenRect) {
+        let side = caret_side(caret, SCREEN, PANEL.1, 8.0);
+        (side, near_caret(caret, SCREEN, PANEL, 8.0, side))
+    }
+
+    #[test]
+    fn the_panel_goes_below_the_caret_line_from_the_carets_left_edge() {
+        assert_eq!(
+            by(rect(300.0, 400.0, 2.0, 18.0)),
+            (CaretSide::Below, rect(300.0, 426.0, 400.0, 40.0))
+        );
+        let fractional = rect(300.25, 400.5, 1.0, 17.25);
+        assert_eq!(by(fractional).1, rect(300.25, 425.75, 400.0, 40.0));
+    }
+
+    #[test]
+    fn a_caret_at_a_side_edge_keeps_the_panel_on_the_screen() {
+        assert_eq!(by(rect(0.0, 400.0, 2.0, 18.0)).1.x, 0.0, "the left edge");
+        assert_eq!(by(rect(-30.0, 400.0, 2.0, 18.0)).1.x, 0.0, "left of it");
+        assert_eq!(
+            by(rect(1112.0, 400.0, 2.0, 18.0)).1.x,
+            1112.0,
+            "exactly room on the right"
+        );
+        assert_eq!(
+            by(rect(1113.0, 400.0, 2.0, 18.0)).1.x,
+            1112.0,
+            "one point short: pushed left"
+        );
+        assert_eq!(
+            by(rect(1511.0, 400.0, 1.0, 18.0)).1.x,
+            1112.0,
+            "the right edge"
+        );
+    }
+
+    #[test]
+    fn a_caret_in_each_corner_puts_the_panel_inside_that_corner() {
+        assert_eq!(
+            by(rect(1.0, 24.0, 2.0, 18.0)),
+            (CaretSide::Below, rect(1.0, 50.0, 400.0, 40.0)),
+            "top left"
+        );
+        assert_eq!(
+            by(rect(1510.0, 24.0, 2.0, 18.0)),
+            (CaretSide::Below, rect(1112.0, 50.0, 400.0, 40.0)),
+            "top right"
+        );
+        assert_eq!(
+            by(rect(1.0, 906.0, 2.0, 18.0)),
+            (CaretSide::Above, rect(1.0, 858.0, 400.0, 40.0)),
+            "bottom left"
+        );
+        assert_eq!(
+            by(rect(1510.0, 906.0, 2.0, 18.0)),
+            (CaretSide::Above, rect(1112.0, 858.0, 400.0, 40.0)),
+            "bottom right"
+        );
+    }
+
+    #[test]
+    fn without_room_below_the_panel_goes_above_the_caret() {
+        assert_eq!(
+            by(rect(300.0, 858.0, 2.0, 18.0)),
+            (CaretSide::Below, rect(300.0, 884.0, 400.0, 40.0)),
+            "exactly room below"
+        );
+        assert_eq!(
+            by(rect(300.0, 859.0, 2.0, 18.0)),
+            (CaretSide::Above, rect(300.0, 811.0, 400.0, 40.0)),
+            "one point short"
+        );
+    }
+
+    #[test]
+    fn without_room_on_either_side_the_roomier_one_wins_and_the_panel_stays_inside() {
+        let low = rect(0.0, 0.0, 500.0, 100.0);
+        let place = |caret: ScreenRect, height: f64| {
+            let side = caret_side(caret, low, height, 8.0);
+            (side, near_caret(caret, low, (400.0, height), 8.0, side))
+        };
+        assert_eq!(
+            place(rect(10.0, 40.0, 2.0, 18.0), 40.0),
+            (CaretSide::Below, rect(10.0, 60.0, 400.0, 40.0)),
+            "34 below, 32 above: below, pushed up over the caret"
+        );
+        assert_eq!(
+            place(rect(10.0, 50.0, 2.0, 18.0), 60.0),
+            (CaretSide::Above, rect(10.0, 0.0, 400.0, 60.0)),
+            "24 below, 42 above: above, pushed down"
+        );
+        assert_eq!(
+            place(rect(10.0, 41.0, 2.0, 18.0), 60.0).0,
+            CaretSide::Below,
+            "33 each: below"
+        );
+    }
+
+    #[test]
+    fn a_panel_larger_than_the_display_fills_it() {
+        let small = rect(100.0, 50.0, 200.0, 70.0);
+        for side in [CaretSide::Below, CaretSide::Above] {
+            assert_eq!(
+                near_caret(
+                    rect(150.0, 60.0, 2.0, 18.0),
+                    small,
+                    (400.0, 100.0),
+                    8.0,
+                    side
+                ),
+                small,
+                "{side:?}"
+            );
+        }
+        assert_eq!(
+            near_caret(
+                rect(150.0, 60.0, 2.0, 18.0),
+                small,
+                (400.0, 30.0),
+                8.0,
+                CaretSide::Below
+            ),
+            rect(100.0, 86.0, 200.0, 30.0),
+            "only the side that does not fit shrinks"
+        );
+        let empty = rect(10.0, 20.0, 0.0, 0.0);
+        assert_eq!(
+            near_caret(
+                rect(10.0, 20.0, 2.0, 18.0),
+                empty,
+                PANEL,
+                8.0,
+                CaretSide::Below
+            ),
+            rect(10.0, 20.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_caret_on_a_display_left_of_and_above_the_primary_places_the_panel_there() {
+        let desk = [
+            display(1, 0.0, 0.0, 1512.0, 982.0, 2.0),
+            display(2, -1920.0, -200.0, 1920.0, 1080.0, 1.0),
+        ];
+        let caret = rect(-1000.0, 100.0, 2.0, 20.0);
+        let on = display_holding(caret, &desk).unwrap();
+        assert_eq!(on.id, DisplayId(2));
+        let side = caret_side(caret, on.visible, PANEL.1, 8.0);
+        assert_eq!(
+            (side, near_caret(caret, on.visible, PANEL, 8.0, side)),
+            (CaretSide::Below, rect(-1000.0, 128.0, 400.0, 40.0))
+        );
+        let right = rect(-10.0, -150.0, 2.0, 20.0);
+        assert_eq!(
+            near_caret(right, on.visible, PANEL, 8.0, CaretSide::Above),
+            rect(-400.0, -176.0, 400.0, 40.0),
+            "pushed left of the primary and below the menu bar"
+        );
+        assert_eq!(
+            display_holding(rect(-2500.0, 100.0, 2.0, 20.0), &desk),
+            None,
+            "off every display: none, where `display_under` gives the primary"
+        );
+        assert_eq!(display_holding(caret, &[]), None);
+    }
+
+    #[test]
+    fn a_zero_size_caret_is_a_point_and_a_negative_gap_counts_as_zero() {
+        assert_eq!(
+            by(rect(300.0, 400.0, 0.0, 0.0)),
+            (CaretSide::Below, rect(300.0, 408.0, 400.0, 40.0))
+        );
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        assert_eq!(
+            near_caret(caret, SCREEN, PANEL, -5.0, CaretSide::Below),
+            near_caret(caret, SCREEN, PANEL, 0.0, CaretSide::Below)
+        );
+        assert_eq!(caret_side(caret, SCREEN, 40.0, -5.0), CaretSide::Below);
+    }
+
+    /// The frame of a `PANEL` by `caret` in `field` on `visible`, 8 points away.
+    fn clear_of(caret: ScreenRect, field: Option<ScreenRect>, visible: ScreenRect) -> ScreenRect {
+        let clear = caret_clearance(Caret { caret, field }, visible, PANEL.1, 8.0);
+        let side = caret_side(clear, visible, PANEL.1, 8.0);
+        near_caret(clear, visible, PANEL, 8.0, side)
+    }
+
+    #[test]
+    fn the_panel_goes_below_a_one_line_field_not_over_it() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        let field = rect(280.0, 390.0, 600.0, 36.0);
+        assert_eq!(
+            clear_of(caret, Some(field), SCREEN),
+            rect(300.0, 434.0, 400.0, 40.0),
+            "top: the field's bottom 426 + 8; left edge: the caret's"
+        );
+        assert_eq!(
+            clear_of(caret, None, SCREEN),
+            rect(300.0, 426.0, 400.0, 40.0),
+            "no field: under the caret line, as before"
+        );
+    }
+
+    #[test]
+    fn below_the_field_exactly_fits_and_one_point_short_goes_above_it() {
+        // Room below: 924 - (field bottom + 8); the panel is 40 tall.
+        let fits = rect(280.0, 840.0, 600.0, 36.0);
+        assert_eq!(
+            clear_of(rect(300.0, 849.0, 2.0, 18.0), Some(fits), SCREEN),
+            rect(300.0, 884.0, 400.0, 40.0)
+        );
+        let short = rect(280.0, 841.0, 600.0, 36.0);
+        assert_eq!(
+            clear_of(rect(300.0, 850.0, 2.0, 18.0), Some(short), SCREEN),
+            rect(300.0, 793.0, 400.0, 40.0),
+            "bottom edge at the field's top 841 - 8"
+        );
+    }
+
+    #[test]
+    fn above_the_field_exactly_fits_and_without_room_either_side_the_caret_line_rule_holds() {
+        let low = rect(0.0, 0.0, 1000.0, 200.0);
+        let caret = rect(10.0, 100.0, 2.0, 18.0);
+        // Field 48..168: 40 above it after the gap, 24 below.
+        assert_eq!(
+            clear_of(caret, Some(rect(0.0, 48.0, 500.0, 120.0)), low),
+            rect(10.0, 0.0, 400.0, 40.0)
+        );
+        // Field 47..167: 39 above, 25 below: neither fits.
+        assert_eq!(
+            clear_of(caret, Some(rect(0.0, 47.0, 500.0, 120.0)), low),
+            clear_of(caret, None, low),
+        );
+        assert_eq!(clear_of(caret, None, low), rect(10.0, 126.0, 400.0, 40.0));
+    }
+
+    #[test]
+    fn a_field_up_to_the_height_limit_is_cleared_and_a_taller_editor_only_at_the_caret_line() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        let field = |height| Some(rect(280.0, 300.0, 600.0, height));
+        assert_eq!(
+            clear_of(caret, field(MAX_FIELD_HEIGHT), SCREEN),
+            rect(300.0, 468.0, 400.0, 40.0),
+            "exactly the limit: below the whole field"
+        );
+        assert_eq!(
+            clear_of(caret, field(MAX_FIELD_HEIGHT + 0.5), SCREEN),
+            rect(300.0, 426.0, 400.0, 40.0),
+            "an editor: under the caret line"
+        );
+    }
+
+    #[test]
+    fn a_field_away_from_the_caret_or_absurd_is_ignored() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        let line = clear_of(caret, None, SCREEN);
+        for field in [
+            rect(280.0, 600.0, 600.0, 36.0),
+            rect(400.0, 390.0, 600.0, 36.0),
+            rect(5000.0, 390.0, 600.0, 36.0),
+            rect(280.0, 390.0, 0.0, 36.0),
+            rect(280.0, 390.0, 600.0, 0.0),
+            rect(280.0, 426.0, 600.0, -36.0),
+            rect(280.0, 390.0, -600.0, 36.0),
+            rect(f64::NAN, 390.0, 600.0, 36.0),
+            rect(280.0, 390.0, f64::INFINITY, 36.0),
+        ] {
+            assert_eq!(clear_of(caret, Some(field), SCREEN), line, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_touching_the_caret_counts_and_the_caret_stays_clear_too() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        assert_eq!(
+            clear_of(caret, Some(rect(280.0, 364.0, 600.0, 36.0)), SCREEN),
+            rect(300.0, 426.0, 400.0, 40.0),
+            "a field ending where the caret starts: below both"
+        );
+        assert_eq!(
+            clear_of(caret, Some(rect(302.0, 390.0, 600.0, 36.0)), SCREEN),
+            rect(300.0, 434.0, 400.0, 40.0),
+            "a field starting at the caret's right edge"
+        );
+    }
+
+    #[test]
+    fn a_field_wider_than_the_display_or_a_caret_at_its_right_edge_keeps_the_panel_on_it() {
+        let field = rect(-100.0, 390.0, 3000.0, 36.0);
+        assert_eq!(
+            clear_of(rect(300.0, 400.0, 2.0, 18.0), Some(field), SCREEN),
+            rect(300.0, 434.0, 400.0, 40.0)
+        );
+        assert_eq!(
+            clear_of(
+                rect(1510.0, 400.0, 2.0, 18.0),
+                Some(rect(1000.0, 390.0, 512.0, 36.0)),
+                SCREEN
+            ),
+            rect(1112.0, 434.0, 400.0, 40.0)
+        );
+    }
+
+    #[test]
+    fn a_field_at_the_bottom_of_a_display_left_of_and_above_the_primary_puts_the_panel_above() {
+        let visible = rect(-1920.0, -200.0, 1920.0, 1040.0);
+        let caret = rect(-1000.0, 800.0, 2.0, 18.0);
+        let field = rect(-1200.0, 790.0, 500.0, 36.0);
+        assert_eq!(
+            clear_of(caret, Some(field), visible),
+            rect(-1000.0, 742.0, 400.0, 40.0),
+            "6 below the field, so above it: bottom edge at 790 - 8"
+        );
+    }
+
+    #[test]
+    fn a_growing_panel_keeps_the_edge_toward_the_caret_until_the_screen_ends() {
+        let caret = rect(300.0, 400.0, 2.0, 18.0);
+        let grown = |side| {
+            (
+                near_caret(caret, SCREEN, PANEL, 8.0, side),
+                near_caret(caret, SCREEN, (400.0, 140.0), 8.0, side),
+            )
+        };
+        let (short, tall) = grown(CaretSide::Below);
+        assert_eq!(
+            (short.y, short.x),
+            (tall.y, tall.x),
+            "below: the top edge stays"
+        );
+        let (short, tall) = grown(CaretSide::Above);
+        assert_eq!(
+            (short.y + short.height, short.x),
+            (tall.y + tall.height, tall.x),
+            "above: the bottom edge stays"
+        );
+        let low = rect(300.0, 800.0, 2.0, 18.0);
+        assert_eq!(caret_side(low, SCREEN, 40.0, 8.0), CaretSide::Below);
+        assert_eq!(
+            near_caret(low, SCREEN, (400.0, 140.0), 8.0, CaretSide::Below),
+            rect(300.0, 784.0, 400.0, 140.0),
+            "grown past the bottom: pushed up"
+        );
+        let high = rect(300.0, 60.0, 2.0, 18.0);
+        assert_eq!(
+            near_caret(high, SCREEN, (400.0, 140.0), 8.0, CaretSide::Above).y,
+            24.0,
+            "grown past the top: pushed down"
+        );
+    }
+
+    #[test]
+    fn only_a_line_tall_rect_away_from_the_origin_is_a_caret() {
+        assert!(caret_known(rect(300.0, 400.0, 2.0, 18.0)));
+        assert!(caret_known(rect(300.0, 400.0, 0.0, 18.0)), "no width");
+        assert!(
+            caret_known(rect(-1000.0, -150.0, 1.0, 20.0)),
+            "left of and above the primary"
+        );
+        assert!(caret_known(rect(0.0, 400.0, 1.0, 18.0)), "on the left edge");
+        assert!(caret_known(rect(300.0, 400.0, 1.0, MAX_CARET_HEIGHT)));
+        assert!(!caret_known(rect(
+            300.0,
+            400.0,
+            1.0,
+            MAX_CARET_HEIGHT + 1.0
+        )));
+        assert!(
+            !caret_known(rect(0.0, 0.0, 0.0, 0.0)),
+            "the empty rect of an Electron app"
+        );
+        assert!(!caret_known(rect(0.0, 0.0, 1.0, 18.0)), "at the origin");
+        assert!(!caret_known(rect(300.0, 400.0, 2.0, 0.0)), "no height");
+        assert!(!caret_known(rect(300.0, 400.0, -2.0, 18.0)));
+        assert!(!caret_known(rect(300.0, 400.0, 2.0, -18.0)));
+        assert!(!caret_known(rect(f64::NAN, 400.0, 2.0, 18.0)));
+        assert!(!caret_known(rect(300.0, f64::INFINITY, 2.0, 18.0)));
+    }
 
     fn display(id: u64, x: f64, y: f64, width: f64, height: f64, scale: f64) -> Display {
         let frame = ScreenRect {

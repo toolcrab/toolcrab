@@ -2,17 +2,21 @@
 //! hotkey (`[general] hotkey`) toggles the popover on the section shown last, a feature's
 //! hotkey (`FeatureUi::hotkey`) on its section, the island's hotkey opens the island. All
 //! hotkeys are registered at once (`register_hotkeys`): those of what this session can run,
-//! then "open". Their handle and latest status live in `toolcrab_ui::hotkeys`.
+//! then "open"; again after a change of one (`rebind_hotkeys`). Their handle, texts and latest
+//! status live in `toolcrab_ui::hotkeys`. The icon shows the first feature's mark
+//! (`FeatureUi::tray_mark`).
+
+use std::rc::Rc;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{App, Global};
+use gpui::{App, Global, Subscription};
 use serde_json::json;
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::{
     Capability, Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeysState, HotkeysStatus,
-    ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMenuItem,
+    ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::t;
@@ -42,7 +46,7 @@ const MENU_QUIT: &str = "quit";
 /// `[general] hotkey` for the settings registry; read at start. The default is the OS's
 /// (`OsWords::open_hotkey`).
 pub fn setting() -> SettingSpec {
-    SettingSpec::new(
+    toolcrab_ui::hotkeys::when_applied(SettingSpec::new(
         SECTION,
         KEY,
         "Hotkey",
@@ -55,8 +59,7 @@ pub fn setting() -> SettingSpec {
              such as \"ctrl+opt+cmd+t\"; empty for none."
         ),
     )
-    .page("General")
-    .restart("after Toolcrab restarts")
+    .page("General"))
 }
 
 /// `[general] hotkey`; missing or not text, the OS's default.
@@ -126,7 +129,7 @@ fn open_key(status: Option<&HotkeysStatus>, configured: &str) -> Option<String> 
 /// "open" hotkey as it works now.
 pub fn retitle(cx: &App) {
     if let Some(tray) = cx.try_global::<TrayIcon>()
-        && let Err(error) = tray.0.retitle(&this_tray_menu(cx))
+        && let Err(error) = tray.tray.retitle(&this_tray_menu(cx))
     {
         eprintln!("toolcrab: {error:#}");
     }
@@ -134,46 +137,15 @@ pub fn retitle(cx: &App) {
 
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
 /// starts a foreground task that toggles the popover on a left click or the "open" hotkey
-/// (last section shown) or a feature's hotkey press (its section). A tray that cannot be
-/// created is reported in one line and the app runs with its main window.
+/// (last section shown) or a feature's hotkey press (its section, unless the feature handles
+/// the press itself: `FeatureUi::hotkey_action`). A tray that cannot be created is reported in
+/// one line and the app runs with its main window.
 pub fn start(cx: &mut App) {
     // The tray and hotkey callbacks run inside OS event handling (or the tray's own thread),
     // where GPUI's `cx` is not available, so they travel to a GPUI task through a channel.
     let (sender, mut events) = mpsc::unbounded::<AppEvent>();
-    let texts = hotkey_set(
-        open_hotkey(settings::get(cx)),
-        island::island_settings(cx).hotkey,
-        cx.global::<UiRegistry>()
-            .iter()
-            .filter_map(|ui| ui.hotkey(cx).map(|text| (ui.id(), text)))
-            .collect(),
-        |id| toolcrab_platform::capabilities().offers(crate::features::needs(id)),
-    );
-    let duplicates = duplicates(&texts);
-    for (id, text) in &texts {
-        let duplicate = duplicates.contains(id);
-        if duplicate {
-            eprintln!("toolcrab: no {id} hotkey `{text}`: another Toolcrab hotkey has it");
-        }
-        let problem = duplicate.then_some(toolcrab_ui::hotkeys::HotkeyProblem::Duplicate);
-        toolcrab_ui::hotkeys::set_problem(cx, id, text, problem);
-    }
-    if toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys)) {
-        let hotkey_sender = sender.clone();
-        let hotkeys = toolcrab_platform::register_hotkeys(
-            crate::APP_ID,
-            texts
-                .iter()
-                .map(|(id, text)| request(id, if duplicates.contains(id) { "" } else { text }))
-                .collect(),
-            Box::new(move |event| {
-                let _ = hotkey_sender.unbounded_send(AppEvent::Hotkeys(event));
-            }),
-        );
-        let status = hotkeys.status();
-        report(None, &status, &texts, cx);
-        toolcrab_ui::hotkeys::set_registered(cx, hotkeys, status);
-    }
+    cx.set_global(HotkeyEvents(sender.clone()));
+    bind_hotkeys(cx);
     // Without a tray the app runs with its main window (which every start opens) and hotkeys.
     if toolcrab_platform::capabilities().tray.usable() {
         let tray_sender = sender.clone();
@@ -184,7 +156,14 @@ pub fn start(cx: &mut App) {
             }),
         );
         match created {
-            Ok(tray) => cx.set_global(TrayIcon(tray)),
+            Ok(tray) => {
+                cx.set_global(TrayIcon {
+                    tray,
+                    mark: None,
+                    _follow: Vec::new(),
+                });
+                follow_marks(cx);
+            }
             Err(error) => eprintln!("toolcrab: no tray icon: {error:#}"),
         }
     }
@@ -207,6 +186,7 @@ pub fn start(cx: &mut App) {
                 AppEvent::Hotkeys(HotkeyEvent::Changed(status)) => {
                     cx.update(|cx| {
                         let previous = toolcrab_ui::hotkeys::status(cx).cloned();
+                        let texts = toolcrab_ui::hotkeys::bound(cx).to_vec();
                         report(previous.as_ref(), &status, &texts, cx);
                         toolcrab_ui::hotkeys::set_status(cx, status);
                         retitle(cx);
@@ -227,6 +207,9 @@ pub fn start(cx: &mut App) {
                     (cx.update(|cx| tray_anchor(cx)), None)
                 }
                 AppEvent::Hotkeys(HotkeyEvent::Pressed(section)) => {
+                    if cx.update(|cx| feature_hotkey(section, cx)) {
+                        continue;
+                    }
                     (cx.update(|cx| tray_anchor(cx)), Some(section))
                 }
             };
@@ -234,6 +217,71 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Where the hotkeys report their events, for each registration.
+struct HotkeyEvents(mpsc::UnboundedSender<AppEvent>);
+
+impl Global for HotkeyEvents {}
+
+/// Registers the app's hotkeys again as the settings give them now, after a change of a
+/// hotkey setting (`Host::rebind_hotkeys`). Where the desktop assigns the keys, only at start:
+/// a new desktop session would ask the user again.
+pub fn rebind_hotkeys(cx: &mut App) {
+    if toolcrab_ui::i18n::words().desktop_assigns_hotkeys || !cx.has_global::<HotkeyEvents>() {
+        return;
+    }
+    bind_hotkeys(cx);
+    retitle(cx);
+}
+
+/// Registers the hotkeys the settings give, in place of those registered before, and records
+/// for each one what kept it from registering: a duplicate at once, a taken one by the status.
+fn bind_hotkeys(cx: &mut App) {
+    let texts = hotkey_set(
+        open_hotkey(settings::get(cx)),
+        island::island_settings(cx).hotkey,
+        cx.global::<UiRegistry>()
+            .iter()
+            .filter_map(|ui| ui.hotkey(cx).map(|text| (ui.id(), text)))
+            .collect(),
+        |id| toolcrab_platform::capabilities().offers(crate::features::needs(id)),
+    );
+    let duplicates = duplicates(&texts);
+    for (id, text) in &texts {
+        let duplicate = duplicates.contains(id);
+        if duplicate {
+            eprintln!("toolcrab: no {id} hotkey `{text}`: another Toolcrab hotkey has it");
+        }
+        let problem = duplicate.then_some(toolcrab_ui::hotkeys::HotkeyProblem::Duplicate);
+        toolcrab_ui::hotkeys::set_problem(cx, id, text, problem);
+    }
+    toolcrab_ui::hotkeys::set_bound(cx, texts.clone());
+    if !toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys)) {
+        return;
+    }
+    let previous = toolcrab_ui::hotkeys::status(cx).cloned();
+    // The OS refuses a combination still registered, even by this app: the old keys go first.
+    toolcrab_ui::hotkeys::unregister(cx);
+    let sender = cx.global::<HotkeyEvents>().0.clone();
+    let hotkeys = toolcrab_platform::register_hotkeys(
+        crate::APP_ID,
+        requests(&texts, &duplicates),
+        Box::new(move |event| {
+            let _ = sender.unbounded_send(AppEvent::Hotkeys(event));
+        }),
+    );
+    let status = hotkeys.status();
+    report(previous.as_ref(), &status, &texts, cx);
+    toolcrab_ui::hotkeys::set_registered(cx, hotkeys, status);
+}
+
+/// The requests for `texts`, a duplicate asking for no key.
+fn requests(texts: &[(&'static str, String)], duplicates: &[&'static str]) -> Vec<HotkeyRequest> {
+    texts
+        .iter()
+        .map(|(id, text)| request(id, if duplicates.contains(id) { "" } else { text }))
+        .collect()
 }
 
 /// Where a popover opened by `click` goes under: the icon's frame, else the reported point
@@ -246,15 +294,61 @@ fn click_frame(click: TrayClick) -> Option<ScreenRect> {
     })
 }
 
-/// The tray icon, for placing the popover under it without a click.
-struct TrayIcon(Box<dyn toolcrab_platform::Tray>);
+/// Lets the feature of hotkey `id` handle its press (`FeatureUi::hotkey_action`); `false` when
+/// it did not, or no feature has that id.
+fn feature_hotkey(id: &str, cx: &mut App) -> bool {
+    let ui = cx.global::<UiRegistry>().get(id).cloned();
+    ui.is_some_and(|ui| ui.hotkey_action(cx))
+}
+
+/// The tray icon, for placing the popover under it without a click, with the mark it shows.
+struct TrayIcon {
+    tray: Box<dyn toolcrab_platform::Tray>,
+    mark: Option<TrayMark>,
+    /// Re-reads the mark when a feature's may have changed (`follow_marks`).
+    _follow: Vec<Subscription>,
+}
 
 impl Global for TrayIcon {}
+
+/// Shows the features' mark now (`shown_mark`) on the tray icon, when it changed; nothing
+/// without a tray.
+fn update_mark(cx: &mut App) {
+    let Some(shown) = cx.try_global::<TrayIcon>().map(|tray| tray.mark) else {
+        return;
+    };
+    let uis = cx.global::<UiRegistry>().clone();
+    let mark = shown_mark(uis.iter().map(|ui| ui.tray_mark(cx)));
+    if mark != shown {
+        let tray = cx.global_mut::<TrayIcon>();
+        tray.mark = mark;
+        tray.tray.set_mark(mark);
+    }
+}
+
+/// Updates the tray mark now and on every feature's `observe_quick` change.
+fn follow_marks(cx: &mut App) {
+    let uis = cx.global::<UiRegistry>().clone();
+    let follow = uis
+        .iter()
+        .filter_map(|ui| ui.observe_quick(Rc::new(update_mark), cx))
+        .collect();
+    if cx.has_global::<TrayIcon>() {
+        cx.global_mut::<TrayIcon>()._follow = follow;
+    }
+    update_mark(cx);
+}
+
+/// The mark the tray icon shows: the first of `marks`, the features' in registration order.
+fn shown_mark<T>(marks: impl IntoIterator<Item = Option<T>>) -> Option<T> {
+    marks.into_iter().flatten().next()
+}
 
 /// The tray icon's frame, for placing a popover opened without a click under it; `None` with
 /// the icon hidden (full menu bar), no tray, or a system that gives no position.
 pub fn tray_anchor(cx: &App) -> Option<ScreenRect> {
-    cx.try_global::<TrayIcon>().and_then(|tray| tray.0.anchor())
+    cx.try_global::<TrayIcon>()
+        .and_then(|tray| tray.tray.anchor())
 }
 
 /// The app's hotkeys with the texts the settings give: the island's and each feature's that has
@@ -364,7 +458,8 @@ fn state_problem(state: &HotkeysState) -> Option<String> {
         HotkeysState::Pending | HotkeysState::Ready => None,
         HotkeysState::Cancelled => Some("the desktop's shortcut dialog was dismissed".into()),
         HotkeysState::DesktopFileMissing => Some(format!(
-            "the desktop binds keys only for an installed {}.desktop",
+            "the desktop binds keys only for apps in its apps menu ({}.desktop); \
+             \"Set up…\" at a hotkey in Settings adds Toolcrab there",
             crate::APP_ID
         )),
         HotkeysState::Unsupported => Some("the desktop offers no global shortcuts".into()),
@@ -543,6 +638,35 @@ mod tests {
     }
 
     #[test]
+    fn the_same_double_tap_on_two_owners_is_a_duplicate_and_other_ones_are_not() {
+        assert_eq!(
+            duplicates(&texts(&[
+                (ISLAND, "opt+opt"),
+                ("dictation", "alt+option"),
+                ("clipboard", "ctrl+ctrl"),
+                (OPEN, "opt+space"),
+            ])),
+            ["dictation"],
+            "Option twice however written; Control twice and Option+Space differ"
+        );
+        assert!(
+            duplicates(&texts(&[
+                (ISLAND, "opt+opt"),
+                ("dictation", "shift+shift"),
+                ("clipboard", "cmd+cmd"),
+                (OPEN, "opt+ctrl"),
+            ]))
+            .is_empty()
+        );
+        let requests = requests(
+            &texts(&[(ISLAND, "ctrl+ctrl"), ("dictation", "ctrl+ctrl")]),
+            &["dictation"],
+        );
+        assert!(requests[0].preferred.is_some());
+        assert_eq!(requests[1].preferred, None, "the duplicate asks for no key");
+    }
+
+    #[test]
     fn a_combination_an_earlier_hotkey_has_is_a_duplicate_however_it_is_written() {
         assert_eq!(
             duplicates(&texts(&[
@@ -594,6 +718,122 @@ mod tests {
             [] as [&str; 0],
             "different modifiers differ"
         );
+    }
+
+    fn requested(texts: &[(&'static str, String)]) -> Vec<HotkeyRequest> {
+        requests(texts, &duplicates(texts))
+    }
+
+    #[test]
+    fn a_changed_hotkey_setting_changes_only_its_own_request() {
+        let before = texts(&[
+            (ISLAND, "ctrl+opt+cmd+i"),
+            ("clipboard", "ctrl+opt+cmd+v"),
+            ("dictation", "ctrl+opt+cmd+d"),
+            (OPEN, ""),
+        ]);
+        let mut after = before.clone();
+        after[2].1 = "ctrl+opt+d".into();
+        let (old, new) = (requested(&before), requested(&after));
+        assert_eq!(old.len(), 4);
+        for (old, new) in old.iter().zip(&new) {
+            assert_eq!(old.id, new.id, "the same order");
+            if new.id == "dictation" {
+                assert_eq!(new.preferred, Hotkey::parse("ctrl+opt+d").unwrap());
+            } else {
+                assert_eq!(old, new, "{}", new.id);
+            }
+        }
+        after[3].1 = "f6".into();
+        let opened = requested(&after);
+        assert_eq!(
+            opened[3].preferred,
+            Hotkey::parse("f6").unwrap(),
+            "the last one"
+        );
+        assert_eq!(opened[..3], new[..3]);
+    }
+
+    #[test]
+    fn a_cleared_hotkey_asks_for_no_key_or_leaves_the_set() {
+        let cleared = hotkey_set(
+            String::new(),
+            "ctrl+opt+cmd+i".into(),
+            vec![("clipboard", String::new())],
+            |_| true,
+        );
+        let requests = requested(&cleared);
+        let ids: Vec<_> = requests.iter().map(|request| request.id).collect();
+        assert_eq!(
+            ids,
+            [ISLAND, "clipboard", OPEN],
+            "a feature without a hotkey (dictation's empty text) is not in the set"
+        );
+        assert!(requests[0].preferred.is_some());
+        assert_eq!(requests[1].preferred, None, "an empty text: no key");
+        assert_eq!(requests[2].preferred, None);
+        assert!(
+            requested(&texts(&[(ISLAND, "  "), (OPEN, "")]))
+                .iter()
+                .all(|request| request.preferred.is_none()),
+            "everything cleared registers nothing"
+        );
+    }
+
+    #[test]
+    fn a_recorded_duplicate_keeps_the_start_rule_the_earlier_hotkey_keeps_it() {
+        let clash = texts(&[
+            (ISLAND, ""),
+            ("clipboard", "ctrl+opt+cmd+v"),
+            ("dictation", "cmd+ctrl+opt+V"),
+            (OPEN, "ctrl+opt+cmd+v"),
+        ]);
+        assert_eq!(duplicates(&clash), ["dictation", OPEN]);
+        let requests = requested(&clash);
+        assert_eq!(
+            requests[1].preferred,
+            Hotkey::parse("ctrl+opt+cmd+v").unwrap(),
+            "the first keeps it"
+        );
+        assert_eq!(requests[2].preferred, None, "a later one asks for none");
+        assert_eq!(requests[3].preferred, None);
+        let mut moved = clash.clone();
+        moved[1].1 = "ctrl+opt+cmd+c".into();
+        assert_eq!(
+            duplicates(&moved),
+            [OPEN],
+            "the first free one wins it next"
+        );
+        assert_eq!(
+            requested(&moved)[2].preferred,
+            Hotkey::parse("ctrl+opt+cmd+v").unwrap()
+        );
+    }
+
+    #[test]
+    fn each_hotkey_owner_names_a_text_setting_that_applies_at_once() {
+        let registry = crate::settings_commands::tests::registry();
+        let owners: Vec<_> = toolcrab_ui::hotkeys::SETTINGS
+            .iter()
+            .map(|(owner, _)| *owner)
+            .collect();
+        assert_eq!(owners, [OPEN, ISLAND, "clipboard", "dictation"]);
+        for (owner, name) in toolcrab_ui::hotkeys::SETTINGS {
+            let spec = toolcrab_core::setting::find(&registry, name)
+                .unwrap_or_else(|error| panic!("{owner}: {error}"));
+            assert_eq!(spec.key, KEY, "{name}");
+            assert!(matches!(spec.kind, Kind::Text { check: Some(_) }), "{name}");
+            let restart = toolcrab_ui::i18n::words()
+                .desktop_assigns_hotkeys
+                .then_some("after Toolcrab restarts");
+            assert_eq!(spec.restart, restart, "{name}");
+        }
+        for id in ["clipboard", "dictation"] {
+            assert!(
+                crate::features::uis().get(id).is_some(),
+                "{id} is a feature"
+            );
+        }
     }
 
     #[test]
@@ -686,6 +926,37 @@ mod tests {
         );
         let ready = status(HotkeysState::Ready, HotkeyBinding::Active { shown: None });
         assert!(new_problems(Some(&taken), &ready, &texts).is_empty());
+    }
+
+    #[test]
+    fn the_tray_shows_the_first_mark_in_registration_order() {
+        assert_eq!(
+            shown_mark(Vec::<Option<TrayMark>>::new()),
+            None,
+            "no features"
+        );
+        assert_eq!(
+            shown_mark([None::<TrayMark>, None, None]),
+            None,
+            "none wants one"
+        );
+        assert_eq!(
+            shown_mark([None, Some(TrayMark::Recording)]),
+            Some(TrayMark::Recording),
+            "the last one alone"
+        );
+        assert_eq!(
+            shown_mark([Some(TrayMark::Recording), None]),
+            Some(TrayMark::Recording),
+            "the first one alone"
+        );
+        assert_eq!(
+            shown_mark([None, Some(2), None, Some(1)]),
+            Some(2),
+            "the earlier wins"
+        );
+        assert_eq!(shown_mark([Some(1), Some(2)]), Some(1));
+        assert_eq!(shown_mark([Some(2), Some(1)]), Some(2), "order, not value");
     }
 
     #[test]

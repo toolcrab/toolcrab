@@ -19,11 +19,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install the system libraries GPUI links against
+      - name: Install the system libraries GPUI, cpal (ALSA) and whisper.cpp (cmake, libclang) build against
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
+            cmake \
+            libclang-dev \
+            libasound2-dev \
             libfontconfig-dev \
             libfreetype6-dev \
             libwayland-dev \

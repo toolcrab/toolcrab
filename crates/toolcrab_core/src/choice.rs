@@ -59,6 +59,42 @@ pub fn toggled(configured: Option<&[String]>, default: &[&str], id: &str, on: bo
     list
 }
 
+/// A saved list after the `defaults` it was not offered yet are added once, and the new record
+/// of the offered ids (`offered` plus `defaults`). Each default in neither `offered` nor
+/// `saved` goes before the first saved id that comes after it in `order`, else at the end.
+/// `saved` is `None` when the key is absent (the defaults apply): nothing is added. An id
+/// removed after it was offered stays removed; unknown ids stay where they are.
+pub fn with_new_defaults(
+    saved: Option<&[String]>,
+    offered: &[String],
+    defaults: &[&str],
+    order: &[&str],
+) -> (Option<Vec<String>>, Vec<String>) {
+    let place = |id: &str| order.iter().position(|ordered| *ordered == id);
+    let mut list = saved.map(<[String]>::to_vec);
+    let mut record = offered.to_vec();
+    for id in defaults {
+        if record.iter().any(|known| known == id) {
+            continue;
+        }
+        record.push(id.to_string());
+        let Some(list) = list
+            .as_mut()
+            .filter(|list| !list.iter().any(|saved| saved == id))
+        else {
+            continue;
+        };
+        let at = place(id)
+            .and_then(|rank| {
+                list.iter()
+                    .position(|saved| place(saved).is_some_and(|other| other > rank))
+            })
+            .unwrap_or(list.len());
+        list.insert(at, id.to_string());
+    }
+    (list, record)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +157,87 @@ mod tests {
             "unknown and repeated ids dropped, missing appended"
         );
         assert_eq!(ordered(Some(&ids(&["a"])), &[]), Vec::<&str>::new());
+    }
+
+    const ORDER: &[&str] = &["a", "b", "new", "c", "d"];
+
+    #[test]
+    fn a_new_default_is_added_once_at_its_place_in_the_order() {
+        let saved = ids(&["a", "c", "d"]);
+        let (list, record) =
+            with_new_defaults(Some(&saved), &ids(&["a", "c"]), &["a", "new", "c"], ORDER);
+        assert_eq!(
+            list,
+            Some(ids(&["a", "new", "c", "d"])),
+            "before c, the first saved after it"
+        );
+        assert_eq!(record, ids(&["a", "c", "new"]));
+        let (again, same) = with_new_defaults(list.as_deref(), &record, &["a", "new", "c"], ORDER);
+        assert_eq!(again, list, "the second load adds nothing");
+        assert_eq!(same, record);
+        let removed = ids(&["a", "c", "d"]);
+        let (kept, _) = with_new_defaults(Some(&removed), &record, &["a", "new", "c"], ORDER);
+        assert_eq!(kept, Some(removed), "removed after the add: stays removed");
+    }
+
+    #[test]
+    fn where_a_new_default_goes() {
+        let add = |saved: &[&str]| {
+            with_new_defaults(Some(&ids(saved)), &[], &["new"], ORDER)
+                .0
+                .unwrap()
+        };
+        assert_eq!(
+            add(&["a", "b"]),
+            ids(&["a", "b", "new"]),
+            "all before it: the end"
+        );
+        assert_eq!(
+            add(&["d", "c"]),
+            ids(&["new", "d", "c"]),
+            "all after it: the start"
+        );
+        assert_eq!(
+            add(&["x", "c"]),
+            ids(&["x", "new", "c"]),
+            "an unknown id has no place"
+        );
+        assert_eq!(add(&["x"]), ids(&["x", "new"]));
+        assert_eq!(
+            with_new_defaults(Some(&ids(&["c"])), &[], &["y"], ORDER).0,
+            Some(ids(&["c", "y"])),
+            "a default outside the order: the end"
+        );
+    }
+
+    #[test]
+    fn a_default_already_saved_or_offered_is_not_added_again() {
+        let saved = ids(&["new", "a"]);
+        let (list, record) = with_new_defaults(Some(&saved), &[], &["new"], ORDER);
+        assert_eq!(list, Some(saved), "not duplicated");
+        assert_eq!(record, ids(&["new"]));
+        let (empty, record) = with_new_defaults(Some(&[]), &ids(&["new"]), &["new"], ORDER);
+        assert_eq!(empty, Some(Vec::new()), "everything removed: stays empty");
+        assert_eq!(record, ids(&["new"]));
+        let (doubled, record) = with_new_defaults(Some(&[]), &[], &["new", "new"], ORDER);
+        assert_eq!(doubled, Some(ids(&["new"])), "a doubled default once");
+        assert_eq!(record, ids(&["new"]));
+    }
+
+    #[test]
+    fn an_absent_list_keeps_its_defaults_and_only_the_record_grows() {
+        let (list, record) = with_new_defaults(None, &ids(&["a", "gone"]), &["a", "new"], ORDER);
+        assert_eq!(list, None);
+        assert_eq!(
+            record,
+            ids(&["a", "gone", "new"]),
+            "an old entry stays recorded"
+        );
+        let (list, record) = with_new_defaults(Some(&ids(&["a"])), &[], &[], ORDER);
+        assert_eq!(
+            (list, record),
+            (Some(ids(&["a"])), Vec::new()),
+            "no defaults"
+        );
     }
 }

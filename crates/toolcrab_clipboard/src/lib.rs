@@ -139,7 +139,7 @@ pub fn settings() -> Vec<SettingSpec> {
         SettingSpec::new("clipboard", key, label, kind, default, description).page("Clipboard")
     };
     vec![
-        spec(
+        toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
             "Global hotkey",
             Kind::Text {
@@ -149,8 +149,7 @@ pub fn settings() -> Vec<SettingSpec> {
             toolcrab_ui::hotkey_setting_description!(
                 "Opens the clipboard from any app, such as \"ctrl+opt+cmd+v\"; empty for none."
             ),
-        )
-        .restart("after Toolcrab restarts"),
+        )),
         spec(
             "paste_on_select",
             "Paste into the active app after choosing an entry",

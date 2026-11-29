@@ -21,6 +21,7 @@ mod language;
 mod login_item;
 mod main_window;
 mod mcp;
+mod panel_commands;
 mod poll;
 mod popover;
 mod quick;

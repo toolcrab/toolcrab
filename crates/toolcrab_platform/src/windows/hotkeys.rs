@@ -1,22 +1,34 @@
 //! System-wide hotkeys through `RegisterHotKey` on the `toolcrab-hotkeys` thread: registered
 //! for the thread (no window), so `WM_HOTKEY` arrives in its message queue and `on_event` runs
-//! there. Dropping the handle quits the thread, which unregisters every key.
+//! there. A double tap (`Key::Twice`) is watched by a low-level keyboard hook on the same
+//! thread, installed only while one is asked for. Dropping the handle quits the thread, which
+//! unregisters every key and removes the hook.
 
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
-use ::windows::Win32::Foundation::{LPARAM, WPARAM};
+use ::windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::System::Threading::GetCurrentThreadId;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
+    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP, MSG,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_APP, WM_HOTKEY, WM_QUIT,
 };
+use anyhow::Context;
 
 use super::keys;
 use crate::hotkey::bind_each;
-use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus};
+use crate::{DoubleTap, HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Key};
+
+/// A key event the hook passes on to the thread's loop: `wParam` is the virtual key with
+/// `UP_BIT` for a release, `lParam` the event's time in milliseconds.
+const WM_TAP_KEY: u32 = WM_APP + 1;
+const UP_BIT: usize = 1 << 16;
 
 pub(crate) fn register_hotkeys(
     requests: Vec<HotkeyRequest>,
@@ -74,6 +86,34 @@ impl Drop for WindowsHotkeys {
     }
 }
 
+/// The keyboard hook: posts each key event a person typed (not an injected one, such as
+/// Toolcrab's own paste) to this thread and passes it on unchanged.
+unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for `HC_ACTION` a low-level keyboard hook's `lparam` points to the event.
+        let event = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if !event.flags.contains(LLKHF_INJECTED) {
+            let up = if event.flags.contains(LLKHF_UP) {
+                UP_BIT
+            } else {
+                0
+            };
+            let key = WPARAM((event.vkCode as usize & 0xFFFF) | up);
+            // SAFETY: plain values to this thread's own queue; a full queue only drops it.
+            let _ = unsafe {
+                PostThreadMessageW(
+                    GetCurrentThreadId(),
+                    WM_TAP_KEY,
+                    key,
+                    LPARAM(event.time as isize),
+                )
+            };
+        }
+    }
+    // SAFETY: the event this hook was given, passed on as it came.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
 /// The hotkey thread: registers the keys, reports its id and the status through `started`,
 /// then reports each press until `WM_QUIT`, and unregisters them.
 fn run(
@@ -88,32 +128,72 @@ fn run(
     // SAFETY: takes nothing, returns this thread's id.
     let thread_id = unsafe { GetCurrentThreadId() };
     let mut next_id = 0;
+    let mut taps: Vec<(DoubleTap, &'static str)> = Vec::new();
+    let mut hook: Option<HHOOK> = None;
     let (registered, status) = bind_each(requests, |name, hotkey| {
+        if let Key::Twice(key) = hotkey.key {
+            if hook.is_none() {
+                // SAFETY: `on_key` stays valid for the process; the hook runs on this thread,
+                // which pumps messages, and is removed below before the thread ends.
+                let installed = unsafe {
+                    SetWindowsHookExW(
+                        WH_KEYBOARD_LL,
+                        Some(on_key),
+                        GetModuleHandleW(None).ok().map(Into::into),
+                        0,
+                    )
+                };
+                hook = Some(installed.context("cannot watch the keyboard for a double tap")?);
+            }
+            taps.push((DoubleTap::new(key), name));
+            return Ok(None);
+        }
         let (modifiers, key) = keys::hotkey_code(hotkey)?;
         next_id += 1;
         // SAFETY: plain values; without a window the key belongs to this thread.
         unsafe { RegisterHotKey(None, next_id, HOT_KEY_MODIFIERS(modifiers), key) }
             .map_err(|error| keys::register_error(keys::win32_code(error.code().0)))?;
-        Ok((next_id, name))
+        Ok(Some((next_id, name)))
     });
+    let registered: Vec<(i32, &'static str)> = registered.into_iter().flatten().collect();
     let _ = started.send((thread_id, status));
 
     // SAFETY: `message` is a live MSG; the loop ends on WM_QUIT (0) or an error (-1).
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
-        if message.message != WM_HOTKEY {
-            continue;
+        let mut pressed = Vec::new();
+        match message.message {
+            WM_HOTKEY => pressed.extend(
+                registered
+                    .iter()
+                    .filter(|(id, _)| *id as usize == message.wParam.0)
+                    .map(|(_, name)| *name),
+            ),
+            WM_TAP_KEY => {
+                let key = (message.wParam.0 & 0xFFFF) as u16;
+                let at = Duration::from_millis(message.lParam.0 as u64);
+                if let Some(input) = keys::tap_input(key, message.wParam.0 & UP_BIT != 0) {
+                    for (tap, name) in &mut taps {
+                        if tap.feed(input, at) {
+                            pressed.push(*name);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
-        let pressed = registered
-            .iter()
-            .find(|(id, _)| *id as usize == message.wParam.0);
-        if let Some(&(_, name)) = pressed
-            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for name in pressed {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 on_event(HotkeyEvent::Pressed(name))
             }))
             .is_err()
-        {
-            eprintln!("toolcrab: hotkey handler panicked");
+            {
+                eprintln!("toolcrab: hotkey handler panicked");
+            }
         }
+    }
+    if let Some(hook) = hook {
+        // SAFETY: the hook was installed on this thread and is removed once.
+        let _ = unsafe { UnhookWindowsHookEx(hook) };
     }
     for (id, _) in registered {
         // SAFETY: `id` was registered on this thread and is released once.

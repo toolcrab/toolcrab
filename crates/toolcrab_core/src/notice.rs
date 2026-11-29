@@ -25,6 +25,8 @@ pub enum Glyph {
     Lock,
     /// An agent (an MCP client) did something.
     Agent,
+    /// Dictation: a recording, or what became of one.
+    Dictation,
     /// A small square of the colour `0xRRGGBB`.
     Swatch(u32),
 }

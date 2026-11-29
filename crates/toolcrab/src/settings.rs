@@ -96,7 +96,7 @@ pub fn init(cx: &mut App) {
         }
     };
     let Startup {
-        settings,
+        mut settings,
         save,
         broken_copy,
         loaded,
@@ -109,6 +109,17 @@ pub fn init(cx: &mut App) {
             loaded: false,
         },
     };
+    // Saved now only when a list gained an entry; a record change alone goes with the next save.
+    if loaded
+        && crate::settings_commands::offer_new_defaults(
+            &mut settings,
+            &toolcrab_platform::capabilities(),
+        )
+        && let Some(path) = path.as_ref().filter(|_| save)
+        && let Err(error) = settings.save(path)
+    {
+        eprintln!("toolcrab: cannot save settings: {error:#}");
+    }
     language::init(&settings);
     cx.set_global(AppSettings {
         settings,

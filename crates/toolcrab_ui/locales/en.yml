@@ -59,6 +59,9 @@ features:
   color:
     name: Colour picker
     description: Pick a colour from the screen, copy it in several formats and check its contrast.
+  dictation:
+    name: "Dictation"
+    description: "Speech to text on this machine, copied or pasted into the app in front."
   homebrew:
     name: Homebrew
     description: Outdated Homebrew packages, with Upgrade and Update Homebrew.
@@ -199,6 +202,47 @@ settings:
     monitor:
       models:
         label: "Show loaded local models (Ollama, LM Studio)"
+    dictation:
+      languages:
+        label: "Languages"
+      fallback_language:
+        label: "When the language is unclear"
+      model:
+        label: "Speech model"
+      audio_days:
+        label: "Keep recordings"
+      prompt_days:
+        label: "Keep prompts"
+      after_stop:
+        label: "After stopping"
+      review_hotkey:
+        label: "Hotkey while the text is shown"
+      copy:
+        label: "Copy the text"
+      auto_paste:
+        label: "Paste automatically"
+      panel_place:
+        label: "Panel place"
+      live_draft:
+        label: "Show text while speaking"
+      language_hint:
+        label: "Suggest other languages"
+      voice_commands:
+        label: "Voice commands"
+      hotkey:
+        label: "Global hotkey"
+      builtin_replacements:
+        label: "Write product names correctly"
+      text_model:
+        label: "Text model"
+      text_model_keep:
+        label: "Keep the text model in memory"
+      auto_actions:
+        label: "Text actions after stopping"
+      send_preview:
+        label: "Show the text before sending"
+      saved_note_seconds:
+        label: "Show that Escape kept the recording"
     timer:
       sound:
         label: "Sound at the end"
@@ -228,10 +272,27 @@ settings:
   hotkeys:
     none: None
     assign: "Assign keys"
+    change: "Change…"
+    change_tooltip: "Open the desktop's settings for Toolcrab's global shortcuts"
+    set_up: "Set up…"
+    set_up_tooltip: "Add Toolcrab to the desktop's apps menu, then ask the desktop for the keys"
+    desktop_assigns: "The desktop assigns this key."
     desktop_description: "The desktop assigns this key. Change it in Settings → Apps → Toolcrab → Global Shortcuts."
-    desktop_file_missing: "the desktop assigns keys only to an installed Toolcrab."
-    unsupported: "the desktop offers no global shortcuts."
-    failed: "the desktop could not set up the keys; the log says why."
+    desktop_file_missing: "The desktop assigns keys only to apps in its apps menu."
+    set_up_description: "“Set up…” adds Toolcrab there."
+    unsupported: "The desktop offers no global shortcuts."
+    failed: "The desktop could not set up the keys; the log says why."
+    record: "Record"
+    press_keys: "Press the keys…"
+    clear: "Clear"
+    suggestions: "Suggestions"
+    twice: "twice"
+    with_fn: "press with Fn"
+    fn_note: "Press Fn + %{key}: by default the F-keys work as media keys."
+    needs_modifier:
+      macos: "Add %{cmd_key}, %{alt_key} or %{ctrl_key}: without them a letter, digit or Space would take over typing."
+      others: "Add %{ctrl_key} or %{alt_key}: without them a letter, digit or Space would take over typing."
+    unsupported_key: "Use a letter, a digit, Space or F1–F20 as the key."
   pages:
     general: General
     modules: Modules
@@ -241,12 +302,13 @@ settings:
     island: Island
     color: Colour
     monitor: Monitor
+    dictation: "Dictation"
     timer: Timer
     processes: Processes
     homebrew: Homebrew
   general:
     hotkey_none: None
-    hotkey_description: "Opens or closes the Toolcrab panel from any app, like a click on its icon. Set it as `[general] hotkey` in the config file (for example \"ctrl+opt+cmd+t\"), then restart Toolcrab."
+    hotkey_description: "Opens or closes the Toolcrab panel from any app, like a click on its icon."
     theme:
       system: System
       light: Light
@@ -284,6 +346,8 @@ settings:
     accessibility_why:
       macos: Pasting needs Accessibility, so Toolcrab may press ⌘V for you in the active app.
       others: "To paste, Toolcrab presses %{cmd}V for you in the active app. The system asks once: Remote Desktop → turn on Allow Remote Interaction → Share. After each paste, a sharing indicator shows at the top of the screen for a few seconds."
+    accessibility_why_caret: "Showing the panel at the caret needs Accessibility, so Toolcrab may read where the caret is in the active app."
+    accessibility_why_both: "Pasting and showing the panel at the caret need Accessibility, so Toolcrab may paste for you and read where the caret is in the active app."
     allow_accessibility:
       macos: Allow in System Settings…
       others: "Allow…"
@@ -292,7 +356,7 @@ settings:
       others: "Shows the system's permission prompt for Toolcrab"
     hotkey_none: None
     hotkey_invalid: Invalid [clipboard] section
-    hotkey_description: Opens the clipboard from any app. Change it as `[clipboard] hotkey` in the config file, then restart Toolcrab.
+    hotkey_description: "Opens the clipboard from any app."
     config_file: Config file
     config_file_description: Settings that have no control here yet live in this file.
     config_unknown: Unknown (HOME is not set)
@@ -344,7 +408,7 @@ settings:
     show_activities_description: Small icons that stay while something runs, like keep awake.
     strip_thickness_description: "How thick the thin line at the top of the screen is while the island is closed. A thin dark edge is added around it, outside this size."
     hotkey_none: None
-    hotkey_description: Opens the island from any app. Set it as `[island] hotkey` in the config file (for example "ctrl+opt+cmd+i"), then restart Toolcrab.
+    hotkey_description: "Opens the island from any app."
     # A delay in seconds, written with up to two decimals ("0.3", "1").
     delay: "%{seconds} s"
     points: "%{points} pt"
@@ -357,6 +421,137 @@ settings:
     models_description:
       macos: Asks the runners on this Mac (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded.
       others: "Asks the runners on this %{computer} (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded."
+  dictation:
+    weaker_languages: "Weaker languages"
+    weaker_warning: "The speech model knows the marked languages less well: the text comes out noticeably worse than in the others."
+    fallback_auto: "The model's best guess"
+    fallback_description: "For speech whose language the model cannot tell for sure: its best guess among the languages you chose, or always the language picked here."
+    language_hint_description: "When you dictate in a language you have not chosen, offers to add it."
+    voice_commands_description: "Say a command at the end of a sentence, then pause: it is done instead of written. Add your own commands below."
+    voice_phrases: "What to say"
+    voice_stop: "Stop recording"
+    voice_new_line: "New line"
+    voice_new_paragraph: "New paragraph"
+    voice_delete_last: "Delete the last part"
+    voice_stop_and_paste: "Stop and paste"
+    voice_stop_and_send: "Stop, paste and send"
+    voice_phrase_add: "Add phrase"
+    voice_phrase_placeholder: "Type the phrase or say it"
+    voice_phrase_save: "Add"
+    voice_phrase_cancel: "Cancel"
+    voice_phrase_remove: "Remove this phrase"
+    voice_phrase_say: "Say the phrase"
+    voice_phrase_listening: "Listening… Click to stop"
+    voice_phrase_decoding: "Recognizing the phrase…"
+    voice_phrase_nothing: "Nothing heard. Say the phrase again, a little closer to the microphone."
+    voice_phrase_busy: "Not while a dictation records or is being transcribed."
+    voice_phrase_no_model: "The speech model is not downloaded yet."
+    voice_phrase_failed: "The phrase could not be recognized: %{reason}"
+    voice_command_add: "Add command"
+    voice_command_name: "Command name"
+    voice_command_text: "Text to insert; line breaks stay"
+    voice_command_insert: "Insert a text"
+    voice_command_stop: "Stop the recording"
+    voice_command_then_run: "Then run"
+    voice_command_no_action: "No action"
+    voice_command_and_then: "And then"
+    voice_command_as_set: "As set in “%{setting}”"
+    voice_command_inserts: "Inserts: “%{text}”"
+    voice_command_stops: "Stops the recording"
+    voice_command_action_missing: "the text action was deleted"
+    voice_command_edit: "Edit this command"
+    voice_command_delete: "Delete this command"
+    model_description: "Turns speech into text on this machine; nothing is sent anywhere. It is downloaded once."
+    model_turbo_q5: "Turbo, compact"
+    model_turbo: "Turbo, full size"
+    model_small: "Small, for machines without a fast GPU"
+    model_state: "Model file"
+    model_missing: "Not downloaded · %{size}"
+    model_progress: "%{done} of %{total}"
+    model_ready: "Downloaded"
+    model_failed: "Download failed: %{reason}"
+    download_failure:
+      network: "no internet connection, or it broke"
+      server: "the server answered with error %{status}"
+      disk_full: "the disk is full"
+      disk: "the models folder cannot be read or written"
+      corrupt: "the downloaded file was damaged and was removed"
+      unexpected: "something unexpected went wrong"
+    model_download: "Download"
+    model_cancel: "Cancel"
+    model_retry: "Try again"
+    model_advice_fits: "Recommended for this computer"
+    model_advice_fits_light: "Recommended for this computer: less accurate than the larger models, but it runs well here"
+    model_advice_switch: "Recommended for this computer: %{model}"
+    model_advice_switch_light: "Recommended for this computer: %{model}. Less accurate than the larger models, but it runs well here"
+    model_advice_use: "Use it"
+    model_advice_slow: "Dictation will be slow on this computer"
+    other_models: "Other downloaded models"
+    other_model_delete: "Delete the file to free disk space. It can be downloaded again"
+    languages_more: "+%{count}"
+    languages_filter: "Find a language"
+    audio_days_description: "How long the audio of a transcribed dictation is kept. Its text is always kept."
+    prompt_days_description: "Dictations with the Prompt tag are deleted after this time."
+    keep_one: "1 day"
+    keep_seven: "7 days"
+    keep_thirty: "30 days"
+    keep_forever: "Forever"
+    after_stop_description: "Paste at once: the text is copied and pasted as soon as it is ready. Paste and send: Enter is also pressed after the paste. Show the text first: the panel stays with the text; you can correct it, then paste it into the app where you started dictating."
+    after_stop_paste: "Paste at once"
+    after_stop_paste_and_send: "Paste and send"
+    after_stop_review: "Show the text first"
+    review_hotkey_description: "What the dictation hotkey does once the text is ready in the panel. Where the panel cannot paste, the hotkey copies the text."
+    review_hotkey_paste: "Paste"
+    review_hotkey_paste_and_send: "Paste and send"
+    review_hotkey_new_dictation: "Start a new dictation"
+    copy_description: "A finished dictation puts its text on the clipboard."
+    auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
+    panel_place_description: "Where the recording panel opens. Where the app does not say where its text caret is, it opens at the bottom centre."
+    live_draft_description: "Shows a draft of your words as you speak. Turned off by itself on slow hardware."
+    place_bottom_centre: "Bottom centre"
+    place_caret: "At the caret"
+    hotkey_invalid: "Invalid [dictation] section"
+    hotkey_description: "Starts and stops a dictation from any app."
+    replacements: "Replacements"
+    replacements_description: "In every new dictation, words the model hears wrong become what you mean, for example “cloud code” → “Claude Code”. An empty “Write as” removes the words."
+    replacement_removed: "(removed)"
+    replacement_heard: "Heard"
+    replacement_written: "Write as"
+    replacement_add: "Add"
+    replacement_remove: "Remove this replacement"
+    replacement_builtin_description: "Names such as Claude Code, GitHub or ChatGPT are written the usual way even when the speech model hears them differently. Your own replacements win."
+    text_model_group: "Text model"
+    text_model_description: "Rewrites dictated text on this computer, without the internet. It is downloaded once."
+    text_model_advice: "For this computer"
+    text_model_in_memory: "Downloaded · in memory"
+    text_model_delete: "Delete the file to free disk space. It can be downloaded again"
+    text_model_advice_large: "Writes best, and uses the most memory"
+    text_model_advice_better: "Recommended for this computer. The large model writes better, but uses more memory and is slower"
+    text_model_missing: "Not downloaded"
+    text_model_small: "Small"
+    text_model_standard: "Standard"
+    text_model_large: "Large"
+    text_model_small_row: "Small — fast, basic clean-up"
+    text_model_standard_row: "Standard — recommended for most computers"
+    text_model_large_row: "Large — best quality, needs more memory"
+    text_model_keep_description: "How long the model stays in memory after it rewrites a text. Loading it again takes a second or two."
+    text_model_keep_at_once: "Unload at once"
+    text_model_keep_five_minutes: "5 minutes"
+    text_model_keep_while_running: "While the app runs"
+    text_actions_group: "Text actions"
+    text_actions_absent: "The text model is not downloaded yet: download it above, under “Text model”. You can already set up the actions here."
+    auto_actions_description: "The switched-on actions run by themselves after Stop, in this order, before the text is pasted or shown."
+    send_preview_description: "When an action has changed the text, it is shown for two seconds before it is sent, so you can stop it."
+    saved_note_description: "After you stop a recording with Escape, the panel says for this long that it is kept in Dictation."
+    saved_note_off: "Off"
+    saved_note_seconds: "%{seconds} s"
+    actions_list: "Actions"
+    actions_list_description: "Change what an action asks the text model to do, or add your own."
+    action_name: "Name"
+    action_instruction: "What the text model should do with the text"
+    action_lang_hint: "{LANG} stands for the language you dictate in."
+    action_reset: "Restore the original"
+    action_add: "Add action"
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
@@ -564,6 +759,10 @@ attention:
       agent:
         one: "%{agent} deleted %{count} clipboard entry — you can bring it back"
         other: "%{agent} deleted %{count} clipboard entries — you can bring them back"
+  dictation:
+    model_missing: "Dictation: download the speech model"
+    model_failed: "Dictation: the model download failed"
+    language_hint: "Dictation: %{language} is not among your languages"
   accessibility:
     missing:
       macos: Accessibility permission is missing (paste and media keys)
@@ -865,6 +1064,196 @@ color:
   quick:
     pick:
       title: Pick a colour
+
+dictation:
+  quick:
+    title: "Dictation"
+    dictate_key: "Dictate (%{key})"
+    stop: "Stop dictation"
+    setup: "Set up dictation"
+  section:
+    title: "Dictation"
+    dictate: "Dictate"
+    stop: "Stop"
+    needs_model: "Download the speech model first."
+    needs_microphone: "Allow the microphone first."
+    not_running: "Dictation is not running yet."
+    start_failed: "The dictation did not start; the log says why."
+    hint_paste: "Put the cursor in a text field, press the button, speak, then press it again. The text appears there."
+    hint_paste_key: "Put the cursor in a text field, press the button or %{key}, speak, then press it again. The text appears there."
+    hint_copy: "Press the button, speak, then press it again. The text is copied and listed below."
+    hint_copy_key: "Press the button or %{key}, speak, then press it again. The text is copied and listed below."
+    hint_save: "Press the button, speak, then press it again. The text is listed below."
+    hint_save_key: "Press the button or %{key}, speak, then press it again. The text is listed below."
+    mic_silent: "The microphone hears nothing. Check the input device in the system's sound settings."
+    mic_no_device: "No microphone. Connect one or choose an input device in the system's sound settings."
+    mic_failed: "The microphone failed: %{reason}"
+    mic_disk_full: "The disk is full; the recording stopped."
+    setup: "Before the first dictation"
+    step_model: "Speech model"
+    change: "Change"
+    change_tooltip: "Choose another model in Settings"
+    step_microphone: "Microphone"
+    step_paste: "Paste into apps"
+    paste_ask: "Toolcrab needs your permission to paste the text for you."
+    microphone_allowed: "Allowed"
+    microphone_ask: "Toolcrab needs your permission to hear you."
+    microphone_blocked: "Blocked in the system settings"
+    allow: "Allow"
+    step_hotkey: "Hotkey"
+    hotkey_none: "Not set"
+    set_key: "Set a key"
+    today: "Today"
+    yesterday: "Yesterday"
+    empty: "No dictations yet."
+    waiting_model: "Waiting for the speech model"
+    copy: "Copy"
+    more: "More"
+    delete: "Delete"
+    search: "Search dictations"
+    no_matches: "Nothing found"
+    untagged: "Untagged"
+    tags: "Tags"
+    new_tag: "New tag"
+    add_tag: "Add"
+    manage_tags: "Manage tags"
+    rename_tag: "Rename"
+    save: "Save"
+    cancel: "Cancel"
+    delete_tag_question: "Delete the tag “%{name}”? It comes off every dictation; the dictations stay."
+    edit: "Edit"
+    edited: "edited"
+    play: "Play the recording"
+    play_stop: "Stop playing"
+    prompts_hidden:
+      one: "%{count} prompt is hidden"
+      other: "%{count} prompts are hidden"
+    show_prompts: "Show prompts"
+    delete_prompts: "Delete all prompts (%{count})"
+    delete_prompts_question:
+      one: "Delete %{count} dictation?"
+      other: "Delete %{count} dictations?"
+    replace_offer: "Always write “%{heard}” as “%{written}”?"
+    replace_always: "Always"
+    replace_dismiss: "Not now"
+    learned: "Now always written: %{heard} → %{written}"
+    learned_remove: "Remove"
+  tags:
+    prompt: "Prompt"
+  tag:
+    empty: "A tag needs a name."
+    too_long: "A tag name has at most %{max} characters."
+    taken: "A tag “%{name}” exists already."
+  replacement:
+    empty: "A replacement needs the heard words."
+    heard_too_long: "The heard words have at most %{max} characters."
+    written_too_long: "The written text has at most %{max} characters."
+    same: "The written text is the same as the heard words."
+  voice_phrase:
+    empty: "Type the phrase to say."
+    too_long: "A phrase has at most %{max} characters."
+    too_short: "One short word can come up in speech by chance: use two words or a longer word."
+    taken: "This phrase already does “%{command}”."
+    twice: "This command has this phrase already."
+  voice_command:
+    empty_name: "A voice command needs a name."
+    name_too_long: "A command name has at most %{max} characters."
+    no_phrase: "A voice command needs at least one phrase."
+    empty_text: "Type the text to insert."
+    text_too_long: "The text to insert has at most %{max} characters."
+  action:
+    empty_name: "An action needs a name."
+    name_too_long: "An action name has at most %{max} characters."
+    name_taken: "An action “%{name}” exists already."
+    empty_instruction: "An action needs an instruction."
+    instruction_too_long: "An instruction has at most %{max} characters."
+    too_many: "You can have at most %{max} actions of your own."
+    builtin: "A built-in action cannot be renamed or deleted."
+    no_model: "Text actions need the text model; download it first."
+    running: "A text action is running; wait for it or cancel it."
+    nothing_to_undo: "There is nothing to undo."
+    too_long: "The text is too long for the text model."
+    empty_result: "The text model gave no text."
+    failed: "The text action failed: %{reason}"
+  notice:
+    copied: "Dictation copied"
+    saved: "Dictation saved"
+    empty: "Nothing heard"
+    failed: "Dictation failed"
+    copy_failed: "Could not copy the dictation"
+    paste_failed: "Could not paste the dictation"
+    not_pasted_access: "Not pasted: pasting is not allowed yet"
+    not_pasted_app: "Not pasted: another app is in front"
+    not_pasted_gone: "Not pasted: the app is no longer open"
+  panel:
+    stop: "Stop"
+    cancel: "Cancel"
+    stop_paste_tooltip: "Stop and paste the text"
+    stop_send_tooltip: "Stop, paste and send"
+    stop_review_tooltip: "Stop and show the text"
+    after_review: "After stopping: show the text"
+    after_paste: "After stopping: paste"
+    after_send: "After stopping: paste and send"
+    cancel_tooltip: "Discard this recording"
+    transcribing: "Transcribing…"
+    delete_question: "Delete the recording?"
+    continue: "Continue recording"
+    continue_tooltip: "Dictate more; the new words go in at the cursor"
+    continue_cancel_tooltip: "Discard the new words; the text stays as it was"
+    continue_delete_question: "Discard the new words?"
+    delete: "Delete"
+    keep: "Keep"
+    copy: "Copy"
+    copy_tooltip: "Copy the text and close the panel"
+    paste: "Paste"
+    paste_tooltip: "Paste the text into the app where you started dictating"
+    paste_send: "Paste and send"
+    paste_send_tooltip: "Paste the text, then press Enter to send it"
+    taller_tooltip: "Show more lines"
+    shorter_tooltip: "Show fewer lines"
+    close_tooltip: "Close without pasting; the text stays in the list"
+    paste_yourself: "The text cannot be pasted from here: copy it and paste it yourself."
+    saved_in_list: "Saved in Dictation. Copy it to paste it anywhere."
+    saving: "Saving…"
+    saved_note: "Saved in Dictation"
+    open: "Open"
+    open_tooltip: "Show it in Dictation"
+    note_close_tooltip: "Close"
+    clean_up: "Clean up"
+    as_prompt: "As a prompt"
+    summarize: "Summarize"
+    more: "More"
+    undo: "Undo %{action}"
+    undo_edit: "Undo the edit"
+    action_cancel: "Cancel %{action}"
+    get_model: "Download the text model to clean up the text"
+    get_model_settings: "Open Settings"
+    auto_none: "Auto action"
+    auto_more: "%{action} +%{count}"
+    auto_tooltip: "The chosen actions run on the text right after Stop"
+    sending_in: "Sending in %{seconds} s…"
+    sending_now: "Sending…"
+    dont_send: "Don't send"
+    dont_send_tooltip: "Stop the countdown and keep the text here to edit"
+    send_now: "Send now"
+    send_now_tooltip: "Paste the text and send it now"
+  language_hint:
+    only: "Sounds like %{language}. Dictation is set to %{chosen} only."
+    several: "Sounds like %{language}. %{language} is not among your dictation languages."
+    short: "Sounds like %{language}."
+    add: "Add %{language}"
+    settings: "Language settings"
+    dismiss: "Dismiss"
+  refusal:
+    mic_asked: "The system asks for microphone access now. Allow it for Toolcrab, then start the dictation again."
+    mic_blocked:
+      macos: "Microphone access is off for Toolcrab. Allow it in System Settings → Privacy & Security → Microphone, then start the dictation again."
+      others: "Microphone access is off for Toolcrab. Allow it in %{settings_app}, then start the dictation again."
+    edit_empty: "The text is empty. To remove the dictation, delete it."
+    play_recording: "A dictation is recording. Stop it, then play the recording."
+    audio_gone: "The recording of this dictation was removed; its text stays."
+    no_output: "No audio output. Connect speakers or headphones, or choose an output device in the sound settings."
+    output_failed: "The audio output failed: %{reason}"
 
 homebrew:
   section:

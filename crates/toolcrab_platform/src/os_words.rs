@@ -3,8 +3,8 @@
 //! its session needs, how its hotkeys are set and where its tray icon is kept visible. A word that
 //! depends on the language is the key of its text in the UI's locale files (`os.*`).
 
-/// The OS's words; every `&str` but `name`, `texts`, `key_join`, the `*_hotkey`s and the
-/// `*_hint`s is a locale key.
+/// The OS's words; every `&str` but `name`, `texts`, `key_join`, the `*_hotkey`s, the
+/// `hotkey_*`s and the `*_hint`s is a locale key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OsWords {
     /// The OS's name, never translated: `macOS`.
@@ -54,6 +54,16 @@ pub struct OsWords {
     /// Whether the desktop, not the config file, decides the hotkeys' keys and lets the user
     /// change them in its own settings (the Linux shortcuts portal).
     pub desktop_assigns_hotkeys: bool,
+    /// How a hotkey text writes the command modifier (`Hotkey::text`): `cmd`, `super`, `win`.
+    pub hotkey_command: &'static str,
+    /// How a hotkey text writes the option modifier: `opt`, `alt`.
+    pub hotkey_option: &'static str,
+    /// The combinations the Settings offer per hotkey owner (`"open"`, `"island"`, a feature
+    /// id), in `Hotkey::text` form; none where the desktop assigns the keys.
+    pub hotkey_suggestions: &'static [(&'static str, &'static [&'static str])],
+    /// Whether the keyboard's F1–F12 are media keys by default, so a bare function key arrives
+    /// only with Fn held unless the user changed the system setting (macOS).
+    pub function_keys_need_fn: bool,
     /// The system settings page (a URL for `open_url`) where the user keeps the tray icon from
     /// being hidden; `None` where the tray shows every app's icon.
     pub tray_icon_settings: Option<&'static str>,
@@ -134,6 +144,25 @@ pub const MACOS: OsWords = OsWords {
     open_hotkey: "",
     clipboard_hotkey: "ctrl+opt+cmd+v",
     desktop_assigns_hotkeys: false,
+    hotkey_command: "cmd",
+    hotkey_option: "opt",
+    hotkey_suggestions: &[
+        ("open", &["ctrl+opt+cmd+t"]),
+        ("island", &["ctrl+opt+cmd+i"]),
+        ("clipboard", &["ctrl+opt+cmd+v"]),
+        (
+            "dictation",
+            &[
+                "f5",
+                "ctrl+ctrl",
+                "opt+opt",
+                "ctrl+opt+cmd+d",
+                "ctrl+opt+cmd+space",
+                "ctrl+opt+d",
+            ],
+        ),
+    ],
+    function_keys_need_fn: true,
     tray_icon_settings: None,
     stop_signals: ["SIGTERM", "SIGKILL"],
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
@@ -158,6 +187,10 @@ pub const LINUX: OsWords = OsWords {
     open_hotkey: "super+shift+t",
     clipboard_hotkey: "ctrl+opt+cmd+v",
     desktop_assigns_hotkeys: true,
+    hotkey_command: "super",
+    hotkey_option: "alt",
+    hotkey_suggestions: &[],
+    function_keys_need_fn: false,
     tray_icon_settings: None,
     stop_signals: ["SIGTERM", "SIGKILL"],
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
@@ -172,6 +205,17 @@ pub const WINDOWS: OsWords = OsWords {
     open_hotkey: "",
     clipboard_hotkey: "ctrl+alt+shift+v",
     desktop_assigns_hotkeys: false,
+    hotkey_command: "win",
+    hotkey_suggestions: &[
+        ("open", &["ctrl+alt+shift+t"]),
+        ("island", &["ctrl+alt+shift+i"]),
+        ("clipboard", &["ctrl+alt+shift+v"]),
+        // Not Alt twice: a lone Alt tap opens the menu bar.
+        (
+            "dictation",
+            &["ctrl+ctrl", "ctrl+alt+shift+d", "ctrl+alt+shift+space"],
+        ),
+    ],
     tray_icon_settings: Some("ms-settings:taskbar"),
     stop_signals: ["WM_CLOSE", "TerminateProcess"],
     stop_sent: ["Asked to close", "Force stopped"],
@@ -208,8 +252,8 @@ mod tests {
         assert!(!open.modifiers.option && !open.modifiers.control);
         assert_eq!(open.key, crate::Key::Letter('t'));
         assert_eq!(
-            crate::linux::shortcuts::preferred_trigger(&open),
-            "SHIFT+LOGO+t",
+            crate::linux::shortcuts::preferred_trigger(&open).as_deref(),
+            Some("SHIFT+LOGO+t"),
             "Super is the portal's LOGO"
         );
     }
@@ -243,6 +287,93 @@ mod tests {
                 control: true,
             },
             "Ctrl+Alt+Shift: no Win key, and Shift keeps it apart from AltGr"
+        );
+    }
+
+    #[test]
+    fn each_suggestion_is_a_valid_hotkey_in_its_os_form_and_belongs_to_one_owner() {
+        for os in [MACOS, LINUX, WINDOWS] {
+            let mut seen = Vec::new();
+            for (owner, texts) in os.hotkey_suggestions {
+                assert!(!texts.is_empty(), "{owner} on {}", os.name);
+                for text in *texts {
+                    let hotkey = crate::Hotkey::parse(text).unwrap().unwrap();
+                    assert_eq!(hotkey.text(&os), *text, "written as recorded");
+                    assert!(!seen.contains(&hotkey), "{text} offered twice");
+                    seen.push(hotkey);
+                }
+            }
+            let owners: Vec<_> = os
+                .hotkey_suggestions
+                .iter()
+                .map(|(owner, _)| *owner)
+                .collect();
+            if os.desktop_assigns_hotkeys {
+                assert!(owners.is_empty(), "the desktop picks the keys");
+            } else {
+                assert_eq!(owners, ["open", "island", "clipboard", "dictation"]);
+                let clipboard = os.hotkey_suggestions[2].1;
+                assert_eq!(clipboard, [os.clipboard_hotkey], "its default");
+            }
+        }
+        for (owner, texts) in WINDOWS.hotkey_suggestions {
+            for text in *texts {
+                assert!(
+                    !text.starts_with("ctrl+alt+") || text.starts_with("ctrl+alt+shift+"),
+                    "{owner}: {text} is AltGr on Windows"
+                );
+            }
+        }
+        let macos: &[(&str, &[&str])] = &[
+            ("open", &["ctrl+opt+cmd+t"]),
+            ("island", &["ctrl+opt+cmd+i"]),
+            ("clipboard", &["ctrl+opt+cmd+v"]),
+            (
+                "dictation",
+                &[
+                    "f5",
+                    "ctrl+ctrl",
+                    "opt+opt",
+                    "ctrl+opt+cmd+d",
+                    "ctrl+opt+cmd+space",
+                    "ctrl+opt+d",
+                ],
+            ),
+        ];
+        assert_eq!(
+            MACOS.hotkey_suggestions, macos,
+            "f5 first: the microphone key; Option twice after Control twice, Claude takes it"
+        );
+        let windows: &[(&str, &[&str])] = &[
+            ("open", &["ctrl+alt+shift+t"]),
+            ("island", &["ctrl+alt+shift+i"]),
+            ("clipboard", &["ctrl+alt+shift+v"]),
+            (
+                "dictation",
+                &["ctrl+ctrl", "ctrl+alt+shift+d", "ctrl+alt+shift+space"],
+            ),
+        ];
+        assert_eq!(WINDOWS.hotkey_suggestions, windows);
+        let alt_twice = crate::Hotkey::parse("alt+alt").unwrap();
+        assert!(
+            WINDOWS
+                .hotkey_suggestions
+                .iter()
+                .flat_map(|(_, texts)| texts.iter())
+                .all(|text| crate::Hotkey::parse(text).unwrap() != alt_twice),
+            "a lone Alt tap opens the menu bar"
+        );
+        let bare = crate::Hotkey::parse("f5").unwrap().unwrap();
+        assert_eq!(bare.modifiers, crate::Modifiers::default());
+        assert_eq!(bare.key, crate::Key::Function(5));
+        assert_eq!((MACOS.hotkey_command, MACOS.hotkey_option), ("cmd", "opt"));
+        assert_eq!(
+            (WINDOWS.hotkey_command, WINDOWS.hotkey_option),
+            ("win", "alt")
+        );
+        assert_eq!(
+            (LINUX.hotkey_command, LINUX.hotkey_option),
+            ("super", "alt")
         );
     }
 

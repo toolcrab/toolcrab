@@ -56,9 +56,9 @@ fn model(cx: &App) -> Entity<ClipboardModel> {
     cx.global::<ClipboardUi>().0.clone()
 }
 
-/// Whether choosing an entry pastes it here (`paste::wants_paste`).
+/// Whether choosing an entry pastes it here (`toolcrab_ui::paste::wants_paste`).
 fn pastes_on_select(cx: &App) -> bool {
-    super::paste::wants_paste(
+    toolcrab_ui::paste::wants_paste(
         clipboard_settings(cx).paste_on_select,
         &toolcrab_platform::capabilities(),
     )
@@ -95,8 +95,6 @@ fn apply_secret_settings(cx: &mut App) {
     });
     cx.refresh_windows();
 }
-
-fn nothing(_: &mut App) {}
 
 /// Saves each change of a clipboard app rule (from the UI or a command) to
 /// `[clipboard.apps]`, then fetches the app's look and redraws.
@@ -215,7 +213,7 @@ impl FeatureUi for ClipboardFeatureUi {
     ) -> Option<Section> {
         Some(section(
             model(cx),
-            Rc::new(host::dispatch),
+            host::dispatcher(at.presentation),
             at.close.clone(),
             at.presentation,
             at.debug.clone(),
@@ -286,7 +284,7 @@ impl FeatureUi for ClipboardFeatureUi {
 
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         Some(match key {
-            "hotkey" => nothing,
+            "hotkey" => toolcrab_ui::hotkeys::rebind,
             "paste_on_select" => apply_paste_on_select,
             "passwords" | "password_signal" => apply_secret_settings,
             "privacy" => apply_privacy,
@@ -338,34 +336,9 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     let paste_field = Control::switch("clipboard.paste_on_select", |cx| {
         clipboard_settings(cx).paste_on_select
     });
-    let access_field = Control::custom("accessibility", |options, _, _| {
-        if toolcrab_platform::accessibility_granted() {
-            return div()
-                .text_xs()
-                .child(t!("settings.clipboard.accessibility_allowed"))
-                .into_any_element();
-        }
-        capped(v_flex(), options.layout())
-            .gap_1()
-            .items_end()
-            .child(
-                div()
-                    .text_xs()
-                    .child(t!("settings.clipboard.accessibility_why")),
-            )
-            .child(
-                capped(Button::new("allow-accessibility"), options.layout())
-                    .label(t!("settings.clipboard.allow_accessibility"))
-                    .small()
-                    .tooltip(toolcrab_ui::tooltip::text(t!(
-                        "settings.clipboard.allow_accessibility_tooltip"
-                    )))
-                    .on_click(|_, _, _| {
-                        toolcrab_platform::request_accessibility();
-                    }),
-            )
-            .into_any_element()
-    });
+    let access_field = toolcrab_ui::settings_page::paste_permission(
+        toolcrab_ui::settings_page::PermissionNeed::Paste,
+    );
     let mode = host::read_section_by_key::<ClipboardSettings>(settings, ID)
         .0
         .password_mode();

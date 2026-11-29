@@ -21,8 +21,8 @@ const KEY_GAP: Duration = Duration::from_millis(10);
 enum Job {
     /// Shows the portal's dialog and stores the token it gives.
     Grant,
-    /// Ctrl+V into the focused app, asked at `asked`.
-    Paste { asked: Instant },
+    /// Ctrl+V, or Enter when `enter`, into the focused app, asked at `asked`.
+    Keys { asked: Instant, enter: bool },
 }
 
 /// The queue of the paste thread, once started.
@@ -102,8 +102,18 @@ pub(crate) fn request() -> bool {
 
 /// Queues a paste; returns at once.
 pub(crate) fn paste() -> anyhow::Result<()> {
-    if !send(Job::Paste {
+    keys(false)
+}
+
+/// Queues an Enter, in a session of its own like a paste; returns at once.
+pub(crate) fn enter() -> anyhow::Result<()> {
+    keys(true)
+}
+
+fn keys(enter: bool) -> anyhow::Result<()> {
+    if !send(Job::Keys {
         asked: Instant::now(),
+        enter,
     }) {
         anyhow::bail!("the paste thread is not running");
     }
@@ -161,7 +171,7 @@ async fn run(
     };
     let token = match job {
         Job::Grant => None,
-        Job::Paste { .. } => match store.token() {
+        Job::Keys { .. } => match store.token() {
             Some(token) => Some(token),
             // Without a token the portal would ask; a paste never shows its dialog.
             None => return false,
@@ -225,7 +235,8 @@ async fn session(proxy: &RemoteDesktop, token: Option<&str>, job: &Job) -> Outco
     if debug() {
         let kind = match job {
             Job::Grant => "grant",
-            Job::Paste { .. } => "paste",
+            Job::Keys { enter: false, .. } => "paste",
+            Job::Keys { enter: true, .. } => "enter",
         };
         let ended = match &outcome {
             Outcome::Started {
@@ -277,10 +288,10 @@ async fn in_session(
     let keyboard = devices.devices().contains(DeviceType::Keyboard);
     if !keyboard {
         eprintln!("toolcrab: cannot paste: the user did not allow the keyboard");
-    } else if let Job::Paste { asked } = job {
+    } else if let Job::Keys { asked, enter } = job {
         let since_asked = asked.elapsed();
         if rules::sends_keys(since_asked) {
-            send_keys(proxy, session).await;
+            send_keys(proxy, session, *enter).await;
         } else if debug() {
             eprintln!(
                 "toolcrab: paste skipped: the session started {} ms after the choice",
@@ -294,14 +305,22 @@ async fn in_session(
     }
 }
 
-/// Ctrl+V in the mode the current keyboard mapping allows (`paste_keys_for`). Every key is
-/// sent even after a failure, so no key stays held.
-async fn send_keys(proxy: &RemoteDesktop, session: &Session<RemoteDesktop>) {
-    let keys = super::x11::keyboard_mapping().map_or(
-        PasteKeys::Keycode(rules::V_FALLBACK),
-        |(min, per, keysyms)| rules::paste_keys_for(min, per, &keysyms),
-    );
-    for (index, (key, pressed)) in rules::paste_keys(keys).into_iter().enumerate() {
+/// Ctrl+V in the mode the current keyboard mapping allows (`paste_keys_for`), or Enter by its
+/// code. Every key is sent even after a failure, so no key stays held.
+async fn send_keys(proxy: &RemoteDesktop, session: &Session<RemoteDesktop>, enter: bool) {
+    let (keys, strokes) = if enter {
+        (
+            PasteKeys::Keycode(rules::ENTER),
+            rules::enter_keys().to_vec(),
+        )
+    } else {
+        let keys = super::x11::keyboard_mapping().map_or(
+            PasteKeys::Keycode(rules::V_FALLBACK),
+            |(min, per, keysyms)| rules::paste_keys_for(min, per, &keysyms),
+        );
+        (keys, rules::paste_keys(keys).to_vec())
+    };
+    for (index, (key, pressed)) in strokes.into_iter().enumerate() {
         if index > 0 {
             std::thread::sleep(KEY_GAP);
         }

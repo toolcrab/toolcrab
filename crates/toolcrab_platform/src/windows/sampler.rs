@@ -35,12 +35,7 @@ pub(crate) fn system_sample() -> Result<SystemSample> {
     }
     .context("GetSystemTimes failed")?;
     let ticks = |time: FILETIME| load::filetime(time.dwLowDateTime, time.dwHighDateTime);
-    let mut memory = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: a valid out pointer whose `dwLength` names its size.
-    unsafe { GlobalMemoryStatusEx(&mut memory) }.context("GlobalMemoryStatusEx failed")?;
+    let memory = memory_status()?;
     Ok(SystemSample {
         cpu: load::cpu_ticks(ticks(idle), ticks(kernel), ticks(user)),
         memory_used: load::memory_used(memory.ullTotalPhys, memory.ullAvailPhys),
@@ -49,6 +44,24 @@ pub(crate) fn system_sample() -> Result<SystemSample> {
         swap: None,
         gpu_percent: gpu_percent(),
     })
+}
+
+fn memory_status() -> Result<MEMORYSTATUSEX> {
+    let mut memory = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a valid out pointer whose `dwLength` names its size.
+    unsafe { GlobalMemoryStatusEx(&mut memory) }.context("GlobalMemoryStatusEx failed")?;
+    Ok(memory)
+}
+
+/// The physical memory in bytes; `None` when Windows does not tell.
+pub(crate) fn installed_memory() -> Option<u64> {
+    memory_status()
+        .ok()
+        .map(|memory| memory.ullTotalPhys)
+        .filter(|bytes| *bytes > 0)
 }
 
 /// Available when the GPU engine counter could be added at the first ask; never in a test

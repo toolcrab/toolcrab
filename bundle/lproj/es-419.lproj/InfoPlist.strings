@@ -1,3 +1,3 @@
 /* The usage descriptions of Info.plist in this language. */
 "NSAudioCaptureUsageDescription" = "Toolcrab lee el audio de otras apps solo para cambiar su volumen. No graba ni guarda ningún audio.";
-"NSMicrophoneUsageDescription" = "Toolcrab muestra el nivel del micrófono en el panel de sonido mientras activas la escucha. El audio nunca se guarda ni se envía.";
+"NSMicrophoneUsageDescription" = "Toolcrab muestra el nivel del micrófono en el panel de sonido mientras la escucha está activada y graba tus dictados. Las grabaciones se quedan en esta Mac y nunca se envían a ningún lado.";

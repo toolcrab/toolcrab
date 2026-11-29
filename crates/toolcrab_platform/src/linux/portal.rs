@@ -3,18 +3,20 @@
 //!
 //! The hotkeys use one connection on the thread `toolcrab-portal`, registered under the app id
 //! first (an unsandboxed app has no id otherwise, and the portal refuses a session without one),
-//! and one session for the whole app that binds every hotkey in one request. The portal's
-//! signals are read on `toolcrab-portal-signals`.
+//! and one session for the whole app that binds every hotkey in one request; a connection that
+//! failed is made anew when the app asks again. The portal's signals are read on
+//! `toolcrab-portal-signals`.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::Duration;
 
 use ashpd::desktop::global_shortcuts::{
-    Activated, BindShortcutsOptions, GlobalShortcuts, NewShortcut, ShortcutsChanged,
+    Activated, BindShortcutsOptions, ConfigureShortcutsOptions, GlobalShortcuts, NewShortcut,
+    ShortcutsChanged,
 };
 use ashpd::desktop::{CreateSessionOptions, Session};
 
-use super::shortcuts::{self, Failure, PortalSeen};
+use super::shortcuts::{self, Failure, HotkeySetup, PortalSeen};
 use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support};
 
 pub(super) const DESKTOP: &str = "org.freedesktop.portal.Desktop";
@@ -137,9 +139,18 @@ pub(super) fn property(
 struct Shared {
     status: Mutex<HotkeysStatus>,
     on_event: Mutex<Box<dyn Fn(HotkeyEvent) + Send>>,
+    /// Where the keys are changed; known once the portal is connected.
+    setup: Mutex<Option<HotkeySetup>>,
 }
 
 impl Shared {
+    fn setup(&self) -> Option<HotkeySetup> {
+        self.setup
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     fn status(&self) -> MutexGuard<'_, HotkeysStatus> {
         self.status
             .lock()
@@ -164,10 +175,20 @@ impl Shared {
     }
 }
 
+/// A request to the portal thread.
+enum Ask {
+    /// A new session that binds every hotkey again.
+    Bind,
+    /// The portal's dialog for the session's keys.
+    Configure,
+}
+
 struct PortalHotkeys {
     shared: Arc<Shared>,
-    /// Each `()` asks for a new session; dropping it ends the portal thread.
-    ask: mpsc::Sender<()>,
+    /// The id the desktop knows the app by, and its entry's name (`desktop_entry::install`).
+    app_id: String,
+    /// Dropping it ends the portal thread.
+    ask: mpsc::Sender<Ask>,
 }
 
 impl Hotkeys for PortalHotkeys {
@@ -176,7 +197,44 @@ impl Hotkeys for PortalHotkeys {
     }
 
     fn ask_again(&self) {
-        let _ = self.ask.send(());
+        let _ = self.ask.send(Ask::Bind);
+    }
+
+    fn can_configure(&self) -> bool {
+        self.shared.setup().is_some()
+    }
+
+    fn configure(&self) {
+        match self.shared.setup() {
+            Some(HotkeySetup::Portal) => {
+                let _ = self.ask.send(Ask::Configure);
+            }
+            Some(HotkeySetup::Program { program, args }) => {
+                let mut command = std::process::Command::new(program);
+                command
+                    .args(args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                if let Err(error) = super::launch(command) {
+                    eprintln!("toolcrab: cannot open the desktop's shortcut settings: {error:#}");
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn can_install(&self) -> bool {
+        matches!(self.shared.status().state, HotkeysState::DesktopFileMissing)
+    }
+
+    fn install(&self) {
+        match super::desktop_entry::install(&self.app_id) {
+            Ok(()) => self.ask_again(),
+            Err(error) => {
+                eprintln!("toolcrab: cannot add Toolcrab to the desktop's apps menu: {error:#}");
+            }
+        }
     }
 }
 
@@ -198,6 +256,7 @@ pub(crate) fn register_hotkeys(
             bindings: shortcuts::bindings(&ids, &[]),
         }),
         on_event: Mutex::new(on_event),
+        setup: Mutex::new(None),
     });
     let (ask, asked) = mpsc::channel();
     if !ids.is_empty() {
@@ -222,7 +281,11 @@ pub(crate) fn register_hotkeys(
             shared.change(|status| status.state = state);
         }
     }
-    Box::new(PortalHotkeys { shared, ask })
+    Box::new(PortalHotkeys {
+        shared,
+        app_id: app_id.to_string(),
+        ask,
+    })
 }
 
 /// The portal thread: connects, binds, binds again on each `asked`, and closes the session and
@@ -231,21 +294,10 @@ fn serve(
     app_id: &str,
     requests: &[HotkeyRequest],
     shared: &Arc<Shared>,
-    asked: &mpsc::Receiver<()>,
+    asked: &mpsc::Receiver<Ask>,
 ) {
-    let connected = match zbus::block_on(connect(app_id)) {
-        Err(state) if shortcuts::retries(&state) => {
-            std::thread::sleep(RETRY_AFTER);
-            zbus::block_on(connect(app_id))
-        }
-        connected => connected,
-    };
-    let (connection, portal) = match connected {
-        Ok(connected) => connected,
-        Err(state) => {
-            shared.change(|status| status.state = state);
-            return;
-        }
+    let Some((connection, portal)) = connected(app_id, shared, asked) else {
+        return;
     };
     let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
     if let Err(error) = listen(&connection, ids, shared.clone()) {
@@ -253,8 +305,27 @@ fn serve(
         shared.change(|status| status.state = state);
         return;
     }
+    *shared
+        .setup
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = setup_for(portal.version(), app_id);
     let mut session = zbus::block_on(bind(&portal, requests, shared));
-    while asked.recv().is_ok() {
+    while let Ok(ask) = asked.recv() {
+        if let Ask::Configure = ask {
+            let shown = match &session {
+                Some(session) => zbus::block_on(portal.configure_shortcuts(
+                    session,
+                    None,
+                    ConfigureShortcutsOptions::default(),
+                ))
+                .map_err(|error| error.to_string()),
+                None => Err("no portal session".into()),
+            };
+            if let Err(error) = shown {
+                eprintln!("toolcrab: cannot open the desktop's shortcut dialog: {error}");
+            }
+            continue;
+        }
         if let Some(old) = session.take() {
             let _ = zbus::block_on(old.close());
         }
@@ -265,6 +336,52 @@ fn serve(
         let _ = zbus::block_on(session.close());
     }
     let _ = zbus::block_on(connection.close());
+}
+
+/// A connection to the portal, the status saying each failure. After one, the next
+/// `Ask::Bind` connects anew: the registration under `app_id` is a new connection's first call,
+/// so only a new one repeats it (after `desktop_entry::install`, with one more try a moment
+/// later while the desktop notices the new entry). `None` once the handle is gone.
+fn connected(
+    app_id: &str,
+    shared: &Shared,
+    asked: &mpsc::Receiver<Ask>,
+) -> Option<(zbus::Connection, GlobalShortcuts)> {
+    let mut asked_again = false;
+    loop {
+        let retries = |state: &HotkeysState| {
+            shortcuts::retries(state)
+                || (asked_again && matches!(state, HotkeysState::DesktopFileMissing))
+        };
+        let attempt = match zbus::block_on(connect(app_id)) {
+            Err(state) if retries(&state) => {
+                std::thread::sleep(RETRY_AFTER);
+                zbus::block_on(connect(app_id))
+            }
+            attempt => attempt,
+        };
+        match attempt {
+            Ok(connected) => return Some(connected),
+            Err(state) => shared.change(|status| status.state = state),
+        }
+        loop {
+            match asked.recv() {
+                Ok(Ask::Bind) => break,
+                Ok(Ask::Configure) => {}
+                Err(_) => return None,
+            }
+        }
+        asked_again = true;
+        shared.change(|status| status.state = HotkeysState::Pending);
+    }
+}
+
+/// `shortcuts::hotkey_setup` in this session, for a portal of GlobalShortcuts `version`.
+fn setup_for(version: u32, app_id: &str) -> Option<HotkeySetup> {
+    let session = super::session::current()?;
+    shortcuts::hotkey_setup(version, &session.desktop, app_id, |program| {
+        super::programs::find(&[program]).is_some()
+    })
 }
 
 /// What a panic said, for the log.
@@ -315,7 +432,10 @@ async fn bind(
     let wanted: Vec<NewShortcut> = requests
         .iter()
         .map(|request| {
-            let trigger = request.preferred.as_ref().map(shortcuts::preferred_trigger);
+            let trigger = request
+                .preferred
+                .as_ref()
+                .and_then(shortcuts::preferred_trigger);
             NewShortcut::new(request.id, request.description.as_str())
                 .preferred_trigger(trigger.as_deref())
         })
@@ -332,7 +452,8 @@ async fn bind(
                 .map(|shortcut| (shortcut.id(), shortcut.trigger_description()))
                 .collect();
             let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
-            let bindings = shortcuts::bindings(&ids, &assigned);
+            let bindings =
+                shortcuts::refuse_double_taps(requests, shortcuts::bindings(&ids, &assigned));
             shared.change(|status| {
                 status.state = HotkeysState::Ready;
                 status.bindings = bindings;

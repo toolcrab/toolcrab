@@ -1,7 +1,8 @@
 //! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come
 //! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
-//! description of a popover section, reorder by drag (`sortable`), and the UI texts in the
-//! user's language (`i18n`, with the `t!` and `tn!` macros).
+//! description of a popover section, reorder by drag (`sortable`), pasting what a choice copied
+//! (`paste`), days for lists grouped by day (`calendar`), and the UI texts in the user's
+//! language (`i18n`, with the `t!` and `tn!` macros).
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -24,12 +25,14 @@ macro_rules! primary {
 }
 
 pub mod attention;
+pub mod calendar;
 pub mod capture;
 pub mod feature;
 pub mod host;
 pub mod hotkeys;
 pub mod i18n;
 pub mod layout;
+pub mod paste;
 pub mod playback;
 pub mod settings_page;
 pub mod sortable;
@@ -541,6 +544,7 @@ gpui_kit_assets::icon_assets!(
         ExternalLink,
         ArrowDownWideNarrow,
         Mic,
+        MicAudioLines,
         MicOff,
         Coffee,
         SlidersHorizontal,
@@ -573,7 +577,13 @@ gpui_kit_assets::icon_assets!(
         Package,
         House,
         Lock,
-        Bot
+        Bot,
+        Pencil,
+        SquarePen,
+        ClipboardPaste,
+        SendHorizontal,
+        WandSparkles,
+        Trash
     ]
 );
 
@@ -657,57 +667,58 @@ mod tests {
         );
     }
 
+    /// Every `Lucide` variant written in the workspace's sources, with the file it is in.
+    fn lucide_names_in_sources() -> Vec<(String, std::path::PathBuf)> {
+        fn walk(dir: &std::path::Path, found: &mut Vec<(String, std::path::PathBuf)>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for (at, _) in text.match_indices("Lucide::") {
+                        let name: String = text[at + "Lucide::".len()..]
+                            .chars()
+                            .take_while(char::is_ascii_alphanumeric)
+                            .collect();
+                        if name.starts_with(|c: char| c.is_ascii_uppercase()) && name != "ALL" {
+                            found.push((name, path.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut found = Vec::new();
+        for krate in std::fs::read_dir(&crates).unwrap().flatten() {
+            let src = krate.path().join("src");
+            if src.is_dir() {
+                walk(&src, &mut found);
+            }
+        }
+        found
+    }
+
     #[test]
-    fn the_lucide_icons_the_app_uses_are_served() {
-        for icon in [
-            Lucide::Clipboard,
-            Lucide::Volume2,
-            Lucide::VolumeX,
-            Lucide::RotateCcw,
-            Lucide::ExternalLink,
-            Lucide::ArrowDownWideNarrow,
-            Lucide::Mic,
-            Lucide::MicOff,
-            Lucide::Coffee,
-            Lucide::SlidersHorizontal,
-            Lucide::RemoveFormatting,
-            Lucide::Pipette,
-            Lucide::Gauge,
-            Lucide::MemoryStick,
-            Lucide::Maximize2,
-            Lucide::Minimize2,
-            Lucide::GripVertical,
-            Lucide::Timer,
-            Lucide::Pause,
-            Lucide::Play,
-            Lucide::Plus,
-            Lucide::X,
-            Lucide::SkipBack,
-            Lucide::SkipForward,
-            Lucide::Speaker,
-            Lucide::Headphones,
-            Lucide::Bluetooth,
-            Lucide::Usb,
-            Lucide::Monitor,
-            Lucide::Airplay,
-            Lucide::AudioLines,
-            Lucide::Layers,
-            Lucide::Cpu,
-            Lucide::CircleStop,
-            Lucide::AppWindow,
-            Lucide::PanelsTopLeft,
-            Lucide::Package,
-            Lucide::House,
-            Lucide::Lock,
-            Lucide::Eye,
-            Lucide::EyeOff,
-            Lucide::Check,
-            Lucide::Settings2,
-            Lucide::LayoutDashboard,
-            Lucide::ChevronLeft,
-        ] {
+    fn every_lucide_icon_named_in_the_sources_is_served() {
+        let named = lucide_names_in_sources();
+        assert!(
+            named
+                .iter()
+                .any(|(_, file)| file.ends_with("ui/voice_phrases.rs")),
+            "the scan reaches the other crates"
+        );
+        for (name, file) in named {
+            let icon = Lucide::ALL
+                .iter()
+                .find(|icon| format!("{icon:?}") == name)
+                .unwrap_or_else(|| panic!("{name} in {} is no Lucide icon", file.display()));
             let path = icon.path();
-            assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+            assert!(
+                matches!(Assets.load(&path), Ok(Some(_))),
+                "{path} ({name} in {}) is not embedded: add it to LucideExtras",
+                file.display()
+            );
         }
     }
 

@@ -7,11 +7,14 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-pulse-native.workspace = true
 raw-window-handle.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sys-locale.workspace = true
+
+# The Linux audio's plain-Rust parts are tested on every OS.
+[dev-dependencies]
+pulse-native.workspace = true
 
 [features]
 # Test builds of other crates: the probes start no program (`nvidia-smi`) and never
@@ -24,6 +27,7 @@ libc.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "global_shortcuts", "remote_desktop", "screencast", "screenshot"] }
 ksni.workspace = true
+pulse-native.workspace = true
 # Rasterises SVG app icons to PNG; the version gpui already brings.
 resvg = { version = "=0.46.0", default-features = false }
 x11rb.workspace = true
@@ -113,6 +117,7 @@ objc2-foundation = { workspace = true, features = [
     "NSGeometry",
     "NSObject",
     "NSPathUtilities",
+    "NSProcessInfo",
     "NSString",
     "NSURL",
     "NSUUID",

@@ -2,6 +2,7 @@
 //! holds the OS-specific code, and all `unsafe` / FFI lives in those modules.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 
@@ -18,6 +19,7 @@ mod app_id;
 mod audio;
 mod capabilities;
 mod dirs;
+mod double_tap;
 mod geometry;
 mod hotkey;
 mod launch;
@@ -31,6 +33,7 @@ pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
 pub mod sizes;
+pub mod tray_mark;
 #[cfg(unix)]
 mod unix;
 pub mod windows;
@@ -49,7 +52,12 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
-pub use geometry::{Display, DisplayId, LocalRect, click_anchor, display_under};
+pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput};
+pub use geometry::{
+    Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
+    bottom_centre, caret_clearance, caret_known, caret_side, click_anchor, display_holding,
+    display_under, near_caret,
+};
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
     HotkeysStatus, Key, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one, pick_key_code,
@@ -143,6 +151,16 @@ pub trait Tray {
     /// Gives the right-click menu's items the titles of `menu` (after a language change).
     /// `menu` must have the layout the tray was created with (`same_menu_layout`). Main thread.
     fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()>;
+
+    /// Shows `mark` on the icon, or the plain icon for `None`. Main thread.
+    fn set_mark(&self, mark: Option<TrayMark>);
+}
+
+/// A state the tray icon shows on top of the app's glyph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayMark {
+    /// The microphone is recording.
+    Recording,
 }
 
 /// Whether a click on the tray icon reaches the app as `TrayEvent::Click`. Where it does not
@@ -406,6 +424,57 @@ pub fn register_hotkeys(
     }
 }
 
+/// Whether `grab_escape` can take Escape here: on macOS and Windows. Not on Linux, where
+/// system-wide keys go through the desktop's portal, which asks the user for each one.
+pub fn escape_grab_offered() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// Takes a bare Escape from every app, the one in front too, until the registration is
+/// dropped; each press runs `on_press` (on the main thread on macOS, on the hotkey thread on
+/// Windows). Fails where `escape_grab_offered` is false and when another app holds the key.
+/// Main thread only.
+pub fn grab_escape(on_press: Box<dyn Fn() + Send>) -> Result<Box<dyn HotkeyRegistration>> {
+    let escape = Hotkey {
+        modifiers: Modifiers::default(),
+        key: Key::Escape,
+    };
+    #[cfg(target_os = "macos")]
+    return macos::register_hotkey(escape, on_press);
+
+    #[cfg(target_os = "windows")]
+    {
+        struct Held {
+            _hotkeys: Box<dyn Hotkeys>,
+        }
+        impl HotkeyRegistration for Held {}
+        const ID: &str = "escape";
+        let hotkeys = windows::hotkeys::register_hotkeys(
+            vec![HotkeyRequest {
+                id: ID,
+                description: String::new(),
+                preferred: Some(escape),
+            }],
+            Box::new(move |event| {
+                if matches!(event, HotkeyEvent::Pressed(_)) {
+                    on_press();
+                }
+            }),
+        );
+        match hotkeys.status().binding(ID) {
+            HotkeyBinding::Active { .. } => Ok(Box::new(Held { _hotkeys: hotkeys })),
+            HotkeyBinding::Failed { message, .. } => Err(anyhow::anyhow!("{message}")),
+            HotkeyBinding::Unassigned => Err(anyhow::anyhow!("Escape was not registered")),
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (escape, on_press);
+        Err(Unsupported("a system-wide Escape").into())
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 struct NoHotkeys;
 
@@ -561,6 +630,67 @@ pub fn request_accessibility() -> bool {
     false
 }
 
+/// Whether this app may record from the microphone: Microphone in Privacy & Security on macOS.
+/// Windows and Linux ask nothing (`NotNeeded`); a microphone the system's privacy settings
+/// block shows up as an error of the input stream. Cheap enough to call on every redraw.
+pub fn microphone() -> Permission {
+    #[cfg(target_os = "macos")]
+    return macos::microphone();
+
+    #[cfg(not(target_os = "macos"))]
+    Permission::NotNeeded
+}
+
+/// Asks the system to show its microphone prompt (macOS, once per process and only while the
+/// user has not answered); the answer is read by a later `microphone`. Call only on an explicit
+/// user action; never blocks. Returns whether access is granted now; where `microphone` is
+/// `NotNeeded` nothing is asked and it returns true.
+pub fn request_microphone() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::request_microphone();
+
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// Seconds east of UTC of local time at `unix_secs`: from the system's time zone rules on macOS
+/// and Linux; on Windows the offset of now, whatever `unix_secs`. 0 where unknown. Cheap enough
+/// to call for every row of a list.
+pub fn utc_offset(unix_secs: i64) -> i32 {
+    #[cfg(unix)]
+    return unix::utc_offset(unix_secs);
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = unix_secs;
+        windows::utc_offset_now()
+    }
+
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = unix_secs;
+        0
+    }
+}
+
+/// The app in front now: on macOS the active app; on Windows the app of the foreground window
+/// (`None` for Toolcrab itself); on Linux the app of X11's active window in an X11 session.
+/// `None` when unknown, and always on Wayland, which tells no client what is in front. Not for
+/// the main thread on Linux (it connects to the X server).
+pub fn frontmost_app() -> Option<AppId> {
+    #[cfg(target_os = "macos")]
+    return macos::frontmost_app();
+
+    #[cfg(target_os = "windows")]
+    return windows::apps::frontmost_app();
+
+    #[cfg(target_os = "linux")]
+    return linux::frontmost_app();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    None
+}
+
 /// Starts what pasting needs where it is offered and is not ready at once (the Linux paste
 /// thread, for the app `app_id`); `on_permission_change` then runs, on any thread, whenever
 /// `accessibility` changed without a redraw seeing it (a grant or a refusal at the portal).
@@ -574,6 +704,30 @@ pub fn prepare_paste(app_id: &str, on_permission_change: Box<dyn Fn() + Send>) {
 
     #[cfg(not(target_os = "linux"))]
     let _ = (app_id, on_permission_change);
+}
+
+/// The text caret of the focused app with the frame of its text element when the app gives
+/// one, in the global points of `displays`; `None` when the caret is unknown: no focused text,
+/// an app that does not tell (many draw their own caret), no Accessibility permission (macOS)
+/// or a rect that cannot be a caret (`caret_known`). Asks the focused app, which may answer
+/// slowly: not for the main thread. Offered where `caret_position` is.
+pub fn caret() -> Option<Caret> {
+    #[cfg(target_os = "macos")]
+    let caret = macos::caret();
+
+    #[cfg(target_os = "windows")]
+    let caret = windows::caret::caret();
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let caret = None;
+
+    caret.filter(|caret: &Caret| caret_known(caret.caret))
+}
+
+/// Whether `caret` needs `accessibility` (macOS); elsewhere it needs no permission or is
+/// not offered (`caret_position`).
+pub fn caret_needs_accessibility() -> bool {
+    cfg!(target_os = "macos")
 }
 
 /// True when Toolcrab itself is the active app (for example its settings window is in front).
@@ -591,10 +745,15 @@ pub fn this_app_is_active() -> bool {
     false
 }
 
+/// How long to wait after a Toolcrab surface gives up keyboard focus (or after the text is put
+/// on the pasteboard) before `paste_into_frontmost`: the window server needs a moment to give
+/// focus back to the active app, or the keys would reach no one.
+pub const PASTE_DELAY: Duration = Duration::from_millis(80);
+
 /// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
 /// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On
 /// Linux it only queues the paste for the paste thread and returns; on Windows it first
-/// releases the modifiers still held.
+/// releases the modifiers still held. Any thread.
 pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::paste_into_frontmost();
@@ -607,6 +766,48 @@ pub fn paste_into_frontmost() -> Result<()> {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Err(Unsupported("pasting").into())
+}
+
+/// Sends Enter alone (no modifier, those still held released first on Windows) to the app that
+/// has keyboard focus, as `paste_into_frontmost` sends the paste keys: the same permission, the
+/// same offer (`synthetic_paste`); on Linux queued for the paste thread. Any thread.
+pub fn press_enter() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::press_enter();
+
+    #[cfg(target_os = "linux")]
+    return linux::paste::enter();
+
+    #[cfg(target_os = "windows")]
+    return windows::paste::press_enter();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    Err(Unsupported("pressing Enter").into())
+}
+
+/// Asks the system to bring `app` to the front: the app with its windows (macOS), its topmost
+/// window (Windows, X11). Granted while Toolcrab is the active app; it may land a moment later,
+/// so `frontmost_app` tells when it did. An error when `app` is not running or has no window,
+/// or the system refused at once. Offered where `app_activation` is; needs no permission. Not
+/// for the main thread on Linux (it connects to the X server).
+pub fn activate_app(app: &AppId) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return match app.as_bundle() {
+        Some(bundle) => macos::activate_app(bundle),
+        None => anyhow::bail!("{app} is not a macOS app"),
+    };
+
+    #[cfg(target_os = "windows")]
+    return windows::apps::activate_app(app);
+
+    #[cfg(target_os = "linux")]
+    return linux::activate_app(app);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = app;
+        Err(Unsupported("bringing another app to the front").into())
+    }
 }
 
 /// The system output mute of the default output device now; `None` when there is no device or
@@ -854,6 +1055,31 @@ pub fn set_overlay_frame(
     }
 }
 
+/// Places a small always-on-top window at `frame` (top-left coordinates) at the overlay's level
+/// and on every Space, which never activates the app and never becomes the key window by a
+/// click, so the keyboard stays with the app that had it. Unlike `set_overlay_frame` it does
+/// not make the window the island overlay. Available where `overlay_windows` is usable. Main
+/// thread only.
+pub fn set_panel_frame(
+    window: &dyn raw_window_handle::HasWindowHandle,
+    frame: ScreenRect,
+) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return macos::set_panel_frame(window, frame);
+
+    #[cfg(target_os = "linux")]
+    return linux::set_overlay_frame(window, frame);
+
+    #[cfg(target_os = "windows")]
+    return windows::overlay::set_panel_frame(window, frame);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (window, frame);
+        Err(Unsupported("overlay windows").into())
+    }
+}
+
 /// The overlay window's drawing flags and frame as one line, for debug output.
 pub fn overlay_debug(window: &dyn raw_window_handle::HasWindowHandle) -> Result<String> {
     #[cfg(target_os = "macos")]
@@ -1044,7 +1270,13 @@ pub fn machine_facts() -> MachineFacts {
     #[cfg(target_os = "linux")]
     return linux::machine::machine_facts();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return MachineFacts {
+        memory: windows::sampler::installed_memory(),
+        ..MachineFacts::default()
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     MachineFacts::default()
 }
 

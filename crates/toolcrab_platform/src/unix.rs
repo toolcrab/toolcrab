@@ -1,4 +1,5 @@
-//! POSIX calls every Unix backend shares: the user id and signalling a process.
+//! POSIX calls every Unix backend shares: the user id, signalling a process and the local
+//! time's offset from UTC.
 
 use std::ffi::c_int;
 
@@ -34,9 +35,33 @@ pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
     Ok(())
 }
 
+/// Seconds east of UTC of local time at `unix_secs`, from the system's time zone rules; 0 when
+/// the system cannot tell.
+pub(crate) fn utc_offset(unix_secs: i64) -> i32 {
+    // `time_t` is 64 bits on every system this builds for.
+    let time = unix_secs as libc::time_t;
+    // SAFETY: `tm` is plain data that `localtime_r` fills; both pointers live for the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let filled = unsafe { libc::localtime_r(&time, &mut tm) };
+    if filled.is_null() {
+        0
+    } else {
+        i32::try_from(tm.tm_gmtoff).unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_offset_is_within_the_widest_time_zones() {
+        for at in [0, 1_700_000_000, 1_800_000_000, -86_400] {
+            let offset = utc_offset(at);
+            assert!((-12 * 3600..=14 * 3600).contains(&offset), "{at}: {offset}");
+            assert_eq!(offset % 60, 0, "whole minutes");
+        }
+    }
 
     #[test]
     fn a_child_we_started_can_be_stopped() {

@@ -12,7 +12,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use toolcrab_core::notice::{Notice, Notifier};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature};
+use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::ModifierKey;
 
 pub const ID: &str = "island";
@@ -35,7 +35,7 @@ pub struct IslandSettings {
     /// Milliseconds; kept between 200 and 5000 (see `close_delay`).
     pub close_delay_ms: i64,
     /// The section ids the island shows (which ones; the order is the shared tab order);
-    /// `None` (key absent) = `default_section`.
+    /// `None` (key absent) = `default_sections`.
     pub sections: Option<Vec<String>>,
     /// The closed island shows "Copied" when another app copies something.
     pub notify_copy: bool,
@@ -163,7 +163,7 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             json!(defaults.hover_modifier),
             "A key that must be held for hover to open the island; none for no key. Fn cannot be read on Windows and acts as none there.",
         ),
-        spec(
+        toolcrab_ui::hotkeys::when_applied(spec(
             "hotkey",
             "Hotkey",
             Kind::Text {
@@ -173,8 +173,7 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             toolcrab_ui::hotkey_setting_description!(
                 "Opens the island from any app, such as \"ctrl+opt+cmd+i\"; empty for none."
             ),
-        )
-        .restart("after Toolcrab restarts"),
+        )),
         spec(
             "close_on_leave",
             "Close when the pointer leaves the island",
@@ -265,27 +264,37 @@ pub fn readable_hover_modifier_choices() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// The `[island] sections` default of the settings spec: what a session where audio runs shows.
-pub const DEFAULT_SECTIONS: &[&str] = &[PREFERRED_SECTIONS[0]];
+/// The `[island] sections` default of the settings spec: what a session where audio and
+/// dictation run shows.
+pub const DEFAULT_SECTIONS: &[&str] = &[PREFERRED_SECTIONS[0], ALSO_BY_DEFAULT[0]];
 
 /// The sections an absent `[island] sections` key prefers, best first.
 const PREFERRED_SECTIONS: [&str; 2] = ["audio", "clipboard"];
 
-/// The section the island shows when `[island] sections` is absent: the first running one of
-/// `PREFERRED_SECTIONS`, else the first of `available` (the running sections, in tab order).
-pub fn default_section<'a>(available: &[&'a str]) -> Option<&'a str> {
-    PREFERRED_SECTIONS
+/// The sections an absent `[island] sections` key shows too whenever they run.
+const ALSO_BY_DEFAULT: [&str; 1] = ["dictation"];
+
+/// The sections the island shows when `[island] sections` is absent, in the order of
+/// `available` (the running sections, in tab order): the first running one of
+/// `PREFERRED_SECTIONS` (else the first of `available`) and the running `ALSO_BY_DEFAULT`.
+pub fn default_sections<'a>(available: &[&'a str]) -> Vec<&'a str> {
+    let first = PREFERRED_SECTIONS
         .iter()
         .find_map(|preferred| available.iter().find(|id| *id == preferred).copied())
-        .or_else(|| available.first().copied())
+        .or_else(|| available.first().copied());
+    available
+        .iter()
+        .filter(|id| Some(**id) == first || ALSO_BY_DEFAULT.contains(id))
+        .copied()
+        .collect()
 }
 
 /// The sections the island shows: those of `available` (the running sections, in the shared
-/// tab order) that `[island] sections` names (or `default_section` when the key is absent),
+/// tab order) that `[island] sections` names (or `default_sections` when the key is absent),
 /// in the order of `available`. Unknown ids are skipped here and stay in the config.
 pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) -> Vec<&'a str> {
     let Some(chosen) = configured else {
-        return default_section(available).into_iter().collect();
+        return default_sections(available);
     };
     available
         .iter()
@@ -295,7 +304,7 @@ pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) 
 }
 
 /// The configured list after turning section `id` on (appended at the end) or off (removed).
-/// Starts from `default_section(available)` when the key is absent; other ids, also unknown
+/// Starts from `default_sections(available)` when the key is absent; other ids, also unknown
 /// ones, stay.
 pub fn toggle_section(
     configured: Option<&[String]>,
@@ -305,7 +314,7 @@ pub fn toggle_section(
 ) -> Vec<String> {
     let mut list: Vec<String> = match configured {
         Some(list) => list.to_vec(),
-        None => default_section(available)
+        None => default_sections(available)
             .into_iter()
             .map(String::from)
             .collect(),
@@ -372,7 +381,7 @@ fn debug_commands(enabled: bool) -> Vec<CommandSpec> {
             "required": ["text"],
             "x-positional": ["text"],
         }),
-        effect: Effect::Changes,
+        effect: toolcrab_core::Effect::Changes,
         rules: Default::default(),
     }]
 }
@@ -563,6 +572,39 @@ mod tests {
             "neither preferred one runs: the first running tab"
         );
         assert!(shown_sections(None, &[]).is_empty(), "nothing runs");
+    }
+
+    #[test]
+    fn an_absent_key_also_shows_dictation_while_it_runs() {
+        assert_eq!(
+            shown_sections(None, &["clipboard", "audio", "dictation"]),
+            ["audio", "dictation"]
+        );
+        assert_eq!(
+            shown_sections(None, &["dictation", "monitor", "clipboard"]),
+            ["dictation", "clipboard"],
+            "in tab order"
+        );
+        assert_eq!(
+            shown_sections(None, &["dictation"]),
+            ["dictation"],
+            "the only running tab is shown once"
+        );
+        assert_eq!(
+            shown_sections(None, &["timer", "dictation"]),
+            ["timer", "dictation"],
+            "no preferred one runs: the first running tab too"
+        );
+        assert_eq!(
+            shown_sections(Some(&ids(&["audio"])), &["audio", "dictation"]),
+            ["audio"],
+            "a saved list is not widened here"
+        );
+        assert_eq!(
+            toggle_section(None, &["audio", "dictation"], "dictation", false),
+            ids(&["audio"])
+        );
+        assert_eq!(DEFAULT_SECTIONS, ["audio", "dictation"]);
     }
 
     #[test]

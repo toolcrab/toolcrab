@@ -414,47 +414,31 @@ impl ClipboardCards {
         self.move_selection(1, cx);
     }
 
-    fn copy_selected(&mut self, _: &CopySelected, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_selected(false, window, cx);
+    fn copy_selected(&mut self, _: &CopySelected, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose_selected(false, cx);
     }
 
     fn copy_selected_plain(
         &mut self,
         _: &CopySelectedPlain,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.choose_selected(true, window, cx);
+        self.choose_selected(true, cx);
     }
 
-    fn choose_selected(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_selected(&mut self, plain: bool, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected(cx) {
             let choice = Choice::new(&entry.id, plain);
-            choose(
-                &self.model,
-                &self.dispatch,
-                &self.close,
-                true,
-                choice,
-                window,
-                cx,
-            );
+            choose(&self.model, &self.dispatch, true, choice, cx);
         }
     }
 
-    fn copy_nth(&mut self, action: &CopyNth, window: &mut Window, cx: &mut Context<Self>) {
+    fn copy_nth(&mut self, action: &CopyNth, _: &mut Window, cx: &mut Context<Self>) {
         let visible = self.visible(cx);
         if let Some(id) = selection::nth(&ids(&visible), action.n) {
             let choice = Choice::new(id, action.plain);
-            choose(
-                &self.model,
-                &self.dispatch,
-                &self.close,
-                true,
-                choice,
-                window,
-                cx,
-            );
+            choose(&self.model, &self.dispatch, true, choice, cx);
         }
     }
 
@@ -1111,11 +1095,7 @@ impl ClipboardCards {
 
         let id = entry.id.clone();
         let pinned = entry.pinned;
-        let (choose_model, choose_dispatch, choose_close) = (
-            self.model.clone(),
-            self.dispatch.clone(),
-            self.close.clone(),
-        );
+        let (choose_model, choose_dispatch) = (self.model.clone(), self.dispatch.clone());
         let pin = self.dispatch.clone();
         let delete = self.dispatch.clone();
         let (pin_command, pin_icon) = if pinned {
@@ -1206,21 +1186,17 @@ impl ClipboardCards {
         });
 
         let plain_button = shows_plain_button(entry.has_rich()).then(|| {
-            let (model, dispatch, close) = (
-                self.model.clone(),
-                self.dispatch.clone(),
-                self.close.clone(),
-            );
+            let (model, dispatch) = (self.model.clone(), self.dispatch.clone());
             let plain_id = id.clone();
             icon_button(
                 SharedString::from(format!("card-plain-{plain_id}")),
                 Lucide::RemoveFormatting,
                 plain_tooltip(paste),
             )
-            .on_click(move |_, window, cx| {
+            .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 let choice = Choice::new(&plain_id, true);
-                choose(&model, &dispatch, &close, true, choice, window, cx);
+                choose(&model, &dispatch, true, choice, cx);
             })
         });
 
@@ -1278,17 +1254,9 @@ impl ClipboardCards {
             .overflow_hidden()
             .cursor_pointer()
             .hover(move |style| style.border_color(ring))
-            .on_click(move |event, window, cx| {
+            .on_click(move |event, _, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
-                choose(
-                    &choose_model,
-                    &choose_dispatch,
-                    &choose_close,
-                    true,
-                    choice,
-                    window,
-                    cx,
-                );
+                choose(&choose_model, &choose_dispatch, true, choice, cx);
             })
             // A definite, clipped area: no picture can grow under the hint line or the bar.
             .child(

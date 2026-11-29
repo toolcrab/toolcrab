@@ -314,12 +314,14 @@ sequenceDiagram
   in Toolcrab (Settings → Agents), try again"), and the app asks the user once per key
   (`Questions`, in memory). Denied: refused with `agent_denied`. Allowed: the call goes on to the
   guard below (an agent gets the intersection), except that a command declared
-  `CommandSpec::reads_content` (today `clipboard.list` and `clipboard.get`; `clipboard.copy`
+  `CommandSpec::reads_content` (today `clipboard.list`, `clipboard.get` and `dictation.get`, the
+  one dictation read with text; `clipboard.copy`
   writes the pasteboard, `clipboard.apps` lists rules, neither returns history content) is
   refused (`Refused:`, which the user may allow once, below) while the record's
-  `clipboard_reads` is off. `agents.permit`
-  is `user_only`: never offered to agents; an agent's call is refused by the guard of the table
-  it edits (`settings_commands::check_table_command`).
+  `clipboard_reads` is off. A `user_only` command is never offered to agents, and the guard
+  refuses an agent's call of it whatever the switches say, with no Allow once:
+  `dictation.toggle` and `dictation.start` (an agent never starts a recording); `agents.permit`
+  is refused by the guard of the table it edits (`settings_commands::check_table_command`).
 - **Settings commands** (`crates/toolcrab/src/settings_commands.rs`). `settings.list
   [section]`, `settings.get <key>`, `settings.set <key> <value>` and `settings.reset <key>`
   work on the registry. `set` and `reset` parse and validate the value, pass
@@ -1130,6 +1132,8 @@ socket, the data folder the rest; on macOS they are one):
 | `audio/volumes.json` | Remembered app volumes and balances by app (`AppId`) (apps at 100 %, not muted and centred are left out) |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
+| `dictation/` | One folder per dictation (its record and, for `audio_days`, its audio) and the remembered language |
+| `models/` | The speech models (`toolcrab_speech::models`), downloaded by `dictation.model_download`; kept out of backups |
 
 The folders and everything in them are the owner's only: `toolcrab_core::write_atomically`
 and `keep_copy` make files 0600 and folders 0700 (`toolcrab_platform::owner_only`), and at

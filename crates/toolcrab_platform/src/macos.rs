@@ -15,7 +15,8 @@ use objc2_foundation::{NSRect, NSString, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{
-    RevealTarget, ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMenuItem, menu_choice,
+    RevealTarget, ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
+    menu_choice,
 };
 
 mod about;
@@ -23,6 +24,7 @@ mod audio;
 mod awake;
 mod backup;
 mod balance;
+mod caret;
 mod color;
 mod devices;
 mod hotkey;
@@ -30,7 +32,9 @@ mod icon;
 mod keyboard_layout;
 mod level;
 pub(crate) mod login_item;
+mod main_queue;
 mod media;
+mod modifier_taps;
 mod monitor;
 mod mute;
 mod overlay;
@@ -47,22 +51,25 @@ pub(crate) use about::{machine_facts, user_full_name, user_name};
 pub(crate) use audio::MacAudioSource;
 pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
+pub(crate) use caret::caret;
 pub(crate) use color::pick_color;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,
 };
+pub(crate) use level::{microphone, request_microphone};
 pub(crate) use media::send_media_key;
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
 pub(crate) use overlay::{
     displays, focus_overlay, modifier_held, overlay_debug, reduce_motion, set_capture_hidden,
-    set_ignores_mouse, set_window_frame, top_of_screen, unfocus_overlay, watch_pointer,
-    watch_screens,
+    set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen, unfocus_overlay,
+    watch_pointer, watch_screens,
 };
 pub(crate) use owner::owning_app;
 pub(crate) use paste::{
-    accessibility_granted, paste_into_frontmost, request_accessibility, this_app_is_active,
+    accessibility_granted, activate_app, paste_into_frontmost, press_enter, request_accessibility,
+    this_app_is_active,
 };
 pub(crate) use pasteboard::MacPasteboard;
 pub(crate) use processes::{listening_ports, process, user_processes, working_dir};
@@ -170,6 +177,40 @@ impl Tray for MacTray {
         }
         Ok(())
     }
+
+    fn set_mark(&self, mark: Option<TrayMark>) {
+        if let Some(mtm) = MainThreadMarker::new()
+            && let Some(button) = self.item.button(mtm)
+        {
+            show_icon(&button, mark);
+        }
+    }
+}
+
+/// The SF Symbol the status item shows for `mark`, and the title shown where it is missing.
+fn tray_symbol(mark: Option<TrayMark>) -> (&'static NSString, &'static NSString) {
+    match mark {
+        None => (ns_string!("wrench.and.screwdriver"), ns_string!("TC")),
+        Some(TrayMark::Recording) => (ns_string!("mic.fill"), ns_string!("REC")),
+    }
+}
+
+fn show_icon(button: &NSStatusBarButton, mark: Option<TrayMark>) {
+    let (name, fallback) = tray_symbol(mark);
+    match NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        name,
+        Some(ns_string!("Toolcrab")),
+    ) {
+        Some(image) => {
+            image.setTemplate(true);
+            button.setTitle(ns_string!(""));
+            button.setImage(Some(&image));
+        }
+        None => {
+            button.setImage(None);
+            button.setTitle(fallback);
+        }
+    }
 }
 
 impl Drop for MacTray {
@@ -220,17 +261,7 @@ pub(crate) fn create_tray(
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     let button = item.button(mtm).context("status item has no button")?;
 
-    let symbol = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        ns_string!("wrench.and.screwdriver"),
-        Some(ns_string!("Toolcrab")),
-    );
-    match symbol {
-        Some(image) => {
-            image.setTemplate(true);
-            button.setImage(Some(&image));
-        }
-        None => button.setTitle(ns_string!("TC")),
-    }
+    show_icon(&button, None);
 
     let menu = build_menu(&menu_items, mtm);
     let target = ClickTarget::new(

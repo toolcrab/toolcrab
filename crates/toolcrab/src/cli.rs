@@ -800,6 +800,38 @@ mod tests {
     }
 
     #[test]
+    fn dictation_commands_take_their_words_and_the_bare_feature_shows_the_status() {
+        let specs = toolcrab_dictation::commands::specs();
+        assert_eq!(
+            parse_with(&["dictation", "toggle"], &specs),
+            ("dictation.toggle".into(), json!({}))
+        );
+        assert_eq!(
+            parse_with(&["dictation"], &specs),
+            ("dictation.status".into(), json!({}))
+        );
+        assert_eq!(
+            parse_with(&["dictation", "list"], &specs),
+            ("dictation.list".into(), json!({}))
+        );
+        assert_eq!(
+            parse_with(&["dictation", "status", "--call", "3"], &specs),
+            ("dictation.status".into(), json!({ "call": 3 }))
+        );
+        assert_eq!(
+            parse_with(&["dictation", "get", "20261126-101500-1a2b"], &specs),
+            (
+                "dictation.get".into(),
+                json!({ "id": "20261126-101500-1a2b" })
+            )
+        );
+        assert_eq!(
+            parse_with(&["dictation", "model-download"], &specs),
+            ("dictation.model_download".into(), json!({}))
+        );
+    }
+
+    #[test]
     fn command_words_may_use_dashes_and_booleans_on_and_off() {
         let specs = feature_specs();
         assert_eq!(

@@ -45,6 +45,7 @@ x11rb::atom_manager! {
 x11rb::atom_manager! {
     FocusAtoms: FocusAtomsCookie {
         _NET_ACTIVE_WINDOW,
+        _NET_CLIENT_LIST_STACKING,
         _NET_WM_PID,
     }
 }
@@ -587,6 +588,63 @@ pub(crate) fn active_window_pid() -> Result<Option<u32>> {
     };
     // The window may be gone by now; then it is no one's.
     Ok(first(active, atoms._NET_WM_PID, AtomEnum::CARDINAL).unwrap_or(None))
+}
+
+/// The windows the window manager manages (`_NET_CLIENT_LIST_STACKING`), topmost first, each
+/// with its process (`_NET_WM_PID`) when it names one.
+pub(crate) fn client_windows() -> Result<Vec<(Window, Option<u32>)>> {
+    let (conn, number) = x11rb::connect(None).context("no X11 display")?;
+    let root = conn.setup().roots[number].root;
+    let atoms = FocusAtoms::new(&conn)?.reply()?;
+    let stacking = conn
+        .get_property(
+            false,
+            root,
+            atoms._NET_CLIENT_LIST_STACKING,
+            AtomEnum::WINDOW,
+            0,
+            u32::MAX,
+        )?
+        .reply()?;
+    let windows: Vec<Window> = stacking
+        .value32()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    let pid = |window: Window| -> Option<u32> {
+        let reply = conn
+            .get_property(false, window, atoms._NET_WM_PID, AtomEnum::CARDINAL, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply.value32().and_then(|mut values| values.next())
+    };
+    Ok(windows
+        .into_iter()
+        .rev()
+        .map(|window| (window, pid(window)))
+        .collect())
+}
+
+/// Asks the window manager to activate `window`, as a pager does, which focus-stealing checks
+/// let through.
+pub(crate) fn activate_window(window: Window) -> Result<()> {
+    let (conn, number) = x11rb::connect(None).context("no X11 display")?;
+    let root = conn.setup().roots[number].root;
+    let atoms = FocusAtoms::new(&conn)?.reply()?;
+    let message = ClientMessageEvent::new(
+        32,
+        window,
+        atoms._NET_ACTIVE_WINDOW,
+        [SOURCE_PAGER, x11rb::CURRENT_TIME, 0, 0, 0],
+    );
+    conn.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        message,
+    )?;
+    conn.sync().context("X11 activation")?;
+    Ok(())
 }
 
 /// The core keyboard mapping: the first keycode, the keysyms per keycode and the keysyms of

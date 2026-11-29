@@ -2,11 +2,15 @@
 //! (<https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html>),
 //! as plain Rust so they are tested on every OS.
 
-use crate::{Hotkey, HotkeyBinding, HotkeysState, Key, Support};
+use crate::{Hotkey, HotkeyBinding, HotkeyRequest, HotkeysState, Key, Support};
+
+/// Why a double-tap hotkey (`Key::Twice`) has no key here.
+pub const NO_DOUBLE_TAP: &str = "the desktop has no double-tap hotkeys";
 
 /// `hotkey` as a `preferred_trigger`: upper-case modifiers, then an xkb keysym name, joined by
-/// `+` (`CTRL+ALT+v`). The GNOME portal turns any other spelling into "disabled".
-pub fn preferred_trigger(hotkey: &Hotkey) -> String {
+/// `+` (`CTRL+ALT+v`). The GNOME portal turns any other spelling into "disabled". `None` for a
+/// double tap, which the portal cannot express.
+pub fn preferred_trigger(hotkey: &Hotkey) -> Option<String> {
     let modifiers = hotkey.modifiers;
     let mut parts: Vec<String> = [
         (modifiers.control, "CTRL"),
@@ -23,8 +27,41 @@ pub fn preferred_trigger(hotkey: &Hotkey) -> String {
         Key::Digit(digit) => digit.to_string(),
         Key::Function(number) => format!("F{number}"),
         Key::Space => "space".into(),
+        Key::Escape => "Escape".into(),
+        Key::Twice(_) => return None,
     });
-    parts.join("+")
+    Some(parts.join("+"))
+}
+
+/// `bindings` with each request that asks for a double tap and got no key from the desktop
+/// failed with `NO_DOUBLE_TAP`; a key the user picked in the desktop's dialog stays.
+pub fn refuse_double_taps(
+    requests: &[HotkeyRequest],
+    bindings: Vec<(&'static str, HotkeyBinding)>,
+) -> Vec<(&'static str, HotkeyBinding)> {
+    bindings
+        .into_iter()
+        .map(|(id, binding)| {
+            let twice = requests.iter().any(|request| {
+                request.id == id
+                    && request
+                        .preferred
+                        .is_some_and(|hotkey| matches!(hotkey.key, Key::Twice(_)))
+            });
+            if twice && binding == HotkeyBinding::Unassigned {
+                let message = NO_DOUBLE_TAP.to_string();
+                (
+                    id,
+                    HotkeyBinding::Failed {
+                        message,
+                        taken: false,
+                    },
+                )
+            } else {
+                (id, binding)
+            }
+        })
+        .collect()
 }
 
 /// The key a `trigger_description` names, for showing: `Press <Control><Alt>v` gives
@@ -170,12 +207,93 @@ pub fn retries(state: &HotkeysState) -> bool {
     matches!(state, HotkeysState::Failed(_) | HotkeysState::Unsupported)
 }
 
+/// Where the user changes the keys the desktop assigned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeySetup {
+    /// The portal's own dialog: `ConfigureShortcuts`, since version 2 of the interface.
+    Portal,
+    /// The desktop's settings page, opened by `program` with `args`.
+    Program {
+        program: &'static str,
+        args: Vec<String>,
+    },
+}
+
+/// GNOME's Settings on the app's page under Apps (its "Global Shortcuts" row is there).
+const GNOME_SETTINGS: &str = "gnome-control-center";
+/// KDE's System Settings; its Shortcuts page lists the portal's keys per app.
+const KDE_SETTINGS: &str = "systemsettings";
+
+/// Where `desktop`'s portal with GlobalShortcuts `version` lets the app `app_id` change its
+/// keys; `installed` says whether a program is on `PATH`. `None`: nowhere the app can open.
+pub fn hotkey_setup(
+    version: u32,
+    desktop: &super::session::Desktop,
+    app_id: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<HotkeySetup> {
+    use super::session::Desktop;
+    if version >= 2 {
+        return Some(HotkeySetup::Portal);
+    }
+    let (program, args) = match desktop {
+        Desktop::Gnome => (GNOME_SETTINGS, vec!["applications".into(), app_id.into()]),
+        Desktop::Kde => (KDE_SETTINGS, vec!["kcm_keys".into()]),
+        Desktop::Wlroots | Desktop::Other(_) | Desktop::Unknown => return None,
+    };
+    installed(program).then_some(HotkeySetup::Program { program, args })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn trigger(text: &str) -> String {
-        preferred_trigger(&Hotkey::parse(text).unwrap().unwrap())
+        preferred_trigger(&Hotkey::parse(text).unwrap().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_double_tap_is_never_sent_and_fails_unless_the_desktop_gave_a_key() {
+        for text in ["opt+opt", "ctrl+ctrl", "shift+shift", "super+super"] {
+            let hotkey = Hotkey::parse(text).unwrap().unwrap();
+            assert_eq!(preferred_trigger(&hotkey), None, "{text}");
+        }
+        let request = |id, text: &str| HotkeyRequest {
+            id,
+            description: String::new(),
+            preferred: Hotkey::parse(text).unwrap(),
+        };
+        let requests = [
+            request("dictation", "ctrl+ctrl"),
+            request("island", "opt+opt"),
+            request("clipboard", "ctrl+alt+v"),
+            request("open", ""),
+        ];
+        let picked = HotkeyBinding::Active {
+            shown: Some("Ctrl+D".into()),
+        };
+        let bindings = vec![
+            ("dictation", HotkeyBinding::Unassigned),
+            ("island", picked.clone()),
+            ("clipboard", HotkeyBinding::Unassigned),
+            ("open", HotkeyBinding::Unassigned),
+        ];
+        assert_eq!(
+            refuse_double_taps(&requests, bindings),
+            [
+                (
+                    "dictation",
+                    HotkeyBinding::Failed {
+                        message: NO_DOUBLE_TAP.into(),
+                        taken: false
+                    }
+                ),
+                ("island", picked),
+                ("clipboard", HotkeyBinding::Unassigned),
+                ("open", HotkeyBinding::Unassigned),
+            ]
+        );
+        assert!(refuse_double_taps(&[], Vec::new()).is_empty());
     }
 
     #[test]
@@ -363,5 +481,81 @@ mod tests {
         assert!(!retries(&HotkeysState::Cancelled));
         assert!(!retries(&HotkeysState::Ready));
         assert!(!retries(&HotkeysState::Pending));
+    }
+
+    #[test]
+    fn a_version_2_portal_opens_its_own_dialog_on_any_desktop() {
+        use crate::linux::session::Desktop;
+        let nothing = |_: &str| false;
+        for desktop in [
+            Desktop::Gnome,
+            Desktop::Kde,
+            Desktop::Wlroots,
+            Desktop::Other("COSMIC".into()),
+            Desktop::Unknown,
+        ] {
+            assert_eq!(
+                hotkey_setup(2, &desktop, "org.toolcrab.Toolcrab", nothing),
+                Some(HotkeySetup::Portal),
+                "{desktop:?}"
+            );
+            assert_eq!(
+                hotkey_setup(3, &desktop, "org.toolcrab.Toolcrab", nothing),
+                Some(HotkeySetup::Portal),
+                "a later version keeps the method"
+            );
+        }
+    }
+
+    #[test]
+    fn a_version_1_portal_opens_the_desktops_page_when_its_program_is_installed() {
+        use crate::linux::session::Desktop;
+        let everything = |_: &str| true;
+        assert_eq!(
+            hotkey_setup(1, &Desktop::Gnome, "org.toolcrab.Toolcrab.dev", everything),
+            Some(HotkeySetup::Program {
+                program: "gnome-control-center",
+                args: vec!["applications".into(), "org.toolcrab.Toolcrab.dev".into()],
+            }),
+            "the app's own page, by its id"
+        );
+        assert_eq!(
+            hotkey_setup(1, &Desktop::Kde, "org.toolcrab.Toolcrab", everything),
+            Some(HotkeySetup::Program {
+                program: "systemsettings",
+                args: vec!["kcm_keys".into()],
+            })
+        );
+        let only_kde = |program: &str| program == "systemsettings";
+        assert_eq!(
+            hotkey_setup(1, &Desktop::Gnome, "org.toolcrab.Toolcrab", only_kde),
+            None,
+            "GNOME without its Settings: hidden"
+        );
+        assert_eq!(
+            hotkey_setup(0, &Desktop::Kde, "org.toolcrab.Toolcrab", only_kde),
+            Some(HotkeySetup::Program {
+                program: "systemsettings",
+                args: vec!["kcm_keys".into()],
+            }),
+            "a version the portal did not report is no version 2"
+        );
+    }
+
+    #[test]
+    fn a_version_1_portal_elsewhere_has_no_page_to_open() {
+        use crate::linux::session::Desktop;
+        let everything = |_: &str| true;
+        for desktop in [
+            Desktop::Wlroots,
+            Desktop::Other("XFCE".into()),
+            Desktop::Unknown,
+        ] {
+            assert_eq!(
+                hotkey_setup(1, &desktop, "org.toolcrab.Toolcrab", everything),
+                None,
+                "{desktop:?}"
+            );
+        }
     }
 }

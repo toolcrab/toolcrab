@@ -351,7 +351,7 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     let (name, args) = (command.name.clone(), command.args.clone());
     let spec = command_spec(&name, cx);
     let key = permission::key(caller.agent.as_ref());
-    let result = match verdict(&name, &caller, cx) {
+    let result = match verdict(&name, &args, &caller, cx) {
         Verdict::Run => settings_commands::dispatch_agent(command, Call { key, reads: None }, cx),
         Verdict::Confirm(error) => {
             let call = Call {
@@ -380,10 +380,10 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     result
 }
 
-/// Whether the agent's permission lets a call of `name` by `caller` run now, counting a grant
-/// to allow it once (`once::has_grant`, which uses nothing up).
-pub fn permitted(name: &str, caller: &CallerId, cx: &App) -> bool {
-    match verdict(name, caller, cx) {
+/// Whether the agent's permission lets a call of `name` with `args` by `caller` run now,
+/// counting a grant to allow it once (`once::has_grant`, which uses nothing up).
+pub fn permitted(name: &str, args: &Value, caller: &CallerId, cx: &App) -> bool {
+    match verdict(name, args, caller, cx) {
         Verdict::Run => true,
         Verdict::Confirm(_) => once::has_grant(permission::key(caller.agent.as_ref()), name, cx),
         Verdict::Refuse(_) | Verdict::Ask(_) => false,
@@ -403,10 +403,10 @@ pub(crate) fn call_summary(name: &str, args: &Value, cx: &App) -> String {
     )
 }
 
-fn verdict(name: &str, caller: &CallerId, cx: &App) -> Verdict {
+fn verdict(name: &str, args: &Value, caller: &CallerId, cx: &App) -> Verdict {
     let key = permission::key(caller.agent.as_ref());
     let reads_content =
-        settings_commands::declared(name).is_some_and(|spec| spec.rules.reads_content);
+        settings_commands::declared(name).is_some_and(|spec| spec.reads_content_in(args));
     let permission = setting::agent_permission(crate::settings::get(cx), key);
     permission::decide(caller.kind, key, permission, reads_content)
 }
@@ -1656,6 +1656,100 @@ color.copy: changed | color.copy format=hex
 color.copy odd: color.copy format=<format> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 processes.stop: changed | processes.stop pid=2 port=0 force=true
 processes.stop odd: processes.stop pid=<pid> port=<port> force=<force> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.toggle: changed | dictation.toggle
+dictation.toggle odd: dictation.toggle x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.start: changed | dictation.start
+dictation.start odd: dictation.start x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.stop: changed | dictation.stop quiet=true ending=review
+dictation.stop odd: dictation.stop quiet=<quiet> ending=<ending> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.discard: changed | dictation.discard
+dictation.discard odd: dictation.discard x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.note_close: changed | dictation.note_close
+dictation.note_close odd: dictation.note_close x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.copy: changed | dictation.copy id=<id>
+dictation.copy odd: dictation.copy id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.paste: changed | dictation.paste id=<id>
+dictation.paste odd: dictation.paste id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.retry: changed | dictation.retry id=<id>
+dictation.retry odd: dictation.retry id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.delete: changed | dictation.delete id=<id>
+dictation.delete odd: dictation.delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.edit: changed | dictation.edit
+dictation.edit odd: dictation.edit x_number=1.5
+dictation.play: changed | dictation.play id=<id> from_ms=0
+dictation.play odd: dictation.play id=<id> from_ms=<from_ms> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.play_stop: changed | dictation.play_stop
+dictation.play_stop odd: dictation.play_stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.model_download: changed | dictation.model_download
+dictation.model_download odd: dictation.model_download x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.model_cancel: changed | dictation.model_cancel
+dictation.model_cancel odd: dictation.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.model_delete: changed | dictation.model_delete id=<id>
+dictation.model_delete odd: dictation.model_delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.text_model_download: changed | dictation.text_model_download id=<id>
+dictation.text_model_download odd: dictation.text_model_download id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.text_model_cancel: changed | dictation.text_model_cancel
+dictation.text_model_cancel odd: dictation.text_model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.text_model_delete: changed | dictation.text_model_delete id=<id>
+dictation.text_model_delete odd: dictation.text_model_delete id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_add: changed | dictation.tag_add id=<id> tag=<tag>
+dictation.tag_add odd: dictation.tag_add id=<id> tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_remove: changed | dictation.tag_remove id=<id> tag=<tag>
+dictation.tag_remove odd: dictation.tag_remove id=<id> tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_rename: changed | dictation.tag_rename tag=<tag> name=<name>
+dictation.tag_rename odd: dictation.tag_rename tag=<tag> name=<name> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.tag_delete: changed | dictation.tag_delete tag=<tag>
+dictation.tag_delete odd: dictation.tag_delete tag=<tag> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.replacement_add: changed | dictation.replacement_add heard=<heard> written=<written>
+dictation.replacement_add odd: dictation.replacement_add heard=<heard> written=<written> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.replacement_remove: changed | dictation.replacement_remove heard=<heard>
+dictation.replacement_remove odd: dictation.replacement_remove heard=<heard> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.replacement_builtin: changed | dictation.replacement_builtin heard=<heard> written=<written> on=true
+dictation.replacement_builtin odd: dictation.replacement_builtin heard=<heard> written=<written> on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.voice_phrase_add: changed | dictation.voice_phrase_add command=stop phrase=<phrase>
+dictation.voice_phrase_add odd: dictation.voice_phrase_add command=<command> phrase=<phrase> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.voice_phrase_remove: changed | dictation.voice_phrase_remove command=stop phrase=<phrase>
+dictation.voice_phrase_remove odd: dictation.voice_phrase_remove command=<command> phrase=<phrase> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.voice_command_add: changed | dictation.voice_command_add effect=insert ending=as_set
+dictation.voice_command_add odd: dictation.voice_command_add x_number=1.5
+dictation.voice_command_update: changed | dictation.voice_command_update effect=insert ending=as_set
+dictation.voice_command_update odd: dictation.voice_command_update x_number=1.5
+dictation.voice_command_remove: changed | dictation.voice_command_remove id=<id>
+dictation.voice_command_remove odd: dictation.voice_command_remove id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.delete_prompts: changed | dictation.delete_prompts
+dictation.delete_prompts odd: dictation.delete_prompts x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.dismiss_language_hint: changed | dictation.dismiss_language_hint
+dictation.dismiss_language_hint odd: dictation.dismiss_language_hint x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.probe_start: changed | dictation.probe_start
+dictation.probe_start odd: dictation.probe_start x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.probe_stop: changed | dictation.probe_stop
+dictation.probe_stop odd: dictation.probe_stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.probe_cancel: changed | dictation.probe_cancel
+dictation.probe_cancel odd: dictation.probe_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.review_paste: changed | dictation.review_paste send=true
+dictation.review_paste odd: dictation.review_paste x_number=1.5
+dictation.review_copy: changed | dictation.review_copy
+dictation.review_copy odd: dictation.review_copy x_number=1.5
+dictation.review_close: changed | dictation.review_close
+dictation.review_close odd: dictation.review_close x_number=1.5
+dictation.review_hold: changed | dictation.review_hold id=<id>
+dictation.review_hold odd: dictation.review_hold id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.review_continue: changed | dictation.review_continue at=0
+dictation.review_continue odd: dictation.review_continue x_number=1.5
+dictation.action_run: changed | dictation.action_run
+dictation.action_run odd: dictation.action_run x_number=1.5
+dictation.action_cancel: changed | dictation.action_cancel
+dictation.action_cancel odd: dictation.action_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.undo: changed | dictation.undo id=<id>
+dictation.undo odd: dictation.undo id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.action_add: changed | dictation.action_add
+dictation.action_add odd: dictation.action_add x_number=1.5
+dictation.action_update: changed | dictation.action_update
+dictation.action_update odd: dictation.action_update x_number=1.5
+dictation.action_reset: changed | dictation.action_reset action=<action>
+dictation.action_reset odd: dictation.action_reset action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.action_remove: changed | dictation.action_remove action=<action>
+dictation.action_remove odd: dictation.action_remove action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1
@@ -1818,6 +1912,16 @@ refused: blocked"#;
                 "clipboard.delete Safe",
                 "clipboard.clear Safe",
                 "clipboard.app_rule Safe",
+                "dictation.edit Safe",
+                "dictation.voice_command_add Safe",
+                "dictation.voice_command_update Safe",
+                "dictation.review_paste Safe",
+                "dictation.review_copy Safe",
+                "dictation.review_close Safe",
+                "dictation.review_continue Safe",
+                "dictation.action_run Safe",
+                "dictation.action_add Safe",
+                "dictation.action_update Safe",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",
             ],

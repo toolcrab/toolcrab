@@ -30,6 +30,11 @@ pub enum Key {
     /// F1..=F20.
     Function(u8),
     Space,
+    /// Escape; only `escape_grab` takes it, never a setting (`parse` does not read it).
+    Escape,
+    /// The modifier pressed twice quickly on its own (`"opt+opt"`), with no other modifiers;
+    /// Option, Control, Shift or Command.
+    Twice(ModifierKey),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,28 +52,39 @@ impl Hotkey {
     /// gives `Ok(None)`.
     ///
     /// A letter, digit or space needs Command, Option or Control: alone or with only Shift it
-    /// would take over normal typing everywhere. Function keys may stand alone.
+    /// would take over normal typing everywhere. Function keys may stand alone. One modifier
+    /// named twice and nothing else (`"opt+opt"`, `"ctrl+control"`) is a double tap of it.
     pub fn parse(text: &str) -> Result<Option<Hotkey>, String> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(None);
         }
+        let parts: Vec<String> = text
+            .split('+')
+            .map(|part| part.trim().to_ascii_lowercase())
+            .collect();
+        if let [first, second] = parts.as_slice()
+            && let Some(key) = modifier_word(first)
+            && modifier_word(second) == Some(key)
+        {
+            return Ok(Some(Hotkey {
+                modifiers: Modifiers::default(),
+                key: Key::Twice(key),
+            }));
+        }
         let mut modifiers = Modifiers::default();
         let mut key = None;
-        for part in text.split('+') {
-            let part = part.trim().to_ascii_lowercase();
+        for part in parts {
             if part.is_empty() {
                 return Err(format!("`{text}` has an empty part around `+`"));
             }
-            let flag = match part.as_str() {
-                "cmd" | "command" | "super" | "win" | "meta" => Some(&mut modifiers.command),
-                "primary" if cfg!(target_os = "macos") => Some(&mut modifiers.command),
-                "primary" => Some(&mut modifiers.control),
-                "shift" => Some(&mut modifiers.shift),
-                "opt" | "option" | "alt" => Some(&mut modifiers.option),
-                "ctrl" | "control" => Some(&mut modifiers.control),
-                _ => None,
-            };
+            let flag = modifier_word(&part).map(|modifier| match modifier {
+                ModifierKey::Command => &mut modifiers.command,
+                ModifierKey::Shift => &mut modifiers.shift,
+                ModifierKey::Option => &mut modifiers.option,
+                ModifierKey::Control => &mut modifiers.control,
+                ModifierKey::Fn => unreachable!("no word names Fn"),
+            });
             if let Some(flag) = flag {
                 if *flag {
                     return Err(format!("`{text}` names the modifier `{part}` twice"));
@@ -92,6 +108,40 @@ impl Hotkey {
             ));
         }
         Ok(Some(Hotkey { modifiers, key }))
+    }
+
+    /// The text `parse` reads back as this hotkey, in the form the OS's defaults use:
+    /// `ctrl`, the option word, `shift`, the command word (`words.hotkey_option`,
+    /// `words.hotkey_command`), then the key, joined by `+`.
+    pub fn text(&self, words: &crate::OsWords) -> String {
+        let word = |modifier| match modifier {
+            ModifierKey::Control => "ctrl",
+            ModifierKey::Option => words.hotkey_option,
+            ModifierKey::Shift => "shift",
+            ModifierKey::Command => words.hotkey_command,
+            ModifierKey::Fn => "fn",
+        };
+        let modifiers = [
+            (self.modifiers.control, "ctrl"),
+            (self.modifiers.option, words.hotkey_option),
+            (self.modifiers.shift, "shift"),
+            (self.modifiers.command, words.hotkey_command),
+        ];
+        let key = match self.key {
+            Key::Letter(letter) => letter.to_string(),
+            Key::Digit(digit) => digit.to_string(),
+            Key::Function(number) => format!("f{number}"),
+            Key::Space => "space".into(),
+            Key::Escape => "escape".into(),
+            Key::Twice(modifier) => format!("{0}+{0}", word(modifier)),
+        };
+        modifiers
+            .into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, word)| word.to_string())
+            .chain([key])
+            .collect::<Vec<_>>()
+            .join("+")
     }
 }
 
@@ -186,6 +236,25 @@ pub trait Hotkeys {
     /// Where the desktop assigns the keys: ends the desktop session and asks for every hotkey
     /// again, so its dialog shows once more for a key it does not know. Elsewhere it does nothing.
     fn ask_again(&self);
+
+    /// Whether `configure` has a place to open: where the desktop assigns the keys and lets
+    /// the app open its dialog or settings page for them.
+    fn can_configure(&self) -> bool {
+        false
+    }
+
+    /// Opens the desktop's place for changing the keys (see `can_configure`).
+    fn configure(&self) {}
+
+    /// Whether `install` can end `HotkeysState::DesktopFileMissing`: the desktop refused an app
+    /// missing from its apps menu, and Toolcrab can add itself there.
+    fn can_install(&self) -> bool {
+        false
+    }
+
+    /// Adds Toolcrab to the desktop's apps menu for this user, then asks for every hotkey again
+    /// (see `can_install`); a failure goes to the log and leaves the status as it is.
+    fn install(&self) {}
 }
 
 /// `Hotkeys` for a system that registers each key on its own (`register` is the OS call): a
@@ -253,6 +322,19 @@ impl<R> Hotkeys for OneByOne<R> {
     }
 
     fn ask_again(&self) {}
+}
+
+/// The modifier a word of the text form names; `None` for any other word.
+fn modifier_word(part: &str) -> Option<ModifierKey> {
+    match part {
+        "cmd" | "command" | "super" | "win" | "meta" => Some(ModifierKey::Command),
+        "primary" if cfg!(target_os = "macos") => Some(ModifierKey::Command),
+        "primary" => Some(ModifierKey::Control),
+        "shift" => Some(ModifierKey::Shift),
+        "opt" | "option" | "alt" => Some(ModifierKey::Option),
+        "ctrl" | "control" => Some(ModifierKey::Control),
+        _ => None,
+    }
 }
 
 fn parse_key(part: &str) -> Option<Key> {
@@ -400,6 +482,130 @@ mod tests {
             ("opt+SPACE", Key::Space),
         ] {
             assert_eq!(parsed(text).key, key, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hotkey_text_reads_back_as_the_same_hotkey_in_each_os_form() {
+        use crate::os_words::{LINUX, MACOS, WINDOWS};
+        let keys = [
+            Key::Letter('a'),
+            Key::Letter('z'),
+            Key::Digit(0),
+            Key::Digit(9),
+            Key::Space,
+            Key::Function(1),
+            Key::Function(20),
+        ];
+        for words in [MACOS, LINUX, WINDOWS] {
+            for bits in 0..16_u8 {
+                let modifiers = mods(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+                for key in keys {
+                    let hotkey = Hotkey { modifiers, key };
+                    let text = hotkey.text(&words);
+                    let strong = modifiers.command || modifiers.option || modifiers.control;
+                    match Hotkey::parse(&text) {
+                        Ok(read) => assert_eq!(read, Some(hotkey), "{text}"),
+                        Err(_) => assert!(
+                            !strong && !matches!(key, Key::Function(_)),
+                            "{text} is refused only for being too weak"
+                        ),
+                    }
+                }
+            }
+        }
+        assert_eq!(parsed("cmd+opt+ctrl+v").text(&MACOS), "ctrl+opt+cmd+v");
+        assert_eq!(
+            parsed("ctrl+opt+cmd+v").text(&MACOS),
+            MACOS.clipboard_hotkey
+        );
+        assert_eq!(
+            parsed("shift+alt+ctrl+v").text(&WINDOWS),
+            WINDOWS.clipboard_hotkey
+        );
+        assert_eq!(parsed("win+shift+f20").text(&WINDOWS), "shift+win+f20");
+        assert_eq!(parsed("cmd+alt+space").text(&LINUX), "alt+super+space");
+        assert_eq!(parsed("f1").text(&MACOS), "f1", "a function key alone");
+        assert_eq!(
+            parsed("CTRL+OPT+Q").text(&MACOS),
+            "ctrl+opt+q",
+            "lower case"
+        );
+    }
+
+    #[test]
+    fn a_double_tap_reads_back_as_itself_in_each_os_form() {
+        use crate::os_words::{LINUX, MACOS, WINDOWS};
+        let allowed = [
+            ModifierKey::Option,
+            ModifierKey::Control,
+            ModifierKey::Shift,
+            ModifierKey::Command,
+        ];
+        for words in [MACOS, LINUX, WINDOWS] {
+            for modifier in allowed {
+                let hotkey = Hotkey {
+                    modifiers: Modifiers::default(),
+                    key: Key::Twice(modifier),
+                };
+                let text = hotkey.text(&words);
+                assert_eq!(parsed(&text), hotkey, "{text} on {}", words.name);
+            }
+        }
+        assert_eq!(parsed("opt+opt").text(&MACOS), "opt+opt");
+        assert_eq!(parsed("opt+opt").text(&WINDOWS), "alt+alt");
+        assert_eq!(parsed("cmd+cmd").text(&WINDOWS), "win+win");
+        assert_eq!(parsed("cmd+cmd").text(&LINUX), "super+super");
+        assert_eq!(parsed("CTRL + Control").text(&MACOS), "ctrl+ctrl");
+        assert_eq!(parsed("shift+shift").text(&LINUX), "shift+shift");
+    }
+
+    #[test]
+    fn any_two_names_of_one_modifier_are_its_double_tap() {
+        for (text, modifier) in [
+            ("alt+opt", ModifierKey::Option),
+            ("option+alt", ModifierKey::Option),
+            ("super+cmd", ModifierKey::Command),
+            ("win+meta", ModifierKey::Command),
+            ("ctrl+control", ModifierKey::Control),
+            ("SHIFT+shift", ModifierKey::Shift),
+        ] {
+            assert_eq!(parsed(text).key, Key::Twice(modifier), "{text}");
+            assert_eq!(parsed(text).modifiers, Modifiers::default(), "{text}");
+        }
+        let primary = if cfg!(target_os = "macos") {
+            ModifierKey::Command
+        } else {
+            ModifierKey::Control
+        };
+        assert_eq!(parsed("primary+primary").key, Key::Twice(primary));
+        assert_ne!(parsed("opt+opt"), parsed("ctrl+ctrl"));
+        assert_ne!(parsed("opt+opt"), parsed("opt+space"));
+    }
+
+    #[test]
+    fn a_double_tap_is_one_modifier_twice_and_nothing_else() {
+        for (text, message) in [
+            ("opt", "`opt` has no key, only modifiers"),
+            ("opt+ctrl", "`opt+ctrl` has no key, only modifiers"),
+            ("opt+opt+d", "`opt+opt+d` names the modifier `opt` twice"),
+            ("d+opt+opt", "`d+opt+opt` names the modifier `opt` twice"),
+            (
+                "opt+opt+opt",
+                "`opt+opt+opt` names the modifier `opt` twice",
+            ),
+            (
+                "shift+opt+opt",
+                "`shift+opt+opt` names the modifier `opt` twice",
+            ),
+            ("fn+fn", "unknown key `fn` in `fn+fn`"),
+            ("opt+", "`opt+` has an empty part around `+`"),
+            ("+opt", "`+opt` has an empty part around `+`"),
+            ("opt++opt", "`opt++opt` has an empty part around `+`"),
+            ("space+space", "`space+space` has more than one key"),
+            ("f5+f5", "`f5+f5` has more than one key"),
+        ] {
+            assert_eq!(Hotkey::parse(text), Err(message.to_string()), "{text}");
         }
     }
 

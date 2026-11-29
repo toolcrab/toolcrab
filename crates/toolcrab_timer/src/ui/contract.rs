@@ -130,12 +130,17 @@ impl FeatureUi for TimerFeatureUi {
 
     fn build_section(
         &self,
-        _at: &SectionContext,
+        at: &SectionContext,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Section> {
         let model = cx.global::<TimerUi>().0.clone();
-        Some(super::section(model, Rc::new(host::dispatch), window, cx))
+        Some(super::section(
+            model,
+            host::dispatcher(at.presentation),
+            window,
+            cx,
+        ))
     }
 
     fn quick_items(&self) -> Vec<QuickSpec> {
@@ -181,7 +186,7 @@ impl FeatureUi for TimerFeatureUi {
         let model = cx.global::<TimerUi>().0.clone();
         vec![super::quick_item(
             model,
-            Rc::new(host::dispatch),
+            Rc::new(host::dispatch_from_quick),
             show_section.clone(),
             cx,
         )]
