@@ -100,6 +100,13 @@ fn offset_at(unix_ms: u64) -> i32 {
     toolcrab_platform::utc_offset(i64::try_from(unix_ms / 1000).unwrap_or(i64::MAX))
 }
 
+/// The line under the open paste step (`permission::accessibility_hint`), if any.
+fn paste_hint(step: &Step, cx: &App) -> Option<String> {
+    matches!(step, Step::Paste { done: false })
+        .then(|| permission::accessibility_hint(cx))
+        .flatten()
+}
+
 /// The section's height now, from the model.
 pub fn wanted_height(cx: &App) -> f32 {
     let Some(ui) = cx.try_global::<DictationUi>() else {
@@ -119,7 +126,13 @@ pub fn wanted_height(cx: &App) -> f32 {
     } else {
         0.0
     };
-    section_height(&steps(cx), notes, items.len(), days, chips) + hint
+    let steps = steps(cx);
+    let paste_hint = if steps.iter().any(|step| paste_hint(step, cx).is_some()) {
+        logic::PASTE_HINT_HEIGHT
+    } else {
+        0.0
+    };
+    section_height(&steps, notes, items.len(), days, chips) + hint + paste_hint
 }
 
 /// The language suggestion now, from the model and the chosen languages.
@@ -225,11 +238,7 @@ pub fn section(
 
 /// The microphone step's button: the system's prompt while it can show, else its settings.
 fn allow_microphone(cx: &mut App) {
-    permission::request(
-        toolcrab_platform::request_microphone,
-        toolcrab_platform::microphone,
-        cx,
-    );
+    permission::ask(permission::Asked::Microphone, cx);
 }
 
 /// Why a start from the section (or of a probe) did not happen, when the dispatch says only
@@ -870,13 +879,7 @@ impl DictationSection {
                         .tooltip(toolcrab_ui::tooltip::text(t!(
                             "settings.clipboard.allow_accessibility_tooltip"
                         )))
-                        .on_click(|_, _, cx| {
-                            permission::request(
-                                toolcrab_platform::request_accessibility,
-                                toolcrab_platform::accessibility,
-                                cx,
-                            )
-                        })
+                        .on_click(|_, _, cx| permission::ask(permission::Asked::Accessibility, cx))
                         .into_any_element(),
                 ),
             ),
@@ -927,6 +930,18 @@ impl DictationSection {
                     .min_h(px(logic::MODEL_STATE_HEIGHT)),
                 cx,
             ));
+        }
+        if let Some(hint) = paste_hint(step, cx) {
+            block = block.child(
+                div()
+                    .pl(px(16.0 + tokens::GAP))
+                    .h(px(logic::PASTE_HINT_HEIGHT))
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .line_height(px(logic::LINE_HEIGHT))
+                    .text_color(theme.muted_foreground)
+                    .line_clamp(2)
+                    .child(hint),
+            );
         }
         block.into_any_element()
     }

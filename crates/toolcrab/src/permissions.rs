@@ -65,17 +65,14 @@ impl Need {
     /// Asks for it (the system's prompt, a rewrite of the entry, else its settings pane) and
     /// redraws until the answer shows (`toolcrab_ui::permission`).
     pub fn request(self, cx: &mut App) {
-        let ask = match self {
-            Need::Accessibility => toolcrab_platform::request_accessibility,
-            Need::Microphone => toolcrab_platform::request_microphone,
-            Need::LaunchAtLogin => crate::login_item::request,
-        };
-        let read = match self {
-            Need::Accessibility => toolcrab_platform::accessibility,
-            Need::Microphone => toolcrab_platform::microphone,
-            Need::LaunchAtLogin => crate::login_item::recheck,
-        };
-        toolcrab_ui::permission::request(ask, read, cx);
+        use toolcrab_ui::permission::{self, Asked};
+        match self {
+            Need::Accessibility => permission::ask(Asked::Accessibility, cx),
+            Need::Microphone => permission::ask(Asked::Microphone, cx),
+            Need::LaunchAtLogin => {
+                permission::request(crate::login_item::request, crate::login_item::recheck, cx)
+            }
+        }
     }
 }
 

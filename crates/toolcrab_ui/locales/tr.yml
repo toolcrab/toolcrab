@@ -331,6 +331,7 @@ settings:
       others: "%{settings_app} uygulamasını aç"
     turn_on: "Aç"
     open_login_items: "Giriş Öğeleri’ni aç"
+    accessibility_stale_entry: "Listede zaten açık mı? Toolcrab’ı orada “−” ile kaldırın, sonra İzin ver’e yeniden basın."
   general:
     hotkey_none: "Yok"
     hotkey_description: "Toolcrab panelini herhangi bir uygulamadan açar veya kapatır, simgesine tıklamak gibi."

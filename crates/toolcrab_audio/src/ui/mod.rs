@@ -1454,11 +1454,7 @@ fn microphone_notice() -> Notice {
         open: t!("audio.microphone_permission.open"),
         open_tooltip: t!("audio.microphone_permission.open_tooltip"),
         ask: Rc::new(|cx| {
-            toolcrab_ui::permission::request(
-                toolcrab_platform::request_microphone,
-                toolcrab_platform::microphone,
-                cx,
-            );
+            toolcrab_ui::permission::ask(toolcrab_ui::permission::Asked::Microphone, cx);
         }),
     }
 }

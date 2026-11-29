@@ -21,6 +21,9 @@ pre-release.
 
 - On macOS, "Allow" for the microphone opens System Settings at Microphone when its prompt
   was already shown, instead of doing nothing.
+- On macOS, when "Allow" opened the Accessibility pane and access is still missing, the
+  Accessibility rows say what to do when Toolcrab already reads as on there (an older
+  build's entry after an update): remove it with "−", then press Allow again.
 - A permission you grant in the system's prompt or settings shows in Toolcrab within a
   second, on the settings pages, the media buttons and the island too, not only in the
   dictation's setup.

@@ -325,6 +325,7 @@ settings:
       others: "%{settings_app}を開く"
     turn_on: "オンにする"
     open_login_items: "ログイン項目を開く"
+    accessibility_stale_entry: "リストですでにオンになっていますか？そこで「−」でToolcrabを削除してから、もう一度「許可」を押してください。"
   general:
     hotkey_none: "なし"
     hotkey_description: "どのアプリからでもToolcrabのパネルを開閉します（アイコンのクリックと同じ）。"

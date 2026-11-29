@@ -192,7 +192,13 @@ fn permissions_row() -> Row {
                         v_flex()
                             .flex_1()
                             .child(div().text_sm().child(permission_name(need)))
-                            .child(div().text_xs().child(permission_why(need))),
+                            .child(div().text_xs().child(permission_why(need)))
+                            .children(
+                                (need == crate::permissions::Need::Accessibility)
+                                    .then(|| toolcrab_ui::permission::accessibility_hint(cx))
+                                    .flatten()
+                                    .map(|hint| div().text_xs().child(hint)),
+                            ),
                     )
                     .child(control),
             );

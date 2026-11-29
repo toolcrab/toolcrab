@@ -153,7 +153,9 @@ you turned on need, and the island warns about each one that is missing. Everyth
 needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the
-prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`.
+prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`. After an update
+the pane may show Toolcrab as on while the new build is not allowed (macOS counts each build
+as another app); the Accessibility rows then say to remove it with "−" and press Allow again.
 
 ## Configuration
 

@@ -284,11 +284,7 @@ pub fn header_height(count: usize) -> f32 {
 pub fn run(target: Target, cx: &mut App) {
     match target {
         Target::Tool(id) => crate::main_window::show_tool(id, cx),
-        Target::RequestAccessibility => toolcrab_ui::permission::request(
-            toolcrab_platform::request_accessibility,
-            toolcrab_platform::accessibility,
-            cx,
-        ),
+        Target::RequestAccessibility => crate::permissions::Need::Accessibility.request(cx),
         Target::RequestPermission(id) => {
             if let Some(need) = crate::permissions::Need::from_id(id) {
                 need.request(cx);

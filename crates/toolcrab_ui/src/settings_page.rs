@@ -77,7 +77,7 @@ impl PermissionNeed {
 /// The paste permission (Accessibility on macOS, the Remote Desktop portal on Linux): "allowed",
 /// or why `need` needs it with a button that asks the system. Shown beside a paste switch.
 pub fn paste_permission(need: PermissionNeed) -> Control {
-    Control::custom("accessibility", move |options, _, _| {
+    Control::custom("accessibility", move |options, _, cx| {
         if toolcrab_platform::accessibility_granted() {
             return div()
                 .text_xs()
@@ -88,6 +88,9 @@ pub fn paste_permission(need: PermissionNeed) -> Control {
             .gap_1()
             .items_end()
             .child(div().text_xs().child(t!(need.why_key())))
+            .children(
+                crate::permission::accessibility_hint(cx).map(|hint| div().text_xs().child(hint)),
+            )
             .child(
                 capped(Button::new("allow-accessibility"), options.layout())
                     .label(t!("settings.clipboard.allow_accessibility"))
@@ -96,11 +99,7 @@ pub fn paste_permission(need: PermissionNeed) -> Control {
                         "settings.clipboard.allow_accessibility_tooltip"
                     )))
                     .on_click(|_, _, cx| {
-                        crate::permission::request(
-                            toolcrab_platform::request_accessibility,
-                            toolcrab_platform::accessibility,
-                            cx,
-                        );
+                        crate::permission::ask(crate::permission::Asked::Accessibility, cx);
                     }),
             )
             .into_any_element()

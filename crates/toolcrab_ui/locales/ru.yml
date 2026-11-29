@@ -343,6 +343,7 @@ settings:
       others: "Открыть %{settings_app}"
     turn_on: "Включить"
     open_login_items: "Открыть Объекты входа"
+    accessibility_stale_entry: "В списке уже включено? Удалите там Toolcrab кнопкой «−», затем снова нажмите «Разрешить»."
   general:
     hotkey_none: "Нет"
     hotkey_description: "Открывает или закрывает панель Toolcrab из любого приложения, как щелчок по её значку."

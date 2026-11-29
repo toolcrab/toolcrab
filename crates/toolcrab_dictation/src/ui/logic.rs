@@ -1158,6 +1158,9 @@ pub const LINE_HEIGHT: f32 = 16.0;
 /// A setup step: its title and its line; the model's step has a second row for its state.
 pub const STEP_HEIGHT: f32 = 40.0;
 pub const MODEL_STATE_HEIGHT: f32 = 28.0;
+/// The open paste step's hint under its line (`toolcrab_ui::permission::accessibility_hint`),
+/// wrapped to at most two lines.
+pub const PASTE_HINT_HEIGHT: f32 = 2.0 * LINE_HEIGHT;
 /// A row of the list: two lines of text and the time line, with padding.
 pub const ROW_HEIGHT: f32 = 62.0;
 /// A day header.

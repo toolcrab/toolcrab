@@ -339,6 +339,7 @@ settings:
       others: "Open %{settings_app}"
     turn_on: "Turn on"
     open_login_items: "Open Login Items"
+    accessibility_stale_entry: "Already on in the list? Remove Toolcrab there with “−”, then press Allow again."
   general:
     hotkey_none: None
     hotkey_description: "Opens or closes the Toolcrab panel from any app, like a click on its icon."

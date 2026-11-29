@@ -1,6 +1,7 @@
 //! Asking the system for a permission from a button, and redrawing every window until its
 //! answer shows: the user answers in the system's prompt or settings, which tell the app
-//! nothing.
+//! nothing. A request that leaves Accessibility missing on macOS adds a hint to its rows
+//! (`accessibility_hint`).
 
 use std::time::Duration;
 
@@ -27,6 +28,70 @@ struct Watched {
     read: fn() -> Permission,
     before: Permission,
     waited: Duration,
+}
+
+/// A permission that more than one place asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Accessibility,
+    Microphone,
+}
+
+impl Asked {
+    fn ask(self) -> fn() -> bool {
+        match self {
+            Asked::Accessibility => toolcrab_platform::request_accessibility,
+            Asked::Microphone => toolcrab_platform::request_microphone,
+        }
+    }
+
+    fn read(self) -> fn() -> Permission {
+        match self {
+            Asked::Accessibility => toolcrab_platform::accessibility,
+            Asked::Microphone => toolcrab_platform::microphone,
+        }
+    }
+}
+
+/// The permissions a request from a button left missing this run (not kept over a restart).
+#[derive(Default)]
+struct LeftMissing(Vec<Asked>);
+
+impl Global for LeftMissing {}
+
+/// `request`s `asked` and notes whether the request left it missing. On macOS a request for
+/// Accessibility that is not granted always opens its pane (`request_accessibility`).
+pub fn ask(asked: Asked, cx: &mut App) {
+    let granted = asked.ask()();
+    note(&mut cx.default_global::<LeftMissing>().0, asked, granted);
+    watch(asked.read(), cx);
+}
+
+fn note(left: &mut Vec<Asked>, asked: Asked, granted: bool) {
+    if !granted && !left.contains(&asked) {
+        left.push(asked);
+    }
+}
+
+/// The line an Accessibility row adds while it is still missing after a request that opened
+/// its pane: the pane's list may show an older build's entry as on, while this build (another
+/// app to macOS, being ad-hoc signed) is not allowed. Cheap enough for each redraw.
+pub fn accessibility_hint(cx: &App) -> Option<String> {
+    let left = cx
+        .try_global::<LeftMissing>()
+        .map_or(&[][..], |left| &left.0);
+    shows_hint(
+        std::env::consts::OS,
+        left,
+        toolcrab_platform::accessibility(),
+    )
+    .then(|| crate::t!("settings.permissions.accessibility_stale_entry"))
+}
+
+/// Whether the hint shows on `os` (`std::env::consts::OS`) after the requests that `left` their
+/// permission missing, with Accessibility reading `now`. Only macOS keeps such a list.
+fn shows_hint(os: &str, left: &[Asked], now: Permission) -> bool {
+    os == "macos" && left.contains(&Asked::Accessibility) && now.is_missing()
 }
 
 /// Runs `ask` (the platform's request: a prompt, else the permission's settings pane), then
@@ -96,6 +161,48 @@ mod tests {
 
     const ASKABLE: Permission = Permission::Missing { can_request: true };
     const BLOCKED: Permission = Permission::Missing { can_request: false };
+
+    #[test]
+    fn the_hint_shows_only_on_macos_after_a_request_left_accessibility_missing() {
+        let mut left = Vec::new();
+        for now in [ASKABLE, BLOCKED, Permission::Granted] {
+            assert!(!shows_hint("macos", &left, now), "no request yet: {now:?}");
+        }
+        note(&mut left, Asked::Accessibility, false);
+        note(&mut left, Asked::Accessibility, false);
+        assert_eq!(left, [Asked::Accessibility], "one flag per permission");
+        assert!(
+            shows_hint("macos", &left, ASKABLE),
+            "the pane opened, still missing"
+        );
+        assert!(shows_hint("macos", &left, BLOCKED));
+        assert!(
+            !shows_hint("macos", &left, Permission::Granted),
+            "granted: gone"
+        );
+        assert!(!shows_hint("macos", &left, Permission::NotNeeded));
+        for os in ["windows", "linux", "freebsd"] {
+            for now in [ASKABLE, BLOCKED] {
+                assert!(!shows_hint(os, &left, now), "{os} keeps no such list");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_request_for_accessibility_left_without_it_sets_the_hint() {
+        let mut left = Vec::new();
+        note(&mut left, Asked::Accessibility, true);
+        assert!(left.is_empty(), "granted at once: nothing to fix");
+        assert!(!shows_hint("macos", &left, ASKABLE));
+        note(&mut left, Asked::Microphone, false);
+        assert_eq!(left, [Asked::Microphone]);
+        assert!(
+            !shows_hint("macos", &left, ASKABLE),
+            "a microphone request says nothing about Accessibility"
+        );
+        note(&mut left, Asked::Accessibility, false);
+        assert!(shows_hint("macos", &left, ASKABLE));
+    }
 
     #[test]
     fn a_watch_goes_on_while_nothing_changed_and_stops_at_its_limit() {

@@ -337,6 +337,7 @@ settings:
       others: "Ouvrir %{settings_app}"
     turn_on: "Activer"
     open_login_items: "Ouvrir Ouverture"
+    accessibility_stale_entry: "Déjà activé dans la liste ? Retirez-y Toolcrab avec « − », puis cliquez de nouveau sur Autoriser."
   general:
     hotkey_none: "Aucun"
     hotkey_description: "Ouvre ou ferme le panneau de Toolcrab depuis n’importe quelle app, comme un clic sur son icône."
