@@ -228,6 +228,9 @@ struct World {
     spawn_fails: AtomicBool,
     /// Programs started, with `pending` as saved at that moment.
     spawned: Mutex<Vec<Spawned>>,
+    /// Every published state (`Rig::history`), and its length when each start was tried.
+    history: Arc<Mutex<Vec<State>>>,
+    published_at_spawn: Mutex<Vec<usize>>,
     /// Timeouts `wait` still gives before it reports the end.
     timeouts: AtomicUsize,
 }
@@ -280,6 +283,8 @@ impl System for FakeSystem {
     }
 
     fn spawn_detached(&self, program: &Path, args: &[OsString]) -> Result<(), String> {
+        let published = lock(&self.0.history).len();
+        lock(&self.0.published_at_spawn).push(published);
         if self.0.spawn_fails.load(Ordering::SeqCst) {
             return Err("no such file".into());
         }
@@ -349,6 +354,7 @@ struct Rig {
 impl Rig {
     fn new(facts: ProgramFacts) -> Self {
         let dir = TempDir::new();
+        let history = Arc::new(Mutex::new(Vec::new()));
         let world = Arc::new(World {
             now: Mutex::new(NOW),
             saved: Mutex::new(None),
@@ -359,10 +365,11 @@ impl Rig {
             not_writable: Mutex::new(HashSet::new()),
             spawn_fails: AtomicBool::new(false),
             spawned: Mutex::new(Vec::new()),
+            history: history.clone(),
+            published_at_spawn: Mutex::new(Vec::new()),
             timeouts: AtomicUsize::new(0),
         });
         let changes = Arc::new(AtomicUsize::new(0));
-        let history = Arc::new(Mutex::new(Vec::new()));
         let (counter, seen) = (changes.clone(), history.clone());
         let published: Arc<std::sync::OnceLock<std::sync::Weak<Shared>>> = Arc::default();
         let reader = published.clone();
@@ -902,6 +909,50 @@ fn an_installer_that_cannot_start_fails_and_clears_pending() {
     );
     assert_eq!(rig.status().error, Some(Failure::StartFailed));
     assert_eq!(rig.world.saved().pending, None);
+}
+
+#[test]
+fn installing_is_published_once_and_only_after_the_start_returned() {
+    for appimage in [false, true] {
+        for fails in [false, true] {
+            let rig = if appimage {
+                Rig::appimage(b"old appimage")
+            } else {
+                Rig::new(windows())
+            };
+            rig.serve("v1.1.0", b"new version", None);
+            rig.world.spawn_fails.store(fails, Ordering::SeqCst);
+            let mut core = rig.core();
+            core.request(Request::CheckNow);
+            core.request(Request::Install);
+            core.request(Request::Restart);
+            let case = format!("appimage: {appimage}, start fails: {fails}");
+            let at_spawn = lock(&rig.world.published_at_spawn).clone();
+            assert_eq!(at_spawn.len(), 1, "{case}");
+            let history = lock(&rig.history).clone();
+            let installing = |state: &State| matches!(state, State::Installing { .. });
+            assert!(
+                !history[..at_spawn[0]].iter().any(installing),
+                "nothing lets the app quit before the start returned: {case}"
+            );
+            let after = history[at_spawn[0]..]
+                .iter()
+                .filter(|s| installing(s))
+                .count();
+            assert_eq!(after, usize::from(!fails), "{case}");
+            let expected = if fails {
+                State::InstallFailed {
+                    version: v("1.1.0"),
+                }
+            } else {
+                State::Installing {
+                    version: v("1.1.0"),
+                }
+            };
+            assert_eq!(rig.state(), expected, "{case}");
+            assert_eq!(rig.world.saved().pending.is_some(), !fails, "{case}");
+        }
+    }
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub enum State {
     DownloadFailed {
         version: Version,
     },
-    /// The plan runs; the program quits when it succeeds.
+    /// The new version or its installer has started; the program quits.
     Installing {
         version: Version,
     },
@@ -79,6 +79,8 @@ pub enum Event {
     Skip,
     /// The user asked to restart into the downloaded version.
     RestartAsked,
+    /// The plan started the new version or its installer.
+    Launched,
     /// Running the plan failed before the program could quit.
     RunFailed,
     /// The program started at version `running` (sent once, in `State::Pending`).
@@ -234,8 +236,9 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
         (State::Available { version } | State::DownloadFailed { version }, Event::Skip) => {
             (State::Idle, vec![Persist(Record::Skipped(version))])
         }
+        // Stays `Ready` until the plan reports: `Installing` lets the program quit.
         (State::Ready { version }, Event::RestartAsked) => (
-            State::Installing {
+            State::Ready {
                 version: version.clone(),
             },
             vec![
@@ -243,7 +246,8 @@ pub fn step(state: State, event: Event) -> (State, Vec<Effect>) {
                 Effect::RunPlan { version },
             ],
         ),
-        (State::Installing { version }, Event::RunFailed) => (
+        (State::Ready { version }, Event::Launched) => (State::Installing { version }, vec![]),
+        (State::Ready { version }, Event::RunFailed) => (
             State::InstallFailed {
                 version: version.clone(),
             },

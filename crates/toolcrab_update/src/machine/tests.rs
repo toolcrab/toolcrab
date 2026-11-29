@@ -75,6 +75,7 @@ fn events() -> Vec<Event> {
         Event::Later,
         Event::Skip,
         Event::RestartAsked,
+        Event::Launched,
         Event::RunFailed,
         Event::Started { running: offer() },
         Event::Started {
@@ -238,11 +239,9 @@ fn transitions() -> Vec<Transition> {
     ));
 
     list.push((
-        ready,
+        ready.clone(),
         Event::RestartAsked,
-        State::Installing {
-            version: version.clone(),
-        },
+        ready.clone(),
         vec![
             Effect::Persist(Record::Pending(version.clone())),
             Effect::RunPlan {
@@ -251,9 +250,15 @@ fn transitions() -> Vec<Transition> {
         ],
     ));
     list.push((
+        ready.clone(),
+        Event::Launched,
         State::Installing {
             version: version.clone(),
         },
+        vec![],
+    ));
+    list.push((
+        ready,
         Event::RunFailed,
         State::InstallFailed {
             version: version.clone(),
@@ -332,7 +337,9 @@ fn every_other_event_is_ignored() {
 #[test]
 fn the_list_covers_every_state_and_event() {
     let listed = transitions();
-    for state in states() {
+    // `Installing` is the end: the program quits.
+    let ends = |state: &State| matches!(state, State::Installing { .. });
+    for state in states().into_iter().filter(|state| !ends(state)) {
         assert!(
             listed.iter().any(|(s, ..)| *s == state),
             "{state:?} never changes"
@@ -392,6 +399,7 @@ fn a_whole_update_by_hand() {
         },
         Event::Downloaded,
         Event::RestartAsked,
+        Event::Launched,
     ] {
         let (next, effects) = step(state, event);
         state = next;

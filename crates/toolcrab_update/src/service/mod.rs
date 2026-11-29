@@ -100,7 +100,8 @@ pub enum Request {
     Later,
     /// Never offer this version.
     Skip,
-    /// Start the prepared version; the caller quits once the state is `Installing`.
+    /// Start the prepared version; the caller quits once the state is `Installing`, which is
+    /// published only after the new version or its installer has started.
     Restart,
 }
 
@@ -683,9 +684,13 @@ impl Core {
             (Some(plan), Some(ready)) => self.finish(plan, ready),
             _ => Err(Failure::StartFailed),
         };
-        let failure = result.err()?;
-        self.error = Some(failure);
-        Some(Event::RunFailed)
+        match result {
+            Ok(()) => Some(Event::Launched),
+            Err(failure) => {
+                self.error = Some(failure);
+                Some(Event::RunFailed)
+            }
+        }
     }
 
     /// Puts a prepared AppImage in place (removing it when that fails), then starts the result.
@@ -698,9 +703,15 @@ impl Core {
         }
         let (program, args) =
             launch(plan, &ready.path, &self.system.updates_dir()).ok_or(Failure::StartFailed)?;
-        self.system
-            .spawn_detached(&program, &args)
-            .map_err(|_| Failure::StartFailed)
+        let started = self.system.spawn_detached(&program, &args);
+        match &started {
+            Ok(()) => eprintln!("toolcrab: update: started {}", program.display()),
+            Err(error) => eprintln!(
+                "toolcrab: update: cannot start {}: {error}",
+                program.display()
+            ),
+        }
+        started.map_err(|_| Failure::StartFailed)
     }
 
     fn publish(&mut self) {

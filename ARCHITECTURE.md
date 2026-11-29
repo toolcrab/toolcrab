@@ -657,12 +657,13 @@ activity. Agents never record and never run text actions (section 5, step 3).
   - A download first fetches `SHA256SUMS` through `trusted_sums` (the place for a signature
     check; none yet), then `toolcrab_fetch::download` with the listed hash.
   - Windows: the installer waits in `<cache>/updates/`; Restart records `pending` in
-    `update.json`, then starts the installer detached and the app quits; the installer
-    relaunches the new version. AppImage: the new file downloads beside the old one (same file
-    system) as `.toolcrab-update-<file>` and waits there; Restart checks its size and SHA-256
-    again, records `pending`, renames it over the AppImage (unless the AppImage's identity
-    changed since the start) and starts it with `--after-update`. Until then the running
-    AppImage stays as it is (CLI callers must match its content). Everything else (`.deb`, macOS, an unwritable
+    `update.json`, then starts the installer detached and the app quits (the state becomes
+    `Installing` only after the start returned); the installer relaunches the new version.
+    AppImage: the new file downloads beside the old one (same file system) as
+    `.toolcrab-update-<file>` and waits there; Restart checks its size and SHA-256 again,
+    records `pending`, renames it over the AppImage (unless the AppImage's identity changed
+    since the start) and starts it with `--after-update`. Until then the running AppImage stays
+    as it is (CLI callers must match its content). Everything else (`.deb`, macOS, an unwritable
     folder, a release without this system's file) only offers the release page.
   - At the next start the version decides Updated or InstallFailed; stale files in
     `<cache>/updates/` and `.toolcrab-update-*` beside the AppImage are removed (only the
