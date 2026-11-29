@@ -396,8 +396,15 @@ impl Island {
 
 /// The primary screen in the geometry's terms, with the strip `strip_thickness` points thick.
 fn current_screen(strip_thickness: f32) -> Option<Screen> {
-    let top = toolcrab_platform::top_of_screen()?;
-    Some(Screen {
+    Some(screen_from(
+        toolcrab_platform::top_of_screen()?,
+        strip_thickness,
+    ))
+}
+
+/// `top` in the geometry's terms; `centre_x` stays a global x, used as is.
+fn screen_from(top: toolcrab_platform::TopOfScreen, strip_thickness: f32) -> Screen {
+    Screen {
         frame: Rect {
             x: top.screen.x as f32,
             y: top.screen.y as f32,
@@ -411,7 +418,7 @@ fn current_screen(strip_thickness: f32) -> Option<Screen> {
         centre_x: top.centre_x.map(|x| x as f32),
         over_foreign_content: top.over_foreign_content,
         strip_thickness,
-    })
+    }
 }
 
 /// `TOOLCRAB_ISLAND_SLOW=<factor>` stretches every animation by that factor.
@@ -2033,6 +2040,99 @@ mod tests {
         assert_eq!(
             wrapped,
             2.0 * tokens::QUICK_ROW_HEIGHT + tokens::QUICK_GAP + below
+        );
+    }
+
+    /// The X window the island gets on X11 for one primary RandR monitor `monitor` (pixels) and
+    /// `_NET_WORKAREA` `workarea`, at `scale`, with the closed shape's global centre: the
+    /// whole path from the X facts to the window position.
+    fn x11_island(
+        monitors: &[toolcrab_platform::linux::screens::Monitor],
+        workarea: toolcrab_platform::linux::screens::PixelRect,
+        scale: f64,
+    ) -> (toolcrab_platform::linux::screens::PixelRect, f32) {
+        use toolcrab_platform::linux::screens;
+        let displays = screens::displays_from(monitors, Some(workarea), scale);
+        let top = screens::top_from(&displays).expect("a display");
+        let screen = screen_from(top, DEFAULT_STRIP_THICKNESS as f32);
+        let frame = window_frame(&screen);
+        let body = Shape::closed(&screen).body(frame.width);
+        let placed = screens::pixels(
+            toolcrab_platform::ScreenRect {
+                x: f64::from(frame.x),
+                y: f64::from(frame.y),
+                width: f64::from(frame.width),
+                height: f64::from(frame.height),
+            },
+            scale,
+        );
+        (placed, frame.x + body.x + body.width / 2.0)
+    }
+
+    fn pixel_rect(
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> toolcrab_platform::linux::screens::PixelRect {
+        toolcrab_platform::linux::screens::PixelRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn x11_monitor(
+        id: u32,
+        rect: toolcrab_platform::linux::screens::PixelRect,
+        primary: bool,
+    ) -> toolcrab_platform::linux::screens::Monitor {
+        toolcrab_platform::linux::screens::Monitor {
+            id,
+            rect,
+            width_mm: 0,
+            height_mm: 0,
+            primary,
+        }
+    }
+
+    #[test]
+    fn on_x11_the_island_centres_on_the_work_area_once() {
+        let vm = [x11_monitor(1, pixel_rect(0, 0, 1280, 800), true)];
+        // The measured GNOME session: a 67-wide dock on the left, a 32-high top panel.
+        let (window, centre) = x11_island(&vm, pixel_rect(67, 32, 1213, 768), 1.0);
+        assert_eq!(centre, 673.5, "under GNOME's clock");
+        assert_eq!((window.x, window.y, window.width), (332, 0, 684));
+        let (_, right) = x11_island(&vm, pixel_rect(0, 32, 1213, 768), 1.0);
+        assert_eq!(right, 606.5, "a dock on the right");
+        let (window, none) = x11_island(&vm, pixel_rect(0, 32, 1280, 768), 1.0);
+        assert_eq!(none, 640.0, "no side dock");
+        assert_eq!(window.x, 298);
+        let (window, hidpi) = x11_island(
+            &[x11_monitor(1, pixel_rect(0, 0, 2560, 1600), true)],
+            pixel_rect(134, 64, 2426, 1536),
+            2.0,
+        );
+        assert_eq!(hidpi, 673.5, "the same desktop in device pixels at scale 2");
+        assert_eq!(window.x, 663);
+    }
+
+    #[test]
+    fn on_x11_a_primary_away_from_the_origin_adds_its_origin_once() {
+        let monitors = [
+            x11_monitor(1, pixel_rect(0, 0, 1920, 1080), false),
+            x11_monitor(2, pixel_rect(1920, 0, 1280, 800), true),
+        ];
+        // One work area for the whole X screen; the dock sits on the primary's left edge.
+        let (window, centre) = x11_island(&monitors, pixel_rect(1987, 32, 1213, 768), 1.0);
+        assert_eq!(centre, 1920.0 + 673.5);
+        assert_eq!(window.x, 1920 + 332);
+        let (_, spanning) = x11_island(&monitors, pixel_rect(0, 32, 3200, 768), 1.0);
+        assert_eq!(
+            spanning,
+            1920.0 + 640.0,
+            "a work area over both: the primary's part"
         );
     }
 
