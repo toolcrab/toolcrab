@@ -25,8 +25,9 @@ pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
 }
 
 /// Starts `command` so that it outlives this process: stdin, stdout and stderr are null, and
-/// the child runs in a session of its own (Unix) or a new process group without a console
-/// (Windows). It is reaped like `spawn_and_reap` while this process runs.
+/// the child runs in a session of its own and keeps no other descriptor of this process (Unix)
+/// or in a new process group without a console (Windows). It is reaped like `spawn_and_reap`
+/// while this process runs.
 pub fn spawn_detached(mut command: Command) -> anyhow::Result<()> {
     command
         .stdin(Stdio::null())
@@ -39,14 +40,56 @@ pub fn spawn_detached(mut command: Command) -> anyhow::Result<()> {
 #[cfg(unix)]
 fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
-    // SAFETY: `setsid` is async-signal-safe and touches no memory of the parent.
+    // SAFETY: `setsid`, `syscall`, `getrlimit` and `fcntl` are async-signal-safe and touch no
+    // memory of the parent.
     unsafe {
         command.pre_exec(|| {
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
+            close_inherited_on_exec();
             Ok(())
         });
+    }
+}
+
+/// The highest descriptor the fallback marks when the limit is unknown or unlimited.
+#[cfg(unix)]
+const FD_SCAN_LIMIT: libc::rlim_t = 65_536;
+
+/// Marks every descriptor from 3 up close-on-exec. Descriptors this process got without the
+/// flag, such as an AppImage runtime's keep-alive pipe, would otherwise keep the old runtime
+/// and its mount alive after an update restart. Std's own exec-error pipe has the flag already.
+#[cfg(unix)]
+unsafe fn close_inherited_on_exec() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: close_range only changes this process's descriptor table.
+        let marked = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            )
+        };
+        if marked == 0 {
+            return;
+        }
+    }
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid, writable rlimit.
+    let highest = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+        limit.rlim_cur.min(FD_SCAN_LIMIT)
+    } else {
+        FD_SCAN_LIMIT
+    };
+    for fd in 3..highest as libc::c_int {
+        // SAFETY: on a descriptor that is not open this fails with EBADF and changes nothing.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
 }
 
@@ -267,6 +310,55 @@ mod tests {
         let ours = unsafe { libc::getpgrp() };
         assert_ne!(fields[1], ours.to_string(), "not in this process group");
         assert_eq!(fields[2], "eof", "stdin is null");
+    }
+
+    /// Whether a child started by `start` sees descriptor `fd` open.
+    #[cfg(unix)]
+    fn child_sees(fd: i32, start: fn(Command) -> anyhow::Result<()>, tag: &str) -> String {
+        let out = std::env::temp_dir().join(format!(
+            "toolcrab-fd-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&out);
+        let script = format!(
+            "if [ -e /dev/fd/{fd} ]; then s=open; else s=closed; fi; \
+             echo $s > '{0}.tmp' && mv '{0}.tmp' '{0}'",
+            out.display()
+        );
+        start(shell(&script)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child wrote nothing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let text = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        text.trim().to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_child_keeps_no_descriptor_this_process_did_not_mark_close_on_exec() {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: `dup` of an open descriptor; the copy has no close-on-exec flag.
+        let inherited = unsafe { libc::dup(file.as_raw_fd()) };
+        assert!(inherited > 2, "{inherited}");
+        let seen = (
+            child_sees(inherited, spawn_and_reap, "plain"),
+            child_sees(inherited, spawn_detached, "detached"),
+        );
+        // SAFETY: `inherited` is ours and closed once.
+        unsafe { libc::close(inherited) };
+        assert_eq!(
+            seen.0, "open",
+            "a plain child inherits it, so the check sees it"
+        );
+        assert_eq!(seen.1, "closed", "a detached child does not");
     }
 
     #[test]
