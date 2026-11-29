@@ -18,6 +18,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # A version bump without its CHANGELOG.md section would stop the tag's release.
+      - name: The release notes of this version are in CHANGELOG.md
+        run: packaging/changelog.sh "$(packaging/version.sh)"
+
       - name: Install the system libraries GPUI, cpal (ALSA) and whisper.cpp (cmake, libclang) build against
         run: |
           sudo apt-get update

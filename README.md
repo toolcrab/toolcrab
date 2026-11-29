@@ -15,6 +15,8 @@ menu bar on macOS, the notification area on Windows, the panel's status icons on
 release build are in preparation, and the macOS app is not notarised. For now, build it from
 source (below).
 
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Features
 
 - **Clipboard history**: text, links, images and files, newest first, with search and pinned
