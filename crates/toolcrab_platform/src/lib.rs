@@ -53,7 +53,7 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
-pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput};
+pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
 pub use geometry::{
     Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
     bottom_centre, caret_clearance, caret_known, caret_side, click_anchor, display_holding,
@@ -61,7 +61,8 @@ pub use geometry::{
 };
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
-    HotkeysStatus, Key, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one, pick_key_code,
+    HotkeysStatus, Key, KeySide, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one,
+    pick_key_code,
 };
 #[cfg(target_os = "windows")]
 pub use launch::no_console_window;

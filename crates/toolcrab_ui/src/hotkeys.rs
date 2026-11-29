@@ -562,7 +562,7 @@ pub fn recorded(keystroke: &Keystroke, words: &OsWords) -> Recorded {
         _ => {}
     }
     let alone = match Hotkey::parse(&format!("ctrl+{key}")) {
-        Ok(Some(alone)) if !matches!(alone.key, Key::Twice(_)) => alone,
+        Ok(Some(alone)) if !matches!(alone.key, Key::Twice(..)) => alone,
         _ => return Recorded::Refused(crate::key!("settings.hotkeys.unsupported_key")),
     };
     let held = keystroke.modifiers;
@@ -594,7 +594,7 @@ pub fn keystroke(text: &str) -> Option<Keystroke> {
 pub fn shown(hotkey: &Hotkey) -> String {
     let caps = Kbd::format(&stroke(hotkey));
     match hotkey.key {
-        Key::Twice(_) => format!("{caps} {}", t!("settings.hotkeys.twice")),
+        Key::Twice(..) => format!("{caps} {}", t!("settings.hotkeys.twice")),
         _ => caps,
     }
 }
@@ -612,7 +612,7 @@ pub fn shown_text(text: &str) -> Option<String> {
 /// `hotkey`'s key caps; a double tap's modifier cap is followed by "twice".
 fn caps(hotkey: &Hotkey) -> AnyElement {
     let cap = Kbd::new(stroke(hotkey)).outline();
-    if !matches!(hotkey.key, Key::Twice(_)) {
+    if !matches!(hotkey.key, Key::Twice(..)) {
         return cap.into_any_element();
     }
     h_flex()
@@ -631,7 +631,7 @@ fn stroke(hotkey: &Hotkey) -> Keystroke {
         Key::Function(number) => format!("f{number}"),
         Key::Space => "space".into(),
         Key::Escape => "escape".into(),
-        Key::Twice(modifier) => match modifier {
+        Key::Twice(modifier, _) => match modifier {
             ModifierKey::Option => "alt",
             ModifierKey::Control => "ctrl",
             ModifierKey::Shift => "shift",
@@ -1312,7 +1312,7 @@ mod tests {
                     if matches!(
                         Hotkey::parse(text),
                         Ok(Some(Hotkey {
-                            key: Key::Twice(_),
+                            key: Key::Twice(..),
                             ..
                         }))
                     ) {

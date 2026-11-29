@@ -19,6 +19,13 @@ pub enum ModifierKey {
     Fn,
 }
 
+/// Which of a modifier's two keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySide {
+    Left,
+    Right,
+}
+
 /// The main key. A letter names what the key types with ⌘ in the current keyboard layout;
 /// digits, function keys and space are fixed positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,8 +40,9 @@ pub enum Key {
     /// Escape; only `escape_grab` takes it, never a setting (`parse` does not read it).
     Escape,
     /// The modifier pressed twice quickly on its own (`"opt+opt"`), with no other modifiers;
-    /// Option, Control, Shift or Command.
-    Twice(ModifierKey),
+    /// Option, Control, Shift or Command. With a side (`"right_cmd+right_cmd"`) both taps are of
+    /// that key; `None`: of either.
+    Twice(ModifierKey, Option<KeySide>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +61,8 @@ impl Hotkey {
     ///
     /// A letter, digit or space needs Command, Option or Control: alone or with only Shift it
     /// would take over normal typing everywhere. Function keys may stand alone. One modifier
-    /// named twice and nothing else (`"opt+opt"`, `"ctrl+control"`) is a double tap of it.
+    /// named twice and nothing else (`"opt+opt"`, `"ctrl+control"`) is a double tap of it;
+    /// `left_` or `right_` before both names (`"right_cmd+right_cmd"`) makes it that key's.
     pub fn parse(text: &str) -> Result<Option<Hotkey>, String> {
         let text = text.trim();
         if text.is_empty() {
@@ -64,21 +73,26 @@ impl Hotkey {
             .map(|part| part.trim().to_ascii_lowercase())
             .collect();
         if let [first, second] = parts.as_slice()
-            && let Some(key) = modifier_word(first)
-            && modifier_word(second) == Some(key)
+            && let Some((key, side)) = modifier_word(first)
+            && modifier_word(second) == Some((key, side))
         {
             return Ok(Some(Hotkey {
                 modifiers: Modifiers::default(),
-                key: Key::Twice(key),
+                key: Key::Twice(key, side),
             }));
         }
         let mut modifiers = Modifiers::default();
         let mut key = None;
+        let mut sided = None;
         for part in parts {
             if part.is_empty() {
                 return Err(format!("`{text}` has an empty part around `+`"));
             }
-            let flag = modifier_word(&part).map(|modifier| match modifier {
+            let word = modifier_word(&part);
+            if word.is_some_and(|(_, side)| side.is_some()) && sided.is_none() {
+                sided = Some(part.clone());
+            }
+            let flag = word.map(|(modifier, _)| match modifier {
                 ModifierKey::Command => &mut modifiers.command,
                 ModifierKey::Shift => &mut modifiers.shift,
                 ModifierKey::Option => &mut modifiers.option,
@@ -101,6 +115,9 @@ impl Hotkey {
         let Some(key) = key else {
             return Err(format!("`{text}` has no key, only modifiers"));
         };
+        if let Some(part) = sided {
+            return Err(format!("`{text}`: only a double tap has a side (`{part}`)"));
+        }
         let strong_modifier = modifiers.command || modifiers.option || modifiers.control;
         if !strong_modifier && !matches!(key, Key::Function(_)) {
             return Err(format!(
@@ -133,7 +150,14 @@ impl Hotkey {
             Key::Function(number) => format!("f{number}"),
             Key::Space => "space".into(),
             Key::Escape => "escape".into(),
-            Key::Twice(modifier) => format!("{0}+{0}", word(modifier)),
+            Key::Twice(modifier, side) => {
+                let side = match side {
+                    None => "",
+                    Some(KeySide::Left) => "left_",
+                    Some(KeySide::Right) => "right_",
+                };
+                format!("{side}{0}+{side}{0}", word(modifier))
+            }
         };
         modifiers
             .into_iter()
@@ -142,6 +166,19 @@ impl Hotkey {
             .chain([key])
             .collect::<Vec<_>>()
             .join("+")
+    }
+
+    /// Whether pressing one can set off the other: the same combination, or double taps of one
+    /// modifier whose sides meet (a double tap of either side meets both).
+    pub fn overlaps(&self, other: &Hotkey) -> bool {
+        match (self.key, other.key) {
+            (Key::Twice(key, side), Key::Twice(other_key, other_side)) => {
+                self.modifiers == other.modifiers
+                    && key == other_key
+                    && (side.is_none() || other_side.is_none() || side == other_side)
+            }
+            _ => self == other,
+        }
     }
 }
 
@@ -324,9 +361,17 @@ impl<R> Hotkeys for OneByOne<R> {
     fn ask_again(&self) {}
 }
 
-/// The modifier a word of the text form names; `None` for any other word.
-fn modifier_word(part: &str) -> Option<ModifierKey> {
-    match part {
+/// The modifier a word of the text form names, with the side its `left_` / `right_` prefix
+/// gives; `None` for any other word.
+fn modifier_word(part: &str) -> Option<(ModifierKey, Option<KeySide>)> {
+    let (side, part) = if let Some(rest) = part.strip_prefix("left_") {
+        (Some(KeySide::Left), rest)
+    } else if let Some(rest) = part.strip_prefix("right_") {
+        (Some(KeySide::Right), rest)
+    } else {
+        (None, part)
+    };
+    let key = match part {
         "cmd" | "command" | "super" | "win" | "meta" => Some(ModifierKey::Command),
         "primary" if cfg!(target_os = "macos") => Some(ModifierKey::Command),
         "primary" => Some(ModifierKey::Control),
@@ -334,7 +379,8 @@ fn modifier_word(part: &str) -> Option<ModifierKey> {
         "opt" | "option" | "alt" => Some(ModifierKey::Option),
         "ctrl" | "control" => Some(ModifierKey::Control),
         _ => None,
-    }
+    }?;
+    Some((key, side))
 }
 
 fn parse_key(part: &str) -> Option<Key> {
@@ -546,7 +592,7 @@ mod tests {
             for modifier in allowed {
                 let hotkey = Hotkey {
                     modifiers: Modifiers::default(),
-                    key: Key::Twice(modifier),
+                    key: Key::Twice(modifier, None),
                 };
                 let text = hotkey.text(&words);
                 assert_eq!(parsed(&text), hotkey, "{text} on {}", words.name);
@@ -570,7 +616,7 @@ mod tests {
             ("ctrl+control", ModifierKey::Control),
             ("SHIFT+shift", ModifierKey::Shift),
         ] {
-            assert_eq!(parsed(text).key, Key::Twice(modifier), "{text}");
+            assert_eq!(parsed(text).key, Key::Twice(modifier, None), "{text}");
             assert_eq!(parsed(text).modifiers, Modifiers::default(), "{text}");
         }
         let primary = if cfg!(target_os = "macos") {
@@ -578,7 +624,7 @@ mod tests {
         } else {
             ModifierKey::Control
         };
-        assert_eq!(parsed("primary+primary").key, Key::Twice(primary));
+        assert_eq!(parsed("primary+primary").key, Key::Twice(primary, None));
         assert_ne!(parsed("opt+opt"), parsed("ctrl+ctrl"));
         assert_ne!(parsed("opt+opt"), parsed("opt+space"));
     }
@@ -606,6 +652,149 @@ mod tests {
             ("f5+f5", "`f5+f5` has more than one key"),
         ] {
             assert_eq!(Hotkey::parse(text), Err(message.to_string()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sided_double_tap_reads_back_as_itself_and_an_unsided_one_keeps_its_text() {
+        use crate::os_words::{LINUX, MACOS, WINDOWS};
+        for words in [MACOS, LINUX, WINDOWS] {
+            for modifier in [
+                ModifierKey::Option,
+                ModifierKey::Control,
+                ModifierKey::Shift,
+                ModifierKey::Command,
+            ] {
+                for side in [None, Some(KeySide::Left), Some(KeySide::Right)] {
+                    let hotkey = Hotkey {
+                        modifiers: Modifiers::default(),
+                        key: Key::Twice(modifier, side),
+                    };
+                    let text = hotkey.text(&words);
+                    assert_eq!(parsed(&text), hotkey, "{text} on {}", words.name);
+                    assert_eq!(parsed(&text).text(&words), text, "{text} on {}", words.name);
+                    let prefix = match side {
+                        None => "",
+                        Some(KeySide::Left) => "left_",
+                        Some(KeySide::Right) => "right_",
+                    };
+                    let (first, second) = text.split_once('+').unwrap();
+                    assert_eq!(first, second, "{text}");
+                    assert_eq!(
+                        first.starts_with("left_") || first.starts_with("right_"),
+                        side.is_some(),
+                        "{text}"
+                    );
+                    assert!(first.starts_with(prefix), "{text}");
+                }
+            }
+        }
+        for (text, written) in [
+            ("right_cmd+right_cmd", "right_cmd+right_cmd"),
+            ("RIGHT_Command + right_cmd", "right_cmd+right_cmd"),
+            ("left_alt+left_option", "left_opt+left_opt"),
+            ("right_ctrl+right_control", "right_ctrl+right_ctrl"),
+            ("left_shift+left_shift", "left_shift+left_shift"),
+            ("right_super+right_win", "right_cmd+right_cmd"),
+        ] {
+            assert_eq!(parsed(text).text(&MACOS), written, "{text}");
+        }
+        assert_eq!(
+            parsed("right_opt+right_opt").text(&WINDOWS),
+            "right_alt+right_alt"
+        );
+        assert_eq!(
+            parsed("left_cmd+left_cmd").text(&LINUX),
+            "left_super+left_super"
+        );
+        let primary = if cfg!(target_os = "macos") {
+            ModifierKey::Command
+        } else {
+            ModifierKey::Control
+        };
+        assert_eq!(
+            parsed("right_primary+right_primary").key,
+            Key::Twice(primary, Some(KeySide::Right))
+        );
+        for (old, written) in [
+            ("opt+opt", "opt+opt"),
+            ("ctrl+ctrl", "ctrl+ctrl"),
+            ("shift+shift", "shift+shift"),
+            ("command+command", "cmd+cmd"),
+        ] {
+            assert!(matches!(parsed(old).key, Key::Twice(_, None)), "{old}");
+            assert_eq!(parsed(old).text(&MACOS), written, "{old} keeps its text");
+        }
+    }
+
+    #[test]
+    fn a_side_needs_one_side_on_both_names_and_a_double_tap_without_fn() {
+        for (text, message) in [
+            (
+                "left_cmd+right_cmd",
+                "`left_cmd+right_cmd` names the modifier `right_cmd` twice",
+            ),
+            (
+                "right_opt+left_alt",
+                "`right_opt+left_alt` names the modifier `left_alt` twice",
+            ),
+            (
+                "right_cmd+cmd",
+                "`right_cmd+cmd` names the modifier `cmd` twice",
+            ),
+            (
+                "ctrl+left_ctrl",
+                "`ctrl+left_ctrl` names the modifier `left_ctrl` twice",
+            ),
+            (
+                "left_fn+left_fn",
+                "unknown key `left_fn` in `left_fn+left_fn`",
+            ),
+            (
+                "right_fn+right_fn",
+                "unknown key `right_fn` in `right_fn+right_fn`",
+            ),
+            (
+                "right_cmd+v",
+                "`right_cmd+v`: only a double tap has a side (`right_cmd`)",
+            ),
+            (
+                "shift+left_ctrl+f5",
+                "`shift+left_ctrl+f5`: only a double tap has a side (`left_ctrl`)",
+            ),
+            ("right_cmd", "`right_cmd` has no key, only modifiers"),
+            ("right_+right_", "unknown key `right_` in `right_+right_`"),
+            (
+                "middle_cmd+middle_cmd",
+                "unknown key `middle_cmd` in `middle_cmd+middle_cmd`",
+            ),
+            ("left_v+left_v", "unknown key `left_v` in `left_v+left_v`"),
+            (
+                "right_cmd+right_cmd+right_cmd",
+                "`right_cmd+right_cmd+right_cmd` names the modifier `right_cmd` twice",
+            ),
+        ] {
+            assert_eq!(Hotkey::parse(text), Err(message.to_string()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_double_tap_overlaps_its_modifier_on_the_same_or_either_side_only() {
+        let overlaps = |a: &str, b: &str| parsed(a).overlaps(&parsed(b));
+        for (a, b, want) in [
+            ("right_cmd+right_cmd", "right_cmd+right_cmd", true),
+            ("right_cmd+right_cmd", "cmd+cmd", true),
+            ("left_cmd+left_cmd", "cmd+cmd", true),
+            ("cmd+cmd", "cmd+cmd", true),
+            ("left_cmd+left_cmd", "right_cmd+right_cmd", false),
+            ("right_cmd+right_cmd", "right_opt+right_opt", false),
+            ("cmd+cmd", "opt+opt", false),
+            ("right_shift+right_shift", "shift+f5", false),
+            ("cmd+shift+v", "shift+cmd+v", true),
+            ("cmd+shift+v", "cmd+v", false),
+        ] {
+            assert_eq!(overlaps(a, b), want, "{a} and {b}");
+            assert_eq!(overlaps(b, a), want, "{b} and {a}");
         }
     }
 
