@@ -13,6 +13,11 @@ pre-release.
   Recording a double tap in Settings keeps the side you pressed; on macOS the dictation
   suggestions offer Right ⌘ twice.
 
+### Changed
+
+- Paste-and-send with text actions after stopping sends the text at once by default; the
+  two-second preview before sending is a setting (Show the text before sending).
+
 ## [0.1.0-beta.2] - 2026-11-29
 
 ### Added

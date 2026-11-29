@@ -180,7 +180,10 @@ fn a_stop_with_an_action_runs_it_after_the_automatic_ones_once_and_ends_as_it_sa
     for set in [AfterStop::Paste, AfterStop::Review] {
         for ending in Ending::ALL {
             let name = format!("own-stop-{}-{}", set.as_config(), ending.key());
-            let settings = with(set, &[CLEAN_UP]);
+            let settings = DictationSettings {
+                send_preview: true,
+                ..with(set, &[CLEAN_UP])
+            };
             let (rig, handle) = started(&name, settings.clone(), RewriterState::Ready);
             lock(&rig.rewrite.answers).push_back(Answer::text("Step one."));
             lock(&rig.rewrite.answers).push_back(Answer::text("Step two."));
