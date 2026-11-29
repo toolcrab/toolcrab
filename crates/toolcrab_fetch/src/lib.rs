@@ -163,6 +163,24 @@ pub fn download(
     finish(file, &part_path, done, hasher, &target)
 }
 
+/// `path` is a file of exactly `bytes` bytes whose sha256 is `sha256` (lowercase hex); `false`
+/// also when it cannot be read.
+pub fn matches(path: &Path, bytes: u64, sha256: &str) -> bool {
+    if !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes) {
+        return false;
+    }
+    let mut hasher = Sha256::new();
+    hash_file(path, &mut hasher).is_ok() && to_hex(hasher) == sha256
+}
+
+fn to_hex(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 fn hash_file(path: &Path, hasher: &mut Sha256) -> io::Result<()> {
     let mut file = fs::File::open(path)?;
     let mut buf = vec![0; BUF_SIZE];
@@ -184,12 +202,7 @@ fn finish(
     hasher: Sha256,
     target: &Path,
 ) -> Result<PathBuf, DownloadError> {
-    let hex: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    if done != file.bytes || hex != file.sha256 {
+    if done != file.bytes || to_hex(hasher) != file.sha256 {
         return corrupt(part_path);
     }
     OpenOptions::new()
@@ -720,5 +733,30 @@ mod tests {
         let result = run(&file_of(&bytes), &not_a_dir, &server);
         assert!(matches!(result, Err(DownloadError::Disk(_))));
         assert!(server.calls().is_empty());
+    }
+
+    #[test]
+    fn matches_needs_the_exact_size_and_hash() {
+        let dir = TempDir::new("dl-matches");
+        let bytes = data(1000);
+        let path = dir.file("m.bin");
+        fs::write(&path, &bytes).unwrap();
+        assert!(super::matches(&path, 1000, hex(&bytes)));
+        assert!(!super::matches(&path, 999, hex(&bytes)), "another size");
+        assert!(!super::matches(&path, 1001, hex(&bytes)), "another size");
+        let mut changed = bytes.clone();
+        changed[500] ^= 1;
+        fs::write(&path, &changed).unwrap();
+        assert!(
+            !super::matches(&path, 1000, hex(&bytes)),
+            "same size, other bytes"
+        );
+        assert!(
+            !super::matches(&dir.file("gone"), 1000, hex(&bytes)),
+            "missing"
+        );
+        assert!(!super::matches(&dir.0, 0, hex(b"")), "a folder");
+        fs::write(&path, b"").unwrap();
+        assert!(super::matches(&path, 0, hex(b"")), "an empty file");
     }
 }

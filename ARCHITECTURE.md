@@ -659,11 +659,14 @@ activity. Agents never record and never run text actions (section 5, step 3).
   - Windows: the installer waits in `<cache>/updates/`; Restart records `pending` in
     `update.json`, then starts the installer detached and the app quits; the installer
     relaunches the new version. AppImage: the new file downloads beside the old one (same file
-    system) and is renamed over it, unless the AppImage's identity changed since the start;
-    Restart starts it with `--after-update`. Everything else (`.deb`, macOS, an unwritable
+    system) as `.toolcrab-update-<file>` and waits there; Restart checks its size and SHA-256
+    again, records `pending`, renames it over the AppImage (unless the AppImage's identity
+    changed since the start) and starts it with `--after-update`. Until then the running
+    AppImage stays as it is (CLI callers must match its content). Everything else (`.deb`, macOS, an unwritable
     folder, a release without this system's file) only offers the release page.
   - At the next start the version decides Updated or InstallFailed; stale files in
-    `<cache>/updates/` are removed.
+    `<cache>/updates/` and `.toolcrab-update-*` beside the AppImage are removed (only the
+    cached release's `.part` stays for a resume).
   - The `Status` snapshot carries no text from the network (`Failure` is an enum).
 - **Read only while visible (leases).** The monitor and processes samplers run only while a
   6 s lease is held (`toolcrab_core::lease`); every draw and command renews it. Audio meters use

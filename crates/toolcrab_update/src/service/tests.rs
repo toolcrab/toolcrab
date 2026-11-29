@@ -1156,74 +1156,314 @@ fn skip_hides_that_version_until_a_newer_one() {
     assert_eq!(rig.state(), available("1.2.0"));
 }
 
-#[test]
-fn the_appimage_is_replaced_in_place_and_restarted_with_the_argument() {
+/// The name of `tag`'s AppImage while it waits beside the running one.
+fn prepared(tag: &str) -> String {
+    prepared_name(&format!("Toolcrab-{}-linux-x86_64.AppImage", v(tag)))
+}
+
+/// The names in `dir`, sorted.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn ready(version: &str) -> State {
+    State::Ready {
+        version: v(version),
+    }
+}
+
+/// An AppImage rig with `file` of v1.1.0 downloaded and waiting for the restart.
+fn ready_appimage(file: &[u8]) -> (Rig, Core) {
     let rig = Rig::appimage(b"old appimage");
-    let file = data(50_000, 5);
-    rig.serve("v1.1.0", &file, None);
+    rig.serve("v1.1.0", file, None);
     let mut core = rig.core();
     core.request(Request::CheckNow);
     assert_eq!(rig.status().page_only, None);
     core.request(Request::Install);
+    assert_eq!(rig.state(), ready("1.1.0"));
+    (rig, core)
+}
+
+/// The restart failed with `failure`: nothing started, `pending` cleared, the AppImage holds
+/// `appimage` and nothing is left beside it.
+fn assert_restart_failed(rig: &Rig, failure: Failure, appimage: &[u8]) {
     assert_eq!(
         rig.state(),
-        State::Ready {
+        State::InstallFailed {
             version: v("1.1.0")
         }
     );
+    assert_eq!(rig.status().error, Some(failure));
+    assert_eq!(rig.world.saved().pending, None);
+    assert!(rig.world.spawned().is_empty());
     let target = rig.appimage_path();
-    assert_eq!(fs::read(&target).unwrap(), file);
-    let names: Vec<_> = fs::read_dir(target.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(names, ["Toolcrab.AppImage"], "nothing left beside it");
+    assert_eq!(fs::read(&target).unwrap(), appimage);
+    assert_eq!(entries(target.parent().unwrap()), ["Toolcrab.AppImage"]);
+}
+
+#[test]
+fn the_new_appimage_waits_beside_the_old_one_until_the_restart() {
+    let file = data(50_000, 5);
+    let (rig, mut core) = ready_appimage(&file);
+    let target = rig.appimage_path();
+    let folder = target.parent().unwrap();
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        b"old appimage",
+        "not touched yet"
+    );
+    assert_eq!(
+        entries(folder),
+        [prepared("1.1.0"), "Toolcrab.AppImage".into()]
+    );
+    assert_eq!(fs::read(folder.join(prepared("1.1.0"))).unwrap(), file);
     assert!(!rig.world.updates.exists(), "the cache is not used");
+    assert!(rig.world.spawned().is_empty());
+    assert_eq!(rig.world.saved().pending, None);
 
     core.request(Request::Restart);
+    assert_eq!(
+        rig.state(),
+        State::Installing {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(fs::read(&target).unwrap(), file);
+    assert_eq!(
+        entries(folder),
+        ["Toolcrab.AppImage"],
+        "nothing left beside it"
+    );
     let spawned = rig.world.spawned();
     assert_eq!(spawned.len(), 1);
     assert_eq!(spawned[0].0, target);
     assert_eq!(spawned[0].1, vec![OsString::from(AFTER_UPDATE_ARG)]);
-    assert_eq!(spawned[0].2.as_deref(), Some("1.1.0"));
+    assert_eq!(
+        spawned[0].2.as_deref(),
+        Some("1.1.0"),
+        "pending saved first"
+    );
 }
 
 #[cfg(unix)]
 #[test]
-fn the_new_appimage_gets_the_old_mode() {
+fn the_new_appimage_has_the_old_mode_before_the_restart() {
     use std::os::unix::fs::PermissionsExt;
     let rig = Rig::appimage(b"old");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     fs::set_permissions(rig.appimage_path(), fs::Permissions::from_mode(0o751)).unwrap();
     rig.serve("v1.1.0", b"new appimage", None);
     let mut core = rig.core();
     core.request(Request::CheckNow);
     core.request(Request::Install);
-    let mode = fs::metadata(rig.appimage_path())
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o751);
+    let waiting = rig.appimage_path().with_file_name(prepared("1.1.0"));
+    assert_eq!(mode(&waiting), 0o751);
+    core.request(Request::Restart);
+    assert_eq!(mode(&rig.appimage_path()), 0o751);
 }
 
 #[test]
-fn an_appimage_changed_while_running_is_not_overwritten() {
-    let rig = Rig::appimage(b"old appimage");
-    rig.serve("v1.1.0", b"new appimage", None);
-    let mut core = rig.core();
-    core.request(Request::CheckNow);
-    rig.set_identity(2);
-    core.request(Request::Install);
+fn an_appimage_changed_by_hand_before_the_restart_is_not_overwritten() {
+    for gone in [false, true] {
+        let (rig, mut core) = ready_appimage(b"new appimage");
+        fs::write(rig.appimage_path(), b"put there by hand").unwrap();
+        if gone {
+            lock(&rig.world.identity).remove(&rig.appimage_path());
+        } else {
+            rig.set_identity(2);
+        }
+        core.request(Request::Restart);
+        assert_restart_failed(&rig, Failure::FileChanged, b"put there by hand");
+    }
+}
+
+#[test]
+fn a_prepared_file_gone_or_altered_at_the_restart_is_not_started() {
+    let file = data(10_000, 6);
+    let mut flipped = file.clone();
+    flipped[5_000] ^= 1;
+    let mut longer = file.clone();
+    longer.push(0);
+    let cases: [(&str, Option<&[u8]>); 5] = [
+        ("gone", None),
+        ("one byte changed", Some(&flipped)),
+        ("cut short", Some(&file[..9_999])),
+        ("one byte more", Some(&longer)),
+        ("empty", Some(b"")),
+    ];
+    for (case, content) in cases {
+        let (rig, mut core) = ready_appimage(&file);
+        let waiting = rig.appimage_path().with_file_name(prepared("1.1.0"));
+        match content {
+            Some(content) => fs::write(&waiting, content).unwrap(),
+            None => fs::remove_file(&waiting).unwrap(),
+        }
+        core.request(Request::Restart);
+        assert_eq!(rig.status().error, Some(Failure::Damaged), "{case}");
+        assert_restart_failed(&rig, Failure::Damaged, b"old appimage");
+    }
+}
+
+#[test]
+fn a_rename_that_fails_is_install_failed_and_clears_pending() {
+    let (rig, mut core) = ready_appimage(b"new appimage");
+    let target = rig.appimage_path();
+    // A folder with something in it cannot be renamed over; its identity stays the recorded one.
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("inside"), b"x").unwrap();
+    core.request(Request::Restart);
     assert_eq!(
         rig.state(),
-        State::DownloadFailed {
+        State::InstallFailed {
             version: v("1.1.0")
         }
     );
-    assert_eq!(rig.status().error, Some(Failure::FileChanged));
-    let target = rig.appimage_path();
-    assert_eq!(fs::read(&target).unwrap(), b"old appimage");
-    let entries = fs::read_dir(target.parent().unwrap()).unwrap().count();
-    assert_eq!(entries, 1, "the download is removed");
+    assert_eq!(rig.status().error, Some(Failure::Disk));
+    assert_eq!(rig.world.saved().pending, None);
+    assert!(rig.world.spawned().is_empty());
+    assert_eq!(entries(&target), ["inside"]);
+    assert_eq!(entries(target.parent().unwrap()), ["Toolcrab.AppImage"]);
+}
+
+#[test]
+fn a_new_appimage_that_cannot_start_is_install_failed() {
+    let (rig, mut core) = ready_appimage(b"new appimage");
+    rig.world.spawn_fails.store(true, Ordering::SeqCst);
+    core.request(Request::Restart);
+    assert_eq!(rig.status().error, Some(Failure::StartFailed));
+    assert_eq!(rig.world.saved().pending, None);
+    assert_eq!(
+        entries(rig.appimage_path().parent().unwrap()),
+        ["Toolcrab.AppImage"]
+    );
+}
+
+#[test]
+fn cancel_skip_and_later_after_ready_leave_the_appimage_alone() {
+    let (rig, mut core) = ready_appimage(b"new appimage");
+    let folder = rig.appimage_path().parent().unwrap().to_path_buf();
+    for request in [Request::Cancel, Request::Skip, Request::Later] {
+        core.request(request);
+        assert_eq!(rig.state(), ready("1.1.0"), "{request:?}");
+        assert_eq!(fs::read(rig.appimage_path()).unwrap(), b"old appimage");
+        assert_eq!(
+            entries(&folder),
+            [prepared("1.1.0"), "Toolcrab.AppImage".into()]
+        );
+    }
+    assert!(rig.status().snoozed);
+    assert_eq!(rig.world.saved().skipped, None);
+    core.request(Request::Restart);
+    assert_eq!(fs::read(rig.appimage_path()).unwrap(), b"new appimage");
+    assert_eq!(entries(&folder), ["Toolcrab.AppImage"]);
+}
+
+#[test]
+fn at_the_start_only_the_cached_release_part_stays_beside_the_appimage() {
+    let rig = Rig::appimage(b"old appimage");
+    let file = data(30_000, 7);
+    rig.serve("v1.1.0", &file, None);
+    rig.core().request(Request::CheckNow);
+    let folder = rig.appimage_path().parent().unwrap().to_path_buf();
+    let mine = [
+        prepared("1.1.0"),
+        part_name(&prepared("1.0.5")),
+        prepared("1.0.5"),
+    ];
+    for name in &mine {
+        fs::write(folder.join(name), b"x").unwrap();
+    }
+    fs::write(folder.join(part_name(&prepared("1.1.0"))), &file[..10_000]).unwrap();
+    let theirs = [".hidden", ".toolcrab-update", "Other.AppImage", "notes.txt"];
+    for name in theirs {
+        fs::write(folder.join(name), b"user").unwrap();
+    }
+
+    let mut core = rig.core();
+    let mut expected: Vec<String> = theirs.iter().map(|name| name.to_string()).collect();
+    expected.push(part_name(&prepared("1.1.0")));
+    expected.push("Toolcrab.AppImage".into());
+    expected.sort();
+    assert_eq!(entries(&folder), expected);
+    assert_eq!(
+        rig.state(),
+        State::Idle,
+        "the download is not taken as ready"
+    );
+
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert_eq!(rig.state(), ready("1.1.0"));
+    let url = rig.asset_url("v1.1.0");
+    assert_eq!(
+        rig.net.gets(),
+        vec![(url, Some(10_000))],
+        "the part resumes"
+    );
+    core.request(Request::Restart);
+    assert_eq!(fs::read(rig.appimage_path()).unwrap(), file);
+    let mut expected: Vec<String> = theirs.iter().map(|name| name.to_string()).collect();
+    expected.push("Toolcrab.AppImage".into());
+    expected.sort();
+    assert_eq!(entries(&folder), expected);
+}
+
+#[test]
+fn at_the_start_after_an_update_or_in_a_closed_folder_nothing_of_ours_stays() {
+    for updated in [true, false] {
+        let mut rig = Rig::appimage(b"new appimage");
+        rig.serve("v1.1.0", b"new appimage", None);
+        rig.core().request(Request::CheckNow);
+        let folder = rig.appimage_path().parent().unwrap().to_path_buf();
+        if updated {
+            rig.running = v("1.1.0");
+            let mut saved = rig.world.saved();
+            saved.pending = Some("1.1.0".into());
+            *lock(&rig.world.saved) = Some(saved);
+        } else {
+            lock(&rig.world.not_writable).insert(folder.clone());
+        }
+        fs::write(folder.join(prepared("1.1.0")), b"x").unwrap();
+        fs::write(folder.join(part_name(&prepared("1.1.0"))), b"x").unwrap();
+        fs::write(folder.join("notes.txt"), b"user").unwrap();
+        let _core = rig.core();
+        assert_eq!(
+            entries(&folder),
+            ["Toolcrab.AppImage", "notes.txt"],
+            "updated: {updated}"
+        );
+    }
+}
+
+#[test]
+fn a_newer_release_replaces_the_prepared_file_of_an_older_one() {
+    let (rig, core) = ready_appimage(b"appimage 1.1.0");
+    drop(core);
+    let folder = rig.appimage_path().parent().unwrap().to_path_buf();
+    fs::write(folder.join(part_name(&prepared("1.1.0"))), b"appimage").unwrap();
+    let file = data(20_000, 8);
+    rig.serve("v1.2.0", &file, None);
+    let mut core = rig.core();
+    assert_eq!(
+        entries(&folder),
+        [part_name(&prepared("1.1.0")), "Toolcrab.AppImage".into()]
+    );
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert_eq!(rig.state(), ready("1.2.0"));
+    assert_eq!(
+        entries(&folder),
+        [prepared("1.2.0"), "Toolcrab.AppImage".into()]
+    );
+    core.request(Request::Restart);
+    assert_eq!(fs::read(rig.appimage_path()).unwrap(), file);
+    assert_eq!(entries(&folder), ["Toolcrab.AppImage"]);
 }
 
 #[test]

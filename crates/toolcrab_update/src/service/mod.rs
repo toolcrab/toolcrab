@@ -6,7 +6,7 @@
 mod system;
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,6 +44,9 @@ const RECHECK: u64 = 60;
 pub const AFTER_UPDATE_ARG: &str = "--after-update";
 /// The Windows installer's log, in `System::updates_dir`.
 pub const INSTALL_LOG: &str = "install.log";
+/// A new AppImage waits for the restart beside the running one as `<this><release file>`, its
+/// download as that plus `.part`; every other entry beside it is left alone.
+pub const PREPARED_PREFIX: &str = ".toolcrab-update-";
 
 /// Where the releases are listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +126,8 @@ pub enum Failure {
     BadSums,
     /// `SHA256SUMS` does not list the release file.
     NotInSums,
-    /// The downloaded file has another size or SHA-256 than announced; it was removed.
+    /// The downloaded file has another size or SHA-256 than announced, or is gone; it was
+    /// removed.
     Damaged,
     /// Writing the download failed.
     Disk,
@@ -205,6 +209,14 @@ impl Shared {
     }
 }
 
+/// A checked download and what it was checked against.
+struct Prepared {
+    path: PathBuf,
+    bytes: u64,
+    /// Lowercase hex.
+    sha256: String,
+}
+
 /// The worker's state and logic; runs on the worker thread (or a test's).
 struct Core {
     install: Install,
@@ -227,8 +239,8 @@ struct Core {
     appimage_id: Option<FileId>,
     /// The `.part` of the running download.
     part: Option<PathBuf>,
-    /// The downloaded installer.
-    ready: Option<PathBuf>,
+    /// The checked download: the installer, or the new AppImage waiting beside the old one.
+    ready: Option<Prepared>,
     error: Option<Failure>,
     notices: u64,
     notice: Option<(u64, Notice)>,
@@ -305,26 +317,28 @@ impl Core {
             None => false,
         };
         let updates = self.system.updates_dir();
-        if updated {
-            clean(&updates, &[]);
-        } else {
-            let keep = self.cached_file_name();
-            let part = keep.as_ref().map(|name| format!("{name}.part"));
-            let mut names = vec![INSTALL_LOG];
-            names.extend(keep.as_deref());
-            names.extend(part.as_deref());
-            clean(&updates, &names);
+        let mut keep = vec![];
+        if !updated {
+            keep.push(INSTALL_LOG.to_string());
+            match self.chosen.as_ref().map(|release| self.plan(release)) {
+                Some(Plan::RunInstaller { installer, .. }) => {
+                    keep.push(part_name(&installer.name));
+                    keep.push(installer.name);
+                }
+                Some(Plan::ReplaceFile { file, .. }) => {
+                    keep.push(part_name(&prepared_name(&file.name)));
+                }
+                _ => {}
+            }
+        }
+        let kept = |name: &OsStr| keep.iter().any(|keep| name == keep.as_str());
+        clean(&updates, |name| !kept(name));
+        if let Install::AppImage(target) = &self.install
+            && let Some(dir) = target.parent()
+        {
+            clean(dir, |name| is_prepared(name) && !kept(name));
         }
         self.publish();
-    }
-
-    /// The installer of the cached release, as it is named in `updates_dir`.
-    fn cached_file_name(&self) -> Option<String> {
-        let release = self.chosen.as_ref()?;
-        match self.plan(release) {
-            Plan::RunInstaller { installer, .. } => Some(installer.name),
-            _ => None,
-        }
     }
 
     fn set_chosen(&mut self, release: Option<Release>) {
@@ -560,15 +574,20 @@ impl Core {
         let (file, sums, dir, name) = match &plan {
             Plan::RunInstaller { installer, sums } => {
                 let dir = self.system.updates_dir();
-                clean(
-                    &dir,
-                    &[INSTALL_LOG, &installer.name, &part_name(&installer.name)],
-                );
+                let part = part_name(&installer.name);
+                clean(&dir, |entry| {
+                    ![INSTALL_LOG, installer.name.as_str(), part.as_str()]
+                        .iter()
+                        .any(|keep| entry == *keep)
+                });
                 (installer, sums, dir, installer.name.clone())
             }
             Plan::ReplaceFile { target, file, sums } => {
                 let dir = target.parent().unwrap_or(Path::new(".")).to_path_buf();
-                (file, sums, dir, format!(".{}", file.name))
+                let name = prepared_name(&file.name);
+                let part = part_name(&name);
+                clean(&dir, |entry| is_prepared(entry) && entry != part.as_str());
+                (file, sums, dir, name)
             }
             Plan::OpenPage { reason, .. } => {
                 self.page_only = Some(*reason);
@@ -611,13 +630,17 @@ impl Core {
         };
         self.part = None;
         if let Plan::ReplaceFile { target, .. } = &plan
-            && let Err(failure) = self.replace(&path, target)
+            && let Err(failure) = copy_mode(target, &path)
         {
             let _ = fs::remove_file(&path);
             self.error = Some(failure);
             return Event::DownloadFailed;
         }
-        self.ready = Some(path);
+        self.ready = Some(Prepared {
+            path,
+            bytes: file.size,
+            sha256,
+        });
         Event::Downloaded
     }
 
@@ -636,39 +659,48 @@ impl Core {
         Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    /// Puts the checked `new` file in place of the AppImage `target`, unless `target` changed
-    /// since the start.
-    fn replace(&self, new: &Path, target: &Path) -> Result<(), Failure> {
+    /// Puts the prepared AppImage in place of `target`, unless `target` changed since the start
+    /// or the prepared file no longer has the checked size and hash.
+    fn replace(&self, new: &Prepared, target: &Path) -> Result<(), Failure> {
         let now = self.system.identity(target);
         if now.is_none() || now != self.appimage_id {
             return Err(Failure::FileChanged);
         }
-        let permissions = fs::metadata(target)
-            .map_err(|_| Failure::Disk)?
-            .permissions();
-        fs::set_permissions(new, permissions).map_err(|_| Failure::Disk)?;
-        fs::rename(new, target).map_err(|_| Failure::Disk)
+        if !toolcrab_fetch::matches(&new.path, new.bytes, &new.sha256) {
+            return Err(Failure::Damaged);
+        }
+        fs::rename(&new.path, target).map_err(|_| Failure::Disk)
     }
 
     fn run_plan(&mut self, version: &Version) -> Option<Event> {
-        let command = self
+        let ready = self.ready.take();
+        let plan = self
             .chosen
             .clone()
             .filter(|release| release.version == *version)
-            .and_then(|release| {
-                launch(
-                    &self.plan(&release),
-                    self.ready.as_deref()?,
-                    &self.system.updates_dir(),
-                )
-            });
-        let started = command
-            .is_some_and(|(program, args)| self.system.spawn_detached(&program, &args).is_ok());
-        if started {
-            return None;
-        }
-        self.error = Some(Failure::StartFailed);
+            .map(|release| self.plan(&release));
+        let result = match (&plan, &ready) {
+            (Some(plan), Some(ready)) => self.finish(plan, ready),
+            _ => Err(Failure::StartFailed),
+        };
+        let failure = result.err()?;
+        self.error = Some(failure);
         Some(Event::RunFailed)
+    }
+
+    /// Puts a prepared AppImage in place (removing it when that fails), then starts the result.
+    fn finish(&self, plan: &Plan, ready: &Prepared) -> Result<(), Failure> {
+        if let Plan::ReplaceFile { target, .. } = plan
+            && let Err(failure) = self.replace(ready, target)
+        {
+            let _ = fs::remove_file(&ready.path);
+            return Err(failure);
+        }
+        let (program, args) =
+            launch(plan, &ready.path, &self.system.updates_dir()).ok_or(Failure::StartFailed)?;
+        self.system
+            .spawn_detached(&program, &args)
+            .map_err(|_| Failure::StartFailed)
     }
 
     fn publish(&mut self) {
@@ -713,13 +745,29 @@ fn part_name(name: &str) -> String {
     format!("{name}.part")
 }
 
-/// Removes every entry of `dir` whose name is not in `keep`; a missing `dir` is fine.
-fn clean(dir: &Path, keep: &[&str]) {
+/// The name of the new AppImage `file` while it waits beside the running one.
+fn prepared_name(file: &str) -> String {
+    format!("{PREPARED_PREFIX}{file}")
+}
+
+fn is_prepared(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.starts_with(PREPARED_PREFIX))
+}
+
+/// Gives `new` the mode of `old`.
+fn copy_mode(old: &Path, new: &Path) -> Result<(), Failure> {
+    let permissions = fs::metadata(old).map_err(|_| Failure::Disk)?.permissions();
+    fs::set_permissions(new, permissions).map_err(|_| Failure::Disk)
+}
+
+/// Removes every entry of `dir` whose name `remove` picks; a missing `dir` is fine.
+fn clean(dir: &Path, remove: impl Fn(&OsStr) -> bool) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if keep.iter().any(|name| entry.file_name() == **name) {
+        if !remove(&entry.file_name()) {
             continue;
         }
         let path = entry.path();
