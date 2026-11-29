@@ -1253,6 +1253,7 @@ mod tests {
                 "f5",
                 "ctrl+ctrl",
                 "opt+opt",
+                "right_cmd+right_cmd",
                 "ctrl+opt+cmd+d",
                 "ctrl+opt+cmd+space",
                 "ctrl+opt+d"
@@ -1268,12 +1269,24 @@ mod tests {
                 suggestions("dictation", "ctrl+opt+d", &MACOS, &used),
                 &MACOS
             ),
-            ["f5", "ctrl+ctrl", "opt+opt", "ctrl+opt+cmd+d"],
+            [
+                "f5",
+                "ctrl+ctrl",
+                "opt+opt",
+                "right_cmd+right_cmd",
+                "ctrl+opt+cmd+d"
+            ],
             "another's however written, and its own current one"
         );
         assert_eq!(
             written(suggestions("dictation", "f5", &MACOS, &used), &MACOS),
-            ["ctrl+ctrl", "opt+opt", "ctrl+opt+cmd+d", "ctrl+opt+d"],
+            [
+                "ctrl+ctrl",
+                "opt+opt",
+                "right_cmd+right_cmd",
+                "ctrl+opt+cmd+d",
+                "ctrl+opt+d"
+            ],
             "its own registered key is not another's"
         );
         assert_eq!(
@@ -1286,7 +1299,13 @@ mod tests {
                 ),
                 &MACOS
             ),
-            ["f5", "ctrl+opt+cmd+d", "ctrl+opt+cmd+space", "ctrl+opt+d"],
+            [
+                "f5",
+                "right_cmd+right_cmd",
+                "ctrl+opt+cmd+d",
+                "ctrl+opt+cmd+space",
+                "ctrl+opt+d"
+            ],
             "a double tap however written: its own and another's"
         );
         assert_eq!(
@@ -1309,15 +1328,45 @@ mod tests {
             [
                 "ctrl+ctrl",
                 "opt+opt",
+                "right_cmd+right_cmd",
                 "ctrl+opt+cmd+d",
                 "ctrl+opt+cmd+space",
                 "ctrl+opt+d"
             ],
             "a bare function key another has"
         );
+        let right_cmd_twice = |current: &str, other: &str| {
+            written(
+                suggestions("dictation", current, &MACOS, &bound(&[("island", other)])),
+                &MACOS,
+            )
+            .contains(&"right_cmd+right_cmd".to_string())
+        };
+        assert!(right_cmd_twice("", ""), "free");
+        assert!(
+            !right_cmd_twice("right_command+right_cmd", ""),
+            "its current key"
+        );
+        assert!(
+            right_cmd_twice("left_cmd+left_cmd", ""),
+            "its current key is the left one"
+        );
+        assert!(
+            !right_cmd_twice("", "right_cmd+right_cmd"),
+            "another's, same side"
+        );
+        assert!(
+            !right_cmd_twice("", "command+cmd"),
+            "another's, either side"
+        );
+        assert!(
+            right_cmd_twice("", "left_cmd+left_cmd"),
+            "another's, the left one"
+        );
         let all = bound(&[
             ("island", "f5"),
             ("open", "opt+opt"),
+            ("island", "cmd+cmd"),
             ("clipboard", "ctrl+ctrl"),
             ("open", "ctrl+opt+cmd+d"),
             ("island", "ctrl+opt+cmd+space"),
@@ -1621,6 +1670,7 @@ mod tests {
             [
                 "f5",
                 "opt+opt",
+                "right_cmd+right_cmd",
                 "ctrl+opt+cmd+d",
                 "ctrl+opt+cmd+space",
                 "ctrl+opt+d"
