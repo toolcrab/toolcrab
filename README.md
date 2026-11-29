@@ -134,14 +134,17 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 
 | OS | Permission | Needed for | Without it |
 | --- | --- | --- | --- |
-| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys | choosing an entry only copies it; the media buttons say what they need |
+| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret | choosing an entry only copies it; the media buttons say what they need |
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
-| macOS | Microphone | dictation, asked at the first recording | no dictation |
+| macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
-| Windows | Microphone access for desktop apps | dictation | no dictation |
+| Windows | Microphone access, and Let desktop apps access your microphone | dictation and the microphone level | no dictation; the dictation and the mixer point to this page |
 
 On macOS the panes are in System Settings → Privacy & Security. Toolcrab shows the
-Accessibility prompt only when you click a button for it. Everything else needs no permission.
+Accessibility prompt only when you click a button for it. A button that asks for a
+permission shows the system's prompt while the system can still show one, and otherwise opens
+that permission's pane; a permission you grant there shows in Toolcrab within a second,
+without a restart. Everything else needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the
 prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`.

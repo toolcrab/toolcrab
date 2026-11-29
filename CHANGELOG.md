@@ -13,7 +13,13 @@ pre-release.
 
 - On macOS, "Allow" for pasting and the island's warning about the missing Accessibility
   permission open System Settings at Accessibility, instead of doing nothing when macOS
-  shows no prompt.
+  shows no prompt. "Allow" for the microphone does the same: when its prompt was already
+  shown, System Settings opens at Microphone.
+- A permission you grant in the system's prompt or settings shows in Toolcrab within a
+  second, on the settings pages, the media buttons and the island too, not only in the
+  dictation's setup.
+- On Windows, a microphone turned off in Privacy & security shows in the dictation's setup
+  as blocked, with a button to that page, instead of only an error when the recording fails.
 
 ## [0.1.0] - 2026-11-29
 
