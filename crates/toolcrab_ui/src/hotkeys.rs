@@ -456,13 +456,15 @@ pub fn suggestion_hint(hotkey: &Hotkey, words: &OsWords) -> Option<&'static str>
 }
 
 /// The row that listens for a combination, with the interceptor that takes every key press
-/// meanwhile and the watch of double taps (`watch_taps`), and the row whose last press was
-/// refused, with the line that says why.
+/// meanwhile and the watch of double taps (`watch_taps`; none where double taps do not exist),
+/// and the row whose last press was refused, with the line that says why.
 #[derive(Default)]
 struct Recorder {
-    listening: Option<(&'static str, Subscription, Box<dyn Hotkeys>)>,
+    listening: Option<(&'static str, Subscription, Option<TapWatch>)>,
     refused: Option<(&'static str, String)>,
 }
+
+type TapWatch = Box<dyn Hotkeys>;
 
 impl Global for Recorder {}
 
@@ -518,19 +520,31 @@ fn recorded_tap(id: &str) -> Option<Hotkey> {
     })
 }
 
-/// Registers a watch of each double tap of `RECORDED_TAPS` that `owner`'s listening row takes
-/// (into `setting`) until the result is dropped.
-fn watch_taps(owner: &'static str, setting: &'static str, cx: &mut App) -> Box<dyn Hotkeys> {
-    use futures::StreamExt;
-    let (sender, mut tapped) = futures::channel::mpsc::unbounded();
-    let requests = RECORDED_TAPS
+/// The requests of the double taps a listening row watches: none where they are not
+/// `offered`, so no hotkeys are registered for it there.
+fn tap_requests(offered: bool) -> Vec<HotkeyRequest> {
+    if !offered {
+        return Vec::new();
+    }
+    RECORDED_TAPS
         .iter()
         .map(|&(id, ..)| HotkeyRequest {
             id,
             description: id.into(),
             preferred: recorded_tap(id),
         })
-        .collect();
+        .collect()
+}
+
+/// Registers a watch of each double tap of `tap_requests` that `owner`'s listening row takes
+/// (into `setting`) until the result is dropped; `None` when there is none to watch.
+fn watch_taps(owner: &'static str, setting: &'static str, cx: &mut App) -> Option<TapWatch> {
+    use futures::StreamExt;
+    let requests = tap_requests(toolcrab_platform::double_tap_offered());
+    if requests.is_empty() {
+        return None;
+    }
+    let (sender, mut tapped) = futures::channel::mpsc::unbounded();
     let watch = toolcrab_platform::register_hotkeys(
         toolcrab_platform::APP_ID,
         requests,
@@ -549,7 +563,7 @@ fn watch_taps(owner: &'static str, setting: &'static str, cx: &mut App) -> Box<d
         }
     })
     .detach();
-    watch
+    Some(watch)
 }
 
 /// What `owner`'s listening row does with a press: a refused one keeps it listening.
@@ -1535,6 +1549,43 @@ mod tests {
         );
         assert_eq!(recorded_tap("command"), None);
         assert_eq!(recorded_tap(""), None);
+    }
+
+    #[test]
+    fn a_listening_row_watches_every_sided_double_tap_only_where_they_exist() {
+        let watched = tap_requests(true);
+        let ids: Vec<&str> = watched.iter().map(|request| request.id).collect();
+        let known: Vec<&str> = RECORDED_TAPS.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(ids, known);
+        for request in &watched {
+            assert_eq!(
+                request.preferred,
+                recorded_tap(request.id),
+                "{}",
+                request.id
+            );
+            assert!(request.preferred.is_some(), "{}: no key", request.id);
+        }
+        assert!(tap_requests(false).is_empty(), "no portal session for taps");
+
+        let suggests_taps = toolcrab_platform::os_words()
+            .hotkey_suggestions
+            .iter()
+            .flat_map(|(_, texts)| texts.iter())
+            .any(|text| {
+                matches!(
+                    Hotkey::parse(text),
+                    Ok(Some(Hotkey {
+                        key: Key::Twice(..),
+                        ..
+                    }))
+                )
+            });
+        assert_eq!(
+            suggests_taps,
+            toolcrab_platform::double_tap_offered(),
+            "this OS suggests a double tap exactly where it has them"
+        );
     }
 
     #[test]

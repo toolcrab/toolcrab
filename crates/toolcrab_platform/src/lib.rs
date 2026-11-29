@@ -438,6 +438,12 @@ pub fn escape_grab_offered() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
+/// Whether a double tap of a modifier (`Key::Twice`) can be a hotkey here: on macOS and
+/// Windows. Not on Linux, whose desktop portal has no double taps.
+pub fn double_tap_offered() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
 /// Takes a bare Escape from every app, the one in front too, until the registration is
 /// dropped; each press runs `on_press` (on the main thread on macOS, on the hotkey thread on
 /// Windows). Fails where `escape_grab_offered` is false and when another app holds the key.
