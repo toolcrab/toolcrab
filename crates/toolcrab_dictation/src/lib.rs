@@ -382,9 +382,10 @@ pub fn settings() -> Vec<SettingSpec> {
             "Show the text before sending",
             Kind::Bool,
             json!(defaults.send_preview),
-            "With after_stop = paste_and_send and text actions after stopping, the panel shows \
-             the result for two seconds before it is pasted and sent; it can be held or sent at \
-             once. Off: sent at once.",
+            "When text actions after stopping ran and the stop pastes and sends (after_stop = \
+             paste_and_send, or a stop with the ending paste_and_send), the panel shows the \
+             result for two seconds before it is pasted and sent; it can be held or sent at once. \
+             Off: sent at once.",
         ),
         spec(
             "saved_note_seconds",
