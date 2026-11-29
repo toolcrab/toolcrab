@@ -563,9 +563,12 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
 pub struct DictationFeature {
     shared: Arc<Shared>,
     notifier: Notifier,
-    /// The microphone permission and the request of the system's prompt (never a pane).
+    /// The microphone permission a start needs, and the request of the system's prompt (never
+    /// a pane).
     permission: fn() -> Permission,
     request: fn() -> bool,
+    /// The microphone permission that explains a recording that did not open.
+    explain: fn() -> Permission,
     /// Builds the service's parts at each start.
     deps: Box<dyn Fn(Notifier) -> Result<Deps>>,
 }
@@ -575,8 +578,9 @@ impl Default for DictationFeature {
         Self {
             shared: Arc::default(),
             notifier: Notifier::default(),
-            permission: toolcrab_platform::microphone,
+            permission: toolcrab_platform::microphone_gate,
             request: toolcrab_platform::prompt_microphone,
+            explain: toolcrab_platform::microphone,
             deps: Box::new(system_deps),
         }
     }
@@ -667,6 +671,10 @@ impl Feature for DictationFeature {
         let answer = |result: Result<Value, service::Error>| {
             result.map_err(|error| commands::reason(&error))
         };
+        let explain = self.explain;
+        let started = move |result: Result<Value, service::Error>| {
+            result.map_err(|error| commands::start_reason(&error, explain()))
+        };
         let id = id_arg(&command);
         let number = match command.name.as_str() {
             STATUS => {
@@ -697,7 +705,7 @@ impl Feature for DictationFeature {
                 self.check_microphone()?;
                 let toggle = command.name == TOGGLE;
                 calls.submit(move || {
-                    answer(if toggle {
+                    started(if toggle {
                         handle.toggle().map(|toggled| match toggled {
                             service::Toggled::Started(id) => json!({ "started": id }),
                             service::Toggled::Stopped(id) => json!({ "stopped": id }),
@@ -709,8 +717,9 @@ impl Feature for DictationFeature {
             }
             PROBE_START => {
                 self.check_microphone()?;
-                calls
-                    .submit(move || answer(handle.probe_start().map(|seq| json!({ "probe": seq }))))
+                calls.submit(move || {
+                    started(handle.probe_start().map(|seq| json!({ "probe": seq })))
+                })
             }
             PROBE_STOP => calls
                 .submit(move || answer(handle.probe_stop().map(|()| json!({ "stopped": true })))),
@@ -1108,6 +1117,7 @@ mod feature_tests {
             notifier: Notifier::default(),
             permission,
             request,
+            explain: permission,
             deps: Box::new(move |_| Ok(rig.deps())),
         };
         feature.shared.set_settings(settings());
@@ -1945,6 +1955,7 @@ mod feature_tests {
             notifier: Notifier::default(),
             permission: granted,
             request: || false,
+            explain: granted,
             deps: Box::new(move |_| Ok(rig2.deps())),
         };
         let shared = feature.shared();

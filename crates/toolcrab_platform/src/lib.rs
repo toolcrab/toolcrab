@@ -655,6 +655,17 @@ pub fn request_accessibility() -> bool {
     false
 }
 
+/// The microphone permission a recording must have before it opens the microphone: `microphone`
+/// on macOS, where the system answers for itself; elsewhere `NotNeeded`, since Windows' privacy
+/// switches may not gate a desktop app and are read only to explain a stream that did not open.
+pub fn microphone_gate() -> Permission {
+    #[cfg(target_os = "macos")]
+    return microphone();
+
+    #[cfg(not(target_os = "macos"))]
+    Permission::NotNeeded
+}
+
 /// Shows the system's microphone prompt where it can (macOS, while not answered) and never a
 /// settings pane: for a start that did not come from a click on a permission control, such as
 /// the dictation hotkey. Returns whether access is granted now.

@@ -1603,6 +1603,19 @@ pub fn reason(error: &Error) -> String {
 }
 
 /// The refusal of a start for `access`, in English for the CLI; `None` for `Go`.
+/// Why a start failed: a microphone that did not open or stays silent while `permission` reads
+/// blocked says the blocked microphone; anything else says `reason`.
+pub fn start_reason(error: &Error, permission: Permission) -> String {
+    match error {
+        Error::Mic(MicProblem::Failed(_) | MicProblem::Silent)
+            if mic_access(permission) == MicAccess::Blocked =>
+        {
+            mic_refusal(MicAccess::Blocked).unwrap_or_default()
+        }
+        _ => reason(error),
+    }
+}
+
 pub fn mic_refusal(access: MicAccess) -> Option<String> {
     let key = match access {
         MicAccess::Go => return None,
@@ -2389,5 +2402,35 @@ mod tests {
             toolcrab_core::validate_args(&spec(STATUS), &answer["poll"]["args"]).is_ok(),
             "the poll's arguments fit the spec"
         );
+    }
+
+    #[test]
+    fn a_microphone_that_did_not_open_says_it_is_blocked_only_when_it_reads_blocked() {
+        const BLOCKED: Permission = Permission::Missing { can_request: false };
+        let blocked = mic_refusal(MicAccess::Blocked).unwrap();
+        let failed = Error::Mic(MicProblem::Failed("0x80070005".into()));
+        assert_eq!(start_reason(&failed, BLOCKED), blocked, "no raw error");
+        assert_eq!(
+            start_reason(&Error::Mic(MicProblem::Silent), BLOCKED),
+            blocked
+        );
+        for permission in [
+            Permission::NotNeeded,
+            Permission::Granted,
+            Permission::Missing { can_request: true },
+        ] {
+            assert_eq!(
+                start_reason(&failed, permission),
+                reason(&failed),
+                "the switches allow it: the raw error as before"
+            );
+        }
+        for other in [
+            Error::Mic(MicProblem::NoDevice),
+            Error::Mic(MicProblem::DiskFull),
+            Error::Refused(Refusal::AlreadyRecording),
+        ] {
+            assert_eq!(start_reason(&other, BLOCKED), reason(&other), "{other:?}");
+        }
     }
 }

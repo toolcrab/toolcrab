@@ -352,8 +352,19 @@ pub fn voice_phrase_to_add(
         .map_err(|error| voice_phrase_refusal(locale, &error))
 }
 
-/// What the microphone's last problem says.
+/// What the microphone's last problem says, as the system's microphone permission reads now.
 pub fn mic_problem_text(problem: &MicProblem) -> String {
+    mic_problem_text_with(problem, toolcrab_platform::microphone())
+}
+
+/// `mic_problem_text` for `permission`: a microphone that did not open or stays silent while
+/// the permission reads blocked says so, not the device's raw error.
+pub fn mic_problem_text_with(problem: &MicProblem, permission: Permission) -> String {
+    if matches!(problem, MicProblem::Failed(_) | MicProblem::Silent)
+        && permission == (Permission::Missing { can_request: false })
+    {
+        return t!(crate::commands::MIC_BLOCKED);
+    }
     match problem {
         MicProblem::Silent => t!("dictation.section.mic_silent"),
         MicProblem::NoDevice => t!("dictation.section.mic_no_device"),
@@ -3674,5 +3685,24 @@ mod tests {
                 "only what the user typed counts"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_or_silent_microphone_says_blocked_while_the_switches_block_it() {
+        const BLOCKED: Permission = Permission::Missing { can_request: false };
+        let blocked = t!(crate::commands::MIC_BLOCKED);
+        let failed = MicProblem::Failed("access denied".into());
+        assert_eq!(mic_problem_text_with(&failed, BLOCKED), blocked);
+        assert_eq!(mic_problem_text_with(&MicProblem::Silent, BLOCKED), blocked);
+        let raw = mic_problem_text_with(&failed, Permission::NotNeeded);
+        assert!(
+            raw.contains("access denied"),
+            "allowed: the raw error: {raw}"
+        );
+        assert_ne!(
+            mic_problem_text_with(&MicProblem::NoDevice, BLOCKED),
+            blocked,
+            "no device is said as it is"
+        );
     }
 }
