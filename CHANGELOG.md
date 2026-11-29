@@ -7,13 +7,6 @@ pre-release.
 
 ## [0.1.0-beta.2] - 2026-11-29
 
-Known limits:
-
-- Updates are not signed with a project key yet; a download is checked against the release's
-  `SHA256SUMS` only.
-- 0.1.0-beta.1 has no updater: update a copy of 0.1.0-beta.1 by hand once, from the releases
-  page. From this version on, Toolcrab updates itself.
-
 ### Added
 
 - In-app update. Toolcrab looks for a new version from time to time and when you ask. The
@@ -32,6 +25,13 @@ Known limits:
 
 - A shorter README; the settings are described in `docs/configuration.md` and the commands in
   `docs/cli.md`.
+
+### Known limits
+
+- Updates are not signed with a project key yet; a download is checked against the release's
+  `SHA256SUMS` only.
+- 0.1.0-beta.1 has no updater: update a copy of 0.1.0-beta.1 by hand once, from the releases
+  page. From this version on, Toolcrab updates itself.
 
 ## [0.1.0-beta.1] - 2026-11-29
 
