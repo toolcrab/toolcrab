@@ -4,6 +4,38 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
+description = "Small everyday tools in the top bar"
+homepage = "https://github.com/toolcrab/toolcrab"
+repository = "https://github.com/toolcrab/toolcrab"
+
+# The .deb (packaging/linux/build-deb.sh).
+# depends:
+#   $auto                what the binary links, from dpkg-shlibdeps (libc, libstdc++, ALSA,
+#                        fontconfig, freetype, xkbcommon, xcb)
+#   libwayland-client0   dlopened by wayland-client, gpui's backend on a Wayland session
+#   libvulkan1           dlopened by wgpu (ash) for gpui's Vulkan renderer, tried first
+# recommends:
+#   mesa-vulkan-drivers  the Vulkan drivers for Intel / AMD and software rendering
+#   libegl1, libwayland-egl1
+#                        dlopened by wgpu (khronos-egl) for GLES when Vulkan has no device
+#   pipewire-pulse | pulseaudio
+#                        the PulseAudio-protocol server pulse-native asks for devices and volume
+#   xdg-desktop-portal   global shortcuts, screenshots and the file chooser on Wayland (ashpd)
+#   xdg-utils            xdg-open, for opening files and links
+[package.metadata.deb]
+name = "toolcrab"
+maintainer = "Toolcrab developers <https://github.com/toolcrab/toolcrab/issues>"
+section = "utils"
+priority = "optional"
+extended-description = "Toolcrab puts small everyday tools in the tray: clipboard history, dictation, timers, a color picker, keep-awake, a process and system monitor, media controls and more."
+depends = "$auto, libwayland-client0, libvulkan1"
+recommends = "mesa-vulkan-drivers, libegl1, libwayland-egl1, pipewire-pulse | pulseaudio, xdg-desktop-portal, xdg-utils"
+assets = [
+    ["target/release/toolcrab", "usr/bin/", "755"],
+    # Rendered from bundle/linux by packaging/linux/common.sh.
+    ["target/release/org.toolcrab.Toolcrab.desktop", "usr/share/applications/", "644"],
+    ["../../bundle/linux/toolcrab-256.png", "usr/share/icons/hicolor/256x256/apps/org.toolcrab.Toolcrab.png", "644"],
+]
 
 [dependencies]
 anyhow.workspace = true
