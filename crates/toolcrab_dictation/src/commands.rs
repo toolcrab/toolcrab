@@ -1958,6 +1958,7 @@ mod tests {
             versions: Vec::new(),
             continued: None,
             stopped_by: None,
+            learned: Vec::new(),
         };
         d.chunks.push(Chunk {
             start: 0,

@@ -1174,6 +1174,8 @@ dictation:
     replace_offer: "Завжди писати «%{heard}» як «%{written}»?"
     replace_always: "Завжди"
     replace_dismiss: "Не зараз"
+    learned: "Тепер завжди пишеться: %{heard} → %{written}"
+    learned_remove: "Видалити"
   tags:
     prompt: "Промпт"
   tag:

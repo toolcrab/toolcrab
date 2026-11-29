@@ -849,6 +849,16 @@ pub fn replacement_offer(
     offered.then_some((heard, written))
 }
 
+/// The pairs of `learned` (`Dictation::learned`) the open row names as taught: those the
+/// user's `mine` still has, its heard words in any case and spacing, with the same `written`.
+pub fn learned_lines(learned: &[Replacement], mine: &[Replacement]) -> Vec<Replacement> {
+    learned
+        .iter()
+        .filter(|e| writes_so(mine, &e.heard, &e.written))
+        .cloned()
+        .collect()
+}
+
 /// What a row says besides its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -3285,6 +3295,30 @@ mod tests {
             None,
             "another built-in still applies"
         );
+    }
+
+    #[test]
+    fn a_taught_pair_is_named_while_the_users_list_has_it_as_taught() {
+        let learned = [pair("тулкраб", "Toolcrab"), pair("гитхап", "GitHub")];
+        let mine = [pair("гитхап", "GitHub"), pair("ТУЛКРАБ", "Toolcrab")];
+        assert_eq!(
+            learned_lines(&learned, &mine),
+            learned,
+            "in the dictation's order, the heard words in any case"
+        );
+        assert_eq!(
+            learned_lines(&learned, &mine[..1]),
+            [pair("гитхап", "GitHub")],
+            "one removed in Settings"
+        );
+        let changed = [pair("гитхап", "Github"), pair("тулкраб", "Toolcrab")];
+        assert_eq!(
+            learned_lines(&learned, &changed),
+            [pair("тулкраб", "Toolcrab")],
+            "its written changed by the user"
+        );
+        assert!(learned_lines(&learned, &[]).is_empty());
+        assert!(learned_lines(&[], &mine).is_empty());
     }
 
     #[test]

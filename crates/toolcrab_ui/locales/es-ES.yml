@@ -1143,6 +1143,8 @@ dictation:
     replace_offer: "¿Escribir siempre «%{heard}» como «%{written}»?"
     replace_always: "Siempre"
     replace_dismiss: "Ahora no"
+    learned: "Ahora siempre se escribe: %{heard} → %{written}"
+    learned_remove: "Quitar"
   tags:
     prompt: "Prompt"
   tag:

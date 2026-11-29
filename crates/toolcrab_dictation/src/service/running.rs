@@ -1,7 +1,8 @@
 //! A text action at work on a dictation (`actions`, `rewrite`): one at a time in the app, on a
 //! thread of its own beside the speech worker, so neither waits for the other. A chain runs its
 //! actions in order, each on the result before; each result is a version of its own
-//! (`Dictation::versions`), so Undo steps back one action at a time.
+//! (`Dictation::versions`), so Undo steps back one action at a time. A result that corrects a
+//! name adds it to the user's replacements (`Dictation::learned`).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use super::actions::{self, Action, SavedActions};
+use super::replacements;
 use super::review::{ReviewState, SEND_PREVIEW_MS};
 use super::rewrite::{self, RewriteError, RewriterState};
 use super::{Controller, Error, ID_TRIES, Msg, Refusal};
@@ -332,8 +334,21 @@ impl Controller {
             Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, r.then, false),
             Ok(text) => {
                 let at = self.clock.now_ms();
+                let before = self.list[i].text.clone();
                 match self.list[i].rewrite(&text, &r.action, at) {
-                    Ok(_) => Ok(()),
+                    Ok(changed) => {
+                        if changed {
+                            let after = self.list[i].text.clone();
+                            let taught = self.learn_names(&before, &after);
+                            let d = &mut self.list[i];
+                            d.learned.retain(|e| {
+                                let key = replacements::fold(&e.heard);
+                                !taught.iter().any(|t| replacements::fold(&t.heard) == key)
+                            });
+                            d.learned.extend(taught);
+                        }
+                        Ok(())
+                    }
                     Err(Refusal::EmptyText) => Err(RewriteError::Empty),
                     Err(refusal) => Err(RewriteError::Failed(refusal.to_string())),
                 }

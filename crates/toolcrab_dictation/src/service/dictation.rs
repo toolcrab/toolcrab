@@ -9,6 +9,7 @@ use toolcrab_speech::filter;
 use toolcrab_speech::language::Source;
 use toolcrab_speech::pipeline::ChunkText;
 
+use super::replacements::Replacement;
 use super::voice::{Command, StopWith};
 
 /// Where a dictation is. `Dictation::recovered` is a flag beside it, not a state.
@@ -217,6 +218,10 @@ pub struct Dictation {
     /// ending apply to its delivery instead of the settings'. Never set for a continuation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StopWith>,
+    /// The pairs its text actions' results taught the user's replacements
+    /// (`replacements::learned_names`), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub learned: Vec<Replacement>,
 }
 
 /// More words recorded into a Done dictation (`Dictation::resume`): appended to its audio and
@@ -347,6 +352,7 @@ pub fn start(
         versions: Vec::new(),
         continued: None,
         stopped_by: None,
+        learned: Vec::new(),
     })
 }
 

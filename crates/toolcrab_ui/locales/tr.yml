@@ -1112,6 +1112,8 @@ dictation:
     replace_offer: "“%{heard}” her zaman “%{written}” olarak yazılsın mı?"
     replace_always: "Her zaman"
     replace_dismiss: "Şimdi değil"
+    learned: "Artık hep böyle yazılır: %{heard} → %{written}"
+    learned_remove: "Kaldır"
   tags:
     prompt: "Prompt"
   tag:

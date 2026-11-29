@@ -1136,6 +1136,8 @@ dictation:
     replace_offer: "Always write “%{heard}” as “%{written}”?"
     replace_always: "Always"
     replace_dismiss: "Not now"
+    learned: "Now always written: %{heard} → %{written}"
+    learned_remove: "Remove"
   tags:
     prompt: "Prompt"
   tag:

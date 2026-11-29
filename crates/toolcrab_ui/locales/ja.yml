@@ -1081,6 +1081,8 @@ dictation:
     replace_offer: "「%{heard}」をいつも「%{written}」と書きますか？"
     replace_always: "いつも"
     replace_dismiss: "今はしない"
+    learned: "今後は常にこう書きます：%{heard} → %{written}"
+    learned_remove: "削除"
   tags:
     prompt: "プロンプト"
   tag:

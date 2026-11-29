@@ -78,7 +78,7 @@ fn a_run_replaces_the_text_keeps_the_one_before_and_fills_in_the_language() {
     assert_eq!(snapshot.action_failure, None);
     assert!(
         snapshot.replacements.is_empty(),
-        "a result never teaches a replacement"
+        "a result that fixes no name teaches nothing"
     );
 }
 
@@ -382,4 +382,128 @@ fn a_broken_actions_file_leaves_the_built_in_actions() {
     assert_eq!(actions.len(), 3);
     assert!(actions.iter().all(|a| a.builtin && !a.edited));
     assert!(rig.root().join("actions.json.broken").exists());
+}
+
+const SAID: &str = "вчера мне тулкраб помог с кодом";
+const FIXED: &str = "Вчера мне Toolcrab помог с кодом.";
+
+/// As `started`, with a speech model to dictate with.
+fn started_with_speech(name: &str) -> (Rig, DictationHandle) {
+    let rig = rig(name);
+    rig.install();
+    saved(&rig.store(), ID, State::Done, None);
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    let handle = rig.start();
+    (rig, handle)
+}
+
+fn learned(d: &Dictation) -> Vec<(String, String)> {
+    d.learned
+        .iter()
+        .map(|e| (e.heard.clone(), e.written.clone()))
+        .collect()
+}
+
+fn fixed(rig: &Rig, handle: &DictationHandle, said: &str, result: &str) -> Dictation {
+    answer(rig, Answer::text(result));
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), Some(said))
+        .unwrap();
+    finished(handle)
+}
+
+#[test]
+fn a_result_that_fixes_a_name_teaches_it_to_the_next_chunks() {
+    let (rig, handle) = started_with_speech("action-learns");
+    let d = fixed(&rig, &handle, SAID, FIXED);
+    let pair = vec![("тулкраб".to_string(), "Toolcrab".to_string())];
+    assert_eq!(learned(&d), pair);
+    assert_eq!(pairs(&handle), pair);
+    assert_eq!(rig.store().load(ID).unwrap().unwrap().learned, d.learned);
+    assert_eq!(d.text, FIXED, "the result is as the model gave it");
+    rig.say(&[(1, " Пишу в тулкраб.")]);
+    let id = rig.dictate(&handle, &one(1));
+    assert_eq!(
+        wait_state(&handle, &id, State::Done).text,
+        "Пишу в Toolcrab."
+    );
+    assert_eq!(handle.undo(ID), Ok(()));
+    let back = find(&handle, ID);
+    assert_eq!(back.text, SAID);
+    assert_eq!(learned(&back), pair, "undo keeps what it taught");
+    assert_eq!(pairs(&handle), pair, "and the pair");
+    handle.shutdown();
+}
+
+#[test]
+fn each_step_of_a_chain_is_compared_with_the_text_just_before_it() {
+    let (rig, handle) = started("action-learns-chain");
+    answer(&rig, Answer::text(FIXED));
+    answer(
+        &rig,
+        Answer::text("Вчера мне Toolcrab помог с кодом на ГитХабе."),
+    );
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), Some(SAID))
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(
+        learned(&d),
+        [("тулкраб".to_string(), "Toolcrab".to_string())],
+        "the second step added words and changed no name"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_known_heard_is_never_overridden() {
+    let (rig, handle) = started("action-learns-known");
+    handle.replacement_add("Тулкраб", "toolcrab app").unwrap();
+    let d = fixed(&rig, &handle, SAID, FIXED);
+    assert!(d.learned.is_empty());
+    assert_eq!(
+        pairs(&handle),
+        [("Тулкраб".to_string(), "toolcrab app".to_string())],
+        "the user's pair stays"
+    );
+    let said = "вчера мне гитхап помог с кодом";
+    let result = "Вчера мне GitHub помог с кодом.";
+    let d = fixed(&rig, &handle, said, result);
+    assert!(d.learned.is_empty(), "a built-in pair that is on blocks it");
+    assert_eq!(pairs(&handle).len(), 1);
+    handle.replacement_builtin("гитхап", false).unwrap();
+    let d = fixed(&rig, &handle, said, result);
+    assert_eq!(
+        learned(&d),
+        [("гитхап".to_string(), "GitHub".to_string())],
+        "one switched off does not"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_failed_or_cancelled_action_and_an_edit_teach_nothing() {
+    let (rig, handle) = started("action-learns-nothing");
+    answer(
+        &rig,
+        Answer {
+            steps: vec![],
+            end: Err(RewriteError::Failed("out of memory".into())),
+        },
+    );
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), Some(SAID))
+        .unwrap();
+    assert!(finished(&handle).learned.is_empty());
+    answer(&rig, blocked(Ok(FIXED.into())));
+    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    waiting(&rig);
+    handle.action_cancel().unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, SAID);
+    assert!(d.learned.is_empty());
+    assert_eq!(handle.edit(ID, FIXED), Ok(true));
+    assert!(find(&handle, ID).learned.is_empty());
+    assert!(pairs(&handle).is_empty());
+    handle.shutdown();
 }

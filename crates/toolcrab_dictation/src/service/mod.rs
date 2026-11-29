@@ -49,7 +49,7 @@ pub use text_model::Keep;
 pub use toolcrab_llm::ModelKind;
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -1906,13 +1906,9 @@ impl Controller {
             Call::TagRename(tag, name, reply) => answer(reply, self.tag_rename(&tag, &name)),
             Call::TagDelete(tag, reply) => answer(reply, self.tag_delete(&tag)),
             Call::ReplacementAdd(heard, written, reply) => {
-                let mut next = self.replacements.clone();
-                let result = replacements::add(&mut next, &heard, &written)
-                    .map_err(Error::Replacement)
-                    .and_then(|e| {
-                        let off = self.builtin_off.clone();
-                        self.save_replacements(next, off).map(|()| e)
-                    });
+                let result = self
+                    .replacements_add(&[(heard, written)])
+                    .map(|mut added| added.remove(0));
                 answer(reply, result)
             }
             Call::ReplacementRemove(heard, reply) => {
@@ -2718,6 +2714,45 @@ impl Controller {
         self.dirty = true;
         self.rematch();
         Ok(())
+    }
+
+    /// Adds each pair (`replacements::add`) and writes the file once; the entries, or the first
+    /// refusal with nothing written.
+    pub(super) fn replacements_add(
+        &mut self,
+        pairs: &[(String, String)],
+    ) -> Result<Vec<Replacement>, Error> {
+        let mut next = self.replacements.clone();
+        let added = pairs
+            .iter()
+            .map(|(heard, written)| replacements::add(&mut next, heard, written))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Error::Replacement)?;
+        let off = self.builtin_off.clone();
+        self.save_replacements(next, off)?;
+        Ok(added)
+    }
+
+    /// The pairs `before → after` teaches (`replacements::learned_names`) whose heard words no
+    /// known pair has (the user's or a built-in one switched on), added to the user's; those
+    /// added. A failed write is logged and adds none.
+    pub(super) fn learn_names(&mut self, before: &str, after: &str) -> Vec<Replacement> {
+        let builtin = builtin::enabled(self.settings.builtin_replacements, &self.builtin_off);
+        let known: HashSet<String> = replacements::merged(&self.replacements, builtin)
+            .iter()
+            .map(|e| replacements::fold(&e.heard))
+            .collect();
+        let new: Vec<(String, String)> = replacements::learned_names(before, after)
+            .into_iter()
+            .filter(|(heard, _)| !known.contains(&replacements::fold(heard)))
+            .collect();
+        if new.is_empty() {
+            return Vec::new();
+        }
+        self.replacements_add(&new).unwrap_or_else(|error| {
+            eprintln!("toolcrab: cannot save the learned replacements: {error}");
+            Vec::new()
+        })
     }
 
     /// Takes the folded heard words `keys` out of `builtin_off` or adds those missing.

@@ -4,6 +4,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -387,6 +388,294 @@ pub fn learn(before: &str, after: &str) -> Option<(String, String)> {
     (!heard.is_empty() && heard != written).then_some((heard, written))
 }
 
+/// The least share of the words of the text before an action that its result keeps for
+/// `learned_names` to learn from it, as a fraction `numerator / denominator`.
+pub const MIN_KEPT_SHARE: (usize, usize) = (3, 5);
+/// The most pairs one result teaches (`learned_names`).
+pub const MAX_LEARNED_NAMES: usize = 3;
+/// The largest edit distance between the folded heard and written words of a learned name,
+/// over the longer of them.
+pub const MAX_NAME_DISTANCE: f64 = 0.5;
+/// The fewest letters of the heard words of a learned name.
+pub const MIN_NAME_LETTERS: usize = 3;
+/// The largest word alignment `learned_names` makes, in old × new words between the common
+/// ends; a larger change teaches nothing.
+pub const MAX_ALIGN_CELLS: usize = 4_000_000;
+
+/// A whitespace-separated word: as written, without its edge marks, and whether a line break
+/// is before it.
+struct Token<'a> {
+    raw: &'a str,
+    key: &'a str,
+    after_break: bool,
+}
+
+fn tokens(text: &str) -> Vec<Token<'_>> {
+    let mut out = Vec::new();
+    let mut gap_breaks = false;
+    let mut start = None;
+    for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (c.is_whitespace(), start) {
+            (true, Some(s)) => {
+                let raw = &text[s..i];
+                out.push(Token {
+                    raw,
+                    key: raw.trim_matches(is_edge_mark),
+                    after_break: gap_breaks,
+                });
+                gap_breaks = is_line_break(c);
+                start = None;
+            }
+            (true, None) => gap_breaks |= is_line_break(c),
+            (false, None) => start = Some(i),
+            (false, Some(_)) => {}
+        }
+    }
+    out
+}
+
+/// A changed run: the old tokens and the new ones that took their place.
+type Run = (Range<usize>, Range<usize>);
+
+/// The changed runs of `old` into `new` by a longest common subsequence of the token keys, in
+/// text order; and how many tokens were kept. `None` past `MAX_ALIGN_CELLS`.
+fn changed_runs(old: &[Token], new: &[Token]) -> Option<(Vec<Run>, usize)> {
+    let prefix = old
+        .iter()
+        .zip(new)
+        .take_while(|(a, b)| a.key == b.key)
+        .count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a.key == b.key)
+        .count();
+    let (a, b) = (
+        &old[prefix..old.len() - suffix],
+        &new[prefix..new.len() - suffix],
+    );
+    let (n, m) = (a.len(), b.len());
+    if n.saturating_mul(m) > MAX_ALIGN_CELLS {
+        return None;
+    }
+    // lcs[i][j]: the common length of a[i..] and b[j..].
+    let w = m + 1;
+    let mut lcs = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i * w + j] = if a[i].key == b[j].key {
+                lcs[(i + 1) * w + j + 1] + 1
+            } else {
+                lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+            };
+        }
+    }
+    let mut runs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let (mut run_i, mut run_j) = (0, 0);
+    let mut kept = prefix + suffix;
+    while i < n || j < m {
+        if i < n && j < m && a[i].key == b[j].key {
+            if (run_i, run_j) != (i, j) {
+                runs.push((prefix + run_i..prefix + i, prefix + run_j..prefix + j));
+            }
+            kept += 1;
+            i += 1;
+            j += 1;
+            (run_i, run_j) = (i, j);
+        } else if j < m && (i == n || lcs[i * w + j + 1] >= lcs[(i + 1) * w + j]) {
+            j += 1;
+        } else {
+            i += 1;
+        }
+    }
+    if (run_i, run_j) != (n, m) {
+        runs.push((prefix + run_i..prefix + n, prefix + run_j..prefix + m));
+    }
+    Some((runs, kept))
+}
+
+/// Whether token `at` of `tokens` starts a sentence: the first one, the first after a line
+/// break, after a word that ends in `.`, `!`, `?`, `…` or `:` (closing quotes aside) or has no
+/// letter or digit (a bullet, a dash), or one opening with a quote or bracket.
+fn starts_sentence(tokens: &[Token], at: usize) -> bool {
+    let token = &tokens[at];
+    if at == 0 || token.after_break {
+        return true;
+    }
+    if token
+        .raw
+        .starts_with(['"', '\'', '«', '“', '„', '‘', '(', '[', '¿', '¡', '「'])
+    {
+        return true;
+    }
+    let prev = tokens[at - 1]
+        .raw
+        .trim_end_matches(['"', '\'', '»', '”', '’', ')', ']', '」']);
+    prev.ends_with(['.', '!', '?', '…', ':', '。'])
+        || !tokens[at - 1].raw.chars().any(char::is_alphanumeric)
+}
+
+/// Whether `written` (starting with token `at` of `after`) has a capital that the sentence start
+/// does not explain, against `heard`.
+fn looks_like_name(written: &str, heard: &str, after: &[Token], at: usize) -> bool {
+    let mut letters = written.chars().filter(|c| c.is_alphabetic());
+    let Some(first) = letters.next() else {
+        return false;
+    };
+    if letters.any(char::is_uppercase) {
+        return true;
+    }
+    first.is_uppercase()
+        && !starts_sentence(after, at)
+        && heard.chars().find(|c| c.is_alphabetic()) != Some(first)
+}
+
+/// Whether `new` is `old` with its first letter made a capital.
+fn capitalised(old: &str, new: &str) -> bool {
+    let mut chars = new.chars();
+    chars.next().is_some_and(|first| {
+        first.is_uppercase() && first.to_lowercase().chain(chars).eq(old.chars())
+    })
+}
+
+/// A rough Latin spelling of a Russian or Ukrainian letter (lowercase).
+fn latin_of_cyrillic(c: char) -> Option<&'static str> {
+    Some(match c {
+        'а' => "a",
+        'б' => "b",
+        'в' => "v",
+        'г' | 'ґ' => "g",
+        'д' => "d",
+        'е' | 'ё' | 'э' | 'є' => "e",
+        'ж' => "zh",
+        'з' => "z",
+        'и' | 'і' | 'ї' | 'й' | 'ы' => "i",
+        'к' => "k",
+        'л' => "l",
+        'м' => "m",
+        'н' => "n",
+        'о' => "o",
+        'п' => "p",
+        'р' => "r",
+        'с' => "s",
+        'т' => "t",
+        'у' => "u",
+        'ф' => "f",
+        'х' => "h",
+        'ц' => "ts",
+        'ч' => "ch",
+        'ш' => "sh",
+        'щ' => "sch",
+        'ъ' | 'ь' | 'ʼ' => "",
+        'ю' => "yu",
+        'я' => "ya",
+        _ => return None,
+    })
+}
+
+/// `text`'s letters in rough Latin, lowercase, `c` and `q` as `k`, without anything else;
+/// `None` when it has a letter of neither the Latin nor the Cyrillic script.
+fn latin_fold(text: &str) -> Option<String> {
+    let mut out = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphabetic() || (c.is_alphabetic() && matches!(c, 'à'..='ÿ')) {
+            out.push(c);
+        } else if let Some(latin) = latin_of_cyrillic(c) {
+            out.push_str(latin);
+        } else if c.is_alphabetic() {
+            return None;
+        }
+    }
+    Some(out.replace(['c', 'q'], "k"))
+}
+
+/// The Levenshtein distance of `a` and `b` over the longer one; 1 when both are empty.
+fn distance_share(a: &str, b: &str) -> f64 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let longer = a.len().max(b.len());
+    if longer == 0 {
+        return 1.0;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (diagonal + usize::from(ca != cb))
+                .min(row[j] + 1)
+                .min(row[j + 1] + 1);
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()] as f64 / longer as f64
+}
+
+/// The names a text action corrected when it turned `before` into `after`: each changed run of
+/// words (`changed_runs`; case counts, edge marks do not) of 1 to `MAX_LEARNED_WORDS` words on
+/// both sides whose written side has a capital the sentence start does not explain, whose
+/// heard side has at least `MIN_NAME_LETTERS` letters, and whose two sides, both in Latin or
+/// Cyrillic letters, are at most `MAX_NAME_DISTANCE` apart in rough Latin (`latin_fold`). A
+/// word at the run's start that only got the capital of a sentence start is left out of it.
+/// Nothing unless `after` keeps `MIN_KEPT_SHARE` of the words of `before`. Each pair passes
+/// `entry`, once per folded heard (the first), at most `MAX_LEARNED_NAMES`, in text order.
+pub fn learned_names(before: &str, after: &str) -> Vec<(String, String)> {
+    let (old, new) = (tokens(before), tokens(after));
+    let Some((runs, kept)) = changed_runs(&old, &new) else {
+        return Vec::new();
+    };
+    let (num, den) = MIN_KEPT_SHARE;
+    if old.is_empty() || kept * den < old.len() * num {
+        return Vec::new();
+    }
+    let join = |run: &[Token]| {
+        let words: Vec<&str> = run.iter().map(|t| t.raw).collect();
+        words.join(" ").trim_matches(is_edge_mark).to_string()
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (mut o, mut n) in runs {
+        // A sentence start capitalised next to the name is no part of it.
+        while !o.is_empty()
+            && !n.is_empty()
+            && starts_sentence(&new, n.start)
+            && capitalised(old[o.start].key, new[n.start].key)
+        {
+            o.start += 1;
+            n.start += 1;
+        }
+        let words = 1..=MAX_LEARNED_WORDS;
+        if !words.contains(&o.len()) || !words.contains(&n.len()) {
+            continue;
+        }
+        let at = n.start;
+        let (heard, written) = (join(&old[o]), join(&new[n]));
+        if heard.chars().filter(|c| c.is_alphabetic()).count() < MIN_NAME_LETTERS
+            || written.is_empty()
+            || !looks_like_name(&written, &heard, &new, at)
+        {
+            continue;
+        }
+        if let (Some(h), Some(w)) = (latin_fold(&heard), latin_fold(&written))
+            && distance_share(&h, &w) > MAX_NAME_DISTANCE
+        {
+            continue;
+        }
+        let Ok(e) = entry(&heard, &written) else {
+            continue;
+        };
+        if seen.insert(fold(&e.heard)) {
+            out.push((e.heard, e.written));
+            if out.len() == MAX_LEARNED_NAMES {
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,6 +977,200 @@ mod tests {
         assert_eq!(learn("", "код"), None);
         assert_eq!(learn("a b c d", "A b c D"), None, "two places");
         assert_eq!(learn("a b", "b c"), None, "a kept word splits the change");
+    }
+
+    fn names(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(h, w)| (h.to_string(), w.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_clean_up_that_fixes_a_name_teaches_it() {
+        assert_eq!(
+            learned_names(
+                "ну я открыл клод код и эм написал тест для нового модуля сегодня утром",
+                "Я открыл Claude Code и написал тест для нового модуля сегодня утром."
+            ),
+            names(&[("клод код", "Claude Code")]),
+            "fillers gone and punctuation added elsewhere"
+        );
+        assert_eq!(
+            learned_names(
+                "я храню код на github и в облаке",
+                "Я храню код на GitHub и в облаке."
+            ),
+            names(&[("github", "GitHub")])
+        );
+        assert_eq!(
+            learned_names(
+                "на github лежит весь код проекта",
+                "На GitHub лежит весь код проекта."
+            ),
+            names(&[("github", "GitHub")]),
+            "the capital of the sentence start next to it is no part of it"
+        );
+        assert_eq!(
+            learned_names(
+                "вчера мне клод помог с кодом",
+                "Вчера мне Клод помог с кодом."
+            ),
+            names(&[("клод", "Клод")]),
+            "a capital in the middle of a sentence"
+        );
+        assert_eq!(
+            learned_names(
+                "明日 とうきょう に 行きます よ",
+                "明日 Tokyo に 行きます よ"
+            ),
+            names(&[("とうきょう", "Tokyo")]),
+            "another script skips the similarity check"
+        );
+    }
+
+    #[test]
+    fn a_capital_the_sentence_start_explains_teaches_nothing() {
+        assert!(
+            learned_names(
+                "я пришёл домой привет сказал я",
+                "Я пришёл домой. Привет, сказал я."
+            )
+            .is_empty(),
+            "after a new full stop"
+        );
+        assert!(learned_names("список\nкупить хлеб", "Список\nКупить хлеб").is_empty());
+        assert!(learned_names("- купить молоко", "- Купить молоко").is_empty());
+        assert!(learned_names("он сказал «привет» мне", "он сказал «Привет» мне").is_empty());
+        assert!(learned_names("он сказал: привет всем", "он сказал: Привет всем").is_empty());
+        assert!(
+            learned_names("мой Клод тут", "мой Клода тут").is_empty(),
+            "the heard had the capital already"
+        );
+    }
+
+    #[test]
+    fn fillers_translations_and_numbers_teach_nothing() {
+        assert!(
+            learned_names("ну эм я думаю что это хорошо", "Я думаю, что это хорошо.").is_empty()
+        );
+        assert!(
+            learned_names(
+                "длина пять метра и ширина два метра",
+                "длина пять meters и ширина два метра"
+            )
+            .is_empty(),
+            "lowercase only"
+        );
+        assert!(learned_names("у меня три кота дома", "у меня 3 кота дома").is_empty());
+        assert!(
+            learned_names(
+                "я запустил эту штуку в контейнере сегодня",
+                "я запустил эту Docker в контейнере сегодня"
+            )
+            .is_empty(),
+            "not like the heard words"
+        );
+        assert!(
+            learned_names("я люблю ии очень сильно", "я люблю AI очень сильно").is_empty(),
+            "two letters heard"
+        );
+        assert_eq!(
+            learned_names("я люблю гпт очень сильно", "я люблю GPT очень сильно"),
+            names(&[("гпт", "GPT")]),
+            "three letters heard"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_that_keeps_too_few_words_teaches_nothing() {
+        assert_eq!(
+            learned_names("мой друг клод пишет код", "мой друг Claude пишет программы"),
+            names(&[("клод", "Claude")]),
+            "three of five words kept is enough"
+        );
+        assert!(
+            learned_names(
+                "мой друг клод пишет код",
+                "мой приятель Claude пишет программы"
+            )
+            .is_empty(),
+            "two of five"
+        );
+        assert!(learned_names("клод", "Claude").is_empty(), "nothing kept");
+    }
+
+    #[test]
+    fn a_name_has_at_most_four_words_on_either_side() {
+        assert_eq!(
+            learned_names(
+                "мы ставим визуал студио код инсайдерс на все машины в офисе сегодня",
+                "мы ставим Visual Studio Code Insiders на все машины в офисе сегодня"
+            ),
+            names(&[("визуал студио код инсайдерс", "Visual Studio Code Insiders")])
+        );
+        assert!(
+            learned_names(
+                "мы ставим визуал студио код инсайдерс эдишн на все машины в офисе сегодня",
+                "мы ставим Visual Studio Code Insiders Edition на все машины в офисе сегодня"
+            )
+            .is_empty()
+        );
+        assert!(
+            learned_names(
+                "мы ставим визуалстудио на все машины в офисе сегодня",
+                "мы ставим Visual Studio Code Insiders Edition на все машины в офисе сегодня"
+            )
+            .is_empty(),
+            "five written words"
+        );
+    }
+
+    #[test]
+    fn several_names_are_taught_in_order_once_each_and_at_most_three() {
+        assert_eq!(
+            learned_names(
+                "клод код пишет и всё лежит на github как обычно у нас",
+                "Claude Code пишет, и всё лежит на GitHub, как обычно у нас."
+            ),
+            names(&[("клод код", "Claude Code"), ("github", "GitHub")])
+        );
+        assert_eq!(
+            learned_names(
+                "i use github and docker and linux and python every single day at home",
+                "i use GitHub and Docker and Linux and Python every single day at home"
+            ),
+            names(&[
+                ("github", "GitHub"),
+                ("docker", "Docker"),
+                ("linux", "Linux")
+            ])
+        );
+        assert_eq!(
+            learned_names(
+                "github here and github there and some more words",
+                "GitHub here and Github there and some more words"
+            ),
+            names(&[("github", "GitHub")]),
+            "the first of one heard"
+        );
+    }
+
+    #[test]
+    fn empty_and_unchanged_texts_teach_nothing() {
+        for (before, after) in [
+            ("", ""),
+            ("", "Claude Code"),
+            ("клод код", ""),
+            ("  \n ", "Claude"),
+            ("я открыл клод код", "я открыл клод код"),
+            ("я открыл клод код", "я открыл клод код."),
+        ] {
+            assert!(
+                learned_names(before, after).is_empty(),
+                "{before:?} → {after:?}"
+            );
+        }
     }
 
     #[test]

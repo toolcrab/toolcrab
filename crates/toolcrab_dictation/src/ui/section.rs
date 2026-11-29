@@ -3,7 +3,8 @@
 //! that starts and stops a dictation with the hint under it, the setup steps while something is
 //! missing, and the recent dictations by day with Copy, Try again and Delete, a search and tag
 //! chips over them, each row's tags, and in the open row its editor, the offer to always write
-//! a saved edit so (a replacement) and the player of its recording.
+//! a saved edit so (a replacement), the replacements its text actions taught and the player of
+//! its recording.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -47,8 +48,9 @@ use super::panel_actions::{
 };
 use crate::commands::{
     AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
-    PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, RETRY, REVIEW_CONTINUE, TAG_ADD, TAG_DELETE,
-    TAG_REMOVE, TAG_RENAME, TOGGLE, action_failure_text, mic_access, name_refusal, speaker_text,
+    PLAY, PLAY_RECORDING, PLAY_STOP, REPLACEMENT_ADD, REPLACEMENT_REMOVE, RETRY, REVIEW_CONTINUE,
+    TAG_ADD, TAG_DELETE, TAG_REMOVE, TAG_RENAME, TOGGLE, action_failure_text, mic_access,
+    name_refusal, speaker_text,
 };
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
@@ -1191,6 +1193,7 @@ impl DictationSection {
             model.recording,
         );
         let editor = self.editor.as_ref().filter(|editor| editor.id == d.id);
+        let taught = logic::learned_lines(&d.learned, &model.replacements);
         let element = |name: &str| SharedString::from(format!("dictation-{name}-{}", d.id));
         let actions = self.actions_of(d, cx);
         let typed = editor.map(|editor| editor.field.read(cx).value().to_string());
@@ -1415,6 +1418,38 @@ impl DictationSection {
                             t!("dictation.section.replace_dismiss"),
                         )
                         .on_click(cx.listener(|view, _, _, cx| view.dismiss_offer(cx))),
+                    ),
+            );
+        }
+        for (i, pair) in taught.into_iter().enumerate() {
+            let text = t!(
+                "dictation.section.learned",
+                heard = pair.heard.as_str(),
+                written = pair.written.as_str()
+            );
+            let heard = pair.heard;
+            controls = controls.child(
+                h_flex()
+                    .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(tokens::TEXT_SMALL))
+                            .child(text),
+                    )
+                    .child(
+                        Button::new(element(&format!("learned-remove-{i}")))
+                            .xsmall()
+                            .outline()
+                            .label(t!("dictation.section.learned_remove"))
+                            .on_click(move |_, _, cx| {
+                                let args = json!({ "heard": heard });
+                                dispatch_with(from, REPLACEMENT_REMOVE, args, cx);
+                            }),
                     ),
             );
         }
