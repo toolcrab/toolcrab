@@ -131,7 +131,11 @@ impl Feature for AwakeFeature {
     }
 
     fn description(&self) -> &'static str {
-        "A button that keeps the Mac and its display awake while it is on."
+        // The per-OS text of the UI's locale (`features.awake.description`).
+        toolcrab_ui::i18n::english(
+            "A button that keeps the Mac and its display awake while it is on.",
+            "A button that keeps the %{computer} and its display awake while it is on.",
+        )
     }
 
     fn start(&mut self) -> Result<()> {

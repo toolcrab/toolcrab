@@ -67,7 +67,10 @@ pub fn settings() -> Vec<SettingSpec> {
             "Show updates in the attention indicator",
             Kind::Bool,
             json!(defaults.attention),
-            "Count the updates in the warning icon of the menu-bar panel.",
+            toolcrab_ui::i18n::english(
+                "Count the updates in the warning icon of the menu-bar panel.",
+                "Count the updates in the warning icon of the %{tray} panel.",
+            ),
         )
         .page("Homebrew"),
     ]

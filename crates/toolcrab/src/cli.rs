@@ -535,11 +535,12 @@ fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
     EXIT_OK
 }
 
+/// The general usage; `{tray}` is where the tray icon sits, as `usage` writes it.
 const USAGE: &str = "\
-Toolcrab: menu-bar utilities with a command interface for scripts and agents.
+Toolcrab: {tray} utilities with a command interface for scripts and agents.
 
 Usage:
-  toolcrab                                  start the app (menu-bar icon)
+  toolcrab                                  start the app ({tray} icon)
   toolcrab --background                     start it without opening its window (at login)
   toolcrab <feature> <command> [args...]    run a command in the running app
   toolcrab commands [--json]                list every command (--json: with parameter schemas)
@@ -558,13 +559,18 @@ Options for every command:
 Exit codes: 0 ok, 1 command failed, 2 usage error, 3 app not running.
 ";
 
+fn usage() -> String {
+    USAGE.replace("{tray}", toolcrab_ui::i18n::english("menu-bar", "%{tray}"))
+}
+
 /// General usage, plus the command list when the app is running.
 pub fn general_help(specs: Option<&[CommandSpec]>) -> String {
     match specs {
-        Some(specs) => format!("{USAGE}\nCommands:\n{}", command_list(specs)),
+        Some(specs) => format!("{}\nCommands:\n{}", usage(), command_list(specs)),
         None => format!(
-            "{USAGE}\nThe command list comes from the running app: start it with `toolcrab`, \
-             then run `toolcrab --help` again.\n"
+            "{}\nThe command list comes from the running app: start it with `toolcrab`, \
+             then run `toolcrab --help` again.\n",
+            usage()
         ),
     }
 }
@@ -1475,15 +1481,33 @@ mod tests {
     #[test]
     fn general_help_with_and_without_the_app() {
         let running = general_help(Some(&specs()));
-        assert!(running.starts_with(USAGE));
+        assert!(running.starts_with(&usage()));
         assert!(running.contains("toolcrab clipboard get <entry>\n      Get one entry."));
         let stopped = general_help(None);
-        assert!(stopped.starts_with(USAGE));
+        assert!(stopped.starts_with(&usage()));
         for help in [&running, &stopped] {
             assert!(help.contains("\n  toolcrab doctor [--json]  "), "{help}");
         }
         assert!(stopped.contains("start it with `toolcrab`"));
         assert!(!stopped.contains("clipboard"));
+    }
+
+    #[test]
+    fn the_usage_names_where_the_tray_icon_sits_on_this_os() {
+        let usage = usage();
+        assert!(
+            !usage.contains("{tray}") && !usage.contains("%{"),
+            "{usage}"
+        );
+        let tray = toolcrab_ui::i18n::english("menu-bar", "%{tray}");
+        assert!(
+            usage.starts_with(&format!("Toolcrab: {tray} utilities ")),
+            "{usage}"
+        );
+        assert!(
+            usage.contains(&format!("start the app ({tray} icon)\n")),
+            "{usage}"
+        );
     }
 
     #[test]

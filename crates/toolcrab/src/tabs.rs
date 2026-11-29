@@ -25,10 +25,17 @@ pub fn setting() -> SettingSpec {
             members: Some(section_ids()),
         },
         json!(section_ids()),
-        "The order of the tabs in the menu-bar panel and the island, and of the tools in the \
-         main window; missing ones follow.",
+        toolcrab_ui::i18n::english(
+            "The order of the tabs in the menu-bar panel and the island, and of the tools in the \
+             main window; missing ones follow.",
+            "The order of the tabs in the %{tray} panel and the island, and of the tools in the \
+             main window; missing ones follow.",
+        ),
     )
-    .elsewhere("drag the tabs in the menu-bar panel or the island")
+    .elsewhere(toolcrab_ui::i18n::english(
+        "drag the tabs in the menu-bar panel or the island",
+        "drag the tabs in the %{tray} panel or the island",
+    ))
 }
 
 fn configured(settings: &Settings) -> Option<Vec<String>> {

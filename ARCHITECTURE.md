@@ -1035,6 +1035,8 @@ of it.
 terminal, the menu bar, the computer, the modifier glyphs) takes `toolcrab_platform::os_words()`:
 a placeholder (`%{os}`, `%{cmd}`, `%{alt}`, `%{shift}` …) where the word keeps its form in every
 language, or a per-OS key (`<key>.macos` / `<key>.others`) where its case or article changes.
+The English of the registries (settings, features, commands), which `settings.list`, the CLI
+and MCP print, takes them the same way through `i18n::english(macos, others)`.
 The macOS texts are byte for byte what they were (a test renders them in all 12 languages
 against a fixture). `TOOLCRAB_OS_WORDS=linux` (or `windows`, `macos`) renders the texts with
 another OS's words; the tests that check English texts and the golden files hold the macOS

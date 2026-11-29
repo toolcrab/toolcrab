@@ -227,6 +227,31 @@ pub fn words() -> OsWords {
     })
 }
 
+/// An English text of a registry (a setting's, a feature's, a command's) written per OS like a
+/// locale key: `macos` as it is with the macOS words, else `others` with the OS placeholders
+/// filled from [`words`]. Filled once per text, so it lives as long as the program.
+pub fn english(macos: &'static str, others: &'static str) -> &'static str {
+    static FILLED: std::sync::Mutex<BTreeMap<&'static str, &'static str>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let words = words();
+    if words.texts == MACOS.texts {
+        return macos;
+    }
+    let mut filled = FILLED.lock().unwrap_or_else(|poison| poison.into_inner());
+    filled
+        .entry(others)
+        .or_insert_with(|| english_for(&words, macos, others).leak())
+}
+
+/// [`english`] with the words of the OS `os`.
+pub fn english_for(os: &OsWords, macos: &str, others: &str) -> String {
+    if os.texts == MACOS.texts {
+        macos.to_string()
+    } else {
+        fill(SOURCE, os, others, &[])
+    }
+}
+
 /// [`text`] in `locale`.
 pub fn text_in(locale: &str, key: &str, args: &[(&str, &dyn Display)]) -> String {
     text_for(locale, &words(), key, args)
@@ -1303,6 +1328,29 @@ mod tests {
             text_in(SOURCE, "settings.clipboard", &[]),
             "settings.clipboard",
             "a group is no text"
+        );
+    }
+
+    #[test]
+    fn a_registry_text_reads_the_macos_form_on_macos_and_the_os_words_elsewhere() {
+        let macos = "Open the menu-bar panel of the macOS Mac.";
+        let others = "Open the %{tray} panel of the %{os} %{computer}.";
+        assert_eq!(english_for(&MACOS, macos, others), macos);
+        assert_eq!(
+            english_for(&LINUX, macos, others),
+            "Open the top bar panel of the Linux computer."
+        );
+        assert_eq!(
+            english_for(&WINDOWS, macos, others),
+            "Open the system tray panel of the Windows PC."
+        );
+        assert_eq!(english_for(&LINUX, macos, "No words."), "No words.");
+        assert_eq!(english_for(&LINUX, macos, ""), "", "empty");
+        let first = super::english(macos, others);
+        assert_eq!(first, english_for(&words(), macos, others));
+        assert!(
+            std::ptr::eq(first, super::english(macos, others)),
+            "filled once, then the same text"
         );
     }
 

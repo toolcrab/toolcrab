@@ -15,7 +15,6 @@ use toolcrab_clipboard::ui::secret_logic::password_mode_choices;
 use toolcrab_core::ThemeMode;
 use toolcrab_core::setting::{self, AgentPermission, Place};
 use toolcrab_platform::Capabilities;
-use toolcrab_platform::os_words::MACOS;
 use toolcrab_ui::capture::CaptureMode;
 use toolcrab_ui::settings_page::{FIELD_MAX_W, STACKED_MAX_W, capped, setting_label};
 
@@ -103,8 +102,8 @@ fn every_setting_in_the_window_has_its_label_and_every_spec_text_reads_like_the_
     let registry = crate::settings_commands::tests::registry();
     let english = |name: &str, what: &str| {
         let key = format!("settings.specs.{name}.{what}");
-        // The registry speaks of macOS; other systems read their own words.
-        let text = toolcrab_ui::i18n::text_for("en", &MACOS, &key, &[]);
+        // The registry and the window take the same OS words (`i18n::english`).
+        let text = toolcrab_ui::i18n::text_for("en", &toolcrab_ui::i18n::words(), &key, &[]);
         (text != key).then_some(text)
     };
     for spec in &registry {
@@ -142,7 +141,7 @@ fn every_feature_has_its_texts() {
     for feature in crate::all_features().features {
         let english = |what: &str| {
             let key = format!("features.{}.{what}", feature.id());
-            toolcrab_ui::i18n::text_for("en", &MACOS, &key, &[])
+            toolcrab_ui::i18n::text_for("en", &toolcrab_ui::i18n::words(), &key, &[])
         };
         assert_eq!(english("name"), feature.name(), "{}", feature.id());
         assert_eq!(
