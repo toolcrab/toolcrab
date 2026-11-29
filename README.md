@@ -64,6 +64,7 @@ you ask for them; after that nothing leaves the computer.
   system.
 - **Attention:** a warning icon with a count while something needs you, such as Homebrew
   updates, a missing permission or a speech model to download. A click lists them.
+- **Updates:** Settings → About checks GitHub for a new version. The Windows installer and the AppImage update in place after you confirm; the `.deb` and macOS open the download page.
 - **Launch at login:** on by default (Settings → General). Toolcrab then starts with only its
   tray icon; `toolcrab --background` does the same by hand.
 
@@ -201,7 +202,7 @@ Every command, the exit codes, connecting agents by hand, permissions and the MC
 
 ## Not yet
 
-- No signed or notarised builds, and no automatic update.
+- No signed or notarised builds.
 - No track title or artwork for the media controls (macOS gives apps none).
 - No native Wayland backend: on Linux the clipboard and the island work through X11 / XWayland.
 - Homebrew: no search, install, uninstall or `brew doctor`. A cask whose upgrade asks for a

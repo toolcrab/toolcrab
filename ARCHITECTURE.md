@@ -81,7 +81,7 @@ Rules the diagram encodes:
 - `toolcrab_core` depends only on `toolcrab_platform`, for the capabilities behind
   `Feature::available`. It knows nothing about UI.
 - `toolcrab_update` uses `toolcrab_fetch` (HTTP), `toolcrab_core` (`VersionedFile`) and
-  `toolcrab_platform` (`spawn_detached`, `AppDirs`); it is not yet used by the binary.
+  `toolcrab_platform` (`spawn_detached`, `AppDirs`); the binary starts its worker in `update.rs`.
 - `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli`
   depend on no other Toolcrab crate.
 - A feature crate never depends on another feature crate or on the binary. What one feature
@@ -92,7 +92,7 @@ Rules the diagram encodes:
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/` |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
@@ -177,6 +177,7 @@ validate, every enum word must round-trip.
 | `Open` | Anyone, agents included |
 | `Privacy` | Agents only while `[agents] privacy_write` is on. The password mode and signal, privacy mode, capture hiding, the app rules, the clipboard and island feature switches (the island shows the user what agents do) |
 | `AgentSwitch` | Never an agent. `[agents]`, `[processes] agent_stop`, and the per-agent records `[agents.permissions.<key>]` |
+| `UserOnly` | Never an agent. `[update]`: what changes the installed program is the user's |
 
 Reading is always allowed. The permission records (`decision`, `clipboard_reads`) are one
 table setting: `settings.set` refuses it for everyone, `agents.permit` passes `check_write`
@@ -210,7 +211,9 @@ screen sample. A feature crate reaches the app only through it.
 from the current settings; each `Control` is bound to its registry setting and writes through
 `host::store`. One renderer draws every declared page. Hand-written: Modules and Agents
 (`settings_window/modules_page.rs`, `agents_page.rs`); General and Island are declared by the
-app (`settings_window/app_pages.rs`).
+app (`settings_window/app_pages.rs`), About last (`about_page.rs`: version, release notes, the
+update panel drawn from `update::view::panel`, the `[update]` settings; a development build shows
+only its version).
 
 ## 5. Command flow
 
@@ -319,6 +322,7 @@ rule (both need `privacy_write`).
 | `toolcrab.capabilities` | `settings_commands.rs` | Version, features, commands, settings; only registry keys are read, so no content or unknown config key |
 | `agents.log` | `agent_log.rs` | The newest 50 rows |
 | `events.list` | `events.rs` | Polled; see below |
+| `update.status / check / install / skip / later / restart / cancel` | `update.rs` | Agents may read the status and ask for a check; the rest are `user_only`. The About page's buttons go through the same `update::request` and its state check (`fits`) |
 
 **Agent log** (`agent_log.rs`). For agents only, a row is recorded when a call succeeded and
 changed something (not `ReadOnly`), read something private, or was refused. Rows go to a ring
@@ -393,7 +397,7 @@ flowchart LR
 | --- | --- | --- |
 | Popover | `popover.rs`, `popover/layout.rs` (pure placement) | Under the tray icon, on that display. Height fixed when it opens (tallest section, ≤ half the visible area) |
 | Island | `crates/toolcrab_island`, glue `island.rs` | One transparent, non-activating panel for the whole run; clicks pass through except over the shape. Knows no feature: the app hands it builders. Where the top centre belongs to other programs (X11, Windows) it is a thin strip (`TopOfScreen::over_foreign_content`) |
-| Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, Island, then declared pages by rank). Closing it keeps the app running |
+| Main window | `main_window.rs`, `home.rs`, `settings_window.rs` | Sidebar with Tools mode (Home first, then running features' sections) and Settings mode (General, Modules, Agents, Island, then declared pages by rank, About last). Closing it keeps the app running |
 
 Invariants:
 
@@ -429,7 +433,8 @@ which stay until their cause is gone and lead somewhere (open a tool, ask for Ac
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
 held deletes), then the app's (missing Accessibility, a broken `config.toml`, one question per
-agent not answered yet). `attention.list` stays English. Severity is shown by icon and count as
+agent not answered yet; the update: a new version or a downloaded one not put off, a failure
+whose notice the user has not seen, never a failed timed check). `attention.list` stays English. Severity is shown by icon and count as
 well as colour.
 
 **Row controls.** In a row, card or toolbar, controls every item has sit nearest the anchored
