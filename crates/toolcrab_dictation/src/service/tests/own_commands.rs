@@ -737,9 +737,13 @@ fn a_built_in_stop_and_paste_or_send_ends_as_it_says_whatever_after_stop_says() 
 
 #[test]
 fn without_a_paste_target_a_built_in_stop_and_paste_or_send_stays_in_review_as_an_own_one() {
-    for (i, said) in [" Stop and paste.", " Stop recording and send."]
-        .into_iter()
-        .enumerate()
+    for (i, said) in [
+        " Stop and paste.",
+        " Stop recording and send.",
+        " Stop recordings and send.",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let name = format!("built-in-stop-home-{i}");
         let settings = with(AfterStop::Paste, &[]);

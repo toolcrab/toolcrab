@@ -17,6 +17,8 @@ pre-release.
 
 - Paste-and-send with text actions after stopping sends the text at once by default; the
   two-second preview before sending is a setting (Show the text before sending).
+- A voice command is recognised when the speech model writes a word of it a little
+  differently, such as "stop recordings and send".
 
 ## [0.1.0-beta.2] - 2026-11-29
 
