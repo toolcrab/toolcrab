@@ -138,13 +138,18 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
-| Windows | Microphone access, and Let desktop apps access your microphone | dictation and the microphone level | no dictation; the dictation and the mixer point to this page |
+| Windows | Microphone access, and Let desktop apps access your microphone | dictation and the microphone level | a recording that does not open says the microphone is blocked; the dictation and the mixer point to this page |
+| macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
+| Windows | Startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
+| Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
 
 On macOS the panes are in System Settings → Privacy & Security. Toolcrab shows the
 Accessibility prompt only when you click a button for it. A button that asks for a
 permission shows the system's prompt while the system can still show one, and otherwise opens
 that permission's pane; a permission you grant there shows in Toolcrab within a second,
-without a restart. Everything else needs no permission.
+without a restart. The General page's Permissions group lists every permission the features
+you turned on need, and the island warns about each one that is missing. Everything else
+needs no permission.
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the
 prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`.

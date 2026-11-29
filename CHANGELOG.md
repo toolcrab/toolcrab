@@ -20,6 +20,25 @@ pre-release.
   dictation's setup.
 - On Windows, a microphone turned off in Privacy & security shows in the dictation's setup
   as blocked, with a button to that page, instead of only an error when the recording fails.
+  A switch that reads off no longer stops a dictation by itself: the dictation starts, and
+  only when the microphone really does not open does it say the microphone is blocked
+  instead of the raw error.
+- On macOS, a second press of the dictation hotkey while the microphone prompt is still on
+  screen no longer opens System Settings over it. A settings pane opens only when you click
+  a permission's button.
+- The sound panel's microphone and system-audio notices go away within a second of your
+  allowing it in the system's settings, while the panel stays open.
+- Allowing one permission no longer stops Toolcrab from noticing that you allowed another.
+- Start at login switched off in System Settings → General → Login Items (or Windows'
+  Startup apps, or the desktop's startup apps) no longer looks on in Toolcrab: the row says
+  where it is off, the island warns, and a button turns it back on (Windows, Linux) or opens
+  that page (macOS).
+
+### Added
+
+- A Permissions group at the end of the General page lists every permission the features
+  you turned on need, each as allowed or with the button that asks for it. The island warns
+  about a missing microphone too, not only about Accessibility.
 
 ## [0.1.0] - 2026-11-29
 
