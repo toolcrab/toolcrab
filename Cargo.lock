@@ -6950,6 +6950,7 @@ dependencies = [
  "toolcrab_color",
  "toolcrab_core",
  "toolcrab_dictation",
+ "toolcrab_fetch",
  "toolcrab_homebrew",
  "toolcrab_ipc",
  "toolcrab_island",
@@ -6959,6 +6960,7 @@ dependencies = [
  "toolcrab_processes",
  "toolcrab_timer",
  "toolcrab_ui",
+ "toolcrab_update",
 ]
 
 [[package]]

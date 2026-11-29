@@ -58,6 +58,7 @@ pub fn all(features: &[FeatureInfo], unobtrusive: bool) -> Vec<SettingSpec> {
     specs.extend(crate::theme::name_settings());
     specs.push(crate::tray::setting());
     specs.push(crate::login_item::setting());
+    specs.extend(crate::update::settings());
     specs.push(crate::quick::setting(crate::quick::Place::Popover));
     specs.push(crate::popover::setting());
     specs.extend(toolcrab_island::settings(&crate::popover::section_ids()));
@@ -178,6 +179,7 @@ pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<Comma
     all.push(crate::agent_log::spec());
     all.push(crate::events::spec());
     all.push(crate::agents::permission::spec());
+    all.extend(crate::update::specs());
     all
 }
 
@@ -241,6 +243,14 @@ fn dispatch_as(
     }
     if crate::ui_commands::handles(&command.name) {
         return crate::ui_commands::run(command, caller, cx);
+    }
+    if crate::update::handles(&command.name) {
+        if caller != Caller::Cli
+            && let Some(refusal) = user_only_refusal(declared(&command.name))
+        {
+            return Err(failed(refusal));
+        }
+        return crate::update::run(&command, cx);
     }
     if let Some(error) = unsupported(&command.name, &toolcrab_platform::capabilities()) {
         return Err(error);
@@ -996,6 +1006,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("general" | "island", "hotkey") => crate::tray::rebind_hotkeys,
         ("general", "language") => crate::language::apply,
         ("general", "launch_at_login") => crate::login_item::apply,
+        (crate::update::SECTION, _) => crate::update::apply,
         ("general", "theme_light" | "theme_dark") => crate::theme::apply,
         ("island", "open_on_hover" | "open_delay_ms") => island::apply_open_on_hover,
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
@@ -1076,7 +1087,10 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 12] = [
+    const NO_SETTINGS_CONTROL: [&str; 15] = [
+        "update.check",
+        "update.check_every_hours",
+        "update.automatic",
         "agents.permissions",
         "general.tab_order",
         "popover.section",
@@ -1093,7 +1107,11 @@ pub(crate) mod tests {
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 11] = [
+        let sections: [(&str, &[&str]); 12] = [
+            (
+                crate::update::SECTION,
+                field_names::<crate::update::UpdateSettings>(),
+            ),
             (
                 "clipboard",
                 field_names::<toolcrab_clipboard::ClipboardSettings>(),
@@ -1695,6 +1713,12 @@ pub(crate) mod tests {
             of(Protection::AgentSwitch),
             switches.map(String::from).into()
         );
+        let user_only = [
+            "update.check",
+            "update.check_every_hours",
+            "update.automatic",
+        ];
+        assert_eq!(of(Protection::UserOnly), user_only.map(String::from).into());
     }
 
     #[test]
@@ -1733,7 +1757,7 @@ pub(crate) mod tests {
                     Ok(()),
                     "{name} with the switch on"
                 ),
-                Protection::AgentSwitch => assert!(
+                Protection::AgentSwitch | Protection::UserOnly => assert!(
                     setting::check_write(&spec, Caller::Mcp, true).is_err(),
                     "{name} with the switch on"
                 ),

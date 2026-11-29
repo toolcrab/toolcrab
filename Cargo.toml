@@ -30,6 +30,7 @@ toolcrab_timer = { path = "crates/toolcrab_timer" }
 toolcrab_island = { path = "crates/toolcrab_island" }
 toolcrab_media = { path = "crates/toolcrab_media" }
 toolcrab_ui = { path = "crates/toolcrab_ui" }
+toolcrab_update = { path = "crates/toolcrab_update" }
 anyhow = "1"
 # Microphone input for dictation.
 cpal = "=0.18.2"

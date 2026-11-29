@@ -1695,6 +1695,9 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "timer.default_minutes",
             "timer.presets",
             "timer.sound",
+            "update.automatic",
+            "update.check",
+            "update.check_every_hours",
             "window.home_wide_widgets",
             "window.home_widgets",
         ]

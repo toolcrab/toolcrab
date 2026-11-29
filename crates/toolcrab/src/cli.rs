@@ -37,13 +37,17 @@ pub enum Start {
     Window,
     /// `BACKGROUND`: opens no window.
     Background,
+    /// `service::AFTER_UPDATE_ARG`, the new version started by the old one: like `Window`,
+    /// after waiting for the old instance to quit (`ipc::start_when_free`).
+    AfterUpdate,
 }
 
-/// `Some` for no arguments or only `BACKGROUND`; anything else is a CLI call.
+/// `Some` for no arguments or only one of the start flags; anything else is a CLI call.
 pub fn app_start(args: &[String]) -> Option<Start> {
     match args {
         [] => Some(Start::Window),
         [flag] if flag == BACKGROUND => Some(Start::Background),
+        [flag] if flag == toolcrab_update::service::AFTER_UPDATE_ARG => Some(Start::AfterUpdate),
         _ => None,
     }
 }
@@ -1449,12 +1453,16 @@ mod tests {
     }
 
     #[test]
-    fn only_no_arguments_or_the_lone_background_flag_start_the_app() {
+    fn only_no_arguments_or_a_lone_start_flag_start_the_app() {
         let start = |words: &[&str]| app_start(&args(words));
         assert_eq!(start(&[]), Some(Start::Window));
         assert_eq!(start(&["--background"]), Some(Start::Background));
+        assert_eq!(start(&["--after-update"]), Some(Start::AfterUpdate));
         for call in [
             &["--background", "--background"][..],
+            &["--after-update", "--background"],
+            &["--after-update", "clipboard", "list"],
+            &["--after-update="],
             &["--background", "doctor"],
             &["doctor", "--background"],
             &["--Background"],

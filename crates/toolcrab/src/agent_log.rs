@@ -1796,6 +1796,16 @@ widgets.wide: changed | widgets.wide place=island widget=cpu on=true
 widgets.wide odd: widgets.wide place=<place> widget=<widget> on=<on> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 agents.permit: changed | agents.permit agent=claude_code decision=allowed clipboard_reads=true
 agents.permit odd: agents.permit agent=<agent> decision=<decision> clipboard_reads=<clipboard_reads> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+update.install: changed | update.install
+update.install odd: update.install x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+update.skip: changed | update.skip
+update.skip odd: update.skip x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+update.later: changed | update.later
+update.later odd: update.later x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+update.restart: changed | update.restart
+update.restart odd: update.restart x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+update.cancel: changed | update.cancel
+update.cancel odd: update.cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 settings.set: settings.set island.open_delay_ms = 800
 settings.reset: settings.reset island.open_delay_ms
 settings.set: settings.set theme = dark

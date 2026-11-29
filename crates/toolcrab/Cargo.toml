@@ -60,6 +60,13 @@ toolcrab_platform.workspace = true
 toolcrab_processes.workspace = true
 toolcrab_timer.workspace = true
 toolcrab_ui.workspace = true
+toolcrab_fetch.workspace = true
+toolcrab_update.workspace = true
+
+[features]
+# For the update test before a release, never in a release build: `TOOLCRAB_UPDATE_URL`
+# replaces the release server, and a debug or `cargo run` build is not taken as a dev copy.
+update-test = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
