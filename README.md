@@ -302,7 +302,8 @@ shape hides nothing: in a notch, or as a thin strip over a desktop panel.
 
 With the app running, `toolcrab --help` (or
 `target/debug/Toolcrab.app/Contents/MacOS/toolcrab --help`; in a Windows terminal
-`toolcrab-cli --help`) lists the commands. `toolcrab doctor` runs without the app and prints
+`toolcrab-cli --help`) lists the commands. `toolcrab --version` (or `-V`) prints the version
+without the app. `toolcrab doctor` runs without the app and prints
 what this system offers, without personal data, for a bug report. A few examples:
 
 ```sh

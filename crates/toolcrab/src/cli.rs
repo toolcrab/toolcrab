@@ -8,7 +8,7 @@
 //! - Words that are not options fill the spec's `x-positional` parameters in order.
 //! - A value may start with a single `-` (e.g. `-5`); a value starting with `--` must be
 //!   written as `--key=--value`. Everything after a lone `--` is positional.
-//! - `--json`, `--out <path>` and `--help` belong to the CLI itself.
+//! - `--json`, `--out <path>`, `--help` and a lone `--version` / `-V` belong to the CLI itself.
 //!
 //! Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 
@@ -60,6 +60,10 @@ pub struct Invocation {
 
 /// Runs the CLI with `args` (without the program name) and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
+    if version_call(args) {
+        print!("{}", version_text());
+        return EXIT_OK;
+    }
     match doctor_call(args) {
         Some(Ok(as_json)) => return crate::doctor::run(as_json),
         Some(Err(message)) => {
@@ -180,6 +184,16 @@ fn exit_code_for(code: &str) -> i32 {
         "unknown_feature" | "unknown_command" | "invalid_args" => EXIT_USAGE,
         _ => EXIT_COMMAND_ERROR,
     }
+}
+
+/// Whether the call is only `--version` or `-V`, answered here without the app.
+pub fn version_call(args: &[String]) -> bool {
+    matches!(args, [flag] if flag == "--version" || flag == "-V")
+}
+
+/// The answer to `version_call`: `toolcrab <version>` and a newline.
+pub fn version_text() -> String {
+    format!("toolcrab {}\n", env!("CARGO_PKG_VERSION"))
 }
 
 /// `Some(Ok(json))` for `toolcrab doctor [--json]`, which runs here without the app; `Some(Err)`
@@ -555,6 +569,7 @@ Usage:
                                             (--full: one tool per command; --agent: the
                                             agent it serves, e.g. claude_code, codex)
   toolcrab doctor [--json]                  what this system supports, for bug reports
+  toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
 
@@ -1446,6 +1461,7 @@ mod tests {
             &["--background="],
             &["-b"],
             &["--help"],
+            &["--version"],
             &["clipboard", "list"],
         ] {
             assert_eq!(start(call), None, "{call:?} is a CLI call");
@@ -1477,6 +1493,46 @@ mod tests {
             "only as the first word"
         );
         assert_eq!(call(&["--json", "doctor"]), None);
+    }
+
+    #[test]
+    fn only_a_lone_version_flag_asks_for_the_version() {
+        let call = |words: &[&str]| version_call(&args(words));
+        assert!(call(&["--version"]));
+        assert!(call(&["-V"]));
+        for words in [
+            &[][..],
+            &["-v"],
+            &["--Version"],
+            &["--version="],
+            &["--version", "--version"],
+            &["--version", "--json"],
+            &["clipboard", "--version"],
+            &["--", "--version"],
+        ] {
+            assert!(!call(words), "{words:?} is not a version call");
+        }
+        assert!(USAGE.contains("toolcrab --version "), "in the usage");
+    }
+
+    #[test]
+    fn the_version_text_is_the_program_name_and_the_workspace_version() {
+        let manifest = include_str!("../../../Cargo.toml");
+        let workspace = manifest
+            .split("[workspace.package]")
+            .nth(1)
+            .and_then(|section| section.lines().find(|line| line.starts_with("version")))
+            .and_then(|line| line.split('"').nth(1))
+            .expect("version in [workspace.package]");
+        assert_eq!(version_text(), format!("toolcrab {workspace}\n"));
+        assert_eq!(env!("CARGO_PKG_VERSION"), workspace);
+    }
+
+    #[test]
+    fn the_version_flags_exit_ok_without_the_app() {
+        // Any path that reaches the app ends with the usage or the not-running code.
+        assert_eq!(run(&args(&["--version"])), EXIT_OK);
+        assert_eq!(run(&args(&["-V"])), EXIT_OK);
     }
 
     #[test]
