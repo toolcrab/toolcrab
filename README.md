@@ -137,11 +137,12 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 | macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret | choosing an entry only copies it; the media buttons say what they need |
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
-| Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
-| Windows | Microphone access, and Let desktop apps access your microphone | dictation and the microphone level | a recording that does not open says the microphone is blocked; the dictation and the mixer point to this page |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |
-| Windows | Startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
+| Linux | desktop portal (asked once) | pasting into other apps, hotkeys | those are off |
+| Linux | the desktop's screenshot portal | picking a colour | a refused pick changes nothing and a notice says why |
 | Linux | the desktop's startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
+| Windows | Microphone access, and Let desktop apps access your microphone | dictation and the microphone level | a recording that does not open says the microphone is blocked; the dictation and the mixer point to this page |
+| Windows | Startup apps | starting at login (on by default) | the General page and the island say it is off; the button turns it back on |
 
 On macOS the panes are in System Settings → Privacy & Security. Toolcrab shows the
 Accessibility prompt only when you click a button for it. A button that asks for a

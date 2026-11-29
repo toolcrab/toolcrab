@@ -7,14 +7,17 @@ pre-release.
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-11-29
+### Added
+
+- A Permissions group at the end of the General page lists every permission the features
+  you turned on need, start at login among them, each as allowed or with the button that
+  asks for it. The island warns about a missing microphone too, not only about
+  Accessibility.
 
 ### Fixed
 
-- On macOS, "Allow" for pasting and the island's warning about the missing Accessibility
-  permission open System Settings at Accessibility, instead of doing nothing when macOS
-  shows no prompt. "Allow" for the microphone does the same: when its prompt was already
-  shown, System Settings opens at Microphone.
+- On macOS, "Allow" for the microphone opens System Settings at Microphone when its prompt
+  was already shown, instead of doing nothing.
 - A permission you grant in the system's prompt or settings shows in Toolcrab within a
   second, on the settings pages, the media buttons and the island too, not only in the
   dictation's setup.
@@ -35,12 +38,19 @@ pre-release.
   that page (macOS).
 - On Linux, a hotkey row whose desktop dialog you closed says so instead of only "None",
   and a row where the desktop failed to set up the keys offers "Assign keys" to try again.
+- A colour pick that the desktop refused (Linux) or that could not start its loupe
+  (Windows) shows a notice saying why, instead of ending silently as if you had pressed
+  Esc. A pick you cancel stays silent.
+- On Linux, the previous AppImage no longer keeps running in the background after
+  "Restart to update" finished an update.
 
-### Added
+## [0.1.1] - 2026-11-29
 
-- A Permissions group at the end of the General page lists every permission the features
-  you turned on need, each as allowed or with the button that asks for it. The island warns
-  about a missing microphone too, not only about Accessibility.
+### Fixed
+
+- On macOS, "Allow" for pasting and the island's warning about the missing Accessibility
+  permission open System Settings at Accessibility, instead of doing nothing when macOS
+  shows no prompt.
 
 ## [0.1.0] - 2026-11-29
 
