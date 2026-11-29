@@ -213,6 +213,7 @@ Every command, the exit codes, connecting agents by hand, permissions and the MC
 The crates and how they fit together, and how to add a feature: [ARCHITECTURE.md](ARCHITECTURE.md).
 Changes per version: [CHANGELOG.md](CHANGELOG.md). Reporting a vulnerability:
 [SECURITY.md](SECURITY.md).
+Code signing policy and how to verify a download: [CODE_SIGNING.md](CODE_SIGNING.md).
 
 ## License
 
