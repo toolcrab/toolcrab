@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-29
+
 ### Added
 
 - A Permissions group at the end of the General page lists every permission the features
