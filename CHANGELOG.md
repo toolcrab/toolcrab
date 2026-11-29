@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
 ### Fixed
 
 - On macOS, "Allow" for pasting and the island's warning about the missing Accessibility
