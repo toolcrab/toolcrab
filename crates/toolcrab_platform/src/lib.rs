@@ -65,7 +65,9 @@ pub use hotkey::{
 };
 #[cfg(target_os = "windows")]
 pub use launch::no_console_window;
-pub use launch::{ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap};
+pub use launch::{
+    ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap, spawn_detached,
+};
 pub use login_item::{LoginAction, LoginCommand, LoginEntry, LoginItem, login_action};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program};

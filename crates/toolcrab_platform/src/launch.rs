@@ -1,5 +1,5 @@
-//! The OS-neutral parts of starting helper programs: launching without waiting, guarding a
-//! child for its whole life, and what revealing a path in the file manager means.
+//! The OS-neutral parts of starting helper programs: launching without waiting or detached,
+//! guarding a child for its whole life, and what revealing a path in the file manager means.
 
 use std::io::Read;
 use std::path::Path;
@@ -22,6 +22,39 @@ pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
             Err(error) => eprintln!("toolcrab: cannot wait for `{name}`: {error}"),
         })?;
     Ok(())
+}
+
+/// Starts `command` so that it outlives this process: stdin, stdout and stderr are null, and
+/// the child runs in a session of its own (Unix) or a new process group without a console
+/// (Windows). It is reaped like `spawn_and_reap` while this process runs.
+pub fn spawn_detached(mut command: Command) -> anyhow::Result<()> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    spawn_and_reap(command)
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `setsid` is async-signal-safe and touches no memory of the parent.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detach(command: &mut Command) {
+    use ::windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+    use std::os::windows::process::CommandExt;
+    command.creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0);
 }
 
 /// How long the pipes may still be read once the child has exited: a process it left behind may
@@ -200,6 +233,46 @@ mod tests {
     fn a_program_that_starts_is_reaped_in_the_background() {
         spawn_and_reap(Command::new("true")).unwrap();
         spawn_and_reap(Command::new("false")).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_child_leads_its_own_session_with_null_stdio() {
+        let out = std::env::temp_dir().join(format!(
+            "toolcrab-detached-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&out);
+        let script = format!(
+            "if read line; then i=read; else i=eof; fi; \
+             echo \"$$ $(ps -o pgid= -p $$) $i\" > '{0}.tmp' && mv '{0}.tmp' '{0}'",
+            out.display()
+        );
+        spawn_detached(shell(&script)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child wrote nothing"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let text = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(fields.len(), 3, "{text}");
+        assert_eq!(fields[0], fields[1], "the child leads its group: {text}");
+        // SAFETY: `getpgrp` cannot fail and reads no memory.
+        let ours = unsafe { libc::getpgrp() };
+        assert_ne!(fields[1], ours.to_string(), "not in this process group");
+        assert_eq!(fields[2], "eof", "stdin is null");
+    }
+
+    #[test]
+    fn a_detached_program_that_cannot_start_is_an_error() {
+        let missing = Command::new("/nonexistent/toolcrab-test-no-such-program");
+        assert!(spawn_detached(missing).is_err());
     }
 
     #[cfg(unix)]
