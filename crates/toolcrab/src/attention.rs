@@ -1,6 +1,6 @@
 //! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
 //! `attention_rank`) and the app's own (a config file that could not be read, a missing
-//! Accessibility permission), merged into the model `toolcrab_ui::attention::Attention`, and
+//! Accessibility permission, agents' questions, the update), merged into the model `toolcrab_ui::attention::Attention`, and
 //! the small warning button with a count that lists them in a menu (in the popover's header
 //! row and the island's quick strip).
 
@@ -24,6 +24,7 @@ pub const SETTINGS: &str = "settings";
 const SETTINGS_RANK: u32 = 30;
 const ACCESSIBILITY_RANK: u32 = 40;
 const AGENTS_RANK: u32 = 50;
+const UPDATE_RANK: u32 = 60;
 /// The id of the island's quick-strip item.
 pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
@@ -96,7 +97,7 @@ pub fn once_items(waiting: &[once::Request]) -> Vec<Item> {
         agent,
         severity: Severity::Warning,
         text,
-        target: Target::AgentsPage,
+        target: Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0),
     }]
 }
 
@@ -123,6 +124,11 @@ pub fn current(cx: &App) -> Attention {
     let mut agents = permission::attention_items(&permission::waiting(cx));
     agents.extend(once_items(&once::waiting(cx)));
     sources.push((AGENTS_RANK, permission::SOURCE, agents));
+    sources.push((
+        UPDATE_RANK,
+        crate::update::view::SOURCE,
+        crate::update::attention_items(cx),
+    ));
     sources.sort_by_key(|(rank, _, _)| *rank);
     let mut attention = Attention::default();
     for (_, source, items) in sources {
@@ -254,8 +260,11 @@ pub fn run(target: Target, cx: &mut App) {
             }
             crate::settings::forget_broken_copy(cx);
         }
-        Target::AgentsPage => {
-            crate::main_window::show_settings(crate::settings_window::SettingsPage::AGENTS, cx);
+        Target::SettingsPage(page) => {
+            if page == crate::update::view::PAGE {
+                crate::update::see_notice(cx);
+            }
+            crate::main_window::show_settings(crate::settings_window::SettingsPage(page), cx);
         }
     }
 }
@@ -816,7 +825,10 @@ mod tests {
         assert_eq!(unnamed[0].text, "1 agent call waits for your answer");
         for item in one.iter().chain(&several).chain(&unnamed) {
             assert_eq!((item.source, item.id), (permission::SOURCE, "agents.once"));
-            assert_eq!(item.target, Target::AgentsPage);
+            assert_eq!(
+                item.target,
+                Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0)
+            );
             assert_eq!(item.severity, Severity::Warning);
         }
     }

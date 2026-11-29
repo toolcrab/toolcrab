@@ -1,0 +1,397 @@
+//! The About page: the app's name and version with a link to the release notes, and, on a copy
+//! that updates, the update panel (`update::view::Panel`) and the `[update]` settings.
+
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{AnyElement, App, SharedString, div, px};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::progress::Progress;
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use toolcrab_core::Settings;
+use toolcrab_ui::host::read_section;
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
+use toolcrab_ui::{Lucide, key, t, tn};
+use toolcrab_update::notes::Line;
+use toolcrab_update::service::Request;
+
+use crate::update::view::{self, Action, Panel};
+use crate::update::{self, Reach, UpdateSettings};
+
+/// The page of the releases, whose notes say what each version brought.
+const RELEASES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+/// The choices of `[update] check_every_hours`, in hours.
+const CHECK_CHOICES: [u32; 6] = [1, 6, 12, 24, 72, 168];
+/// The release notes scroll past this height.
+const NOTES_MAX_HEIGHT: f32 = 220.0;
+
+pub fn about_page(reach: Reach) -> PageSpec {
+    PageSpec {
+        id: view::PAGE,
+        label_key: key!("settings.pages.about"),
+        icon: Lucide::Info,
+        rank: u32::MAX,
+        groups: Rc::new(move |settings, _| about_groups(reach, settings)),
+    }
+}
+
+/// The groups of the About page for a copy of `reach`: a development build shows only its
+/// version; a copy that opens the download page has no "download automatically".
+pub(super) fn about_groups(reach: Reach, settings: &Settings) -> Vec<Group> {
+    let mut app = Group::new().row(app_row(reach));
+    if reach == Reach::Off {
+        return vec![app];
+    }
+    app = app.row(
+        Row::new(
+            Text::Key(key!("settings.about.updates")),
+            Control::custom("update", |_, _, cx| update_panel(cx)),
+        )
+        .vertical(),
+    );
+    let now: UpdateSettings = read_section(settings, update::SECTION).0;
+    let mut options = Group::new().row(
+        Row::new(
+            Text::SettingLabel("update.check"),
+            Control::switch("update.check", |cx| shown_settings(cx).check),
+        )
+        .description(Text::SettingDescription("update.check")),
+    );
+    if now.check {
+        options = options.row(Row::new(
+            Text::SettingLabel("update.check_every_hours"),
+            interval_control(now.check_every_hours),
+        ));
+        if reach == Reach::InPlace {
+            options = options.row(
+                Row::new(
+                    Text::SettingLabel("update.automatic"),
+                    Control::switch("update.automatic", |cx| shown_settings(cx).automatic),
+                )
+                .description(Text::SettingDescription("update.automatic")),
+            );
+        }
+    }
+    vec![app, options]
+}
+
+fn shown_settings(cx: &App) -> UpdateSettings {
+    crate::settings::section(cx, update::SECTION)
+}
+
+/// The app's name with its version (and, for a development build, that it does not update)
+/// and the button that opens the release notes.
+fn app_row(reach: Reach) -> Row {
+    let notes = Control::custom("release_notes", |options, _, _| {
+        capped(Button::new("about-release-notes"), options.layout())
+            .label(t!("settings.about.release_notes"))
+            .small()
+            .on_click(|_, _, _| open(RELEASES_URL))
+            .into_any_element()
+    })
+    .live_description(move |_| {
+        let version = t!(
+            "settings.about.version",
+            version = env!("CARGO_PKG_VERSION")
+        );
+        match reach {
+            Reach::Off => format!("{version}\n{}", t!("settings.about.development")),
+            Reach::Page | Reach::InPlace => version,
+        }
+    });
+    Row::new(Text::Plain("Toolcrab".into()), notes)
+}
+
+/// The dropdown of `check_every_hours`; a value from a hand-edited file that is no choice is
+/// offered as it is, so the dropdown shows what is in use.
+fn interval_control(hours: u32) -> Control {
+    let mut choices = CHECK_CHOICES.to_vec();
+    if !choices.contains(&hours) {
+        choices.push(hours);
+        choices.sort_unstable();
+    }
+    let options = choices
+        .into_iter()
+        .map(|hours| (SharedString::from(hours.to_string()), interval_label(hours)))
+        .collect();
+    Control::integers("update.check_every_hours", options, |cx| {
+        SharedString::from(shown_settings(cx).check_every_hours.to_string())
+    })
+}
+
+/// "1 hour", "12 hours", "1 day", "7 days".
+pub(super) fn interval_label(hours: u32) -> SharedString {
+    if hours >= 24 && hours.is_multiple_of(24) {
+        tn!("settings.about.days", u64::from(hours / 24)).into()
+    } else {
+        tn!("settings.about.hours", u64::from(hours)).into()
+    }
+}
+
+fn open(url: &str) {
+    if let Err(error) = toolcrab_platform::open_url(url) {
+        eprintln!("toolcrab: {error:#}");
+    }
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// The update panel as the worker's status reads now; drawing it counts as seeing the latest
+/// notice, whose attention item then goes.
+fn update_panel(cx: &mut App) -> AnyElement {
+    let Some(status) = update::status(cx) else {
+        return div().into_any_element();
+    };
+    let panel = view::panel(status, shown_settings(cx).check, now_unix());
+    if update::see_notice(cx) {
+        cx.defer(|cx| cx.refresh_windows());
+    }
+    draw_panel(panel, cx)
+}
+
+fn draw_panel(panel: Panel, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let failed = matches!(panel.detail, Some(view::Detail::Failure(_)));
+    let state = v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().text_sm().child(panel.line()))
+        .when_some(panel.detail_text(), |this, detail| {
+            let color = if failed { cx.theme().danger } else { muted };
+            this.child(div().text_sm().text_color(color).child(detail))
+        });
+    let check = h_flex()
+        .flex_none()
+        .gap_2()
+        .items_center()
+        .when_some(panel.checked_text(), |this, checked| {
+            this.child(div().text_xs().text_color(muted).child(checked))
+        })
+        .child(
+            Button::new("about-check-now")
+                .label(t!("settings.about.check_now"))
+                .small()
+                .disabled(!panel.check_now)
+                .on_click(|_, _, cx| ask(Request::CheckNow, cx)),
+        );
+    let mut body = v_flex().w_full().gap_3().child(
+        h_flex()
+            .w_full()
+            .gap_3()
+            .items_start()
+            .child(state)
+            .child(check),
+    );
+    if let Some(progress) = panel.progress {
+        body = body.child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(
+                    div().flex_1().child(
+                        Progress::new("about-update-progress")
+                            .value(progress.fraction.unwrap_or(0.0) * 100.0),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(progress.text()),
+                ),
+        );
+    }
+    if let Some(offer) = &panel.offer {
+        body = body.child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(t!("settings.about.notes", version = offer.version)),
+                )
+                .child(notes(&offer.notes, muted)),
+        );
+    }
+    if !panel.actions.is_empty() {
+        let page_url = panel.offer.as_ref().map(|offer| offer.page_url.clone());
+        body =
+            body.child(
+                h_flex().gap_2().flex_wrap().children(
+                    panel.actions.iter().enumerate().map(|(index, action)| {
+                        action_button(*action, index == 0, page_url.clone())
+                    }),
+                ),
+            );
+    }
+    body.into_any_element()
+}
+
+/// The release notes, scrolling past `NOTES_MAX_HEIGHT`.
+fn notes(lines: &[Line], muted: gpui::Hsla) -> impl IntoElement + use<> {
+    let rows: Vec<AnyElement> = lines
+        .iter()
+        .map(|line| match line {
+            Line::Heading(text) => div()
+                .pt_1()
+                .text_sm()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text.clone())
+                .into_any_element(),
+            Line::Bullet(text) => h_flex()
+                .items_start()
+                .gap_2()
+                .text_sm()
+                .child(div().flex_none().text_color(muted).child("•"))
+                .child(div().flex_1().min_w_0().child(text.clone()))
+                .into_any_element(),
+            Line::Text(text) => div().text_sm().child(text.clone()).into_any_element(),
+        })
+        .collect();
+    v_flex()
+        .w_full()
+        .max_h(px(NOTES_MAX_HEIGHT))
+        .gap_1()
+        .children(rows)
+        .overflow_y_scrollbar()
+        .id("about-update-notes")
+}
+
+fn action_button(action: Action, first: bool, page_url: Option<String>) -> Button {
+    let id = match action {
+        Action::Update => "about-update",
+        Action::OpenPage => "about-open-page",
+        Action::Later => "about-later",
+        Action::Skip => "about-skip",
+        Action::Cancel => "about-cancel",
+        Action::Restart => "about-restart",
+        Action::TryAgain => "about-try-again",
+    };
+    let button = Button::new(id).label(action.label()).small();
+    let button = if first { button.primary() } else { button };
+    button.on_click(move |_, _, cx| match action.request() {
+        Some(request) => ask(request, cx),
+        None => {
+            if let Some(url) = &page_url {
+                open(url);
+            }
+        }
+    })
+}
+
+fn ask(request: Request, cx: &mut App) {
+    if let Err(error) = update::request(request, cx) {
+        eprintln!("toolcrab: update: {}", error.message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn described(reach: Reach, settings: &Settings) -> Vec<String> {
+        about_groups(reach, settings)
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| match row.setting() {
+                Some(setting) => setting.to_string(),
+                None => row.describe()["control"]["custom"].as_str().unwrap().into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_development_build_shows_only_its_version() {
+        assert_eq!(
+            described(Reach::Off, &Settings::default()),
+            ["release_notes"]
+        );
+    }
+
+    #[test]
+    fn checking_off_hides_the_interval_and_the_automatic_download() {
+        let on = Settings::default();
+        let mut off = Settings::default();
+        off.set_key(update::SECTION, "check", false);
+        assert_eq!(
+            described(Reach::InPlace, &on),
+            [
+                "release_notes",
+                "update",
+                "update.check",
+                "update.check_every_hours",
+                "update.automatic"
+            ]
+        );
+        assert_eq!(
+            described(Reach::InPlace, &off),
+            ["release_notes", "update", "update.check"]
+        );
+        assert_eq!(
+            described(Reach::Page, &on),
+            [
+                "release_notes",
+                "update",
+                "update.check",
+                "update.check_every_hours"
+            ],
+            "a copy that opens the download page downloads nothing by itself"
+        );
+    }
+
+    fn options(settings: &Settings) -> Vec<(String, String)> {
+        let row = about_groups(Reach::InPlace, settings)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find(|row| row.setting() == Some("update.check_every_hours"))
+            .expect("the interval row");
+        let Control::Dropdown { options, .. } = row.control else {
+            panic!("a dropdown");
+        };
+        options
+            .into_iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_interval_reads_in_hours_below_a_day_and_in_days_from_there() {
+        let shown = options(&Settings::default());
+        let pairs: Vec<(&str, &str)> = shown
+            .iter()
+            .map(|(value, label)| (value.as_str(), label.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("1", "1 hour"),
+                ("6", "6 hours"),
+                ("12", "12 hours"),
+                ("24", "1 day"),
+                ("72", "3 days"),
+                ("168", "7 days")
+            ]
+        );
+        assert_eq!(interval_label(23), "23 hours");
+        assert_eq!(interval_label(25), "25 hours");
+        assert_eq!(interval_label(48), "2 days");
+    }
+
+    #[test]
+    fn a_hand_edited_interval_is_offered_in_its_place() {
+        let mut settings = Settings::default();
+        settings.set_key(update::SECTION, "check_every_hours", 30);
+        let values: Vec<String> = options(&settings).into_iter().map(|(v, _)| v).collect();
+        assert_eq!(values, ["1", "6", "12", "24", "30", "72", "168"]);
+        settings.set_key(update::SECTION, "check_every_hours", 24);
+        assert_eq!(options(&settings).len(), CHECK_CHOICES.len());
+    }
+}

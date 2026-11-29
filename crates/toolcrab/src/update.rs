@@ -24,6 +24,8 @@ use toolcrab_update::version::Version;
 
 use crate::settings;
 
+pub mod view;
+
 pub(crate) const SECTION: &str = "update";
 
 pub const STATUS: &str = "update.status";
@@ -90,6 +92,9 @@ impl UpdateSettings {
     }
 }
 
+/// The English name of the Settings page the `[update]` settings are on.
+const ABOUT_PAGE: &str = "About";
+
 /// The `[update]` settings for the registry. Only the user changes them.
 pub fn settings() -> Vec<SettingSpec> {
     let defaults = UpdateSettings::default();
@@ -103,7 +108,8 @@ pub fn settings() -> Vec<SettingSpec> {
             "Look for a new version of Toolcrab from time to time. Only the list of releases is \
              read; nothing about you is sent.",
         )
-        .user_only(),
+        .user_only()
+        .page(ABOUT_PAGE),
         SettingSpec::new(
             SECTION,
             "check_every_hours",
@@ -115,7 +121,8 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.check_every_hours),
             "Hours between two checks for a new version (1 to 168).",
         )
-        .user_only(),
+        .user_only()
+        .page(ABOUT_PAGE),
         SettingSpec::new(
             SECTION,
             "automatic",
@@ -125,8 +132,30 @@ pub fn settings() -> Vec<SettingSpec> {
             "Download and prepare a new version without asking; Toolcrab still asks before it \
              restarts.",
         )
-        .user_only(),
+        .user_only()
+        .page(ABOUT_PAGE),
     ]
+}
+
+/// How this copy gets a new version, from the kind of install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// A development or source build: no update at all.
+    Off,
+    /// The update opens the download page (a package, the macOS app).
+    Page,
+    /// Toolcrab downloads and installs the update itself.
+    InPlace,
+}
+
+/// The reach of this copy; the same for the whole run.
+pub fn reach() -> Reach {
+    static REACH: std::sync::OnceLock<Reach> = std::sync::OnceLock::new();
+    *REACH.get_or_init(|| match install::kind(&facts(TEST_BUILD)) {
+        Install::Unmanaged => Reach::Off,
+        Install::Deb | Install::MacApp => Reach::Page,
+        Install::WindowsInstaller | Install::AppImage(_) => Reach::InPlace,
+    })
 }
 
 /// The update on the main thread. Views observe this global; it changes with each change of
@@ -139,6 +168,8 @@ pub struct Update {
     managed: bool,
     /// `Request::Restart` was sent: the app quits once the state is `Installing`.
     restart_asked: bool,
+    /// The number of the last notice the user saw on the About page or through its item.
+    seen_notice: u64,
 }
 
 impl Global for Update {}
@@ -153,6 +184,25 @@ pub fn status(cx: &App) -> Option<&Status> {
 pub fn managed(cx: &App) -> bool {
     cx.try_global::<Update>()
         .is_some_and(|update| update.managed)
+}
+
+/// The update's attention items now (`view::attention_items`).
+pub fn attention_items(cx: &App) -> Vec<toolcrab_ui::attention::Item> {
+    let seen = cx
+        .try_global::<Update>()
+        .map_or(0, |update| update.seen_notice);
+    view::attention_items(status(cx), managed(cx), seen)
+}
+
+/// Marks the latest notice as seen, so its attention item goes; true when that changed it.
+pub fn see_notice(cx: &mut App) -> bool {
+    let Some(number) = status(cx).and_then(|status| status.notice.as_ref().map(|(n, _)| *n)) else {
+        return false;
+    };
+    let update = cx.global_mut::<Update>();
+    let changed = update.seen_notice < number;
+    update.seen_notice = update.seen_notice.max(number);
+    changed
 }
 
 /// Hands `request` to the worker when it fits the status (the buttons and the commands alike);
@@ -179,14 +229,13 @@ fn asked(request: Request, status: Option<&Status>, managed: bool) -> Result<(),
 /// Starts the worker with the `[update]` settings and follows its changes on the main thread.
 pub fn start(cx: &mut App) {
     let wanted = settings::section::<UpdateSettings>(cx, SECTION);
-    let facts = facts(TEST_BUILD);
-    let managed = install::kind(&facts) != Install::Unmanaged;
+    let managed = reach() != Reach::Off;
     let (sender, mut changes) = mpsc::unbounded::<()>();
     let on_change: OnChange = Arc::new(move || {
         let _ = sender.unbounded_send(());
     });
     let config = Config {
-        facts,
+        facts: facts(TEST_BUILD),
         running: running(),
         arch: ARCH,
         source: source(test_url(|name| std::env::var(name).ok())),
@@ -208,6 +257,7 @@ pub fn start(cx: &mut App) {
         worker,
         managed,
         restart_asked: false,
+        seen_notice: 0,
     });
     cx.spawn(async move |cx| {
         while changes.next().await.is_some() {

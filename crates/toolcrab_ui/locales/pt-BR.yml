@@ -258,6 +258,15 @@ settings:
         label: "Verificar atualizações"
       attention:
         label: "Mostrar atualizações no indicador de atenção"
+    update:
+      check:
+        label: "Verificar atualizações"
+        description: "Procura de tempos em tempos uma nova versão do Toolcrab. Só a lista de versões publicadas é lida; nada sobre você é enviado."
+      check_every_hours:
+        label: "Verificar a cada"
+      automatic:
+        label: "Baixar atualizações automaticamente"
+        description: "Baixa e prepara uma nova versão sem perguntar; o Toolcrab ainda pergunta antes de reiniciar."
     agents:
       privacy_write:
         label: "Agentes podem alterar ajustes de privacidade"
@@ -304,6 +313,7 @@ settings:
     timer: "Timer"
     processes: "Processos"
     homebrew: "Homebrew"
+    about: "Sobre"
   general:
     hotkey_none: "Nenhum"
     hotkey_description: "Abre ou fecha o painel do Toolcrab em qualquer app, como um clique no seu ícone."
@@ -569,6 +579,61 @@ settings:
       one: "A cada %{count} hora"
       many: "A cada %{count} horas"
       other: "A cada %{count} horas"
+  about:
+    version: "Versão %{version}"
+    release_notes: "Notas da versão"
+    development: "Esta é uma compilação de desenvolvimento; as atualizações estão desativadas."
+    updates: "Atualizações"
+    check_now: "Verificar agora"
+    checked: "Última verificação: %{ago}"
+    state:
+      idle: "O Toolcrab vai procurar uma nova versão em breve."
+      idle_off: "As verificações periódicas estão desativadas; “Verificar agora” procura uma vez."
+      checking: "Procurando uma nova versão…"
+      up_to_date: "O Toolcrab está atualizado."
+      available: "O Toolcrab %{version} está disponível."
+      check_failed: "A busca por uma nova versão falhou."
+      downloading: "Baixando o Toolcrab %{version}…"
+      ready: "O Toolcrab %{version} foi baixado e está pronto."
+      download_failed: "O download do Toolcrab %{version} falhou."
+      installing: "Instalando o Toolcrab %{version}…"
+      pending: "Concluindo a atualização para %{version}…"
+      updated: "O Toolcrab foi atualizado para %{version}."
+      install_failed: "A atualização para o Toolcrab %{version} não foi instalada."
+    failure:
+      offline: "Sem conexão com o servidor de versões. Verifique a rede e tente de novo."
+      rate_limited: "O GitHub limita a frequência com que o Toolcrab pode consultar; ele tenta de novo mais tarde."
+      server: "O servidor de versões respondeu com o erro %{status}."
+      bad_list: "O servidor de versões enviou uma lista que o Toolcrab não consegue ler."
+      bad_sums: "Não é possível ler o arquivo de checksums da versão, então o download não pode ser verificado."
+      not_in_sums: "O arquivo de checksums da versão não lista este download."
+      damaged: "O download estava danificado e foi removido."
+      disk: "Não foi possível salvar o download. Verifique o espaço livre em disco."
+      file_changed: "O arquivo do Toolcrab mudou depois de iniciado, então foi deixado como estava."
+      start_failed: "Não foi possível iniciar a nova versão."
+    page:
+      manual: "Este tipo de instalação é atualizado pela página de download."
+      no_asset: "Esta versão não tem download para este computador; baixe-a pela página de download."
+      no_sums: "O download desta versão não pode ser verificado, então baixe-a pela página de download."
+      not_writable: "O Toolcrab não consegue substituir o próprio arquivo nesta pasta; baixe a nova versão pela página de download."
+    notes: "Novidades da versão %{version}"
+    update: "Atualizar"
+    open_page: "Abrir a página de download"
+    later: "Mais tarde"
+    skip: "Pular esta versão"
+    cancel: "Cancelar"
+    restart: "Reiniciar para atualizar"
+    try_again: "Tentar de novo"
+    progress: "%{done} de %{total}"
+    progress_unknown: "%{done} baixados"
+    hours:
+      one: "%{count} hora"
+      many: "%{count} horas"
+      other: "%{count} horas"
+    days:
+      one: "%{count} dia"
+      many: "%{count} dias"
+      other: "%{count} dias"
   agents:
     intro: "Agentes de IA (Claude Code, Claude Desktop, outros clientes MCP) podem ler e controlar o Toolcrab pelo servidor MCP dele. Tudo o que um agente altera aparece na ilha e em `toolcrab agents log`."
     connect:
@@ -770,6 +835,10 @@ attention:
     missing:
       macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
       others: "O Toolcrab não pode pressionar %{cmd}V para colar"
+  update:
+    available: "Uma nova versão do Toolcrab está disponível"
+    ready: "A atualização do Toolcrab está pronta — reinicie para concluir"
+    failed: "A atualização do Toolcrab falhou"
   settings:
     config_broken: "Não foi possível ler o config.toml, então os ajustes padrão estão em uso; o arquivo foi guardado como %{file}"
   agents:

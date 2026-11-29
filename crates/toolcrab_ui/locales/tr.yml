@@ -252,6 +252,15 @@ settings:
         label: "Güncellemeleri denetle"
       attention:
         label: "Güncellemeleri dikkat göstergesinde göster"
+    update:
+      check:
+        label: "Güncellemeleri denetle"
+        description: "Zaman zaman Toolcrab'ın yeni sürümünü arar. Yalnızca sürüm listesi okunur; sizinle ilgili hiçbir şey gönderilmez."
+      check_every_hours:
+        label: "Denetim sıklığı"
+      automatic:
+        label: "Güncellemeleri otomatik indir"
+        description: "Yeni sürümü sormadan indirir ve hazırlar; Toolcrab yeniden başlamadan önce yine de sorar."
     agents:
       privacy_write:
         label: "Ajanlar gizlilik ayarlarını değiştirebilir"
@@ -298,6 +307,7 @@ settings:
     timer: "Zamanlayıcı"
     processes: "İşlemler"
     homebrew: "Homebrew"
+    about: "Hakkında"
   general:
     hotkey_none: "Yok"
     hotkey_description: "Toolcrab panelini herhangi bir uygulamadan açar veya kapatır, simgesine tıklamak gibi."
@@ -561,6 +571,59 @@ settings:
     check_every:
       one: "%{count} saatte bir"
       other: "%{count} saatte bir"
+  about:
+    version: "Sürüm %{version}"
+    release_notes: "Sürüm notları"
+    development: "Bu bir geliştirme derlemesi; güncellemeler kapalı."
+    updates: "Güncellemeler"
+    check_now: "Şimdi denetle"
+    checked: "Son denetim: %{ago}"
+    state:
+      idle: "Toolcrab birazdan yeni bir sürüm arayacak."
+      idle_off: "Zamanlanmış denetimler kapalı; “Şimdi denetle” bir kez arar."
+      checking: "Yeni sürüm aranıyor…"
+      up_to_date: "Toolcrab güncel."
+      available: "Toolcrab %{version} kullanılabilir."
+      check_failed: "Yeni sürüm denetimi başarısız oldu."
+      downloading: "Toolcrab %{version} indiriliyor…"
+      ready: "Toolcrab %{version} indirildi ve hazır."
+      download_failed: "Toolcrab %{version} indirilemedi."
+      installing: "Toolcrab %{version} yükleniyor…"
+      pending: "%{version} sürümüne güncelleme tamamlanıyor…"
+      updated: "Toolcrab %{version} sürümüne güncellendi."
+      install_failed: "Toolcrab %{version} güncellemesi yüklenemedi."
+    failure:
+      offline: "Sürüm sunucusuna bağlantı yok. Ağı denetleyip yeniden deneyin."
+      rate_limited: "GitHub, Toolcrab'ın ne sıklıkla sorabileceğini sınırlıyor; daha sonra yeniden dener."
+      server: "Sürüm sunucusu %{status} hatasıyla yanıt verdi."
+      bad_list: "Sürüm sunucusu Toolcrab'ın okuyamadığı bir liste gönderdi."
+      bad_sums: "Sürümün sağlama toplamı dosyası okunamıyor, bu yüzden indirme doğrulanamıyor."
+      not_in_sums: "Sürümün sağlama toplamı dosyasında bu indirme yok."
+      damaged: "İndirilen dosya bozuktu ve kaldırıldı."
+      disk: "İndirme kaydedilemedi. Boş disk alanını denetleyin."
+      file_changed: "Toolcrab dosyası başladıktan sonra değişti, bu yüzden olduğu gibi bırakıldı."
+      start_failed: "Yeni sürüm başlatılamadı."
+    page:
+      manual: "Bu tür bir kurulum indirme sayfasından güncellenir."
+      no_asset: "Bu sürümde bu bilgisayar için bir indirme yok; indirme sayfasından edinin."
+      no_sums: "Bu sürümün indirmesi doğrulanamıyor, bu yüzden indirme sayfasından edinin."
+      not_writable: "Toolcrab bu klasördeki dosyasını değiştiremiyor; yeni sürümü indirme sayfasından edinin."
+    notes: "%{version} sürümündeki yenilikler"
+    update: "Güncelle"
+    open_page: "İndirme sayfasını aç"
+    later: "Daha sonra"
+    skip: "Bu sürümü atla"
+    cancel: "İptal"
+    restart: "Güncellemek için yeniden başlat"
+    try_again: "Yeniden dene"
+    progress: "%{done} / %{total}"
+    progress_unknown: "%{done} indirildi"
+    hours:
+      one: "%{count} saat"
+      other: "%{count} saat"
+    days:
+      one: "%{count} gün"
+      other: "%{count} gün"
   agents:
     intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
     connect:
@@ -748,6 +811,10 @@ attention:
     missing:
       macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
       others: "Toolcrab yapıştırmak için %{cmd}V tuşlarına basamıyor"
+  update:
+    available: "Toolcrab'ın yeni bir sürümü var"
+    ready: "Toolcrab güncellemesi hazır — tamamlamak için yeniden başlatın"
+    failed: "Toolcrab güncellemesi başarısız oldu"
   settings:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
   agents:

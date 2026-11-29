@@ -16,8 +16,9 @@ pub enum Target {
     RequestAccessibility,
     /// Shows the copy of the config file that failed to load in Finder; the item goes away.
     RevealConfigCopy,
-    /// Opens the Agents settings page, where the user answers an agent's question.
-    AgentsPage,
+    /// Opens the Settings page with this id (`window.open --page`), such as `agents`, where the
+    /// user answers an agent's question.
+    SettingsPage(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

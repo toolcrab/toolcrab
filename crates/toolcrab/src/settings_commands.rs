@@ -1087,10 +1087,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 15] = [
-        "update.check",
-        "update.check_every_hours",
-        "update.automatic",
+    const NO_SETTINGS_CONTROL: [&str; 12] = [
         "agents.permissions",
         "general.tab_order",
         "popover.section",
