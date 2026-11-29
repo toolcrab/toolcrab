@@ -1754,6 +1754,42 @@ pub fn launch_at_login(wanted: &LoginCommand) -> Result<LoginItem> {
     Ok(LoginItem::of(entry.as_ref(), wanted))
 }
 
+/// Asks for the login entry of `command` back after the system's own switch turned it off
+/// (`LoginItem::OffBySystem`). Where Toolcrab may switch it on (Windows, Linux) the entry is
+/// written afresh, which drops the switch's record; where only the user may (macOS), or a
+/// rewrite leaves it off, its switch's page opens (`request_with`). Call only on an explicit
+/// user action. Returns whether it is on now.
+pub fn request_launch_at_login(command: &LoginCommand) -> bool {
+    let on = |item: Result<LoginItem>| matches!(item, Ok(LoginItem::On { .. }));
+    #[cfg(not(target_os = "macos"))]
+    let rewrite = || -> Result<LoginItem> {
+        set_launch_at_login(false, command)?;
+        set_launch_at_login(true, command)?;
+        launch_at_login(command)
+    };
+    #[cfg(target_os = "macos")]
+    let rewrite = || launch_at_login(command);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(page) = login_item::SYSTEM_SWITCH.and_then(login_item::SystemSwitch::page) {
+        return request_with(
+            page,
+            || {
+                if on(rewrite()) {
+                    Answer::Granted
+                } else {
+                    Answer::NoPrompt
+                }
+            },
+            open_url,
+        );
+    }
+    let item = rewrite();
+    if let Err(error) = &item {
+        eprintln!("toolcrab: launch at login: {error:#}");
+    }
+    on(item)
+}
+
 /// Writes the entry that starts `command` at login (`enabled`), or removes it. It takes effect
 /// at the next login; nothing is started now. A program that is not a file now is an error and
 /// leaves the entry as it was.

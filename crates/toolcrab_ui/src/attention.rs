@@ -14,6 +14,9 @@ pub enum Target {
     Tool(&'static str),
     /// Shows the system's Accessibility prompt.
     RequestAccessibility,
+    /// Asks for the app's permission with this id (`permissions::Need::id`): its prompt, else
+    /// its settings.
+    RequestPermission(&'static str),
     /// Shows the copy of the config file that failed to load in Finder; the item goes away.
     RevealConfigCopy,
     /// Opens the Settings page with this id (`window.open --page`), such as `agents`, where the

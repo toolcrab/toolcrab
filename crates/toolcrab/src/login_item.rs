@@ -1,7 +1,8 @@
 //! Launch at login: `[general] launch_at_login` (on by default) and the OS's entry kept in step
 //! with it at each GUI start and each change. The entry starts this program with
 //! `cli::BACKGROUND`, so a login start shows the tray icon and no window. An entry the system
-//! switched off stays off while the setting is on; the General page's row says so.
+//! switched off stays off while the setting is on; the General page's row says so, and the
+//! Permissions list (`permissions::Need::LaunchAtLogin`) asks for it back.
 
 use std::sync::Mutex;
 
@@ -10,7 +11,9 @@ use serde_json::json;
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::login_item::{SYSTEM_SWITCH, SystemSwitch};
-use toolcrab_platform::{Capability, LoginAction, LoginCommand, LoginItem, login_action};
+use toolcrab_platform::{
+    Capability, LoginAction, LoginCommand, LoginItem, Permission, login_action,
+};
 use toolcrab_ui::settings_page::Text;
 use toolcrab_ui::{key, t};
 
@@ -107,6 +110,51 @@ fn reconcile(
     run().map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item)
 }
 
+/// The entry as a permission, from the last reconcile or `recheck`: `Granted` while it runs at
+/// login, `Missing` while the system's own switch keeps it off (`can_request` where Toolcrab may
+/// switch it back on), else `NotNeeded` (off as set, or a failure the row says).
+pub fn permission() -> Permission {
+    let status = STATUS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    permission_of(status.as_ref(), cfg!(not(target_os = "macos")))
+}
+
+fn permission_of(status: Option<&Status>, can_switch_on: bool) -> Permission {
+    match status {
+        Some(Status::Item(LoginItem::On { .. })) => Permission::Granted,
+        Some(Status::Item(LoginItem::OffBySystem)) => Permission::Missing {
+            can_request: can_switch_on,
+        },
+        _ => Permission::NotNeeded,
+    }
+}
+
+/// Reads the entry again (nothing is written) and keeps it for the row; the watch after a
+/// request reads it with this.
+pub fn recheck() -> Permission {
+    if toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
+        let status = LoginCommand::this_program(&[crate::cli::BACKGROUND])
+            .and_then(|command| toolcrab_platform::launch_at_login(&command))
+            .map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item);
+        *STATUS.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(status);
+    }
+    permission()
+}
+
+/// Asks for the entry the system switched off back (`request_launch_at_login`): written afresh
+/// where Toolcrab may, else the system's page of the switch. Returns whether it is on now.
+pub fn request() -> bool {
+    match LoginCommand::this_program(&[crate::cli::BACKGROUND]) {
+        Ok(command) => toolcrab_platform::request_launch_at_login(&command),
+        Err(error) => {
+            eprintln!("toolcrab: launch at login: {error:#}");
+            false
+        }
+    }
+}
+
 /// The row's description: what the setting does, or why the entry is not as it says.
 pub fn description() -> Text {
     let status = STATUS
@@ -120,6 +168,9 @@ fn describe(status: Option<&Status>, switch: Option<SystemSwitch>) -> Text {
     match (status, switch) {
         (Some(Status::Failed(error)), _) => {
             Text::Plain(t!("settings.general.launch_at_login.failed", error = error))
+        }
+        (Some(Status::Item(LoginItem::OffBySystem)), Some(SystemSwitch::LoginItems)) => {
+            Text::Key(key!("settings.general.launch_at_login.off_in_login_items"))
         }
         (Some(Status::Item(LoginItem::OffBySystem)), Some(SystemSwitch::StartupApps)) => {
             Text::Key(key!("settings.general.launch_at_login.off_in_startup_apps"))
@@ -319,7 +370,44 @@ mod tests {
                 .text()
                 .contains("startup apps")
         );
+        assert!(
+            describe(Some(&off), Some(SystemSwitch::LoginItems))
+                .text()
+                .contains("Login Items")
+        );
         let failed = describe(Some(&Status::Failed("denied".into())), None).text();
         assert!(failed.ends_with("denied"), "{failed}");
+    }
+
+    #[test]
+    fn the_entry_reads_as_a_permission_only_while_the_system_keeps_it_off() {
+        let off = Status::Item(LoginItem::OffBySystem);
+        assert_eq!(
+            permission_of(Some(&off), false),
+            Permission::Missing { can_request: false },
+            "macOS: only the user switches it back on"
+        );
+        assert_eq!(
+            permission_of(Some(&off), true),
+            Permission::Missing { can_request: true },
+            "rewritten where Toolcrab may"
+        );
+        for stale in [false, true] {
+            assert_eq!(
+                permission_of(Some(&Status::Item(LoginItem::On { stale })), true),
+                Permission::Granted
+            );
+        }
+        for not_asked in [
+            None,
+            Some(Status::Item(LoginItem::Off)),
+            Some(Status::Failed("denied".into())),
+        ] {
+            assert_eq!(
+                permission_of(not_asked.as_ref(), true),
+                Permission::NotNeeded,
+                "turned off in Toolcrab, or a failure the row says: {not_asked:?}"
+            );
+        }
     }
 }

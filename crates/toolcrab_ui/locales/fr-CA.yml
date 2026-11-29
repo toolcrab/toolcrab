@@ -316,6 +316,26 @@ settings:
     processes: "Processus"
     homebrew: "Homebrew"
     about: "À propos"
+  permissions:
+    title: "Autorisations"
+    description: "Ce dont les fonctions activées ont besoin du système."
+    none: "Rien d’activé n’a besoin d’une autorisation."
+    accessibility:
+      macos: "Accessibilité"
+      others: "Collage"
+    accessibility_why:
+      macos: "Colle pour vous et trouve le curseur dans l’app active."
+      others: "Appuie sur %{cmd}V pour vous dans l’app active."
+    microphone: "Micro"
+    microphone_why: "La dictée enregistre votre voix."
+    launch_at_login: "Lancer à l’ouverture de session"
+    allowed: "Autorisé"
+    allow: "Autoriser"
+    open_settings:
+      macos: "Ouvrir Réglages Système"
+      others: "Ouvrir %{settings_app}"
+    turn_on: "Activer"
+    open_login_items: "Ouvrir Ouverture"
   general:
     hotkey_none: "Aucun"
     hotkey_description: "Ouvre ou ferme le panneau de Toolcrab depuis n’importe quelle app, comme un clic sur son icône."
@@ -336,6 +356,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Désactivé dans le Gestionnaire des tâches → Applications de démarrage. Activez-y Toolcrab pour qu’il s’ouvre de nouveau à la connexion."
       off_in_desktop_tool: "Désactivé dans les paramètres des applications au démarrage de l’environnement de bureau. Activez-y Toolcrab pour qu’il s’ouvre de nouveau à la connexion."
+      off_in_login_items: "Désactivé dans Réglages Système → Général → Ouverture. Activez Toolcrab à cet endroit pour qu’il se lance de nouveau à l’ouverture de session."
       failed: "Ouvre Toolcrab en arrière-plan à la connexion. La modification n’a pas fonctionné : %{error}"
     language:
       description: "La langue des fenêtres de Toolcrab. Système prend la première langue de la liste de %{os} que Toolcrab propose."
@@ -813,6 +834,10 @@ popover:
     open_in_window: "Ouvrir dans une fenêtre"
 
 attention:
+  microphone:
+    missing: "L’accès au micro est désactivé (dictée)"
+  launch_at_login:
+    blocked: "Le système a désactivé le lancement à l’ouverture de session"
   quick:
     title: "Attention requise"
   button:

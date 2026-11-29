@@ -316,6 +316,26 @@ settings:
     processes: "Procesos"
     homebrew: "Homebrew"
     about: "Acerca de"
+  permissions:
+    title: "Permisos"
+    description: "Lo que las funciones activadas necesitan del sistema."
+    none: "Nada de lo activado necesita un permiso."
+    accessibility:
+      macos: "Accesibilidad"
+      others: "Pegar"
+    accessibility_why:
+      macos: "Pega por ti y encuentra el cursor en la app activa."
+      others: "Pulsa %{cmd}V por ti en la app activa."
+    microphone: "Micrófono"
+    microphone_why: "El dictado graba tu voz."
+    launch_at_login: "Abrir al iniciar sesión"
+    allowed: "Permitido"
+    allow: "Permitir"
+    open_settings:
+      macos: "Abrir Ajustes del Sistema"
+      others: "Abrir %{settings_app}"
+    turn_on: "Activar"
+    open_login_items: "Abrir Ítems de inicio"
   general:
     hotkey_none: "Ninguna"
     hotkey_description: "Abre o cierra el panel de Toolcrab desde cualquier aplicación, como un clic en su icono."
@@ -336,6 +356,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Desactivado en el Administrador de tareas → Aplicaciones de arranque. Activa Toolcrab ahí para que vuelva a abrirse al iniciar sesión."
       off_in_desktop_tool: "Desactivado en los ajustes de aplicaciones de inicio del escritorio. Activa Toolcrab ahí para que vuelva a abrirse al iniciar sesión."
+      off_in_login_items: "Desactivado en Ajustes del Sistema → General → Ítems de inicio. Actívalo ahí para que Toolcrab vuelva a abrirse al iniciar sesión."
       failed: "Abre Toolcrab en segundo plano al iniciar sesión. No se ha podido hacer el cambio: %{error}"
     language:
       description: "El idioma de las ventanas de Toolcrab. Sistema toma el primer idioma de la lista de %{os} que Toolcrab tenga."
@@ -813,6 +834,10 @@ popover:
     open_in_window: "Abrir en ventana"
 
 attention:
+  microphone:
+    missing: "El acceso al micrófono está desactivado (dictado)"
+  launch_at_login:
+    blocked: "El sistema ha desactivado la apertura al iniciar sesión"
   quick:
     title: "Requiere atención"
   button:

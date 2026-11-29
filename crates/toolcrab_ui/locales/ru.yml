@@ -322,6 +322,26 @@ settings:
     processes: "Процессы"
     homebrew: "Homebrew"
     about: "О программе"
+  permissions:
+    title: "Разрешения"
+    description: "Что включённым функциям нужно от системы."
+    none: "Включённым функциям разрешения не нужны."
+    accessibility:
+      macos: "Универсальный доступ"
+      others: "Вставка"
+    accessibility_why:
+      macos: "Вставляет за вас и находит курсор в активном приложении."
+      others: "Нажимает %{cmd}V за вас в активном приложении."
+    microphone: "Микрофон"
+    microphone_why: "Диктовка записывает ваш голос."
+    launch_at_login: "Запуск при входе"
+    allowed: "Разрешено"
+    allow: "Разрешить"
+    open_settings:
+      macos: "Открыть Системные настройки"
+      others: "Открыть %{settings_app}"
+    turn_on: "Включить"
+    open_login_items: "Открыть Объекты входа"
   general:
     hotkey_none: "Нет"
     hotkey_description: "Открывает или закрывает панель Toolcrab из любого приложения, как щелчок по её значку."
@@ -342,6 +362,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Отключено в Диспетчере задач → Автозагрузка приложений. Включите там Toolcrab, чтобы он снова запускался при входе."
       off_in_desktop_tool: "Отключено в настройках автозапуска приложений вашего рабочего окружения. Включите там Toolcrab, чтобы он снова запускался при входе."
+      off_in_login_items: "Выключено в Системных настройках → Основные → Объекты входа. Включите там Toolcrab, чтобы он снова запускался при входе."
       failed: "Запускает Toolcrab в фоне при входе в систему. Изменить не удалось: %{error}"
     language:
       description: "Язык окон Toolcrab. «Как в системе» — первый язык из списка %{os}, который есть в Toolcrab."
@@ -833,6 +854,10 @@ popover:
     open_in_window: "Открыть в окне"
 
 attention:
+  microphone:
+    missing: "Доступ к микрофону выключен (диктовка)"
+  launch_at_login:
+    blocked: "Запуск при входе выключен системой"
   quick:
     title: "Требует внимания"
   button:

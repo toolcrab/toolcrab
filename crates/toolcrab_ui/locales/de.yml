@@ -310,6 +310,26 @@ settings:
     processes: "Prozesse"
     homebrew: "Homebrew"
     about: "Über"
+  permissions:
+    title: "Berechtigungen"
+    description: "Was die eingeschalteten Funktionen vom System brauchen."
+    none: "Nichts Eingeschaltetes braucht eine Berechtigung."
+    accessibility:
+      macos: "Bedienungshilfen"
+      others: "Einsetzen"
+    accessibility_why:
+      macos: "Setzt für dich ein und findet die Einfügemarke in der aktiven App."
+      others: "Drückt %{cmd}V für dich in der aktiven App."
+    microphone: "Mikrofon"
+    microphone_why: "Das Diktat nimmt deine Stimme auf."
+    launch_at_login: "Bei der Anmeldung starten"
+    allowed: "Erlaubt"
+    allow: "Erlauben"
+    open_settings:
+      macos: "Systemeinstellungen öffnen"
+      others: "%{settings_app} öffnen"
+    turn_on: "Einschalten"
+    open_login_items: "Anmeldeobjekte öffnen"
   general:
     hotkey_none: "Keiner"
     hotkey_description: "Öffnet oder schließt das Toolcrab-Panel aus jeder App, wie ein Klick auf sein Symbol."
@@ -330,6 +350,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Im Task-Manager unter „Autostart-Apps“ ausgeschaltet. Toolcrab dort einschalten, damit es wieder bei der Anmeldung startet."
       off_in_desktop_tool: "In den Autostart-Einstellungen der Arbeitsumgebung ausgeschaltet. Toolcrab dort einschalten, damit es wieder bei der Anmeldung startet."
+      off_in_login_items: "In Systemeinstellungen → Allgemein → Anmeldeobjekte ausgeschaltet. Schalte Toolcrab dort ein, damit es wieder bei der Anmeldung startet."
       failed: "Startet Toolcrab bei der Anmeldung im Hintergrund. Die Änderung hat nicht geklappt: %{error}"
     language:
       description: "Die Sprache der Fenster von Toolcrab. „System“ nimmt die erste Sprache der %{os}-Liste, die Toolcrab hat."
@@ -793,6 +814,10 @@ popover:
     open_in_window: "In Fenster öffnen"
 
 attention:
+  microphone:
+    missing: "Mikrofonzugriff ist aus (Diktat)"
+  launch_at_login:
+    blocked: "Start bei der Anmeldung ist vom System ausgeschaltet"
   quick:
     title: "Hinweise"
   button:

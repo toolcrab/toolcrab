@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{SharedString, div};
 use gpui_component::button::Button;
-use gpui_component::{Disableable, Sizable, ThemeMode as Mode, v_flex};
+use gpui_component::{Disableable, Sizable, ThemeMode as Mode, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::{Settings, ThemeMode};
 use toolcrab_island::IslandSettings;
@@ -151,6 +151,88 @@ fn launch_at_login_row() -> Row {
     .needs(Some(Capability::LaunchAtLogin))
 }
 
+/// Every permission the features that are on need (`permissions::entries`), each with its
+/// state or the button that asks for it; one that this OS does not ask for, or that nothing on
+/// needs, is left out.
+fn permissions_row() -> Row {
+    let list = Control::custom("permissions", |options, _, cx| {
+        let entries: Vec<_> = crate::permissions::entries(cx)
+            .into_iter()
+            .filter(|entry| entry.shown())
+            .collect();
+        if entries.is_empty() {
+            return div()
+                .text_xs()
+                .child(t!("settings.permissions.none"))
+                .into_any_element();
+        }
+        let mut list = v_flex().gap_2().w_full();
+        for entry in entries {
+            let need = entry.need;
+            let control = match entry.state {
+                toolcrab_platform::Permission::Missing { can_request } => capped(
+                    Button::new(SharedString::from(format!("ask-{}", need.id()))),
+                    options.layout(),
+                )
+                .label(permission_button(need, can_request))
+                .small()
+                .on_click(move |_, _, cx| need.request(cx))
+                .into_any_element(),
+                _ => div()
+                    .text_xs()
+                    .child(t!("settings.permissions.allowed"))
+                    .into_any_element(),
+            };
+            list = list.child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().text_sm().child(permission_name(need)))
+                            .child(div().text_xs().child(permission_why(need))),
+                    )
+                    .child(control),
+            );
+        }
+        list.into_any_element()
+    });
+    Row::new(Text::Key(key!("settings.permissions.title")), list)
+        .description(Text::Key(key!("settings.permissions.description")))
+        .vertical()
+}
+
+fn permission_name(need: crate::permissions::Need) -> String {
+    use crate::permissions::Need;
+    match need {
+        Need::Accessibility => t!("settings.permissions.accessibility"),
+        Need::Microphone => t!("settings.permissions.microphone"),
+        Need::LaunchAtLogin => t!("settings.permissions.launch_at_login"),
+    }
+}
+
+fn permission_why(need: crate::permissions::Need) -> String {
+    use crate::permissions::Need;
+    match need {
+        Need::Accessibility => t!("settings.permissions.accessibility_why"),
+        Need::Microphone => t!("settings.permissions.microphone_why"),
+        Need::LaunchAtLogin => crate::login_item::description().text(),
+    }
+}
+
+/// "Allow" where the system can ask or Toolcrab can switch it on; else where the user does it.
+fn permission_button(need: crate::permissions::Need, can_request: bool) -> String {
+    use crate::permissions::Need;
+    match (need, can_request) {
+        (Need::LaunchAtLogin, true) => t!("settings.permissions.turn_on"),
+        (Need::LaunchAtLogin, false) => t!("settings.permissions.open_login_items"),
+        (_, true) => t!("settings.permissions.allow"),
+        (_, false) => t!("settings.permissions.open_settings"),
+    }
+}
+
 /// The General page; `tray_icon_settings` is the OS's page for keeping the tray icon visible
 /// (`OsWords::tray_icon_settings`), which adds a row that opens it.
 pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
@@ -215,6 +297,7 @@ pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
                         .needs(Some(Capability::GlobalHotkeys)),
                     )
                     .rows(tray_icon_settings.map(tray_icon_row)),
+                Group::new().row(permissions_row()),
             ]
         }),
     }

@@ -316,6 +316,26 @@ settings:
     processes: Processi
     homebrew: Homebrew
     about: "Informazioni"
+  permissions:
+    title: "Permessi"
+    description: "Ciò che le funzioni attive chiedono al sistema."
+    none: "Nulla di attivo richiede un permesso."
+    accessibility:
+      macos: "Accessibilità"
+      others: "Incolla"
+    accessibility_why:
+      macos: "Incolla per te e trova il cursore nell’app attiva."
+      others: "Preme %{cmd}V per te nell’app attiva."
+    microphone: "Microfono"
+    microphone_why: "La dettatura registra la tua voce."
+    launch_at_login: "Avvia al login"
+    allowed: "Consentito"
+    allow: "Consenti"
+    open_settings:
+      macos: "Apri Impostazioni di Sistema"
+      others: "Apri %{settings_app}"
+    turn_on: "Attiva"
+    open_login_items: "Apri Elementi login"
   general:
     hotkey_none: Nessuna
     hotkey_description: "Apre o chiude il pannello di Toolcrab da qualsiasi app, come un clic sulla sua icona."
@@ -336,6 +356,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Disattivato in Gestione attività → App di avvio. Attiva lì Toolcrab perché si apra di nuovo all’accesso."
       off_in_desktop_tool: "Disattivato nelle impostazioni delle app di avvio dell’ambiente desktop. Attiva lì Toolcrab perché si apra di nuovo all’accesso."
+      off_in_login_items: "Disattivato in Impostazioni di Sistema → Generali → Elementi login. Attiva Toolcrab lì perché si avvii di nuovo al login."
       failed: "Apre Toolcrab in background quando accedi. Non è stato possibile applicare la modifica: %{error}"
     language:
       description: "La lingua delle finestre di Toolcrab. Sistema usa la prima lingua dell'elenco di %{os} disponibile in Toolcrab."
@@ -813,6 +834,10 @@ popover:
     open_in_window: Apri in finestra
 
 attention:
+  microphone:
+    missing: "L’accesso al microfono è disattivato (dettatura)"
+  launch_at_login:
+    blocked: "L’avvio al login è stato disattivato dal sistema"
   quick:
     title: Richiede attenzione
   button:

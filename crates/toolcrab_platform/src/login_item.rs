@@ -111,20 +111,37 @@ pub fn login_action(wanted: bool, item: LoginItem) -> LoginAction {
 /// Where the user switches the entry off outside Toolcrab, on this OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemSwitch {
+    /// System Settings → General → Login Items.
+    LoginItems,
     /// Task Manager → Startup apps (or Settings → Apps → Startup).
     StartupApps,
     /// The desktop's own startup-apps tool.
     DesktopTool,
 }
 
-/// This OS's switch; macOS has none Toolcrab can see without `launchctl`.
-pub const SYSTEM_SWITCH: Option<SystemSwitch> = if cfg!(target_os = "windows") {
+/// This OS's switch.
+pub const SYSTEM_SWITCH: Option<SystemSwitch> = if cfg!(target_os = "macos") {
+    Some(SystemSwitch::LoginItems)
+} else if cfg!(target_os = "windows") {
     Some(SystemSwitch::StartupApps)
 } else if cfg!(target_os = "linux") {
     Some(SystemSwitch::DesktopTool)
 } else {
     None
 };
+
+impl SystemSwitch {
+    /// The settings page of the switch; the desktops' tools have none in common.
+    pub fn page(self) -> Option<&'static str> {
+        match self {
+            SystemSwitch::LoginItems => {
+                Some("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+            }
+            SystemSwitch::StartupApps => Some("ms-settings:startupapps"),
+            SystemSwitch::DesktopTool => None,
+        }
+    }
+}
 
 /// Always there, but never in a test build (this crate's tests or feature `test-support`), so
 /// no test writes the user's login items.
