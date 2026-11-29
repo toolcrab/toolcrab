@@ -7059,6 +7059,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolcrab_fetch"
+version = "0.1.0-beta.1"
+dependencies = [
+ "sha2 0.11.1",
+ "ureq",
+]
+
+[[package]]
 name = "toolcrab_homebrew"
 version = "0.1.0-beta.1"
 dependencies = [
@@ -7195,8 +7203,7 @@ version = "0.1.0-beta.1"
 dependencies = [
  "cpal",
  "rtrb",
- "sha2 0.11.1",
- "ureq",
+ "toolcrab_fetch",
  "whisper-rs",
 ]
 

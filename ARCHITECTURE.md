@@ -47,6 +47,7 @@ flowchart TD
     end
     secret[toolcrab_secret]
     speech[toolcrab_speech]
+    fetch[toolcrab_fetch]
     llm[toolcrab_llm]
     ipc[toolcrab_ipc]
     core[toolcrab_core]
@@ -71,14 +72,15 @@ flowchart TD
     clipboard --> secret
     dictation --> speech
     dictation --> llm
+    speech --> fetch
 ```
 
 `toolcrab_platform` depends only on `pulse-native` (on Linux); `toolcrab_core` depends on
 `toolcrab_platform` only, for the capabilities behind `Feature::available`; `toolcrab_ui`
 depends on `toolcrab_core` (for `Command` and `Settings` in the UI contract) and
-`toolcrab_platform`. `toolcrab_secret`, `toolcrab_speech`, `toolcrab_llm`, `pulse-native` and
-`toolcrab_cli` depend on no other Toolcrab crate (`toolcrab_llm`'s tests use
-`toolcrab_speech`). A feature crate never depends on another feature crate or on the binary: what one
+`toolcrab_platform`. `toolcrab_speech` depends only on `toolcrab_fetch`, for its downloads;
+`toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli` depend
+on no other Toolcrab crate (`toolcrab_llm`'s tests use `toolcrab_speech`). A feature crate never depends on another feature crate or on the binary: what one
 feature needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps
 through `toolcrab_ui::playback`).
 `toolcrab_awake` uses `toolcrab_platform` only for `keep_awake`.
@@ -106,7 +108,8 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_media` | Media controls: play / pause, next, previous sent like the media keys; a quick item and a widget that read the mixer's apps through `toolcrab_ui::playback` |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | Dictation: the recordings and their list, delivery (copy, paste, paste and send, review), text actions, replacements, voice commands, tags, retention, the model files; the section, the recording panel, the settings page (section 8) |
-| `toolcrab_speech` | Speech to text, portable and without UI: microphone capture (cpal), the wav recording and its playback, cutting at pauses (Silero through whisper.cpp), language choice, Whisper decoding, the speech model catalog and its downloads |
+| `toolcrab_speech` | Speech to text, portable and without UI: microphone capture (cpal), the wav recording and its playback, cutting at pauses (Silero through whisper.cpp), language choice, Whisper decoding, the speech model catalog and its downloads (through `toolcrab_fetch`) |
+| `toolcrab_fetch` | HTTPS over ureq and rustls, portable and without UI: a file downloaded with resume and installed only when its size and SHA-256 match (`download`, `File`), and a small capped text request with an ETag (`Http::get_text`); every request says `User-Agent: Toolcrab/<version>` |
 | `toolcrab_llm` | A local language model over llama.cpp for the text actions: load a GGUF model, stream an answer, cancel, unload; the shipped models' turn format; a scripted `fake` engine for other crates' tests |
 | `toolcrab_cli` | `toolcrab-cli`, the console entry for terminals on Windows: runs `toolcrab.exe` with the same arguments and exits with its code; std only |
 | `toolcrab_secret` | The one "likely password" check of a copied text: PEM keys, token shapes (alone or inside text), credential lines and flags, random mixes, zxcvbn; pure, no UI or OS |
@@ -1161,7 +1164,7 @@ borrowing from confident chunks when a detection is weak. Both engines are whisp
 (three Whisper models and the Silero detector, each with its exact size, SHA-256 and a URL
 pinned to a repository commit) and `suggest` (the large turbo model on Apple silicon with
 enough memory, else the small one where cores and memory allow, else not recommended);
-`download` fetches with resume over `ureq` and rustls and checks the hash. `languages` lists
+`download` is `toolcrab_fetch::download` for a catalog model. `languages` lists
 the offered languages with a quality tier from the Whisper paper.
 
 **Text models** (`toolcrab_llm`). `Engine` loads a GGUF model, streams the answer to a system
@@ -1169,6 +1172,17 @@ instruction and a user text, cancels, and unloads by dropping it (`llama.rs`, ov
 `llama-cpp-2`); `model` writes the Gemma 4 turn format itself, since llama.cpp's template engine
 does not know it; `clean` removes thought channels and template markers from an answer. `fake`
 is a scripted engine for other crates' tests.
+
+**Downloads** (`toolcrab_fetch`). `download` writes `<name>.part`, resumes it with `Range`
+(restarting when the server ignores it), stops on a cancel flag between reads, reports
+progress in 1 MiB steps, and renames the file into place only when its size and SHA-256
+match; a damaged `.part` is removed, a broken one kept for the next call. The speech and the
+text models both go through it (`toolcrab_speech::download`). `Http::get_text` is a small JSON
+request (`Accept: application/vnd.github+json`, `If-None-Match` from a stored ETag, a body cap
+of 1 MiB, a 304 and the `x-ratelimit-reset` time returned as data). ureq follows up to 10
+redirects, keeps the request's headers across them, and has no cookie jar or compression
+here; the requests carry no header beyond `User-Agent: Toolcrab/<version>`, `Accept`, and
+`Range` or `If-None-Match`. `trait Http` lets the tests use fakes.
 
 **Build.** whisper.cpp and llama.cpp are built from source with CMake, and bindgen needs
 libclang. `vendor/whisper-rs-sys` (`[patch.crates-io]`, changes in `vendor/whisper-rs-sys.patch`)

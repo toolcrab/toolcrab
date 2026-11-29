@@ -17,6 +17,7 @@ toolcrab_clipboard = { path = "crates/toolcrab_clipboard" }
 toolcrab_color = { path = "crates/toolcrab_color" }
 toolcrab_core = { path = "crates/toolcrab_core" }
 toolcrab_dictation = { path = "crates/toolcrab_dictation" }
+toolcrab_fetch = { path = "crates/toolcrab_fetch" }
 toolcrab_homebrew = { path = "crates/toolcrab_homebrew" }
 toolcrab_ipc = { path = "crates/toolcrab_ipc" }
 toolcrab_llm = { path = "crates/toolcrab_llm" }
@@ -55,7 +56,7 @@ serde_json = "1"
 sys-locale = "=0.3.2"
 sha2 = "0.11"
 toml = "1"
-# Model downloads for dictation. rustls with ring, both already linked; no gzip (the models are binary).
+# Downloads (toolcrab_fetch). rustls with ring, both already linked; no gzip (the files are binary).
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 # whisper.cpp for dictation; bindgen generates the bindings at build time, so libclang is needed.
 # GPU features are set per OS by toolcrab_speech.
