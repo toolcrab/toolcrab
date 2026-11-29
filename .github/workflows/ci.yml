@@ -1,5 +1,4 @@
-# No macOS job, on purpose: macOS minutes on a private repo cost ten times as much, and macOS is
-# checked locally before each push. Windows runs the same lint and tests.
+# Each OS builds its own code paths (cfg per OS), so lint and tests run on all three.
 name: CI
 
 on:
@@ -67,3 +66,19 @@ jobs:
       - run: cargo test --workspace --no-fail-fast
         env:
           TOOLCRAB_OS_WORDS: macos
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The macOS words are this OS's own, so no TOOLCRAB_OS_WORDS here.
+      - run: cargo test --workspace --no-fail-fast

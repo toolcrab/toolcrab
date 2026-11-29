@@ -334,11 +334,13 @@ sequenceDiagram
   `agent_not_allowed` ("the user has not allowed <agent> to use Toolcrab yet … once they allow it
   in Toolcrab (Settings → Agents), try again"), and the app asks the user once per key
   (`Questions`, in memory). Denied: refused with `agent_denied`. Allowed: the call goes on to the
-  guard below (an agent gets the intersection), except that a command declared
-  `CommandSpec::reads_content` (today `clipboard.list`, `clipboard.get` and `dictation.get`, the
-  one dictation read with text; `clipboard.copy`
-  writes the pasteboard, `clipboard.apps` lists rules, neither returns history content) is
-  refused (`Refused:`, which the user may allow once, below) while the record's
+  guard below (an agent gets the intersection), except that a call that reads content
+  (`CommandSpec::reads_content_in(args)`: always for a command declared `reads_content`, today
+  `clipboard.list`, `clipboard.get` and `dictation.get`; and for one declared
+  `reads_content_with(property)` when the call gives that property, not null, today
+  `dictation.list` with `query`, a search whose answer quotes what the user said;
+  `clipboard.copy` writes the pasteboard, `clipboard.apps` lists rules, neither returns history
+  content) is refused (`Refused:`, which the user may allow once, below) while the record's
   `clipboard_reads` is off. A `user_only` command is never offered to agents, and the guard
   refuses an agent's call of it whatever the switches say, with no Allow once:
   `dictation.toggle` and `dictation.start` (an agent never starts a recording); `agents.permit`
@@ -1121,11 +1123,11 @@ pages, the media session names, the sound model, the per-app volume and the over
 Rust, so they build and are tested on every OS. Homebrew and opening a terminal are absent on
 Windows.
 
-**CI** (`.github/workflows/ci.yml`): a Linux job (ubuntu-24.04: fmt, clippy, tests) and a
-Windows job (windows-latest: clippy, tests) run on every push to main and every pull request,
-the tests with `TOOLCRAB_OS_WORDS=macos`. The Linux job installs the libraries GPUI, cpal
-(ALSA) and whisper.cpp (CMake, libclang) build against. There is no macOS job; macOS is checked
-locally before each push.
+**CI** (`.github/workflows/ci.yml`): a Linux job (ubuntu-24.04: fmt, clippy, tests), a
+Windows job (windows-latest: clippy, tests) and a macOS job (macos-latest: clippy, tests) run on
+every push to main and every pull request; on Linux and Windows the tests run with
+`TOOLCRAB_OS_WORDS=macos`. The Linux job installs the libraries GPUI, cpal (ALSA) and
+whisper.cpp (CMake, libclang) build against.
 
 A new OS backend implements, in `src/<os>/` behind `cfg`, the functions whose capability it
 turns on (and only those), returns `Unsupported` from the rest, probes its `capabilities()`,

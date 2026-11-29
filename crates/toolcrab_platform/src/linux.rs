@@ -7,7 +7,8 @@
 //! procfs gives the machine load, sysfs or `nvidia-smi` the GPU's;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
-//! the desktop entries and their icons from the icon theme; the Wayland module is a placeholder.
+//! the desktop entries and their icons from the icon theme; the Wayland module is an empty
+//! placeholder for a native Wayland backend not written yet.
 //! The portal's Settings give reduce motion; the password database the user's names; sysfs and
 //! procfs the machine facts; programs on `PATH` the terminal and the system sounds. Audio
 //! (devices, mutes, balance, per-app volume and level meters) goes over the PulseAudio
