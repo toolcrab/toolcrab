@@ -66,7 +66,7 @@ pub fn run(as_json: bool) -> i32 {
 }
 
 /// Asks the app for its command list, which changes nothing in it.
-fn app_state() -> AppState {
+pub(crate) fn app_state() -> AppState {
     let Ok(endpoint) = crate::ipc::endpoint() else {
         return AppState::NotRunning;
     };
@@ -120,15 +120,19 @@ pub fn dir_states(dirs: &AppDirs, exists: impl Fn(&Path) -> bool) -> [(&'static 
     std::array::from_fn(|index| (DIR_NAMES[index], state(paths[index])))
 }
 
-/// The report as text, one `name  value` line per fact.
-pub fn text(facts: &Facts) -> String {
+/// `macOS 15.1 (aarch64)`: the OS line of this report and of an error report.
+pub fn os_text(os: &str, os_version: Option<&str>, arch: &str) -> String {
+    format!("{os} {} ({arch})", os_version.unwrap_or("unknown"))
+}
+
+/// The head of `text`: version, OS, session, app and login entry, short enough for the link
+/// of an issue page.
+pub fn summary(facts: &Facts) -> String {
     let mut text = format!(
-        "Toolcrab {} ({})\nOS: {} {} ({})\n",
+        "Toolcrab {} ({})\nOS: {}\n",
         facts.version,
         profile(facts),
-        facts.os,
-        os_version(facts),
-        facts.arch
+        os_text(facts.os, facts.os_version.as_deref(), facts.arch)
     );
     if let Some(session) = &facts.session {
         text += &format!(
@@ -143,6 +147,12 @@ pub fn text(facts: &Facts) -> String {
         app_word(facts.app),
         login_word(facts.login_item)
     );
+    text
+}
+
+/// The report as text, one `name  value` line per fact.
+pub fn text(facts: &Facts) -> String {
+    let mut text = summary(facts);
     let mut section = |title: &str, rows: Vec<(&str, String)>| {
         text += &format!("\n{title}:\n");
         for (name, value) in rows {

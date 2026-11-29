@@ -313,6 +313,11 @@ fn running() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("the package version is a version")
 }
 
+/// How this copy was installed, as the update service sees it.
+pub(crate) fn this_install() -> Install {
+    install::kind(&facts(TEST_BUILD))
+}
+
 /// What this program knows about itself, for `install::kind`. `test_build` (the `update-test`
 /// feature) does not count a debug or `cargo run` build as a development copy, so a test
 /// AppImage or installer build updates for the kind of install it is.

@@ -12,6 +12,7 @@ mod agents;
 mod attention;
 mod capture;
 mod cli;
+mod crash;
 mod doctor;
 mod events;
 mod features;
@@ -52,6 +53,7 @@ use features::{Features, all_features, set_feature_enabled, start_features, togg
 pub use toolcrab_platform::APP_ID;
 
 fn main() {
+    crash::install_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "mcp") {
         std::process::exit(mcp::run(&args[1..]));
@@ -60,6 +62,7 @@ fn main() {
         toolcrab_platform::join_parent_console();
         std::process::exit(cli::run(&args));
     };
+    crash::prune();
     toolcrab_platform::drop_console_handles();
     toolcrab_platform::choose_display_backend();
     gpui_platform::application()

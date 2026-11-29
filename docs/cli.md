@@ -14,6 +14,8 @@ These run without the app:
 
 - `toolcrab --version` (or `-V`) prints the version.
 - `toolcrab doctor` prints what this system offers, without personal data, for a bug report.
+- `toolcrab report` opens a GitHub issue page prefilled from the newest error report (or a bug
+  page with this system's details); `--print` prints the report and the link instead.
 
 Add `--json` for the raw result.
 
