@@ -29,6 +29,7 @@ pub mod login_item;
 mod macos;
 pub mod media;
 pub mod os_words;
+mod own_program;
 pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
@@ -67,6 +68,7 @@ pub use launch::no_console_window;
 pub use launch::{ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap};
 pub use login_item::{LoginAction, LoginCommand, LoginEntry, LoginItem, login_action};
 pub use os_words::{OsWords, os_words};
+pub use own_program::{appimage_program, lasting_program};
 pub use process::{ForceNeeded, Pid, StopMode, app_label, listen_address, walk_to_app};
 
 /// Mouse button that clicked the tray icon.

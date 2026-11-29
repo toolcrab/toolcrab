@@ -8,7 +8,7 @@
 //! - Words that are not options fill the spec's `x-positional` parameters in order.
 //! - A value may start with a single `-` (e.g. `-5`); a value starting with `--` must be
 //!   written as `--key=--value`. Everything after a lone `--` is positional.
-//! - `--json`, `--out <path>` and `--help` belong to the CLI itself.
+//! - `--json`, `--out <path>`, `--help` and a lone `--version` / `-V` belong to the CLI itself.
 //!
 //! Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 
@@ -60,6 +60,10 @@ pub struct Invocation {
 
 /// Runs the CLI with `args` (without the program name) and returns the exit code.
 pub fn run(args: &[String]) -> i32 {
+    if version_call(args) {
+        print!("{}", version_text());
+        return EXIT_OK;
+    }
     match doctor_call(args) {
         Some(Ok(as_json)) => return crate::doctor::run(as_json),
         Some(Err(message)) => {
@@ -108,7 +112,12 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Runs one command; an error answer becomes a `Failure` with its exit code.
 fn run_one(endpoint: &Endpoint, command: &Command) -> Result<Value, Failure> {
-    match send(endpoint, command)? {
+    answer_of(send(endpoint, command)?)
+}
+
+/// The result of an answer; an error answer becomes a `Failure` with its exit code.
+fn answer_of(response: Response) -> Result<Value, Failure> {
+    match response {
         Response {
             ok: true, result, ..
         } => Ok(result.unwrap_or(Value::Null)),
@@ -155,14 +164,15 @@ fn send(endpoint: &Endpoint, command: &Command) -> Result<Response, Failure> {
 
 /// The specs of every available command, asked from the running app.
 fn fetch_specs(endpoint: &Endpoint) -> Result<Vec<CommandSpec>, Failure> {
-    let response = send(
+    specs_of(send(
         endpoint,
         &Command::new(COMMANDS_COMMAND, Value::Object(Map::new())),
-    )?;
-    let specs = response
-        .result
-        .and_then(|result| serde_json::from_value(result).ok());
-    specs.ok_or_else(|| Failure {
+    )?)
+}
+
+/// The command list in the app's answer; an error answer says the app's own error.
+fn specs_of(response: Response) -> Result<Vec<CommandSpec>, Failure> {
+    serde_json::from_value(answer_of(response)?).map_err(|_| Failure {
         exit: EXIT_COMMAND_ERROR,
         message: "the app sent an invalid command list".into(),
     })
@@ -174,6 +184,16 @@ fn exit_code_for(code: &str) -> i32 {
         "unknown_feature" | "unknown_command" | "invalid_args" => EXIT_USAGE,
         _ => EXIT_COMMAND_ERROR,
     }
+}
+
+/// Whether the call is only `--version` or `-V`, answered here without the app.
+pub fn version_call(args: &[String]) -> bool {
+    matches!(args, [flag] if flag == "--version" || flag == "-V")
+}
+
+/// The answer to `version_call`: `toolcrab <version>` and a newline.
+pub fn version_text() -> String {
+    format!("toolcrab {}\n", env!("CARGO_PKG_VERSION"))
 }
 
 /// `Some(Ok(json))` for `toolcrab doctor [--json]`, which runs here without the app; `Some(Err)`
@@ -535,11 +555,12 @@ fn print_help(topic: &[String], specs: Option<&[CommandSpec]>) -> i32 {
     EXIT_OK
 }
 
+/// The general usage; `{tray}` is where the tray icon sits, as `usage` writes it.
 const USAGE: &str = "\
-Toolcrab: menu-bar utilities with a command interface for scripts and agents.
+Toolcrab: {tray} utilities with a command interface for scripts and agents.
 
 Usage:
-  toolcrab                                  start the app (menu-bar icon)
+  toolcrab                                  start the app ({tray} icon)
   toolcrab --background                     start it without opening its window (at login)
   toolcrab <feature> <command> [args...]    run a command in the running app
   toolcrab commands [--json]                list every command (--json: with parameter schemas)
@@ -548,6 +569,7 @@ Usage:
                                             (--full: one tool per command; --agent: the
                                             agent it serves, e.g. claude_code, codex)
   toolcrab doctor [--json]                  what this system supports, for bug reports
+  toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
 
@@ -558,13 +580,18 @@ Options for every command:
 Exit codes: 0 ok, 1 command failed, 2 usage error, 3 app not running.
 ";
 
+fn usage() -> String {
+    USAGE.replace("{tray}", toolcrab_ui::i18n::english("menu-bar", "%{tray}"))
+}
+
 /// General usage, plus the command list when the app is running.
 pub fn general_help(specs: Option<&[CommandSpec]>) -> String {
     match specs {
-        Some(specs) => format!("{USAGE}\nCommands:\n{}", command_list(specs)),
+        Some(specs) => format!("{}\nCommands:\n{}", usage(), command_list(specs)),
         None => format!(
-            "{USAGE}\nThe command list comes from the running app: start it with `toolcrab`, \
-             then run `toolcrab --help` again.\n"
+            "{}\nThe command list comes from the running app: start it with `toolcrab`, \
+             then run `toolcrab --help` again.\n",
+            usage()
         ),
     }
 }
@@ -1434,6 +1461,7 @@ mod tests {
             &["--background="],
             &["-b"],
             &["--help"],
+            &["--version"],
             &["clipboard", "list"],
         ] {
             assert_eq!(start(call), None, "{call:?} is a CLI call");
@@ -1468,22 +1496,121 @@ mod tests {
     }
 
     #[test]
+    fn only_a_lone_version_flag_asks_for_the_version() {
+        let call = |words: &[&str]| version_call(&args(words));
+        assert!(call(&["--version"]));
+        assert!(call(&["-V"]));
+        for words in [
+            &[][..],
+            &["-v"],
+            &["--Version"],
+            &["--version="],
+            &["--version", "--version"],
+            &["--version", "--json"],
+            &["clipboard", "--version"],
+            &["--", "--version"],
+        ] {
+            assert!(!call(words), "{words:?} is not a version call");
+        }
+        assert!(USAGE.contains("toolcrab --version "), "in the usage");
+    }
+
+    #[test]
+    fn the_version_text_is_the_program_name_and_the_workspace_version() {
+        let manifest = include_str!("../../../Cargo.toml");
+        let workspace = manifest
+            .split("[workspace.package]")
+            .nth(1)
+            .and_then(|section| section.lines().find(|line| line.starts_with("version")))
+            .and_then(|line| line.split('"').nth(1))
+            .expect("version in [workspace.package]");
+        assert_eq!(version_text(), format!("toolcrab {workspace}\n"));
+        assert_eq!(env!("CARGO_PKG_VERSION"), workspace);
+    }
+
+    #[test]
+    fn the_version_flags_exit_ok_without_the_app() {
+        // Any path that reaches the app ends with the usage or the not-running code.
+        assert_eq!(run(&args(&["--version"])), EXIT_OK);
+        assert_eq!(run(&args(&["-V"])), EXIT_OK);
+    }
+
+    #[test]
     fn a_wrong_doctor_call_exits_with_the_usage_code_without_the_app() {
         assert_eq!(run(&args(&["doctor", "--bogus"])), EXIT_USAGE);
     }
 
     #[test]
+    fn the_command_list_answer_says_the_apps_own_error() {
+        let failure = |response| match specs_of(response) {
+            Err(Failure { exit, message }) => (exit, message),
+            Ok(specs) => panic!("{} specs", specs.len()),
+        };
+        let refused = Response::failure("permission_denied", "an agent may not list commands");
+        assert_eq!(
+            failure(refused),
+            (EXIT_COMMAND_ERROR, "an agent may not list commands".into())
+        );
+        let no_message = Response {
+            error: None,
+            ..Response::failure("x", "")
+        };
+        assert_eq!(
+            failure(no_message).1,
+            "toolcrab answered with an error but no message"
+        );
+        for broken in [json!({ "not": "a list" }), json!([1, 2]), Value::Null] {
+            assert_eq!(
+                failure(Response::success(broken.clone())),
+                (
+                    EXIT_COMMAND_ERROR,
+                    "the app sent an invalid command list".into()
+                ),
+                "{broken}"
+            );
+        }
+        let listed = serde_json::to_value(specs()).unwrap();
+        assert_eq!(
+            specs_of(Response::success(listed)).ok().map(|s| s.len()),
+            Some(specs().len())
+        );
+        assert_eq!(
+            specs_of(Response::success(json!([]))).ok().map(|s| s.len()),
+            Some(0),
+            "an empty list is a list"
+        );
+    }
+
+    #[test]
     fn general_help_with_and_without_the_app() {
         let running = general_help(Some(&specs()));
-        assert!(running.starts_with(USAGE));
+        assert!(running.starts_with(&usage()));
         assert!(running.contains("toolcrab clipboard get <entry>\n      Get one entry."));
         let stopped = general_help(None);
-        assert!(stopped.starts_with(USAGE));
+        assert!(stopped.starts_with(&usage()));
         for help in [&running, &stopped] {
             assert!(help.contains("\n  toolcrab doctor [--json]  "), "{help}");
         }
         assert!(stopped.contains("start it with `toolcrab`"));
         assert!(!stopped.contains("clipboard"));
+    }
+
+    #[test]
+    fn the_usage_names_where_the_tray_icon_sits_on_this_os() {
+        let usage = usage();
+        assert!(
+            !usage.contains("{tray}") && !usage.contains("%{"),
+            "{usage}"
+        );
+        let tray = toolcrab_ui::i18n::english("menu-bar", "%{tray}");
+        assert!(
+            usage.starts_with(&format!("Toolcrab: {tray} utilities ")),
+            "{usage}"
+        );
+        assert!(
+            usage.contains(&format!("start the app ({tray} icon)\n")),
+            "{usage}"
+        );
     }
 
     #[test]

@@ -102,9 +102,15 @@ pub fn setting() -> toolcrab_core::setting::SettingSpec {
         "Tab shown last",
         Kind::Enum(section_ids()),
         serde_json::json!(section_ids()[0]),
-        "The tab the menu-bar panel opens on; absent: the first running one.",
+        toolcrab_ui::i18n::english(
+            "The tab the menu-bar panel opens on; absent: the first running one.",
+            "The tab the %{tray} panel opens on; absent: the first running one.",
+        ),
     )
-    .elsewhere("the menu-bar panel remembers the tab shown last")
+    .elsewhere(toolcrab_ui::i18n::english(
+        "the menu-bar panel remembers the tab shown last",
+        "the %{tray} panel remembers the tab shown last",
+    ))
 }
 
 /// The open popover, kept so a second request can close it or switch its section.

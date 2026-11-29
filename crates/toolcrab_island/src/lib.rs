@@ -425,7 +425,12 @@ impl Feature for IslandFeature {
     }
 
     fn description(&self) -> &'static str {
-        "Opens the clipboard and the mixer from the notch (or a capsule in the menu bar)."
+        // The per-OS text of the UI's locale (`features.island.description`).
+        toolcrab_ui::i18n::english(
+            "Opens the clipboard and the mixer from the notch (or a capsule in the menu bar).",
+            "Opens the clipboard and the mixer from the top of the screen (or a capsule in the \
+             %{tray}).",
+        )
     }
 
     /// The island shows the user what agents do, so an agent must not hide it.

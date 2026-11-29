@@ -53,10 +53,24 @@ pub(crate) struct Peer {
     pub(crate) uid: Option<u32>,
     /// Its program file, canonicalized.
     pub(crate) program: Option<PathBuf>,
+    /// Whether its program file holds our program's bytes (`wants_content`).
+    pub(crate) same_content: SameContent,
 }
 
-/// Another user is closed out; our own program (`own_program`, canonicalized) is trusted, and
-/// with `debug` so is a program of the same file name; anything else or unknown is not.
+/// The bytes of the peer's running program file against ours.
+#[cfg(any(unix, windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SameContent {
+    Yes,
+    /// Other bytes, or a file that could not be read to the end.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    No,
+    NotChecked,
+}
+
+/// Another user is closed out; our own program (`own_program`, canonicalized) is trusted, by
+/// its path or by its bytes (`same_content`), and with `debug` so is a program of the same file
+/// name; anything else or unknown is not.
 #[cfg(any(unix, windows, test))]
 pub(crate) fn judge(peer: &Peer, own_uid: u32, own_program: Option<&Path>, debug: bool) -> Trust {
     match peer.uid {
@@ -71,10 +85,61 @@ pub(crate) fn judge(peer: &Peer, own_uid: u32, own_program: Option<&Path>, debug
         (Some(theirs), Some(ours)) => same(theirs, ours),
         _ => false,
     };
-    if same(theirs.as_os_str(), ours.as_os_str()) || (debug && same_name) {
+    if same(theirs.as_os_str(), ours.as_os_str())
+        || peer.same_content == SameContent::Yes
+        || (debug && same_name)
+    {
         Trust::Trusted
     } else {
         Trust::Untrusted
+    }
+}
+
+/// Whether the peer's program bytes must be read: it is our user's, both programs are known
+/// and their paths differ, and we run from an AppImage (`in_appimage`), where each run mounts
+/// its own copy of the same program under another path.
+#[cfg(any(unix, test))]
+pub(crate) fn wants_content(
+    peer: &Peer,
+    own_uid: u32,
+    own_program: Option<&Path>,
+    in_appimage: bool,
+) -> bool {
+    in_appimage
+        && peer.uid == Some(own_uid)
+        && match (peer.program.as_deref(), own_program) {
+            (Some(theirs), Some(ours)) => !same(theirs.as_os_str(), ours.as_os_str()),
+            _ => false,
+        }
+}
+
+/// Whether the open files `a` and `b` hold the same bytes: their sizes first, then chunk by
+/// chunk, so a different file is mostly told apart without reading it.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn same_bytes(mut a: std::fs::File, mut b: std::fs::File) -> io::Result<bool> {
+    use std::io::Read;
+    fn fill(file: &mut std::fs::File, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match file.read(&mut buffer[filled..])? {
+                0 => break,
+                read => filled += read,
+            }
+        }
+        Ok(filled)
+    }
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    loop {
+        let (n, m) = (fill(&mut a, &mut x)?, fill(&mut b, &mut y)?);
+        if x[..n] != y[..m] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
     }
 }
 
@@ -113,11 +178,11 @@ mod unix {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use anyhow::{Context, Result};
 
-    use super::{Endpoint, Peer, Trust, judge, unsupported};
+    use super::{Endpoint, Peer, SameContent, Trust, judge, unsupported, wants_content};
     use crate::server::AlreadyRunning;
 
     pub(crate) use std::os::unix::net::UnixStream as Stream;
@@ -190,9 +255,16 @@ mod unix {
         // SAFETY: `geteuid` has no preconditions and cannot fail.
         let uid = unsafe { libc::geteuid() };
         let program = own_program();
+        let appimage = std::env::var_os("APPIMAGE");
+        let in_appimage = toolcrab_platform::appimage_program(
+            cfg!(target_os = "linux"),
+            appimage.as_deref(),
+            std::path::Path::is_file,
+        )
+        .is_some();
         move |stream| {
             judge(
-                &peer(stream),
+                &peer(stream, uid, program.as_deref(), in_appimage),
                 uid,
                 program.as_deref(),
                 cfg!(debug_assertions),
@@ -209,14 +281,42 @@ mod unix {
             .and_then(|path| fs::canonicalize(path).ok())
     }
 
-    /// The user and the program of the process at the other end of `stream`.
-    fn peer(stream: &Stream) -> Peer {
+    /// The user and the program of the process at the other end of `stream`, and its program's
+    /// bytes against ours where `wants_content` asks.
+    fn peer(stream: &Stream, own_uid: u32, own: Option<&Path>, in_appimage: bool) -> Peer {
         let (uid, pid) = credentials(stream);
+        let pid = pid.filter(|pid| *pid > 0);
         let program = pid
-            .filter(|pid| *pid > 0)
             .and_then(program_of)
             .and_then(|path| fs::canonicalize(path).ok());
-        Peer { uid, program }
+        let mut peer = Peer {
+            uid,
+            program,
+            same_content: SameContent::NotChecked,
+        };
+        if let Some(pid) = pid
+            && wants_content(&peer, own_uid, own, in_appimage)
+        {
+            peer.same_content = content_of(pid);
+        }
+        peer
+    }
+
+    /// The running program file of `pid` against ours, each read through one open handle.
+    #[cfg(target_os = "linux")]
+    fn content_of(pid: libc::pid_t) -> SameContent {
+        let same = fs::File::open(format!("/proc/{pid}/exe"))
+            .and_then(|theirs| super::same_bytes(theirs, fs::File::open("/proc/self/exe")?));
+        if matches!(same, Ok(true)) {
+            SameContent::Yes
+        } else {
+            SameContent::No
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn content_of(_: libc::pid_t) -> SameContent {
+        SameContent::NotChecked
     }
 
     /// The peer's effective user id and process id.
@@ -310,7 +410,15 @@ mod unix {
             assert_eq!(pid, libc::pid_t::try_from(std::process::id()).ok());
             let own = own_program();
             assert!(own.is_some());
-            assert_eq!(peer(&accepted).program, own);
+            assert_eq!(
+                peer(&accepted, uid.unwrap(), own.as_deref(), true),
+                Peer {
+                    uid,
+                    program: own.clone(),
+                    same_content: SameContent::NotChecked,
+                },
+                "the same path needs no content check"
+            );
             assert_eq!(checker()(&accepted), Trust::Trusted);
         }
     }
@@ -405,6 +513,7 @@ mod tests {
         Peer {
             uid: Some(uid),
             program: Some(PathBuf::from(program)),
+            same_content: SameContent::NotChecked,
         }
     }
 
@@ -451,10 +560,12 @@ mod tests {
         let no_program = Peer {
             uid: Some(501),
             program: None,
+            same_content: SameContent::NotChecked,
         };
         let no_user = Peer {
             uid: None,
             program: Some(OURS.into()),
+            same_content: SameContent::NotChecked,
         };
         for debug in [false, true] {
             assert_eq!(verdict(&no_program, debug), Trust::Untrusted);
@@ -476,5 +587,97 @@ mod tests {
         assert_eq!(judge(&upper, 501, Some(ours), false), expected);
         assert_eq!(judge(&renamed, 501, Some(ours), true), expected);
         assert_eq!(judge(&renamed, 501, Some(ours), false), Trust::Untrusted);
+    }
+
+    const MOUNT_APP: &str = "/tmp/.mount_ToolcAAA/usr/bin/toolcrab";
+    const MOUNT_CLI: &str = "/tmp/.mount_ToolcBBB/usr/bin/toolcrab";
+
+    fn with_content(uid: u32, program: &str, same_content: SameContent) -> Peer {
+        Peer {
+            same_content,
+            ..facts(uid, program)
+        }
+    }
+
+    #[test]
+    fn another_appimage_mount_of_our_bytes_is_trusted_and_other_bytes_are_not() {
+        let ours = Some(Path::new(MOUNT_APP));
+        let judged = |peer: &Peer| judge(peer, 501, ours, false);
+        let same = with_content(501, MOUNT_CLI, SameContent::Yes);
+        assert_eq!(judged(&same), Trust::Trusted);
+        let other = with_content(501, MOUNT_CLI, SameContent::No);
+        assert_eq!(
+            judged(&other),
+            Trust::Untrusted,
+            "other bytes or unreadable"
+        );
+        let unchecked = with_content(501, MOUNT_CLI, SameContent::NotChecked);
+        assert_eq!(judged(&unchecked), Trust::Untrusted, "outside an AppImage");
+        let other_user = with_content(502, MOUNT_CLI, SameContent::Yes);
+        assert_eq!(judged(&other_user), Trust::Close, "another user, as before");
+        let no_program = Peer {
+            program: None,
+            ..with_content(501, MOUNT_CLI, SameContent::Yes)
+        };
+        assert_eq!(judged(&no_program), Trust::Untrusted);
+    }
+
+    #[test]
+    fn the_bytes_are_read_only_for_another_path_of_our_user_inside_an_appimage() {
+        let ours = Some(Path::new(MOUNT_APP));
+        let wants = |peer: &Peer, in_appimage| wants_content(peer, 501, ours, in_appimage);
+        assert!(wants(&facts(501, MOUNT_CLI), true));
+        assert!(!wants(&facts(501, MOUNT_APP), true), "same path: no check");
+        assert!(!wants(&facts(501, MOUNT_CLI), false), "outside an AppImage");
+        assert!(!wants(&facts(502, MOUNT_CLI), true), "another user");
+        let no_program = Peer {
+            program: None,
+            ..facts(501, MOUNT_CLI)
+        };
+        assert!(!wants(&no_program, true), "unreadable peer");
+        let no_user = Peer {
+            uid: None,
+            ..facts(501, MOUNT_CLI)
+        };
+        assert!(!wants(&no_user, true));
+        assert!(!wants_content(&facts(501, MOUNT_CLI), 501, None, true));
+    }
+
+    #[test]
+    fn files_are_the_same_only_with_the_same_bytes() {
+        let dir = crate::test_dir("same-bytes");
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut last_differs = big.clone();
+        *last_differs.last_mut().unwrap() ^= 1;
+        let mut first_differs = big.clone();
+        first_differs[0] ^= 1;
+        let paths = [
+            file("a", &big),
+            file("b", &big),
+            file("last", &last_differs),
+            file("first", &first_differs),
+            file("short", &big[..big.len() - 1]),
+            file("empty1", b""),
+            file("empty2", b""),
+            file("chunk", &big[..1 << 16]),
+            file("chunk2", &big[..1 << 16]),
+        ];
+        let same = |a: usize, b: usize| {
+            let open = |i: usize| std::fs::File::open(&paths[i]).unwrap();
+            same_bytes(open(a), open(b)).unwrap()
+        };
+        assert!(same(0, 1), "a copy across several chunks");
+        assert!(same(0, 0), "the file itself");
+        assert!(!same(0, 2), "the last byte differs");
+        assert!(!same(0, 3), "the first byte differs");
+        assert!(!same(0, 4), "one byte shorter");
+        assert!(same(5, 6), "both empty");
+        assert!(!same(5, 0));
+        assert!(same(7, 8), "exactly one chunk");
     }
 }

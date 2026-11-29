@@ -28,8 +28,12 @@ pub fn setting() -> SettingSpec {
         "Language",
         Kind::Enum(words()),
         json!(SYSTEM),
-        "The language of Toolcrab's windows: system (the first macOS language Toolcrab has) or \
-         a language code.",
+        i18n::english(
+            "The language of Toolcrab's windows: system (the first macOS language Toolcrab has) \
+             or a language code.",
+            "The language of Toolcrab's windows: system (the first %{os} language Toolcrab has) \
+             or a language code.",
+        ),
     )
     .page("General")
 }

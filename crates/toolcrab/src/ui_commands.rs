@@ -129,10 +129,13 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
         ),
         CommandSpec {
             name: POPOVER_OPEN.into(),
-            description:
+            description: toolcrab_ui::i18n::english(
                 "Open the menu-bar panel, like a click on the tray icon. It opens under the tray \
-                          icon, on one of its tabs if named (else the tab shown last)."
-                    .into(),
+                 icon, on one of its tabs if named (else the tab shown last).",
+                "Open the %{tray} panel, like a click on the tray icon. It opens under the tray \
+                 icon, on one of its tabs if named (else the tab shown last).",
+            )
+            .into(),
             params: json!({
                 "type": "object",
                 "properties": { "section": section("The tab to show; its feature must run.") },
@@ -144,7 +147,7 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec::without_params(
             POPOVER_CLOSE,
-            "Close the menu-bar panel.",
+            toolcrab_ui::i18n::english("Close the menu-bar panel.", "Close the %{tray} panel."),
             Effect::Idempotent,
         )
         .logs(LogArgs::All),
@@ -299,7 +302,11 @@ pub fn run(command: Command, caller: Caller, cx: &mut App) -> Result<Value, Comm
         ISLAND_STATUS => island_status(cx),
         POPOVER_OPEN => {
             let wanted = match text("section") {
-                Some(wanted) => Some(running_section(wanted, "the menu-bar panel", cx)?),
+                Some(wanted) => Some(running_section(
+                    wanted,
+                    toolcrab_ui::i18n::english("the menu-bar panel", "the %{tray} panel"),
+                    cx,
+                )?),
                 None => None,
             };
             let shown = popover::shown_section(cx);

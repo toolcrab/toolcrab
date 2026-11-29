@@ -193,4 +193,18 @@ mod tests {
             "an Exec outside the entry's group"
         );
     }
+
+    #[test]
+    fn an_entry_left_by_an_appimage_mount_is_rewritten_to_the_appimage() {
+        let appimage = command("/home/ann/Apps/Toolcrab-x86_64.AppImage");
+        let mount = command("/tmp/.mount_ToolcrAbC123/usr/bin/toolcrab");
+        let earlier = render("org.toolcrab.Toolcrab", &mount).unwrap();
+        assert!(needs_writing(Some(&earlier), &appimage));
+        let text = render("org.toolcrab.Toolcrab", &appimage).unwrap();
+        assert!(
+            text.contains("\nExec=/home/ann/Apps/Toolcrab-x86_64.AppImage\n"),
+            "{text}"
+        );
+        assert!(!needs_writing(Some(&text), &appimage));
+    }
 }

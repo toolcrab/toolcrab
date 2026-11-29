@@ -564,12 +564,13 @@ pub(super) fn agent_switch_on(spec: &SettingSpec, settings: &toolcrab_core::Sett
     }
 }
 
-/// The running `toolcrab` binary, which is also the CLI and the MCP server (in a bundle
-/// `Toolcrab.app/Contents/MacOS/toolcrab`); `toolcrab` (found through `PATH`) when unknown.
+/// The `toolcrab` program, which is also the CLI and the MCP server (in a bundle
+/// `Toolcrab.app/Contents/MacOS/toolcrab`, on Linux the AppImage it runs from), by the path
+/// that starts it again (`lasting_program`); `toolcrab` (found through `PATH`) when unknown.
 pub(super) fn cli_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
-        std::env::current_exe()
+        toolcrab_platform::lasting_program()
             .map(|path| path.canonicalize().unwrap_or(path))
             .map_or_else(
                 |_| "toolcrab".into(),

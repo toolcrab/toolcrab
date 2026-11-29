@@ -41,6 +41,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+# The bundle versions take only numbers: 0.1.0-beta.1 is 0.1.0 there.
+numeric_version=${version%%-*}
 
 if [[ "$profile" == release ]]; then
     cargo build --release -p toolcrab
@@ -62,7 +64,7 @@ fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$profile/toolcrab" "$app/Contents/MacOS/toolcrab"
 cp bundle/icon/Toolcrab.icns "$app/Contents/Resources/Toolcrab.icns"
-sed -e "s/__BUNDLE_ID__/$bundle_id/" -e "s/__VERSION__/$version/" bundle/Info.plist \
+sed -e "s/__BUNDLE_ID__/$bundle_id/" -e "s/__NUMERIC_VERSION__/$numeric_version/" bundle/Info.plist \
     > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 # One <lang>.lproj per language: macOS then treats the app as localised and shows the usage

@@ -53,7 +53,13 @@ pub(crate) const KEY: &str = "quick";
 /// `[<place>] quick` for the settings registry.
 pub fn setting(place: Place) -> SettingSpec {
     let (label, page) = match place {
-        Place::Popover => ("Quick strip in the menu-bar panel", "General"),
+        Place::Popover => (
+            toolcrab_ui::i18n::english(
+                "Quick strip in the menu-bar panel",
+                "Quick strip in the %{tray} panel",
+            ),
+            "General",
+        ),
         Place::Island => ("Quick strip in the island", "Island"),
     };
     SettingSpec::new(

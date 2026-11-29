@@ -1,0 +1,158 @@
+; The Toolcrab installer for Windows (Inno Setup 6.3 or later): per user, no admin prompt,
+; into %LOCALAPPDATA%\Programs\Toolcrab. packaging/windows/build-installer.ps1 builds the exes
+; and compiles this with:
+;
+;   ISCC.exe /DAppVersion=<x.y.z[-pre]> /DArch=<x64|arm64> packaging\windows\toolcrab.iss
+;
+; Layout: toolcrab.exe (the GUI program, also the CLI and `toolcrab mcp`) in the install dir,
+; toolcrab-cli.exe (the console entry, crates/toolcrab_cli) in its bin folder, which it finds
+; the app from and which the optional task adds to the user's PATH.
+;
+; In-app updates run it as `<setup>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`: the
+; Restart Manager closes a running Toolcrab first (CloseApplications=force).
+;
+; Signing is off. ISCC /DSign "/Ssigntool=signtool.exe sign ... $f" turns it on for the
+; installer and the uninstaller.
+
+#ifndef AppVersion
+  #error Pass the version: ISCC /DAppVersion=x.y.z
+#endif
+#ifndef Arch
+  #error Pass the architecture: ISCC /DArch=x64 or /DArch=arm64
+#endif
+; The file version takes four numbers: 0.1.0-beta.1 is 0.1.0.0 there.
+#if Pos("-", AppVersion) > 0
+  #define NumericVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#else
+  #define NumericVersion AppVersion
+#endif
+#if Arch == "x64"
+  ; x64os, not x64compatible: an ARM64 Windows gets the native ARM64 installer.
+  #define ArchAllowed "x64os"
+#elif Arch == "arm64"
+  #define ArchAllowed "arm64"
+#else
+  #error Arch must be x64 or arm64
+#endif
+
+#define RepoRoot "..\.."
+
+[Setup]
+; Never change the AppId: Windows and every later installer find the installed app by it.
+AppId={{D305DF28-AAFF-466A-8020-4E99E475A751}
+AppName=Toolcrab
+AppVersion={#AppVersion}
+AppVerName=Toolcrab {#AppVersion}
+AppPublisher=Toolcrab
+AppPublisherURL=https://github.com/toolcrab/toolcrab
+AppSupportURL=https://github.com/toolcrab/toolcrab/issues
+AppUpdatesURL=https://github.com/toolcrab/toolcrab/releases
+VersionInfoVersion={#NumericVersion}.0
+PrivilegesRequired=lowest
+ArchitecturesAllowed={#ArchAllowed}
+ArchitecturesInstallIn64BitMode={#ArchAllowed}
+DefaultDirName={userpf}\Toolcrab
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+CloseApplications=force
+ChangesEnvironment=yes
+SetupIconFile={#RepoRoot}\bundle\icon\toolcrab.ico
+UninstallDisplayIcon={app}\toolcrab.exe
+UninstallDisplayName=Toolcrab
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+OutputDir={#RepoRoot}\dist
+OutputBaseFilename=Toolcrab-{#AppVersion}-windows-{#Arch}-setup
+#ifdef Sign
+SignTool=signtool
+SignedUninstaller=yes
+#endif
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
+Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
+Name: "tr"; MessagesFile: "compiler:Languages\Turkish.isl"
+Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
+
+[CustomMessages]
+AddToPath=Add toolcrab-cli to PATH (for terminals)
+
+[Tasks]
+Name: "addtopath"; Description: "{cm:AddToPath}"
+
+[Files]
+Source: "{#RepoRoot}\target\release\toolcrab.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\target\release\toolcrab-cli.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#RepoRoot}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Toolcrab"; Filename: "{app}\toolcrab.exe"
+
+[Registry]
+; The login item the app writes (toolcrab_platform login_item): removed with the app, never
+; created here.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Toolcrab"; Flags: uninsdeletevalue dontcreatekey
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "Toolcrab"; Flags: uninsdeletevalue dontcreatekey
+
+[Run]
+Filename: "{app}\toolcrab.exe"; Description: "{cm:LaunchProgram,Toolcrab}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  EnvironmentKey = 'Environment';
+
+function BinDir: String;
+begin
+  Result := ExpandConstant('{app}\bin');
+end;
+
+{ The position of Dir in ';' + Path + ';', ignoring case; 0 when it is not there. }
+function DirPos(Path, Dir: String): Integer;
+begin
+  Result := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Path) + ';');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Path: String;
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
+  begin
+    if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
+      Path := '';
+    if DirPos(Path, BinDir) = 0 then
+    begin
+      if (Path <> '') and (Copy(Path, Length(Path), 1) <> ';') then
+        Path := Path + ';';
+      RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Path + BinDir);
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Path: String;
+  Wrapped: String;
+  At: Integer;
+begin
+  if (CurUninstallStep = usPostUninstall)
+    and RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
+  begin
+    At := DirPos(Path, BinDir);
+    if At > 0 then
+    begin
+      Wrapped := ';' + Path + ';';
+      Delete(Wrapped, At, Length(BinDir) + 1);
+      RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Copy(Wrapped, 2, Length(Wrapped) - 2));
+    end;
+  end;
+end;

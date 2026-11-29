@@ -27,10 +27,10 @@ pub struct LoginCommand {
 }
 
 impl LoginCommand {
-    /// This program, by its own path, with `args`.
+    /// This program, by the path that starts it again (`lasting_program`), with `args`.
     pub fn this_program(args: &[&str]) -> Result<Self> {
         Ok(Self {
-            program: std::env::current_exe().context("cannot find this program's path")?,
+            program: crate::lasting_program().context("cannot find this program's path")?,
             args: args.iter().map(|arg| arg.to_string()).collect(),
         })
     }

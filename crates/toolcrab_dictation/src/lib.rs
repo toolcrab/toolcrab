@@ -2,8 +2,8 @@
 //! or pasted into the app in front. Every dictation keeps its text; its audio is kept for
 //! `audio_days`. Stored under `<app data>/dictation/`, the speech models under
 //! `<app data>/models/` and the text models in its `text/`, which is kept out of backups. `service` holds the logic and must not
-//! import gpui; `ui` holds what the app shows (no section yet: the hotkey, the tray mark and the
-//! settings page).
+//! import gpui; `ui` holds what the app shows: the section (popover, island, main window), the
+//! quick-strip button, the recording panel, the hotkey, the tray mark and the settings page.
 
 mod calls;
 pub mod commands;

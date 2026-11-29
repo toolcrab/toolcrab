@@ -70,7 +70,10 @@ pub fn setting() -> SettingSpec {
         "Theme",
         Kind::Enum(vec!["system", "light", "dark"]),
         json!(ThemeMode::default()),
-        "Light, dark, or follow the macOS appearance.",
+        toolcrab_ui::i18n::english(
+            "Light, dark, or follow the macOS appearance.",
+            "Light, dark, or follow the %{os} appearance.",
+        ),
     )
     .page("General")
 }
