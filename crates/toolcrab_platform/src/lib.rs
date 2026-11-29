@@ -657,6 +657,8 @@ pub fn request_accessibility() -> bool {
 
 /// What the system did when a permission was asked for.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
+// Windows shows no prompt, so it never answers `Prompted`.
+#[cfg_attr(all(target_os = "windows", not(test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {
     Granted,
