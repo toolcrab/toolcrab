@@ -53,6 +53,8 @@ icu_properties = "=2.4.0"
 rust-i18n = "=4.2.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Only to cross-check toolcrab_update's own version order in its tests; the version already in the lock.
+semver = "=1.0.28"
 sys-locale = "=0.3.2"
 sha2 = "0.11"
 toml = "1"
