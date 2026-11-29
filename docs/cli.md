@@ -1,0 +1,235 @@
+# CLI and MCP
+
+Every action of the app is a command. The CLI (`toolcrab <feature> <command> …`) and the MCP
+server (`toolcrab mcp`) send the same requests to the running app over its socket (a named
+pipe on Windows).
+
+## CLI
+
+`toolcrab --help` lists the commands while the app runs. The binary is `toolcrab` inside the
+bundle on macOS (`target/debug/Toolcrab.app/Contents/MacOS/toolcrab` for a dev build) and
+`toolcrab-cli` in a Windows terminal.
+
+These run without the app:
+
+- `toolcrab --version` (or `-V`) prints the version.
+- `toolcrab doctor` prints what this system offers, without personal data, for a bug report.
+
+Add `--json` for the raw result.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | ok |
+| 1 | command error |
+| 2 | usage error |
+| 3 | the app is not running |
+
+### Examples
+
+```sh
+# Clipboard
+toolcrab clipboard list --limit 5                  # the five newest entries
+toolcrab clipboard app-rule com.apple.Notes never  # stop saving what is copied in Notes
+toolcrab clipboard get <id> --reveal               # show a likely password (masked in list and get)
+
+# Audio, timer, keep awake, dictation, processes, Homebrew
+toolcrab audio set Music 50                        # play Music at half its volume
+toolcrab audio device-balance -20                  # move the output device's balance a little left
+toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
+toolcrab awake on                                  # keep the computer awake
+toolcrab dictation toggle                          # start or stop a dictation
+toolcrab dictation list --query invoice            # the dictations that mention "invoice"
+toolcrab processes ports 3000                      # what listens on ports matching 3000
+toolcrab homebrew outdated                         # outdated packages (checks first if needed)
+toolcrab homebrew refresh                          # read the Homebrew lists again, then list them
+
+# Settings
+toolcrab settings list clipboard                   # type, default, value, access
+toolcrab settings get island.open_delay_ms
+toolcrab settings set island.open_delay_ms 800     # applies at once
+toolcrab settings reset island.open_delay_ms       # back to the default
+toolcrab capabilities                              # modules, every command and what it changes, every setting
+
+# Windows and panels
+toolcrab island open clipboard                     # open the island on a tab, as its hotkey does
+toolcrab island close                              # like Esc
+toolcrab island status                             # closed, peek or open; the tab shown; its tabs
+toolcrab popover open timer                        # the menu-bar panel on the timer tab
+toolcrab popover close
+toolcrab window open homebrew                      # the main window on a tool (or `home`)
+toolcrab window open --page island                 # the main window on a settings page
+toolcrab window close                              # Toolcrab keeps running
+
+# Widgets
+toolcrab widgets list island                       # position, width, shown or why not
+toolcrab widgets add home media                    # at the end, at half width
+toolcrab widgets remove island timer
+toolcrab widgets move home gpu 1                   # the GPU card first on Home
+toolcrab widgets wide island media on              # full width (off: half)
+
+# Attention, agents, events
+toolcrab attention list                            # id, count, text
+toolcrab agents log                                # what agents changed, and what was refused
+toolcrab agents permit codex allowed --clipboard-reads   # or denied, forget
+toolcrab events list --since 12                    # what happened after event 12
+```
+
+### Settings from the CLI
+
+- `settings set` takes the value as text: `true` / `false`, a whole number, a word, or a list
+  as comma-separated words (`settings set monitor.cards gpu,cpu,memory`). An agent may also
+  send JSON (`true`, `800`, `["gpu", "cpu"]`).
+- A key without a section is named alone (`theme`). Features are `features.<id>`.
+- A change goes through the same code as the Settings window: it shows at once and is saved.
+  The result says when a setting needs a restart (the hotkeys).
+- Tables such as `[clipboard.apps]` have their own commands (`clipboard app-rule`).
+- The widget commands store `[island] widgets` / `wide_widgets` or `[window] home_widgets` /
+  `home_wide_widgets`. They refuse what the panel's buttons refuse: a widget twice, a position
+  past the end, a change that pushes a widget out of the island's two rows.
+- Quick-strip buttons have their own commands (`audio mute-all`, `audio mic-mute`, `awake`,
+  `color pick`, `media play-pause`, …) or a setting (`clipboard.privacy`). Which buttons a
+  strip shows is `popover.quick` / `island.quick`.
+
+## MCP server
+
+`toolcrab mcp` is an MCP server over stdin / stdout. Its server name is `toolcrab`. It never
+starts the app.
+
+### Connecting an agent
+
+Settings → Agents has a row per known agent. It shows whether the agent is installed and
+connected, with Connect, Update (the entry points at another path, for example after the app
+moved) and Disconnect. "Show what will change" shows the command or entry Connect uses, with
+Copy, without changing anything. Update writes Toolcrab's standard arguments, so a `--full`
+you added by hand is dropped. Restart Claude Desktop after connecting it.
+
+`--agent <id>` names the agent in the agent log and in its permission. Without it the calls
+count as "Unnamed agents". A registration from before agent names (plain `mcp`) keeps working
+as an unnamed agent: allow "Unnamed agents", or disconnect and connect again.
+
+| Agent | `--agent` id | What Connect runs |
+| --- | --- | --- |
+| Claude Code | `claude_code` | `claude mcp add --scope user toolcrab -- <toolcrab> mcp --agent claude_code` |
+| Codex | `codex` | `codex mcp add toolcrab -- <toolcrab> mcp --agent codex` |
+| OpenCode | `opencode` | `opencode mcp add --global toolcrab -- <toolcrab> mcp --agent opencode` |
+| Hermes Agent | `hermes` | `hermes mcp add toolcrab --command <toolcrab> --args mcp --agent hermes` |
+| Claude Desktop | `claude_desktop` | the entry below in `claude_desktop_config.json` |
+
+`<toolcrab>` is the path of the `toolcrab` program, on macOS
+`/Applications/Toolcrab.app/Contents/MacOS/toolcrab`. Claude Desktop, and other clients that
+read this shape:
+
+```json
+{ "mcpServers": { "toolcrab": { "command": "/Applications/Toolcrab.app/Contents/MacOS/toolcrab", "args": ["mcp", "--agent", "claude_desktop"] } } }
+```
+
+The config locations on Windows and Linux come from the agents' documentation and are not
+verified yet. If Connect fails there, run the command or add the entry by hand.
+
+### Permissions
+
+- **Each agent needs your permission.** Connect or Update allows the agent; Disconnect
+  forgets it. Toolcrab refuses every call of an agent you have not allowed yet (connected by
+  hand, or by an older Toolcrab) and asks you once in the attention indicator ("Allow Codex
+  to use Toolcrab?"). That opens Settings → Agents, where the row has Allow and Deny.
+- **Clipboard history is separate.** An allowed agent reads the clipboard history, and a
+  dictation's text (`dictation.get`), only with "May read clipboard history" on its row
+  (`clipboard_reads`).
+- **Unnamed agents** share one row, shown only while it has an answer or a question.
+- **Only you change permissions**, on that page or with `toolcrab agents permit`. Agents
+  cannot through `toolcrab mcp`.
+- **Allow once.** When an allowed agent's call is refused only for the clipboard permission or
+  a switch that is off, the call waits at the top of Settings → Agents (and in the attention
+  indicator) with Allow once and Dismiss. A call about a clipboard entry shows which one, a
+  likely password as dots. Allow once lets the agent send that same call once within
+  5 minutes; nothing is saved and the switches stay as they are.
+
+What an allowed agent cannot do until you turn on a switch (Settings → Agents, or
+`config.toml`):
+
+| Action | Switch |
+| --- | --- |
+| Change privacy settings, turn the clipboard or the island off (the island shows what agents do), edit the clipboard's app rules | `[agents] privacy_write` |
+| Read a likely password in full (`clipboard.get` with `reveal`), or put one on the clipboard (`clipboard.copy`), where any app can read it; otherwise it stays masked in every answer | `[agents] reveal_passwords` |
+| Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
+
+Agents never change these switches over MCP. Agents never start a recording or run a text
+action; those commands are the user's only. Homebrew is read only for the CLI and agents
+(`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons.
+
+**Deleting is undoable.** An allowed agent may delete clipboard entries (`clipboard.delete`,
+`clipboard.clear`). For 5 minutes the history shows a bar such as "Codex deleted 3 entries"
+with Undo, and the attention indicator lists it. Undo puts the entries back in their places
+with their pins. After 5 minutes, or when Toolcrab quits, they are gone.
+
+**Not a security boundary.** The permission keeps well-behaved agents apart. The name an
+agent goes by is what the program that starts `toolcrab mcp` says it is. The app believes the
+caller kind a client declares only from its own program, but any program of your user, and
+an agent that can run shell commands, can run the CLI, edit `config.toml` or read the history
+files. The CLI may do everything. Text the password check did not mark, and a copy you kept,
+is plain for agents too.
+
+### What you see
+
+- Each agent call that changes something, each password an agent reads in full, and each
+  refused call shows a notice on the closed island: "Agent changed", "Agent revealed",
+  "Agent blocked". Calls less than 2 s apart share one notice ("Agent 3 changes").
+- The agent log keeps the last 500 calls across restarts. `toolcrab agents log` (command
+  `agents.log`) shows the newest 50. A row has the time, the agent, the command, a summary and
+  ok or refused; every call of an agent you have not allowed or have denied is logged too. The
+  summary never holds clipboard text or the value of a privacy or agent setting.
+- Other read-only calls (an entry you kept, a masked password) and the CLI's calls are not
+  logged.
+
+### Tools
+
+By default the server offers three tools, so the list stays small in the agent's context:
+
+| Tool | What it does | MCP hints |
+| --- | --- | --- |
+| `list_commands` | The commands by group: name, first sentence of the description, the effect of each that is not read-only; or their input schemas | read-only |
+| `run_readonly` | Runs a read-only command, refuses others | read-only, open-world |
+| `run_action` | Runs any command | destructive, open-world |
+
+A command is named `clipboard.list` or `clipboard_list`. When the app rejects the arguments,
+the error carries that command's input schema.
+
+`toolcrab mcp --full` offers one tool per command instead, named with `_` for `.`
+(`clipboard_list`, `timer_start`). Each has a `title` and MCP `annotations` (`readOnlyHint`,
+`destructiveHint`, `idempotentHint`, `openWorldHint`) from the class the command declares:
+
+| Class | Examples |
+| --- | --- |
+| read only | list, get, status |
+| idempotent | set a volume, a setting, a rule |
+| changes | toggles, start a timer, pin by index |
+| destructive | delete, clear, reset, cancel, stop a process |
+
+Only the two Homebrew reads are open-world: `brew` downloads its package index when it has no
+copy yet. The hints are for the agent's client, not a guard. Both modes send the same request
+to the app.
+
+### Protocol
+
+- **Versions.** Chosen per request: the `initialize` handshake (2024-11-05 to 2025-11-25) or
+  the stateless 2026-07-28 revision (`server/discover`, then `tools/list` and `tools/call`
+  with the protocol version in each request's `_meta`).
+- **Discovery.** `initialize` and `server/discover` return short `instructions`: what Toolcrab
+  is, what it can do with the modules that are on and how to start (all in the first 512
+  characters), then the modules that are on and what agents cannot do by default.
+  `toolcrab.capabilities` (`toolcrab_capabilities` with `--full`) returns in one answer the
+  version, the modules (on / off), every command with its parameters and annotations, and
+  every setting with its value and allowed values. It holds no clipboard content.
+- **Events.** There is no push channel. An agent polls `events.list` with `since` set to the
+  `next` of its last answer. The app keeps the newest 200 events of this run in memory:
+  `timer.done` (id, label), `clipboard.changed` (at most one a second, no content; only for an
+  agent with `clipboard_reads`) and `feature.changed` (module id, on). `missed` says some were
+  dropped. Each answer carries `run`; a new `run` means the app restarted, so start again
+  without `since`.
+- **Results.** A successful call returns one JSON object as text. For clients on 2025-06-18 or
+  newer it is also `structuredContent`: an object as is, any other value as
+  `{"result": <value>}`. A result with an embedded image has no `structuredContent`. No tool
+  declares an output schema.
+- **Errors.** A failed call is a tool result with `isError: true` and one text that says what
+  failed and what to do next (for example, ask the user to start Toolcrab). Malformed requests
+  and unknown tools are JSON-RPC errors.
