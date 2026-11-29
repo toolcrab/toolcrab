@@ -60,8 +60,8 @@ quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 
 [island]
 hotkey = "ctrl+opt+cmd+i"      # none by default
-sections = ["audio", "clipboard"]   # absent: audio (else clipboard, else the first tab),
-                                    # plus dictation
+sections = ["audio", "clipboard"]   # absent: dictation, clipboard and audio (those that
+                                    # run; none of them: the first tab)
 quick = ["audio.output_mute", "monitor.gpu"]
 widgets = ["cpu", "memory", "media", "timer"]
 wide_widgets = ["media"]
@@ -148,5 +148,3 @@ one wins.
 - A widget shows only while its feature runs.
 - The timer and the media controls also show in a quick strip by themselves while a timer
   exists or something plays.
-- The island is on by default only where its closed shape hides nothing: in a notch, or as a
-  thin strip over a desktop panel.

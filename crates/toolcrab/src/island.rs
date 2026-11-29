@@ -5,12 +5,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{App, Global, Subscription};
-use toolcrab_core::Settings;
 use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, CaptureHidden, Island, OpenSettings};
-use toolcrab_island::{
-    ID, IslandSettings, default_enabled, default_sections, shown_sections, toggle_section,
-};
+use toolcrab_island::{ID, IslandSettings, default_sections, shown_sections, toggle_section};
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{Presentation, QuickShape};
 
@@ -33,25 +30,6 @@ impl Global for Notices {}
 /// clipboard entries; the clipboard section holds the cards and the password card.
 fn capture_hidden(mode: CaptureMode, drawn: Option<&str>) -> bool {
     mode.hides(capture::shows_clipboard(drawn))
-}
-
-/// Whether feature `id` should run: as the config says; the island, when the config does not
-/// say, only where its closed place is `unobtrusive` (see `closed_place_unobtrusive`).
-pub fn feature_enabled(settings: &Settings, id: &str, unobtrusive: bool) -> bool {
-    if id == ID {
-        return settings
-            .features
-            .get(id)
-            .copied()
-            .unwrap_or_else(|| default_enabled(unobtrusive));
-    }
-    settings.feature_enabled(id)
-}
-
-/// `toolcrab_island::closed_place_unobtrusive` on the primary screen now. Main thread only.
-pub fn closed_place_unobtrusive() -> bool {
-    toolcrab_platform::top_of_screen()
-        .is_some_and(|top| toolcrab_island::closed_place_unobtrusive(&top))
 }
 
 /// `toolcrab_island::closed_shape_is_strip` on the primary screen now. Main thread only. In a
@@ -330,22 +308,14 @@ pub fn apply_hover_modifier(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::Settings;
 
     #[test]
-    fn the_island_defaults_to_an_unobtrusive_place_and_the_config_wins() {
+    fn the_island_is_on_by_default_and_the_config_wins() {
         let mut settings = Settings::default();
-        assert!(feature_enabled(&settings, ID, true));
-        assert!(!feature_enabled(&settings, ID, false));
-        settings.features.insert(ID.into(), true);
-        assert!(
-            feature_enabled(&settings, ID, false),
-            "turned on where the closed island would hide something"
-        );
+        assert!(settings.feature_enabled(ID));
         settings.features.insert(ID.into(), false);
-        assert!(
-            !feature_enabled(&settings, ID, true),
-            "turned off where it would hide nothing"
-        );
+        assert!(!settings.feature_enabled(ID));
     }
 
     #[test]
@@ -453,13 +423,5 @@ mod tests {
             assert!(capture_hidden(CaptureMode::Always, drawn), "{drawn:?}");
             assert!(!capture_hidden(CaptureMode::Never, drawn), "{drawn:?}");
         }
-    }
-
-    #[test]
-    fn other_features_keep_their_default_on() {
-        let mut settings = Settings::default();
-        assert!(feature_enabled(&settings, "clipboard", false));
-        settings.features.insert("audio".into(), false);
-        assert!(!feature_enabled(&settings, "audio", true));
     }
 }

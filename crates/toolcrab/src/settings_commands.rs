@@ -31,12 +31,11 @@ pub const CAPABILITIES: &str = "toolcrab.capabilities";
 /// The `[features]` section: one switch per feature.
 const FEATURES: &str = "features";
 
-/// Every setting of the app, grouped by section. `unobtrusive` (the closed island hides
-/// nothing) decides the island's default.
-pub fn all(features: &[FeatureInfo], unobtrusive: bool) -> Vec<SettingSpec> {
+/// Every setting of the app, grouped by section.
+pub fn all(features: &[FeatureInfo]) -> Vec<SettingSpec> {
     let mut specs = vec![crate::theme::setting()];
     for feature in features {
-        let default = island::feature_enabled(&Settings::default(), feature.id, unobtrusive);
+        let default = Settings::default().feature_enabled(feature.id);
         let spec = SettingSpec::new(
             FEATURES,
             feature.id,
@@ -600,10 +599,7 @@ pub(crate) fn check_table_command(
 
 /// Every setting with the defaults of this machine.
 pub(crate) fn all_now(cx: &App) -> Vec<SettingSpec> {
-    all(
-        &cx.global::<Features>().0.features(),
-        island::closed_place_unobtrusive(),
-    )
+    all(&cx.global::<Features>().0.features())
 }
 
 fn invalid(message: String) -> CommandError {
@@ -807,6 +803,10 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
 /// offered every other default.
 const NEW_WITH_THE_RECORDS: [&str; 2] = ["dictation", "dictation.dictate"];
 
+/// Defaults that are never added to a saved list: a list saved before they became defaults
+/// stays as its owner left it.
+const NEVER_OFFERED: [&str; 1] = ["clipboard"];
+
 /// Adds to each saved list whose new defaults are offered once (`[island] sections`,
 /// `[island] quick`, `[popover] quick`) the defaults `capabilities` offers that it was not
 /// offered yet (`choice::with_new_defaults`), and records them in `<key>_offered` beside it.
@@ -849,13 +849,18 @@ pub(crate) fn offer_new_defaults(
             } => members.clone(),
             _ => Vec::new(),
         };
-        let offered = record.clone().unwrap_or_else(|| {
+        let mut offered = record.clone().unwrap_or_else(|| {
             defaults
                 .iter()
                 .filter(|id| !NEW_WITH_THE_RECORDS.contains(id))
                 .map(|id| id.to_string())
                 .collect()
         });
+        for id in NEVER_OFFERED {
+            if defaults.contains(&id) && !offered.iter().any(|known| known == id) {
+                offered.push(id.to_string());
+            }
+        }
         let (list, offered) =
             toolcrab_core::choice::with_new_defaults(saved.as_deref(), &offered, &defaults, &order);
         if let Some(list) = list.filter(|list| Some(list) != saved.as_ref()) {
@@ -1040,7 +1045,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn registry() -> Vec<SettingSpec> {
-        all(&feature_infos(), false)
+        all(&feature_infos())
     }
 
     fn names(specs: &[SettingSpec]) -> BTreeSet<String> {
@@ -1373,16 +1378,8 @@ pub(crate) mod tests {
         );
         for feature in feature_infos() {
             let spec = named(&key_name(FEATURES, feature.id));
-            let obtrusive = island::feature_enabled(&Settings::default(), feature.id, false);
-            assert_eq!(spec.default, obtrusive, "{}", feature.id);
+            assert_eq!(spec.default, true, "{} is on by default", feature.id);
         }
-        let unobtrusive = all(&feature_infos(), true);
-        assert_eq!(
-            setting::find(&unobtrusive, "features.island")
-                .unwrap()
-                .default,
-            true
-        );
     }
 
     #[test]
@@ -3792,7 +3789,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             stored(&settings, "island", "sections_offered").unwrap(),
-            words(&["audio", "dictation"])
+            words(&["clipboard", "audio", "dictation"])
         );
         assert_eq!(
             stored(&settings, "popover", "quick_offered"),
@@ -3806,6 +3803,25 @@ pub(crate) mod tests {
         let once = settings.clone();
         assert!(!offer_new_defaults(&mut settings, &all), "the next load");
         assert_eq!(settings, once);
+    }
+
+    #[test]
+    fn clipboard_becoming_a_default_section_leaves_saved_lists_alone() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        for saved in [&["audio", "dictation"][..], &["audio"], &[]] {
+            let mut settings = Settings::default();
+            settings.set_key("island", "sections", words(saved));
+            settings.set_key("island", "sections_offered", words(&["audio", "dictation"]));
+            offer_new_defaults(&mut settings, &all);
+            assert_eq!(
+                stored(&settings, "island", "sections").unwrap(),
+                words(saved),
+                "{saved:?}"
+            );
+            let once = settings.clone();
+            offer_new_defaults(&mut settings, &all);
+            assert_eq!(settings, once, "{saved:?}: the next load");
+        }
     }
 
     #[test]
@@ -3847,8 +3863,8 @@ pub(crate) mod tests {
                 island.sections.as_deref(),
                 &crate::popover::section_ids()
             ),
-            ["audio", "dictation"],
-            "the defaults, dictation in the island too"
+            ["clipboard", "audio", "dictation"],
+            "the defaults, in the shared tab order"
         );
         assert!(crate::quick::defaults().contains(&"dictation.dictate"));
     }

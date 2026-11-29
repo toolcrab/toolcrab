@@ -526,7 +526,7 @@ pub(super) fn switch_description(spec: &SettingSpec) -> String {
 
 /// The settings registry's switches on the Agents page, `[agents]` first.
 pub(super) fn agent_switches() -> Vec<SettingSpec> {
-    let mut specs: Vec<SettingSpec> = crate::settings_commands::all(&[], false)
+    let mut specs: Vec<SettingSpec> = crate::settings_commands::all(&[])
         .into_iter()
         .filter(
             |spec| matches!(spec.place, Place::Settings { page } if page == setting::AGENTS_PAGE),

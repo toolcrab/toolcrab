@@ -697,7 +697,7 @@ mod tests {
             .iter()
             .map(|feature| FeatureInfo::of(feature.as_ref(), false))
             .collect();
-        settings_commands::all(&features, false)
+        settings_commands::all(&features)
     }
 
     fn every_spec() -> Vec<CommandSpec> {

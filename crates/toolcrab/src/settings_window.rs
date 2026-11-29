@@ -362,7 +362,7 @@ pub fn store(name: &str, value: Value, cx: &mut App) {
 
 /// Registry setting `name`, whatever this Mac's features.
 fn registry_spec(name: &str) -> SettingSpec {
-    crate::settings_commands::all(&[], false)
+    crate::settings_commands::all(&[])
         .into_iter()
         .find(|spec| spec.name() == name)
         .unwrap_or_else(|| panic!("`{name}` is a registry setting"))

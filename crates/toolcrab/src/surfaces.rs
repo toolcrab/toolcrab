@@ -54,10 +54,8 @@ fn shown_idle(settings: &Settings, capabilities: &Capabilities) -> Shown {
 /// starts: on (the app's `feature_enabled`) and available (its capability offered;
 /// `toolcrab_core`'s tests pin that).
 fn shown_with(settings: &Settings, capabilities: &Capabilities, automatic: &[Automatic]) -> Shown {
-    let running = |id: &str| {
-        crate::island::feature_enabled(settings, id, true)
-            && capabilities.offers(crate::features::needs(id))
-    };
+    let running =
+        |id: &str| settings.feature_enabled(id) && capabilities.offers(crate::features::needs(id));
     let uis = crate::features::uis();
     let tabs = crate::popover::running_sections_in(settings, running);
     let tools = crate::main_window::tool_ids(&tabs);
@@ -259,7 +257,7 @@ fn with_every_capability_the_surfaces_are_as_before() {
             tools: [&["home"][..], &TABS].concat(),
             popover_quick: QUICK.to_vec(),
             island_quick: QUICK.to_vec(),
-            island_sections: vec!["audio", "dictation"],
+            island_sections: vec!["clipboard", "audio", "dictation"],
             island_widgets: vec![],
             home_widgets: vec!["cpu", "gpu", "memory"],
         }
@@ -360,8 +358,8 @@ fn an_island_without_audio_still_shows_a_section_by_default() {
     let neither = no_audio.with(Capability::PasteboardWatch, Support::Absent);
     assert_eq!(
         shown(&Settings::default(), &neither, false).island_sections,
-        ["color", "dictation"],
-        "the first running tab"
+        ["dictation"],
+        "the one of the three that is left"
     );
     let mut empty = Settings::default();
     empty.set_key(toolcrab_island::ID, "sections", Vec::<String>::new());

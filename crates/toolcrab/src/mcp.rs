@@ -268,7 +268,7 @@ fn modules_offered(
         .iter()
         .filter(|feature| capabilities.offers(feature.needs()) && !feature.commands().is_empty())
         .map(|feature| {
-            let on = crate::island::feature_enabled(settings, feature.id(), false);
+            let on = settings.feature_enabled(feature.id());
             (feature.id(), feature.name(), on)
         })
         .collect()
