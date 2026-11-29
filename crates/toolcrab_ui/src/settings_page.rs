@@ -95,8 +95,12 @@ pub fn paste_permission(need: PermissionNeed) -> Control {
                     .tooltip(crate::tooltip::text(t!(
                         "settings.clipboard.allow_accessibility_tooltip"
                     )))
-                    .on_click(|_, _, _| {
-                        toolcrab_platform::request_accessibility();
+                    .on_click(|_, _, cx| {
+                        crate::permission::request(
+                            toolcrab_platform::request_accessibility,
+                            toolcrab_platform::accessibility,
+                            cx,
+                        );
                     }),
             )
             .into_any_element()

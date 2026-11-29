@@ -33,6 +33,7 @@ pub mod hotkeys;
 pub mod i18n;
 pub mod layout;
 pub mod paste;
+pub mod permission;
 pub mod playback;
 pub mod settings_page;
 pub mod sortable;

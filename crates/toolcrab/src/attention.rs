@@ -255,9 +255,11 @@ pub fn header_height(count: usize) -> f32 {
 pub fn run(target: Target, cx: &mut App) {
     match target {
         Target::Tool(id) => crate::main_window::show_tool(id, cx),
-        Target::RequestAccessibility => {
-            toolcrab_platform::request_accessibility();
-        }
+        Target::RequestAccessibility => toolcrab_ui::permission::request(
+            toolcrab_platform::request_accessibility,
+            toolcrab_platform::accessibility,
+            cx,
+        ),
         Target::RevealConfigCopy => {
             if let Some(copy) = crate::settings::broken_copy(cx)
                 && let Err(error) = toolcrab_platform::reveal_in_file_manager(&copy)
