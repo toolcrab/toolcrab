@@ -1,7 +1,7 @@
 //! The permissions Toolcrab asks the system for, in one list: whether a feature that is on
 //! needs each, how it reads now and how it is asked for. The island's warnings
-//! (`attention::permission_items`) and the General page's Permissions group are built from it;
-//! the dictation's setup steps read the same platform reads.
+//! (`attention::permission_items`), the General page's Permissions group and `toolcrab doctor`
+//! are built from it; the dictation's setup steps read the same platform reads.
 
 use gpui::App;
 use toolcrab_platform::Permission;
@@ -25,6 +25,15 @@ impl Need {
             Need::Accessibility => "accessibility",
             Need::Microphone => "microphone",
             Need::LaunchAtLogin => "launch_at_login",
+        }
+    }
+
+    /// Whether the system `os` (`std::env::consts::OS`) has it to ask for at all.
+    pub fn asked_on(self, os: &str) -> bool {
+        match self {
+            Need::Accessibility => matches!(os, "macos" | "linux"),
+            Need::Microphone => matches!(os, "macos" | "windows"),
+            Need::LaunchAtLogin => matches!(os, "macos" | "windows" | "linux"),
         }
     }
 

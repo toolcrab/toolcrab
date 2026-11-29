@@ -13,6 +13,8 @@ pre-release.
   you turned on need, start at login among them, each as allowed or with the button that
   asks for it. The island warns about a missing microphone too, not only about
   Accessibility.
+- `toolcrab doctor` lists the microphone and start at login under "Permissions", next to
+  Accessibility, each only where the system asks for it.
 
 ### Fixed
 

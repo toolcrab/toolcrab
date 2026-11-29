@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use crate::permissions::Need;
 use serde_json::{Map, Value, json};
 use toolcrab_core::COMMANDS_COMMAND;
 use toolcrab_ipc::{NotRunning, Request};
@@ -27,7 +28,8 @@ pub struct Facts {
     /// The checks of the undocumented sound interfaces, by name (Windows only,
     /// `toolcrab_platform::interface_checks`).
     pub interfaces: Vec<(&'static str, &'static str)>,
-    pub accessibility: Permission,
+    /// The permissions this OS asks for (`permission_states`), in `Need::ALL` order.
+    pub permissions: Vec<(Need, Permission)>,
     pub dirs: [(&'static str, DirState); 5],
 }
 
@@ -77,12 +79,25 @@ pub(crate) fn app_state() -> AppState {
     }
 }
 
+/// The permissions of the shared list (`permissions::Need`) that the OS `os` asks for, each as
+/// `read` says.
+pub fn permission_states(os: &str, read: impl Fn(Need) -> Permission) -> Vec<(Need, Permission)> {
+    Need::ALL
+        .into_iter()
+        .filter(|need| need.asked_on(os))
+        .map(|need| (need, read(need)))
+        .collect()
+}
+
 /// This machine's facts, with `app` as given.
 pub fn facts(app: AppState) -> Facts {
     let dirs = match toolcrab_platform::app_dirs() {
         Ok(dirs) => dir_states(&dirs, Path::is_dir),
         Err(_) => DIR_NAMES.map(|name| (name, DirState::Unknown)),
     };
+    let login_item = LoginCommand::this_program(&[crate::cli::BACKGROUND])
+        .and_then(|command| toolcrab_platform::launch_at_login(&command))
+        .ok();
     Facts {
         version: env!("CARGO_PKG_VERSION"),
         debug: cfg!(debug_assertions),
@@ -91,12 +106,14 @@ pub fn facts(app: AppState) -> Facts {
         arch: std::env::consts::ARCH,
         session: session::current(),
         app,
-        login_item: LoginCommand::this_program(&[crate::cli::BACKGROUND])
-            .and_then(|command| toolcrab_platform::launch_at_login(&command))
-            .ok(),
+        login_item,
         capabilities: toolcrab_platform::capabilities(),
         interfaces: toolcrab_platform::interface_checks(),
-        accessibility: toolcrab_platform::accessibility(),
+        permissions: permission_states(std::env::consts::OS, |need| match need {
+            Need::Accessibility => toolcrab_platform::accessibility(),
+            Need::Microphone => toolcrab_platform::microphone(),
+            Need::LaunchAtLogin => crate::login_item::item_permission(login_item),
+        }),
         dirs,
     }
 }
@@ -221,10 +238,11 @@ fn capability_rows(facts: &Facts) -> Vec<(&'static str, String)> {
 }
 
 fn permission_rows(facts: &Facts) -> Vec<(&'static str, String)> {
-    vec![(
-        "accessibility",
-        permission_word(facts.accessibility).to_string(),
-    )]
+    facts
+        .permissions
+        .iter()
+        .map(|(need, state)| (need.id(), permission_word(*state).to_string()))
+        .collect()
 }
 
 fn dir_rows(facts: &Facts) -> Vec<(&'static str, String)> {
@@ -320,7 +338,17 @@ mod tests {
             login_item: Some(LoginItem::On { stale: false }),
             capabilities,
             interfaces: Vec::new(),
-            accessibility: Permission::Missing { can_request: true },
+            permissions: vec![
+                (
+                    Need::Accessibility,
+                    Permission::Missing { can_request: true },
+                ),
+                (Need::Microphone, Permission::Granted),
+                (
+                    Need::LaunchAtLogin,
+                    Permission::Missing { can_request: false },
+                ),
+            ],
             dirs: [
                 ("config", DirState::Ok),
                 ("data", DirState::Ok),
@@ -369,6 +397,8 @@ Capabilities:
 
 Permissions (of this process):
   accessibility     missing
+  microphone        granted
+  launch_at_login   missing
 
 Directories:
   config            ok
@@ -425,7 +455,11 @@ Directories:
                     "caret_position": "available",
                     "app_activation": "available",
                 },
-                "permissions": { "accessibility": "missing" },
+                "permissions": {
+                    "accessibility": "missing",
+                    "microphone": "granted",
+                    "launch_at_login": "missing",
+                },
                 "directories": {
                     "config": "ok",
                     "data": "ok",
@@ -490,7 +524,7 @@ Directories:
         let mut facts = fixed();
         facts.debug = true;
         facts.app = AppState::Running;
-        facts.accessibility = Permission::NotNeeded;
+        facts.permissions[0].1 = Permission::NotNeeded;
         let text = text(&facts);
         assert!(text.starts_with("Toolcrab 1.2.3 (debug)\n"), "{text}");
         assert!(text.contains("\nApp: running\n"), "{text}");
@@ -499,6 +533,73 @@ Directories:
             "{text}"
         );
         assert_eq!(json(&facts)["profile"], "debug");
+    }
+
+    #[test]
+    fn the_permissions_are_those_the_os_asks_for_in_the_text_and_the_json() {
+        let read = |need| match need {
+            Need::Accessibility => Permission::Granted,
+            Need::Microphone => Permission::NotNeeded,
+            Need::LaunchAtLogin => Permission::Missing { can_request: true },
+        };
+        for (os, rows) in [
+            (
+                "macos",
+                &[
+                    ("accessibility", "granted"),
+                    ("microphone", "not applicable"),
+                    ("launch_at_login", "missing"),
+                ][..],
+            ),
+            (
+                "windows",
+                &[
+                    ("microphone", "not applicable"),
+                    ("launch_at_login", "missing"),
+                ],
+            ),
+            (
+                "linux",
+                &[("accessibility", "granted"), ("launch_at_login", "missing")],
+            ),
+            ("freebsd", &[]),
+        ] {
+            let mut facts = fixed();
+            facts.permissions = permission_states(os, read);
+            let lines: String = rows
+                .iter()
+                .map(|(name, word)| format!("  {name:<17} {word}\n"))
+                .collect();
+            assert!(
+                text(&facts).contains(&format!(
+                    "\nPermissions (of this process):\n{lines}\nDirectories:"
+                )),
+                "{os}: {}",
+                text(&facts)
+            );
+            let want: Map<String, Value> = rows
+                .iter()
+                .map(|(name, word)| (name.to_string(), json!(word)))
+                .collect();
+            assert_eq!(json(&facts)["permissions"], Value::Object(want), "{os}");
+        }
+    }
+
+    #[test]
+    fn start_at_login_reads_as_a_permission_only_while_the_system_keeps_it_off() {
+        use crate::login_item::item_permission;
+        assert_eq!(
+            item_permission(Some(LoginItem::On { stale: false })),
+            Permission::Granted
+        );
+        assert!(item_permission(Some(LoginItem::OffBySystem)).is_missing());
+        for not_asked in [Some(LoginItem::Off), None] {
+            assert_eq!(
+                item_permission(not_asked),
+                Permission::NotNeeded,
+                "{not_asked:?}"
+            );
+        }
     }
 
     #[test]

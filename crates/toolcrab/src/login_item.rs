@@ -196,7 +196,15 @@ pub fn permission() -> Permission {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .clone();
-    permission_of(status.as_ref(), cfg!(not(target_os = "macos")))
+    permission_of(status.as_ref(), CAN_SWITCH_ON)
+}
+
+/// Toolcrab may switch an entry the system switched off back on (not on macOS).
+const CAN_SWITCH_ON: bool = cfg!(not(target_os = "macos"));
+
+/// `item` (`None`: it could not be read) as a permission, as `permission` reads it in the app.
+pub fn item_permission(item: Option<LoginItem>) -> Permission {
+    permission_of(item.map(Status::Item).as_ref(), CAN_SWITCH_ON)
 }
 
 fn permission_of(status: Option<&Status>, can_switch_on: bool) -> Permission {
