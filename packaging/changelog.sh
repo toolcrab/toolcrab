@@ -1,7 +1,9 @@
 #!/bin/bash
 # Prints the release notes of one version: the body of its "## [<version>] - <date>" section
-# of CHANGELOG.md, without the heading and without blank lines around it. Fails when the
-# section is missing or empty, so a tag without notes stops the release.
+# of CHANGELOG.md, without the heading and without blank lines around it, then a footer that
+# links how to verify a download and the code signing policy (SignPath Foundation asks for the
+# words "Code signing policy" on the release page). Fails when the section is missing or empty,
+# so a tag without notes stops the release.
 #
 #   packaging/changelog.sh 0.1.0-beta.1
 #   CHANGELOG=other.md packaging/changelog.sh 0.1.0   read another file (for tests)
@@ -33,4 +35,7 @@ body=$(awk -v head="## [$version]" '
 }
 
 [[ -n "$body" ]] || { echo "the section of $version in $file is empty: write its release notes" >&2; exit 1; }
-printf '%s\n' "$body"
+policy=https://github.com/toolcrab/toolcrab/blob/main/CODE_SIGNING.md
+printf '%s\n\n%s\n\n%s\n' "$body" \
+    "To check a download, see [How to verify a download]($policy#how-to-verify-a-download)." \
+    "[Code signing policy]($policy)"

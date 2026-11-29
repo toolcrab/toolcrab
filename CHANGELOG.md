@@ -5,6 +5,34 @@ What changed in each version of Toolcrab, newest first. The format follows
 [Semantic Versioning](https://semver.org/). A version with a suffix such as `-beta.1` is a
 pre-release.
 
+## [0.1.0-beta.2] - 2026-11-29
+
+Known limits:
+
+- Updates are not signed with a project key yet; a download is checked against the release's
+  `SHA256SUMS` only.
+- 0.1.0-beta.1 has no updater: update a copy of 0.1.0-beta.1 by hand once, from the releases
+  page. From this version on, Toolcrab updates itself.
+
+### Added
+
+- In-app update. Toolcrab looks for a new version from time to time and when you ask. The
+  Windows installer and the AppImage update in place; the `.deb` and macOS open the download
+  page. Settings → About shows the state, the release notes and the buttons, with "Later" and
+  "Skip this version", and the settings to check less often or not at all.
+- Error reports. When Toolcrab hits an error, it keeps a report on your computer. Settings →
+  About shows it, and "Report on GitHub" opens a prefilled issue page that you read before you
+  submit it; nothing is sent automatically. `toolcrab report` does the same from the terminal.
+- `update.*` commands for the terminal and for AI agents. Agents may read the status and ask
+  for a check; installing, skipping and the `[update]` settings are only yours to change.
+- A code signing policy (`CODE_SIGNING.md`): what is signed, by whom, what Toolcrab connects
+  to, and how to verify a download.
+
+### Changed
+
+- A shorter README; the settings are described in `docs/configuration.md` and the commands in
+  `docs/cli.md`.
+
 ## [0.1.0-beta.1] - 2026-11-29
 
 The first public pre-release. Known limits:

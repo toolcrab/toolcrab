@@ -2,8 +2,8 @@
 # ARM64 (per-user Inno Setup installers), Linux x86_64 and aarch64 (.deb and AppImage). The
 # packaging itself is in packaging/, one script per format that also runs locally.
 #
-# A pushed tag v<version> must match the workspace version and have a section in CHANGELOG.md
-# (checked before any build); its packages and SHA256SUMS go to a draft GitHub Release whose
+# A pushed tag v<version> must be on main, match the workspace version and have a section in
+# CHANGELOG.md (checked before any build); its packages and SHA256SUMS go to a draft GitHub Release whose
 # text is that section. A pull request that changes the packaging, or a manual run, only
 # uploads the packages as workflow artifacts.
 #
@@ -44,6 +44,17 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, so a tag can be checked against main.
+          fetch-depth: 0
+
+      - name: A release tag must be on main
+        if: github.ref_type == 'tag'
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "the tag $GITHUB_REF_NAME ($GITHUB_SHA) is not on main: merge it to main first, then tag a commit of main" >&2
+            exit 1
+          }
 
       - name: Read the version; a tag must be v<version>
         id: version
