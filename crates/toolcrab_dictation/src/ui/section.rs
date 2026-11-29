@@ -1077,42 +1077,53 @@ impl DictationSection {
                 };
                 slot.child(Icon::from(icon).xsmall().text_color(muted))
             });
+        let meta = h_flex()
+            .gap_1()
+            .min_w_0()
+            .overflow_hidden()
+            .items_center()
+            .text_size(px(tokens::TEXT_SMALL))
+            .child(chevron)
+            .child(div().flex_none().text_color(muted).child(row.meta.clone()))
+            .when(row.edited, |line| {
+                line.child(div().flex_none().text_color(muted).child("·"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(muted)
+                            .child(t!("dictation.section.edited")),
+                    )
+            })
+            .when_some(status, |line, status| {
+                line.child(div().flex_none().text_color(muted).child("·"))
+                    .child(status)
+            })
+            .children(chips);
+        let toggle = || {
+            let id = id.to_string();
+            cx.listener(move |view: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                view.click_text(&id, cx)
+            })
+        };
+        // An open row's controls and time line go under the buttons on the right, across the
+        // whole row, so the player and the learned lines get its full width.
+        let (meta_inside, meta_below) = if open {
+            (None, Some(meta))
+        } else {
+            (Some(meta), None)
+        };
         let body = v_flex()
             .id(element("body"))
             .flex_1()
             .min_w_0()
             .gap_0p5()
             .children(text)
-            .children(controls)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .items_center()
-                    .text_size(px(tokens::TEXT_SMALL))
-                    .child(chevron)
-                    .child(div().flex_none().text_color(muted).child(row.meta.clone()))
-                    .when(row.edited, |line| {
-                        line.child(div().flex_none().text_color(muted).child("·"))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(muted)
-                                    .child(t!("dictation.section.edited")),
-                            )
-                    })
-                    .when_some(status, |line, status| {
-                        line.child(div().flex_none().text_color(muted).child("·"))
-                            .child(status)
-                    })
-                    .children(chips),
-            )
-            .when(expandable, |body| {
-                let id = id.to_string();
-                body.cursor_pointer()
-                    .on_click(cx.listener(move |view, _, _, cx| view.click_text(&id, cx)))
-            });
+            .children(meta_inside)
+            .when(expandable, |body| body.cursor_pointer().on_click(toggle()));
+        let meta_below = meta_below.map(|meta| {
+            meta.id(element("meta"))
+                .when(expandable, |meta| meta.cursor_pointer().on_click(toggle()))
+        });
         let retry = row.can_retry.then(|| {
             let id = id.to_string();
             Button::new(element("retry"))
@@ -1147,10 +1158,7 @@ impl DictationSection {
             .on_click(move |_, _, cx| dispatch_on(from, COPY, &copy_id, cx));
         let group = element("row");
         let tagging = self.tagging.as_deref() == Some(id);
-        h_flex()
-            .group(group.clone())
-            .px_2()
-            .py_1()
+        let line = h_flex()
             .gap(px(tokens::GAP))
             .map(|line| {
                 if tagging || open {
@@ -1159,18 +1167,26 @@ impl DictationSection {
                     line.items_center()
                 }
             })
-            .rounded(px(tokens::RADIUS_CONTROL))
-            .hover(|row| row.bg(theme.muted.opacity(0.5)))
             .child(body)
             .children(retry)
             .child(
                 div()
                     .when(!tagging, |plus| plus.opacity(0.0))
-                    .group_hover(group, |plus| plus.opacity(1.0))
+                    .group_hover(group.clone(), |plus| plus.opacity(1.0))
                     .child(self.tag_popover(id, cx)),
             )
             .child(more)
-            .child(copy)
+            .child(copy);
+        v_flex()
+            .group(group)
+            .px_2()
+            .py_1()
+            .gap_0p5()
+            .rounded(px(tokens::RADIUS_CONTROL))
+            .hover(|row| row.bg(theme.muted.opacity(0.5)))
+            .child(line)
+            .children(controls)
+            .children(meta_below)
             .into_any_element()
     }
 
@@ -1260,7 +1276,7 @@ impl DictationSection {
                     .id(element("seek"))
                     .relative()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(SEEK_MIN_WIDTH))
                     .h(px(logic::OPEN_CONTROLS_HEIGHT))
                     .flex()
                     .items_center()
@@ -1289,13 +1305,15 @@ impl DictationSection {
                     });
                 let time = div()
                     .flex_none()
+                    .whitespace_nowrap()
                     .text_size(px(tokens::TEXT_SMALL))
                     .text_color(theme.muted_foreground)
                     .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
                     .child(logic::play_time(at_ms, duration_ms));
+                // No `min_w_0`: the player never shrinks under Play, the shortest bar and the
+                // time, so the buttons wrap to a line of their own instead of covering the time.
                 h_flex()
                     .flex_1()
-                    .min_w_0()
                     .gap_1()
                     .items_center()
                     .child(button)
@@ -1324,14 +1342,23 @@ impl DictationSection {
                 .label(t!("dictation.panel.continue"))
                 .on_click(move |_, _, cx| dispatch_on(from, REVIEW_CONTINUE, &id, cx))
         });
+        let buttons = (edit.is_some() || go_on.is_some()).then(|| {
+            h_flex()
+                .flex_none()
+                .ml_auto()
+                .gap_1()
+                .items_center()
+                .children(edit)
+                .children(go_on)
+        });
         let mut controls = v_flex().gap_0p5().child(
             h_flex()
-                .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                .flex_wrap()
+                .min_h(px(logic::OPEN_CONTROLS_HEIGHT))
                 .gap_1()
                 .items_center()
                 .child(player_part)
-                .children(edit)
-                .children(go_on),
+                .children(buttons),
         );
         let mut answer = None;
         if let Some(row_actions) = row_actions {
@@ -1393,14 +1420,13 @@ impl DictationSection {
             );
             controls = controls.child(
                 h_flex()
-                    .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                    .min_h(px(logic::OPEN_CONTROLS_HEIGHT))
                     .gap_1()
                     .items_center()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_size(px(tokens::TEXT_SMALL))
                             .child(text),
                     )
@@ -1430,14 +1456,13 @@ impl DictationSection {
             let heard = pair.heard;
             controls = controls.child(
                 h_flex()
-                    .h(px(logic::OPEN_CONTROLS_HEIGHT))
+                    .min_h(px(logic::OPEN_CONTROLS_HEIGHT))
                     .gap_1()
                     .items_center()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_size(px(tokens::TEXT_SMALL))
                             .child(text),
                     )
@@ -2103,6 +2128,8 @@ const LIST_MAX_HEIGHT: f32 = 180.0;
 /// The room before a row's time for its open / closed chevron, kept on a row without words so
 /// the times line up.
 const CHEVRON_WIDTH: f32 = 12.0;
+/// The shortest the seek bar gets beside Edit and Continue before they wrap under the player.
+const SEEK_MIN_WIDTH: f32 = 40.0;
 
 impl Render for DictationSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
