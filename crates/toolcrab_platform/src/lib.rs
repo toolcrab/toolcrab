@@ -655,6 +655,17 @@ pub fn request_accessibility() -> bool {
     false
 }
 
+/// Shows the system's microphone prompt where it can (macOS, while not answered) and never a
+/// settings pane: for a start that did not come from a click on a permission control, such as
+/// the dictation hotkey. Returns whether access is granted now.
+pub fn prompt_microphone() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::request_microphone() == Answer::Granted;
+
+    #[cfg(not(target_os = "macos"))]
+    !microphone().is_missing()
+}
+
 /// What the system did when a permission was asked for.
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 // Windows shows no prompt, so it never answers `Prompted`.

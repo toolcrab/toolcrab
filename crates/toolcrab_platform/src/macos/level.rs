@@ -86,12 +86,14 @@ pub(crate) fn request_microphone() -> Answer {
     request_answer(start)
 }
 
-/// What a request does at `start`: only "not determined, not asked yet" shows the prompt.
+/// What a request does at `start`: only "not determined, not asked yet" shows the prompt. A
+/// prompt shown earlier and not answered is usually still up, so nothing opens over it (the
+/// Microphone pane does not list an app before its answer either).
 fn request_answer(start: MicStart) -> Answer {
     match start {
         MicStart::Start => Answer::Granted,
-        MicStart::Ask => Answer::Prompted,
-        MicStart::Wait | MicStart::Refuse => Answer::NoPrompt,
+        MicStart::Ask | MicStart::Wait => Answer::Prompted,
+        MicStart::Refuse => Answer::NoPrompt,
     }
 }
 
@@ -364,7 +366,11 @@ mod tests {
     fn a_request_prompts_only_while_undetermined_and_not_asked_yet() {
         let answer = |status, asked| request_answer(mic_start(status, asked));
         assert_eq!(answer(0, false), Answer::Prompted, "not determined");
-        assert_eq!(answer(0, true), Answer::NoPrompt, "the prompt was used");
+        assert_eq!(
+            answer(0, true),
+            Answer::Prompted,
+            "the prompt is up: no pane over it"
+        );
         for asked in [false, true] {
             assert_eq!(answer(3, asked), Answer::Granted, "authorized");
             assert_eq!(answer(2, asked), Answer::NoPrompt, "denied");

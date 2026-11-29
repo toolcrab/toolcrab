@@ -563,7 +563,7 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
 pub struct DictationFeature {
     shared: Arc<Shared>,
     notifier: Notifier,
-    /// The microphone permission and the request of the system's prompt.
+    /// The microphone permission and the request of the system's prompt (never a pane).
     permission: fn() -> Permission,
     request: fn() -> bool,
     /// Builds the service's parts at each start.
@@ -576,7 +576,7 @@ impl Default for DictationFeature {
             shared: Arc::default(),
             notifier: Notifier::default(),
             permission: toolcrab_platform::microphone,
-            request: toolcrab_platform::request_microphone,
+            request: toolcrab_platform::prompt_microphone,
             deps: Box::new(system_deps),
         }
     }
