@@ -5,7 +5,7 @@
 use anyhow::anyhow;
 
 use crate::hotkey::{Hotkey, Key, Modifiers};
-use crate::{ModifierKey, TapInput};
+use crate::{KeySide, ModifierKey, TapInput};
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -60,19 +60,27 @@ pub fn virtual_key(key: Key) -> Option<u16> {
         Key::Function(n @ 1..=24) => Some(VK_F1 + u16::from(n - 1)),
         Key::Space => Some(VK_SPACE),
         Key::Escape => Some(VK_ESCAPE),
-        Key::Letter(_) | Key::Digit(_) | Key::Function(_) | Key::Twice(_) => None,
+        Key::Letter(_) | Key::Digit(_) | Key::Function(_) | Key::Twice(..) => None,
     }
 }
 
 /// What a press or release (`up`) of virtual key `key` is to a double-tap watch: a modifier's
-/// left, right and unsided codes are one key; another key counts only when pressed (`None`
-/// for its release).
+/// left or right key, or the modifier without a side for its unsided code; another key counts
+/// only when pressed (`None` for its release).
 pub fn tap_input(key: u16, up: bool) -> Option<TapInput> {
+    let (left, right) = (Some(KeySide::Left), Some(KeySide::Right));
     let modifier = match key {
-        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => ModifierKey::Shift,
-        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => ModifierKey::Control,
-        VK_MENU | VK_LMENU | VK_RMENU => ModifierKey::Option,
-        VK_LWIN | VK_RWIN => ModifierKey::Command,
+        VK_SHIFT => (ModifierKey::Shift, None),
+        VK_LSHIFT => (ModifierKey::Shift, left),
+        VK_RSHIFT => (ModifierKey::Shift, right),
+        VK_CONTROL => (ModifierKey::Control, None),
+        VK_LCONTROL => (ModifierKey::Control, left),
+        VK_RCONTROL => (ModifierKey::Control, right),
+        VK_MENU => (ModifierKey::Option, None),
+        VK_LMENU => (ModifierKey::Option, left),
+        VK_RMENU => (ModifierKey::Option, right),
+        VK_LWIN => (ModifierKey::Command, left),
+        VK_RWIN => (ModifierKey::Command, right),
         _ => return (!up).then_some(TapInput::Other),
     };
     Some(if up {
@@ -271,17 +279,27 @@ mod tests {
     }
 
     #[test]
-    fn both_sides_of_a_modifier_are_one_key_and_other_keys_count_only_pressed() {
-        for (codes, modifier) in [
-            ([VK_SHIFT, VK_LSHIFT, VK_RSHIFT], ModifierKey::Shift),
-            ([VK_CONTROL, VK_LCONTROL, VK_RCONTROL], ModifierKey::Control),
-            ([VK_MENU, VK_LMENU, VK_RMENU], ModifierKey::Option),
-            ([VK_LWIN, VK_RWIN, VK_RWIN], ModifierKey::Command),
+    fn each_modifier_code_names_its_side_and_other_keys_count_only_pressed() {
+        let (left, right) = (Some(KeySide::Left), Some(KeySide::Right));
+        for (code, key) in [
+            (VK_SHIFT, (ModifierKey::Shift, None)),
+            (VK_LSHIFT, (ModifierKey::Shift, left)),
+            (VK_RSHIFT, (ModifierKey::Shift, right)),
+            (VK_CONTROL, (ModifierKey::Control, None)),
+            (VK_LCONTROL, (ModifierKey::Control, left)),
+            (VK_RCONTROL, (ModifierKey::Control, right)),
+            (VK_MENU, (ModifierKey::Option, None)),
+            (VK_LMENU, (ModifierKey::Option, left)),
+            (VK_RMENU, (ModifierKey::Option, right)),
+            (VK_LWIN, (ModifierKey::Command, left)),
+            (VK_RWIN, (ModifierKey::Command, right)),
         ] {
-            for code in codes {
-                assert_eq!(tap_input(code, false), Some(TapInput::Down(modifier)));
-                assert_eq!(tap_input(code, true), Some(TapInput::Up(modifier)));
-            }
+            assert_eq!(
+                tap_input(code, false),
+                Some(TapInput::Down(key)),
+                "{code:#x}"
+            );
+            assert_eq!(tap_input(code, true), Some(TapInput::Up(key)), "{code:#x}");
         }
         for code in [
             0x00, 0x0F, 0x13, 0x41, VK_SPACE, VK_F1, 0x5D, 0x9F, 0xA6, VK_MASK, 0xFF,
@@ -294,7 +312,8 @@ mod tests {
     #[test]
     fn a_key_without_a_windows_code_is_refused() {
         for key in [
-            Key::Twice(ModifierKey::Control),
+            Key::Twice(ModifierKey::Control, None),
+            Key::Twice(ModifierKey::Command, Some(KeySide::Right)),
             Key::Letter('A'),
             Key::Letter('ж'),
             Key::Letter('1'),

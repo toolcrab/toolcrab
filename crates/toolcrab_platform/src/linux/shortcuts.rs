@@ -28,7 +28,7 @@ pub fn preferred_trigger(hotkey: &Hotkey) -> Option<String> {
         Key::Function(number) => format!("F{number}"),
         Key::Space => "space".into(),
         Key::Escape => "Escape".into(),
-        Key::Twice(_) => return None,
+        Key::Twice(..) => return None,
     });
     Some(parts.join("+"))
 }
@@ -46,7 +46,7 @@ pub fn refuse_double_taps(
                 request.id == id
                     && request
                         .preferred
-                        .is_some_and(|hotkey| matches!(hotkey.key, Key::Twice(_)))
+                        .is_some_and(|hotkey| matches!(hotkey.key, Key::Twice(..)))
             });
             if twice && binding == HotkeyBinding::Unassigned {
                 let message = NO_DOUBLE_TAP.to_string();

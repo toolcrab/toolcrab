@@ -18,6 +18,14 @@ fn with(after: AfterStop, chain: &[&str]) -> DictationSettings {
     }
 }
 
+/// As `with`, with `send_preview` on.
+fn previewed(after: AfterStop, chain: &[&str]) -> DictationSettings {
+    DictationSettings {
+        send_preview: true,
+        ..with(after, chain)
+    }
+}
+
 /// How the second step of the `CLEAN_UP`, `SUMMARIZE` chain ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -200,7 +208,7 @@ fn review_runs_the_chain_on_the_open_review_and_delivers_nothing() {
 fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
     for outcome in OUTCOMES {
         let name = format!("auto-send-{outcome:?}");
-        let case = run(&name, with(AfterStop::PasteAndSend, &CHAIN), outcome);
+        let case = run(&name, previewed(AfterStop::PasteAndSend, &CHAIN), outcome);
         match outcome {
             Outcome::Done => {
                 let until_ms = case.now() + SEND_PREVIEW_MS;
@@ -246,7 +254,7 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
 fn a_hold_stops_the_countdown_and_a_paste_sends_at_once() {
     let case = run(
         "auto-hold",
-        with(AfterStop::PasteAndSend, &CHAIN),
+        previewed(AfterStop::PasteAndSend, &CHAIN),
         Outcome::Done,
     );
     let id = case.id.clone();
@@ -267,7 +275,7 @@ fn a_hold_stops_the_countdown_and_a_paste_sends_at_once() {
 
     let case = run(
         "auto-send-now",
-        with(AfterStop::PasteAndSend, &CHAIN),
+        previewed(AfterStop::PasteAndSend, &CHAIN),
         Outcome::Done,
     );
     case.tick(1);
@@ -290,13 +298,11 @@ fn a_hold_stops_the_countdown_and_a_paste_sends_at_once() {
 }
 
 #[test]
-fn without_the_preview_the_result_is_sent_at_once() {
-    let settings = DictationSettings {
-        send_preview: false,
-        ..with(AfterStop::PasteAndSend, &CHAIN)
-    };
+fn by_default_the_result_is_sent_at_once_with_no_countdown() {
+    let settings = with(AfterStop::PasteAndSend, &CHAIN);
+    assert!(!settings.send_preview, "the default");
     let case = run("auto-no-preview", settings, Outcome::Done);
-    assert_eq!(case.state(), None);
+    assert_eq!(case.state(), None, "no countdown");
     case.tick(PASTE_DELAY_MS);
     case.tick(SEND_DELAY_MS);
     assert_eq!(

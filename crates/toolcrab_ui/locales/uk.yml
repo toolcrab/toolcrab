@@ -300,6 +300,8 @@ settings:
     clear: "Очистити"
     suggestions: "Варіанти"
     twice: "двічі"
+    left_twice: "Лівий %{key} двічі"
+    right_twice: "Правий %{key} двічі"
     with_fn: "натискайте разом із Fn"
     fn_note: "Натискайте Fn + %{key}: типово F-клавіші працюють як медіаклавіші."
     needs_modifier:

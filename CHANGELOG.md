@@ -5,6 +5,21 @@ What changed in each version of Toolcrab, newest first. The format follows
 [Semantic Versioning](https://semver.org/). A version with a suffix such as `-beta.1` is a
 pre-release.
 
+## [Unreleased]
+
+### Added
+
+- A double-tap hotkey can name a side: `right_cmd+right_cmd` reacts to the right key only.
+  Recording a double tap in Settings keeps the side you pressed; on macOS the dictation
+  suggestions offer Right ⌘ twice.
+
+### Changed
+
+- Paste-and-send with text actions after stopping sends the text at once by default; the
+  two-second preview before sending is a setting (Show the text before sending).
+- A voice command is recognised when the speech model writes a word of it a little
+  differently, such as "stop recordings and send".
+
 ## [0.1.0-beta.2] - 2026-11-29
 
 ### Added

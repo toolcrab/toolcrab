@@ -368,7 +368,8 @@ fn hotkey_set(
 }
 
 /// The ids in `texts` whose combination an earlier one already has (parsed, so differently
-/// written texts of one combination clash); no text and a bad one clash with none.
+/// written texts of one combination clash; `Hotkey::overlaps`); no text and a bad one clash
+/// with none.
 fn duplicates(texts: &[(&'static str, String)]) -> Vec<&'static str> {
     let mut seen = Vec::new();
     let mut later = Vec::new();
@@ -376,7 +377,10 @@ fn duplicates(texts: &[(&'static str, String)]) -> Vec<&'static str> {
         let Ok(Some(hotkey)) = Hotkey::parse(text) else {
             continue;
         };
-        if seen.contains(&hotkey) {
+        if seen
+            .iter()
+            .any(|earlier: &Hotkey| earlier.overlaps(&hotkey))
+        {
             later.push(*id);
         } else {
             seen.push(hotkey);
@@ -664,6 +668,39 @@ mod tests {
         );
         assert!(requests[0].preferred.is_some());
         assert_eq!(requests[1].preferred, None, "the duplicate asks for no key");
+    }
+
+    #[test]
+    fn a_sided_double_tap_clashes_with_its_side_and_either_side_not_with_the_other_side() {
+        assert_eq!(
+            duplicates(&texts(&[
+                (ISLAND, "left_cmd+left_cmd"),
+                ("dictation", "right_cmd+right_cmd"),
+                ("clipboard", "right_command+right_cmd"),
+                (OPEN, "cmd+cmd"),
+            ])),
+            ["clipboard", OPEN],
+            "left and right differ; right again and either side clash"
+        );
+        assert_eq!(
+            duplicates(&texts(&[
+                (ISLAND, "opt+opt"),
+                ("dictation", "right_opt+right_opt"),
+                ("clipboard", "left_alt+left_alt"),
+            ])),
+            ["dictation", "clipboard"],
+            "either side first: both sides clash with it"
+        );
+        assert!(
+            duplicates(&texts(&[
+                (ISLAND, "right_cmd+right_cmd"),
+                ("dictation", "right_opt+right_opt"),
+                ("clipboard", "right_shift+right_shift"),
+                (OPEN, "ctrl+ctrl"),
+            ]))
+            .is_empty(),
+            "another modifier's right side"
+        );
     }
 
     #[test]

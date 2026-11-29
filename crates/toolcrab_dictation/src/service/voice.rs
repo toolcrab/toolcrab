@@ -341,8 +341,9 @@ pub struct Said<'a> {
 
 /// The command whose phrase, built in in any language, one of `own` or of `commands`, ends
 /// `text`, ignoring case, punctuation, spacing and the usual spelling variants (`normalize`);
-/// the phrase that covers the most text wins. `None` when no phrase ends the text, a phrase at
-/// its start or in its middle included.
+/// the phrase that covers the most text wins. When none ends it exactly, one whose words the
+/// text's last words are near (`said`). `None` when no phrase ends the text, a phrase at its
+/// start or in its middle included.
 pub fn command<'a>(
     text: &'a str,
     own: &[UserPhrase],
@@ -578,7 +579,8 @@ pub fn remove(own: &mut Vec<UserPhrase>, command: Command, phrase: &str) -> Opti
 /// `command` over `phrases`, each in `normalize` form. A phrase in a script written without
 /// spaces (Chinese, Japanese, Thai, …) ends the text when its letters end the text's letters,
 /// spaces ignored, unless a letter of a spaced script is glued right before it; any other
-/// phrase must end the text on whole words.
+/// phrase must end the text on whole words, equal or, when no phrase is, near (`near_words`):
+/// the fewest edits win, then the most words, and a tie of two meanings says nothing.
 fn said<'t, 'p>(
     text: &'t str,
     phrases: impl Iterator<Item = (Does<'t>, &'p str)>,
@@ -591,32 +593,94 @@ fn said<'t, 'p>(
         offsets.push(letters.len());
         letters.push_str(&unit.text);
     }
-    let (does, first) = phrases
-        .filter_map(|(does, phrase)| {
-            let first = if phrase.chars().any(unspaced) {
-                let phrase: String = phrase.split(' ').collect();
-                let cut = letters.len().checked_sub(phrase.len())?;
-                let i = offsets.binary_search(&cut).ok()?;
-                let bound = i == 0 || !units[i].glued || units[i - 1].unspaced;
-                (letters.ends_with(&phrase) && bound).then_some(i)?
-            } else {
-                let len = phrase.split(' ').count();
-                let tail = words.len().checked_sub(len)?;
-                let ends = words[tail..]
-                    .iter()
-                    .map(|w| w.1.as_str())
-                    .eq(phrase.split(' '));
-                ends.then(|| words[tail].0)?
+    let mut exact: Option<(Does<'t>, usize)> = None;
+    let mut near: Vec<(usize, usize, Does<'t>)> = Vec::new();
+    for (does, phrase) in phrases {
+        let (edits, first) = if phrase.chars().any(unspaced) {
+            let phrase: String = phrase.split(' ').collect();
+            let Some(cut) = letters.len().checked_sub(phrase.len()) else {
+                continue;
             };
-            Some((does, first))
-        })
-        .min_by_key(|&(_, first)| first)?;
+            let Ok(i) = offsets.binary_search(&cut) else {
+                continue;
+            };
+            let bound = i == 0 || !units[i].glued || units[i - 1].unspaced;
+            if !(letters.ends_with(&phrase) && bound) {
+                continue;
+            }
+            (0, i)
+        } else {
+            let wanted: Vec<&str> = phrase.split(' ').collect();
+            let Some(tail) = words.len().checked_sub(wanted.len()) else {
+                continue;
+            };
+            let got: Vec<&str> = words[tail..].iter().map(|w| w.1.as_str()).collect();
+            let Some(edits) = near_words(&got, &wanted) else {
+                continue;
+            };
+            (edits, words[tail].0)
+        };
+        if edits > 0 {
+            near.push((edits, first, does));
+        } else if exact.is_none_or(|(_, at)| first < at) {
+            exact = Some((does, first));
+        }
+    }
+    let (does, first) = match exact {
+        Some(found) => found,
+        None => {
+            let &(edits, first, does) = near.iter().min_by_key(|n| (n.0, n.1))?;
+            if near
+                .iter()
+                .any(|n| (n.0, n.1) == (edits, first) && n.2 != does)
+            {
+                return None;
+            }
+            (does, first)
+        }
+    };
     let (before, phrase) = split(text, &units, first);
     Some(Said {
         does,
         before,
         phrase,
     })
+}
+
+/// The most edits in all (`near_words`) at which a text's last words still say a phrase.
+const NEAR_EDITS: usize = 2;
+
+/// The edits between `tail`, a text's last words, and `phrase`, both in `normalize` form, when
+/// the tail says the phrase: `Some(0)` when they are equal; else, for a phrase of three words or
+/// more and as many words in the tail, the first and last words equal and each one between with
+/// the first letter of the phrase's word and at most 1 edit from a word of 5 to 8 letters, 2 from
+/// a longer one, none from a shorter one, and `NEAR_EDITS` in all. `None` when it does not.
+fn near_words(tail: &[&str], phrase: &[&str]) -> Option<usize> {
+    if tail.len() != phrase.len() {
+        return None;
+    }
+    if tail == phrase {
+        return Some(0);
+    }
+    if phrase.len() < 3 || tail[0] != phrase[0] || tail.last() != phrase.last() {
+        return None;
+    }
+    let mut edits = 0;
+    for (got, wanted) in tail.iter().zip(phrase) {
+        let got: Vec<char> = got.chars().collect();
+        let wanted: Vec<char> = wanted.chars().collect();
+        let allowed = match wanted.len() {
+            0..=4 => 0,
+            5..=8 => 1,
+            _ => 2,
+        };
+        let differ = edit_distance(&got, &wanted);
+        if differ > allowed || (differ > 0 && got.first() != wanted.first()) {
+            return None;
+        }
+        edits += differ;
+    }
+    (edits <= NEAR_EDITS).then_some(edits)
 }
 
 /// The words of `units`: each word's first unit and its letters.
@@ -1179,12 +1243,9 @@ mod tests {
             "new",
             "newline",
             "new lines",
-            "стоп записи",
             "anew line",
             "Это подстрока, новаястрока.",
             "новая подстрока",
-            "з нового рядкаа",
-            "neue Zeilen",
             "eine neue Zeile ist da",
         ] {
             assert_eq!(command(text), None, "{text:?}");
@@ -2022,5 +2083,293 @@ mod tests {
             Some(("Пишу отчёт", "закончить запись"))
         );
         assert_eq!(close_tail("Пишу звіт завтра.", "закінчити запис"), None);
+    }
+
+    #[test]
+    fn a_phrase_with_a_middle_word_written_a_little_differently_is_its_command() {
+        let said = command("Пишу отчёт. Закончить записи и отправить.").unwrap();
+        assert_eq!(cmd(said.does), Command::StopAndSend);
+        assert_eq!(said.before, "Пишу отчёт.");
+        assert_eq!(said.phrase, "Закончить записи и отправить.");
+        for (text, wanted) in [
+            ("закончить записи и вставить", Command::StopAndPaste),
+            ("Ну всё, стоп записи и отправить!", Command::StopAndSend),
+            ("закінчити записи і надіслати", Command::StopAndSend),
+            ("закінчити записи і вставити", Command::StopAndPaste),
+            ("Done. Stop recordings and send.", Command::StopAndSend),
+            ("Done, end recordinx and paste", Command::StopAndPaste),
+        ] {
+            assert_eq!(command(text).map(|s| cmd(s.does)), Some(wanted), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_middle_word_may_differ_by_its_length_and_the_phrase_by_two_edits_in_all() {
+        let does = |text| command(text).map(|s| cmd(s.does));
+        assert_eq!(
+            does("закінчити записи і надіслати"),
+            Some(Command::StopAndSend),
+            "5 letters, 1 edit"
+        );
+        assert_eq!(
+            does("закінчити запи і надіслати"),
+            Some(Command::StopAndSend),
+            "a letter less"
+        );
+        assert_eq!(
+            does("закінчити записів і надіслати"),
+            None,
+            "5 letters, 2 edits"
+        );
+        assert_eq!(
+            does("end recordinx and send"),
+            Some(Command::StopAndSend),
+            "9 letters, 1 edit"
+        );
+        assert_eq!(
+            does("end rekordink and send"),
+            Some(Command::StopAndSend),
+            "9 letters, 2 edits"
+        );
+        assert_eq!(does("end rekortink and send"), None, "9 letters, 3 edits");
+        assert_eq!(does("stop ant send"), None, "3 letters, 1 edit");
+        assert_eq!(
+            does("закончить напись и отправить"),
+            None,
+            "another first letter"
+        );
+        assert_eq!(does("закончить записи отправить"), None, "a word less");
+        assert_eq!(does("закончить записи и и отправить"), None, "a word more");
+        let mut own = Vec::new();
+        added(&mut own, Command::NewLine, "открой свою папку");
+        added(
+            &mut own,
+            Command::NewParagraph,
+            "открой зелёную прекрасную папку",
+        );
+        let does = |text| super::command(text, &own, &[]).map(|s| cmd(s.does));
+        assert_eq!(does("открой свои папку"), None, "4 letters, 1 edit");
+        assert_eq!(
+            does("открой зелёнуя прекрасню папку"),
+            Some(Command::NewParagraph),
+            "1 edit in two words"
+        );
+        assert_eq!(
+            does("открой зелёнуя прекрасня папку"),
+            None,
+            "3 edits in all"
+        );
+    }
+
+    #[test]
+    fn a_phrase_with_its_first_or_last_word_changed_is_no_command() {
+        for text in [
+            "закончит запись и отправить",
+            "закончиь записи и отправить",
+            "закончить записи и отправит",
+            "закончить запись и тправить",
+            "закончить записи и вставит",
+            "з нового рядкаа",
+            "с новой строчки",
+            "stop recording and sent",
+            "Stop recordings and sends",
+        ] {
+            assert_eq!(command(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_phrase_of_one_or_two_words_is_said_exactly_only() {
+        for text in [
+            "стоп записи",
+            "Ну всё, останови записи!",
+            "закончить записи",
+            "neue Zeilen",
+            "нова строка",
+            "новоя строка",
+            "stop recordinx",
+            "end rekordink",
+            "delete lasst",
+        ] {
+            assert_eq!(command(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_exact_phrase_wins_over_a_near_one_of_another_command() {
+        let mut own = Vec::new();
+        added(&mut own, Command::NewLine, "закончить записи и отправить");
+        let does = |text| super::command(text, &own, &[]).map(|s| (s.before, cmd(s.does)));
+        assert_eq!(
+            does("Итак, закончить записи и отправить"),
+            Some(("Итак", Command::NewLine))
+        );
+        assert_eq!(
+            does("Итак, закончить запись и отправить"),
+            Some(("Итак", Command::StopAndSend))
+        );
+        assert_eq!(
+            does("закончить записа и отправить"),
+            None,
+            "1 edit from both: a tie"
+        );
+        assert_eq!(
+            does("закончить записии и отправить"),
+            Some(("", Command::NewLine)),
+            "1 edit from the user's, too many from the built-in one"
+        );
+        assert_eq!(
+            does("закончить записи и вставить"),
+            Some(("", Command::StopAndPaste))
+        );
+    }
+
+    #[test]
+    fn near_phrases_of_two_meanings_at_one_distance_say_nothing() {
+        let mut commands = Vec::new();
+        made(
+            &mut commands,
+            &[],
+            "a",
+            &["открыть синюю папку"],
+            insert("A"),
+        )
+        .unwrap();
+        made(
+            &mut commands,
+            &[],
+            "b",
+            &["открыть синяя папку"],
+            insert("B"),
+        )
+        .unwrap();
+        let does = |text| super::command(text, &[], &commands).map(|s| s.does);
+        assert_eq!(does("открыть синюю папку"), Some(Does::Insert("A")));
+        assert_eq!(does("открыть синяя папку"), Some(Does::Insert("B")));
+        assert_eq!(does("открыть синяю папку"), None, "1 edit from both");
+        assert_eq!(
+            does("открыть синю папку"),
+            Some(Does::Insert("A")),
+            "1 edit from A, 2 from B"
+        );
+        let mut own = Vec::new();
+        added(&mut own, Command::NewLine, "открыть синяю папку");
+        let does = |text| super::command(text, &own, &commands).map(|s| s.does);
+        assert_eq!(
+            does("открыть синяю папку"),
+            Some(Does::Command(Command::NewLine))
+        );
+        assert_eq!(does("открыть синюя папку"), None, "1 edit from two");
+    }
+
+    #[test]
+    fn send_and_paste_are_never_taken_for_each_other() {
+        for (paste, send) in [
+            (
+                "закончить записи и вставить",
+                "закончить записи и отправить",
+            ),
+            (
+                "закінчити записи і вставити",
+                "закінчити записи і відправити",
+            ),
+            ("stop recordings and paste", "stop recordings and send"),
+            ("end recordinx and paste", "end recordinx and send"),
+        ] {
+            assert_eq!(
+                command(paste).map(|s| cmd(s.does)),
+                Some(Command::StopAndPaste)
+            );
+            assert_eq!(
+                command(send).map(|s| cmd(s.does)),
+                Some(Command::StopAndSend)
+            );
+        }
+    }
+
+    #[test]
+    fn a_near_phrase_before_more_words_or_in_a_single_word_or_unspaced_script_is_no_command() {
+        let mut own = Vec::new();
+        added(&mut own, Command::NewLine, "абракадабра");
+        for text in [
+            "закончить записи и отправить, а потом поедем",
+            "Закончить записи и отправить ему",
+            "а потом закончить записи и отправить ещё раз",
+            "stop recordings and send them",
+            "fermaregistrazioni",
+            "абракадабры",
+            "абракадабр",
+            "録音停上",
+            "次の列",
+            "เริ่มบรรทัดไหม",
+        ] {
+            assert_eq!(super::command(text, &own, &[]), None, "{text}");
+        }
+        assert!(super::command("абракадабра", &own, &[]).is_some());
+    }
+
+    #[test]
+    fn ordinary_speech_near_a_phrase_is_no_command() {
+        for text in [
+            "мы вчера закончили записи и отправили",
+            "Закончились записи.",
+            "надо закончить записку",
+            "нужна новая строчная буква",
+            "нові рядки",
+            "новые строки",
+            "мы закончили записи",
+            "мы закончили запись",
+            "ми закінчили запис",
+            "вони закінчили запис і відправили",
+            "я не встиг закінчити записи",
+            "нажми кнопку стоп записи",
+            "мы нашли новые абзацы",
+            "Вчера мы закончили запись и отправили её.",
+            "Она закончила запись и вставила ссылку",
+            "Мы закончили запись и вставили",
+            "ми закінчили запис і надіслали",
+            "вона закінчила запис і вставила",
+            "надо закончить запись и отправиться",
+            "надо закончить запись и отправила",
+            "треба закінчити запис і відправитись",
+            "they stopped recording",
+            "please start recording",
+            "the new lines",
+            "delete lasts",
+            "we listened to the end recordings",
+            "I want to stop recordings",
+            "a new paragraphs",
+            "we stopped recording and sent",
+            "They stopped recordings and pasted",
+            "I had to stop recording and sending",
+            "I had to stop recording and pasted",
+        ] {
+            assert_eq!(command(text), None, "{text}");
+        }
+        assert_eq!(
+            ends("Он не успел закончить запись."),
+            Some(("Он не успел", Command::Stop)),
+            "exact, as before"
+        );
+    }
+
+    #[test]
+    fn no_built_in_phrase_is_near_one_of_another_command() {
+        let lines = &table().lines;
+        let keys = &table().keys;
+        let mut near = Vec::new();
+        for (a, ka) in lines.iter().zip(keys) {
+            for (b, kb) in lines.iter().zip(keys) {
+                let (wa, wb): (Vec<&str>, Vec<&str>) =
+                    (ka.split(' ').collect(), kb.split(' ').collect());
+                if a.command != b.command
+                    && !ka.chars().any(unspaced)
+                    && near_words(&wa, &wb).is_some()
+                {
+                    near.push((a.lang, ka, b.lang, kb));
+                }
+            }
+        }
+        assert_eq!(near, [], "near phrases of two commands");
     }
 }

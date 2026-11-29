@@ -112,6 +112,13 @@ text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" 
 auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions)
 ```
 
+## Hotkeys
+
+A `hotkey` is modifiers and one key joined by `+`, in any order and case: `ctrl+opt+cmd+v`,
+`shift+f5`. One modifier named twice is a double tap of it, on either side: `opt+opt`.
+`left_` or `right_` before both names makes it that key's only: `right_cmd+right_cmd` reacts to
+the right Command key and not to the left one. Double taps work on macOS and Windows.
+
 ## Clipboard passwords
 
 A copy that looks like a password, a token or a private key (also inside longer text, such as

@@ -180,7 +180,10 @@ fn a_stop_with_an_action_runs_it_after_the_automatic_ones_once_and_ends_as_it_sa
     for set in [AfterStop::Paste, AfterStop::Review] {
         for ending in Ending::ALL {
             let name = format!("own-stop-{}-{}", set.as_config(), ending.key());
-            let settings = with(set, &[CLEAN_UP]);
+            let settings = DictationSettings {
+                send_preview: true,
+                ..with(set, &[CLEAN_UP])
+            };
             let (rig, handle) = started(&name, settings.clone(), RewriterState::Ready);
             lock(&rig.rewrite.answers).push_back(Answer::text("Step one."));
             lock(&rig.rewrite.answers).push_back(Answer::text("Step two."));
@@ -734,9 +737,13 @@ fn a_built_in_stop_and_paste_or_send_ends_as_it_says_whatever_after_stop_says() 
 
 #[test]
 fn without_a_paste_target_a_built_in_stop_and_paste_or_send_stays_in_review_as_an_own_one() {
-    for (i, said) in [" Stop and paste.", " Stop recording and send."]
-        .into_iter()
-        .enumerate()
+    for (i, said) in [
+        " Stop and paste.",
+        " Stop recording and send.",
+        " Stop recordings and send.",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let name = format!("built-in-stop-home-{i}");
         let settings = with(AfterStop::Paste, &[]);

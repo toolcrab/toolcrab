@@ -53,7 +53,7 @@ pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
-pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput};
+pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
 pub use geometry::{
     Caret, CaretSide, Display, DisplayId, LocalRect, MAX_CARET_HEIGHT, MAX_FIELD_HEIGHT,
     bottom_centre, caret_clearance, caret_known, caret_side, click_anchor, display_holding,
@@ -61,7 +61,8 @@ pub use geometry::{
 };
 pub use hotkey::{
     Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeyTaken, Hotkeys, HotkeysState,
-    HotkeysStatus, Key, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one, pick_key_code,
+    HotkeysStatus, Key, KeySide, ModifierKey, Modifiers, bind_each, hotkeys_one_by_one,
+    pick_key_code,
 };
 #[cfg(target_os = "windows")]
 pub use launch::no_console_window;
@@ -434,6 +435,12 @@ pub fn register_hotkeys(
 /// Whether `grab_escape` can take Escape here: on macOS and Windows. Not on Linux, where
 /// system-wide keys go through the desktop's portal, which asks the user for each one.
 pub fn escape_grab_offered() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// Whether a double tap of a modifier (`Key::Twice`) can be a hotkey here: on macOS and
+/// Windows. Not on Linux, whose desktop portal has no double taps.
+pub fn double_tap_offered() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 

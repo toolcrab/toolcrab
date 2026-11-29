@@ -371,7 +371,10 @@ fn a_running_action_or_a_send_countdown_refuses_a_continuation() {
         end: Ok("Slow.".into()),
     });
     lock(&rig.rewrite.answers).push_back(Answer::text("Sent soon."));
-    let settings = with(AfterStop::PasteAndSend, &[CLEAN_UP]);
+    let settings = DictationSettings {
+        send_preview: true,
+        ..with(AfterStop::PasteAndSend, &[CLEAN_UP])
+    };
     let handle = rig.start_with(settings.clone());
     let id = rig.dictate(&handle, &one(1));
     wait_for("the action", || handle.snapshot().action.is_some());

@@ -1,7 +1,9 @@
 //! Double-tap hotkeys (`Key::Twice`) from AppKit's `flagsChanged` events: other apps' through
 //! a global monitor, ours through a local one, both on the main thread. A key typed between the
 //! taps is seen through the event source's time of the last key press, which needs no
-//! permission (a global key-down monitor would need Accessibility).
+//! permission (a global key-down monitor would need Accessibility). Which of a modifier's two
+//! keys is held comes from the flags' device bits: a `flagsChanged`'s key code names the key
+//! that changed, not whether it went down while the other one is held.
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -18,7 +20,7 @@ use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 use objc2_foundation::NSProcessInfo;
 
 use super::overlay::key_held;
-use crate::{DoubleTap, HotkeyRegistration, ModifierKey, TapInput};
+use crate::{DoubleTap, HotkeyRegistration, KeySide, ModifierKey, TapInput, TapKey};
 
 struct Feed {
     tap: DoubleTap,
@@ -45,14 +47,16 @@ impl Drop for TapWatch {
     }
 }
 
-/// Calls `on_press` on each double tap of `key` until the result is dropped. Main thread.
+/// Calls `on_press` on each double tap of `key`'s `side` (`None`: either) until the result is
+/// dropped. Main thread.
 pub(crate) fn watch_double_tap(
     key: ModifierKey,
+    side: Option<KeySide>,
     on_press: Box<dyn Fn()>,
 ) -> Result<Box<dyn HotkeyRegistration>> {
     MainThreadMarker::new().context("double taps are watched from the main thread")?;
     let now = NSProcessInfo::processInfo().systemUptime();
-    let mut tap = DoubleTap::new(key);
+    let mut tap = DoubleTap::new(key, side);
     tap.feed_held(&held(NSEvent::modifierFlags_class()), uptime(now));
     let feed = Rc::new(RefCell::new(Feed { tap, last: now }));
     let report = move |event: NonNull<NSEvent>| {
@@ -96,19 +100,110 @@ fn changed(feed: &mut Feed, at: f64, flags: NSEventModifierFlags) -> bool {
     feed.tap.feed_held(&held(flags), uptime(at))
 }
 
-fn held(flags: NSEventModifierFlags) -> Vec<ModifierKey> {
-    [
+/// The device bits (`NX_DEVICE…KEYMASK`) of each modifier's left and right key; Fn has none.
+const SIDE_BITS: [(ModifierKey, usize, usize); 4] = [
+    (ModifierKey::Control, 0x0001, 0x2000),
+    (ModifierKey::Shift, 0x0002, 0x0004),
+    (ModifierKey::Command, 0x0008, 0x0010),
+    (ModifierKey::Option, 0x0020, 0x0040),
+];
+
+/// The modifier keys `flags` hold: each held modifier's keys its device bits name, or the
+/// modifier without a side when they name none.
+fn held(flags: NSEventModifierFlags) -> Vec<TapKey> {
+    let mut keys = Vec::new();
+    for key in [
         ModifierKey::Option,
         ModifierKey::Control,
         ModifierKey::Command,
         ModifierKey::Shift,
         ModifierKey::Fn,
-    ]
-    .into_iter()
-    .filter(|key| key_held(*key, flags))
-    .collect()
+    ] {
+        if !key_held(key, flags) {
+            continue;
+        }
+        let before = keys.len();
+        if let Some(&(_, left, right)) = SIDE_BITS.iter().find(|(sided, ..)| *sided == key) {
+            for (bit, side) in [(left, KeySide::Left), (right, KeySide::Right)] {
+                if flags.bits() & bit != 0 {
+                    keys.push((key, Some(side)));
+                }
+            }
+        }
+        if keys.len() == before {
+            keys.push((key, None));
+        }
+    }
+    keys
 }
 
 fn uptime(seconds: f64) -> Duration {
     Duration::try_from_secs_f64(seconds).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use KeySide::{Left, Right};
+    use ModifierKey::{Command, Control, Fn, Option as Opt, Shift};
+
+    fn flags(bits: usize) -> NSEventModifierFlags {
+        NSEventModifierFlags::from_bits_retain(bits as _)
+    }
+
+    const SHIFT: usize = 1 << 17;
+    const CONTROL: usize = 1 << 18;
+    const OPTION: usize = 1 << 19;
+    const COMMAND: usize = 1 << 20;
+    const FUNCTION: usize = 1 << 23;
+
+    #[test]
+    fn the_flag_names_match_appkit() {
+        assert_eq!(flags(SHIFT), NSEventModifierFlags::Shift);
+        assert_eq!(flags(CONTROL), NSEventModifierFlags::Control);
+        assert_eq!(flags(OPTION), NSEventModifierFlags::Option);
+        assert_eq!(flags(COMMAND), NSEventModifierFlags::Command);
+        assert_eq!(flags(FUNCTION), NSEventModifierFlags::Function);
+    }
+
+    #[test]
+    fn each_device_bit_names_its_key_and_side() {
+        for (bits, want) in [
+            (CONTROL | 0x0001, (Control, Some(Left))),
+            (CONTROL | 0x2000, (Control, Some(Right))),
+            (SHIFT | 0x0002, (Shift, Some(Left))),
+            (SHIFT | 0x0004, (Shift, Some(Right))),
+            (COMMAND | 0x0008, (Command, Some(Left))),
+            (COMMAND | 0x0010, (Command, Some(Right))),
+            (OPTION | 0x0020, (Opt, Some(Left))),
+            (OPTION | 0x0040, (Opt, Some(Right))),
+        ] {
+            assert_eq!(held(flags(bits)), [want], "{bits:#x}");
+        }
+    }
+
+    #[test]
+    fn both_sides_no_side_fn_and_stray_bits() {
+        assert_eq!(
+            held(flags(COMMAND | 0x0008 | 0x0010)),
+            [(Command, Some(Left)), (Command, Some(Right))]
+        );
+        assert_eq!(held(flags(COMMAND)), [(Command, None)], "no device bit");
+        assert_eq!(held(flags(FUNCTION)), [(Fn, None)]);
+        assert_eq!(held(flags(0)), []);
+        assert_eq!(
+            held(flags(0x0010 | 0x0002)),
+            [],
+            "a device bit without its modifier's flag holds nothing"
+        );
+        assert_eq!(
+            held(flags(OPTION | CONTROL | 0x0040 | 0x0001)),
+            [(Opt, Some(Right)), (Control, Some(Left))]
+        );
+        assert_eq!(
+            held(flags(SHIFT | COMMAND | 0x0004)),
+            [(Command, None), (Shift, Some(Right))],
+            "each modifier on its own bits"
+        );
+    }
 }

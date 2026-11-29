@@ -117,7 +117,7 @@ impl Default for DictationSettings {
             text_model: DEFAULT_TEXT_MODEL.id().into(),
             text_model_keep: Keep::default().as_config().into(),
             auto_actions: Vec::new(),
-            send_preview: true,
+            send_preview: false,
             saved_note_seconds: DEFAULT_SAVED_NOTE_SECONDS,
         }
     }
@@ -382,9 +382,10 @@ pub fn settings() -> Vec<SettingSpec> {
             "Show the text before sending",
             Kind::Bool,
             json!(defaults.send_preview),
-            "With after_stop = paste_and_send and text actions after stopping, the panel shows \
-             the result for two seconds before it is pasted and sent; it can be held or sent at \
-             once. Off: sent at once.",
+            "When text actions after stopping ran and the stop pastes and sends (after_stop = \
+             paste_and_send, or a stop with the ending paste_and_send), the panel shows the \
+             result for two seconds before it is pasted and sent; it can be held or sent at once. \
+             Off: sent at once.",
         ),
         spec(
             "saved_note_seconds",
@@ -2076,12 +2077,12 @@ mod tests {
             "apart from audio_days"
         );
         assert!(!section.copy && section.auto_paste);
-        assert!(section.auto_actions.is_empty() && section.send_preview);
+        assert!(section.auto_actions.is_empty() && !section.send_preview);
         settings.set_key(ID, "auto_actions", vec!["summarize", "clean_up"]);
-        settings.set_key(ID, "send_preview", false);
+        settings.set_key(ID, "send_preview", true);
         let chained = read(&settings).unwrap();
         assert_eq!(chained.auto_actions, ["summarize", "clean_up"], "in order");
-        assert!(!chained.send_preview);
+        assert!(chained.send_preview);
         assert_eq!(section.panel_place(), PanelPlace::BottomCentre, "not set");
         settings.set_key(ID, "panel_place", "caret");
         assert_eq!(read(&settings).unwrap().panel_place(), PanelPlace::Caret);

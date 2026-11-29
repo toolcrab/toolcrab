@@ -294,6 +294,8 @@ settings:
     clear: "Borrar"
     suggestions: "Sugerencias"
     twice: "dos veces"
+    left_twice: "%{key} izquierdo dos veces"
+    right_twice: "%{key} derecho dos veces"
     with_fn: "púlsala junto con Fn"
     fn_note: "Pulsa Fn + %{key}: de forma predeterminada, las teclas F funcionan como teclas multimedia."
     needs_modifier:

@@ -294,6 +294,8 @@ settings:
     clear: "Limpar"
     suggestions: "Sugestões"
     twice: "duas vezes"
+    left_twice: "%{key} esquerdo duas vezes"
+    right_twice: "%{key} direito duas vezes"
     with_fn: "pressione junto com Fn"
     fn_note: "Pressione Fn + %{key}: por padrão, as teclas F funcionam como teclas de mídia."
     needs_modifier:

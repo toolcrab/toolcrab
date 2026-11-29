@@ -707,7 +707,8 @@ fn keep_label(keep: Keep) -> String {
 }
 
 /// The text actions: the switches of those that run after Stop, "Show the text before sending"
-/// while it can matter (paste and send, some action switched on), and the list of the actions.
+/// while it can matter (some action switched on: any stop can end in paste and send, at least
+/// through `dictation.stop` with that ending), and the list of the actions.
 /// With the text model `Absent`, a line on top says to download it in the group above.
 fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> Group {
     let mut group = Group::new()
@@ -725,7 +726,7 @@ fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> G
     if rewriter == RewriterState::Absent {
         group.description = Some(Text::Key(key!("settings.dictation.text_actions_absent")));
     }
-    if current.after_stop() == AfterStop::PasteAndSend && !current.auto_actions.is_empty() {
+    if !current.auto_actions.is_empty() {
         group = group.row(
             Row::new(
                 Text::SettingLabel("dictation.send_preview"),
@@ -2011,17 +2012,18 @@ mod tests {
         }
     }
 
-    /// The group of the text actions with `after` and `auto` switched on, what the text model
-    /// `rewriter` is and `capabilities`: its description key and the setting or custom kind of
-    /// each row.
+    /// The group of the text actions with `after`, `voice` commands on or off and `auto`
+    /// switched on, what the text model `rewriter` is and `capabilities`: its description key and
+    /// the setting or custom kind of each row.
     fn text_action_rows(
-        after: AfterStop,
+        (after, voice): (AfterStop, bool),
         auto: &[&str],
         rewriter: RewriterState,
         capabilities: &Capabilities,
     ) -> (Option<&'static str>, Vec<String>) {
         let mut settings = Settings::default();
         settings.set_key(ID, "after_stop", after.as_config());
+        settings.set_key(ID, "voice_commands", voice);
         settings.set_key(ID, "auto_actions", auto.to_vec());
         let groups = page_groups(&settings, &Capabilities::ALL, &[], None, rewriter);
         let groups = toolcrab_ui::settings_page::offered(groups, capabilities);
@@ -2067,37 +2069,42 @@ mod tests {
         );
         let ready = RewriterState::Ready;
         let all = &Capabilities::ALL;
-        assert_eq!(
-            text_action_rows(AfterStop::PasteAndSend, &["clean_up"], ready, all),
-            (None, vec![auto.clone(), preview.clone(), list.clone()])
-        );
-        for (after, chosen) in [
-            (AfterStop::PasteAndSend, &[][..]),
-            (AfterStop::Paste, &["clean_up"][..]),
-            (AfterStop::Review, &["clean_up", "summarize"][..]),
-        ] {
-            assert_eq!(
-                text_action_rows(after, chosen, ready, all).1,
-                [auto.clone(), list.clone()],
-                "{after:?} {chosen:?}: no preview to stop"
-            );
-        }
         let without = Capabilities::ALL.with(
             Capability::SyntheticPaste,
             toolcrab_platform::Support::Absent,
         );
-        assert_eq!(
-            text_action_rows(AfterStop::PasteAndSend, &["clean_up"], ready, &without).1,
-            [auto, list],
-            "nothing is sent without the paste keys"
-        );
+        for after in AfterStop::ALL {
+            for voice in [false, true] {
+                let at = (after, voice);
+                assert_eq!(
+                    text_action_rows(at, &["clean_up"], ready, all),
+                    (None, vec![auto.clone(), preview.clone(), list.clone()]),
+                    "{at:?}: a stop with the ending paste_and_send sends after the action"
+                );
+                assert_eq!(
+                    text_action_rows(at, &["clean_up", "summarize"], ready, all).1,
+                    [auto.clone(), preview.clone(), list.clone()],
+                    "{at:?}: two actions"
+                );
+                assert_eq!(
+                    text_action_rows(at, &[], ready, all).1,
+                    [auto.clone(), list.clone()],
+                    "{at:?}: no action, no preview to stop"
+                );
+                assert_eq!(
+                    text_action_rows(at, &["clean_up"], ready, &without).1,
+                    [auto.clone(), list.clone()],
+                    "{at:?}: nothing is sent without the paste keys"
+                );
+            }
+        }
     }
 
     #[test]
     fn without_the_text_model_the_text_actions_say_so_and_stay() {
         let rows = |rewriter| {
             text_action_rows(
-                AfterStop::PasteAndSend,
+                (AfterStop::PasteAndSend, false),
                 &["clean_up"],
                 rewriter,
                 &Capabilities::ALL,

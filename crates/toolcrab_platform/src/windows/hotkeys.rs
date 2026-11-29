@@ -131,7 +131,7 @@ fn run(
     let mut taps: Vec<(DoubleTap, &'static str)> = Vec::new();
     let mut hook: Option<HHOOK> = None;
     let (registered, status) = bind_each(requests, |name, hotkey| {
-        if let Key::Twice(key) = hotkey.key {
+        if let Key::Twice(key, side) = hotkey.key {
             if hook.is_none() {
                 // SAFETY: `on_key` stays valid for the process; the hook runs on this thread,
                 // which pumps messages, and is removed below before the thread ends.
@@ -145,7 +145,7 @@ fn run(
                 };
                 hook = Some(installed.context("cannot watch the keyboard for a double tap")?);
             }
-            taps.push((DoubleTap::new(key), name));
+            taps.push((DoubleTap::new(key, side), name));
             return Ok(None);
         }
         let (modifiers, key) = keys::hotkey_code(hotkey)?;

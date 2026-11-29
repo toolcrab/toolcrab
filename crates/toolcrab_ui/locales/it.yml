@@ -294,6 +294,8 @@ settings:
     clear: "Cancella"
     suggestions: "Suggerimenti"
     twice: "due volte"
+    left_twice: "%{key} sinistro due volte"
+    right_twice: "%{key} destro due volte"
     with_fn: "da premere con Fn"
     fn_note: "Premi Fn + %{key}: per impostazione predefinita i tasti F funzionano come tasti multimediali."
     needs_modifier:
