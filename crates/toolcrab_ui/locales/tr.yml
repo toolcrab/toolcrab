@@ -747,7 +747,6 @@ capture:
 
 main_window:
   settings_title: "Toolcrab Ayarları"
-  version: "Sürüm %{version}"
   sidebar:
     tools: "Araçlar"
     settings: "Ayarlar"

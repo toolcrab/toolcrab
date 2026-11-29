@@ -733,15 +733,11 @@ fn app_header(cx: &App) -> AnyElement {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(version_text(env!("CARGO_PKG_VERSION"))),
+                        .truncate()
+                        .child(env!("CARGO_PKG_VERSION")),
                 ),
         )
         .into_any_element()
-}
-
-/// The sidebar header's version line.
-fn version_text(version: &str) -> String {
-    toolcrab_ui::t!("main_window.version", version = version)
 }
 
 /// The row pinned at the bottom of the sidebar, below a divider: one sidebar item.
@@ -1046,13 +1042,6 @@ mod tests {
     fn the_title_names_the_mode() {
         assert_eq!(title(Mode::Tools), "Toolcrab");
         assert_eq!(title(Mode::Settings), "Toolcrab Settings");
-    }
-
-    #[test]
-    fn the_version_line_carries_the_version_as_given() {
-        assert_eq!(version_text("1.2.3"), "Version 1.2.3");
-        assert_eq!(version_text("0.10.0-beta.1"), "Version 0.10.0-beta.1");
-        assert_eq!(version_text(""), "Version ", "nothing is made up");
     }
 
     #[test]

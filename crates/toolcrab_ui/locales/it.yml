@@ -764,7 +764,6 @@ capture:
 
 main_window:
   settings_title: Impostazioni di Toolcrab
-  version: Versione %{version}
   sidebar:
     tools: Strumenti
     settings: Impostazioni

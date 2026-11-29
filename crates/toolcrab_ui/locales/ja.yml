@@ -730,7 +730,6 @@ capture:
 
 main_window:
   settings_title: "Toolcrabの設定"
-  version: "バージョン %{version}"
   sidebar:
     tools: "ツール"
     settings: "設定"

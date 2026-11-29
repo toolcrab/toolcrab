@@ -747,7 +747,6 @@ capture:
 
 main_window:
   settings_title: "Toolcrab-Einstellungen"
-  version: "Version %{version}"
   sidebar:
     tools: "Werkzeuge"
     settings: "Einstellungen"
