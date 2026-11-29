@@ -48,7 +48,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use super::{Endpoint, Peer, Trust, judge};
+use super::{Endpoint, Peer, SameContent, Trust, judge};
 use crate::server::AlreadyRunning;
 
 /// How long a client waits while every pipe instance is busy; a socket's backlog plays this role.
@@ -366,6 +366,7 @@ pub(crate) fn checker() -> impl Fn(&Stream) -> Trust + Send + Sync + 'static {
         let peer = Peer {
             uid: Some(0),
             program: client_program(stream),
+            same_content: SameContent::NotChecked,
         };
         judge(&peer, 0, program.as_deref(), cfg!(debug_assertions))
     }

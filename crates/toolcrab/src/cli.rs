@@ -108,7 +108,12 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Runs one command; an error answer becomes a `Failure` with its exit code.
 fn run_one(endpoint: &Endpoint, command: &Command) -> Result<Value, Failure> {
-    match send(endpoint, command)? {
+    answer_of(send(endpoint, command)?)
+}
+
+/// The result of an answer; an error answer becomes a `Failure` with its exit code.
+fn answer_of(response: Response) -> Result<Value, Failure> {
+    match response {
         Response {
             ok: true, result, ..
         } => Ok(result.unwrap_or(Value::Null)),
@@ -155,14 +160,15 @@ fn send(endpoint: &Endpoint, command: &Command) -> Result<Response, Failure> {
 
 /// The specs of every available command, asked from the running app.
 fn fetch_specs(endpoint: &Endpoint) -> Result<Vec<CommandSpec>, Failure> {
-    let response = send(
+    specs_of(send(
         endpoint,
         &Command::new(COMMANDS_COMMAND, Value::Object(Map::new())),
-    )?;
-    let specs = response
-        .result
-        .and_then(|result| serde_json::from_value(result).ok());
-    specs.ok_or_else(|| Failure {
+    )?)
+}
+
+/// The command list in the app's answer; an error answer says the app's own error.
+fn specs_of(response: Response) -> Result<Vec<CommandSpec>, Failure> {
+    serde_json::from_value(answer_of(response)?).map_err(|_| Failure {
         exit: EXIT_COMMAND_ERROR,
         message: "the app sent an invalid command list".into(),
     })
@@ -1476,6 +1482,47 @@ mod tests {
     #[test]
     fn a_wrong_doctor_call_exits_with_the_usage_code_without_the_app() {
         assert_eq!(run(&args(&["doctor", "--bogus"])), EXIT_USAGE);
+    }
+
+    #[test]
+    fn the_command_list_answer_says_the_apps_own_error() {
+        let failure = |response| match specs_of(response) {
+            Err(Failure { exit, message }) => (exit, message),
+            Ok(specs) => panic!("{} specs", specs.len()),
+        };
+        let refused = Response::failure("permission_denied", "an agent may not list commands");
+        assert_eq!(
+            failure(refused),
+            (EXIT_COMMAND_ERROR, "an agent may not list commands".into())
+        );
+        let no_message = Response {
+            error: None,
+            ..Response::failure("x", "")
+        };
+        assert_eq!(
+            failure(no_message).1,
+            "toolcrab answered with an error but no message"
+        );
+        for broken in [json!({ "not": "a list" }), json!([1, 2]), Value::Null] {
+            assert_eq!(
+                failure(Response::success(broken.clone())),
+                (
+                    EXIT_COMMAND_ERROR,
+                    "the app sent an invalid command list".into()
+                ),
+                "{broken}"
+            );
+        }
+        let listed = serde_json::to_value(specs()).unwrap();
+        assert_eq!(
+            specs_of(Response::success(listed)).ok().map(|s| s.len()),
+            Some(specs().len())
+        );
+        assert_eq!(
+            specs_of(Response::success(json!([]))).ok().map(|s| s.len()),
+            Some(0),
+            "an empty list is a list"
+        );
     }
 
     #[test]
