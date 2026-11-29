@@ -118,6 +118,7 @@ fn main() {
             start_menus(cx);
             start_reopen(cx);
             login_item::apply_at_start(cx);
+            login_item::watch(cx);
             update::start(cx);
             if start != cli::Start::Background {
                 main_window::raise_or_open(cx);

@@ -35,7 +35,8 @@ pre-release.
 - Start at login switched off in System Settings → General → Login Items (or Windows'
   Startup apps, or the desktop's startup apps) no longer looks on in Toolcrab: the row says
   where it is off, the island warns, and a button turns it back on (Windows, Linux) or opens
-  that page (macOS).
+  that page (macOS). This shows within a few seconds while Toolcrab runs, not only after a
+  restart, and a start-at-login entry deleted while the setting is on is written again.
 - On Linux, a hotkey row whose desktop dialog you closed says so instead of only "None",
   and a row where the desktop failed to set up the keys offers "Assign keys" to try again.
 - A colour pick that the desktop refused (Linux) or that could not start its loupe

@@ -1,10 +1,12 @@
 //! Launch at login: `[general] launch_at_login` (on by default) and the OS's entry kept in step
-//! with it at each GUI start and each change. The entry starts this program with
+//! with it at each GUI start, each change and every few seconds while the app runs. The entry starts this program with
 //! `cli::BACKGROUND`, so a login start shows the tray icon and no window. An entry the system
 //! switched off stays off while the setting is on; the General page's row says so, and the
 //! Permissions list (`permissions::Need::LaunchAtLogin`) asks for it back.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use gpui::App;
 use serde_json::json;
@@ -71,17 +73,93 @@ pub fn apply(cx: &mut App) {
     if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
         return;
     }
+    let wanted = wanted(settings::get(cx));
+    WANTED.store(if wanted { ON } else { OFF }, Ordering::SeqCst);
+    let _one_at_a_time = RECONCILE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let status = reconcile(
-        wanted(settings::get(cx)),
+        wanted,
         LoginCommand::this_program(&[crate::cli::BACKGROUND]),
         toolcrab_platform::launch_at_login,
         toolcrab_platform::set_launch_at_login,
     );
+    keep(&STATUS, status);
+    cx.refresh_windows();
+}
+
+/// The setting as `apply` last saw it: `UNSET` until then, so `watch` only reads an entry the
+/// start left alone (`apply_at_start`).
+static WANTED: AtomicU8 = AtomicU8::new(UNSET);
+const UNSET: u8 = 0;
+const OFF: u8 = 1;
+const ON: u8 = 2;
+/// Held around a reconcile, so a `watch` round never undoes a change `apply` just made.
+static RECONCILE: Mutex<()> = Mutex::new(());
+/// How often `watch` reads the entry again.
+const RECHECK: Duration = Duration::from_secs(2);
+
+/// Reads the entry again each `RECHECK` while the app runs, off the UI thread, since the system's
+/// switch tells the app nothing; reconciles it as `apply` does (a wanted entry that went missing
+/// is written again), and redraws when the result changes. The warnings and the Permissions
+/// group read the result through `permission`.
+pub fn watch(cx: &mut App) {
+    if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(RECHECK).await;
+            let changed = cx
+                .background_executor()
+                .spawn(async {
+                    let _one_at_a_time = RECONCILE
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    let status = refresh(
+                        WANTED.load(Ordering::SeqCst),
+                        LoginCommand::this_program(&[crate::cli::BACKGROUND]),
+                        toolcrab_platform::launch_at_login,
+                        toolcrab_platform::set_launch_at_login,
+                    );
+                    keep(&STATUS, status)
+                })
+                .await;
+            if changed {
+                cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    })
+    .detach();
+}
+
+/// The status of one `watch` round for `wanted` (`WANTED`): `reconcile`, or only a read while it
+/// is `UNSET`.
+fn refresh(
+    wanted: u8,
+    command: anyhow::Result<LoginCommand>,
+    read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
+    set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
+) -> Status {
+    if wanted != UNSET {
+        return reconcile(wanted == ON, command, read, set);
+    }
+    command
+        .and_then(|command| read(&command))
+        .map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item)
+}
+
+/// Puts `status` into `slot`; returns whether it changed. A new failure is logged once.
+fn keep(slot: &Mutex<Option<Status>>, status: Status) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
+    if slot.as_ref() == Some(&status) {
+        return false;
+    }
     if let Status::Failed(error) = &status {
         eprintln!("toolcrab: launch at login: {error}");
     }
-    *STATUS.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(status);
-    cx.refresh_windows();
+    *slot = Some(status);
+    true
 }
 
 /// Reads the entry with `read` for `command`, changes it with `set` when `wanted` asks, and says
@@ -135,10 +213,13 @@ fn permission_of(status: Option<&Status>, can_switch_on: bool) -> Permission {
 /// request reads it with this.
 pub fn recheck() -> Permission {
     if toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
-        let status = LoginCommand::this_program(&[crate::cli::BACKGROUND])
-            .and_then(|command| toolcrab_platform::launch_at_login(&command))
-            .map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item);
-        *STATUS.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(status);
+        let status = refresh(
+            UNSET,
+            LoginCommand::this_program(&[crate::cli::BACKGROUND]),
+            toolcrab_platform::launch_at_login,
+            |_, _| unreachable!("a read only"),
+        );
+        keep(&STATUS, status);
     }
     permission()
 }
@@ -408,6 +489,124 @@ mod tests {
                 Permission::NotNeeded,
                 "turned off in Toolcrab, or a failure the row says: {not_asked:?}"
             );
+        }
+    }
+
+    /// The warnings for the entry as `slot` holds it, with the setting on.
+    fn warnings(slot: &Mutex<Option<Status>>) -> Vec<&'static str> {
+        let state = permission_of(slot.lock().unwrap().as_ref(), true);
+        let entry = crate::permissions::Entry {
+            need: crate::permissions::Need::LaunchAtLogin,
+            state,
+            needed: true,
+        };
+        crate::attention::permission_items(&[entry])
+            .iter()
+            .map(|item| item.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_refresh_that_reads_another_state_changes_the_warnings() {
+        let slot = Mutex::new(None);
+        assert!(warnings(&slot).is_empty(), "nothing read yet");
+        let on = Status::Item(LoginItem::On { stale: false });
+        let off = Status::Item(LoginItem::OffBySystem);
+        assert!(keep(&slot, on.clone()));
+        assert!(warnings(&slot).is_empty());
+        assert!(!keep(&slot, on.clone()), "the same state: no redraw");
+        assert!(keep(&slot, off.clone()), "switched off in the system");
+        assert_eq!(warnings(&slot), ["launch_at_login.blocked"]);
+        assert!(!keep(&slot, off));
+        assert!(keep(&slot, on), "switched back on");
+        assert!(warnings(&slot).is_empty());
+        assert!(keep(&slot, Status::Failed("denied".into())));
+        assert!(warnings(&slot).is_empty(), "a failure the row says");
+    }
+
+    /// One `watch` round for the setting `wanted` against an entry that starts as `item`.
+    fn round(wanted: u8, item: LoginItem) -> (Status, Vec<bool>) {
+        let state = RefCell::new(item);
+        let sets = RefCell::new(Vec::new());
+        let status = refresh(
+            wanted,
+            LoginCommand::this_program(&[crate::cli::BACKGROUND]),
+            |_| Ok(*state.borrow()),
+            |enabled, _| {
+                sets.borrow_mut().push(enabled);
+                *state.borrow_mut() = if enabled {
+                    LoginItem::On { stale: false }
+                } else {
+                    LoginItem::Off
+                };
+                Ok(())
+            },
+        );
+        (status, sets.into_inner())
+    }
+
+    #[test]
+    fn a_round_rewrites_a_wanted_entry_that_went_missing_but_not_one_the_system_switched_off() {
+        let on = LoginItem::On { stale: false };
+        assert_eq!(round(ON, LoginItem::Off), (Status::Item(on), vec![true]));
+        assert_eq!(
+            round(ON, LoginItem::OffBySystem),
+            (Status::Item(LoginItem::OffBySystem), vec![])
+        );
+        assert_eq!(round(ON, on), (Status::Item(on), vec![]));
+        assert_eq!(round(OFF, on), (Status::Item(LoginItem::Off), vec![false]));
+        assert_eq!(
+            round(OFF, LoginItem::Off),
+            (Status::Item(LoginItem::Off), vec![])
+        );
+        for item in [LoginItem::Off, LoginItem::OffBySystem, on] {
+            assert_eq!(
+                round(UNSET, item),
+                (Status::Item(item), vec![]),
+                "the start left it alone (config not loaded): only read, {item:?}"
+            );
+        }
+    }
+
+    /// The three ways an autostart file reads with the setting on, after one `watch` round: a
+    /// desktop's switch keeps it off and warns, a missing file is written again. A deleted
+    /// Windows Run value reads as the missing file.
+    #[cfg(unix)]
+    #[test]
+    fn on_linux_a_switched_off_file_warns_and_a_missing_one_is_written_again() {
+        use toolcrab_platform::linux::login_item::{parse, render};
+        let command = LoginCommand::this_program(&[crate::cli::BACKGROUND]).unwrap();
+        let written = render(&command, "Toolcrab", "org.toolcrab.Toolcrab").unwrap();
+        let gnome_off = written.replace(
+            "X-GNOME-Autostart-enabled=true",
+            "X-GNOME-Autostart-enabled=false",
+        );
+        assert_ne!(gnome_off, written);
+        let hidden = format!("{written}Hidden=true\n");
+        for (file, after, writes, warns) in [
+            (Some(gnome_off), LoginItem::OffBySystem, 0, true),
+            (Some(hidden), LoginItem::OffBySystem, 0, true),
+            (None, LoginItem::On { stale: false }, 1, false),
+            (Some(written), LoginItem::On { stale: false }, 0, false),
+        ] {
+            let store = RefCell::new(file.as_deref().map(parse));
+            let count = RefCell::new(0);
+            let status = refresh(
+                ON,
+                Ok(command.clone()),
+                |wanted| Ok(LoginItem::of(store.borrow().as_ref(), wanted)),
+                |enabled, command| {
+                    assert!(enabled);
+                    *count.borrow_mut() += 1;
+                    let text = render(command, "Toolcrab", "org.toolcrab.Toolcrab")?;
+                    *store.borrow_mut() = Some(parse(&text));
+                    Ok(())
+                },
+            );
+            assert_eq!(status, Status::Item(after), "{file:?}");
+            assert_eq!(count.into_inner(), writes, "{file:?}");
+            let slot = Mutex::new(Some(status));
+            assert_eq!(!warnings(&slot).is_empty(), warns, "{file:?}");
         }
     }
 }
