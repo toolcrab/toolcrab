@@ -70,6 +70,7 @@ pub fn apply(cx: &mut App) {
     }
     let status = reconcile(
         wanted(settings::get(cx)),
+        LoginCommand::this_program(&[crate::cli::BACKGROUND]),
         toolcrab_platform::launch_at_login,
         toolcrab_platform::set_launch_at_login,
     );
@@ -80,14 +81,16 @@ pub fn apply(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Reads the entry with `read`, changes it with `set` when `wanted` asks, and says the result.
+/// Reads the entry with `read` for `command`, changes it with `set` when `wanted` asks, and says
+/// the result.
 fn reconcile(
     wanted: bool,
+    command: anyhow::Result<LoginCommand>,
     read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
     set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
 ) -> Status {
     let run = || -> anyhow::Result<LoginItem> {
-        let command = LoginCommand::this_program(&[crate::cli::BACKGROUND])?;
+        let command = command?;
         let item = read(&command)?;
         match login_action(wanted, item) {
             LoginAction::Nothing => Ok(item),
@@ -132,6 +135,10 @@ fn describe(status: Option<&Status>, switch: Option<SystemSwitch>) -> Text {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    #[cfg(unix)]
+    use std::path::Path;
+    #[cfg(unix)]
+    use toolcrab_platform::LoginEntry;
 
     #[test]
     fn the_setting_is_on_unless_it_says_false() {
@@ -152,6 +159,7 @@ mod tests {
         let sets = RefCell::new(Vec::new());
         let status = reconcile(
             wanted,
+            LoginCommand::this_program(&[crate::cli::BACKGROUND]),
             |command| {
                 assert_eq!(command.args, [crate::cli::BACKGROUND]);
                 assert!(command.program.is_absolute());
@@ -193,12 +201,99 @@ mod tests {
         }
     }
 
+    /// Reconciles the entry `stored` (`None`: none) for the AppImage `appimage` as the OS
+    /// would compare it, and gives back the entry after it.
+    #[cfg(unix)]
+    fn reconcile_appimage(
+        stored: Option<&str>,
+        appimage: &str,
+    ) -> (Status, Option<LoginEntry>, usize) {
+        let program =
+            toolcrab_platform::appimage_program(true, Some(std::ffi::OsStr::new(appimage)), |_| {
+                true
+            })
+            .unwrap();
+        let entry = |program: &str| LoginEntry {
+            command: LoginCommand {
+                program: program.into(),
+                args: vec![crate::cli::BACKGROUND.into()],
+            },
+            enabled: true,
+        };
+        let store = RefCell::new(stored.map(entry));
+        let writes = RefCell::new(0);
+        let status = reconcile(
+            true,
+            Ok(LoginCommand {
+                program,
+                args: vec![crate::cli::BACKGROUND.into()],
+            }),
+            |wanted| Ok(LoginItem::of(store.borrow().as_ref(), wanted)),
+            |enabled, command| {
+                assert!(enabled);
+                *writes.borrow_mut() += 1;
+                *store.borrow_mut() = Some(LoginEntry {
+                    command: command.clone(),
+                    enabled: true,
+                });
+                Ok(())
+            },
+        );
+        (status, store.into_inner(), writes.into_inner())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inside_an_appimage_the_entry_starts_the_appimage_and_an_earlier_path_is_rewritten() {
+        const APPIMAGE: &str = "/home/ann/Apps/Toolcrab-x86_64.AppImage";
+        let on = Status::Item(LoginItem::On { stale: false });
+        for earlier in [
+            None,
+            Some("/tmp/.mount_ToolcrAbC123/usr/bin/toolcrab"),
+            Some("/home/ann/Downloads/Toolcrab-x86_64.AppImage"),
+        ] {
+            let (status, entry, writes) = reconcile_appimage(earlier, APPIMAGE);
+            assert_eq!((status, writes), (on.clone(), 1), "{earlier:?}");
+            let entry = entry.unwrap();
+            assert_eq!(entry.command.program, Path::new(APPIMAGE), "{earlier:?}");
+            let text = toolcrab_platform::linux::login_item::render(
+                &entry.command,
+                "Toolcrab",
+                "org.toolcrab.Toolcrab",
+            )
+            .unwrap();
+            assert!(
+                text.contains(&format!("\nExec={APPIMAGE} --background\n")),
+                "{text}"
+            );
+        }
+        let (status, _, writes) = reconcile_appimage(Some(APPIMAGE), APPIMAGE);
+        assert_eq!((status, writes), (on, 0), "already right: left alone");
+    }
+
     #[test]
     fn a_failed_read_or_write_is_said_and_stops_there() {
-        let failed = reconcile(true, |_| anyhow::bail!("no home"), |_, _| unreachable!());
+        let failed = reconcile(
+            true,
+            Err(anyhow::anyhow!("cannot find this program's path")),
+            |_| unreachable!(),
+            |_, _| unreachable!(),
+        );
+        assert_eq!(
+            failed,
+            Status::Failed("cannot find this program's path".into())
+        );
+        let this = || LoginCommand::this_program(&[]);
+        let failed = reconcile(
+            true,
+            this(),
+            |_| anyhow::bail!("no home"),
+            |_, _| unreachable!(),
+        );
         assert_eq!(failed, Status::Failed("no home".into()));
         let failed = reconcile(
             true,
+            this(),
             |_| Ok(LoginItem::Off),
             |_, _| Err(anyhow::anyhow!("denied").context("cannot write")),
         );

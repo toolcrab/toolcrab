@@ -792,8 +792,8 @@ without detecting again; the first draw of the page starts
 `detect::detect`, then one `connect::status` per installed agent, each on GPUI's background
 executor and independent of the others, and writes each result into the model. Refresh (only while nothing
 runs) does it again; Connect, Update and Disconnect run one at a time per agent, then re-check
-only that agent; nothing polls. The program given to agents is the running binary
-(`std::env::current_exe`); when it is unknown, the rows say connecting needs the installed app.
+only that agent; nothing polls. The program given to agents is the path that starts it again
+(`toolcrab_platform::lasting_program`: the running binary, on Linux the AppImage it runs from); when it is unknown, the rows say connecting needs the installed app.
 `agent_rows::row` turns what is known of an agent into its row without GPUI: the status (checking,
 not installed, not connected, connected, needs update, unknown, connecting, disconnecting), the
 one button, a note (the last error as a localised sentence, a vendor CLI's stderr excerpt
@@ -1050,7 +1050,8 @@ row of that hotkey says so while its text is the one that was tried.
 **Launch at login.** `[general] launch_at_login` (on by default) is kept in step with the OS's
 entry at each GUI start and each change (`crates/toolcrab/src/login_item.rs`, never from a CLI
 command and never in a test build: capability `launch_at_login` is absent there). The entry
-runs the current executable with `--background`, which opens no window; a second start with it
+runs this program with `--background` (by `lasting_program`, so inside an AppImage the
+AppImage file, not its temporary mount), which opens no window; a second start with it
 exits quietly. A stale path is rewritten; an entry the system switched off is left so while the
 setting is on, and removed when it is turned off. Every build (dev or release) shares one
 entry, named after the release app (`ENTRY_ID` `org.toolcrab.Toolcrab`, `ENTRY_NAME`
