@@ -48,6 +48,7 @@ flowchart TD
     secret[toolcrab_secret]
     speech[toolcrab_speech]
     fetch[toolcrab_fetch]
+    update[toolcrab_update]
     llm[toolcrab_llm]
     ipc[toolcrab_ipc]
     core[toolcrab_core]
@@ -73,12 +74,17 @@ flowchart TD
     dictation --> speech
     dictation --> llm
     speech --> fetch
+    update --> fetch
+    update --> core
+    update --> platform
 ```
 
 `toolcrab_platform` depends only on `pulse-native` (on Linux); `toolcrab_core` depends on
 `toolcrab_platform` only, for the capabilities behind `Feature::available`; `toolcrab_ui`
 depends on `toolcrab_core` (for `Command` and `Settings` in the UI contract) and
 `toolcrab_platform`. `toolcrab_speech` depends only on `toolcrab_fetch`, for its downloads;
+`toolcrab_update` on `toolcrab_fetch` (HTTP), `toolcrab_core` (`VersionedFile`) and
+`toolcrab_platform` (`spawn_detached`, `AppDirs`);
 `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli` depend
 on no other Toolcrab crate (`toolcrab_llm`'s tests use `toolcrab_speech`). A feature crate never depends on another feature crate or on the binary: what one
 feature needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps
@@ -110,6 +116,7 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_dictation` | Dictation: the recordings and their list, delivery (copy, paste, paste and send, review), text actions, replacements, voice commands, tags, retention, the model files; the section, the recording panel, the settings page (section 8) |
 | `toolcrab_speech` | Speech to text, portable and without UI: microphone capture (cpal), the wav recording and its playback, cutting at pauses (Silero through whisper.cpp), language choice, Whisper decoding, the speech model catalog and its downloads (through `toolcrab_fetch`) |
 | `toolcrab_fetch` | HTTPS over ureq and rustls, portable and without UI: a file downloaded with resume and installed only when its size and SHA-256 match (`download`, `File`), and a small capped text request with an ETag (`Http::get_text`); every request says `User-Agent: Toolcrab/<version>` |
+| `toolcrab_update` | The in-app update, without UI: the pure core (version order, the release list and the choice, the install kind and the plan per system, `SHA256SUMS`, the state machine and its timer, notes as lines) and `service`, the worker thread `toolcrab-update` that checks, downloads, checks the file and prepares or starts the install (section 9) |
 | `toolcrab_llm` | A local language model over llama.cpp for the text actions: load a GGUF model, stream an answer, cancel, unload; the shipped models' turn format; a scripted `fake` engine for other crates' tests |
 | `toolcrab_cli` | `toolcrab-cli`, the console entry for terminals on Windows: runs `toolcrab.exe` with the same arguments and exits with its code; std only |
 | `toolcrab_secret` | The one "likely password" check of a copied text: PEM keys, token shapes (alone or inside text), credential lines and flags, random mixes, zxcvbn; pure, no UI or OS |
@@ -728,6 +735,11 @@ the platform crate too: `keep_awake`, `open_terminal`, `open_system_settings(Sys
 `os_words()` (the OS's name for messages and `session_critical`, the processes Toolcrab never
 stops).
 
+`spawn_detached(command)` (`launch.rs`) starts a program that outlives Toolcrab: stdio null;
+on Unix in a session of its own (`setsid` before `exec`), on Windows with
+`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` (no console). The update starts the Windows
+installer and the replaced AppImage through it.
+
 **Agents** (`crates/toolcrab/src/agents.rs`, `agents/detect.rs`, `agents/connect.rs`,
 `agents/config_file.rs`, `agents/jsonc.rs`). The table `AGENTS` lists the
 AI agents Toolcrab's MCP server can be registered in (Claude Code, Claude Desktop, Codex,
@@ -1256,6 +1268,33 @@ commands are `user_only`.
   100 ms after it rested for a second; no system-wide hook), and its screen watch looks at the
   monitors and the shell's full-screen state every 500 ms on `toolcrab-screens`; both end when
   the island drops its watch.
+- **Update worker** (`toolcrab_update::service`, thread `toolcrab-update`). Everything runs
+  through `machine::step`; the world comes in only through `toolcrab_fetch::Http` and the
+  service's `System` (clock, `update.json`, `<cache>/updates/`, file identity and
+  writability, detached start, the wait), both faked in its tests. An `Install::Unmanaged`
+  copy (debug, `cargo run`, `target/`, a hand-placed file) sends no request at all. Timed
+  checks: the first 30 s after the start, then `machine::due` from the saved last check; a
+  failed check is tried again after 1 h, a rate limit (403 / 429 with a future reset) at its
+  reset, at most 24 h away; the wait is at most 60 s at a time, since it stands still while
+  the computer sleeps. The list is `GET <api>/repos/toolcrab/toolcrab/releases?per_page=10`
+  with the saved ETag (sent only when the running version is the one that saved it); a 304
+  keeps the cached release. A download first fetches `SHA256SUMS` and passes it through
+  `trusted_sums` (the place for a signature check; none yet), then `toolcrab_fetch::download`
+  with the hash listed and the size from the release list. Windows: the installer waits in
+  `<cache>/updates/`; Restart records `pending` in `update.json` first, then starts the
+  installer detached (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1 /LOG=…`) and
+  the caller quits; the installer's Restart Manager closes what is left, and its
+  `RelaunchAsked` `[Run]` entry starts the new version. AppImage: the file downloads as
+  `.<asset>.part` beside the AppImage (same file system), gets the old file's mode and is
+  renamed over it, unless the AppImage's identity (device, inode, size) changed since the
+  start; then the state is Ready, and Restart records `pending` and starts the AppImage
+  detached with `--after-update` (`AFTER_UPDATE_ARG`) for the caller to quit. A folder that
+  cannot be written, a release without this system's file or `SHA256SUMS`, the `.deb` and
+  the macOS app only offer the release page. At the next start, when the running version is the
+  `pending` one or newer, the state is Updated and `<cache>/updates/` is emptied; otherwise
+  InstallFailed. Files of another version in `<cache>/updates/` are removed
+  at the start and when a download starts. The `Status` snapshot carries no text from the
+  network (`Failure` is an enum) and is published through an `OnChange` callback.
 - **Leases: read only while visible.** The monitor and processes samplers run only while
   someone holds a lease (6 s). Every drawn view, and every command, renews it, so the sampler
   sleeps when nothing shows its numbers; both run on `toolcrab_core::lease` (`Lease`,
@@ -1301,6 +1340,8 @@ socket, the data folder the rest; on macOS they are one):
 | `timer/timers.json` | Timers, written after every change |
 | `dictation/` | One folder per dictation (its record and, for `audio_days`, its audio) and the remembered language, tags, replacements, voice phrases and commands, text actions (section 8) |
 | `models/` | The speech models (`toolcrab_speech::models`), downloaded by `dictation.model_download`; kept out of backups |
+| `update.json` (state folder) | The update's last check, ETag, the cached release on offer, the skipped and snoozed versions, the pending install (`toolcrab_update::service::Saved`) |
+| `updates/` (cache folder) | The downloaded Windows installer and its `install.log` |
 | `models/text/` | The text models (`toolcrab_dictation::service::text_model`), downloaded by `dictation.text_model_download` |
 
 On Linux and Windows the same files are spread over the config, data and state folders of the
@@ -1322,7 +1363,7 @@ separate one for an agent's deletes) is already gone from `history.json`; its fi
 the undo ends, the service stops, or, after a crash, the next start deletes the files no saved
 entry owns.
 
-The four JSON files above are read and written through `toolcrab_core::VersionedFile`: a
+The four JSON files above and `update.json` are read and written through `toolcrab_core::VersionedFile`: a
 missing file is empty; a broken one or one of another version is moved to `<name>.broken`
 (`.broken.1`, … when taken, never replaced) and the feature starts empty, with an error naming
 both paths.

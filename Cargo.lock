@@ -7242,9 +7242,14 @@ dependencies = [
 name = "toolcrab_update"
 version = "0.1.0-beta.1"
 dependencies = [
+ "anyhow",
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "toolcrab_core",
+ "toolcrab_fetch",
+ "toolcrab_platform",
 ]
 
 [[package]]

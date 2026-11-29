@@ -1,0 +1,1599 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{self, Read};
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::TryRecvError;
+
+use sha2::{Digest, Sha256};
+use toolcrab_fetch::{Response, TextResponse};
+
+use super::*;
+use crate::install::Os;
+
+const NOW: u64 = 1_800_000_000;
+const HOUR: u64 = 3600;
+const LIST_URL: &str = "https://api.test/repos/toolcrab/toolcrab/releases?per_page=10";
+const WINDOWS_EXE: &str = r"C:\Users\me\AppData\Local\Programs\Toolcrab\toolcrab.exe";
+
+fn v(text: &str) -> Version {
+    Version::parse(text).unwrap()
+}
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("toolcrab-update-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn data(len: usize, seed: u32) -> Vec<u8> {
+    let mut x: u32 = 0x9e37_79b9 ^ seed;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+enum Answer {
+    Down,
+    Reply {
+        status: u16,
+        etag: Option<String>,
+        reset: Option<u64>,
+        body: String,
+    },
+}
+
+fn ok(body: String) -> Answer {
+    Answer::Reply {
+        status: 200,
+        etag: None,
+        reset: None,
+        body,
+    }
+}
+
+fn status(status: u16, reset: Option<u64>) -> Answer {
+    Answer::Reply {
+        status,
+        etag: None,
+        reset,
+        body: String::new(),
+    }
+}
+
+/// The fake network: scripted answers and every request made.
+#[derive(Default)]
+struct Net {
+    /// Answers to the release list in turn; the last one repeats.
+    list: Mutex<VecDeque<Answer>>,
+    sums: Mutex<Option<Answer>>,
+    files: Mutex<HashMap<String, Vec<u8>>>,
+    /// `get_text` calls: url and the ETag sent.
+    texts: Mutex<Vec<(String, Option<String>)>>,
+    /// `get` calls: url and the offset asked for.
+    gets: Mutex<Vec<(String, Option<u64>)>>,
+    /// The next body breaks after this many bytes of the file.
+    break_at: Mutex<Option<usize>>,
+    /// The next body sets the flag after this many bytes of the file.
+    cancel_at: Mutex<Option<(usize, Arc<AtomicBool>)>>,
+}
+
+impl Net {
+    fn list(&self, answers: impl IntoIterator<Item = Answer>) {
+        *lock(&self.list) = answers.into_iter().collect();
+    }
+
+    fn texts(&self) -> Vec<(String, Option<String>)> {
+        lock(&self.texts).clone()
+    }
+
+    fn list_requests(&self) -> usize {
+        self.texts()
+            .iter()
+            .filter(|(url, _)| url == LIST_URL)
+            .count()
+    }
+
+    fn gets(&self) -> Vec<(String, Option<u64>)> {
+        lock(&self.gets).clone()
+    }
+}
+
+struct FakeHttp(Arc<Net>);
+
+impl Http for FakeHttp {
+    fn get(&self, url: &str, from: Option<u64>) -> Result<Response, String> {
+        lock(&self.0.gets).push((url.to_string(), from));
+        let Some(file) = lock(&self.0.files).get(url).cloned() else {
+            return Ok(Response {
+                status: 404,
+                range_start: None,
+                total: None,
+                body: Box::new(io::empty()),
+            });
+        };
+        let start = from.unwrap_or(0) as usize;
+        Ok(Response {
+            status: if from.is_some() { 206 } else { 200 },
+            range_start: from,
+            total: Some(file.len() as u64),
+            body: Box::new(Body {
+                file,
+                pos: start,
+                break_at: lock(&self.0.break_at).take(),
+                cancel_at: lock(&self.0.cancel_at).take(),
+            }),
+        })
+    }
+
+    fn get_text(&self, url: &str, etag: Option<&str>) -> Result<TextResponse, String> {
+        lock(&self.0.texts).push((url.to_string(), etag.map(String::from)));
+        let answer = if url == LIST_URL {
+            let mut list = lock(&self.0.list);
+            if list.len() > 1 {
+                list.pop_front()
+            } else {
+                list.front().cloned()
+            }
+        } else {
+            lock(&self.0.sums).clone()
+        };
+        match answer.unwrap_or(Answer::Down) {
+            Answer::Down => Err("connection refused".into()),
+            Answer::Reply {
+                status,
+                etag,
+                reset,
+                body,
+            } => Ok(TextResponse {
+                status,
+                etag,
+                rate_reset: reset,
+                body,
+            }),
+        }
+    }
+}
+
+/// Hands out at most 8 KiB per read, from `pos` of the whole `file`.
+struct Body {
+    file: Vec<u8>,
+    pos: usize,
+    break_at: Option<usize>,
+    cancel_at: Option<(usize, Arc<AtomicBool>)>,
+}
+
+impl Read for Body {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.break_at.is_some_and(|at| self.pos >= at) {
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
+        let mut end = self
+            .file
+            .len()
+            .min(self.pos + 8192)
+            .min(self.pos + buf.len());
+        if let Some(at) = self.break_at {
+            end = end.min(at);
+        }
+        let n = end - self.pos;
+        buf[..n].copy_from_slice(&self.file[self.pos..end]);
+        self.pos = end;
+        if let Some((at, flag)) = &self.cancel_at
+            && self.pos >= *at
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+        Ok(n)
+    }
+}
+
+/// A started program, its arguments and `pending` as saved when it started.
+type Spawned = (PathBuf, Vec<OsString>, Option<String>);
+
+/// The fake world: clock, saved state, file facts, started programs.
+struct World {
+    now: Mutex<u64>,
+    saved: Mutex<Option<Saved>>,
+    saves: AtomicUsize,
+    loads: AtomicUsize,
+    updates: PathBuf,
+    identity: Mutex<HashMap<PathBuf, FileId>>,
+    not_writable: Mutex<HashSet<PathBuf>>,
+    spawn_fails: AtomicBool,
+    /// Programs started, with `pending` as saved at that moment.
+    spawned: Mutex<Vec<Spawned>>,
+    /// Timeouts `wait` still gives before it reports the end.
+    timeouts: AtomicUsize,
+}
+
+impl World {
+    fn now(&self) -> u64 {
+        *lock(&self.now)
+    }
+
+    fn set_now(&self, now: u64) {
+        *lock(&self.now) = now;
+    }
+
+    fn saved(&self) -> Saved {
+        lock(&self.saved).clone().unwrap_or_default()
+    }
+
+    fn spawned(&self) -> Vec<Spawned> {
+        lock(&self.spawned).clone()
+    }
+}
+
+struct FakeSystem(Arc<World>);
+
+impl System for FakeSystem {
+    fn now(&self) -> u64 {
+        self.0.now()
+    }
+
+    fn load(&self) -> Saved {
+        self.0.loads.fetch_add(1, Ordering::SeqCst);
+        self.0.saved()
+    }
+
+    fn save(&self, saved: &Saved) {
+        self.0.saves.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.0.saved) = Some(saved.clone());
+    }
+
+    fn updates_dir(&self) -> PathBuf {
+        self.0.updates.clone()
+    }
+
+    fn identity(&self, path: &Path) -> Option<FileId> {
+        lock(&self.0.identity).get(path).copied()
+    }
+
+    fn writable(&self, dir: &Path) -> bool {
+        !lock(&self.0.not_writable).contains(dir)
+    }
+
+    fn spawn_detached(&self, program: &Path, args: &[OsString]) -> Result<(), String> {
+        if self.0.spawn_fails.load(Ordering::SeqCst) {
+            return Err("no such file".into());
+        }
+        let pending = self.0.saved().pending;
+        lock(&self.0.spawned).push((program.to_path_buf(), args.to_vec(), pending));
+        Ok(())
+    }
+
+    fn wait(
+        &self,
+        messages: &Receiver<Message>,
+        secs: Option<u64>,
+    ) -> Result<Message, RecvTimeoutError> {
+        match messages.try_recv() {
+            Ok(message) => Ok(message),
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                let left = self.0.timeouts.load(Ordering::SeqCst);
+                if left == 0 {
+                    return Err(RecvTimeoutError::Disconnected);
+                }
+                self.0.timeouts.store(left - 1, Ordering::SeqCst);
+                self.0.set_now(self.0.now() + secs.unwrap_or(HOUR));
+                Err(RecvTimeoutError::Timeout)
+            }
+        }
+    }
+}
+
+fn facts(os: Os, exe: &str) -> ProgramFacts {
+    ProgramFacts {
+        os,
+        debug_build: false,
+        cargo_run: false,
+        exe: PathBuf::from(exe),
+        appimage: None,
+        uninstaller_beside_exe: false,
+    }
+}
+
+fn windows() -> ProgramFacts {
+    ProgramFacts {
+        uninstaller_beside_exe: true,
+        ..facts(Os::Windows, WINDOWS_EXE)
+    }
+}
+
+const SETTINGS: Settings = Settings {
+    check: true,
+    every_hours: 24,
+    automatic: false,
+};
+
+struct Rig {
+    dir: TempDir,
+    net: Arc<Net>,
+    world: Arc<World>,
+    shared: Arc<Shared>,
+    cancel: Arc<AtomicBool>,
+    changes: Arc<AtomicUsize>,
+    /// Every published state, in order.
+    history: Arc<Mutex<Vec<State>>>,
+    facts: ProgramFacts,
+    running: Version,
+    settings: Settings,
+}
+
+impl Rig {
+    fn new(facts: ProgramFacts) -> Self {
+        let dir = TempDir::new();
+        let world = Arc::new(World {
+            now: Mutex::new(NOW),
+            saved: Mutex::new(None),
+            saves: AtomicUsize::new(0),
+            loads: AtomicUsize::new(0),
+            updates: dir.0.join("cache").join("updates"),
+            identity: Mutex::new(HashMap::new()),
+            not_writable: Mutex::new(HashSet::new()),
+            spawn_fails: AtomicBool::new(false),
+            spawned: Mutex::new(Vec::new()),
+            timeouts: AtomicUsize::new(0),
+        });
+        let changes = Arc::new(AtomicUsize::new(0));
+        let history = Arc::new(Mutex::new(Vec::new()));
+        let (counter, seen) = (changes.clone(), history.clone());
+        let published: Arc<std::sync::OnceLock<std::sync::Weak<Shared>>> = Arc::default();
+        let reader = published.clone();
+        let shared = Arc::new(Shared {
+            status: Mutex::new(Status {
+                state: State::Idle,
+                offer: None,
+                page_only: None,
+                snoozed: false,
+                last_check: None,
+                error: None,
+                notice: None,
+            }),
+            on_change: Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                if let Some(shared) = reader.get().and_then(std::sync::Weak::upgrade) {
+                    lock(&seen).push(lock(&shared.status).state.clone());
+                }
+            }),
+        });
+        let _ = published.set(Arc::downgrade(&shared));
+        Self {
+            dir,
+            net: Arc::new(Net::default()),
+            world,
+            shared,
+            cancel: Arc::new(AtomicBool::new(false)),
+            changes,
+            history,
+            facts,
+            running: v("1.0.0"),
+            settings: SETTINGS,
+        }
+    }
+
+    /// An AppImage at `<dir>/apps/Toolcrab.AppImage` holding `old`, known by its identity.
+    fn appimage(old: &[u8]) -> Self {
+        let mut rig = Rig::new(facts(Os::Linux, "/tmp/.mount_Tool/usr/bin/toolcrab"));
+        let path = rig.appimage_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, old).unwrap();
+        rig.facts.appimage = Some(path.clone());
+        rig.set_identity(1);
+        rig
+    }
+
+    fn appimage_path(&self) -> PathBuf {
+        self.dir.0.join("apps").join("Toolcrab.AppImage")
+    }
+
+    fn set_identity(&self, inode: u64) {
+        let id = FileId {
+            device: 7,
+            inode,
+            len: 0,
+        };
+        lock(&self.world.identity).insert(self.appimage_path(), id);
+    }
+
+    /// A worker core as the program starts; `start` has run.
+    fn core(&self) -> Core {
+        let config = Config {
+            facts: self.facts.clone(),
+            running: self.running.clone(),
+            arch: Arch::X64,
+            source: Source {
+                api_base: "https://api.test/".into(),
+                repo: "toolcrab/toolcrab",
+            },
+            settings: self.settings,
+        };
+        let mut core = Core::new(
+            config,
+            Box::new(FakeHttp(self.net.clone())),
+            Box::new(FakeSystem(self.world.clone())),
+            self.shared.clone(),
+            self.cancel.clone(),
+        );
+        core.start();
+        core
+    }
+
+    fn status(&self) -> Status {
+        lock(&self.shared.status).clone()
+    }
+
+    fn state(&self) -> State {
+        self.status().state
+    }
+
+    fn at(&self, now: u64, core: &mut Core) {
+        self.world.set_now(now);
+        core.tick();
+    }
+
+    /// Serves `tag` with `file` as this install's asset (announced as `size`, else its
+    /// length) and a `SHA256SUMS` listing `file`'s hash.
+    fn serve(&self, tag: &str, file: &[u8], size: Option<u64>) {
+        let version = v(tag);
+        let install = install::kind(&self.facts);
+        let name = install::asset_name(&install, &version, Arch::X64).unwrap();
+        let size = size.unwrap_or(file.len() as u64);
+        self.net.list([ok(list(&[release(
+            tag,
+            &[(&name, size), (SUMS_NAME, 100)],
+        )]))]);
+        *lock(&self.net.sums) = Some(ok(format!("{}  {name}\n", hex(file))));
+        lock(&self.net.files).insert(url(tag, &name), file.to_vec());
+    }
+
+    fn asset_url(&self, tag: &str) -> String {
+        let install = install::kind(&self.facts);
+        url(
+            tag,
+            &install::asset_name(&install, &v(tag), Arch::X64).unwrap(),
+        )
+    }
+}
+
+fn url(tag: &str, name: &str) -> String {
+    format!("https://files.test/{tag}/{name}")
+}
+
+fn release(tag: &str, assets: &[(&str, u64)]) -> String {
+    let assets: Vec<String> = assets
+        .iter()
+        .map(|(name, size)| {
+            format!(
+                r#"{{"name":"{name}","size":{size},"browser_download_url":"{}"}}"#,
+                url(tag, name)
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,
+            "html_url":"https://github.com/toolcrab/toolcrab/releases/tag/{tag}",
+            "body":"- Faster start","published_at":null,"assets":[{}]}}"#,
+        assets.join(",")
+    )
+}
+
+fn list(releases: &[String]) -> String {
+    format!("[{}]", releases.join(","))
+}
+
+fn available(version: &str) -> State {
+    State::Available {
+        version: v(version),
+    }
+}
+
+fn notice(rig: &Rig) -> Option<Notice> {
+    rig.status().notice.map(|(_, notice)| notice)
+}
+
+#[test]
+fn the_list_url_has_no_double_slash() {
+    let source = Source::default();
+    assert_eq!(
+        source.list_url(),
+        "https://api.github.com/repos/toolcrab/toolcrab/releases?per_page=10"
+    );
+    let trailing = Source {
+        api_base: "http://127.0.0.1:8080/".into(),
+        repo: "me/fork",
+    };
+    assert_eq!(
+        trailing.list_url(),
+        "http://127.0.0.1:8080/repos/me/fork/releases?per_page=10"
+    );
+}
+
+#[test]
+fn the_first_timed_check_waits_30_seconds_after_the_start() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"new", None);
+    let mut core = rig.core();
+    assert_eq!(core.wait_secs(), Some(30));
+    rig.at(NOW + 29, &mut core);
+    assert_eq!(rig.net.list_requests(), 0);
+    assert_eq!(core.wait_secs(), Some(1));
+    rig.at(NOW + 30, &mut core);
+    assert_eq!(rig.net.list_requests(), 1);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert_eq!(notice(&rig), Some(Notice::Available(v("1.1.0"))));
+    assert_eq!(
+        core.wait_secs(),
+        Some(60),
+        "then the wall clock every minute"
+    );
+    let offer = rig.status().offer.unwrap();
+    assert_eq!(offer.version, v("1.1.0"));
+    assert_eq!(
+        offer.page_url,
+        "https://github.com/toolcrab/toolcrab/releases/tag/v1.1.0"
+    );
+    assert_eq!(offer.notes, vec![Line::Bullet("Faster start".into())]);
+    assert_eq!(rig.status().last_check, Some(NOW + 30));
+}
+
+#[test]
+fn the_next_timed_check_comes_after_the_interval_from_the_saved_last_check() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"new", None);
+    *lock(&rig.world.saved) = Some(Saved {
+        last_check: Some(NOW - 23 * HOUR),
+        ..Saved::default()
+    });
+    let mut core = rig.core();
+    rig.at(NOW + 30, &mut core);
+    assert_eq!(rig.net.list_requests(), 0, "only 23 h since the last check");
+    rig.at(NOW + HOUR - 1, &mut core);
+    assert_eq!(rig.net.list_requests(), 0);
+    rig.at(NOW + HOUR, &mut core);
+    assert_eq!(rig.net.list_requests(), 1);
+}
+
+#[test]
+fn timed_checks_off_make_no_request_but_check_now_does() {
+    let mut rig = Rig::new(windows());
+    rig.settings.check = false;
+    rig.serve("v1.1.0", b"new", None);
+    let mut core = rig.core();
+    assert_eq!(core.wait_secs(), None);
+    rig.at(NOW + 400 * HOUR, &mut core);
+    assert_eq!(rig.net.list_requests(), 0);
+    core.request(Request::CheckNow);
+    assert_eq!(rig.net.list_requests(), 1);
+    assert_eq!(rig.state(), available("1.1.0"));
+    core.set_settings(SETTINGS);
+    rig.at(NOW + 400 * HOUR + 24 * HOUR, &mut core);
+    assert_eq!(rig.net.list_requests(), 2, "turned on while running");
+}
+
+#[test]
+fn a_timed_check_without_network_is_silent_and_retried_after_an_hour() {
+    let rig = Rig::new(windows());
+    rig.net.list([Answer::Down]);
+    let mut core = rig.core();
+    rig.at(NOW + 30, &mut core);
+    assert_eq!(rig.state(), State::CheckFailed);
+    assert_eq!(rig.status().error, Some(Failure::Offline));
+    assert_eq!(notice(&rig), None, "a timed check fails silently");
+    rig.at(NOW + 30 + HOUR - 1, &mut core);
+    assert_eq!(rig.net.list_requests(), 1);
+    rig.serve("v1.1.0", b"new", None);
+    rig.at(NOW + 30 + HOUR, &mut core);
+    assert_eq!(rig.net.list_requests(), 2);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert_eq!(rig.status().error, None);
+    rig.at(NOW + 30 + 2 * HOUR, &mut core);
+    assert_eq!(
+        rig.net.list_requests(),
+        2,
+        "a success waits the full interval"
+    );
+}
+
+#[test]
+fn a_check_the_user_asked_for_reports_no_network() {
+    let rig = Rig::new(windows());
+    rig.net.list([Answer::Down]);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), State::CheckFailed);
+    assert_eq!(notice(&rig), Some(Notice::CheckFailed));
+    assert_eq!(rig.status().error, Some(Failure::Offline));
+    assert_eq!(rig.world.saved().last_check, Some(NOW));
+}
+
+#[test]
+fn a_rate_limit_with_a_future_reset_waits_until_then() {
+    let rig = Rig::new(windows());
+    rig.net.list([status(403, Some(NOW + 30 + 5 * HOUR))]);
+    let mut core = rig.core();
+    rig.at(NOW + 30, &mut core);
+    let until = NOW + 30 + 5 * HOUR;
+    assert_eq!(rig.status().error, Some(Failure::RateLimited { until }));
+    rig.at(NOW + 30 + HOUR, &mut core);
+    rig.at(until - 1, &mut core);
+    assert_eq!(rig.net.list_requests(), 1, "not after the usual hour");
+    rig.at(until, &mut core);
+    assert_eq!(rig.net.list_requests(), 2);
+}
+
+#[test]
+fn a_rate_limit_far_away_is_waited_at_most_a_day() {
+    let rig = Rig::new(windows());
+    rig.net.list([status(429, Some(NOW + 1000 * HOUR))]);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    let until = NOW + MAX_WAIT;
+    assert_eq!(rig.status().error, Some(Failure::RateLimited { until }));
+    rig.at(until - 1, &mut core);
+    assert_eq!(rig.net.list_requests(), 1);
+    rig.at(until, &mut core);
+    assert_eq!(rig.net.list_requests(), 2);
+}
+
+#[test]
+fn a_403_with_a_past_or_no_reset_is_a_server_error_retried_after_an_hour() {
+    for reset in [Some(NOW - 1), Some(NOW + 30), None] {
+        let rig = Rig::new(windows());
+        rig.net.list([status(403, reset)]);
+        let mut core = rig.core();
+        rig.at(NOW + 30, &mut core);
+        assert_eq!(rig.status().error, Some(Failure::Server(403)), "{reset:?}");
+        rig.at(NOW + 30 + HOUR - 1, &mut core);
+        assert_eq!(rig.net.list_requests(), 1, "{reset:?}");
+        rig.at(NOW + 30 + HOUR, &mut core);
+        assert_eq!(rig.net.list_requests(), 2, "{reset:?}");
+    }
+}
+
+#[test]
+fn a_304_keeps_the_cached_release_and_the_etag_across_starts() {
+    let rig = Rig::new(windows());
+    let body = list(&[release(
+        "v1.1.0",
+        &[
+            ("Toolcrab-1.1.0-windows-x64-setup.exe", 3),
+            ("SHA256SUMS", 9),
+        ],
+    )]);
+    rig.net.list([
+        Answer::Reply {
+            status: 200,
+            etag: Some("\"abc\"".into()),
+            reset: None,
+            body,
+        },
+        status(304, None),
+    ]);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.1.0"));
+    drop(core);
+
+    let mut core = rig.core();
+    assert_eq!(rig.state(), State::Idle);
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert_eq!(rig.status().offer.unwrap().version, v("1.1.0"));
+    let texts = rig.net.texts();
+    assert_eq!(texts[0].1, None);
+    assert_eq!(texts[1].1.as_deref(), Some("\"abc\""));
+    let saved = rig.world.saved();
+    assert_eq!(saved.etag.as_deref(), Some("\"abc\""));
+    let cached = saved.release.unwrap();
+    let names: Vec<&str> = cached.assets.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Toolcrab-1.1.0-windows-x64-setup.exe", "SHA256SUMS"]
+    );
+}
+
+#[test]
+fn the_etag_of_another_running_version_is_not_sent() {
+    let mut rig = Rig::new(windows());
+    *lock(&rig.world.saved) = Some(Saved {
+        etag: Some("\"old\"".into()),
+        checked_on: Some("0.9.0".into()),
+        ..Saved::default()
+    });
+    rig.running = v("1.0.0");
+    rig.net.list([ok("[]".into())]);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.net.texts()[0].1, None);
+    assert_eq!(rig.world.saved().checked_on.as_deref(), Some("1.0.0"));
+}
+
+#[test]
+fn an_answer_that_is_not_a_release_list_fails_and_keeps_the_old_etag() {
+    for body in [
+        "{not json",
+        r#"{"message":"Not Found"}"#,
+        r#"[{"tag_name":1}]"#,
+    ] {
+        let rig = Rig::new(windows());
+        rig.net.list([Answer::Reply {
+            status: 200,
+            etag: Some("\"new\"".into()),
+            reset: None,
+            body: body.into(),
+        }]);
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        assert_eq!(rig.state(), State::CheckFailed, "{body}");
+        assert_eq!(rig.status().error, Some(Failure::BadList), "{body}");
+        assert_eq!(rig.world.saved().etag, None, "{body}");
+    }
+}
+
+#[test]
+fn a_server_error_is_named_by_its_status() {
+    let rig = Rig::new(windows());
+    rig.net.list([status(502, None)]);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.status().error, Some(Failure::Server(502)));
+}
+
+#[test]
+fn nothing_newer_is_up_to_date() {
+    let cases: [&[&str]; 4] = [
+        &[],
+        &["v1.0.0"],
+        &["v0.9.0", "v1.0.0-rc.1"],
+        &["v1.1.0-beta.1", "v2.0.0-rc.1"],
+    ];
+    for tags in cases {
+        let rig = Rig::new(windows());
+        let releases: Vec<String> = tags.iter().map(|tag| release(tag, &[])).collect();
+        rig.net.list([ok(list(&releases))]);
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        assert_eq!(rig.state(), State::UpToDate, "{tags:?}");
+        assert_eq!(rig.status().offer, None, "{tags:?}");
+        assert_eq!(rig.world.saved().release, None, "{tags:?}");
+    }
+}
+
+#[test]
+fn a_final_user_gets_the_newest_final_past_a_pre_release() {
+    let rig = Rig::new(windows());
+    rig.net.list([ok(list(&[
+        release("v1.2.0-beta.1", &[]),
+        release("v1.0.1", &[]),
+    ]))]);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.0.1"));
+}
+
+#[test]
+fn a_release_without_this_arch_only_opens_the_page_even_when_automatic() {
+    let mut rig = Rig::new(windows());
+    rig.settings.automatic = true;
+    rig.net.list([ok(list(&[release(
+        "v1.1.0",
+        &[
+            ("Toolcrab-1.1.0-windows-arm64-setup.exe", 5),
+            ("SHA256SUMS", 9),
+        ],
+    )]))]);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert_eq!(rig.status().page_only, Some(PageReason::NoAsset));
+    core.request(Request::Install);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert!(rig.net.gets().is_empty());
+    assert_eq!(rig.net.texts().len(), 1, "no SHA256SUMS either");
+}
+
+#[test]
+fn a_package_install_is_offered_with_the_page_only() {
+    let rig = Rig::new(facts(Os::Linux, "/usr/bin/toolcrab"));
+    rig.serve("v1.1.0", b"deb", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert_eq!(rig.status().page_only, Some(PageReason::Manual));
+    core.request(Request::Install);
+    assert!(rig.net.gets().is_empty());
+}
+
+#[test]
+fn install_downloads_checks_and_restart_starts_the_silent_installer() {
+    let rig = Rig::new(windows());
+    let file = data(300_000, 1);
+    rig.serve("v1.1.0", &file, None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    let before = rig.changes.load(Ordering::SeqCst);
+    core.request(Request::Install);
+    assert!(rig.changes.load(Ordering::SeqCst) > before);
+    assert_eq!(
+        rig.state(),
+        State::Ready {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(notice(&rig), Some(Notice::Ready(v("1.1.0"))));
+    let name = "Toolcrab-1.1.0-windows-x64-setup.exe";
+    let installer = rig.world.updates.join(name);
+    assert_eq!(fs::read(&installer).unwrap(), file);
+    assert_eq!(rig.net.gets(), vec![(rig.asset_url("v1.1.0"), None)]);
+    assert!(rig.world.spawned().is_empty(), "the restart is asked");
+
+    core.request(Request::Restart);
+    assert_eq!(
+        rig.state(),
+        State::Installing {
+            version: v("1.1.0")
+        }
+    );
+    let spawned = rig.world.spawned();
+    assert_eq!(spawned.len(), 1);
+    let (program, args, pending) = &spawned[0];
+    assert_eq!(program, &installer);
+    let mut log = OsString::from("/LOG=");
+    log.push(rig.world.updates.join(INSTALL_LOG));
+    let expected: Vec<OsString> = [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/RELAUNCH=1",
+    ]
+    .iter()
+    .map(OsString::from)
+    .chain([log])
+    .collect();
+    assert_eq!(args, &expected);
+    assert_eq!(
+        pending.as_deref(),
+        Some("1.1.0"),
+        "pending saved before the start"
+    );
+}
+
+#[test]
+fn an_installer_that_cannot_start_fails_and_clears_pending() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    rig.world.spawn_fails.store(true, Ordering::SeqCst);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    core.request(Request::Restart);
+    assert_eq!(
+        rig.state(),
+        State::InstallFailed {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(rig.status().error, Some(Failure::StartFailed));
+    assert_eq!(rig.world.saved().pending, None);
+}
+
+#[test]
+fn automatic_downloads_without_asking_but_waits_for_the_restart() {
+    let mut rig = Rig::new(windows());
+    rig.settings.automatic = true;
+    rig.serve("v1.1.0", b"installer", None);
+    let mut core = rig.core();
+    rig.at(NOW + 30, &mut core);
+    assert_eq!(
+        rig.state(),
+        State::Ready {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(rig.net.gets().len(), 1);
+    assert!(rig.world.spawned().is_empty());
+}
+
+#[test]
+fn sums_without_the_file_or_unreadable_fail_before_any_download() {
+    let cases = [
+        (
+            "0".repeat(64) + "  Toolcrab-1.1.0-linux-x86_64.AppImage\n",
+            Failure::NotInSums,
+        ),
+        ("not a checksum list\n".to_string(), Failure::BadSums),
+        (format!("{}  a\n", "z".repeat(64)), Failure::BadSums),
+    ];
+    for (sums, failure) in cases {
+        let rig = Rig::new(windows());
+        rig.serve("v1.1.0", b"installer", None);
+        *lock(&rig.net.sums) = Some(ok(sums.clone()));
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        core.request(Request::Install);
+        assert_eq!(
+            rig.state(),
+            State::DownloadFailed {
+                version: v("1.1.0")
+            },
+            "{sums}"
+        );
+        assert_eq!(rig.status().error, Some(failure), "{sums}");
+        assert!(rig.net.gets().is_empty(), "{sums}");
+    }
+}
+
+#[test]
+fn sums_that_cannot_be_fetched_fail_the_download() {
+    for (answer, failure) in [
+        (Answer::Down, Failure::Offline),
+        (status(404, None), Failure::Server(404)),
+    ] {
+        let rig = Rig::new(windows());
+        rig.serve("v1.1.0", b"installer", None);
+        *lock(&rig.net.sums) = Some(answer);
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        core.request(Request::Install);
+        assert_eq!(rig.status().error, Some(failure));
+        assert!(rig.net.gets().is_empty());
+    }
+}
+
+#[test]
+fn a_wrong_hash_removes_the_part_and_fails() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    *lock(&rig.net.sums) = Some(ok(format!(
+        "{}  Toolcrab-1.1.0-windows-x64-setup.exe\n",
+        hex(b"another file")
+    )));
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert_eq!(rig.status().error, Some(Failure::Damaged));
+    assert_eq!(notice(&rig), Some(Notice::DownloadFailed(v("1.1.0"))));
+    let left: Vec<_> = fs::read_dir(&rig.world.updates).unwrap().collect();
+    assert!(left.is_empty(), "neither the file nor its .part stays");
+}
+
+#[test]
+fn an_announced_size_other_than_the_file_is_damaged() {
+    for size in [8, 10] {
+        let rig = Rig::new(windows());
+        rig.serve("v1.1.0", b"installer", Some(size));
+        let mut core = rig.core();
+        core.request(Request::CheckNow);
+        core.request(Request::Install);
+        assert_eq!(rig.status().error, Some(Failure::Damaged), "{size}");
+        assert!(
+            !rig.world
+                .updates
+                .join("Toolcrab-1.1.0-windows-x64-setup.exe")
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn a_broken_download_resumes_from_its_part() {
+    let rig = Rig::new(windows());
+    let file = data(100_000, 2);
+    rig.serve("v1.1.0", &file, None);
+    *lock(&rig.net.break_at) = Some(40_000);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert_eq!(rig.status().error, Some(Failure::Offline));
+    let part = rig
+        .world
+        .updates
+        .join("Toolcrab-1.1.0-windows-x64-setup.exe.part");
+    assert_eq!(fs::metadata(&part).unwrap().len(), 40_000);
+    core.request(Request::Install);
+    assert_eq!(
+        rig.state(),
+        State::Ready {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(rig.status().error, None);
+    let url = rig.asset_url("v1.1.0");
+    assert_eq!(
+        rig.net.gets(),
+        vec![(url.clone(), None), (url, Some(40_000))]
+    );
+}
+
+#[test]
+fn cancel_mid_download_offers_again_and_the_next_install_starts_clean() {
+    let rig = Rig::new(windows());
+    let file = data(100_000, 3);
+    rig.serve("v1.1.0", &file, None);
+    *lock(&rig.net.cancel_at) = Some((30_000, rig.cancel.clone()));
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert_eq!(rig.state(), available("1.1.0"));
+    let part = rig
+        .world
+        .updates
+        .join("Toolcrab-1.1.0-windows-x64-setup.exe.part");
+    assert!(!part.exists(), "the part is dropped");
+    core.request(Request::Cancel);
+    assert!(!rig.cancel.load(Ordering::SeqCst), "the flag is reset");
+    core.request(Request::Install);
+    assert_eq!(
+        rig.state(),
+        State::Ready {
+            version: v("1.1.0")
+        }
+    );
+    let url = rig.asset_url("v1.1.0");
+    assert_eq!(rig.net.gets(), vec![(url.clone(), None), (url, None)]);
+}
+
+#[test]
+fn progress_is_published_while_downloading() {
+    let rig = Rig::new(windows());
+    let file = data(3 * toolcrab_fetch::PROGRESS_STEP as usize + 10, 4);
+    rig.serve("v1.1.0", &file, None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    let total = file.len() as u64;
+    let progress: Vec<(u64, u64)> = lock(&rig.history)
+        .iter()
+        .filter_map(|state| match state {
+            State::Downloading { done, total, .. } => Some((*done, *total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress.first(), Some(&(0, 0)), "the machine's start");
+    assert_eq!(progress.last(), Some(&(total, total)));
+    assert!(progress.len() >= 5, "{progress:?}");
+    assert!(progress.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+}
+
+#[test]
+fn later_hides_the_offer_for_a_day() {
+    let mut rig = Rig::new(windows());
+    rig.settings.every_hours = 1;
+    rig.serve("v1.1.0", b"installer", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Later);
+    assert!(rig.status().snoozed);
+    assert_eq!(rig.state(), available("1.1.0"));
+    let numbered = rig.status().notice;
+    rig.at(NOW + 23 * HOUR, &mut core);
+    assert!(rig.net.list_requests() > 1, "checks go on");
+    assert!(rig.status().snoozed);
+    assert_eq!(rig.status().notice, numbered, "no new notice while snoozed");
+    rig.at(NOW + SNOOZE - 1, &mut core);
+    assert!(rig.status().snoozed);
+    rig.at(NOW + SNOOZE, &mut core);
+    assert!(!rig.status().snoozed);
+    let (number, notice) = rig.status().notice.unwrap();
+    assert!(number > numbered.unwrap().0);
+    assert_eq!(notice, Notice::Available(v("1.1.0")));
+}
+
+#[test]
+fn later_does_not_hide_a_newer_version() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Later);
+    rig.serve("v1.2.0", b"installer 2", None);
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.2.0"));
+    assert!(!rig.status().snoozed);
+}
+
+#[test]
+fn a_clock_set_back_keeps_the_snooze_at_most_a_day_from_then() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Later);
+    let back = NOW - 10 * HOUR;
+    rig.at(back, &mut core);
+    assert!(rig.status().snoozed);
+    assert_eq!(rig.world.saved().snoozed.unwrap().until, back + SNOOZE);
+    rig.at(back + SNOOZE - 1, &mut core);
+    assert!(rig.status().snoozed);
+    rig.at(back + SNOOZE, &mut core);
+    assert!(!rig.status().snoozed);
+}
+
+#[test]
+fn skip_hides_that_version_until_a_newer_one() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Skip);
+    assert_eq!(rig.state(), State::Idle);
+    assert_eq!(rig.world.saved().skipped.as_deref(), Some("1.1.0"));
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), State::UpToDate);
+    drop(core);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), State::UpToDate, "skipped across starts");
+    rig.serve("v1.2.0", b"installer 2", None);
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.2.0"));
+}
+
+#[test]
+fn the_appimage_is_replaced_in_place_and_restarted_with_the_argument() {
+    let rig = Rig::appimage(b"old appimage");
+    let file = data(50_000, 5);
+    rig.serve("v1.1.0", &file, None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.status().page_only, None);
+    core.request(Request::Install);
+    assert_eq!(
+        rig.state(),
+        State::Ready {
+            version: v("1.1.0")
+        }
+    );
+    let target = rig.appimage_path();
+    assert_eq!(fs::read(&target).unwrap(), file);
+    let names: Vec<_> = fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["Toolcrab.AppImage"], "nothing left beside it");
+    assert!(!rig.world.updates.exists(), "the cache is not used");
+
+    core.request(Request::Restart);
+    let spawned = rig.world.spawned();
+    assert_eq!(spawned.len(), 1);
+    assert_eq!(spawned[0].0, target);
+    assert_eq!(spawned[0].1, vec![OsString::from(AFTER_UPDATE_ARG)]);
+    assert_eq!(spawned[0].2.as_deref(), Some("1.1.0"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_new_appimage_gets_the_old_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::appimage(b"old");
+    fs::set_permissions(rig.appimage_path(), fs::Permissions::from_mode(0o751)).unwrap();
+    rig.serve("v1.1.0", b"new appimage", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    let mode = fs::metadata(rig.appimage_path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o751);
+}
+
+#[test]
+fn an_appimage_changed_while_running_is_not_overwritten() {
+    let rig = Rig::appimage(b"old appimage");
+    rig.serve("v1.1.0", b"new appimage", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    rig.set_identity(2);
+    core.request(Request::Install);
+    assert_eq!(
+        rig.state(),
+        State::DownloadFailed {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(rig.status().error, Some(Failure::FileChanged));
+    let target = rig.appimage_path();
+    assert_eq!(fs::read(&target).unwrap(), b"old appimage");
+    let entries = fs::read_dir(target.parent().unwrap()).unwrap().count();
+    assert_eq!(entries, 1, "the download is removed");
+}
+
+#[test]
+fn an_appimage_in_a_folder_that_cannot_be_written_only_opens_the_page() {
+    let mut rig = Rig::appimage(b"old");
+    rig.settings.automatic = true;
+    rig.serve("v1.1.0", b"new", None);
+    let folder = rig.appimage_path().parent().unwrap().to_path_buf();
+    lock(&rig.world.not_writable).insert(folder);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert_eq!(rig.status().page_only, Some(PageReason::NotWritable));
+    core.request(Request::Install);
+    assert!(rig.net.gets().is_empty());
+}
+
+#[test]
+fn a_pending_update_that_runs_is_updated_and_the_cache_emptied() {
+    for running in ["1.1.0", "1.2.0"] {
+        let mut rig = Rig::new(windows());
+        rig.running = v(running);
+        *lock(&rig.world.saved) = Some(Saved {
+            pending: Some("1.1.0".into()),
+            ..Saved::default()
+        });
+        fs::create_dir_all(&rig.world.updates).unwrap();
+        fs::write(
+            rig.world
+                .updates
+                .join("Toolcrab-1.1.0-windows-x64-setup.exe"),
+            b"x",
+        )
+        .unwrap();
+        fs::write(rig.world.updates.join(INSTALL_LOG), b"log").unwrap();
+        let _core = rig.core();
+        assert_eq!(
+            rig.state(),
+            State::Updated {
+                version: v("1.1.0")
+            },
+            "{running}"
+        );
+        assert_eq!(notice(&rig), Some(Notice::Updated(v("1.1.0"))));
+        assert_eq!(rig.world.saved().pending, None);
+        assert_eq!(fs::read_dir(&rig.world.updates).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_pending_update_that_did_not_take_is_install_failed() {
+    for running in ["1.0.0", "0.9.0"] {
+        let mut rig = Rig::new(windows());
+        rig.running = v(running);
+        *lock(&rig.world.saved) = Some(Saved {
+            pending: Some("1.1.0".into()),
+            ..Saved::default()
+        });
+        fs::create_dir_all(&rig.world.updates).unwrap();
+        fs::write(rig.world.updates.join(INSTALL_LOG), b"log").unwrap();
+        let _core = rig.core();
+        assert_eq!(
+            rig.state(),
+            State::InstallFailed {
+                version: v("1.1.0")
+            },
+            "{running}"
+        );
+        assert_eq!(notice(&rig), Some(Notice::InstallFailed(v("1.1.0"))));
+        assert_eq!(rig.world.saved().pending, None);
+        assert!(
+            rig.world.updates.join(INSTALL_LOG).exists(),
+            "the log stays"
+        );
+    }
+}
+
+#[test]
+fn at_the_start_only_the_cached_release_file_stays_in_the_cache() {
+    let rig = Rig::new(windows());
+    let release = Release {
+        version: v("1.1.0"),
+        tag: "v1.1.0".into(),
+        page_url: "https://x.test".into(),
+        notes: String::new(),
+        published_at: None,
+        assets: vec![
+            crate::release::Asset {
+                name: "Toolcrab-1.1.0-windows-x64-setup.exe".into(),
+                size: 3,
+                url: "https://x.test/a".into(),
+            },
+            crate::release::Asset {
+                name: SUMS_NAME.into(),
+                size: 3,
+                url: "https://x.test/s".into(),
+            },
+        ],
+    };
+    *lock(&rig.world.saved) = Some(Saved {
+        release: Some(SavedRelease::of(
+            &release,
+            &[SUMS_NAME, "Toolcrab-1.1.0-windows-x64-setup.exe"],
+        )),
+        ..Saved::default()
+    });
+    let dir = &rig.world.updates;
+    fs::create_dir_all(dir.join("leftover")).unwrap();
+    for name in [
+        "Toolcrab-1.1.0-windows-x64-setup.exe",
+        "Toolcrab-1.1.0-windows-x64-setup.exe.part",
+        "Toolcrab-1.0.5-windows-x64-setup.exe",
+        "Toolcrab-1.0.5-windows-x64-setup.exe.part",
+        INSTALL_LOG,
+    ] {
+        fs::write(dir.join(name), b"x").unwrap();
+    }
+    let _core = rig.core();
+    let mut left: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "Toolcrab-1.1.0-windows-x64-setup.exe",
+            "Toolcrab-1.1.0-windows-x64-setup.exe.part",
+            INSTALL_LOG,
+        ]
+    );
+}
+
+#[test]
+fn a_new_download_drops_the_files_of_another_version() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.2.0", b"installer", None);
+    fs::create_dir_all(&rig.world.updates).unwrap();
+    let old = rig
+        .world
+        .updates
+        .join("Toolcrab-1.1.0-windows-x64-setup.exe");
+    let mut core = rig.core();
+    fs::write(&old, b"old").unwrap();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert!(!old.exists());
+    assert!(
+        rig.world
+            .updates
+            .join("Toolcrab-1.2.0-windows-x64-setup.exe")
+            .exists()
+    );
+}
+
+#[test]
+fn an_unmanaged_copy_makes_no_request_whatever_is_asked() {
+    let rig = Rig::new(ProgramFacts {
+        debug_build: true,
+        ..windows()
+    });
+    rig.net.list([ok(list(&[release("v1.1.0", &[])]))]);
+    let mut core = rig.core();
+    assert_eq!(core.wait_secs(), None);
+    for request in [
+        Request::CheckNow,
+        Request::Install,
+        Request::Later,
+        Request::Skip,
+        Request::Restart,
+        Request::Cancel,
+    ] {
+        core.request(request);
+    }
+    for hours in [0, 1, 24, 1000] {
+        rig.at(NOW + 30 + hours * HOUR, &mut core);
+    }
+    assert!(rig.net.texts().is_empty());
+    assert!(rig.net.gets().is_empty());
+    assert!(rig.world.spawned().is_empty());
+    assert_eq!(rig.world.loads.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.world.saves.load(Ordering::SeqCst), 0);
+    let status = rig.status();
+    assert_eq!(status.state, State::Idle);
+    assert_eq!(status.offer, None);
+    assert_eq!(status.page_only, Some(PageReason::Manual));
+}
+
+#[test]
+fn the_loop_runs_requests_and_the_timer_until_the_worker_is_gone() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    let (sender, messages) = mpsc::channel();
+    sender.send(Message::Request(Request::CheckNow)).unwrap();
+    drop(sender);
+    run(rig.core(), &messages);
+    assert_eq!(rig.net.list_requests(), 1, "at once, without the timer");
+    assert_eq!(rig.state(), available("1.1.0"));
+
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    rig.world.timeouts.store(1, Ordering::SeqCst);
+    let (_sender, messages) = mpsc::channel();
+    run(rig.core(), &messages);
+    assert_eq!(rig.world.now(), NOW + 30, "slept until the first check");
+    assert_eq!(rig.net.list_requests(), 1);
+
+    let rig = Rig::new(windows());
+    let (sender, messages) = mpsc::channel();
+    sender
+        .send(Message::Settings(Settings {
+            check: false,
+            ..SETTINGS
+        }))
+        .unwrap();
+    rig.world.timeouts.store(3, Ordering::SeqCst);
+    run(rig.core(), &messages);
+    assert_eq!(rig.net.list_requests(), 0, "turned off before the timer");
+}
+
+#[test]
+fn a_worker_publishes_its_status_from_its_thread() {
+    let rig = Rig::new(windows());
+    rig.serve("v1.1.0", b"installer", None);
+    let (tx, rx) = mpsc::channel();
+    let on_change: OnChange = Arc::new(move || {
+        let _ = tx.send(());
+    });
+    let config = Config {
+        facts: windows(),
+        running: v("1.0.0"),
+        arch: Arch::X64,
+        source: Source {
+            api_base: "https://api.test".into(),
+            repo: "toolcrab/toolcrab",
+        },
+        settings: SETTINGS,
+    };
+    let worker = Worker::start(
+        config,
+        Box::new(FakeHttp(rig.net.clone())),
+        Box::new(RealishSystem(FakeSystem(rig.world.clone()))),
+        on_change,
+    )
+    .unwrap();
+    worker.request(Request::CheckNow);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while worker.status().state != available("1.1.0") {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(rx.recv_timeout(left).is_ok(), "no status change");
+    }
+}
+
+/// The fake world with a real wait, for a test on a real thread.
+struct RealishSystem(FakeSystem);
+
+impl System for RealishSystem {
+    fn now(&self) -> u64 {
+        self.0.now()
+    }
+    fn load(&self) -> Saved {
+        self.0.load()
+    }
+    fn save(&self, saved: &Saved) {
+        self.0.save(saved)
+    }
+    fn updates_dir(&self) -> PathBuf {
+        self.0.updates_dir()
+    }
+    fn identity(&self, path: &Path) -> Option<FileId> {
+        self.0.identity(path)
+    }
+    fn writable(&self, dir: &Path) -> bool {
+        self.0.writable(dir)
+    }
+    fn spawn_detached(&self, program: &Path, args: &[OsString]) -> Result<(), String> {
+        self.0.spawn_detached(program, args)
+    }
+    fn wait(
+        &self,
+        messages: &Receiver<Message>,
+        _: Option<u64>,
+    ) -> Result<Message, RecvTimeoutError> {
+        messages.recv().map_err(|_| RecvTimeoutError::Disconnected)
+    }
+}
+
+#[test]
+fn launch_has_nothing_to_run_for_the_page() {
+    let plan = Plan::OpenPage {
+        url: "https://x.test".into(),
+        reason: PageReason::Manual,
+    };
+    assert_eq!(launch(&plan, Path::new("a"), Path::new("b")), None);
+}
+
+#[test]
+fn trusted_sums_takes_the_text_as_it_is() {
+    assert_eq!(trusted_sums("abc  x\n", None), Ok("abc  x\n"));
+    assert_eq!(trusted_sums("", Some(b"sig")), Ok(""));
+}
+
+#[test]
+fn the_state_file_round_trips_and_a_broken_or_newer_one_is_empty() {
+    let dir = TempDir::new();
+    let path = dir.0.join("state").join("update.json");
+    assert_eq!(load_file(&path), Saved::default(), "missing");
+    let saved = Saved {
+        last_check: Some(NOW),
+        etag: Some("\"e\"".into()),
+        checked_on: Some("1.0.0".into()),
+        release: None,
+        skipped: Some("1.0.5".into()),
+        snoozed: Some(Snooze {
+            version: "1.1.0".into(),
+            until: NOW + SNOOZE,
+        }),
+        pending: Some("1.1.0".into()),
+    };
+    save_file(&path, &saved).unwrap();
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"version\": 1")
+    );
+    assert_eq!(load_file(&path), saved);
+    for broken in [
+        "{not json".to_string(),
+        r#"{"version":2,"last_check":5}"#.to_string(),
+        r#"{"version":1,"last_check":"soon"}"#.to_string(),
+        String::new(),
+    ] {
+        let _ = fs::remove_file(path.with_extension("json.broken"));
+        fs::write(&path, &broken).unwrap();
+        assert_eq!(load_file(&path), Saved::default(), "{broken}");
+        assert!(!path.exists(), "moved aside: {broken}");
+    }
+}
+
+#[test]
+fn the_real_probe_tells_a_writable_folder_from_a_missing_one() {
+    let dir = TempDir::new();
+    assert!(writable(&dir.0));
+    assert_eq!(
+        fs::read_dir(&dir.0).unwrap().count(),
+        0,
+        "the probe is removed"
+    );
+    assert!(!writable(&dir.0.join("missing")));
+}
+
+#[test]
+fn the_real_identity_changes_when_the_file_is_replaced() {
+    let dir = TempDir::new();
+    let dirs = toolcrab_platform::AppDirs {
+        config: dir.0.clone(),
+        data: dir.0.clone(),
+        state: dir.0.clone(),
+        cache: dir.0.clone(),
+        runtime: None,
+    };
+    let system = RealSystem::new(&dirs);
+    let path = dir.0.join("Toolcrab.AppImage");
+    assert_eq!(system.identity(&path), None);
+    fs::write(&path, b"one").unwrap();
+    let first = system.identity(&path).unwrap();
+    assert_eq!(first.len, 3);
+    fs::write(dir.0.join("new"), b"four").unwrap();
+    fs::rename(dir.0.join("new"), &path).unwrap();
+    let second = system.identity(&path).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(system.updates_dir(), dir.0.join("updates"));
+}

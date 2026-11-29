@@ -1,0 +1,850 @@
+//! The update service: one worker thread, `toolcrab-update`, driven by `machine::step`. It
+//! checks the release list on a timer and when asked, downloads and checks the release file,
+//! prepares the install for this system and starts it. It reaches the world only through
+//! `toolcrab_fetch::Http` and `System`; an `Install::Unmanaged` copy makes no request at all.
+
+mod system;
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+
+use toolcrab_fetch::{DownloadError, Http};
+
+pub use system::{
+    FileId, RealSystem, Saved, SavedAsset, SavedRelease, Snooze, System, load_file, save_file,
+    writable,
+};
+
+use crate::install::{self, Arch, Install, PageReason, Plan, ProgramFacts, SUMS_NAME};
+use crate::machine::{self, Event, Notice, Record, State};
+use crate::notes::{self, Line};
+use crate::release::{self, Release};
+use crate::sums;
+use crate::version::Version;
+
+/// The first timed check waits this long after the start (seconds).
+pub const FIRST_CHECK_DELAY: u64 = 30;
+/// A failed check is tried again this long after it (seconds), instead of a full interval.
+pub const RETRY_AFTER: u64 = 3600;
+/// "Later" hides the offer this long (seconds).
+pub const SNOOZE: u64 = 24 * 3600;
+/// A rate limit is waited out at most this long (seconds).
+pub const MAX_WAIT: u64 = 24 * 3600;
+/// The worker looks at the wall clock at least this often (seconds): its waits do not run
+/// while the computer sleeps.
+const RECHECK: u64 = 60;
+/// The argument the replaced AppImage is started with after an update.
+pub const AFTER_UPDATE_ARG: &str = "--after-update";
+/// The Windows installer's log, in `System::updates_dir`.
+pub const INSTALL_LOG: &str = "install.log";
+
+/// Where the releases are listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// Without a trailing `/`, e.g. `https://api.github.com`.
+    pub api_base: String,
+    /// `owner/name`.
+    pub repo: &'static str,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            api_base: "https://api.github.com".into(),
+            repo: "toolcrab/toolcrab",
+        }
+    }
+}
+
+impl Source {
+    /// The release list: the ten newest.
+    pub fn list_url(&self) -> String {
+        format!(
+            "{}/repos/{}/releases?per_page=10",
+            self.api_base.trim_end_matches('/'),
+            self.repo
+        )
+    }
+}
+
+/// The `update.*` settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// Timed checks run.
+    pub check: bool,
+    /// Hours between timed checks (kept in 1..=168).
+    pub every_hours: u32,
+    /// An offer is downloaded and prepared without asking; the restart is still asked.
+    pub automatic: bool,
+}
+
+/// What the user asks of the service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    CheckNow,
+    /// Download and prepare the offered version.
+    Install,
+    /// Stop the download.
+    Cancel,
+    /// Hide the offer for `SNOOZE`.
+    Later,
+    /// Never offer this version.
+    Skip,
+    /// Start the prepared version; the caller quits once the state is `Installing`.
+    Restart,
+}
+
+/// What the worker receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Message {
+    Request(Request),
+    Settings(Settings),
+}
+
+/// Why the last check, download or start failed. Carries no text from the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// No connection, or it broke.
+    Offline,
+    /// The server's rate limit; the next timed check waits until `until` (Unix seconds).
+    RateLimited { until: u64 },
+    /// The server answered with this HTTP status.
+    Server(u16),
+    /// The answer is not a release list.
+    BadList,
+    /// `SHA256SUMS` cannot be read.
+    BadSums,
+    /// `SHA256SUMS` does not list the release file.
+    NotInSums,
+    /// The downloaded file has another size or SHA-256 than announced; it was removed.
+    Damaged,
+    /// Writing the download failed.
+    Disk,
+    /// The AppImage changed since Toolcrab started; it was left as it is.
+    FileChanged,
+    /// The new version or its installer could not be started.
+    StartFailed,
+}
+
+/// The release on offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub version: Version,
+    pub notes: Vec<Line>,
+    pub page_url: String,
+}
+
+/// What the UI and the commands see; cheap to clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// `Downloading` carries the progress.
+    pub state: State,
+    /// Set in the states that carry the offered version (available, downloading, ready,
+    /// download failed, installing).
+    pub offer: Option<Arc<Offer>>,
+    /// The update can only open the release page, and why; `Request::Install` does nothing.
+    pub page_only: Option<PageReason>,
+    /// The user asked to be reminded later and that time has not come.
+    pub snoozed: bool,
+    /// Unix seconds.
+    pub last_check: Option<u64>,
+    pub error: Option<Failure>,
+    /// The latest notice, numbered from 1, so each is shown once.
+    pub notice: Option<(u64, Notice)>,
+}
+
+pub type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+/// What the service is given at the start.
+pub struct Config {
+    pub facts: ProgramFacts,
+    pub running: Version,
+    pub arch: Arch,
+    pub source: Source,
+    pub settings: Settings,
+}
+
+struct Shared {
+    status: Mutex<Status>,
+    on_change: OnChange,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shared {
+    fn set(&self, status: Status) {
+        {
+            let mut current = lock(&self.status);
+            if *current == status {
+                return;
+            }
+            *current = status;
+        }
+        (self.on_change)();
+    }
+
+    fn progress(&self, version: &Version, done: u64, total: u64) {
+        let mut status = lock(&self.status).clone();
+        status.state = State::Downloading {
+            version: version.clone(),
+            done,
+            total,
+        };
+        self.set(status);
+    }
+}
+
+/// The worker's state and logic; runs on the worker thread (or a test's).
+struct Core {
+    install: Install,
+    running: Version,
+    arch: Arch,
+    list_url: String,
+    settings: Settings,
+    http: Box<dyn Http + Send>,
+    system: Box<dyn System>,
+    shared: Arc<Shared>,
+    cancel: Arc<AtomicBool>,
+    machine: State,
+    saved: Saved,
+    chosen: Option<Release>,
+    offer: Option<Arc<Offer>>,
+    page_only: Option<PageReason>,
+    started: u64,
+    retry_at: Option<u64>,
+    /// The AppImage as it was at the start.
+    appimage_id: Option<FileId>,
+    /// The `.part` of the running download.
+    part: Option<PathBuf>,
+    /// The downloaded installer.
+    ready: Option<PathBuf>,
+    error: Option<Failure>,
+    notices: u64,
+    notice: Option<(u64, Notice)>,
+}
+
+impl Core {
+    fn new(
+        config: Config,
+        http: Box<dyn Http + Send>,
+        system: Box<dyn System>,
+        shared: Arc<Shared>,
+        cancel: Arc<AtomicBool>,
+    ) -> Self {
+        let install = install::kind(&config.facts);
+        let unmanaged = install == Install::Unmanaged;
+        let saved = if unmanaged {
+            Saved::default()
+        } else {
+            system.load()
+        };
+        let appimage_id = match &install {
+            Install::AppImage(path) => system.identity(path),
+            _ => None,
+        };
+        let started = system.now();
+        let mut core = Self {
+            install,
+            running: config.running,
+            arch: config.arch,
+            list_url: config.source.list_url(),
+            settings: config.settings,
+            http,
+            system,
+            shared,
+            cancel,
+            machine: State::Idle,
+            saved,
+            chosen: None,
+            offer: None,
+            page_only: unmanaged.then_some(PageReason::Manual),
+            started,
+            retry_at: None,
+            appimage_id,
+            part: None,
+            ready: None,
+            error: None,
+            notices: 0,
+            notice: None,
+        };
+        let cached = core.saved.release.as_ref().and_then(SavedRelease::release);
+        core.set_chosen(cached);
+        core
+    }
+
+    fn unmanaged(&self) -> bool {
+        self.install == Install::Unmanaged
+    }
+
+    /// The pending install from the last run, the cache, the first status.
+    fn start(&mut self) {
+        if self.unmanaged() {
+            self.publish();
+            return;
+        }
+        let pending = self.saved.pending.as_deref().and_then(Version::parse);
+        let updated = match pending {
+            Some(version) => {
+                self.machine = State::Pending { version };
+                self.feed(Event::Started {
+                    running: self.running.clone(),
+                });
+                matches!(self.machine, State::Updated { .. })
+            }
+            None => false,
+        };
+        let updates = self.system.updates_dir();
+        if updated {
+            clean(&updates, &[]);
+        } else {
+            let keep = self.cached_file_name();
+            let part = keep.as_ref().map(|name| format!("{name}.part"));
+            let mut names = vec![INSTALL_LOG];
+            names.extend(keep.as_deref());
+            names.extend(part.as_deref());
+            clean(&updates, &names);
+        }
+        self.publish();
+    }
+
+    /// The installer of the cached release, as it is named in `updates_dir`.
+    fn cached_file_name(&self) -> Option<String> {
+        let release = self.chosen.as_ref()?;
+        match self.plan(release) {
+            Plan::RunInstaller { installer, .. } => Some(installer.name),
+            _ => None,
+        }
+    }
+
+    fn set_chosen(&mut self, release: Option<Release>) {
+        self.page_only = match &release {
+            Some(release) => match self.plan(release) {
+                Plan::OpenPage { reason, .. } => Some(reason),
+                _ => None,
+            },
+            None if self.unmanaged() => Some(PageReason::Manual),
+            None => None,
+        };
+        self.offer = release.as_ref().map(|release| {
+            Arc::new(Offer {
+                version: release.version.clone(),
+                notes: notes::lines(&release.notes),
+                page_url: release.page_url.clone(),
+            })
+        });
+        self.saved.release = release.as_ref().map(|release| {
+            let file = install::asset_name(&self.install, &release.version, self.arch);
+            let mut keep = vec![SUMS_NAME];
+            keep.extend(file.as_deref());
+            SavedRelease::of(release, &keep)
+        });
+        self.chosen = release;
+    }
+
+    fn plan(&self, release: &Release) -> Plan {
+        let writable = match &self.install {
+            Install::AppImage(path) => path.parent().is_some_and(|dir| self.system.writable(dir)),
+            _ => true,
+        };
+        install::plan(&self.install, release, self.arch, writable)
+    }
+
+    fn request(&mut self, request: Request) {
+        if self.unmanaged() {
+            return;
+        }
+        match request {
+            Request::CheckNow => self.feed(Event::CheckAsked),
+            Request::Install if self.page_only.is_none() => self.feed(Event::InstallAsked),
+            Request::Install => {}
+            Request::Cancel => {
+                self.feed(Event::Cancel);
+                self.cancel.store(false, Ordering::SeqCst);
+            }
+            Request::Later => self.feed(Event::Later),
+            Request::Skip => self.feed(Event::Skip),
+            Request::Restart => self.feed(Event::RestartAsked),
+        }
+        self.publish();
+    }
+
+    fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// Runs a timed check when one is due.
+    fn tick(&mut self) {
+        if self.unmanaged() {
+            return;
+        }
+        let now = self.system.now();
+        if self.timed_due(now) {
+            self.feed(Event::TimerDue);
+        }
+        self.publish();
+    }
+
+    fn timed_due(&self, now: u64) -> bool {
+        let waited = now < self.started || now - self.started >= FIRST_CHECK_DELAY;
+        if !self.settings.check || !waited {
+            return false;
+        }
+        match self.retry_at {
+            Some(at) => now >= at || at - now > MAX_WAIT,
+            None => machine::due(
+                self.saved.last_check,
+                now,
+                self.settings.check,
+                self.settings.every_hours,
+            ),
+        }
+    }
+
+    /// How long the worker may wait for a message before `tick` (`None`: until one comes).
+    fn wait_secs(&self) -> Option<u64> {
+        if self.unmanaged() || !self.settings.check {
+            return None;
+        }
+        let first = (self.started + FIRST_CHECK_DELAY).saturating_sub(self.system.now());
+        Some(if first == 0 {
+            RECHECK
+        } else {
+            first.min(RECHECK)
+        })
+    }
+
+    fn feed(&mut self, event: Event) {
+        let mut events = VecDeque::from([event]);
+        while let Some(event) = events.pop_front() {
+            let (state, effects) = machine::step(self.machine.clone(), event);
+            self.machine = state;
+            self.publish();
+            for effect in effects {
+                events.extend(self.apply(effect));
+            }
+        }
+    }
+
+    fn apply(&mut self, effect: machine::Effect) -> Option<Event> {
+        use machine::Effect;
+        match effect {
+            Effect::StartCheck => Some(self.check()),
+            Effect::StartDownload { version } => Some(self.download(&version)),
+            Effect::Cancel => {
+                if let Some(part) = self.part.take() {
+                    let _ = fs::remove_file(part);
+                }
+                None
+            }
+            Effect::Persist(record) => {
+                self.persist(record);
+                None
+            }
+            Effect::RunPlan { version } => self.run_plan(&version),
+            Effect::Notify(notice) => {
+                let hidden = matches!(&notice, Notice::Available(version) if self.snoozed(version));
+                if !hidden {
+                    self.notices += 1;
+                    self.notice = Some((self.notices, notice));
+                }
+                None
+            }
+        }
+    }
+
+    fn persist(&mut self, record: Record) {
+        let now = self.system.now();
+        match record {
+            Record::LastCheck => self.saved.last_check = Some(now),
+            Record::Skipped(version) => self.saved.skipped = Some(version.to_string()),
+            Record::Snoozed(version) => {
+                self.saved.snoozed = Some(Snooze {
+                    version: version.to_string(),
+                    until: now.saturating_add(SNOOZE),
+                })
+            }
+            Record::Pending(version) => self.saved.pending = Some(version.to_string()),
+            Record::PendingCleared => self.saved.pending = None,
+        }
+        self.system.save(&self.saved);
+    }
+
+    /// `version` is snoozed now. A clock set back keeps it snoozed for at most `SNOOZE` from
+    /// the moment that is noticed.
+    fn snoozed(&mut self, version: &Version) -> bool {
+        let now = self.system.now();
+        let Some(snooze) = self.saved.snoozed.as_mut() else {
+            return false;
+        };
+        if Version::parse(&snooze.version).as_ref() != Some(version) || now >= snooze.until {
+            return false;
+        }
+        if snooze.until - now > SNOOZE {
+            snooze.until = now + SNOOZE;
+            self.system.save(&self.saved);
+        }
+        true
+    }
+
+    fn fail(&mut self, failure: Failure, retry_at: u64) -> Event {
+        self.error = Some(failure);
+        self.retry_at = Some(retry_at);
+        Event::CheckFailed
+    }
+
+    /// Asks for the release list and chooses the offer.
+    fn check(&mut self) -> Event {
+        let running = self.running.to_string();
+        let etag = self
+            .saved
+            .etag
+            .clone()
+            .filter(|_| self.saved.checked_on.as_deref() == Some(running.as_str()));
+        let answer = self.http.get_text(&self.list_url, etag.as_deref());
+        let now = self.system.now();
+        let retry = now.saturating_add(RETRY_AFTER);
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(_) => return self.fail(Failure::Offline, retry),
+        };
+        let releases = match answer.status {
+            304 => self.chosen.clone().into_iter().collect(),
+            200 => match release::parse(&answer.body) {
+                Ok(releases) => {
+                    self.saved.etag = answer.etag;
+                    self.saved.checked_on = Some(running);
+                    releases
+                }
+                Err(_) => return self.fail(Failure::BadList, retry),
+            },
+            403 | 429 => match answer.rate_reset.filter(|&reset| reset > now) {
+                Some(reset) => {
+                    let until = reset.min(now.saturating_add(MAX_WAIT));
+                    return self.fail(Failure::RateLimited { until }, until);
+                }
+                None => return self.fail(Failure::Server(answer.status), retry),
+            },
+            status => return self.fail(Failure::Server(status), retry),
+        };
+        self.retry_at = None;
+        self.error = None;
+        let skipped = self.saved.skipped.as_deref().and_then(Version::parse);
+        let chosen = release::choose(&self.running, &releases, skipped.as_ref()).cloned();
+        if answer.status == 200 || chosen.is_none() {
+            self.set_chosen(chosen.clone());
+        }
+        let offer = chosen.map(|release| release.version);
+        let automatic = self.settings.automatic && self.page_only.is_none();
+        Event::Checked { offer, automatic }
+    }
+
+    /// Downloads and checks the file of `version`; for an AppImage also puts it in place.
+    fn download(&mut self, version: &Version) -> Event {
+        self.error = None;
+        self.ready = None;
+        let Some(release) = self.chosen.clone().filter(|r| r.version == *version) else {
+            return Event::DownloadFailed;
+        };
+        let plan = self.plan(&release);
+        let (file, sums, dir, name) = match &plan {
+            Plan::RunInstaller { installer, sums } => {
+                let dir = self.system.updates_dir();
+                clean(
+                    &dir,
+                    &[INSTALL_LOG, &installer.name, &part_name(&installer.name)],
+                );
+                (installer, sums, dir, installer.name.clone())
+            }
+            Plan::ReplaceFile { target, file, sums } => {
+                let dir = target.parent().unwrap_or(Path::new(".")).to_path_buf();
+                (file, sums, dir, format!(".{}", file.name))
+            }
+            Plan::OpenPage { reason, .. } => {
+                self.page_only = Some(*reason);
+                return Event::DownloadFailed;
+            }
+        };
+        let sha256 = match self.sha256_of(&sums.url, &file.name) {
+            Ok(sha256) => sha256,
+            Err(failure) => {
+                self.error = Some(failure);
+                return Event::DownloadFailed;
+            }
+        };
+        self.part = Some(dir.join(part_name(&name)));
+        let shared = &self.shared;
+        let result = toolcrab_fetch::download(
+            &toolcrab_fetch::File {
+                name: &name,
+                bytes: file.size,
+                sha256: &sha256,
+                url: &file.url,
+            },
+            &dir,
+            &*self.http,
+            &self.cancel,
+            &|done, total| shared.progress(version, done, total),
+        );
+        let path = match result {
+            Ok(path) => path,
+            Err(DownloadError::Cancelled) => return Event::Cancel,
+            Err(error) => {
+                self.error = Some(match error {
+                    DownloadError::Network(_) => Failure::Offline,
+                    DownloadError::Http(status) => Failure::Server(status),
+                    DownloadError::Disk(_) => Failure::Disk,
+                    DownloadError::Corrupt | DownloadError::Cancelled => Failure::Damaged,
+                });
+                return Event::DownloadFailed;
+            }
+        };
+        self.part = None;
+        if let Plan::ReplaceFile { target, .. } = &plan
+            && let Err(failure) = self.replace(&path, target)
+        {
+            let _ = fs::remove_file(&path);
+            self.error = Some(failure);
+            return Event::DownloadFailed;
+        }
+        self.ready = Some(path);
+        Event::Downloaded
+    }
+
+    /// The SHA-256 that `SHA256SUMS` at `url` lists for `name`, in lowercase hex.
+    fn sha256_of(&self, url: &str, name: &str) -> Result<String, Failure> {
+        let answer = self
+            .http
+            .get_text(url, None)
+            .map_err(|_| Failure::Offline)?;
+        if answer.status != 200 {
+            return Err(Failure::Server(answer.status));
+        }
+        let text = trusted_sums(&answer.body, None)?;
+        let list = sums::parse(text).map_err(|_| Failure::BadSums)?;
+        let hash = list.get(name).ok_or(Failure::NotInSums)?;
+        Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// Puts the checked `new` file in place of the AppImage `target`, unless `target` changed
+    /// since the start.
+    fn replace(&self, new: &Path, target: &Path) -> Result<(), Failure> {
+        let now = self.system.identity(target);
+        if now.is_none() || now != self.appimage_id {
+            return Err(Failure::FileChanged);
+        }
+        let permissions = fs::metadata(target)
+            .map_err(|_| Failure::Disk)?
+            .permissions();
+        fs::set_permissions(new, permissions).map_err(|_| Failure::Disk)?;
+        fs::rename(new, target).map_err(|_| Failure::Disk)
+    }
+
+    fn run_plan(&mut self, version: &Version) -> Option<Event> {
+        let command = self
+            .chosen
+            .clone()
+            .filter(|release| release.version == *version)
+            .and_then(|release| {
+                launch(
+                    &self.plan(&release),
+                    self.ready.as_deref()?,
+                    &self.system.updates_dir(),
+                )
+            });
+        let started = command
+            .is_some_and(|(program, args)| self.system.spawn_detached(&program, &args).is_ok());
+        if started {
+            return None;
+        }
+        self.error = Some(Failure::StartFailed);
+        Some(Event::RunFailed)
+    }
+
+    fn publish(&mut self) {
+        let offer = match &self.machine {
+            State::Available { version }
+            | State::Downloading { version, .. }
+            | State::Ready { version }
+            | State::DownloadFailed { version }
+            | State::Installing { version } => {
+                self.offer.clone().filter(|offer| offer.version == *version)
+            }
+            _ => None,
+        };
+        let snoozed = match &offer {
+            Some(offer) => {
+                let version = offer.version.clone();
+                self.snoozed(&version)
+            }
+            None => false,
+        };
+        let status = Status {
+            state: self.machine.clone(),
+            offer,
+            page_only: self.page_only,
+            snoozed,
+            last_check: self.saved.last_check,
+            error: self.error,
+            notice: self.notice.clone(),
+        };
+        self.shared.set(status);
+    }
+}
+
+/// The checksum list as it may be trusted. Takes the text as it is for now; the place where a
+/// signature over it is to be checked.
+fn trusted_sums<'a>(sums: &'a str, signature: Option<&[u8]>) -> Result<&'a str, Failure> {
+    let _unchecked = signature;
+    Ok(sums)
+}
+
+fn part_name(name: &str) -> String {
+    format!("{name}.part")
+}
+
+/// Removes every entry of `dir` whose name is not in `keep`; a missing `dir` is fine.
+fn clean(dir: &Path, keep: &[&str]) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if keep.iter().any(|name| entry.file_name() == **name) {
+            continue;
+        }
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+            _ => fs::remove_file(&path),
+        };
+        if let Err(error) = removed
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "toolcrab: update: cannot remove {}: {error}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// The program and arguments that finish `plan` once its file is at `downloaded`: the
+/// installer, silent, starting the new version after it; or the replaced AppImage. `None` for
+/// a plan that only opens the page.
+pub fn launch(plan: &Plan, downloaded: &Path, updates: &Path) -> Option<(PathBuf, Vec<OsString>)> {
+    match plan {
+        Plan::RunInstaller { .. } => {
+            let mut log = OsString::from("/LOG=");
+            log.push(updates.join(INSTALL_LOG));
+            let args = [
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/RELAUNCH=1",
+            ];
+            let mut args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            args.push(log);
+            Some((downloaded.to_path_buf(), args))
+        }
+        Plan::ReplaceFile { target, .. } => {
+            Some((target.clone(), vec![OsString::from(AFTER_UPDATE_ARG)]))
+        }
+        Plan::OpenPage { .. } => None,
+    }
+}
+
+/// The worker loop: a message or a timeout, then the timer; ends when the `Worker` is gone.
+fn run(mut core: Core, messages: &Receiver<Message>) {
+    core.start();
+    loop {
+        match core.system.wait(messages, core.wait_secs()) {
+            Ok(Message::Request(request)) => core.request(request),
+            Ok(Message::Settings(settings)) => core.set_settings(settings),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        core.tick();
+    }
+}
+
+/// The running service. Dropping it ends the thread after its current step without waiting
+/// (a request in flight is not waited for); a running download stops.
+pub struct Worker {
+    sender: Sender<Message>,
+    cancel: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+}
+
+impl Worker {
+    /// Starts the thread. `on_change` is called on it after each change of `status`.
+    pub fn start(
+        config: Config,
+        http: Box<dyn Http + Send>,
+        system: Box<dyn System>,
+        on_change: OnChange,
+    ) -> io::Result<Self> {
+        let (sender, messages) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared {
+            status: Mutex::new(Status {
+                state: State::Idle,
+                offer: None,
+                page_only: None,
+                snoozed: false,
+                last_check: None,
+                error: None,
+                notice: None,
+            }),
+            on_change,
+        });
+        let (worker_shared, worker_cancel) = (shared.clone(), cancel.clone());
+        thread::Builder::new()
+            .name("toolcrab-update".into())
+            .spawn(move || {
+                let core = Core::new(config, http, system, worker_shared, worker_cancel);
+                run(core, &messages);
+            })?;
+        Ok(Self {
+            sender,
+            cancel,
+            shared,
+        })
+    }
+
+    pub fn status(&self) -> Status {
+        lock(&self.shared.status).clone()
+    }
+
+    /// Hands `request` to the worker; `Cancel` also stops a running download at once.
+    pub fn request(&self, request: Request) {
+        match request {
+            Request::Cancel => self.cancel.store(true, Ordering::SeqCst),
+            Request::Install => self.cancel.store(false, Ordering::SeqCst),
+            _ => {}
+        }
+        let _ = self.sender.send(Message::Request(request));
+    }
+
+    pub fn set_settings(&self, settings: Settings) {
+        let _ = self.sender.send(Message::Settings(settings));
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests;

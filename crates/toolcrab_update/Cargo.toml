@@ -6,8 +6,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toolcrab_core.workspace = true
+toolcrab_fetch.workspace = true
+toolcrab_platform.workspace = true
 
 [dev-dependencies]
 semver.workspace = true
+sha2.workspace = true

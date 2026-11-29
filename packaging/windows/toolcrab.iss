@@ -8,8 +8,10 @@
 ; toolcrab-cli.exe (the console entry, crates/toolcrab_cli) in its bin folder, which it finds
 ; the app from and which the optional task adds to the user's PATH.
 ;
-; In-app updates run it as `<setup>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`: the
-; Restart Manager closes a running Toolcrab first (CloseApplications=force).
+; In-app updates run it as `<setup>.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH=1
+; /LOG=<cache>\updates\install.log` (crates/toolcrab_update service): the Restart Manager closes
+; a running Toolcrab first (CloseApplications=force), and /RELAUNCH=1 starts the new version
+; when the install is done.
 ;
 ; Signing is off. ISCC /DSign "/Ssigntool=signtool.exe sign ... $f" turns it on for the
 ; installer and the uninstaller.
@@ -105,10 +107,17 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupA
 
 [Run]
 Filename: "{app}\toolcrab.exe"; Description: "{cm:LaunchProgram,Toolcrab}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\toolcrab.exe"; Flags: nowait; Check: RelaunchAsked
 
 [Code]
 const
   EnvironmentKey = 'Environment';
+
+{ An in-app update passed /RELAUNCH=1: start the new version after the silent install. }
+function RelaunchAsked: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
 
 function BinDir: String;
 begin
