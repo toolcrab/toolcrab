@@ -634,6 +634,17 @@ settings:
       one: "%{count} giorno"
       many: "%{count} giorni"
       other: "%{count} giorni"
+    error:
+      title: "Toolcrab ha avuto un errore"
+      earlier:
+        one: "%{count} segnalazione precedente"
+        many: "%{count} segnalazioni precedenti"
+        other: "%{count} segnalazioni precedenti"
+      privacy: "Non viene inviato nulla automaticamente. “Segnala su GitHub” apre una pagina nel browser che mostra il testo prima che tu lo invii."
+      report: "Segnala su GitHub"
+      show: "Mostra il file"
+      dismiss: "Ignora"
+      dismiss_all: "Ignora tutte"
   agents:
     intro: Gli agenti IA (Claude Code, Claude Desktop, altri client MCP) possono leggere e controllare Toolcrab tramite il suo server MCP. Tutto ciò che un agente modifica appare sull'isola e in `toolcrab agents log`.
     connect:
@@ -835,6 +846,8 @@ attention:
     missing:
       macos: Manca il permesso di Accessibilità (incolla e tasti multimediali)
       others: "Toolcrab non può premere %{cmd}V per incollare"
+  crash:
+    found: "Toolcrab ha avuto un errore: vedi la segnalazione in “Informazioni”"
   update:
     available: "È disponibile una nuova versione di Toolcrab"
     ready: "L'aggiornamento di Toolcrab è pronto: riavvia per completarlo"

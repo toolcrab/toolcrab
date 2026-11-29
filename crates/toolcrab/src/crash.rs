@@ -1,5 +1,5 @@
 //! Error reports. A panic hook writes `<state>/crashes/<unix>-<pid>.txt`; `toolcrab report`
-//! (and later the Settings window) opens a GitHub issue page prefilled from one. The app sends
+//! and the About page (`view`) open a GitHub issue page prefilled from one. The app sends
 //! nothing itself: the user reads the page and submits it. A panic in a thread does not end the
 //! app, so the words are "Toolcrab hit an error", not "crashed".
 //!
@@ -11,10 +11,13 @@
 use std::backtrace::Backtrace;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use toolcrab_update::install::Install;
+
+pub mod view;
 
 use crate::cli::{EXIT_COMMAND_ERROR, EXIT_OK};
 use crate::doctor;
@@ -92,7 +95,9 @@ pub fn install_hook() {
 fn install_hook_in(folder: PathBuf) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        write_report(&folder, info);
+        if write_report(&folder, info).is_some() {
+            WRITTEN.fetch_add(1, Ordering::Relaxed);
+        }
         previous(info);
     }));
 }
@@ -109,10 +114,88 @@ pub fn pending() -> Vec<Report> {
 }
 
 /// Deletes the report `id`; an id that is no report's name is refused, a missing file is fine.
-#[expect(dead_code, reason = "the Settings window's error rows call it")]
 pub fn dismiss(id: &str) -> std::io::Result<()> {
     let folder = folder().ok_or_else(|| std::io::Error::other("no state folder"))?;
     dismiss_in(&folder, id)
+}
+
+/// The reports the app shows, read at the start (`load`) and after a dismiss rather than at
+/// each draw; process-wide because the About page's groups are built without `cx`.
+struct Shown {
+    reports: Vec<Report>,
+    /// `WRITTEN` when `reports` were read.
+    written: u64,
+    /// The newest report's id when the About page last showed it.
+    seen: Option<String>,
+}
+
+/// `None` until `load`, so tests and command-line runs never read the real folder.
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+/// Reports the hook wrote in this process.
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
+
+fn shown_state() -> MutexGuard<'static, Option<Shown>> {
+    SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads the reports for the app to show.
+pub fn load() {
+    let written = WRITTEN.load(Ordering::Relaxed);
+    let reports = pending();
+    let mut state = shown_state();
+    let seen = state.take().and_then(|shown| shown.seen);
+    *state = Some(Shown {
+        reports,
+        written,
+        seen,
+    });
+}
+
+/// The reports as last read, newest first, read again when the hook wrote one since; empty
+/// before `load`.
+pub fn shown() -> Vec<Report> {
+    let mut state = shown_state();
+    let Some(shown) = state.as_mut() else {
+        return Vec::new();
+    };
+    let written = WRITTEN.load(Ordering::Relaxed);
+    if shown.written != written {
+        shown.written = written;
+        shown.reports = pending();
+    }
+    shown.reports.clone()
+}
+
+/// Marks the newest report as seen, so its attention item goes; true when that changed it.
+pub fn see() -> bool {
+    let Some(newest) = view::notice(&shown()).map(|notice| notice.newest.id) else {
+        return false;
+    };
+    let mut state = shown_state();
+    let Some(shown) = state.as_mut() else {
+        return false;
+    };
+    let changed = shown.seen.as_deref() != Some(newest.as_str());
+    shown.seen = Some(newest);
+    changed
+}
+
+/// The attention items now (`view::attention_items`).
+pub fn attention_items() -> Vec<toolcrab_ui::attention::Item> {
+    let reports = shown();
+    let seen = shown_state().as_ref().and_then(|shown| shown.seen.clone());
+    view::attention_items(&reports, seen.as_deref())
+}
+
+/// Deletes every shown report, then reads the folder again, so a report whose file could not
+/// be deleted stays shown. The error is the first failure.
+pub fn dismiss_shown() -> std::io::Result<()> {
+    let result = shown()
+        .iter()
+        .map(|report| dismiss(&report.id))
+        .fold(Ok(()), Result::and);
+    load();
+    result
 }
 
 /// Deletes all but the newest `KEEP` reports.

@@ -614,6 +614,15 @@ settings:
       other: "%{count}時間"
     days:
       other: "%{count}日"
+    error:
+      title: "Toolcrabでエラーが発生しました"
+      earlier:
+        other: "以前のレポート%{count}件"
+      privacy: "自動では何も送信されません。「GitHubで報告」はブラウザでページを開き、送信前に内容を表示します。"
+      report: "GitHubで報告"
+      show: "ファイルを表示"
+      dismiss: "破棄"
+      dismiss_all: "すべて破棄"
   agents:
     intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
     connect:
@@ -787,6 +796,8 @@ attention:
     missing:
       macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
       others: "Toolcrabは%{cmd}Vを押してペーストできません"
+  crash:
+    found: "Toolcrabでエラーが発生しました。「情報」でレポートを確認してください"
   update:
     available: "Toolcrabの新しいバージョンを利用できます"
     ready: "Toolcrabのアップデートの準備ができました — 再起動して完了してください"

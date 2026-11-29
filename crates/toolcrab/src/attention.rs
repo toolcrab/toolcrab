@@ -1,6 +1,6 @@
 //! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
 //! `attention_rank`) and the app's own (a config file that could not be read, a missing
-//! Accessibility permission, agents' questions, the update), merged into the model `toolcrab_ui::attention::Attention`, and
+//! Accessibility permission, agents' questions, the update, an error report), merged into the model `toolcrab_ui::attention::Attention`, and
 //! the small warning button with a count that lists them in a menu (in the popover's header
 //! row and the island's quick strip).
 
@@ -25,6 +25,7 @@ const SETTINGS_RANK: u32 = 30;
 const ACCESSIBILITY_RANK: u32 = 40;
 const AGENTS_RANK: u32 = 50;
 const UPDATE_RANK: u32 = 60;
+const CRASH_RANK: u32 = 70;
 /// The id of the island's quick-strip item.
 pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
@@ -128,6 +129,11 @@ pub fn current(cx: &App) -> Attention {
         UPDATE_RANK,
         crate::update::view::SOURCE,
         crate::update::attention_items(cx),
+    ));
+    sources.push((
+        CRASH_RANK,
+        crate::crash::view::SOURCE,
+        crate::crash::attention_items(),
     ));
     sources.sort_by_key(|(rank, _, _)| *rank);
     let mut attention = Attention::default();
@@ -263,6 +269,7 @@ pub fn run(target: Target, cx: &mut App) {
         Target::SettingsPage(page) => {
             if page == crate::update::view::PAGE {
                 crate::update::see_notice(cx);
+                crate::crash::see();
             }
             crate::main_window::show_settings(crate::settings_window::SettingsPage(page), cx);
         }

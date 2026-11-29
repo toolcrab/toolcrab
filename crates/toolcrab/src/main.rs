@@ -63,6 +63,7 @@ fn main() {
         std::process::exit(cli::run(&args));
     };
     crash::prune();
+    crash::load();
     toolcrab_platform::drop_console_handles();
     toolcrab_platform::choose_display_backend();
     gpui_platform::application()

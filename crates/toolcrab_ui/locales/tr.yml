@@ -624,6 +624,16 @@ settings:
     days:
       one: "%{count} gün"
       other: "%{count} gün"
+    error:
+      title: "Toolcrab bir hatayla karşılaştı"
+      earlier:
+        one: "%{count} önceki rapor"
+        other: "%{count} önceki rapor"
+      privacy: "Hiçbir şey otomatik olarak gönderilmez. “GitHub’da bildir”, metni göndermeden önce gösteren bir sayfayı tarayıcıda açar."
+      report: "GitHub’da bildir"
+      show: "Dosyayı göster"
+      dismiss: "Yok say"
+      dismiss_all: "Tümünü yok say"
   agents:
     intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
     connect:
@@ -811,6 +821,8 @@ attention:
     missing:
       macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
       others: "Toolcrab yapıştırmak için %{cmd}V tuşlarına basamıyor"
+  crash:
+    found: "Toolcrab bir hatayla karşılaştı — raporu “Hakkında” sayfasında görün"
   update:
     available: "Toolcrab'ın yeni bir sürümü var"
     ready: "Toolcrab güncellemesi hazır — tamamlamak için yeniden başlatın"

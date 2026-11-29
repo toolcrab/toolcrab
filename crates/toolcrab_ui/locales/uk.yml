@@ -644,6 +644,18 @@ settings:
       few: "%{count} дні"
       many: "%{count} днів"
       other: "%{count} дня"
+    error:
+      title: "У Toolcrab сталася помилка"
+      earlier:
+        one: "ще %{count} звіт раніше"
+        few: "ще %{count} звіти раніше"
+        many: "ще %{count} звітів раніше"
+        other: "ще %{count} звіту раніше"
+      privacy: "Нічого не надсилається автоматично. «Повідомити на GitHub» відкриває в браузері сторінку, де текст видно до надсилання."
+      report: "Повідомити на GitHub"
+      show: "Показати файл"
+      dismiss: "Прибрати"
+      dismiss_all: "Прибрати всі"
   agents:
     intro: "ШІ-агенти (Claude Code, Claude Desktop, інші клієнти MCP) можуть отримувати дані з Toolcrab і керувати ним через його сервер MCP. Усе, що змінює агент, видно на острові та в `toolcrab agents log`."
     connect:
@@ -859,6 +871,8 @@ attention:
     missing:
       macos: "Немає дозволу Доступності (вставлення й медіаклавіші)"
       others: "Toolcrab не може натиснути %{cmd}V для вставлення"
+  crash:
+    found: "У Toolcrab сталася помилка — звіт у розділі «Про програму»"
   update:
     available: "Доступна нова версія Toolcrab"
     ready: "Оновлення Toolcrab готове — перезапустіть, щоб завершити"

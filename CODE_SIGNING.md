@@ -56,6 +56,8 @@ These services have their own privacy policies:
 [GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement),
 [Hugging Face](https://huggingface.co/privacy) and [Homebrew](https://docs.brew.sh/Analytics).
 The system monitor reads Ollama and LM Studio on this computer only (`localhost`).
+An error report stays on this computer; it leaves only when you submit the prefilled GitHub
+issue page.
 
 ## How to verify a download
 

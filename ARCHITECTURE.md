@@ -434,8 +434,15 @@ show a file). Each source replaces its own items. Sources: features' `FeatureUi:
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
 held deletes), then the app's (missing Accessibility, a broken `config.toml`, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
-whose notice the user has not seen, never a failed timed check). `attention.list` stays English. Severity is shown by icon and count as
+whose notice the user has not seen, never a failed timed check; an error report whose newest the
+About page has not shown in this run). `attention.list` stays English. Severity is shown by icon and count as
 well as colour.
+
+**Error reports** (`crash.rs`; `crash/view.rs`: About group and attention item as pure functions
+of the reports). The panic hook is the first line of `main` and writes `<state>/crashes/`. Every
+text goes through `scrub` (home as `~`, the user name as `<user>`, quoted data cut, 300
+characters). The app sends nothing: the About page and `toolcrab report` open a prefilled GitHub
+issue page the user reads and submits.
 
 **Row controls.** In a row, card or toolbar, controls every item has sit nearest the anchored
 edge; optional controls come after them. A fixed control one item lacks keeps its space, so
@@ -695,6 +702,7 @@ History and logs are data or state, never config.
 | `models/`, `models/text/` | Downloaded speech and text models |
 | `update.json` (state) | Last check, ETag, cached release, skipped and snoozed versions, pending install (`toolcrab_update::service::Saved`) |
 | `updates/` (cache) | The downloaded Windows installer and its `install.log` |
+| `crashes/` (state) | Error reports `<unix>-<pid>.txt`, the newest 10 kept |
 
 Invariants:
 

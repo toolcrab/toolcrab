@@ -634,6 +634,16 @@ settings:
     days:
       one: "%{count} day"
       other: "%{count} days"
+    error:
+      title: "Toolcrab hit an error"
+      earlier:
+        one: "%{count} earlier report"
+        other: "%{count} earlier reports"
+      privacy: "Nothing is sent automatically. Report on GitHub opens a page in your browser that shows the text before you submit it."
+      report: "Report on GitHub"
+      show: "Show the file"
+      dismiss: "Dismiss"
+      dismiss_all: "Dismiss all"
   agents:
     intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
     connect:
@@ -830,6 +840,8 @@ attention:
     missing:
       macos: Accessibility permission is missing (paste and media keys)
       others: "Toolcrab may not press %{cmd}V to paste"
+  crash:
+    found: "Toolcrab hit an error — see the report on the About page"
   update:
     available: A new version of Toolcrab is available
     ready: The Toolcrab update is ready — restart to finish it

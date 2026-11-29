@@ -567,6 +567,23 @@ fn dismiss_deletes_one_report_and_refuses_other_names() {
     assert_eq!(names(&dir), ["6-6.txt", "notes.txt"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_report_that_cannot_be_deleted_stays_shown_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("crash-dismiss-fails");
+    write(&dir, "7-7.txt", &report("boom", "x").text());
+    let before = view::notice(&pending_in(&dir)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = dismiss_in(&dir, "7-7");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(view::notice(&pending_in(&dir)), Some(before));
+}
+
 #[test]
 fn each_error_of_a_process_gets_its_own_file_even_in_the_same_second() {
     assert_eq!(report_name(5, 9, 1), "5-9.txt");

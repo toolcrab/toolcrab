@@ -624,6 +624,16 @@ settings:
     days:
       one: "%{count} Tag"
       other: "%{count} Tage"
+    error:
+      title: "In Toolcrab ist ein Fehler aufgetreten"
+      earlier:
+        one: "%{count} älterer Bericht"
+        other: "%{count} ältere Berichte"
+      privacy: "Nichts wird automatisch gesendet. „Auf GitHub melden“ öffnet eine Seite im Browser, die den Text zeigt, bevor du ihn absendest."
+      report: "Auf GitHub melden"
+      show: "Datei zeigen"
+      dismiss: "Verwerfen"
+      dismiss_all: "Alle verwerfen"
   agents:
     intro: "KI-Agenten (Claude Code, Claude Desktop, andere MCP-Clients) können Toolcrab über seinen MCP-Server lesen und steuern. Alles, was ein Agent ändert, erscheint auf der Island und in `toolcrab agents log`."
     connect:
@@ -811,6 +821,8 @@ attention:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
       others: "Toolcrab darf zum Einsetzen nicht %{cmd}V drücken"
+  crash:
+    found: "In Toolcrab ist ein Fehler aufgetreten – der Bericht steht unter „Über“"
   update:
     available: "Eine neue Version von Toolcrab ist verfügbar"
     ready: "Das Toolcrab-Update ist bereit – zum Abschließen neu starten"

@@ -1,5 +1,6 @@
-//! The About page: the app's name and version with a link to the release notes, and, on a copy
-//! that updates, the update panel (`update::view::Panel`) and the `[update]` settings.
+//! The About page: a found error report (`crash::view::Notice`), the app's name and version
+//! with a link to the release notes, and, on a copy that updates, the update panel
+//! (`update::view::Panel`) and the `[update]` settings.
 
 use std::rc::Rc;
 
@@ -12,10 +13,11 @@ use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use toolcrab_core::Settings;
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
-use toolcrab_ui::{Lucide, key, t, tn};
+use toolcrab_ui::{Lucide, i18n, key, t, tn};
 use toolcrab_update::notes::Line;
 use toolcrab_update::service::Request;
 
+use crate::crash::{self, Report, view::Notice};
 use crate::update::view::{self, Action, Panel};
 use crate::update::{self, Reach, UpdateSettings};
 
@@ -32,16 +34,18 @@ pub fn about_page(reach: Reach) -> PageSpec {
         label_key: key!("settings.pages.about"),
         icon: Lucide::Info,
         rank: u32::MAX,
-        groups: Rc::new(move |settings, _| about_groups(reach, settings)),
+        groups: Rc::new(move |settings, _| about_groups(reach, settings, &crash::shown())),
     }
 }
 
-/// The groups of the About page for a copy of `reach`: a development build shows only its
-/// version; a copy that opens the download page has no "download automatically".
-pub(super) fn about_groups(reach: Reach, settings: &Settings) -> Vec<Group> {
+/// The groups of the About page for a copy of `reach`: first the newest of `reports`, on every
+/// build; then a development build shows only its version; a copy that opens the download page
+/// has no "download automatically".
+pub(super) fn about_groups(reach: Reach, settings: &Settings, reports: &[Report]) -> Vec<Group> {
+    let error = crash::view::notice(reports).map(error_group);
     let mut app = Group::new().row(app_row(reach));
     if reach == Reach::Off {
-        return vec![app];
+        return error.into_iter().chain([app]).collect();
     }
     app = app.row(
         Row::new(
@@ -73,7 +77,78 @@ pub(super) fn about_groups(reach: Reach, settings: &Settings) -> Vec<Group> {
             );
         }
     }
-    vec![app, options]
+    error.into_iter().chain([app, options]).collect()
+}
+
+fn error_group(notice: Notice) -> Group {
+    Group::new().row(
+        Row::new(
+            Text::Key(key!("settings.about.error.title")),
+            Control::custom("error_report", move |_, _, cx| error_panel(&notice, cx)),
+        )
+        .vertical(),
+    )
+}
+
+/// When the newest report happened, its summary, what sending means, and the buttons; drawing
+/// it counts as seeing the report, whose attention item then goes.
+fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
+    if crash::see() {
+        cx.defer(|cx| cx.refresh_windows());
+    }
+    let muted = cx.theme().muted_foreground;
+    let mut when = i18n::ago(now_unix().saturating_sub(notice.newest.time));
+    if let Some(earlier) = notice.earlier_text() {
+        when = format!("{when} · {earlier}");
+    }
+    let url = notice.issue_url();
+    let mut buttons = h_flex()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            Button::new("about-error-report")
+                .label(t!("settings.about.error.report"))
+                .small()
+                .primary()
+                .on_click(move |_, _, _| open(&url)),
+        )
+        .child(
+            Button::new("about-error-dismiss")
+                .label(notice.dismiss_label())
+                .small()
+                .on_click(|_, _, cx| {
+                    if let Err(error) = crash::dismiss_shown() {
+                        eprintln!("toolcrab: error report: not deleted: {error}");
+                    }
+                    cx.refresh_windows();
+                }),
+        );
+    if toolcrab_platform::REVEALS_FILES {
+        let path = notice.newest.path.clone();
+        buttons = buttons.child(
+            Button::new("about-error-show")
+                .label(t!("settings.about.error.show"))
+                .small()
+                .on_click(move |_, _, _| {
+                    if let Err(error) = toolcrab_platform::reveal_in_file_manager(&path) {
+                        eprintln!("toolcrab: {error:#}");
+                    }
+                }),
+        );
+    }
+    v_flex()
+        .w_full()
+        .gap_2()
+        .child(div().text_xs().text_color(muted).child(when))
+        .child(div().w_full().text_sm().truncate().child(notice.summary()))
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(t!("settings.about.error.privacy")),
+        )
+        .child(buttons)
+        .into_any_element()
 }
 
 fn shown_settings(cx: &App) -> UpdateSettings {
@@ -298,7 +373,11 @@ mod tests {
     use super::*;
 
     fn described(reach: Reach, settings: &Settings) -> Vec<String> {
-        about_groups(reach, settings)
+        described_with(reach, settings, &[])
+    }
+
+    fn described_with(reach: Reach, settings: &Settings, reports: &[Report]) -> Vec<String> {
+        about_groups(reach, settings, reports)
             .iter()
             .flat_map(|group| &group.rows)
             .map(|row| match row.setting() {
@@ -347,8 +426,42 @@ mod tests {
         );
     }
 
+    fn report(id: &str, time: u64) -> Report {
+        Report {
+            id: id.into(),
+            path: format!("/tmp/{id}.txt").into(),
+            time,
+            version: "0.1.0".into(),
+            os: "macOS 15.1 (aarch64)".into(),
+            install: "app bundle".into(),
+            thread: "worker".into(),
+            location: "crates/toolcrab/src/x.rs:12:5".into(),
+            message: "boom".into(),
+            backtrace: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_found_report_comes_first_on_every_build_and_no_report_shows_nothing() {
+        let settings = Settings::default();
+        let one = [report("10-1", 10)];
+        let several = [report("20-1", 20), report("10-1", 10)];
+        for reach in [Reach::Off, Reach::Page, Reach::InPlace] {
+            let without = described(reach, &settings);
+            assert!(!without.contains(&"error_report".to_string()), "{reach:?}");
+            for reports in [&one[..], &several[..]] {
+                let with = described_with(reach, &settings, reports);
+                assert_eq!(with[0], "error_report", "{reach:?}");
+                assert_eq!(with[1..], without[..], "{reach:?}");
+            }
+        }
+        let groups = about_groups(Reach::Off, &settings, &several);
+        assert_eq!(groups.len(), 2, "one group however many reports");
+        assert_eq!(groups[0].rows.len(), 1);
+    }
+
     fn options(settings: &Settings) -> Vec<(String, String)> {
-        let row = about_groups(Reach::InPlace, settings)
+        let row = about_groups(Reach::InPlace, settings, &[])
             .into_iter()
             .flat_map(|group| group.rows)
             .find(|row| row.setting() == Some("update.check_every_hours"))

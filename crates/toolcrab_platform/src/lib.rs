@@ -223,6 +223,9 @@ pub fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
     }
 }
 
+/// Whether `reveal_in_file_manager` works on this OS, so a button that calls it can be left out.
+pub const REVEALS_FILES: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 /// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
 /// exist yet.
 pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {

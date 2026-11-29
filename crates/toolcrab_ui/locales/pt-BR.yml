@@ -634,6 +634,17 @@ settings:
       one: "%{count} dia"
       many: "%{count} dias"
       other: "%{count} dias"
+    error:
+      title: "O Toolcrab teve um erro"
+      earlier:
+        one: "%{count} relatório anterior"
+        many: "%{count} relatórios anteriores"
+        other: "%{count} relatórios anteriores"
+      privacy: "Nada é enviado automaticamente. “Relatar no GitHub” abre uma página no navegador que mostra o texto antes de você enviá-lo."
+      report: "Relatar no GitHub"
+      show: "Mostrar o arquivo"
+      dismiss: "Descartar"
+      dismiss_all: "Descartar todos"
   agents:
     intro: "Agentes de IA (Claude Code, Claude Desktop, outros clientes MCP) podem ler e controlar o Toolcrab pelo servidor MCP dele. Tudo o que um agente altera aparece na ilha e em `toolcrab agents log`."
     connect:
@@ -835,6 +846,8 @@ attention:
     missing:
       macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
       others: "O Toolcrab não pode pressionar %{cmd}V para colar"
+  crash:
+    found: "O Toolcrab teve um erro — veja o relatório em “Sobre”"
   update:
     available: "Uma nova versão do Toolcrab está disponível"
     ready: "A atualização do Toolcrab está pronta — reinicie para concluir"

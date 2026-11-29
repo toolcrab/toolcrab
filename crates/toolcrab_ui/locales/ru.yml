@@ -644,6 +644,18 @@ settings:
       few: "%{count} дня"
       many: "%{count} дней"
       other: "%{count} дня"
+    error:
+      title: "В Toolcrab произошла ошибка"
+      earlier:
+        one: "ещё %{count} отчёт раньше"
+        few: "ещё %{count} отчёта раньше"
+        many: "ещё %{count} отчётов раньше"
+        other: "ещё %{count} отчёта раньше"
+      privacy: "Ничего не отправляется автоматически. «Сообщить на GitHub» открывает в браузере страницу, где текст виден до отправки."
+      report: "Сообщить на GitHub"
+      show: "Показать файл"
+      dismiss: "Убрать"
+      dismiss_all: "Убрать все"
   agents:
     intro: "ИИ-агенты (Claude Code, Claude Desktop, другие клиенты MCP) могут получать данные из Toolcrab и управлять им через его сервер MCP. Всё, что меняет агент, видно на острове и в `toolcrab agents log`."
     connect:
@@ -859,6 +871,8 @@ attention:
     missing:
       macos: "Нет разрешения Универсального доступа (вставка и медиаклавиши)"
       others: "Toolcrab не может нажать %{cmd}V для вставки"
+  crash:
+    found: "В Toolcrab произошла ошибка — отчёт в разделе «О программе»"
   update:
     available: "Доступна новая версия Toolcrab"
     ready: "Обновление Toolcrab готово — перезапустите, чтобы завершить"

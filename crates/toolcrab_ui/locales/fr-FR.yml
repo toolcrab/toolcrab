@@ -634,6 +634,17 @@ settings:
       one: "%{count} jour"
       many: "%{count} jours"
       other: "%{count} jours"
+    error:
+      title: "Toolcrab a rencontré une erreur"
+      earlier:
+        one: "%{count} rapport précédent"
+        many: "%{count} rapports précédents"
+        other: "%{count} rapports précédents"
+      privacy: "Rien n’est envoyé automatiquement. « Signaler sur GitHub » ouvre une page dans le navigateur qui montre le texte avant que vous ne l’envoyiez."
+      report: "Signaler sur GitHub"
+      show: "Afficher le fichier"
+      dismiss: "Ignorer"
+      dismiss_all: "Tout ignorer"
   agents:
     intro: "Les agents IA (Claude Code, Claude Desktop, d’autres clients MCP) peuvent lire et contrôler Toolcrab par son serveur MCP. Tout ce qu’un agent modifie s’affiche sur l’îlot et dans `toolcrab agents log`."
     connect:
@@ -835,6 +846,8 @@ attention:
     missing:
       macos: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
       others: "Toolcrab ne peut pas appuyer sur %{cmd}V pour coller"
+  crash:
+    found: "Toolcrab a rencontré une erreur — voir le rapport dans « À propos »"
   update:
     available: "Une nouvelle version de Toolcrab est disponible"
     ready: "La mise à jour de Toolcrab est prête — redémarrez pour la terminer"

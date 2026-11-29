@@ -111,13 +111,14 @@ fn the_settings_pages_keep_their_order_ids_titles_and_icons() {
 }
 
 /// The sources in the order `attention::current` asks them.
-const ATTENTION_ORDER: [&str; 6] = [
+const ATTENTION_ORDER: [&str; 7] = [
     "homebrew",
     "clipboard",
     "settings",
     "accessibility",
     crate::agents::permission::SOURCE,
     crate::update::view::SOURCE,
+    crate::crash::view::SOURCE,
 ];
 
 #[test]
@@ -253,6 +254,22 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
         let shown = crate::update::view::attention_items(Some(status), true, 0);
         items.push(json!({ "update": name, "items": row(&shown) }));
     }
+    let reports = [crate::crash::Report {
+        id: "1000000000-42".into(),
+        path: "/tmp/1000000000-42.txt".into(),
+        time: 1_000_000_000,
+        version: "0.2.0".into(),
+        os: "macOS 15.1 (aarch64)".into(),
+        install: "app bundle".into(),
+        thread: "worker".into(),
+        location: "crates/toolcrab/src/x.rs:12:5".into(),
+        message: "boom".into(),
+        backtrace: String::new(),
+    }];
+    let crash_items = |seen| crate::crash::view::attention_items(&reports, seen);
+    for (name, seen) in [("unseen", None), ("seen", Some("1000000000-42"))] {
+        items.push(json!({ "crash": name, "items": row(&crash_items(seen)) }));
+    }
     let mut all = Attention::default();
     all.set(ATTENTION_ORDER[0], homebrew_items(Some(3), false, true));
     let mut clipboard = clipboard_items(1, true);
@@ -265,6 +282,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
         ATTENTION_ORDER[5],
         crate::update::view::attention_items(Some(&updates[0].1), true, 0),
     );
+    all.set(ATTENTION_ORDER[6], crash_items(None));
     items.push(json!({ "listing": listing(&all) }));
     check("ui_attention.jsonl", &lines(&items));
 }
