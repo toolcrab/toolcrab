@@ -1,6 +1,6 @@
 //! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
 //! `attention_rank`) and the app's own (a config file that could not be read, a missing
-//! Accessibility permission, agents' questions, the update, an error report), merged into the model `toolcrab_ui::attention::Attention`, and
+//! permission, agents' questions, the update, an error report), merged into the model `toolcrab_ui::attention::Attention`, and
 //! the small warning button with a count that lists them in a menu (in the popover's header
 //! row and the island's quick strip).
 
@@ -18,11 +18,11 @@ use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::agents::{once, permission};
 
-pub const ACCESSIBILITY: &str = "accessibility";
+pub const PERMISSIONS: &str = "permissions";
 pub const SETTINGS: &str = "settings";
 /// The places of the app's own sources among the features' (`FeatureUi::attention_rank`).
 const SETTINGS_RANK: u32 = 30;
-const ACCESSIBILITY_RANK: u32 = 40;
+const PERMISSIONS_RANK: u32 = 40;
 const AGENTS_RANK: u32 = 50;
 const UPDATE_RANK: u32 = 60;
 const CRASH_RANK: u32 = 70;
@@ -39,7 +39,7 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
         return Vec::new();
     }
     vec![Item {
-        source: ACCESSIBILITY,
+        source: PERMISSIONS,
         id: "accessibility.missing",
         count: None,
         file: None,
@@ -67,7 +67,7 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
                 ),
             };
             Some(Item {
-                source: ACCESSIBILITY,
+                source: PERMISSIONS,
                 id,
                 count: None,
                 file: None,
@@ -150,7 +150,7 @@ pub fn current(cx: &App) -> Attention {
         uis.iter().any(|ui| ui.needs_accessibility(cx)),
     );
     permission_warnings.extend(permission_items(&permissions));
-    sources.push((ACCESSIBILITY_RANK, ACCESSIBILITY, permission_warnings));
+    sources.push((PERMISSIONS_RANK, PERMISSIONS, permission_warnings));
     let mut agents = permission::attention_items(&permission::waiting(cx));
     agents.extend(once_items(&once::waiting(cx)));
     sources.push((AGENTS_RANK, permission::SOURCE, agents));
@@ -436,7 +436,7 @@ mod tests {
 
         attention.set(HOMEBREW, homebrew_items(Some(12), false, true));
         attention.set(CLIPBOARD, clipboard_items(3, true));
-        attention.set(ACCESSIBILITY, accessibility_items(false, true));
+        attention.set(PERMISSIONS, accessibility_items(false, true));
         let several = listing(&attention);
         assert_eq!(several["count"], 3);
         let ids: Vec<&str> = several["items"]

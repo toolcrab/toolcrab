@@ -115,7 +115,7 @@ const ATTENTION_ORDER: [&str; 7] = [
     "homebrew",
     "clipboard",
     "settings",
-    "accessibility",
+    "permissions",
     crate::agents::permission::SOURCE,
     crate::update::view::SOURCE,
     crate::crash::view::SOURCE,
