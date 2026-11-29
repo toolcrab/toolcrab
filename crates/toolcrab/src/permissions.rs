@@ -45,8 +45,20 @@ impl Need {
     pub fn state(self) -> Permission {
         match self {
             Need::Accessibility => toolcrab_platform::accessibility(),
-            Need::Microphone => toolcrab_platform::microphone(),
+            Need::Microphone => {
+                Need::Microphone.listed(std::env::consts::OS, toolcrab_platform::microphone())
+            }
             Need::LaunchAtLogin => crate::login_item::permission(),
+        }
+    }
+
+    /// The platform's read `read` as the list shows it on `os`: a microphone that nothing blocks
+    /// on a system that has switches for it (Windows' privacy switches on) is allowed. The
+    /// dictation keeps the platform's read, since there a switch only explains a failed stream.
+    pub fn listed(self, os: &str, read: Permission) -> Permission {
+        match (self, read) {
+            (Need::Microphone, Permission::NotNeeded) if self.asked_on(os) => Permission::Granted,
+            _ => read,
         }
     }
 
@@ -140,6 +152,58 @@ mod tests {
             !entry(Permission::NotNeeded, true).shown(),
             "this OS asks for none: hidden"
         );
+    }
+
+    #[test]
+    fn on_windows_a_microphone_the_switches_allow_is_listed_as_allowed() {
+        use toolcrab_platform::windows::settings::microphone;
+        let allow = || Some("Allow".to_string());
+        let deny = || Some("Deny".to_string());
+        let allowed = microphone(&[allow(), allow(), allow()]);
+        let denied = microphone(&[allow(), deny(), allow()]);
+        assert_eq!(allowed, Permission::NotNeeded, "the platform's read stays");
+        let mic = Need::Microphone;
+        assert_eq!(mic.listed("windows", allowed), Permission::Granted);
+        assert_eq!(mic.listed("windows", denied), BLOCKED, "{denied:?}");
+        assert!(
+            !Entry {
+                need: mic,
+                state: mic.listed("windows", allowed),
+                needed: true,
+            }
+            .warns(),
+            "allowed: no warning"
+        );
+        assert!(
+            Entry {
+                need: mic,
+                state: mic.listed("windows", allowed),
+                needed: true,
+            }
+            .shown(),
+            "the group lists it as allowed"
+        );
+    }
+
+    #[test]
+    fn only_a_microphone_that_the_os_has_switches_for_reads_as_allowed() {
+        for state in [ASKABLE, BLOCKED, Permission::Granted] {
+            assert_eq!(Need::Microphone.listed("macos", state), state);
+        }
+        assert_eq!(
+            Need::Microphone.listed("linux", Permission::NotNeeded),
+            Permission::NotNeeded,
+            "Linux asks for nothing"
+        );
+        for need in [Need::Accessibility, Need::LaunchAtLogin] {
+            for os in ["macos", "windows", "linux"] {
+                assert_eq!(
+                    need.listed(os, Permission::NotNeeded),
+                    Permission::NotNeeded,
+                    "{need:?} {os}"
+                );
+            }
+        }
     }
 
     #[test]

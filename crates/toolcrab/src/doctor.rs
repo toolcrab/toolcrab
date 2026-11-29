@@ -111,7 +111,7 @@ pub fn facts(app: AppState) -> Facts {
         interfaces: toolcrab_platform::interface_checks(),
         permissions: permission_states(std::env::consts::OS, |need| match need {
             Need::Accessibility => toolcrab_platform::accessibility(),
-            Need::Microphone => toolcrab_platform::microphone(),
+            Need::Microphone => Need::Microphone.state(),
             Need::LaunchAtLogin => crate::login_item::item_permission(login_item),
         }),
         dirs,
@@ -582,6 +582,30 @@ Directories:
                 .map(|(name, word)| (name.to_string(), json!(word)))
                 .collect();
             assert_eq!(json(&facts)["permissions"], Value::Object(want), "{os}");
+        }
+    }
+
+    #[test]
+    fn on_windows_the_microphone_reads_granted_or_missing_by_its_switches() {
+        use toolcrab_platform::windows::settings::microphone;
+        for (switch, word) in [("Allow", "granted"), ("Deny", "missing")] {
+            let read = microphone(&[Some(switch.into()), None, Some("Allow".into())]);
+            let mut facts = fixed();
+            facts.permissions = permission_states("windows", |need| {
+                need.listed(
+                    "windows",
+                    match need {
+                        Need::Microphone => read,
+                        _ => Permission::Granted,
+                    },
+                )
+            });
+            assert!(
+                text(&facts).contains(&format!("\n  microphone        {word}\n")),
+                "{switch}: {}",
+                text(&facts)
+            );
+            assert_eq!(json(&facts)["permissions"]["microphone"], word, "{switch}");
         }
     }
 
