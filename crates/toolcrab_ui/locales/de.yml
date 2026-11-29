@@ -283,6 +283,7 @@ settings:
     set_up_description: "„Einrichten…“ nimmt Toolcrab dort auf."
     unsupported: "Die Arbeitsumgebung bietet keine globalen Tastenkürzel."
     failed: "Die Arbeitsumgebung konnte die Tasten nicht einrichten; das Protokoll nennt den Grund."
+    dismissed: "Du hast den Dialog der Arbeitsumgebung geschlossen, daher sind keine Tasten gesetzt. „Tasten zuweisen“ fragt erneut."
     record: "Aufnehmen"
     press_keys: "Tasten drücken …"
     clear: "Entfernen"

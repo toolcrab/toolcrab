@@ -289,6 +289,7 @@ settings:
     set_up_description: "« Configurer… » y ajoute Toolcrab."
     unsupported: "L’environnement de bureau n’offre aucun raccourci global."
     failed: "L’environnement de bureau n’a pas pu configurer les touches ; le journal indique pourquoi."
+    dismissed: "Vous avez fermé la fenêtre de l’environnement de bureau, donc aucune touche n’est attribuée. « Attribuer les touches » redemande."
     record: "Enregistrer"
     press_keys: "Appuyez sur les touches…"
     clear: "Effacer"

@@ -296,15 +296,22 @@ fn serve(
     shared: &Arc<Shared>,
     asked: &mpsc::Receiver<Ask>,
 ) {
-    let Some((connection, portal)) = connected(app_id, shared, asked) else {
-        return;
-    };
     let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
-    if let Err(error) = listen(&connection, ids, shared.clone()) {
+    let (connection, portal) = loop {
+        let Some((connection, portal)) = connected(app_id, shared, asked) else {
+            return;
+        };
+        let Err(error) = listen(&connection, ids.clone(), shared.clone()) else {
+            break (connection, portal);
+        };
         let state = HotkeysState::Failed(format!("cannot read the portal's signals: {error}"));
         shared.change(|status| status.state = state);
-        return;
-    }
+        let _ = zbus::block_on(connection.close());
+        if !asked_to_bind(asked) {
+            return;
+        }
+        shared.change(|status| status.state = HotkeysState::Pending);
+    };
     *shared
         .setup
         .lock()
@@ -364,15 +371,22 @@ fn connected(
             Ok(connected) => return Some(connected),
             Err(state) => shared.change(|status| status.state = state),
         }
-        loop {
-            match asked.recv() {
-                Ok(Ask::Bind) => break,
-                Ok(Ask::Configure) => {}
-                Err(_) => return None,
-            }
+        if !asked_to_bind(asked) {
+            return None;
         }
         asked_again = true;
         shared.change(|status| status.state = HotkeysState::Pending);
+    }
+}
+
+/// Waits for the next `Ask::Bind`, skipping the rest; `false` once the handle is gone.
+fn asked_to_bind(asked: &mpsc::Receiver<Ask>) -> bool {
+    loop {
+        match asked.recv() {
+            Ok(Ask::Bind) => return true,
+            Ok(Ask::Configure) => {}
+            Err(_) => return false,
+        }
     }
 }
 

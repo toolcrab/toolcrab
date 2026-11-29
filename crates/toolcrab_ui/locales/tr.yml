@@ -283,6 +283,7 @@ settings:
     set_up_description: "“Kur…” Toolcrab'i oraya ekler."
     unsupported: "Masaüstü genel kısayol sunmuyor."
     failed: "Masaüstü tuşları ayarlayamadı; nedeni günlükte yazıyor."
+    dismissed: "Masaüstünün penceresini kapattınız, bu yüzden tuş ayarlanmadı. “Tuş ata” yeniden sorar."
     record: "Yakala"
     press_keys: "Tuşlara basın…"
     clear: "Temizle"

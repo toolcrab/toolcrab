@@ -289,6 +289,7 @@ settings:
     set_up_description: "“Configurar…” agrega Toolcrab allí."
     unsupported: "El escritorio no ofrece atajos globales."
     failed: "El escritorio no pudo configurar las teclas; el registro indica el motivo."
+    dismissed: "Cerraste el diálogo del escritorio, así que no hay teclas asignadas. «Asignar teclas» vuelve a preguntar."
     record: "Grabar"
     press_keys: "Presiona las teclas…"
     clear: "Borrar"

@@ -209,7 +209,7 @@ pub fn assigned(status: Option<&HotkeysStatus>, owner: &str) -> Assigned {
             problem: None,
             ask: false,
         },
-        HotkeysState::Cancelled => shown(None, true),
+        HotkeysState::Cancelled => shown(Some(crate::key!("settings.hotkeys.dismissed")), true),
         HotkeysState::DesktopFileMissing => shown(
             Some(crate::key!("settings.hotkeys.desktop_file_missing")),
             false,
@@ -217,7 +217,7 @@ pub fn assigned(status: Option<&HotkeysStatus>, owner: &str) -> Assigned {
         HotkeysState::Unsupported => {
             shown(Some(crate::key!("settings.hotkeys.unsupported")), false)
         }
-        HotkeysState::Failed(_) => shown(Some(crate::key!("settings.hotkeys.failed")), false),
+        HotkeysState::Failed(_) => shown(Some(crate::key!("settings.hotkeys.failed")), true),
     }
 }
 
@@ -891,30 +891,45 @@ mod tests {
     }
 
     #[test]
-    fn a_row_offers_to_ask_again_after_a_dismissed_dialog_and_says_other_failures() {
+    fn a_row_says_why_no_key_is_set_and_offers_to_ask_again_where_asking_can_help() {
+        const DISMISSED: &str = "settings.hotkeys.dismissed";
         let cancelled = status(HotkeysState::Cancelled);
-        assert_eq!(assigned(Some(&cancelled), "open"), nothing(None, true));
-        assert_eq!(assigned(Some(&cancelled), "island"), nothing(None, true));
+        assert_eq!(
+            assigned(Some(&cancelled), "open"),
+            nothing(Some(DISMISSED), true)
+        );
+        assert_eq!(
+            assigned(Some(&cancelled), "island"),
+            nothing(Some(DISMISSED), true)
+        );
+        for reason in ["no bus", ""] {
+            let failed = status(HotkeysState::Failed(reason.into()));
+            assert_eq!(
+                assigned(Some(&failed), "open"),
+                nothing(Some("settings.hotkeys.failed"), true),
+                "a failure, also without a reason, offers to ask again"
+            );
+        }
         for (state, problem) in [
             (
                 HotkeysState::DesktopFileMissing,
                 "settings.hotkeys.desktop_file_missing",
             ),
             (HotkeysState::Unsupported, "settings.hotkeys.unsupported"),
-            (
-                HotkeysState::Failed("no bus".into()),
-                "settings.hotkeys.failed",
-            ),
         ] {
             let now = status(state);
-            assert_eq!(assigned(Some(&now), "open"), nothing(Some(problem), false));
+            assert_eq!(
+                assigned(Some(&now), "open"),
+                nothing(Some(problem), false),
+                "asking again cannot help"
+            );
         }
     }
 
     #[test]
     fn the_description_says_what_the_row_offers_and_why_no_key_works() {
         let working = nothing(None, false);
-        let cancelled = nothing(None, true);
+        let cancelled = assigned(Some(&status(HotkeysState::Cancelled)), "open");
         let missing = assigned(Some(&status(HotkeysState::DesktopFileMissing)), "open");
         let failed = assigned(Some(&status(HotkeysState::Failed("no bus".into()))), "open");
         let unsupported = assigned(Some(&status(HotkeysState::Unsupported)), "open");
@@ -923,7 +938,11 @@ mod tests {
         const MISSING: &str = "settings.hotkeys.desktop_file_missing";
         const SET_UP: &str = "settings.hotkeys.set_up_description";
         assert_eq!(desktop_description(&working, false, true), [ASSIGNS]);
-        assert_eq!(desktop_description(&cancelled, false, true), [ASSIGNS]);
+        assert_eq!(
+            desktop_description(&cancelled, false, true),
+            ["settings.hotkeys.dismissed"],
+            "a closed dialog says so, also with “Change…”"
+        );
         assert_eq!(
             desktop_description(&working, false, false),
             [WHERE],
@@ -964,6 +983,7 @@ mod tests {
             "settings.hotkeys.desktop_file_missing",
             "settings.hotkeys.unsupported",
             "settings.hotkeys.failed",
+            "settings.hotkeys.dismissed",
         ] {
             for language in crate::i18n::LANGUAGES {
                 let text = crate::i18n::text_in(language.code, key, &[]);
@@ -980,6 +1000,7 @@ mod tests {
             "settings.hotkeys.desktop_file_missing",
             "settings.hotkeys.unsupported",
             "settings.hotkeys.failed",
+            "settings.hotkeys.dismissed",
         ] {
             for language in crate::i18n::LANGUAGES {
                 let text = crate::i18n::text_in(language.code, key, &[]);

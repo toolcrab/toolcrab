@@ -289,6 +289,7 @@ settings:
     set_up_description: "«Configura…» aggiunge Toolcrab lì."
     unsupported: "Il desktop non offre scorciatoie globali."
     failed: "Il desktop non è riuscito a impostare i tasti; il log dice perché."
+    dismissed: "Hai chiuso la finestra del desktop, quindi nessun tasto è impostato. «Assegna i tasti» lo chiede di nuovo."
     record: "Registra"
     press_keys: "Premi i tasti…"
     clear: "Cancella"

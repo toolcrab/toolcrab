@@ -33,6 +33,8 @@ pre-release.
   Startup apps, or the desktop's startup apps) no longer looks on in Toolcrab: the row says
   where it is off, the island warns, and a button turns it back on (Windows, Linux) or opens
   that page (macOS).
+- On Linux, a hotkey row whose desktop dialog you closed says so instead of only "None",
+  and a row where the desktop failed to set up the keys offers "Assign keys" to try again.
 
 ### Added
 

@@ -291,6 +291,7 @@ settings:
     set_up_description: "“Set up…” adds Toolcrab there."
     unsupported: "The desktop offers no global shortcuts."
     failed: "The desktop could not set up the keys; the log says why."
+    dismissed: "You closed the desktop's dialog, so no keys are set. “Assign keys” asks again."
     record: "Record"
     press_keys: "Press the keys…"
     clear: "Clear"
