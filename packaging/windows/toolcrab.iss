@@ -2,7 +2,7 @@
 ; into %LOCALAPPDATA%\Programs\Toolcrab. packaging/windows/build-installer.ps1 builds the exes
 ; and compiles this with:
 ;
-;   ISCC.exe /DAppVersion=<x.y.z> /DArch=<x64|arm64> packaging\windows\toolcrab.iss
+;   ISCC.exe /DAppVersion=<x.y.z[-pre]> /DArch=<x64|arm64> packaging\windows\toolcrab.iss
 ;
 ; Layout: toolcrab.exe (the GUI program, also the CLI and `toolcrab mcp`) in the install dir,
 ; toolcrab-cli.exe (the console entry, crates/toolcrab_cli) in its bin folder, which it finds
@@ -19,6 +19,12 @@
 #endif
 #ifndef Arch
   #error Pass the architecture: ISCC /DArch=x64 or /DArch=arm64
+#endif
+; The file version takes four numbers: 0.1.0-beta.1 is 0.1.0.0 there.
+#if Pos("-", AppVersion) > 0
+  #define NumericVersion Copy(AppVersion, 1, Pos("-", AppVersion) - 1)
+#else
+  #define NumericVersion AppVersion
 #endif
 #if Arch == "x64"
   ; x64os, not x64compatible: an ARM64 Windows gets the native ARM64 installer.
@@ -41,7 +47,7 @@ AppPublisher=Toolcrab
 AppPublisherURL=https://github.com/toolcrab/toolcrab
 AppSupportURL=https://github.com/toolcrab/toolcrab/issues
 AppUpdatesURL=https://github.com/toolcrab/toolcrab/releases
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#NumericVersion}.0
 PrivilegesRequired=lowest
 ArchitecturesAllowed={#ArchAllowed}
 ArchitecturesInstallIn64BitMode={#ArchAllowed}

@@ -3,7 +3,7 @@
 # package is named after.
 #
 #   packaging/version.sh            print it
-#   packaging/version.sh v0.1.0     also fail unless the tag is v<version>
+#   packaging/version.sh v0.1.0-beta.1   also fail unless the tag is v<version>
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

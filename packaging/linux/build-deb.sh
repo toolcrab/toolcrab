@@ -17,7 +17,9 @@ command -v cargo-deb >/dev/null || { echo "no cargo-deb: cargo install cargo-deb
 source packaging/linux/common.sh
 
 deb="dist/Toolcrab-$version-linux-$deb_arch.deb"
-cargo deb -p toolcrab --no-build --output "$deb"
+# A pre-release sorts before its final release only with `~`: 0.1.0~beta.1-1 < 0.1.0-1.
+deb_version="$(sed 's/-/~/' <<<"$version")-1"
+cargo deb -p toolcrab --no-build --deb-version "$deb_version" --output "$deb"
 dpkg-deb --info "$deb"
 dpkg-deb --contents "$deb"
 echo "Built $deb"

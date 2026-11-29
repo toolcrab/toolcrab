@@ -1,19 +1,21 @@
 // The Windows exe resources: gpui loads icon 1 for its windows, Explorer and the taskbar take
-// the first icon. build.rs puts bundle/icon on the include path.
+// the first icon. build.rs puts bundle/icon on the include path and fills in the version:
+// __VERSION_COMMAS__ and __VERSION_NUMBERS__ are the four numbers (0,1,0,0 and 0.1.0.0),
+// __VERSION__ the full version (0.1.0-beta.1).
 1 ICON "toolcrab.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION __VERSION_COMMAS__
+PRODUCTVERSION __VERSION_COMMAS__
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Toolcrab"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", "__VERSION_NUMBERS__"
             VALUE "ProductName", "Toolcrab"
-            VALUE "ProductVersion", "0.1.0.0"
+            VALUE "ProductVersion", "__VERSION__"
         END
     END
     BLOCK "VarFileInfo"
