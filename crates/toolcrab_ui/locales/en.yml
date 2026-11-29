@@ -1149,6 +1149,7 @@ color:
     title: Colour picker
     pick: Pick colour
     pick_tooltip: Pick a colour anywhere on the screen (Esc cancels)
+    pick_failed: "The colour was not picked: %{reason}"
     no_colour: No colour yet
     input_placeholder: "Type or paste a colour, e.g. #1e90ff"
   format:

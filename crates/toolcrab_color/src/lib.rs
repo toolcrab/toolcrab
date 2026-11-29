@@ -117,7 +117,8 @@ fn specs() -> Vec<CommandSpec> {
         CommandSpec::without_params(
             PICK,
             "Pick a colour from the screen with the colour loupe. The picked colour becomes current \
-             and is copied. Waits for the click and returns the colour, or `cancelled` after Esc.",
+             and is copied. Waits for the click and returns the colour, `cancelled` after Esc, or an \
+             error saying why the pick failed.",
             Effect::Changes,
         )
         // The loupe must not sample the app's own panels.
@@ -283,6 +284,9 @@ impl Feature for ColorFeature {
                     PickState::Done(number, None) if number == wanted => {
                         Ok(json!({ "cancelled": true }))
                     }
+                    PickState::Failed(number, reason) if number == wanted => {
+                        bail!("pick {number} failed: {reason}")
+                    }
                     _ => bail!("pick {wanted} is over or unknown"),
                 }
             }
@@ -371,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn pick_then_poll_until_the_colour_or_a_cancel() {
+    fn pick_then_poll_until_the_colour_a_cancel_or_a_failure() {
         let dir = TempDir::new("color-feature-pick");
         let (mut registry, pasteboard, picker, _) = registry(&dir);
         let started = run(&mut registry, PICK, json!({})).unwrap();
@@ -391,6 +395,14 @@ mod tests {
         picker.finish(None);
         let cancelled = run(&mut registry, PICK_STATUS, again["poll"]["args"].clone()).unwrap();
         assert_eq!(cancelled, json!({ "cancelled": true }));
+        let failing = run(&mut registry, PICK, json!({})).unwrap();
+        picker.end(Err("the portal denied it".into()));
+        let failed = run(&mut registry, PICK_STATUS, failing["poll"]["args"].clone()).unwrap_err();
+        assert_eq!(
+            failed.to_string(),
+            format!("pick {} failed: the portal denied it", failing["pick"])
+        );
+        assert_eq!(*pasteboard.0.lock().unwrap(), ["#ff0000"], "nothing copied");
         assert!(
             run(&mut registry, PICK_STATUS, args).is_err(),
             "an older pick is over"

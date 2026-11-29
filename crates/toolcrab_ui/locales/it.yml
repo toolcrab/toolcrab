@@ -1160,6 +1160,7 @@ color:
     title: Selettore colore
     pick: Preleva colore
     pick_tooltip: Preleva un colore in qualsiasi punto dello schermo (Esc annulla)
+    pick_failed: "Il colore non è stato prelevato: %{reason}"
     no_colour: Ancora nessun colore
     input_placeholder: "Digita o incolla un colore, es. #1e90ff"
   format:

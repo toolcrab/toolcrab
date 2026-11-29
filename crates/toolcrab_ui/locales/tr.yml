@@ -1125,6 +1125,7 @@ color:
     title: "Renk seçici"
     pick: "Renk seç"
     pick_tooltip: "Ekranın herhangi bir yerinden renk seçin (Esc iptal eder)"
+    pick_failed: "Renk seçilemedi: %{reason}"
     no_colour: "Henüz renk yok"
     input_placeholder: "Bir renk yazın veya yapıştırın, örn. #1e90ff"
   format:

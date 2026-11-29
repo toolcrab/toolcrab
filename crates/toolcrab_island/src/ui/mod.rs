@@ -1813,6 +1813,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Lock => Some(Lucide::Lock),
         Glyph::Agent => Some(Lucide::Bot),
         Glyph::Dictation => Some(Lucide::MicAudioLines),
+        Glyph::Pipette => Some(Lucide::Pipette),
         Glyph::Swatch(_) => None,
     }
 }

@@ -23,7 +23,7 @@ pub(crate) fn pick_color(on_done: OnColorPicked) -> Result<()> {
         // SAFETY: AppKit passes a valid colour or nil, alive for the duration of the call.
         let picked = unsafe { color.as_ref() }.and_then(srgb);
         if let Some(on_done) = on_done.borrow_mut().take() {
-            on_done(picked);
+            on_done(Ok(picked));
         }
         SAMPLER.with(|sampler| sampler.borrow_mut().take());
     });

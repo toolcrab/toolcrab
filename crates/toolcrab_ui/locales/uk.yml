@@ -1189,6 +1189,7 @@ color:
     title: "Вибір кольору"
     pick: "Взяти колір"
     pick_tooltip: "Взяти колір будь-де на екрані (Esc — скасувати)"
+    pick_failed: "Колір не взято: %{reason}"
     no_colour: "Кольору ще немає"
     input_placeholder: "Введіть або вставте колір, напр. #1e90ff"
   format:

@@ -1093,6 +1093,7 @@ color:
     title: "カラーピッカー"
     pick: "色を取得"
     pick_tooltip: "画面上の任意の場所から色を取得（Escでキャンセル）"
+    pick_failed: "色を取得できませんでした: %{reason}"
     no_colour: "まだ色がありません"
     input_placeholder: "色を入力またはペースト（例：#1e90ff）"
   format:

@@ -1157,6 +1157,7 @@ color:
     title: "Sélecteur de couleurs"
     pick: "Prélever"
     pick_tooltip: "Prélever une couleur n’importe où à l’écran (Échap pour annuler)"
+    pick_failed: "La couleur n’a pas été prélevée : %{reason}"
     no_colour: "Aucune couleur pour l’instant"
     input_placeholder: "Saisissez ou collez une couleur, p. ex. #1e90ff"
   format:

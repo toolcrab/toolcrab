@@ -1157,6 +1157,7 @@ color:
     title: "Selector de color"
     pick: "Tomar color"
     pick_tooltip: "Tomar un color de cualquier parte de la pantalla (Esc cancela)"
+    pick_failed: "No se tomó el color: %{reason}"
     no_colour: "Aún no hay color"
     input_placeholder: "Ingresar o pegar un color, p. ej., #1e90ff"
   format:

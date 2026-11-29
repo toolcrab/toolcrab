@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use toolcrab_core::notice::{Glyph, Notice, Notifier, Priority};
+use toolcrab_core::notice::{Glyph, Label, Notice, Notifier, Priority};
 use toolcrab_platform::{Pasteboard, PasteboardContent, RichText};
 
 use color::Rgb;
@@ -18,13 +18,14 @@ use format::{Format, print};
 use history::{History, Store};
 use settings::ColorSettings;
 
-/// The kind of the "picked" notice.
+/// The kind of the "picked" notice, also the one saying why a pick failed.
 pub const PICKED_NOTICE: &str = "color.picked";
 
 /// What a pick ends with; it may run on any thread.
-pub type OnPicked = Box<dyn FnOnce(Option<Rgb>) + Send>;
+pub type OnPicked = Box<dyn FnOnce(Result<Option<Rgb>, String>) + Send>;
 
-/// Shows the loupe and calls back once with the picked colour, or `None` on cancel.
+/// Shows the loupe and calls back once with the picked colour, `None` on cancel, or why the
+/// pick failed.
 pub trait Picker {
     fn pick(&self, on_done: OnPicked) -> Result<()>;
 }
@@ -35,17 +36,19 @@ pub struct SystemPicker;
 impl Picker for SystemPicker {
     fn pick(&self, on_done: OnPicked) -> Result<()> {
         toolcrab_platform::pick_color(Box::new(move |picked| {
-            on_done(picked.map(|[r, g, b]| Rgb::from_unit(r, g, b)));
+            on_done(picked.map(|picked| picked.map(|[r, g, b]| Rgb::from_unit(r, g, b))));
         }))
     }
 }
 
 /// Where a pick stands. Each pick has a number, so a caller can ask about its own pick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickState {
     Idle,
     Picking(u64),
     Done(u64, Option<Rgb>),
+    /// Why the pick failed.
+    Failed(u64, String),
 }
 
 /// Called after anything changed, on the thread that changed it.
@@ -170,7 +173,7 @@ impl Shared {
     }
 
     pub fn pick_state(&self) -> PickState {
-        lock(&self.state).pick
+        lock(&self.state).pick.clone()
     }
 
     /// `color` in every listed format, in order, with its name and text.
@@ -263,8 +266,13 @@ impl Shared {
     }
 
     /// The end of pick `number`: a picked colour becomes current, goes on top of the
-    /// history, is copied in the copy format and shown in a notice. A cancel changes nothing.
-    fn finish(&self, number: u64, picked: Option<Rgb>) {
+    /// history, is copied in the copy format and shown in a notice. A cancel changes nothing;
+    /// a failure changes nothing but says why in a notice.
+    fn finish(&self, number: u64, picked: Result<Option<Rgb>, String>) {
+        let picked = match picked {
+            Ok(picked) => picked,
+            Err(reason) => return self.fail(number, reason),
+        };
         {
             let mut state = lock(&self.state);
             if state.pick != PickState::Picking(number) {
@@ -289,6 +297,23 @@ impl Shared {
                 Err(error) => eprintln!("toolcrab: the picked colour was not copied: {error:#}"),
             }
         }
+        self.notify();
+    }
+
+    fn fail(&self, number: u64, reason: String) {
+        {
+            let mut state = lock(&self.state);
+            if state.pick != PickState::Picking(number) {
+                return;
+            }
+            state.pick = PickState::Failed(number, reason.clone());
+        }
+        let text = Label::key("color.section.pick_failed").arg("reason", reason);
+        let notice = Notice {
+            priority: Priority::High,
+            ..Notice::new(PICKED_NOTICE, Glyph::Pipette, text)
+        };
+        lock(&self.notifier).notice(notice);
         self.notify();
     }
 
@@ -336,8 +361,12 @@ pub(crate) mod tests {
 
     impl FakePicker {
         pub fn finish(&self, picked: Option<Rgb>) {
+            self.end(Ok(picked));
+        }
+
+        pub fn end(&self, answer: Result<Option<Rgb>, String>) {
             let on_done = self.0.borrow_mut().remove(0);
-            on_done(picked);
+            on_done(answer);
         }
     }
 
@@ -410,7 +439,7 @@ pub(crate) mod tests {
         let picker = FakePicker::default();
         let number = shared.pick(&picker).unwrap();
         let on_done = picker.0.borrow_mut().remove(0);
-        std::thread::spawn(move || on_done(Some(BLUE)))
+        std::thread::spawn(move || on_done(Ok(Some(BLUE))))
             .join()
             .unwrap();
         assert_eq!(shared.pick_state(), PickState::Done(number, Some(BLUE)));
@@ -437,6 +466,65 @@ pub(crate) mod tests {
             number + 1,
             "the next pick has a new number"
         );
+    }
+
+    #[test]
+    fn a_failed_pick_changes_nothing_but_says_why() {
+        let dir = TempDir::new("color-failed");
+        let (shared, pasteboard, notices) = running(&dir);
+        shared.set_current(Rgb::BLACK);
+        let picker = FakePicker::default();
+        let number = shared.pick(&picker).unwrap();
+        picker.end(Err("the portal denied it".into()));
+        assert_eq!(
+            shared.pick_state(),
+            PickState::Failed(number, "the portal denied it".into())
+        );
+        assert_eq!(shared.current(), Some(Rgb::BLACK));
+        assert!(shared.history().is_empty());
+        assert!(pasteboard.0.lock().unwrap().is_empty());
+        let notices = notices.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, PICKED_NOTICE);
+        assert_eq!(notices[0].glyph, Glyph::Pipette);
+        assert_eq!(
+            notices[0].text,
+            Label::key("color.section.pick_failed").arg("reason", "the portal denied it")
+        );
+        assert_eq!(notices[0].priority, Priority::High);
+        drop(notices);
+        assert_eq!(
+            shared.pick(&picker).unwrap(),
+            number + 1,
+            "a failed pick can be retried"
+        );
+    }
+
+    #[test]
+    fn a_late_answer_to_a_stopped_pick_is_ignored() {
+        let dir = TempDir::new("color-stale");
+        let (shared, pasteboard, notices) = running(&dir);
+        let picker = FakePicker::default();
+        for answer in [Ok(Some(BLUE)), Ok(None), Err("too late".to_string())] {
+            shared.pick(&picker).unwrap();
+            let stale = picker.0.borrow_mut().remove(0);
+            shared.stop();
+            shared.start(
+                Store::new(dir.path().to_path_buf()),
+                Box::new(pasteboard.clone()),
+            );
+            let current = shared.pick(&picker).unwrap();
+            stale(answer.clone());
+            assert_eq!(
+                shared.pick_state(),
+                PickState::Picking(current),
+                "{answer:?}"
+            );
+            assert!(shared.history().is_empty(), "{answer:?}");
+            assert!(pasteboard.0.lock().unwrap().is_empty(), "{answer:?}");
+            assert!(notices.lock().unwrap().is_empty(), "{answer:?}");
+            picker.finish(None);
+        }
     }
 
     #[test]

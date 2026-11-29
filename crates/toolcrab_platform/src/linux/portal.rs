@@ -17,7 +17,9 @@ use ashpd::desktop::global_shortcuts::{
 use ashpd::desktop::{CreateSessionOptions, Session};
 
 use super::shortcuts::{self, Failure, HotkeySetup, PortalSeen};
-use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support};
+use crate::{
+    HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support, panic_text,
+};
 
 pub(super) const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 pub(super) const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -398,15 +400,6 @@ fn setup_for(version: u32, app_id: &str) -> Option<HotkeySetup> {
     })
 }
 
-/// What a panic said, for the log.
-pub(super) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a panic".into())
-}
-
 /// A new connection registered under `app_id` with the GlobalShortcuts portal on it.
 async fn connect(app_id: &str) -> Result<(zbus::Connection, GlobalShortcuts), HotkeysState> {
     let failed =
@@ -539,28 +532,5 @@ fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) {
             shared.change(|status| status.bindings = shortcuts::merged(&status.bindings, &named));
         }
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_panic_is_logged_with_its_message() {
-        let caught = |run: fn()| std::panic::catch_unwind(run).unwrap_err();
-        assert_eq!(
-            panic_text(caught(|| panic!("left != right")).as_ref()),
-            "left != right"
-        );
-        assert_eq!(
-            panic_text(caught(|| panic!("{} != {}", 1, 2)).as_ref()),
-            "1 != 2",
-            "a formatted message"
-        );
-        assert_eq!(
-            panic_text(caught(|| std::panic::panic_any(7_u8)).as_ref()),
-            "a panic"
-        );
     }
 }

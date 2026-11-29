@@ -1564,9 +1564,37 @@ pub fn play_system_sound(name: &str) -> bool {
     }
 }
 
-/// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, or `None`
-/// when the user cancelled (Esc) or the picker failed after it started.
-pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>) + Send>;
+/// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, `None` when
+/// the user cancelled (Esc or the desktop's dialog), or why the picker failed after it started
+/// (a portal that refused or broke, a hook that could not be set).
+pub type OnColorPicked = Box<dyn FnOnce(Result<Option<[f64; 3]>, String>) + Send>;
+
+/// A picker thread's run as `OnColorPicked` takes it: an error or a panic becomes the reason,
+/// which is also logged.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn pick_outcome(
+    run: std::thread::Result<Result<Option<[f64; 3]>>>,
+) -> std::result::Result<Option<[f64; 3]>, String> {
+    let outcome = match run {
+        Ok(Ok(colour)) => Ok(colour),
+        Ok(Err(error)) => Err(format!("{error:#}")),
+        Err(panic) => Err(panic_text(panic.as_ref())),
+    };
+    if let Err(reason) = &outcome {
+        eprintln!("toolcrab: the colour picker failed: {reason}");
+    }
+    outcome
+}
+
+/// What a panic said, for the log.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".into())
+}
 
 /// Shows the system colour loupe (it needs no screen-recording permission). Returns at once;
 /// `on_done` runs once when the user clicked or cancelled: on macOS on the main thread, on
@@ -2002,6 +2030,46 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_is_logged_with_its_message() {
+        let caught = |run: fn()| std::panic::catch_unwind(run).unwrap_err();
+        assert_eq!(
+            panic_text(caught(|| panic!("left != right")).as_ref()),
+            "left != right"
+        );
+        assert_eq!(
+            panic_text(caught(|| panic!("{} != {}", 1, 2)).as_ref()),
+            "1 != 2",
+            "a formatted message"
+        );
+        assert_eq!(
+            panic_text(caught(|| std::panic::panic_any(7_u8)).as_ref()),
+            "a panic"
+        );
+    }
+
+    #[test]
+    fn a_pick_ends_with_its_colour_a_cancel_or_why_it_failed() {
+        assert_eq!(
+            pick_outcome(Ok(Ok(Some([0.0, 0.5, 1.0])))),
+            Ok(Some([0.0, 0.5, 1.0]))
+        );
+        assert_eq!(
+            pick_outcome(Ok(Ok(None))),
+            Ok(None),
+            "a cancel is no failure"
+        );
+        let failed = Err(anyhow::anyhow!("denied").context("the portal refused"));
+        assert_eq!(
+            pick_outcome(Ok(failed)),
+            Err("the portal refused: denied".into()),
+            "with its causes"
+        );
+        let panicked =
+            std::panic::catch_unwind(|| -> Result<Option<[f64; 3]>> { panic!("the loupe broke") });
+        assert_eq!(pick_outcome(panicked), Err("the loupe broke".into()));
+    }
 
     /// What `request_with` does for `pane` when the system answers `answer` and opening a pane
     /// fails when `open_fails`: whether it reports access granted, and the URLs it tried.
