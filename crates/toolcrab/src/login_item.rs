@@ -15,6 +15,7 @@ use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::login_item::{SYSTEM_SWITCH, SystemSwitch};
 use toolcrab_platform::{
     Capability, LoginAction, LoginCommand, LoginItem, Permission, login_action,
+    login_recheck_action,
 };
 use toolcrab_ui::settings_page::Text;
 use toolcrab_ui::{key, t};
@@ -100,8 +101,8 @@ static RECONCILE: Mutex<()> = Mutex::new(());
 const RECHECK: Duration = Duration::from_secs(2);
 
 /// Reads the entry again each `RECHECK` while the app runs, off the UI thread, since the system's
-/// switch tells the app nothing; reconciles it as `apply` does (a wanted entry that went missing
-/// is written again), and redraws when the result changes. The warnings and the Permissions
+/// switch tells the app nothing; writes a wanted entry that went missing
+/// (`login_recheck_action`), and redraws when the result changes. The warnings and the Permissions
 /// group read the result through `permission`.
 pub fn watch(cx: &mut App) {
     if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
@@ -133,8 +134,8 @@ pub fn watch(cx: &mut App) {
     .detach();
 }
 
-/// The status of one `watch` round for `wanted` (`WANTED`): `reconcile`, or only a read while it
-/// is `UNSET`.
+/// The status of one `watch` round for `wanted` (`WANTED`): a reconcile by
+/// `login_recheck_action`, or only a read while it is `UNSET`.
 fn refresh(
     wanted: u8,
     command: anyhow::Result<LoginCommand>,
@@ -142,7 +143,7 @@ fn refresh(
     set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
 ) -> Status {
     if wanted != UNSET {
-        return reconcile(wanted == ON, command, read, set);
+        return reconcile_by(login_recheck_action, wanted == ON, command, read, set);
     }
     command
         .and_then(|command| read(&command))
@@ -170,10 +171,21 @@ fn reconcile(
     read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
     set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
 ) -> Status {
+    reconcile_by(login_action, wanted, command, read, set)
+}
+
+/// `reconcile` with the rule `action` (`login_action`, `login_recheck_action`).
+fn reconcile_by(
+    action: fn(bool, LoginItem) -> LoginAction,
+    wanted: bool,
+    command: anyhow::Result<LoginCommand>,
+    read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
+    set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
+) -> Status {
     let run = || -> anyhow::Result<LoginItem> {
         let command = command?;
         let item = read(&command)?;
-        match login_action(wanted, item) {
+        match action(wanted, item) {
             LoginAction::Nothing => Ok(item),
             LoginAction::Write => {
                 set(true, &command)?;
@@ -554,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn a_round_rewrites_a_wanted_entry_that_went_missing_but_not_one_the_system_switched_off() {
+    fn a_round_writes_only_a_wanted_entry_that_went_missing() {
         let on = LoginItem::On { stale: false };
         assert_eq!(round(ON, LoginItem::Off), (Status::Item(on), vec![true]));
         assert_eq!(
@@ -562,11 +574,19 @@ mod tests {
             (Status::Item(LoginItem::OffBySystem), vec![])
         );
         assert_eq!(round(ON, on), (Status::Item(on), vec![]));
-        assert_eq!(round(OFF, on), (Status::Item(LoginItem::Off), vec![false]));
+        let stale = LoginItem::On { stale: true };
         assert_eq!(
-            round(OFF, LoginItem::Off),
-            (Status::Item(LoginItem::Off), vec![])
+            round(ON, stale),
+            (Status::Item(stale), vec![]),
+            "another copy's path: left for the start, never fought over"
         );
+        for item in [on, stale, LoginItem::OffBySystem, LoginItem::Off] {
+            assert_eq!(
+                round(OFF, item),
+                (Status::Item(item), vec![]),
+                "removed only by a change of the setting or the start: {item:?}"
+            );
+        }
         for item in [LoginItem::Off, LoginItem::OffBySystem, on] {
             assert_eq!(
                 round(UNSET, item),

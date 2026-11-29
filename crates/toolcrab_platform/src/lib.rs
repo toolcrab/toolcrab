@@ -69,7 +69,9 @@ pub use launch::no_console_window;
 pub use launch::{
     ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap, spawn_detached,
 };
-pub use login_item::{LoginAction, LoginCommand, LoginEntry, LoginItem, login_action};
+pub use login_item::{
+    LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
+};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program};
 pub use process::{ForceNeeded, Pid, StopMode, app_label, listen_address, walk_to_app};

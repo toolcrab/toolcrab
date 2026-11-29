@@ -108,6 +108,17 @@ pub fn login_action(wanted: bool, item: LoginItem) -> LoginAction {
     }
 }
 
+/// The action of a recheck while the app runs: only a wanted entry that is missing is written.
+/// A stale entry and an unwanted one are left for the next start or change of the setting, since
+/// another copy of Toolcrab (another path, its own setting) may have written them, and two copies
+/// would rewrite each other's entry at every recheck.
+pub fn login_recheck_action(wanted: bool, item: LoginItem) -> LoginAction {
+    match login_action(wanted, item) {
+        LoginAction::Write if item == LoginItem::Off => LoginAction::Write,
+        _ => LoginAction::Nothing,
+    }
+}
+
 /// Where the user switches the entry off outside Toolcrab, on this OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemSwitch {
@@ -247,6 +258,16 @@ mod tests {
         ];
         for (wanted, item, action) in table {
             assert_eq!(login_action(wanted, item), action, "{wanted} {item:?}");
+            let recheck = if (wanted, item) == (true, LoginItem::Off) {
+                Write
+            } else {
+                Nothing
+            };
+            assert_eq!(
+                login_recheck_action(wanted, item),
+                recheck,
+                "a recheck writes only a missing entry: {wanted} {item:?}"
+            );
         }
     }
 
