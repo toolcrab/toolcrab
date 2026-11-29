@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-29
+
 ### Added
 
 - A double-tap hotkey can name a side: `right_cmd+right_cmd` reacts to the right key only.
