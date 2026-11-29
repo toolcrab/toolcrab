@@ -1,10 +1,12 @@
 //! The settings pages of the main window's Settings mode: gpui-component's `Settings` with
 //! one `SettingPage` per page. General and Island are declared here (`app_pages`), each
-//! feature declares its own (`FeatureUi::settings_page`), and one renderer draws them all;
+//! feature declares its own (`FeatureUi::settings_page`), About with the update is
+//! `about_page`, and one renderer draws them all;
 //! Modules and Agents are hand-written.
 
 pub use agents_page::AgentsModel;
 
+mod about_page;
 mod agent_rows;
 mod agents_page;
 mod app_pages;
@@ -38,6 +40,7 @@ impl SettingsPage {
     pub const MODULES: Self = Self("modules");
     pub const AGENTS: Self = Self("agents");
     pub const ISLAND: Self = Self(toolcrab_island::ID);
+    pub const ABOUT: Self = Self(crate::update::view::PAGE);
 
     /// Every page, in sidebar order.
     pub fn all() -> Vec<SettingsPage> {
@@ -114,7 +117,7 @@ impl Page {
 }
 
 /// Every page in sidebar order: General, Modules, Agents, then the Island page and the
-/// features' pages by rank.
+/// features' pages by rank, and About last.
 fn pages(uis: &UiRegistry) -> Vec<Page> {
     let mut ranked: Vec<PageSpec> = uis.pages();
     ranked.push(app_pages::island_page());
@@ -137,6 +140,14 @@ fn pages(uis: &UiRegistry) -> Vec<Page> {
         },
     ];
     pages.extend(ranked.into_iter().map(Page::declared));
+    // Tests draw the page of an install that updates itself, so the golden files agree on
+    // every system and build.
+    let reach = if cfg!(test) {
+        crate::update::Reach::InPlace
+    } else {
+        crate::update::reach()
+    };
+    pages.push(Page::declared(about_page::about_page(reach)));
     pages
 }
 
@@ -292,6 +303,7 @@ pub fn page_for_feature(id: &str) -> Option<SettingsPage> {
         SettingsPage::GENERAL,
         SettingsPage::MODULES,
         SettingsPage::AGENTS,
+        SettingsPage::ABOUT,
     ];
     SettingsPage::all()
         .into_iter()
@@ -350,7 +362,7 @@ pub fn store(name: &str, value: Value, cx: &mut App) {
 
 /// Registry setting `name`, whatever this Mac's features.
 fn registry_spec(name: &str) -> SettingSpec {
-    crate::settings_commands::all(&[], false)
+    crate::settings_commands::all(&[])
         .into_iter()
         .find(|spec| spec.name() == name)
         .unwrap_or_else(|| panic!("`{name}` is a registry setting"))

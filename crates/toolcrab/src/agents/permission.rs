@@ -194,7 +194,7 @@ pub fn attention_items(waiting: &[&'static str]) -> Vec<Item> {
                 agent: Some(key.to_string()),
                 severity: Severity::Warning,
                 text,
-                target: Target::AgentsPage,
+                target: Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0),
             }
         })
         .collect()
@@ -397,7 +397,10 @@ mod tests {
         assert_eq!(items[1].id, "agents.question_unnamed");
         for item in &items {
             assert_eq!(item.source, SOURCE);
-            assert_eq!(item.target, Target::AgentsPage);
+            assert_eq!(
+                item.target,
+                Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0)
+            );
         }
         assert!(attention_items(&[]).is_empty());
     }

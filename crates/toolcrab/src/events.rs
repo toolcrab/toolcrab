@@ -35,6 +35,10 @@ enum Kind {
         feature: &'static str,
         on: bool,
     },
+    /// The state is the `state` of `update.status`.
+    UpdateChanged {
+        state: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +147,7 @@ fn entry(event: &Event) -> Value {
         Kind::FeatureChanged { feature, on } => {
             json!({ "kind": "feature.changed", "feature": feature, "on": on })
         }
+        Kind::UpdateChanged { state } => json!({ "kind": "update.changed", "state": state }),
     };
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -156,7 +161,8 @@ pub fn spec() -> CommandSpec {
         name: LIST.into(),
         description: "List what happened in Toolcrab since a cursor. Kinds: timer.done (id, \
                       label), clipboard.changed (at most one a second, no content; only if you \
-                      may read the clipboard history) and feature.changed (feature, on). Only \
+                      may read the clipboard history), feature.changed (feature, on) and \
+                      update.changed (state, as update.status names it). Only \
                       the newest 200 are kept; missed is true when some after since were \
                       dropped. A different run than last time means the app restarted: start \
                       again without since."
@@ -200,6 +206,11 @@ pub fn run(command: &Command, clipboard: bool, cx: &mut App) -> Result<Value, Co
 /// Records that `feature` was turned on or off.
 pub fn feature_changed(feature: &'static str, on: bool, cx: &mut App) {
     record(Kind::FeatureChanged { feature, on }, cx);
+}
+
+/// Records that the update moved to `state` (not each step of a download).
+pub fn update_changed(state: &'static str, cx: &mut App) {
+    record(Kind::UpdateChanged { state }, cx);
 }
 
 /// Records `timer.done` and `clipboard.changed` from the changes the timer and clipboard models
@@ -469,6 +480,7 @@ mod tests {
             Kind::TimerDone { id: 4, label: None },
             Kind::ClipboardChanged,
             feature(false),
+            Kind::UpdateChanged { state: "ready" },
         ] {
             events.add(kind, 42, now);
         }
@@ -502,6 +514,7 @@ mod tests {
                 "timer.done seq,at,kind,id,label",
                 "clipboard.changed seq,at,kind",
                 "feature.changed seq,at,kind,feature,on",
+                "update.changed seq,at,kind,state",
             ]
         );
         assert_eq!(

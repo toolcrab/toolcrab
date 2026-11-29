@@ -55,6 +55,9 @@ pub enum Protection {
     Privacy,
     /// Decides what agents may do: agents may read it, never write it.
     AgentSwitch,
+    /// The user's own decision (how Toolcrab updates itself): agents may read it, never
+    /// write it.
+    UserOnly,
 }
 
 /// Where the user changes a setting.
@@ -129,6 +132,11 @@ impl SettingSpec {
 
     pub fn agent_switch(mut self) -> Self {
         self.protection = Protection::AgentSwitch;
+        self
+    }
+
+    pub fn user_only(mut self) -> Self {
+        self.protection = Protection::UserOnly;
         self
     }
 
@@ -560,7 +568,7 @@ pub fn agent_writable(spec: &SettingSpec, privacy_write: bool) -> bool {
     match spec.protection {
         Protection::Open => true,
         Protection::Privacy => privacy_write,
-        Protection::AgentSwitch => false,
+        Protection::AgentSwitch | Protection::UserOnly => false,
     }
 }
 
@@ -577,7 +585,12 @@ pub fn check_write(spec: &SettingSpec, caller: Caller, privacy_write: bool) -> R
              do, so only the user can change it, in {place}. Tell the user what you need and \
              let them decide."
         ),
-        _ => {
+        Protection::UserOnly => format!(
+            "Refused: agents may not change `{name}` (“{label}”). How Toolcrab updates itself \
+             is the user's decision, made in {place}. Tell the user what you suggest and let \
+             them decide."
+        ),
+        Protection::Open | Protection::Privacy => {
             let switch = agent_settings()
                 .into_iter()
                 .find(|spec| spec.key == PRIVACY_WRITE)
@@ -606,6 +619,7 @@ pub fn describe(spec: &SettingSpec, settings: &Settings) -> Value {
         Protection::Open => "open",
         Protection::Privacy => "privacy",
         Protection::AgentSwitch => "agent_switch",
+        Protection::UserOnly => "user_only",
     };
     object.insert("protection".into(), json!(protection));
     object.insert(
@@ -1052,6 +1066,30 @@ mod tests {
                 format!("Settings → Agents → {}", spec.label)
             );
         }
+    }
+
+    #[test]
+    fn a_user_only_setting_is_read_by_agents_and_written_only_by_the_user() {
+        let spec = SettingSpec::new("demo", "auto", "Auto", Kind::Bool, json!(false), "Auto.")
+            .user_only()
+            .page("About");
+        assert_eq!(spec.protection, Protection::UserOnly);
+        for privacy_write in [false, true] {
+            assert_eq!(check_write(&spec, Caller::Cli, privacy_write), Ok(()));
+            assert!(!agent_writable(&spec, privacy_write));
+            let refusal = check_write(&spec, Caller::Mcp, privacy_write).unwrap_err();
+            assert!(refusal.starts_with("Refused:"), "{refusal}");
+            assert!(refusal.contains("`demo.auto`"), "{refusal}");
+            assert!(refusal.contains("Settings → About → Auto"), "{refusal}");
+            assert!(
+                !refusal.contains("privacy"),
+                "not the privacy switch: {refusal}"
+            );
+        }
+        let described = describe(&spec, &Settings::default());
+        assert_eq!(described["protection"], json!("user_only"));
+        assert_eq!(described["agent_writable"], json!(false));
+        assert_eq!(described["value"], json!(false), "agents still read it");
     }
 
     #[test]

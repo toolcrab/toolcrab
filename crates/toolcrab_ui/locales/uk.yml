@@ -264,6 +264,15 @@ settings:
         label: "Перевіряти оновлення"
       attention:
         label: "Показувати оновлення в індикаторі уваги"
+    update:
+      check:
+        label: "Перевіряти оновлення"
+        description: "Час від часу шукає нову версію Toolcrab. Читається лише список релізів; про вас нічого не надсилається."
+      check_every_hours:
+        label: "Інтервал перевірки"
+      automatic:
+        label: "Завантажувати оновлення автоматично"
+        description: "Завантажує й готує нову версію без запитань; перед перезапуском Toolcrab однаково запитає."
     agents:
       privacy_write:
         label: "Агенти можуть змінювати налаштування приватності"
@@ -310,6 +319,7 @@ settings:
     timer: "Таймер"
     processes: "Процеси"
     homebrew: "Homebrew"
+    about: "Про програму"
   general:
     hotkey_none: "Немає"
     hotkey_description: "Відкриває або закриває панель Toolcrab з будь-якої програми, як клацання по її значку."
@@ -577,6 +587,75 @@ settings:
       few: "Кожні %{count} години"
       many: "Кожні %{count} годин"
       other: "Кожні %{count} години"
+  about:
+    version: "Версія %{version}"
+    release_notes: "Нотатки до релізу"
+    development: "Це збірка для розробки; оновлення вимкнено."
+    updates: "Оновлення"
+    check_now: "Перевірити зараз"
+    checked: "Остання перевірка: %{ago}"
+    state:
+      idle: "Toolcrab незабаром перевірить, чи є нова версія."
+      idle_off: "Перевірки за розкладом вимкнено; «Перевірити зараз» перевірить один раз."
+      checking: "Пошук нової версії…"
+      up_to_date: "Встановлено останню версію Toolcrab."
+      available: "Доступний Toolcrab %{version}."
+      check_failed: "Не вдалося перевірити, чи є нова версія."
+      downloading: "Завантаження Toolcrab %{version}…"
+      ready: "Toolcrab %{version} завантажено й готово до встановлення."
+      download_failed: "Не вдалося завантажити Toolcrab %{version}."
+      installing: "Встановлення Toolcrab %{version}…"
+      pending: "Завершення оновлення до %{version}…"
+      updated: "Toolcrab оновлено до %{version}."
+      install_failed: "Оновлення до Toolcrab %{version} не встановилося."
+    failure:
+      offline: "Немає зв’язку із сервером релізів. Перевірте мережу й спробуйте знову."
+      rate_limited: "GitHub обмежує, як часто Toolcrab може питати; він спробує знову пізніше."
+      server: "Сервер релізів відповів помилкою %{status}."
+      bad_list: "Сервер релізів надіслав список, який Toolcrab не може прочитати."
+      bad_sums: "Не вдається прочитати файл контрольних сум релізу, тому завантаження не можна перевірити."
+      not_in_sums: "У файлі контрольних сум релізу немає цього завантаження."
+      damaged: "Завантаження було пошкоджене, його видалено."
+      disk: "Не вдалося зберегти завантаження. Перевірте вільне місце на диску."
+      file_changed: "Файл Toolcrab змінився після запуску, тому його залишено як є."
+      start_failed: "Не вдалося запустити нову версію."
+    page:
+      manual: "Таке встановлення оновлюється зі сторінки завантаження."
+      no_asset: "У цьому релізі немає файлу для цього комп’ютера; візьміть його на сторінці завантаження."
+      no_sums: "Завантаження цього релізу не можна перевірити, тому візьміть його на сторінці завантаження."
+      not_writable: "Toolcrab не може замінити свій файл у цій теці; візьміть нову версію на сторінці завантаження."
+    notes: "Що нового у %{version}"
+    update: "Оновити"
+    open_page: "Відкрити сторінку завантаження"
+    later: "Пізніше"
+    skip: "Пропустити цю версію"
+    cancel: "Скасувати"
+    restart: "Перезапустити й оновити"
+    try_again: "Спробувати знову"
+    progress: "%{done} з %{total}"
+    progress_unknown: "Завантажено %{done}"
+    hours:
+      one: "%{count} година"
+      few: "%{count} години"
+      many: "%{count} годин"
+      other: "%{count} години"
+    days:
+      one: "%{count} день"
+      few: "%{count} дні"
+      many: "%{count} днів"
+      other: "%{count} дня"
+    error:
+      title: "У Toolcrab сталася помилка"
+      earlier:
+        one: "ще %{count} звіт раніше"
+        few: "ще %{count} звіти раніше"
+        many: "ще %{count} звітів раніше"
+        other: "ще %{count} звіту раніше"
+      privacy: "Нічого не надсилається автоматично. «Повідомити на GitHub» відкриває в браузері сторінку, де текст видно до надсилання."
+      report: "Повідомити на GitHub"
+      show: "Показати файл"
+      dismiss: "Прибрати"
+      dismiss_all: "Прибрати всі"
   agents:
     intro: "ШІ-агенти (Claude Code, Claude Desktop, інші клієнти MCP) можуть отримувати дані з Toolcrab і керувати ним через його сервер MCP. Усе, що змінює агент, видно на острові та в `toolcrab agents log`."
     connect:
@@ -702,7 +781,6 @@ capture:
 
 main_window:
   settings_title: "Налаштування Toolcrab"
-  version: "Версія %{version}"
   sidebar:
     tools: "Інструменти"
     settings: "Налаштування"
@@ -792,6 +870,12 @@ attention:
     missing:
       macos: "Немає дозволу Доступності (вставлення й медіаклавіші)"
       others: "Toolcrab не може натиснути %{cmd}V для вставлення"
+  crash:
+    found: "У Toolcrab сталася помилка — звіт у розділі «Про програму»"
+  update:
+    available: "Доступна нова версія Toolcrab"
+    ready: "Оновлення Toolcrab готове — перезапустіть, щоб завершити"
+    failed: "Не вдалося оновити Toolcrab"
   settings:
     config_broken: "Не вдалося прочитати config.toml, тому діють типові налаштування; файл збережено як %{file}"
   agents:

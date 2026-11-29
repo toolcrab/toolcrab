@@ -1,0 +1,82 @@
+# Code signing policy
+
+This policy says how Toolcrab's release files are built, signed and checked. It covers the
+files on the [releases page](https://github.com/toolcrab/toolcrab/releases) only.
+
+## Today
+
+No release file is signed with a vendor certificate yet.
+
+| Platform | File | Signature | What you see the first time |
+| --- | --- | --- | --- |
+| macOS | `.zip` with the app | Ad-hoc, not notarised | macOS blocks the app. Open System Settings → Privacy & Security and choose Open Anyway. |
+| Windows | Installer `.exe` | None | SmartScreen warns about an unknown publisher. Choose More info, then Run anyway. |
+| Linux | `.deb`, AppImage | None | Nothing. |
+
+What protects the release files today:
+
+- The release workflow (`.github/workflows/release.yml`) builds every file on GitHub Actions
+  from a pushed `v*` tag. No file is built on a personal computer.
+- Each release has a `SHA256SUMS` file with the SHA-256 of every file.
+- Each file has a GitHub build provenance attestation. It names the workflow and the commit
+  that built the file.
+- `v*` tags cannot be moved or deleted.
+- `main` takes changes only through a pull request with green checks.
+- The in-app update checks the downloaded file against `SHA256SUMS` before it installs it.
+
+## What gets signed
+
+Only files that the release workflow builds from this repository's source code. The project
+never signs files built elsewhere or software from other projects. Release files may contain
+unsigned libraries from other open-source projects.
+
+## Team roles
+
+The project has one maintainer, the owner of the GitHub organization, who holds all roles.
+
+| Role | Who | Duty |
+| --- | --- | --- |
+| Committers and reviewers | [Contributors](https://github.com/toolcrab/toolcrab/graphs/contributors) | Change the code through pull requests. The maintainer reviews every pull request from others. |
+| Approvers | [Organization owners](https://github.com/orgs/toolcrab/people?query=role%3Aowner) | Approve each release, and each signing request once signing is active. |
+
+Every team member must use multi-factor authentication for GitHub, and for SignPath once
+signing is active.
+
+## Privacy
+
+Toolcrab sends no telemetry and no usage or crash data. It connects to the network only for:
+
+| What | Where | When |
+| --- | --- | --- |
+| Update check | `api.github.com`, then GitHub's release downloads | On a timer (turn off with `check = false` under `[update]`) and when you ask. |
+| Speech and text models | `huggingface.co` | Only when you start a download. |
+| Homebrew updates (macOS, Linux) | Homebrew's own servers, through `brew` | When the Homebrew tool checks. |
+
+These services have their own privacy policies:
+[GitHub](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement),
+[Hugging Face](https://huggingface.co/privacy) and [Homebrew](https://docs.brew.sh/Analytics).
+The system monitor reads Ollama and LM Studio on this computer only (`localhost`).
+An error report stays on this computer; it leaves only when you submit the prefilled GitHub
+issue page.
+
+## How to verify a download
+
+Download `SHA256SUMS` from the same release, next to the file. Then run:
+
+| System | Command |
+| --- | --- |
+| macOS | `shasum -a 256 -c --ignore-missing SHA256SUMS` |
+| Linux | `sha256sum -c --ignore-missing SHA256SUMS` |
+| Windows (PowerShell) | `Get-FileHash <file> -Algorithm SHA256`, then compare it with the line in `SHA256SUMS` |
+
+To check that GitHub Actions built the file from this repository, install the
+[GitHub CLI](https://cli.github.com) and run `gh attestation verify <file> -R toolcrab/toolcrab`.
+
+## Planned
+
+- Windows: signing through the [SignPath Foundation](https://signpath.org) free programme for
+  open-source projects. Once it is active, this applies to the Windows files:
+  Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+  [SignPath Foundation](https://signpath.org).
+- macOS: Developer ID signing and notarisation.
+- Updates: a project signature over `SHA256SUMS`, checked by the in-app update.

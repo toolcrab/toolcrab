@@ -246,6 +246,15 @@ settings:
         label: "アップデートを確認"
       attention:
         label: "注意インジケータにアップデートを表示"
+    update:
+      check:
+        label: "アップデートを確認"
+        description: "Toolcrabの新しいバージョンを定期的に確認します。読み取るのはリリースの一覧だけで、あなたに関する情報は何も送信しません。"
+      check_every_hours:
+        label: "確認の間隔"
+      automatic:
+        label: "アップデートを自動でダウンロード"
+        description: "確認なしで新しいバージョンをダウンロードして準備します。再起動の前には必ず確認します。"
     agents:
       privacy_write:
         label: "エージェントによるプライバシー設定の変更を許可"
@@ -292,6 +301,7 @@ settings:
     timer: "タイマー"
     processes: "プロセス"
     homebrew: "Homebrew"
+    about: "情報"
   general:
     hotkey_none: "なし"
     hotkey_description: "どのアプリからでもToolcrabのパネルを開閉します（アイコンのクリックと同じ）。"
@@ -553,6 +563,66 @@ settings:
     check_hourly: "1時間ごと"
     check_every:
       other: "%{count}時間ごと"
+  about:
+    version: "バージョン %{version}"
+    release_notes: "リリースノート"
+    development: "これは開発ビルドのため、アップデートはオフです。"
+    updates: "アップデート"
+    check_now: "今すぐ確認"
+    checked: "最終確認: %{ago}"
+    state:
+      idle: "まもなく新しいバージョンを確認します。"
+      idle_off: "定期的な確認はオフです。「今すぐ確認」で1回だけ確認します。"
+      checking: "新しいバージョンを確認しています…"
+      up_to_date: "Toolcrabは最新です。"
+      available: "Toolcrab %{version}を利用できます。"
+      check_failed: "新しいバージョンの確認に失敗しました。"
+      downloading: "Toolcrab %{version}をダウンロードしています…"
+      ready: "Toolcrab %{version}のダウンロードが完了し、準備ができました。"
+      download_failed: "Toolcrab %{version}のダウンロードに失敗しました。"
+      installing: "Toolcrab %{version}をインストールしています…"
+      pending: "%{version}へのアップデートを完了しています…"
+      updated: "Toolcrabを%{version}にアップデートしました。"
+      install_failed: "Toolcrab %{version}へのアップデートをインストールできませんでした。"
+    failure:
+      offline: "リリースサーバーに接続できません。ネットワークを確認して、もう一度お試しください。"
+      rate_limited: "GitHubがToolcrabの問い合わせ回数を制限しています。後でもう一度試します。"
+      server: "リリースサーバーがエラー %{status} を返しました。"
+      bad_list: "リリースサーバーから、Toolcrabが読み取れない一覧が届きました。"
+      bad_sums: "リリースのチェックサムファイルを読み取れないため、ダウンロードを検証できません。"
+      not_in_sums: "リリースのチェックサムファイルにこのダウンロードが含まれていません。"
+      damaged: "ダウンロードしたファイルが破損していたため、削除しました。"
+      disk: "ダウンロードを保存できませんでした。ディスクの空き容量を確認してください。"
+      file_changed: "起動後にToolcrabのファイルが変更されたため、そのままにしました。"
+      start_failed: "新しいバージョンを起動できませんでした。"
+    page:
+      manual: "この方法でインストールした場合は、ダウンロードページからアップデートします。"
+      no_asset: "このリリースにはこのコンピュータ用のダウンロードがありません。ダウンロードページから入手してください。"
+      no_sums: "このリリースのダウンロードは検証できないため、ダウンロードページから入手してください。"
+      not_writable: "Toolcrabはこのフォルダ内の自身のファイルを置き換えられません。新しいバージョンをダウンロードページから入手してください。"
+    notes: "%{version}の新機能"
+    update: "アップデート"
+    open_page: "ダウンロードページを開く"
+    later: "後で"
+    skip: "このバージョンをスキップ"
+    cancel: "キャンセル"
+    restart: "再起動してアップデート"
+    try_again: "再試行"
+    progress: "%{done} / %{total}"
+    progress_unknown: "%{done}をダウンロード済み"
+    hours:
+      other: "%{count}時間"
+    days:
+      other: "%{count}日"
+    error:
+      title: "Toolcrabでエラーが発生しました"
+      earlier:
+        other: "以前のレポート%{count}件"
+      privacy: "自動では何も送信されません。「GitHubで報告」はブラウザでページを開き、送信前に内容を表示します。"
+      report: "GitHubで報告"
+      show: "ファイルを表示"
+      dismiss: "破棄"
+      dismiss_all: "すべて破棄"
   agents:
     intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
     connect:
@@ -660,7 +730,6 @@ capture:
 
 main_window:
   settings_title: "Toolcrabの設定"
-  version: "バージョン %{version}"
   sidebar:
     tools: "ツール"
     settings: "設定"
@@ -726,6 +795,12 @@ attention:
     missing:
       macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
       others: "Toolcrabは%{cmd}Vを押してペーストできません"
+  crash:
+    found: "Toolcrabでエラーが発生しました。「情報」でレポートを確認してください"
+  update:
+    available: "Toolcrabの新しいバージョンを利用できます"
+    ready: "Toolcrabのアップデートの準備ができました — 再起動して完了してください"
+    failed: "Toolcrabのアップデートに失敗しました"
   settings:
     config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
   agents:

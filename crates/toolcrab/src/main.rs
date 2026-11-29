@@ -1,8 +1,9 @@
 //! Toolcrab entry. Without arguments: starts GPUI as a normal Dock app with a menu bar, loads
-//! settings, starts features and the IPC socket, keeps the login entry in step, opens the main
-//! window (not with `--background`, the start at login), and toggles a popover under the tray
-//! icon on left click. With other arguments: a CLI client of the running app (no GPUI, no tray
-//! icon).
+//! settings, starts features, the IPC socket and the update service, keeps the login entry in
+//! step, opens the main window (not with `--background`, the start at login), and toggles a
+//! popover under the tray icon on left click. `--after-update` (the new version started by the
+//! old one) first waits for the old instance to quit. With other arguments: a CLI client of the
+//! running app (no GPUI, no tray icon).
 
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
@@ -11,6 +12,7 @@ mod agents;
 mod attention;
 mod capture;
 mod cli;
+mod crash;
 mod doctor;
 mod events;
 mod features;
@@ -38,6 +40,7 @@ mod tray;
 mod ui_commands;
 #[cfg(test)]
 mod ui_contract;
+mod update;
 mod widgets;
 
 use futures::StreamExt;
@@ -50,6 +53,7 @@ use features::{Features, all_features, set_feature_enabled, start_features, togg
 pub use toolcrab_platform::APP_ID;
 
 fn main() {
+    crash::install_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "mcp") {
         std::process::exit(mcp::run(&args[1..]));
@@ -58,6 +62,8 @@ fn main() {
         toolcrab_platform::join_parent_console();
         std::process::exit(cli::run(&args));
     };
+    crash::prune();
+    crash::load();
     toolcrab_platform::drop_console_handles();
     toolcrab_platform::choose_display_backend();
     gpui_platform::application()
@@ -80,9 +86,20 @@ fn main() {
             // The socket goes first: it is how a second instance notices the first one, before
             // it starts a second clipboard watcher. Commands are only handled once this
             // callback returns, when the features below exist.
-            if let Err(error) = ipc::start(cx) {
+            let listening = match start {
+                cli::Start::AfterUpdate => ipc::start_when_free(
+                    || ipc::start(cx),
+                    std::time::Instant::now,
+                    std::thread::sleep,
+                    ipc::AFTER_UPDATE_WAIT,
+                ),
+                cli::Start::Window | cli::Start::Background => ipc::start(cx),
+            };
+            if let Err(error) = listening {
                 let (code, message) = match start {
-                    cli::Start::Window => ipc::second_start_exit(&error, ipc::raise_running),
+                    cli::Start::Window | cli::Start::AfterUpdate => {
+                        ipc::second_start_exit(&error, ipc::raise_running)
+                    }
                     // A login start while Toolcrab runs (started by hand first) changes nothing.
                     cli::Start::Background => ipc::second_start_exit(&error, || Ok(())),
                 };
@@ -100,7 +117,8 @@ fn main() {
             start_menus(cx);
             start_reopen(cx);
             login_item::apply_at_start(cx);
-            if start == cli::Start::Window {
+            update::start(cx);
+            if start != cli::Start::Background {
                 main_window::raise_or_open(cx);
             }
         });

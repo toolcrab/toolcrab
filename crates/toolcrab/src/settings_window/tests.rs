@@ -160,7 +160,7 @@ fn every_page_has_its_own_sidebar_position_in_order() {
         .into_iter()
         .map(|page| page.index(&all))
         .collect::<Vec<_>>();
-    assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(positions, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     assert_eq!(SettingsPage::GENERAL.index(&all), 0, "the first page");
     assert_eq!(SettingsPage::MODULES.index(&all), 1);
     assert_eq!(
@@ -170,7 +170,8 @@ fn every_page_has_its_own_sidebar_position_in_order() {
     );
     assert_eq!(SettingsPage("dictation").index(&all), 9);
     assert_eq!(SettingsPage("processes").index(&all), 10);
-    assert_eq!(SettingsPage("homebrew").index(&all), 11, "the last page");
+    assert_eq!(SettingsPage("homebrew").index(&all), 11);
+    assert_eq!(SettingsPage::ABOUT.index(&all), 12, "the last page");
     let none = listed(
         &crate::features::uis(),
         &Config::default(),
@@ -300,6 +301,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("dictation", 25),
             ("processes", 1),
             ("homebrew", 2),
+            ("about", 5),
         ]
     );
 }
@@ -317,7 +319,14 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
     let none = outline(&settings, &Capabilities::NONE);
     assert_eq!(
         none.iter().map(|page| page.id).collect::<Vec<_>>(),
-        ["general", "modules", "agents", "timer", "dictation"],
+        [
+            "general",
+            "modules",
+            "agents",
+            "timer",
+            "dictation",
+            "about"
+        ],
         "only what works without any capability"
     );
     let modules = &none[1].items;
@@ -401,7 +410,8 @@ fn each_feature_with_settings_reaches_its_page() {
         [
             SettingsPage::GENERAL,
             SettingsPage::MODULES,
-            SettingsPage::AGENTS
+            SettingsPage::AGENTS,
+            SettingsPage::ABOUT
         ],
         "only the app-wide pages belong to no feature"
     );
@@ -1695,6 +1705,9 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "timer.default_minutes",
             "timer.presets",
             "timer.sound",
+            "update.automatic",
+            "update.check",
+            "update.check_every_hours",
             "window.home_wide_widgets",
             "window.home_widgets",
         ]

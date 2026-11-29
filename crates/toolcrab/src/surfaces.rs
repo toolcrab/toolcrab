@@ -54,10 +54,8 @@ fn shown_idle(settings: &Settings, capabilities: &Capabilities) -> Shown {
 /// starts: on (the app's `feature_enabled`) and available (its capability offered;
 /// `toolcrab_core`'s tests pin that).
 fn shown_with(settings: &Settings, capabilities: &Capabilities, automatic: &[Automatic]) -> Shown {
-    let running = |id: &str| {
-        crate::island::feature_enabled(settings, id, true)
-            && capabilities.offers(crate::features::needs(id))
-    };
+    let running =
+        |id: &str| settings.feature_enabled(id) && capabilities.offers(crate::features::needs(id));
     let uis = crate::features::uis();
     let tabs = crate::popover::running_sections_in(settings, running);
     let tools = crate::main_window::tool_ids(&tabs);
@@ -259,7 +257,7 @@ fn with_every_capability_the_surfaces_are_as_before() {
             tools: [&["home"][..], &TABS].concat(),
             popover_quick: QUICK.to_vec(),
             island_quick: QUICK.to_vec(),
-            island_sections: vec!["audio", "dictation"],
+            island_sections: vec!["dictation", "clipboard", "audio"],
             island_widgets: vec![],
             home_widgets: vec!["cpu", "gpu", "memory"],
         }
@@ -351,17 +349,39 @@ fn a_linux_session_shows_keep_awake_and_the_colour_picker_only_where_its_bus_off
 }
 
 #[test]
+fn the_shared_tab_order_moves_the_popover_tabs_but_not_the_island_sections() {
+    let mut settings = Settings::default();
+    settings.set_key(
+        "general",
+        "tab_order",
+        vec!["audio", "clipboard", "dictation"],
+    );
+    let reordered = shown(&settings, &Capabilities::ALL, false);
+    assert_eq!(reordered.tabs[..3], ["audio", "clipboard", "dictation"]);
+    assert_eq!(
+        reordered.island_sections,
+        ["dictation", "clipboard", "audio"]
+    );
+    settings.set_key("island", "sections", vec!["audio", "timer", "dictation"]);
+    assert_eq!(
+        shown(&settings, &Capabilities::ALL, false).island_sections,
+        ["audio", "timer", "dictation"],
+        "a saved list keeps its order"
+    );
+}
+
+#[test]
 fn an_island_without_audio_still_shows_a_section_by_default() {
     let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
     assert_eq!(
         shown(&Settings::default(), &no_audio, false).island_sections,
-        ["clipboard", "dictation"]
+        ["dictation", "clipboard"]
     );
     let neither = no_audio.with(Capability::PasteboardWatch, Support::Absent);
     assert_eq!(
         shown(&Settings::default(), &neither, false).island_sections,
-        ["color", "dictation"],
-        "the first running tab"
+        ["dictation"],
+        "the one of the three that is left"
     );
     let mut empty = Settings::default();
     empty.set_key(toolcrab_island::ID, "sections", Vec::<String>::new());

@@ -268,7 +268,7 @@ fn modules_offered(
         .iter()
         .filter(|feature| capabilities.offers(feature.needs()) && !feature.commands().is_empty())
         .map(|feature| {
-            let on = crate::island::feature_enabled(settings, feature.id(), false);
+            let on = settings.feature_enabled(feature.id());
             (feature.id(), feature.name(), on)
         })
         .collect()
@@ -1111,7 +1111,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            64,
+            66,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1128,6 +1128,7 @@ mod tests {
                     "widgets.",
                     "agents.",
                     "events.",
+                    "update.",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -1342,7 +1343,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (106, 107));
+        assert_eq!((off.len(), on.len()), (108, 109));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1435,7 +1436,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            106
+            108
         );
     }
 
@@ -1718,6 +1719,8 @@ mod tests {
                 "widgets_wide",
                 "agents_log",
                 "events_list",
+                "update_status",
+                "update_check",
             ]
         );
         assert!(
@@ -2208,7 +2211,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 107] = {
+    const EFFECTS: [(&str, Effect); 109] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2318,16 +2321,19 @@ mod tests {
             ("widgets_wide", Idempotent),
             ("agents_log", ReadOnly),
             ("events_list", ReadOnly),
+            ("update_status", ReadOnly),
+            ("update_check", ReadOnly),
         ]
     };
 
     /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
-    /// dictation downloads its speech and text models.
-    const OPEN_WORLD: [&str; 4] = [
+    /// dictation downloads its speech and text models, the update check reads the release list.
+    const OPEN_WORLD: [&str; 5] = [
         "homebrew_outdated",
         "homebrew_refresh",
         "dictation_model_download",
         "dictation_text_model_download",
+        "update_check",
     ];
 
     #[test]

@@ -8,8 +8,7 @@ publish.workspace = true
 [dependencies]
 cpal.workspace = true
 rtrb.workspace = true
-sha2.workspace = true
-ureq.workspace = true
+toolcrab_fetch.workspace = true
 whisper-rs.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

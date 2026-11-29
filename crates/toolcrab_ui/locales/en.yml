@@ -260,6 +260,15 @@ settings:
         label: "Check for updates"
       attention:
         label: "Show updates in the attention indicator"
+    update:
+      check:
+        label: "Check for updates"
+        description: "Look for a new version of Toolcrab from time to time. Only the list of releases is read; nothing about you is sent."
+      check_every_hours:
+        label: "Check every"
+      automatic:
+        label: "Download updates automatically"
+        description: "Download and prepare a new version without asking; Toolcrab still asks before it restarts."
     agents:
       privacy_write:
         label: "Agents may change privacy settings"
@@ -306,6 +315,7 @@ settings:
     timer: Timer
     processes: Processes
     homebrew: Homebrew
+    about: About
   general:
     hotkey_none: None
     hotkey_description: "Opens or closes the Toolcrab panel from any app, like a click on its icon."
@@ -571,6 +581,69 @@ settings:
     check_every:
       one: Every %{count} hour
       other: Every %{count} hours
+  about:
+    version: "Version %{version}"
+    release_notes: Release notes
+    development: "This is a development build; updates are off."
+    updates: Updates
+    check_now: Check now
+    checked: "Last checked %{ago}"
+    state:
+      idle: Toolcrab looks for a new version shortly.
+      idle_off: "Timed checks are off; Check now looks once."
+      checking: Looking for a new version…
+      up_to_date: Toolcrab is up to date.
+      available: "Toolcrab %{version} is available."
+      check_failed: The check for a new version failed.
+      downloading: "Downloading Toolcrab %{version}…"
+      ready: "Toolcrab %{version} is downloaded and ready."
+      download_failed: "The download of Toolcrab %{version} failed."
+      installing: "Installing Toolcrab %{version}…"
+      pending: "Finishing the update to %{version}…"
+      updated: "Toolcrab was updated to %{version}."
+      install_failed: "The update to Toolcrab %{version} did not install."
+    failure:
+      offline: No connection to the release server. Check the network and try again.
+      rate_limited: GitHub limits how often Toolcrab may ask; it tries again later.
+      server: "The release server answered with error %{status}."
+      bad_list: The release server sent a list Toolcrab cannot read.
+      bad_sums: "The release's checksum file cannot be read, so the download cannot be checked."
+      not_in_sums: "The release's checksum file does not list this download."
+      damaged: The download was damaged and has been removed.
+      disk: The download could not be saved. Check the free disk space.
+      file_changed: The Toolcrab file changed after it started, so it was left as it is.
+      start_failed: The new version could not be started.
+    page:
+      manual: This kind of install is updated from the download page.
+      no_asset: This release has no download for this computer; get it from the download page.
+      no_sums: "This release's download cannot be checked, so get it from the download page."
+      not_writable: Toolcrab cannot replace its file in this folder; get the new version from the download page.
+    notes: "What's new in %{version}"
+    update: Update
+    open_page: Open the download page
+    later: Later
+    skip: Skip this version
+    cancel: Cancel
+    restart: Restart to update
+    try_again: Try again
+    progress: "%{done} of %{total}"
+    progress_unknown: "%{done} downloaded"
+    hours:
+      one: "%{count} hour"
+      other: "%{count} hours"
+    days:
+      one: "%{count} day"
+      other: "%{count} days"
+    error:
+      title: "Toolcrab hit an error"
+      earlier:
+        one: "%{count} earlier report"
+        other: "%{count} earlier reports"
+      privacy: "Nothing is sent automatically. Report on GitHub opens a page in your browser that shows the text before you submit it."
+      report: "Report on GitHub"
+      show: "Show the file"
+      dismiss: "Dismiss"
+      dismiss_all: "Dismiss all"
   agents:
     intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
     connect:
@@ -693,7 +766,6 @@ capture:
 
 main_window:
   settings_title: Toolcrab Settings
-  version: Version %{version}
   sidebar:
     tools: Tools
     settings: Settings
@@ -767,6 +839,12 @@ attention:
     missing:
       macos: Accessibility permission is missing (paste and media keys)
       others: "Toolcrab may not press %{cmd}V to paste"
+  crash:
+    found: "Toolcrab hit an error — see the report on the About page"
+  update:
+    available: A new version of Toolcrab is available
+    ready: The Toolcrab update is ready — restart to finish it
+    failed: The Toolcrab update failed
   settings:
     config_broken: "config.toml could not be read, so the defaults are in use; it was kept as %{file}"
   agents:

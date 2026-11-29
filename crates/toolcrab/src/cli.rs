@@ -37,13 +37,17 @@ pub enum Start {
     Window,
     /// `BACKGROUND`: opens no window.
     Background,
+    /// `service::AFTER_UPDATE_ARG`, the new version started by the old one: like `Window`,
+    /// after waiting for the old instance to quit (`ipc::start_when_free`).
+    AfterUpdate,
 }
 
-/// `Some` for no arguments or only `BACKGROUND`; anything else is a CLI call.
+/// `Some` for no arguments or only one of the start flags; anything else is a CLI call.
 pub fn app_start(args: &[String]) -> Option<Start> {
     match args {
         [] => Some(Start::Window),
         [flag] if flag == BACKGROUND => Some(Start::Background),
+        [flag] if flag == toolcrab_update::service::AFTER_UPDATE_ARG => Some(Start::AfterUpdate),
         _ => None,
     }
 }
@@ -64,13 +68,11 @@ pub fn run(args: &[String]) -> i32 {
         print!("{}", version_text());
         return EXIT_OK;
     }
-    match doctor_call(args) {
-        Some(Ok(as_json)) => return crate::doctor::run(as_json),
-        Some(Err(message)) => {
-            eprintln!("toolcrab: {message}");
-            return EXIT_USAGE;
-        }
-        None => {}
+    if let Some(call) = doctor_call(args) {
+        return run_local(call, crate::doctor::run);
+    }
+    if let Some(call) = report_call(args) {
+        return run_local(call, crate::crash::run_cli);
     }
     let endpoint = match crate::ipc::endpoint() {
         Ok(endpoint) => endpoint,
@@ -107,6 +109,17 @@ pub fn run(args: &[String]) -> i32 {
     match result {
         Ok(result) => print_result(&invocation, &result, &specs),
         Err(failure) => fail(failure),
+    }
+}
+
+/// Runs a call answered without the app (`local_call`) with its flag, or explains its misuse.
+fn run_local(call: Result<bool, String>, run: fn(bool) -> i32) -> i32 {
+    match call {
+        Ok(flag) => run(flag),
+        Err(message) => {
+            eprintln!("toolcrab: {message}");
+            EXIT_USAGE
+        }
     }
 }
 
@@ -199,15 +212,26 @@ pub fn version_text() -> String {
 /// `Some(Ok(json))` for `toolcrab doctor [--json]`, which runs here without the app; `Some(Err)`
 /// for any other word after `doctor`.
 pub fn doctor_call(args: &[String]) -> Option<Result<bool, String>> {
+    local_call(args, "doctor", "--json")
+}
+
+/// `Some(Ok(print))` for `toolcrab report [--print]`, which runs here without the app;
+/// `Some(Err)` for any other word after `report`.
+pub fn report_call(args: &[String]) -> Option<Result<bool, String>> {
+    local_call(args, "report", "--print")
+}
+
+/// `Some(Ok(flag given))` when `args` are `word` and at most its one `flag`.
+fn local_call(args: &[String], word: &str, flag: &str) -> Option<Result<bool, String>> {
     let (first, rest) = args.split_first()?;
-    if first != "doctor" {
+    if first != word {
         return None;
     }
     Some(match rest {
         [] => Ok(false),
-        [flag] if flag == "--json" => Ok(true),
+        [given] if given == flag => Ok(true),
         _ => Err(format!(
-            "`toolcrab doctor` takes only `--json`, not `{}`",
+            "`toolcrab {word}` takes only `{flag}`, not `{}`",
             rest.join(" ")
         )),
     })
@@ -569,6 +593,8 @@ Usage:
                                             (--full: one tool per command; --agent: the
                                             agent it serves, e.g. claude_code, codex)
   toolcrab doctor [--json]                  what this system supports, for bug reports
+  toolcrab report [--print]                 open a prefilled issue page for the last error
+                                            (--print: show the report and the link)
   toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
@@ -1449,12 +1475,16 @@ mod tests {
     }
 
     #[test]
-    fn only_no_arguments_or_the_lone_background_flag_start_the_app() {
+    fn only_no_arguments_or_a_lone_start_flag_start_the_app() {
         let start = |words: &[&str]| app_start(&args(words));
         assert_eq!(start(&[]), Some(Start::Window));
         assert_eq!(start(&["--background"]), Some(Start::Background));
+        assert_eq!(start(&["--after-update"]), Some(Start::AfterUpdate));
         for call in [
             &["--background", "--background"][..],
+            &["--after-update", "--background"],
+            &["--after-update", "clipboard", "list"],
+            &["--after-update="],
             &["--background", "doctor"],
             &["doctor", "--background"],
             &["--Background"],
@@ -1493,6 +1523,27 @@ mod tests {
             "only as the first word"
         );
         assert_eq!(call(&["--json", "doctor"]), None);
+    }
+
+    #[test]
+    fn report_runs_here_with_only_an_optional_print_flag() {
+        let call = |words: &[&str]| report_call(&args(words));
+        assert_eq!(call(&["report"]), Some(Ok(false)));
+        assert_eq!(call(&["report", "--print"]), Some(Ok(true)));
+        assert_eq!(
+            call(&["report", "--json"]),
+            Some(Err(
+                "`toolcrab report` takes only `--print`, not `--json`".into()
+            ))
+        );
+        assert!(matches!(
+            call(&["report", "--print", "--print"]),
+            Some(Err(_))
+        ));
+        assert_eq!(call(&["doctor"]), None);
+        assert_eq!(call(&["--print", "report"]), None);
+        assert_eq!(call(&["clipboard", "report"]), None);
+        assert!(USAGE.contains("toolcrab report [--print] "), "in the usage");
     }
 
     #[test]

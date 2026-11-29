@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -124,6 +124,31 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long a start after an update waits for the instance it replaces to quit.
+pub const AFTER_UPDATE_WAIT: Duration = Duration::from_secs(10);
+/// The pause between two tries of [`start_when_free`].
+const FREE_POLL: Duration = Duration::from_millis(200);
+
+/// Runs `start` again while another instance still answers (`AlreadyRunning`), pausing with
+/// `pause`, until `wait` has passed by `now`; the last error, or the first other one, is
+/// given back as it came.
+pub fn start_when_free<T>(
+    mut start: impl FnMut() -> anyhow::Result<T>,
+    now: impl Fn() -> Instant,
+    mut pause: impl FnMut(Duration),
+    wait: Duration,
+) -> anyhow::Result<T> {
+    let deadline = now() + wait;
+    loop {
+        match start() {
+            Err(error) if error.is::<toolcrab_ipc::AlreadyRunning>() && now() < deadline => {
+                pause(FREE_POLL);
+            }
+            done => return done,
+        }
+    }
+}
+
 /// How a GUI start ends whose `ipc::start` failed with `error`: the exit status and the
 /// message for stderr. When the app already runs, `raise` asks it to show its main window
 /// (on Home), so a second launch (app grid, dock, terminal) shows the running app.
@@ -174,6 +199,64 @@ fn clear_screen_delay(name: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    /// Runs `start_when_free` on a clock that only `pause` moves, against an instance that
+    /// quits after `free_after` (never: `None`) or a start that fails with another error
+    /// (`broken`). Gives the result, the tries and the time taken.
+    fn wait_for(free_after: Option<Duration>, broken: bool) -> (anyhow::Result<()>, u32, Duration) {
+        let origin = Instant::now();
+        let clock = Cell::new(origin);
+        let tries = Cell::new(0);
+        let result = start_when_free(
+            || {
+                tries.set(tries.get() + 1);
+                let elapsed = clock.get() - origin;
+                match free_after {
+                    _ if broken => anyhow::bail!("cannot bind"),
+                    Some(after) if elapsed >= after => Ok(()),
+                    _ => Err(toolcrab_ipc::AlreadyRunning.into()),
+                }
+            },
+            || clock.get(),
+            |pause| clock.set(clock.get() + pause),
+            AFTER_UPDATE_WAIT,
+        );
+        (result, tries.get(), clock.get() - origin)
+    }
+
+    #[test]
+    fn a_start_after_an_update_waits_for_the_old_instance_to_quit() {
+        let (result, tries, took) = wait_for(Some(Duration::ZERO), false);
+        assert!(result.is_ok());
+        assert_eq!((tries, took), (1, Duration::ZERO), "free at once: no wait");
+
+        let (result, tries, took) = wait_for(Some(Duration::from_millis(500)), false);
+        assert!(result.is_ok());
+        assert_eq!((tries, took), (4, Duration::from_millis(600)));
+
+        let (result, _, took) = wait_for(Some(AFTER_UPDATE_WAIT), false);
+        assert!(
+            result.is_ok(),
+            "an instance gone right at the deadline is caught"
+        );
+        assert_eq!(took, AFTER_UPDATE_WAIT);
+    }
+
+    #[test]
+    fn a_start_after_an_update_gives_up_after_the_wait_or_at_another_error() {
+        let (result, tries, took) = wait_for(None, false);
+        assert!(result.unwrap_err().is::<toolcrab_ipc::AlreadyRunning>());
+        assert_eq!(took, AFTER_UPDATE_WAIT, "no longer than the wait");
+        assert_eq!(tries, 51);
+
+        let (result, _, _) = wait_for(Some(AFTER_UPDATE_WAIT + FREE_POLL), false);
+        assert!(result.is_err(), "too late");
+
+        let (result, tries, took) = wait_for(None, true);
+        assert_eq!(result.unwrap_err().to_string(), "cannot bind");
+        assert_eq!((tries, took), (1, Duration::ZERO), "not retried");
+    }
 
     #[test]
     fn a_second_start_asks_the_running_app_for_its_window_and_exits_ok() {

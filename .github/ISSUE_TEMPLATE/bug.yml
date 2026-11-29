@@ -1,0 +1,28 @@
+# `toolcrab report` fills `environment` in when there is no error report
+# (crates/toolcrab/src/crash.rs, `BUG_FIELD`).
+name: Bug report
+description: Something does not work as it should.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open …
+        2. Click …
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: The output of `toolcrab doctor` (it holds no personal data). `toolcrab report` fills this in.
+      render: text
+    validations:
+      required: true

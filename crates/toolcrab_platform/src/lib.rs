@@ -65,7 +65,9 @@ pub use hotkey::{
 };
 #[cfg(target_os = "windows")]
 pub use launch::no_console_window;
-pub use launch::{ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap};
+pub use launch::{
+    ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap, spawn_detached,
+};
 pub use login_item::{LoginAction, LoginCommand, LoginEntry, LoginItem, login_action};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program};
@@ -220,6 +222,9 @@ pub fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
         Err(Unsupported("reopening").into())
     }
 }
+
+/// Whether `reveal_in_file_manager` works on this OS, so a button that calls it can be left out.
+pub const REVEALS_FILES: bool = cfg!(any(target_os = "macos", target_os = "linux"));
 
 /// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
 /// exist yet.

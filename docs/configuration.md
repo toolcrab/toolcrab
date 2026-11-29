@@ -1,0 +1,151 @@
+# Configuration
+
+The settings pages write `config.toml`. You can also edit it by hand while the app is stopped.
+A missing key takes its default. Keys the app does not know are kept.
+
+`toolcrab settings list [section]` lists every setting with its type, default, value and
+description; `toolcrab settings set` changes one while the app runs (see [cli.md](cli.md)).
+
+## Where the files are
+
+| | Settings (`config.toml`) | Data (clipboard history, dictations, models) |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/toolcrab/` | the same folder |
+| Linux | `$XDG_CONFIG_HOME/toolcrab/` (usually `~/.config/toolcrab/`) | `$XDG_DATA_HOME/toolcrab/` (usually `~/.local/share/toolcrab/`) |
+| Windows | `%APPDATA%\toolcrab\` | `%LOCALAPPDATA%\toolcrab\` |
+
+Only your user can read these folders: file modes on macOS and Linux, the user profile's
+permissions on Windows. They are not encrypted.
+
+**Backups (macOS only).** Toolcrab excludes the clipboard history (`toolcrab/clipboard`: the
+history, its images and formatting) and the downloaded models (`toolcrab/models`) from Time
+Machine, and sets the flag again at every start. Restoring a backup or moving to a new Mac
+brings no clipboard history back. Other backup tools may ignore the flag. It does not reach
+APFS local snapshots, and without FileVault anyone with the disk can read the folder.
+`config.toml` and the other data are backed up as usual. Linux and Windows exclude nothing.
+
+## Example
+
+```toml
+theme = "system"               # "system", "light" or "dark"
+
+[features]                     # every feature is on unless listed as false
+processes = false
+
+[general]
+hide_from_capture = "clipboard"  # keep windows out of screenshots, recordings and screen
+                                 # sharing: "clipboard" (while they show clipboard history),
+                                 # "always" or "never"
+language = "system"              # "system" (the first system language Toolcrab has) or a
+                                 # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
+                                 # fr-FR, it, ja, pt-BR, tr
+launch_at_login = true           # start at login with only the tray icon
+
+[clipboard]
+hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
+paste_on_select = true
+passwords = "skip"             # a copy that looks like a password: "skip" (not saved),
+                               # "expire" (saved, deleted after 5 minutes), "mark" (saved),
+                               # "off" (no detection: saved like any text)
+password_signal = true         # island notice and attention indicator for such copies
+privacy = false                # hide every entry's content until you point at it
+
+[clipboard.apps]               # per-app rules, by bundle id
+"com.example.PasswordApp" = "never"      # never save what is copied there (images too)
+"com.example.Browser" = "passwords"      # save it, except what looks like a password
+                                         # (adds to "expire" and "mark"; nothing with "off")
+
+[popover]
+quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
+
+[island]
+hotkey = "ctrl+opt+cmd+i"      # none by default
+sections = ["audio", "clipboard"]   # the island's tabs in this order, not [general]
+                                    # tab_order; absent: dictation, clipboard and audio
+                                    # (those that run; none of them: the first tab)
+quick = ["audio.output_mute", "monitor.gpu"]
+widgets = ["cpu", "memory", "media", "timer"]
+wide_widgets = ["media"]
+
+[window]
+home_widgets = ["cpu", "gpu", "memory", "media"]   # absent: cpu, gpu, memory; [] for none
+home_wide_widgets = ["media"]
+
+[monitor]
+cards = ["gpu", "cpu", "memory"]
+wide = ["gpu"]
+
+[audio]
+boost_above_100 = false        # Windows: allow per-app volume above 100 % (delays the app's
+                               # sound by 20–40 ms; needs build 20348 or later)
+
+[processes]
+agent_stop = false             # let MCP agents stop processes (processes.stop)
+
+[agents]                       # what MCP agents may do; agents cannot change these over MCP
+privacy_write = false          # let agents change privacy settings (passwords, privacy mode,
+                               # screen capture, app rules, the clipboard or island on / off)
+reveal_passwords = false       # let agents read likely passwords in full (clipboard get --reveal)
+                               # and copy them (clipboard copy)
+
+[agents.permissions.codex]     # one per agent (unnamed: every agent without a known id)
+decision = "allowed"           # allowed or denied; absent: not asked yet
+clipboard_reads = false        # may it read the clipboard history (clipboard list / get)
+
+[homebrew]
+check_every_hours = 6          # background check; 0 = only on open and Refresh
+attention = true               # count the updates in the attention indicator
+
+[update]                       # Toolcrab's own update; agents may read these, never change them
+check = true                   # look for a new version now and then (GitHub's release list)
+check_every_hours = 24         # 1 to 168
+automatic = false              # download and prepare a new version without asking; the
+                               # restart is still asked
+
+[dictation]
+hotkey = "ctrl+opt+cmd+d"      # starts and stops a dictation; none by default
+languages = ["en", "uk"]       # the languages you dictate in (default: en)
+model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"
+after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
+audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
+text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
+auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions)
+```
+
+## Clipboard passwords
+
+A copy that looks like a password, a token or a private key (also inside longer text, such as
+`password=…` lines) is handled by `[clipboard] passwords`:
+
+| Value | What happens |
+| --- | --- |
+| `skip` (default) | Not saved. The bar above the history can keep it for 10 seconds; the closed island says "Password not saved". |
+| `mark` | Saved and marked: shown as dots (an eye shows it in that window), with Keep and Delete, highlighted in amber, hidden from search, the CLI and MCP. |
+| `expire` | Like `mark`, and deleted 5 minutes after the copy unless you keep or pin it. |
+| `off` | No detection: saved like any other text. |
+
+- The attention indicator counts such copies (`password_signal`).
+- A copy you keep, from the bar or the entry, is a normal entry: shown in full, also to the
+  CLI and agents.
+- Copies an app marks as concealed, transient or auto-generated are never saved, whatever the
+  value: [nspasteboard.org](http://nspasteboard.org) types on macOS,
+  `ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory=0` on
+  Windows, `x-kde-passwordManagerHint` on Linux.
+- A likely password Toolcrab copies back is marked concealed, so other clipboard managers skip
+  it too.
+
+**App rules.** A copy counts for the app it names as its source, else for the app in front.
+When you switched apps since the last check (0.8 s), both apps' rules apply and the stricter
+one wins.
+
+## Ids
+
+| Used in | Ids |
+| --- | --- |
+| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `timer`, `media` |
+| `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate` |
+| `[island] widgets`, `[window] home_widgets` | `cpu`, `gpu`, `memory`, `media`, `timer`, `output` |
+
+- A widget shows only while its feature runs.
+- The timer and the media controls also show in a quick strip by themselves while a timer
+  exists or something plays.

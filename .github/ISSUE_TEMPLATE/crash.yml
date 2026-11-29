@@ -1,0 +1,42 @@
+# Filled in by `toolcrab report` (crates/toolcrab/src/crash.rs): the field ids are the query
+# parameters of its link (`CRASH_FIELDS`), checked by a test there.
+name: Error report
+description: Toolcrab hit an error and wrote a report. `toolcrab report` fills this form in.
+title: "Error: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Toolcrab filled this form in from a report on your computer. Nothing was sent until you submit it, so please read it first.
+        The report holds no clipboard text, dictation or settings, and your home folder reads `~`. If a field ends with "(truncated — attach the file)", please attach the report file: `toolcrab report --print` shows where it is.
+  - type: textarea
+    id: what
+    attributes:
+      label: What were you doing?
+      description: What you did just before the error, if you remember. Leave out anything private.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: backtrace
+    attributes:
+      label: Backtrace
+      render: text

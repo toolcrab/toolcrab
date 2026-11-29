@@ -252,6 +252,15 @@ settings:
         label: "Nach Updates suchen"
       attention:
         label: "Updates in der Hinweisanzeige zeigen"
+    update:
+      check:
+        label: "Nach Updates suchen"
+        description: "Sucht von Zeit zu Zeit nach einer neuen Version von Toolcrab. Gelesen wird nur die Liste der Releases; über dich wird nichts gesendet."
+      check_every_hours:
+        label: "Prüfen alle"
+      automatic:
+        label: "Updates automatisch herunterladen"
+        description: "Lädt eine neue Version ohne Rückfrage herunter und bereitet sie vor; vor dem Neustart fragt Toolcrab trotzdem nach."
     agents:
       privacy_write:
         label: "Agenten dürfen Datenschutzeinstellungen ändern"
@@ -298,6 +307,7 @@ settings:
     timer: "Timer"
     processes: "Prozesse"
     homebrew: "Homebrew"
+    about: "Über"
   general:
     hotkey_none: "Keiner"
     hotkey_description: "Öffnet oder schließt das Toolcrab-Panel aus jeder App, wie ein Klick auf sein Symbol."
@@ -561,6 +571,69 @@ settings:
     check_every:
       one: "Alle %{count} Std."
       other: "Alle %{count} Stunden"
+  about:
+    version: "Version %{version}"
+    release_notes: "Versionshinweise"
+    development: "Dies ist ein Entwicklungs-Build; Updates sind aus."
+    updates: "Updates"
+    check_now: "Jetzt prüfen"
+    checked: "Zuletzt geprüft %{ago}"
+    state:
+      idle: "Toolcrab sucht gleich nach einer neuen Version."
+      idle_off: "Regelmäßige Prüfungen sind aus; „Jetzt prüfen“ sucht einmal."
+      checking: "Neue Version wird gesucht …"
+      up_to_date: "Toolcrab ist auf dem neuesten Stand."
+      available: "Toolcrab %{version} ist verfügbar."
+      check_failed: "Die Suche nach einer neuen Version ist fehlgeschlagen."
+      downloading: "Toolcrab %{version} wird heruntergeladen …"
+      ready: "Toolcrab %{version} ist heruntergeladen und bereit."
+      download_failed: "Der Download von Toolcrab %{version} ist fehlgeschlagen."
+      installing: "Toolcrab %{version} wird installiert …"
+      pending: "Update auf %{version} wird abgeschlossen …"
+      updated: "Toolcrab wurde auf %{version} aktualisiert."
+      install_failed: "Das Update auf Toolcrab %{version} wurde nicht installiert."
+    failure:
+      offline: "Keine Verbindung zum Release-Server. Prüfe das Netzwerk und versuche es erneut."
+      rate_limited: "GitHub begrenzt, wie oft Toolcrab fragen darf; es versucht es später erneut."
+      server: "Der Release-Server hat mit Fehler %{status} geantwortet."
+      bad_list: "Der Release-Server hat eine Liste gesendet, die Toolcrab nicht lesen kann."
+      bad_sums: "Die Prüfsummendatei des Release kann nicht gelesen werden, daher lässt sich der Download nicht prüfen."
+      not_in_sums: "Die Prüfsummendatei des Release führt diesen Download nicht auf."
+      damaged: "Der Download war beschädigt und wurde entfernt."
+      disk: "Der Download konnte nicht gespeichert werden. Prüfe den freien Speicherplatz."
+      file_changed: "Die Toolcrab-Datei hat sich nach dem Start geändert, daher wurde sie unverändert gelassen."
+      start_failed: "Die neue Version konnte nicht gestartet werden."
+    page:
+      manual: "Diese Art von Installation wird über die Download-Seite aktualisiert."
+      no_asset: "Dieses Release hat keinen Download für diesen Computer; lade es von der Download-Seite."
+      no_sums: "Der Download dieses Release lässt sich nicht prüfen, lade es daher von der Download-Seite."
+      not_writable: "Toolcrab kann seine Datei in diesem Ordner nicht ersetzen; lade die neue Version von der Download-Seite."
+    notes: "Neu in %{version}"
+    update: "Updaten"
+    open_page: "Download-Seite öffnen"
+    later: "Später"
+    skip: "Diese Version überspringen"
+    cancel: "Abbrechen"
+    restart: "Zum Updaten neu starten"
+    try_again: "Erneut versuchen"
+    progress: "%{done} von %{total}"
+    progress_unknown: "%{done} heruntergeladen"
+    hours:
+      one: "%{count} Stunde"
+      other: "%{count} Stunden"
+    days:
+      one: "%{count} Tag"
+      other: "%{count} Tage"
+    error:
+      title: "In Toolcrab ist ein Fehler aufgetreten"
+      earlier:
+        one: "%{count} älterer Bericht"
+        other: "%{count} ältere Berichte"
+      privacy: "Nichts wird automatisch gesendet. „Auf GitHub melden“ öffnet eine Seite im Browser, die den Text zeigt, bevor du ihn absendest."
+      report: "Auf GitHub melden"
+      show: "Datei zeigen"
+      dismiss: "Verwerfen"
+      dismiss_all: "Alle verwerfen"
   agents:
     intro: "KI-Agenten (Claude Code, Claude Desktop, andere MCP-Clients) können Toolcrab über seinen MCP-Server lesen und steuern. Alles, was ein Agent ändert, erscheint auf der Island und in `toolcrab agents log`."
     connect:
@@ -674,7 +747,6 @@ capture:
 
 main_window:
   settings_title: "Toolcrab-Einstellungen"
-  version: "Version %{version}"
   sidebar:
     tools: "Werkzeuge"
     settings: "Einstellungen"
@@ -748,6 +820,12 @@ attention:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
       others: "Toolcrab darf zum Einsetzen nicht %{cmd}V drücken"
+  crash:
+    found: "In Toolcrab ist ein Fehler aufgetreten – der Bericht steht unter „Über“"
+  update:
+    available: "Eine neue Version von Toolcrab ist verfügbar"
+    ready: "Das Toolcrab-Update ist bereit – zum Abschließen neu starten"
+    failed: "Das Toolcrab-Update ist fehlgeschlagen"
   settings:
     config_broken: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen; die Datei wurde als %{file} aufbewahrt"
   agents:

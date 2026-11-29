@@ -5,6 +5,8 @@
 Toolcrab is early (0.x). Only the latest release gets security fixes. Before you report,
 please check that the problem is still there in the latest release.
 
+How release files are built, signed and verified: [Code signing policy](CODE_SIGNING.md).
+
 ## Reporting a vulnerability
 
 Please do not report a vulnerability in a public issue, pull request or discussion.

@@ -111,12 +111,14 @@ fn the_settings_pages_keep_their_order_ids_titles_and_icons() {
 }
 
 /// The sources in the order `attention::current` asks them.
-const ATTENTION_ORDER: [&str; 5] = [
+const ATTENTION_ORDER: [&str; 7] = [
     "homebrew",
     "clipboard",
     "settings",
     "accessibility",
     crate::agents::permission::SOURCE,
+    crate::update::view::SOURCE,
+    crate::crash::view::SOURCE,
 ];
 
 #[test]
@@ -128,6 +130,9 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     };
     use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items};
     use toolcrab_homebrew::ui::contract::homebrew_items;
+    use toolcrab_update::machine::{Notice, State};
+    use toolcrab_update::service::{Offer, Status};
+    use toolcrab_update::version::Version;
     let path = std::path::Path::new("/tmp/config.toml.broken-1");
     let row = |items: &[Item]| -> Vec<Value> {
         items
@@ -202,6 +207,69 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     items.push(json!({ "agents": "one call", "items": row(&one) }));
     let several = agents(&[("claude_code", "clipboard.list")]);
     items.push(json!({ "agents": "several calls", "items": row(&several) }));
+    let update_status = |state: State, notice: Option<(u64, Notice)>| Status {
+        offer: Some(std::sync::Arc::new(Offer {
+            version: Version::parse("0.2.0").unwrap(),
+            notes: Vec::new(),
+            page_url: String::new(),
+        })),
+        state,
+        page_only: None,
+        snoozed: false,
+        last_check: None,
+        error: None,
+        notice,
+    };
+    let version = Version::parse("0.2.0").unwrap();
+    let updates = [
+        (
+            "available",
+            update_status(
+                State::Available {
+                    version: version.clone(),
+                },
+                None,
+            ),
+        ),
+        (
+            "ready",
+            update_status(
+                State::Ready {
+                    version: version.clone(),
+                },
+                None,
+            ),
+        ),
+        (
+            "failed",
+            update_status(
+                State::DownloadFailed {
+                    version: version.clone(),
+                },
+                Some((1, Notice::DownloadFailed(version.clone()))),
+            ),
+        ),
+    ];
+    for (name, status) in &updates {
+        let shown = crate::update::view::attention_items(Some(status), true, 0);
+        items.push(json!({ "update": name, "items": row(&shown) }));
+    }
+    let reports = [crate::crash::Report {
+        id: "1000000000-42".into(),
+        path: "/tmp/1000000000-42.txt".into(),
+        time: 1_000_000_000,
+        version: "0.2.0".into(),
+        os: "macOS 15.1 (aarch64)".into(),
+        install: "app bundle".into(),
+        thread: "worker".into(),
+        location: "crates/toolcrab/src/x.rs:12:5".into(),
+        message: "boom".into(),
+        backtrace: String::new(),
+    }];
+    let crash_items = |seen| crate::crash::view::attention_items(&reports, seen);
+    for (name, seen) in [("unseen", None), ("seen", Some("1000000000-42"))] {
+        items.push(json!({ "crash": name, "items": row(&crash_items(seen)) }));
+    }
     let mut all = Attention::default();
     all.set(ATTENTION_ORDER[0], homebrew_items(Some(3), false, true));
     let mut clipboard = clipboard_items(1, true);
@@ -210,6 +278,11 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     all.set(ATTENTION_ORDER[2], config_items(Some(path)));
     all.set(ATTENTION_ORDER[3], accessibility_items(false, true));
     all.set(ATTENTION_ORDER[4], several);
+    all.set(
+        ATTENTION_ORDER[5],
+        crate::update::view::attention_items(Some(&updates[0].1), true, 0),
+    );
+    all.set(ATTENTION_ORDER[6], crash_items(None));
     items.push(json!({ "listing": listing(&all) }));
     check("ui_attention.jsonl", &lines(&items));
 }
