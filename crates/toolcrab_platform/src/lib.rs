@@ -629,19 +629,35 @@ pub fn media_keys_need_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Asks the system to show its prompt for `accessibility`: on macOS the Accessibility prompt
-/// (it offers to open System Settings); on Linux the portal's dialog, shown from the paste
-/// thread, after which `prepare_paste`'s callback runs if it was granted. Call only on an
-/// explicit user action; never blocks. Returns whether access is granted now.
+/// Asks the system to show its prompt for `accessibility`: on macOS the Accessibility prompt,
+/// plus System Settings at the Accessibility pane while access is still not granted; on Linux
+/// the portal's dialog, shown from the paste thread, after which `prepare_paste`'s callback
+/// runs if it was granted. Call only on an explicit user action; never blocks. Returns whether
+/// access is granted now.
 pub fn request_accessibility() -> bool {
     #[cfg(target_os = "macos")]
-    return macos::request_accessibility();
+    return request_accessibility_with(macos::request_accessibility, open_url);
 
     #[cfg(target_os = "linux")]
     return linux::paste::request();
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     false
+}
+
+/// Runs `request` (the system's prompt; returns whether access is granted) and, while access is
+/// still not granted, opens the Accessibility pane with `open`. macOS shows its prompt only once
+/// per app entry, so without the pane a later request shows nothing.
+#[cfg(any(target_os = "macos", test))]
+fn request_accessibility_with(
+    request: impl FnOnce() -> bool,
+    open: impl FnOnce(&str) -> Result<()>,
+) -> bool {
+    let granted = request();
+    if !granted && let Err(error) = open(ACCESSIBILITY_SETTINGS_URL) {
+        eprintln!("toolcrab: cannot open the Accessibility settings: {error:#}");
+    }
+    granted
 }
 
 /// Whether this app may record from the microphone: Microphone in Privacy & Security on macOS.
@@ -1569,6 +1585,10 @@ const AUDIO_CAPTURE_SETTINGS_URL: &str =
 /// The macOS System Settings pane where the microphone is allowed for apps.
 const MICROPHONE_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
+/// The macOS System Settings pane where apps are allowed to control the computer.
+#[cfg(any(target_os = "macos", test))]
+const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 /// Opens `setting` in the system's settings.
 pub fn open_system_settings(setting: SystemSetting) -> Result<()> {
@@ -1880,6 +1900,50 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `request_accessibility_with` does when the request answers `granted` and opening a
+    /// pane fails when `open_fails`: its answer and the URLs it tried to open.
+    fn accessibility_request(granted: bool, open_fails: bool) -> (bool, Vec<String>) {
+        let mut opened = Vec::new();
+        let answer = request_accessibility_with(
+            || granted,
+            |url| {
+                opened.push(url.to_owned());
+                if open_fails {
+                    anyhow::bail!("no settings app");
+                }
+                Ok(())
+            },
+        );
+        (answer, opened)
+    }
+
+    #[test]
+    fn a_granted_accessibility_request_opens_nothing() {
+        assert_eq!(accessibility_request(true, false), (true, vec![]));
+        assert_eq!(accessibility_request(true, true), (true, vec![]));
+    }
+
+    #[test]
+    fn an_accessibility_request_still_not_granted_opens_its_pane_once() {
+        assert_eq!(
+            accessibility_request(false, false),
+            (false, vec![ACCESSIBILITY_SETTINGS_URL.to_owned()])
+        );
+        assert_eq!(
+            ACCESSIBILITY_SETTINGS_URL.replace("Accessibility", "Microphone"),
+            MICROPHONE_SETTINGS_URL,
+            "the Accessibility pane of the same Privacy & Security settings"
+        );
+    }
+
+    #[test]
+    fn a_pane_that_cannot_open_still_reports_accessibility_not_granted() {
+        assert_eq!(
+            accessibility_request(false, true),
+            (false, vec![ACCESSIBILITY_SETTINGS_URL.to_owned()])
+        );
+    }
 
     fn menu() -> Vec<TrayMenuItem> {
         vec![

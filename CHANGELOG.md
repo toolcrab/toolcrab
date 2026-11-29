@@ -7,6 +7,12 @@ pre-release.
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, "Allow" for pasting and the island's warning about the missing Accessibility
+  permission open System Settings at Accessibility, instead of doing nothing when macOS
+  shows no prompt.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
