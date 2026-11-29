@@ -95,6 +95,12 @@ clipboard_reads = false        # may it read the clipboard history (clipboard li
 check_every_hours = 6          # background check; 0 = only on open and Refresh
 attention = true               # count the updates in the attention indicator
 
+[update]                       # Toolcrab's own update; agents may read these, never change them
+check = true                   # look for a new version now and then (GitHub's release list)
+check_every_hours = 24         # 1 to 168
+automatic = false              # download and prepare a new version without asking; the
+                               # restart is still asked
+
 [dictation]
 hotkey = "ctrl+opt+cmd+d"      # starts and stops a dictation; none by default
 languages = ["en", "uk"]       # the languages you dictate in (default: en)

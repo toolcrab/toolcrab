@@ -72,6 +72,12 @@ toolcrab attention list                            # id, count, text
 toolcrab agents log                                # what agents changed, and what was refused
 toolcrab agents permit codex allowed --clipboard-reads   # or denied, forget
 toolcrab events list --since 12                    # what happened after event 12
+
+# Toolcrab's own update
+toolcrab update status                             # state, offered version, download progress
+toolcrab update check                              # look for a new version now
+toolcrab update install                            # download it (or skip, later, cancel)
+toolcrab update restart                            # quit and start the downloaded version
 ```
 
 ### Settings from the CLI
@@ -155,7 +161,9 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
 action; those commands are the user's only. Homebrew is read only for the CLI and agents
-(`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons.
+(`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons. Agents may
+read `update.status` and run `update.check`; installing, skipping, putting off, cancelling
+and restarting an update are the user's only, and so are the `[update]` settings.
 
 **Deleting is undoable.** An allowed agent may delete clipboard entries (`clipboard.delete`,
 `clipboard.clear`). For 5 minutes the history shows a bar such as "Codex deleted 3 entries"
@@ -205,8 +213,8 @@ the error carries that command's input schema.
 | changes | toggles, start a timer, pin by index |
 | destructive | delete, clear, reset, cancel, stop a process |
 
-Only the two Homebrew reads are open-world: `brew` downloads its package index when it has no
-copy yet. The hints are for the agent's client, not a guard. Both modes send the same request
+Open-world are the two Homebrew reads (`brew` downloads its package index when it has no copy
+yet), the dictation's model downloads and `update.check`. The hints are for the agent's client, not a guard. Both modes send the same request
 to the app.
 
 ### Protocol
