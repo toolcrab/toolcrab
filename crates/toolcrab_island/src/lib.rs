@@ -34,7 +34,7 @@ pub struct IslandSettings {
     pub close_on_leave: bool,
     /// Milliseconds; kept between 200 and 5000 (see `close_delay`).
     pub close_delay_ms: i64,
-    /// The section ids the island shows (which ones; the order is the shared tab order);
+    /// The section ids the island shows, in its tab order;
     /// `None` (key absent) = `default_sections`.
     pub sections: Option<Vec<String>>,
     /// The closed island shows "Copied" when another app copies something.
@@ -198,7 +198,7 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
                 members: Some(section_ids.to_vec()),
             },
             json!(DEFAULT_SECTIONS),
-            "The sections the island shows as tabs (in the shared tab order).",
+            "The sections the island shows as tabs, in this order.",
         ),
         spec(
             "notify_copy",
@@ -267,14 +267,12 @@ pub fn readable_hover_modifier_choices() -> Vec<(&'static str, &'static str)> {
 /// The `[island] sections` default of the settings spec, on every OS.
 pub const DEFAULT_SECTIONS: &[&str] = &["dictation", "clipboard", "audio"];
 
-/// The sections the island shows when `[island] sections` is absent, in the order of
-/// `available` (the running sections, in tab order): the running `DEFAULT_SECTIONS`, else the
-/// first of `available`.
+/// The sections the island shows when `[island] sections` is absent: the `DEFAULT_SECTIONS`
+/// of `available` (the running sections) in that list's order, else the first of `available`.
 pub fn default_sections<'a>(available: &[&'a str]) -> Vec<&'a str> {
-    let chosen: Vec<&str> = available
+    let chosen: Vec<&str> = DEFAULT_SECTIONS
         .iter()
-        .filter(|id| DEFAULT_SECTIONS.contains(id))
-        .copied()
+        .filter_map(|id| available.iter().find(|running| *running == id).copied())
         .collect();
     if chosen.is_empty() {
         return available.first().copied().into_iter().collect();
@@ -282,39 +280,70 @@ pub fn default_sections<'a>(available: &[&'a str]) -> Vec<&'a str> {
     chosen
 }
 
-/// The sections the island shows: those of `available` (the running sections, in the shared
-/// tab order) that `[island] sections` names (or `default_sections` when the key is absent),
-/// in the order of `available`. Unknown ids are skipped here and stay in the config.
+/// The sections the island shows: those of `available` (the running sections) that
+/// `[island] sections` names, in the order of that list (or `default_sections` when the key is
+/// absent). Unknown ids and stopped features are skipped here and stay in the config.
 pub fn shown_sections<'a>(configured: Option<&[String]>, available: &[&'a str]) -> Vec<&'a str> {
     let Some(chosen) = configured else {
         return default_sections(available);
     };
-    available
-        .iter()
-        .filter(|id| chosen.iter().any(|chosen| chosen == **id))
-        .copied()
-        .collect()
+    let mut shown: Vec<&str> = Vec::new();
+    for id in chosen {
+        if let Some(running) = available.iter().find(|running| **running == id.as_str())
+            && !shown.contains(running)
+        {
+            shown.push(running);
+        }
+    }
+    shown
 }
 
 /// The configured list after turning section `id` on (appended at the end) or off (removed).
-/// Starts from `default_sections(available)` when the key is absent; other ids, also unknown
-/// ones, stay.
+/// Starts, when the key is absent, from `DEFAULT_SECTIONS` and what `default_sections` shows,
+/// so the defaults stay first; other ids, also unknown ones, stay.
 pub fn toggle_section(
     configured: Option<&[String]>,
     available: &[&str],
     id: &str,
     on: bool,
 ) -> Vec<String> {
-    let mut list: Vec<String> = match configured {
-        Some(list) => list.to_vec(),
-        None => default_sections(available)
-            .into_iter()
-            .map(String::from)
-            .collect(),
-    };
+    let mut list = saved_or_default(configured, available);
     list.retain(|existing| existing != id);
     if on {
         list.push(id.to_string());
+    }
+    list
+}
+
+/// The configured list after the island's shown tabs were dragged into `shown`: they take the
+/// places they held in it, other ids stay where they were; `None` when nothing changed.
+pub fn reordered_sections(
+    configured: Option<&[String]>,
+    available: &[&str],
+    shown: &[&str],
+) -> Option<Vec<String>> {
+    let mut current: Vec<String> = Vec::new();
+    for id in saved_or_default(configured, available) {
+        if !current.contains(&id) {
+            current.push(id);
+        }
+    }
+    let shown: Vec<String> = shown.iter().map(|id| id.to_string()).collect();
+    let next = toolcrab_ui::sortable::merge_subset(&current, &shown);
+    (configured != Some(next.as_slice())).then_some(next)
+}
+
+/// `configured`, or for an absent key `DEFAULT_SECTIONS` followed by what `default_sections`
+/// shows besides them.
+fn saved_or_default(configured: Option<&[String]>, available: &[&str]) -> Vec<String> {
+    if let Some(list) = configured {
+        return list.to_vec();
+    }
+    let mut list: Vec<String> = DEFAULT_SECTIONS.iter().map(|id| id.to_string()).collect();
+    for shown in default_sections(available) {
+        if !list.iter().any(|kept| kept == shown) {
+            list.push(shown.to_string());
+        }
     }
     list
 }
@@ -496,15 +525,20 @@ mod tests {
     const RUNNING: &[&str] = &["clipboard", "audio"];
 
     #[test]
-    fn shown_sections_follow_the_shared_tab_order_not_the_configured_one() {
+    fn shown_sections_follow_the_configured_order_not_the_shared_tab_order() {
         assert_eq!(
             shown_sections(Some(&ids(&["audio", "clipboard"])), RUNNING),
-            ["clipboard", "audio"]
+            ["audio", "clipboard"]
         );
         assert_eq!(
             shown_sections(Some(&ids(&["clipboard", "audio"])), &["audio", "clipboard"]),
-            ["audio", "clipboard"],
-            "the tab order decides"
+            ["clipboard", "audio"],
+            "the island's list decides"
+        );
+        assert_eq!(
+            shown_sections(None, &["audio", "clipboard", "dictation"]),
+            ["dictation", "clipboard", "audio"],
+            "the default too"
         );
         assert_eq!(
             shown_sections(Some(&ids(&["audio"])), &["monitor", "audio", "clipboard"]),
@@ -530,7 +564,7 @@ mod tests {
     fn duplicates_in_the_config_show_once() {
         assert_eq!(
             shown_sections(Some(&ids(&["audio", "clipboard", "audio"])), RUNNING),
-            ["clipboard", "audio"]
+            ["audio", "clipboard"]
         );
     }
 
@@ -546,8 +580,8 @@ mod tests {
                 None,
                 &["clipboard", "audio", "monitor", "timer", "dictation"]
             ),
-            ["clipboard", "audio", "dictation"],
-            "only the three, in the shared tab order"
+            ["dictation", "clipboard", "audio"],
+            "only the three, dictation first whatever the tab order"
         );
         assert_eq!(
             shown_sections(None, &["monitor", "audio", "timer"]),
@@ -592,8 +626,8 @@ mod tests {
         );
         assert_eq!(
             shown_sections(Some(&ids(&["audio", "clipboard"])), all),
-            ["clipboard", "audio"],
-            "the old two-section default stays two"
+            ["audio", "clipboard"],
+            "the old two-section default stays two, in its saved order"
         );
         assert_eq!(
             shown_sections(Some(&ids(&["timer"])), all),
@@ -632,12 +666,13 @@ mod tests {
     #[test]
     fn toggling_appends_or_removes_and_keeps_other_ids() {
         assert_eq!(
-            toggle_section(None, RUNNING, "clipboard", true),
-            ids(&["audio", "clipboard"])
+            toggle_section(None, RUNNING, "timer", true),
+            ids(&["dictation", "clipboard", "audio", "timer"]),
+            "a section added later goes after the three defaults"
         );
         assert_eq!(
             toggle_section(None, RUNNING, "audio", false),
-            ids(&["clipboard"])
+            ids(&["dictation", "clipboard"])
         );
         let configured = ids(&["timer", "audio"]);
         assert_eq!(
@@ -666,20 +701,66 @@ mod tests {
     }
 
     #[test]
-    fn toggling_without_audio_starts_from_the_resolved_default() {
+    fn toggling_an_absent_key_keeps_the_defaults_whose_feature_is_off() {
         let running = &["clipboard", "timer"];
+        let added = toggle_section(None, running, "timer", true);
+        assert_eq!(added, ids(&["dictation", "clipboard", "audio", "timer"]));
         assert_eq!(
-            toggle_section(None, running, "timer", true),
-            ids(&["clipboard", "timer"])
+            shown_sections(Some(&added), running),
+            ["clipboard", "timer"]
+        );
+        assert_eq!(
+            shown_sections(Some(&added), &["timer", "audio", "clipboard", "dictation"]),
+            ["dictation", "clipboard", "audio", "timer"],
+            "the defaults come back first when their features start"
         );
         assert_eq!(
             toggle_section(None, running, "clipboard", false),
-            Vec::<String>::new()
+            ids(&["dictation", "audio"])
+        );
+        let fallback = toggle_section(None, &["monitor", "timer"], "timer", true);
+        assert_eq!(
+            fallback,
+            ids(&["dictation", "clipboard", "audio", "monitor", "timer"]),
+            "the first running tab shown in place of the defaults stays"
         );
         assert_eq!(
-            toggle_section(None, &[], "timer", true),
-            ids(&["timer"]),
-            "nothing runs: only the toggled one"
+            shown_sections(Some(&fallback), &["monitor", "timer"]),
+            ["monitor", "timer"]
+        );
+    }
+
+    #[test]
+    fn dragging_the_island_tabs_reorders_its_own_list() {
+        let all = &["dictation", "clipboard", "audio", "timer"];
+        assert_eq!(
+            reordered_sections(None, all, &["clipboard", "dictation", "audio"]),
+            Some(ids(&["clipboard", "dictation", "audio"]))
+        );
+        assert_eq!(
+            reordered_sections(None, all, &["dictation", "clipboard", "audio"]),
+            Some(ids(&["dictation", "clipboard", "audio"])),
+            "an absent key is written once the user drags"
+        );
+        let saved = ids(&["audio", "timer", "monitor", "clipboard"]);
+        assert_eq!(
+            reordered_sections(Some(&saved), all, &["clipboard", "timer", "audio"]),
+            Some(ids(&["clipboard", "timer", "monitor", "audio"])),
+            "an id not shown (stopped or unknown) keeps its place"
+        );
+        assert_eq!(
+            reordered_sections(Some(&saved), all, &["audio", "timer", "clipboard"]),
+            None,
+            "the same order: nothing to write"
+        );
+        assert_eq!(
+            reordered_sections(
+                Some(&ids(&["audio", "clipboard", "audio"])),
+                all,
+                &["clipboard", "audio"]
+            ),
+            Some(ids(&["clipboard", "audio"])),
+            "a doubled id is written once"
         );
     }
 

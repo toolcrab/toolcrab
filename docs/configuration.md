@@ -60,8 +60,9 @@ quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 
 [island]
 hotkey = "ctrl+opt+cmd+i"      # none by default
-sections = ["audio", "clipboard"]   # absent: dictation, clipboard and audio (those that
-                                    # run; none of them: the first tab)
+sections = ["audio", "clipboard"]   # the island's tabs in this order, not [general]
+                                    # tab_order; absent: dictation, clipboard and audio
+                                    # (those that run; none of them: the first tab)
 quick = ["audio.output_mute", "monitor.gpu"]
 widgets = ["cpu", "memory", "media", "timer"]
 wide_widgets = ["media"]

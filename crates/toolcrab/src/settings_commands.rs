@@ -3863,8 +3863,8 @@ pub(crate) mod tests {
                 island.sections.as_deref(),
                 &crate::popover::section_ids()
             ),
-            ["clipboard", "audio", "dictation"],
-            "the defaults, in the shared tab order"
+            ["dictation", "clipboard", "audio"],
+            "the defaults, in the island's own order"
         );
         assert!(crate::quick::defaults().contains(&"dictation.dictate"));
     }

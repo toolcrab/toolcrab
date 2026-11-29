@@ -7,7 +7,9 @@ use std::rc::Rc;
 use gpui::{App, Global, Subscription};
 use toolcrab_core::notice::Notifier;
 use toolcrab_island::ui::{BuildSections, CaptureHidden, Island, OpenSettings};
-use toolcrab_island::{ID, IslandSettings, default_sections, shown_sections, toggle_section};
+use toolcrab_island::{
+    ID, IslandSettings, default_sections, reordered_sections, shown_sections, toggle_section,
+};
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::{Presentation, QuickShape};
 
@@ -125,7 +127,7 @@ pub fn sync(cx: &mut App) {
                     );
                     island.set_show_activities(settings.show_activities, cx);
                     island.set_order_savers(
-                        Rc::new(|order, cx| crate::tabs::save_order(&order, cx)),
+                        Rc::new(|order, cx| save_section_order(&order, cx)),
                         Rc::new(|order, cx| quick::set_order(quick::Place::Island, &order, cx)),
                         cx,
                     );
@@ -257,6 +259,16 @@ pub fn shows_section(id: &str, cx: &App) -> bool {
 pub fn sections_after(id: &str, on: bool, cx: &App) -> Vec<String> {
     let running = popover::running_section_ids(cx);
     toggle_section(island_settings(cx).sections.as_deref(), &running, id, on)
+}
+
+/// Saves `[island] sections` after the island's tabs were dragged into `shown`.
+fn save_section_order(shown: &[gpui::SharedString], cx: &mut App) {
+    let running = popover::running_section_ids(cx);
+    let shown: Vec<&str> = shown.iter().map(gpui::SharedString::as_ref).collect();
+    let configured = island_settings(cx).sections;
+    if let Some(list) = reordered_sections(configured.as_deref(), &running, &shown) {
+        settings::update(cx, |settings| settings.set_key(ID, "sections", list));
+    }
 }
 
 /// Gives an open island the saved `close_on_leave` and `close_delay_ms`.
