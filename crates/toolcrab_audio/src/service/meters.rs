@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use toolcrab_platform::{AudioSide, TapError};
+use toolcrab_platform::{AudioSide, Permission, TapError};
 
 use super::volume::TapTarget;
 
@@ -224,14 +224,31 @@ pub fn awaiting_answer<T>(levels: &BTreeMap<AudioSide, DeviceLevel<T>>) -> bool 
         .any(|(_, level)| matches!(level, Err(TapError::MicrophoneAccessPending)))
 }
 
+/// Why the level of `side` did not start, from the source's `error` and the `microphone`
+/// permission read then: a microphone that failed while the permission reads blocked is
+/// `NoMicrophoneAccess`, so the notice that leads to its settings shows.
+pub fn level_reason(side: AudioSide, error: TapError, microphone: Permission) -> TapError {
+    let blocked = microphone == Permission::Missing { can_request: false };
+    match error {
+        TapError::Failed { .. } | TapError::Refused { .. }
+            if side == AudioSide::Input && blocked =>
+        {
+            TapError::NoMicrophoneAccess
+        }
+        error => error,
+    }
+}
+
 /// `plan_levels` for the controller's `levels`. A failed level stays failed until its device
-/// changes or the panel shows again, except one waiting for the prompt's answer: it is started
-/// again while still wanted, so it runs as soon as access is granted.
+/// changes or the panel shows again, except one waiting for the prompt's answer and one refused
+/// access while the permission read missing that now reads allowed (`mic_regained`): they are
+/// started again while still wanted, so they run as soon as access is granted.
 pub fn plan_device_levels<T>(
     wants: LevelWants,
     default_output: Option<&str>,
     default_input: Option<&str>,
     levels: &BTreeMap<AudioSide, DeviceLevel<T>>,
+    mic_regained: bool,
 ) -> Vec<LevelAction> {
     let running = levels
         .iter()
@@ -242,7 +259,12 @@ pub fn plan_device_levels<T>(
         let planned = actions.iter().any(|action| match action {
             LevelAction::Start(planned, _) | LevelAction::Stop(planned) => planned == side,
         });
-        if !planned && matches!(level, Err(TapError::MicrophoneAccessPending)) {
+        let retry = match level {
+            Err(TapError::MicrophoneAccessPending) => true,
+            Err(TapError::NoMicrophoneAccess) => mic_regained,
+            _ => false,
+        };
+        if !planned && retry {
             actions.push(LevelAction::Start(*side, device.clone()));
         }
     }
@@ -423,7 +445,7 @@ mod tests {
     };
 
     fn plan_mic(levels: &BTreeMap<AudioSide, DeviceLevel<()>>) -> Vec<LevelAction> {
-        plan_device_levels(MIC_ONLY, None, Some("mic"), levels)
+        plan_device_levels(MIC_ONLY, None, Some("mic"), levels, false)
     }
 
     /// One reconcile of the microphone level, its starts answered by `answer`.
@@ -454,7 +476,7 @@ mod tests {
         assert!(!awaiting_answer(&levels));
         assert!(plan_mic(&levels).is_empty(), "denied: not asked again");
         assert_eq!(
-            plan_device_levels(MIC_ONLY, None, Some("usb-mic"), &levels),
+            plan_device_levels(MIC_ONLY, None, Some("usb-mic"), &levels, false),
             [
                 LevelAction::Stop(AudioSide::Input),
                 start(AudioSide::Input, "usb-mic")
@@ -480,14 +502,14 @@ mod tests {
         for wants in [hidden, off, closed] {
             let mut levels = BTreeMap::new();
             step(&mut levels, &PENDING);
-            let actions = plan_device_levels(wants, None, Some("mic"), &levels);
+            let actions = plan_device_levels(wants, None, Some("mic"), &levels, false);
             assert_eq!(actions, [LevelAction::Stop(AudioSide::Input)], "{wants:?}");
             assert_eq!(apply(&mut levels, actions, &Ok(())), 0);
             assert!(
                 levels.is_empty() && !awaiting_answer(&levels),
                 "no more polls"
             );
-            assert!(plan_device_levels(wants, None, Some("mic"), &levels).is_empty());
+            assert!(plan_device_levels(wants, None, Some("mic"), &levels, false).is_empty());
         }
     }
 
@@ -500,11 +522,11 @@ mod tests {
         ]
         .into();
         assert_eq!(
-            plan_device_levels(ALL, Some("spk"), Some("mic"), &levels),
+            plan_device_levels(ALL, Some("spk"), Some("mic"), &levels, false),
             [start(Input, "mic")]
         );
         assert_eq!(
-            plan_device_levels(ALL, Some("spk"), Some("usb-mic"), &levels),
+            plan_device_levels(ALL, Some("spk"), Some("usb-mic"), &levels, false),
             [LevelAction::Stop(Input), start(Input, "usb-mic")],
             "a new device while waiting: one start, on it"
         );
@@ -713,5 +735,72 @@ mod tests {
         assert!(level > 0.0, "still falling after 0.6 s: {level}");
         level = smooth(level, 0.0, Duration::from_millis(100));
         assert_eq!(level, 0.0, "silent after 0.7 s");
+    }
+
+    #[test]
+    fn a_refused_microphone_starts_again_only_once_its_permission_reads_allowed() {
+        use AudioSide::*;
+        let denied: Result<(), TapError> = Err(TapError::NoMicrophoneAccess);
+        let levels: BTreeMap<_, DeviceLevel<()>> = [
+            (Output, ("spk".to_string(), Ok(()))),
+            (Input, ("mic".to_string(), denied)),
+        ]
+        .into();
+        assert_eq!(
+            plan_device_levels(ALL, Some("spk"), Some("mic"), &levels, false),
+            [],
+            "still blocked: not tried again"
+        );
+        assert_eq!(
+            plan_device_levels(ALL, Some("spk"), Some("mic"), &levels, true),
+            [start(Input, "mic")],
+            "allowed in the settings"
+        );
+        let hidden = LevelWants {
+            shown: false,
+            ..ALL
+        };
+        assert!(
+            !plan_device_levels(hidden, Some("spk"), Some("mic"), &levels, true)
+                .contains(&start(Input, "mic")),
+            "the panel is hidden"
+        );
+        let failed: BTreeMap<_, DeviceLevel<()>> =
+            [(Output, ("spk".to_string(), Err(TapError::NoOutputDevice)))].into();
+        assert!(
+            !plan_device_levels(ALL, Some("spk"), Some("mic"), &failed, true)
+                .contains(&start(Output, "spk")),
+            "another failure is not a permission"
+        );
+    }
+
+    #[test]
+    fn a_microphone_that_failed_while_blocked_is_said_as_no_access() {
+        use AudioSide::*;
+        const BLOCKED: Permission = Permission::Missing { can_request: false };
+        let failed = TapError::Failed {
+            step: "start the input device",
+            status: 5,
+        };
+        assert_eq!(
+            level_reason(Input, failed.clone(), BLOCKED),
+            TapError::NoMicrophoneAccess
+        );
+        for allowed in [
+            Permission::NotNeeded,
+            Permission::Granted,
+            Permission::Missing { can_request: true },
+        ] {
+            assert_eq!(level_reason(Input, failed.clone(), allowed), failed);
+        }
+        assert_eq!(
+            level_reason(Output, failed.clone(), BLOCKED),
+            failed,
+            "speakers"
+        );
+        assert_eq!(
+            level_reason(Input, TapError::MicrophoneAccessPending, BLOCKED),
+            TapError::MicrophoneAccessPending
+        );
     }
 }

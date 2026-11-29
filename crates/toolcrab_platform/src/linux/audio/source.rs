@@ -270,14 +270,21 @@ impl AudioSource for PulseAudioSource {
     }
 
     fn start_level(&self, side: crate::AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
+        let refused = || match side {
+            crate::AudioSide::Output => TapError::NoOutputDevice,
+            crate::AudioSide::Input => TapError::Failed {
+                step: "record the microphone",
+                status: 0,
+            },
+        };
         let recording = self
             .reader
             .server
             .record(Recorded::Default(side))
-            .map_err(|_| TapError::NoOutputDevice)?;
+            .map_err(|_| refused())?;
         let meter = Arc::new(crate::TapMeter::new(1.0));
-        let recorder = Recorder::start(recording, meter.clone(), Hears::AsIs)
-            .ok_or(TapError::NoOutputDevice)?;
+        let recorder =
+            Recorder::start(recording, meter.clone(), Hears::AsIs).ok_or_else(refused)?;
         Ok(Box::new(LevelTap {
             meter,
             _recorder: recorder,

@@ -925,7 +925,8 @@ impl Render for MixerSection {
             device_balance.map(IntoElement::into_any_element),
             cx,
         );
-        let notice = permission_refused(&apps).then(|| render_notice(audio_capture_notice(), cx));
+        let notice = permission_refused(&apps)
+            .then(|| render_notice(audio_capture_notice(self.model.read(cx).handle.clone()), cx));
         let body = if self.order.is_empty() {
             div()
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -1415,29 +1416,56 @@ fn level_indicator(bars: [f32; 3], color: gpui::Hsla) -> impl IntoElement {
         }))
 }
 
-/// An inline notice for a missing permission: what is off, and a button to its settings.
+/// An inline notice for a missing permission: what is off, and a button that asks for it.
 struct Notice {
     id: &'static str,
     text: String,
     open: String,
     open_tooltip: String,
-    setting: toolcrab_platform::SystemSetting,
+    ask: Rc<dyn Fn(&mut App)>,
 }
 
-/// The notice shown when the audio server refused a tap (permission missing).
-fn audio_capture_notice() -> Notice {
+/// The notice shown when the audio server refused a tap (permission missing). The system says
+/// nothing of the permission, so its button opens the settings and the refused taps are tried
+/// again each second for as long as a permission watch lasts.
+fn audio_capture_notice(handle: AudioHandle) -> Notice {
     Notice {
         id: "open-audio-privacy",
         text: t!("audio.permission.text"),
         open: t!("audio.permission.open"),
         open_tooltip: t!("audio.permission.open_tooltip"),
-        setting: toolcrab_platform::SystemSetting::AudioCapture,
+        ask: Rc::new(move |_| {
+            if let Err(error) = toolcrab_platform::open_system_settings(
+                toolcrab_platform::SystemSetting::AudioCapture,
+            ) {
+                eprintln!("toolcrab: {error:#}");
+            }
+            handle.retry_refused_for(toolcrab_ui::permission::POLL_FOR);
+        }),
+    }
+}
+
+/// The notice under the microphone's row while access is off: the shared request (the prompt,
+/// else the Microphone settings) and its watch.
+fn microphone_notice() -> Notice {
+    Notice {
+        id: "open-microphone-privacy",
+        text: t!("audio.microphone_permission.text"),
+        open: t!("audio.microphone_permission.open"),
+        open_tooltip: t!("audio.microphone_permission.open_tooltip"),
+        ask: Rc::new(|cx| {
+            toolcrab_ui::permission::request(
+                toolcrab_platform::request_microphone,
+                toolcrab_platform::microphone,
+                cx,
+            );
+        }),
     }
 }
 
 fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let setting = notice.setting;
+    let ask = notice.ask;
     v_flex()
         .h(px(tokens::NOTICE_HEIGHT))
         .flex_none()
@@ -1454,11 +1482,7 @@ fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
                 .label(notice.open)
                 .xsmall()
                 .tooltip(toolcrab_ui::tooltip::text(notice.open_tooltip))
-                .on_click(move |_, _, _| {
-                    if let Err(error) = toolcrab_platform::open_system_settings(setting) {
-                        eprintln!("toolcrab: {error:#}");
-                    }
-                }),
+                .on_click(move |_, _, cx| ask(cx)),
         )
 }
 

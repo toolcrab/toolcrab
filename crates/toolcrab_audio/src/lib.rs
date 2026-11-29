@@ -346,6 +346,12 @@ impl AudioHandle {
         self.shared.mic_listening()
     }
 
+    /// Tries the volume taps the audio server refused again each second for `period`, while
+    /// the user may be allowing audio capture; see `Shared::retry_refused_for`.
+    pub fn retry_refused_for(&self, period: std::time::Duration) {
+        self.shared.retry_refused_for(period);
+    }
+
     /// Turns the microphone's level on or off.
     pub fn set_mic_listening(&self, on: bool) {
         self.shared.set_mic_listening(on);
@@ -1013,6 +1019,8 @@ pub(crate) mod tests {
         /// What starting the microphone level answers (`None`: access granted), and the tries.
         mic_access: Option<TapError>,
         mic_tries: usize,
+        /// What the microphone permission reads (`None`: not needed).
+        mic_permission: Option<toolcrab_platform::Permission>,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -1354,6 +1362,14 @@ pub(crate) mod tests {
         fn set_default_input(&self, uid: &str) -> Result<()> {
             self.0.lock().unwrap().input_calls.push(uid.to_string());
             Ok(())
+        }
+
+        fn microphone(&self) -> toolcrab_platform::Permission {
+            self.0
+                .lock()
+                .unwrap()
+                .mic_permission
+                .unwrap_or(toolcrab_platform::Permission::NotNeeded)
         }
 
         fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -3030,6 +3046,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn audio_capture_allowed_after_the_notice_clears_it_without_another_change() {
+        let mut setup = setup("au-refused-allowed");
+        started(&mut setup);
+        setup.source.fail_taps(Some(TapError::Refused {
+            step: "create the tap",
+            status: 1,
+        }));
+        let _ = run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        );
+        let refused = || {
+            setup
+                .handle
+                .apps()
+                .into_iter()
+                .any(|a| a.name == "Music" && a.tap_error.is_some())
+        };
+        assert!(refused());
+        setup.handle.retry_refused_for(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1300));
+        assert!(refused(), "still refused: the notice stays");
+        let tries = setup.source.started().len();
+        assert!(tries >= 2, "tried again while allowing: {tries}");
+        setup.source.fail_taps(None);
+        wait_until("allowed: the notice clears", || !refused());
+    }
+
+    #[test]
     fn helper_appearing_rebuilds_and_app_quitting_removes_the_tap() {
         let mut setup = setup("au-churn");
         started(&mut setup);
@@ -4363,6 +4409,51 @@ pub(crate) mod tests {
         setup.handle.set_mic_listening(false);
         wait_until("listening off clears the reason", || {
             setup.handle.level_error(Input).is_none()
+        });
+    }
+
+    #[test]
+    fn a_microphone_allowed_in_the_settings_starts_while_the_panel_stays_open() {
+        use AudioSide::*;
+        let setup = with_mic("au-level-allowed");
+        let blocked = toolcrab_platform::Permission::Missing { can_request: false };
+        set_mic_access(&setup, Some(TapError::NoMicrophoneAccess));
+        setup.source.0.lock().unwrap().mic_permission = Some(blocked);
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "the refusal", || {
+            setup.handle.level_error(Input) == Some(TapError::NoMicrophoneAccess)
+        });
+        set_mic_access(&setup, None);
+        let tries = mic_tries(&setup);
+        keep_panel_for(
+            &setup,
+            Duration::from_millis(1300),
+            || mic_tries(&setup) == tries,
+            "still blocked: not tried",
+        );
+        setup.source.0.lock().unwrap().mic_permission =
+            Some(toolcrab_platform::Permission::Granted);
+        keep_panel_until(&setup, "the level after the grant", || {
+            setup.source.levels().len() == 2
+        });
+        assert_eq!(setup.handle.level_error(Input), None, "the notice clears");
+    }
+
+    #[test]
+    fn a_failed_microphone_reads_as_no_access_while_its_switches_block_it() {
+        let setup = with_mic("au-level-switch");
+        set_mic_access(
+            &setup,
+            Some(TapError::Failed {
+                step: "initialize the input client",
+                status: 5,
+            }),
+        );
+        setup.source.0.lock().unwrap().mic_permission =
+            Some(toolcrab_platform::Permission::Missing { can_request: false });
+        setup.handle.set_mic_listening(true);
+        keep_panel_until(&setup, "the reason", || {
+            setup.handle.level_error(AudioSide::Input) == Some(TapError::NoMicrophoneAccess)
         });
     }
 
