@@ -294,6 +294,8 @@ settings:
     clear: "Effacer"
     suggestions: "Suggestions"
     twice: "deux fois"
+    left_twice: "%{key} gauche deux fois"
+    right_twice: "%{key} droit deux fois"
     with_fn: "à presser avec Fn"
     fn_note: "Appuyez sur Fn + %{key} : par défaut, les touches F servent de touches multimédias."
     needs_modifier:

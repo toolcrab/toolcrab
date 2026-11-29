@@ -300,6 +300,8 @@ settings:
     clear: "Очистить"
     suggestions: "Варианты"
     twice: "дважды"
+    left_twice: "Левый %{key} дважды"
+    right_twice: "Правый %{key} дважды"
     with_fn: "нажимайте вместе с Fn"
     fn_note: "Нажимайте Fn + %{key}: по умолчанию F-клавиши работают как медиаклавиши."
     needs_modifier:

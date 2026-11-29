@@ -282,6 +282,8 @@ settings:
     clear: "消去"
     suggestions: "候補"
     twice: "2回"
+    left_twice: "左%{key} 2回"
+    right_twice: "右%{key} 2回"
     with_fn: "Fnと一緒に押す"
     fn_note: "Fn + %{key}を押してください。初期設定ではFキーはメディアキーとして動作します。"
     needs_modifier:

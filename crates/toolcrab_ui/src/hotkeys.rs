@@ -15,8 +15,8 @@ use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use serde_json::Value;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_platform::{
-    Hotkey, HotkeyBinding, Hotkeys, HotkeysState, HotkeysStatus, Key, ModifierKey, Modifiers,
-    OsWords,
+    Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Key,
+    KeySide, ModifierKey, Modifiers, OsWords,
 };
 
 use crate::host;
@@ -456,10 +456,11 @@ pub fn suggestion_hint(hotkey: &Hotkey, words: &OsWords) -> Option<&'static str>
 }
 
 /// The row that listens for a combination, with the interceptor that takes every key press
-/// meanwhile, and the row whose last press was refused, with the line that says why.
+/// meanwhile and the watch of double taps (`watch_taps`), and the row whose last press was
+/// refused, with the line that says why.
 #[derive(Default)]
 struct Recorder {
-    listening: Option<(&'static str, Subscription)>,
+    listening: Option<(&'static str, Subscription, Box<dyn Hotkeys>)>,
     refused: Option<(&'static str, String)>,
 }
 
@@ -468,7 +469,7 @@ impl Global for Recorder {}
 fn is_listening(cx: &App, owner: &str) -> bool {
     cx.try_global::<Recorder>()
         .and_then(|recorder| recorder.listening.as_ref())
-        .is_some_and(|(listening, _)| *listening == owner)
+        .is_some_and(|(listening, ..)| *listening == owner)
 }
 
 fn refused(cx: &App, owner: &str) -> Option<String> {
@@ -477,11 +478,13 @@ fn refused(cx: &App, owner: &str) -> Option<String> {
 }
 
 /// Makes `owner`'s row listen: each key press of the app goes to it (no key binding, no text
-/// field gets it) until a valid combination is stored in `setting`, Escape or a click elsewhere.
+/// field gets it), and a double tap of a modifier's left or right key anywhere, until a valid
+/// combination is stored in `setting`, Escape or a click elsewhere.
 fn listen(owner: &'static str, setting: &'static str, window: &mut Window, cx: &mut App) {
     // A registered combination never reaches the window, so the app's keys are off meanwhile.
     unregister(cx);
     window.blur(cx);
+    let taps = watch_taps(owner, setting, cx);
     let intercept = cx.intercept_keystrokes(move |event, _, cx| {
         cx.stop_propagation();
         let recorded = recorded(&event.keystroke, &crate::i18n::words());
@@ -489,9 +492,64 @@ fn listen(owner: &'static str, setting: &'static str, window: &mut Window, cx: &
         cx.defer(move |cx| take(owner, setting, recorded, cx));
     });
     let recorder = cx.default_global::<Recorder>();
-    recorder.listening = Some((owner, intercept));
+    recorder.listening = Some((owner, intercept, taps));
     recorder.refused = None;
     cx.refresh_windows();
+}
+
+/// The double taps a listening row records, each by the id its watch reports.
+const RECORDED_TAPS: [(&str, ModifierKey, KeySide); 8] = [
+    ("left_option", ModifierKey::Option, KeySide::Left),
+    ("right_option", ModifierKey::Option, KeySide::Right),
+    ("left_control", ModifierKey::Control, KeySide::Left),
+    ("right_control", ModifierKey::Control, KeySide::Right),
+    ("left_shift", ModifierKey::Shift, KeySide::Left),
+    ("right_shift", ModifierKey::Shift, KeySide::Right),
+    ("left_command", ModifierKey::Command, KeySide::Left),
+    ("right_command", ModifierKey::Command, KeySide::Right),
+];
+
+/// The double tap `RECORDED_TAPS` names `id`.
+fn recorded_tap(id: &str) -> Option<Hotkey> {
+    let &(_, key, side) = RECORDED_TAPS.iter().find(|(known, ..)| *known == id)?;
+    Some(Hotkey {
+        modifiers: Modifiers::default(),
+        key: Key::Twice(key, Some(side)),
+    })
+}
+
+/// Registers a watch of each double tap of `RECORDED_TAPS` that `owner`'s listening row takes
+/// (into `setting`) until the result is dropped.
+fn watch_taps(owner: &'static str, setting: &'static str, cx: &mut App) -> Box<dyn Hotkeys> {
+    use futures::StreamExt;
+    let (sender, mut tapped) = futures::channel::mpsc::unbounded();
+    let requests = RECORDED_TAPS
+        .iter()
+        .map(|&(id, ..)| HotkeyRequest {
+            id,
+            description: id.into(),
+            preferred: recorded_tap(id),
+        })
+        .collect();
+    let watch = toolcrab_platform::register_hotkeys(
+        toolcrab_platform::APP_ID,
+        requests,
+        Box::new(move |event| {
+            if let HotkeyEvent::Pressed(id) = event {
+                let _ = sender.unbounded_send(id);
+            }
+        }),
+    );
+    cx.spawn(async move |cx| {
+        while let Some(id) = tapped.next().await {
+            if let Some(hotkey) = recorded_tap(id) {
+                let text = hotkey.text(&crate::i18n::words());
+                cx.update(|cx| take(owner, setting, Recorded::Text(text), cx));
+            }
+        }
+    })
+    .detach();
+    watch
 }
 
 /// What `owner`'s listening row does with a press: a refused one keeps it listening.
@@ -590,13 +648,31 @@ pub fn keystroke(text: &str) -> Option<Keystroke> {
         .map(|hotkey| stroke(&hotkey))
 }
 
-/// `hotkey` as text: its key caps (`Kbd::format`), a double tap as the modifier and "twice".
+/// `hotkey` as text: its key caps (`Kbd::format`), a double tap as the modifier and "twice",
+/// with its side when it has one.
 pub fn shown(hotkey: &Hotkey) -> String {
     let caps = Kbd::format(&stroke(hotkey));
-    match hotkey.key {
-        Key::Twice(..) => format!("{caps} {}", t!("settings.hotkeys.twice")),
-        _ => caps,
-    }
+    let Key::Twice(_, side) = hotkey.key else {
+        return caps;
+    };
+    let (before, after) = twice_words(side);
+    [before, caps, after]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The words before and after the modifier's cap of a double tap on `side` (`None`: either).
+fn twice_words(side: Option<KeySide>) -> (String, String) {
+    const CAP: &str = "\u{1}";
+    let text = match side {
+        None => return (String::new(), t!("settings.hotkeys.twice")),
+        Some(KeySide::Left) => t!("settings.hotkeys.left_twice", key = CAP),
+        Some(KeySide::Right) => t!("settings.hotkeys.right_twice", key = CAP),
+    };
+    let (before, after) = text.split_once(CAP).unwrap_or((&text, ""));
+    (before.trim().to_string(), after.trim().to_string())
 }
 
 /// Hotkey text `text` as `shown` writes it; `None` when blank, the text itself when it does not
@@ -609,17 +685,20 @@ pub fn shown_text(text: &str) -> Option<String> {
     }
 }
 
-/// `hotkey`'s key caps; a double tap's modifier cap is followed by "twice".
+/// `hotkey`'s key caps; a double tap's modifier cap is worded as `shown` words it.
 fn caps(hotkey: &Hotkey) -> AnyElement {
     let cap = Kbd::new(stroke(hotkey)).outline();
-    if !matches!(hotkey.key, Key::Twice(..)) {
+    let Key::Twice(_, side) = hotkey.key else {
         return cap.into_any_element();
-    }
+    };
+    let (before, after) = twice_words(side);
+    let words = |text: String| (!text.is_empty()).then(|| div().text_sm().child(text));
     h_flex()
         .gap_1()
         .items_center()
+        .children(words(before))
         .child(cap)
-        .child(div().text_sm().child(t!("settings.hotkeys.twice")))
+        .children(words(after))
         .into_any_element()
 }
 
@@ -653,10 +732,15 @@ fn stroke(hotkey: &Hotkey) -> Keystroke {
     }
 }
 
-/// Whether an owner in `bound` other than `owner` has `hotkey`'s combination.
+/// Whether an owner in `bound` other than `owner` has a combination that overlaps `hotkey`'s
+/// (`Hotkey::overlaps`).
 fn used_by_other(owner: &str, hotkey: &Hotkey, bound: &[(&'static str, String)]) -> bool {
     bound.iter().any(|(other, text)| {
-        *other != owner && Hotkey::parse(text).ok().flatten().as_ref() == Some(hotkey)
+        *other != owner
+            && Hotkey::parse(text)
+                .ok()
+                .flatten()
+                .is_some_and(|other| other.overlaps(hotkey))
     })
 }
 
@@ -1359,6 +1443,139 @@ mod tests {
         for plain in ["opt+space", "ctrl+opt+d", "f5"] {
             assert!(!twice(plain).contains("twice"), "{plain}");
         }
+    }
+
+    #[test]
+    fn a_sided_double_tap_names_its_side_and_an_unsided_one_shows_as_before() {
+        let twice = |text| shown(&Hotkey::parse(text).unwrap().unwrap());
+        let (option, control, shift, command) = if cfg!(target_os = "macos") {
+            ("⌥", "⌃", "⇧", "⌘")
+        } else {
+            ("Alt", "Ctrl", "Shift", "Win")
+        };
+        assert_eq!(
+            twice("right_cmd+right_cmd"),
+            format!("Right {command} twice")
+        );
+        assert_eq!(twice("left_cmd+left_cmd"), format!("Left {command} twice"));
+        assert_eq!(twice("left_opt+left_opt"), format!("Left {option} twice"));
+        assert_eq!(
+            twice("right_ctrl+right_ctrl"),
+            format!("Right {control} twice")
+        );
+        assert_eq!(
+            twice("left_shift+left_shift"),
+            format!("Left {shift} twice")
+        );
+        assert_eq!(twice("cmd+cmd"), format!("{command} twice"));
+        assert_eq!(
+            shown_text(" right_alt+right_option "),
+            Some(format!("Right {option} twice"))
+        );
+        assert_eq!(
+            shown_text("left_alt+right_alt"),
+            Some("left_alt+right_alt".into()),
+            "mixed sides do not parse"
+        );
+        for side in [None, Some(KeySide::Left), Some(KeySide::Right)] {
+            let (before, after) = twice_words(side);
+            assert!(
+                !before.contains('\u{1}') && !after.contains('\u{1}'),
+                "{side:?}"
+            );
+            assert!(!after.is_empty(), "{side:?}: twice follows the cap");
+        }
+        assert_eq!(twice_words(None).0, "", "nothing before an unsided cap");
+    }
+
+    #[test]
+    fn every_side_reads_around_the_cap_in_every_language() {
+        for key in [
+            "settings.hotkeys.left_twice",
+            "settings.hotkeys.right_twice",
+        ] {
+            for language in crate::i18n::LANGUAGES {
+                let text = crate::i18n::text_in(language.code, key, &[("key", &"\u{1}")]);
+                assert_eq!(
+                    text.matches('\u{1}').count(),
+                    1,
+                    "{key} in {} names the key once: {text}",
+                    language.code
+                );
+                assert!(
+                    text.chars().count() > 2,
+                    "{key} in {}: {text}",
+                    language.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_recorded_double_tap_is_its_side_in_the_os_form_and_reads_back() {
+        let ids: Vec<&str> = RECORDED_TAPS.iter().map(|(id, ..)| *id).collect();
+        for (n, id) in ids.iter().enumerate() {
+            assert!(!ids[..n].contains(id), "{id} twice");
+        }
+        for words in [MACOS, WINDOWS] {
+            for &(id, key, side) in &RECORDED_TAPS {
+                let hotkey = recorded_tap(id).unwrap();
+                assert_eq!(hotkey.key, Key::Twice(key, Some(side)), "{id}");
+                let text = hotkey.text(&words);
+                assert_eq!(Hotkey::parse(&text), Ok(Some(hotkey)), "{text}");
+            }
+        }
+        assert_eq!(
+            recorded_tap("right_command").unwrap().text(&MACOS),
+            "right_cmd+right_cmd"
+        );
+        assert_eq!(
+            recorded_tap("left_option").unwrap().text(&WINDOWS),
+            "left_alt+left_alt"
+        );
+        assert_eq!(recorded_tap("command"), None);
+        assert_eq!(recorded_tap(""), None);
+    }
+
+    #[test]
+    fn a_sided_double_tap_is_used_by_another_with_its_side_or_either_side_only() {
+        let right = Hotkey::parse("right_cmd+right_cmd").unwrap().unwrap();
+        for (other, used) in [
+            ("right_cmd+right_cmd", true),
+            ("cmd+cmd", true),
+            ("left_cmd+left_cmd", false),
+            ("right_opt+right_opt", false),
+            ("cmd+shift+v", false),
+        ] {
+            assert_eq!(
+                used_by_other("dictation", &right, &bound(&[("island", other)])),
+                used,
+                "{other}"
+            );
+            assert!(
+                !used_by_other("island", &right, &bound(&[("island", other)])),
+                "its own: {other}"
+            );
+        }
+        assert_eq!(
+            written(
+                suggestions(
+                    "dictation",
+                    "",
+                    &MACOS,
+                    &bound(&[("island", "right_ctrl+right_ctrl")])
+                ),
+                &MACOS
+            ),
+            [
+                "f5",
+                "opt+opt",
+                "ctrl+opt+cmd+d",
+                "ctrl+opt+cmd+space",
+                "ctrl+opt+d"
+            ],
+            "a suggestion of either side meets another's right side"
+        );
     }
 
     #[test]

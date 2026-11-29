@@ -288,6 +288,8 @@ settings:
     clear: "Temizle"
     suggestions: "Öneriler"
     twice: "iki kez"
+    left_twice: "Sol %{key} iki kez"
+    right_twice: "Sağ %{key} iki kez"
     with_fn: "Fn ile birlikte basın"
     fn_note: "Fn + %{key} tuşlarına basın: varsayılan olarak F tuşları medya tuşu olarak çalışır."
     needs_modifier:

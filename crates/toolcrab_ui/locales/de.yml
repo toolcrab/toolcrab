@@ -288,6 +288,8 @@ settings:
     clear: "Entfernen"
     suggestions: "Vorschläge"
     twice: "zweimal"
+    left_twice: "%{key} links zweimal"
+    right_twice: "%{key} rechts zweimal"
     with_fn: "zusammen mit Fn drücken"
     fn_note: "Fn + %{key} drücken: standardmäßig sind die F-Tasten Medientasten."
     needs_modifier:
