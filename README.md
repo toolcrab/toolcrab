@@ -1,15 +1,19 @@
 # Toolcrab
 
-Toolcrab is a small macOS utility written in Rust with GPUI and gpui-component.
-It keeps a clipboard history you can search
-and paste from, shows which apps are playing sound and changes their volume, and bundles a few
+Toolcrab is a small desktop utility for macOS, Windows and Linux, written in Rust with GPUI
+and gpui-component. It keeps a clipboard history you can search
+and paste from, shows which apps are playing sound and changes their volume, turns speech into
+text on your computer, and bundles a few
 other everyday tools. Every action is also a command for the terminal (`toolcrab …`) and for
-AI agents (`toolcrab mcp`). It is a normal Dock app: launching it or clicking its Dock icon
+AI agents (`toolcrab mcp`). Launching it (on macOS also clicking its Dock icon)
 opens the main window, which shows the tools at a larger size and the settings, where features
-can be turned on and off. Closing the window keeps the app running in the menu bar.
+can be turned on and off. Closing the window keeps the app running with its tray icon (the
+menu bar on macOS, the notification area on Windows, the panel's status icons on Linux).
 
-**Status:** early. This is a personal project. It runs on macOS only, there is no release
-build, and the app is not notarised.
+**Status:** early. The repository is public and the code builds and runs on macOS, Windows
+(x64 and ARM64) and Linux (x64 and ARM64). There are no releases yet: installers and a signed
+release build are in preparation, and the macOS app is not notarised. For now, build it from
+source (below).
 
 ## Features
 
@@ -24,8 +28,10 @@ build, and the app is not notarised.
   the entry) is a normal entry: shown in full, also to the CLI and agents. With `"off"`
   nothing is detected and Toolcrab saves passwords and tokens like any other text. Copies a password
   manager marks as concealed, and copies an app marks as transient or auto-generated
-  ([nspasteboard.org](http://nspasteboard.org)), are never saved; a likely password Toolcrab
-  copies back is marked concealed, so other clipboard managers skip it too.
+  ([nspasteboard.org](http://nspasteboard.org) on macOS, `ExcludeClipboardContentFromMonitorProcessing`
+  and `CanIncludeInClipboardHistory=0` on Windows, `x-kde-passwordManagerHint` on Linux), are
+  never saved; a likely password Toolcrab copies back is marked concealed, so other clipboard
+  managers skip it too.
 - **Audio mixer**: the apps that use audio, each with its own volume (0 to 200 %), mute and
   left/right balance, and a live level per app. A row's balance button lights up while the
   balance is off centre or its slider is open; it opens a slider under the row. In a narrow
@@ -36,34 +42,50 @@ build, and the app is not notarised.
   off centre and is hidden for devices without one (mono, many HDMI and Bluetooth devices).
 - **Mute buttons**: mute all sound (the system output mute) and mute the microphone.
 - **Keep awake**: keeps the display and the system awake while it is on.
-- **Colour picker**: the system loupe, several text formats, a contrast check and a history.
+- **Colour picker**: the system loupe (on Linux the desktop portal's picker, on Windows a loupe
+  of Toolcrab's own), several text formats, a contrast check and a history.
 - **System monitor**: CPU, GPU, memory and swap, with a short history graph per card, and the
   models that local runners (Ollama, LM Studio) have loaded.
 - **Timers**: several countdowns at once, kept on wall-clock time across sleep and restarts,
   with a notice and a sound at the end.
-- **Media controls**: play / pause, next and previous, sent like the keyboard's media keys.
+- **Media controls**: play / pause, next and previous, sent like the keyboard's media keys (on
+  Linux to the MPRIS player, on Windows to the current media session). On Linux and Windows
+  the mixer's rows also get the app's own play / pause.
+- **Dictation**: press the button or a hotkey, speak, stop; the speech becomes text on this
+  computer (whisper.cpp) and is copied, pasted into the app in front, pasted and sent with
+  Enter, or first shown in a small panel to edit. A list of the dictations by day with search,
+  tags, edit, Try again and the recording to play back (kept for 7 days by default; the text is
+  kept). Text actions such as "Clean up", "As a prompt" and "Summarize" rewrite a dictation
+  with a local language model (llama.cpp), by hand or after each stop; you can change them and
+  add your own. Replacements ("heard → written", with built-in spellings of product names) and
+  voice commands such as "new line" or "stop recording" (English, Ukrainian, Russian, plus your
+  own). The speech and text models are downloaded once, from Hugging Face, when you ask for
+  them; after that nothing leaves the computer.
 - **Processes and ports**: what listens on a port and what uses CPU or memory, for the current
   user, with a safe Stop (then Force stop).
-- **Homebrew**: the installed formulae and casks and which are outdated, with Upgrade (one or
+- **Homebrew** (macOS and Linux): the installed formulae and casks and which are outdated, with Upgrade (one or
   all) and Update Homebrew, each after a confirmation, and a status card with the log. The
   list is read when you open it, with Refresh, and in the background every few hours (only
   `brew outdated` / `brew info`, never `brew update` by itself). The list and the update
   counts show the packages you installed; formulae Homebrew pulled in only as dependencies
   appear with "Show dependencies" (the CLI marks them).
-- **Attention**: a small warning icon with a count at the top of the menu-bar panel (and in
-  the island's quick strip) while something needs you, such as Homebrew updates or a missing
-  Accessibility permission; a click lists them and leads to each.
-- **Menu-bar popover**: a left click on the tray icon opens a quick strip of buttons, one tab
+- **Attention**: a small warning icon with a count at the top of the tray panel (and in
+  the island's quick strip) while something needs you, such as Homebrew updates, a missing
+  Accessibility permission (macOS) or a speech model still to download; a click lists them and
+  leads to each.
+- **Tray popover**: a left click on the tray icon opens a quick strip of buttons, one tab
   per feature, and a footer with Settings, Quit and "Open in window". A right click shows
-  Settings and Quit.
+  Settings and Quit. Without a tray (a Linux desktop that shows no status icons) the app runs
+  with its main window and its hotkeys.
 - **The island**: a black shape on the notch (or a capsule in the menu bar on screens without
-  a notch) that opens like the iPhone's Dynamic Island. It has its own quick strip, a widget
+  a notch; a thin strip at the top centre on Windows and Linux) that opens like the iPhone's
+  Dynamic Island. It has its own quick strip, a widget
   panel (CPU, GPU, memory, media controls, timer, output device) and the tabs you choose. The
   closed island shows short notices ("Copied", the volume) and activities (keep awake).
 - **Main window**: laid out like System Settings, in two modes. Tools starts with Home, then
   lists the running features and shows one at the window's width; Settings has General,
   Modules (one switch per feature) and a page per feature. Home shows your name (read from
-  macOS, never saved), the Toolcrab version, the Mac's macOS version, chip, model, memory and
+  the system, never saved), the Toolcrab version, the OS version, processor, model, memory and
   uptime, anything that needs your attention, and its own widget panel (the same widgets as
   the island, any number of rows). While nobody can see the window (closed, minimised,
   hidden, fully covered or on another Space) it pauses: nothing in it reads the system until
@@ -74,18 +96,49 @@ build, and the app is not notarised.
 - **CLI**: `toolcrab <feature> <command> …` talks to the running app.
 - **MCP server**: `toolcrab mcp` lets desktop AI agents list and run every command.
 
+### What differs per OS
+
+Toolcrab asks the system once at start what it offers. A feature or an option the system lacks
+is hidden or shown as "Not available on this system", never a switch that does nothing;
+`toolcrab doctor` prints what this system offers.
+
+- **macOS**: everything above except the mixer's per-app play / pause. Per-app volume needs
+  macOS 14.4.
+- **Windows**: no Homebrew. Per-app volume above 100 % needs Windows build 20348 or later and is
+  off until you turn on `audio.boost_above_100`, because it delays the app's sound by 20–40 ms.
+  Choosing the default output or input and playing one app on another output use undocumented
+  Windows interfaces; when they are missing or stop working, those controls are hidden.
+- **Linux**: no hiding of windows from screen capture, and the dictation panel cannot open by
+  the text caret. The clipboard history needs an X server (an X11 session or XWayland; on
+  Wayland only copies from XWayland apps name their app, for the per-app rules). The island
+  needs Toolcrab's windows on X11: an X11 session, or GNOME on Wayland, where they run through
+  XWayland. Sound goes through PulseAudio or PipeWire (`pipewire-pulse`). Hotkeys,
+  pasting, keep awake and the colour picker go through the desktop portal and show only where
+  the portal offers them.
+
 ## Requirements
 
-- macOS 14.4 or later (per-app volume uses Core Audio process taps, which need 14.4).
+- macOS 14.4 or later, Windows, or a Linux desktop with X11 or XWayland.
 - Rust; the version is pinned in `rust-toolchain.toml`, so `rustup` installs it on the first
   build.
+- For dictation, whisper.cpp and llama.cpp are built from source: CMake, a C and C++ compiler
+  and libclang (bindgen generates their bindings) on every OS.
+  - macOS: the Xcode Command Line Tools and CMake (for example `brew install cmake`).
+  - Linux (Debian / Ubuntu, as CI installs them): `sudo apt-get install pkg-config cmake
+    libclang-dev libasound2-dev libfontconfig-dev libfreetype6-dev libwayland-dev libx11-dev
+    libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev`.
+  - Windows: the MSVC C++ build tools, CMake and LLVM (for libclang).
 
 ## Build and run
 
 ```sh
 cargo run -p toolcrab           # start the app from the build directory
 cargo test --workspace         # run the tests
+```
 
+On macOS:
+
+```sh
 scripts/create-dev-cert.sh     # once per machine: a self-signed "Toolcrab Dev" signing identity
 scripts/bundle.sh              # build target/debug/Toolcrab.app (add --release for a release build)
 open target/debug/Toolcrab.app # start the app from the bundle
@@ -99,13 +152,21 @@ only.
 The app icon's source is `bundle/icon/toolcrab.png` (1024×1024). After replacing it, run
 `scripts/make-icon.sh` to regenerate `bundle/icon/Toolcrab.icns`, which the bundle uses.
 
-Only one instance runs at a time: a second start finds the first one on its socket and exits.
-Opening the bundle again from the Dock, Finder or `open` reaches the running app instead, which
-shows its main window.
+On Linux, `scripts/install-linux-dev.sh` (after `cargo build`) installs a desktop entry and the
+icon of the debug build for your user, so the dock shows the icon and the app grid can start it;
+`--remove` takes them away. On Windows the build makes `toolcrab.exe` (the app, also started by
+MCP clients) and `toolcrab-cli.exe` (the same commands for a terminal window).
+
+The tests that check English UI texts and the golden files hold the macOS words; on Linux and
+Windows run them with `TOOLCRAB_OS_WORDS=macos`, as CI does.
+
+Only one instance runs at a time: a second start finds the first one on its socket (a named
+pipe on Windows) and exits. Opening the bundle again from the Dock, Finder or `open` reaches
+the running app instead, which shows its main window.
 
 ## Permissions
 
-Toolcrab needs two permissions, each only for some features:
+On macOS Toolcrab needs three permissions, each only for some features:
 
 - **Accessibility** (System Settings → Privacy & Security → Accessibility): to paste a
   clipboard entry into the active app (a synthetic ⌘V) and to send the media keys. Toolcrab
@@ -114,27 +175,39 @@ Toolcrab needs two permissions, each only for some features:
   only copies it, and the media buttons say that they need Accessibility.
 - **Audio capture** (System Settings → Privacy & Security → Screen & System Audio Recording):
   to change the volume of other apps and to show their levels. Toolcrab does not record or
-  store any audio. Without it the mixer shows a notice that points to this pane.
+  store this audio. Without it the mixer shows a notice that points to this pane.
+- **Microphone** (System Settings → Privacy & Security → Microphone): for dictation, asked at
+  the first recording. A dictation's pasting into the app in front needs Accessibility too.
 
 Listing apps, the system volume, the mute buttons, the colour loupe, the system monitor and
 the process list need no permission.
+
+On Linux the desktop portal asks once, in its own dialog, before Toolcrab may paste into other
+apps or register its hotkeys. On Windows dictation needs microphone access for desktop apps
+(Settings → Privacy & security → Microphone).
 
 **Known issue:** on recent macOS the Accessibility pane may not list Toolcrab after the
 prompt. Add it by hand: click "+" in that pane and choose `Toolcrab.app`.
 
 ## Configuration
 
-Settings live in `~/Library/Application Support/toolcrab/config.toml`. The settings pages
+Settings live in `config.toml`: `~/Library/Application Support/toolcrab/` on macOS,
+`$XDG_CONFIG_HOME/toolcrab/` (usually `~/.config/toolcrab/`) on Linux, `%APPDATA%\toolcrab\` on
+Windows. The settings pages
 write it; you can also edit it by hand while the app is stopped. A missing key takes its
-default, and keys the app does not know are kept. That folder and its files, the clipboard
-history among them, are readable by your user only; they are not encrypted.
+default, and keys the app does not know are kept. The data (the clipboard history, the
+dictations, the downloaded models) is in the same folder on macOS, in `$XDG_DATA_HOME/toolcrab/`
+(usually `~/.local/share/toolcrab/`) on Linux and in `%LOCALAPPDATA%\toolcrab\` on Windows. On
+macOS and Linux these folders and their files are readable by your user only (on Windows they
+are private through the user profile's permissions); they are not encrypted.
 
-The clipboard history folder (`toolcrab/clipboard`: the history, its images and formatting) is
-excluded from Time Machine backups, set again at every start: restoring a backup, or moving to
-a new Mac from one, brings no clipboard history back. Other backup tools may ignore that
+On macOS the clipboard history folder (`toolcrab/clipboard`: the history, its images and
+formatting) and the downloaded models (`toolcrab/models`) are excluded from Time Machine
+backups, set again at every start: restoring a backup,
+or moving to a new Mac from one, brings no clipboard history back. Other backup tools may ignore that
 flag. The exclusion does not reach APFS local snapshots of the disk, and without FileVault
 anyone with the disk can read the folder. `config.toml` and the other tools' data are backed
-up as usual.
+up as usual. On Linux and Windows nothing is excluded from backups.
 
 ```toml
 theme = "system"               # "system", "light" or "dark"
@@ -146,10 +219,10 @@ processes = false
 hide_from_capture = "clipboard"  # keep windows out of screenshots, recordings and screen
                                  # sharing: "clipboard" (while they show clipboard history),
                                  # "always" or "never"
-language = "system"              # "system" (the first macOS language Toolcrab has) or a
+language = "system"              # "system" (the first system language Toolcrab has) or a
                                  # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
                                  # fr-FR, it, ja, pt-BR, tr
-launch_at_login = true           # start at login with only the menu-bar icon
+launch_at_login = true           # start at login with only the tray icon
 
 [clipboard]
 hotkey = "ctrl+opt+cmd+v"      # opens the popover on the clipboard tab; "" for none
@@ -201,22 +274,36 @@ clipboard_reads = false        # may it read the clipboard history (clipboard li
 [homebrew]
 check_every_hours = 6          # background check; 0 = only on open and Refresh
 attention = true               # count the updates in the attention indicator
+
+[dictation]
+hotkey = "ctrl+opt+cmd+d"      # starts and stops a dictation; none by default
+languages = ["en", "uk"]       # the languages you dictate in (default: en)
+model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"
+after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
+audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
+text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
+auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions)
 ```
+
+`toolcrab settings list dictation` lists every dictation setting with its description.
 
 Widget ids (for `[island] widgets` and `[window] home_widgets`): `cpu`, `gpu`, `memory`,
 `media`, `timer`, `output`; a widget shows only while its feature runs.
 
 Quick-strip ids: `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`,
-`monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`. The timer and the media
+`monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`,
+`dictation.dictate`. The timer and the media
 controls also show by themselves while a timer exists or something plays. Feature ids for
 `[features]`: `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`,
-`homebrew`, `timer`, `media`. The island is on by default only where its closed
+`homebrew`, `dictation`, `timer`, `media`. The island is on by default only where its closed
 shape hides nothing: in a notch, or as a thin strip over a desktop panel.
 
 ## CLI and MCP
 
 With the app running, `toolcrab --help` (or
-`target/debug/Toolcrab.app/Contents/MacOS/toolcrab --help`) lists the commands. A few examples:
+`target/debug/Toolcrab.app/Contents/MacOS/toolcrab --help`; in a Windows terminal
+`toolcrab-cli --help`) lists the commands. `toolcrab doctor` runs without the app and prints
+what this system offers, without personal data, for a bug report. A few examples:
 
 ```sh
 toolcrab clipboard list --limit 5   # the five newest clipboard entries
@@ -224,7 +311,9 @@ toolcrab clipboard app-rule com.apple.Notes never   # stop saving text copied in
 toolcrab clipboard get <id> --reveal  # show a likely password (masked in list and get)
 toolcrab audio set Music 50         # play Music at half its volume
 toolcrab timer start 10m Tea        # a ten-minute timer named "Tea"
-toolcrab awake on                   # keep the Mac awake
+toolcrab awake on                   # keep the computer awake
+toolcrab dictation toggle           # start or stop a dictation
+toolcrab dictation list --query invoice   # the dictations that mention "invoice"
 toolcrab processes ports 3000       # what listens on ports matching 3000
 toolcrab homebrew outdated          # the outdated Homebrew packages (checks first if needed)
 toolcrab homebrew refresh           # read the Homebrew lists again, then list the outdated ones
@@ -369,7 +458,10 @@ then `tools/list` and `tools/call` with the protocol version in each request's `
   app can read it (both allowed with `[agents] reveal_passwords = true`; without it the entry
   stays masked in every answer); stop a process (`[processes] agent_stop = true`
   offers the command, and the app checks the switch again on each call). The three switches are on
-  Settings → Agents. Agents cannot change them over MCP; the CLI may do everything.
+  Settings → Agents. Agents cannot change them over MCP; the CLI may do everything. An agent
+  reads a dictation's text (`dictation.get`) only with the same "May read clipboard history"
+  permission, and never starts a recording or runs a text action: those commands are the
+  user's only.
 - **What the user sees.** Each agent call that changes something, each password an agent
   reads in full, and each call the guard refuses, shows a short notice on the closed island
   ("Agent changed", "Agent revealed", "Agent blocked"; calls
@@ -416,8 +508,11 @@ Text the password check did not mark, and a copy you kept, is plain for agents t
 
 ## Not yet
 
-- No track title or artwork for the media controls: macOS gives apps no track information.
-- No signed and notarised release, and no installer.
+- No track title or artwork for the media controls: Toolcrab reads no track details (macOS gives
+  apps none).
+- No releases yet: no signed and notarised macOS build and no installers; they are in
+  preparation.
+- No native Wayland backend: on Linux the clipboard and the island work through X11 / XWayland.
 - Homebrew: no search, install or uninstall, no `brew doctor`. A cask whose upgrade asks for
   a password fails in the app; "Open Terminal" copies the command to run it there.
 
@@ -427,8 +522,9 @@ Text the password check did not mark, and a copy you kept, is plain for agents t
 | --- | --- |
 | `toolcrab` | The app binary: the list of features, tray, popover, island glue, main window, CLI, MCP |
 | `toolcrab_core` | `Feature`, `Registry`, commands, settings, notices; no UI, no OS |
-| `toolcrab_platform` | All macOS calls (Core Audio, AppKit, pasteboard, libproc, …) |
-| `toolcrab_ipc` | JSON lines over a Unix socket between the app and its CLI / MCP server |
+| `toolcrab_platform` | The OS calls behind one portable API: macOS (Core Audio, AppKit, pasteboard, libproc, …), Linux (X11, D-Bus portals, MPRIS, PulseAudio, procfs) and Windows (Win32, COM, WinRT) |
+| `pulse-native` | A client for the PulseAudio native protocol (PulseAudio and PipeWire's `pipewire-pulse`), used by the Linux backend |
+| `toolcrab_ipc` | JSON lines over a Unix socket (a named pipe on Windows) between the app and its CLI / MCP server |
 | `toolcrab_ui` | The UI contract each feature implements (`FeatureUi`), shared UI pieces: size tokens, sections, quick items, settings pages, drag to reorder |
 | `toolcrab_clipboard` | Clipboard history |
 | `toolcrab_audio` | Per-app volume, output devices, mute |
@@ -439,6 +535,9 @@ Text the password check did not mark, and a copy you kept, is plain for agents t
 | `toolcrab_homebrew` | Homebrew packages, upgrades and updates |
 | `toolcrab_timer` | Timers |
 | `toolcrab_media` | Media controls |
+| `toolcrab_dictation` | Dictation: recordings, their list, delivery, text actions, replacements, voice commands |
+| `toolcrab_speech` | Speech to text: microphone capture, cutting at pauses, whisper.cpp, the speech model catalog and downloads |
+| `toolcrab_llm` | The local language model for text actions, over llama.cpp |
 | `toolcrab_island` | The island window and its pure state machine |
 | `toolcrab_cli` | `toolcrab-cli`: the console entry for terminals on Windows, forwards to `toolcrab.exe` |
 | `toolcrab_secret` | The "likely password" check of copied text |
@@ -459,3 +558,7 @@ at your option.
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
 in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
 without any additional terms or conditions.
+
+Third-party parts with their own licences are listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (whisper.cpp, llama.cpp, the models downloaded
+at run time, …) and [THIRD-PARTY-THEMES.md](THIRD-PARTY-THEMES.md) (the colour themes).

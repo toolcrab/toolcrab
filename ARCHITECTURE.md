@@ -17,8 +17,12 @@ Toolcrab is one binary built from a Cargo workspace. The main ideas:
 - **Every action is a command.** A feature describes its actions as `CommandSpec`s and runs
   them in `Feature::handle`. The same commands serve the UI, the CLI (`toolcrab …`) and the
   MCP server (`toolcrab mcp`), so all three get the same validation and the same errors.
-- **OS calls live in one place.** `toolcrab_platform` wraps macOS behind a portable API. All
-  `unsafe` code and FFI is in that crate.
+- **OS calls live in one place.** `toolcrab_platform` wraps macOS, Linux and Windows behind
+  one portable API, and nearly all `unsafe` code and FFI is in that crate (the few exceptions
+  are listed in section 7).
+- **Dictation runs on the machine.** `toolcrab_speech` (whisper.cpp) and `toolcrab_llm`
+  (llama.cpp) are portable engine crates without UI; the `toolcrab_dictation` feature drives
+  them. Their only network access is the download of a model the user asked for.
 
 ## 2. Crate dependencies
 
@@ -39,12 +43,17 @@ flowchart TD
         timer[toolcrab_timer]
         media[toolcrab_media]
         island[toolcrab_island]
+        dictation[toolcrab_dictation]
     end
     secret[toolcrab_secret]
+    speech[toolcrab_speech]
+    llm[toolcrab_llm]
     ipc[toolcrab_ipc]
     core[toolcrab_core]
     platform[toolcrab_platform]
+    pulse[pulse-native]
     ui[toolcrab_ui]
+    cli["toolcrab_cli (toolcrab-cli)"]
 
     app --> features
     app --> ipc
@@ -53,15 +62,23 @@ flowchart TD
     app --> ui
     ipc --> core
     ui --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> ui
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island --> platform
+    ui --> platform
+    core --> platform
+    platform -- Linux --> pulse
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> core
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> ui
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> platform
     clipboard --> secret
+    dictation --> speech
+    dictation --> llm
 ```
 
-`toolcrab_core`, `toolcrab_platform` and `toolcrab_secret` depend on no other Toolcrab crate;
-`toolcrab_ui` depends on `toolcrab_core` only (for `Command` and `Settings` in the UI
-contract). A feature crate never depends on another feature crate or on the binary: what one
+`toolcrab_platform` depends only on `pulse-native` (on Linux); `toolcrab_core` depends on
+`toolcrab_platform` only, for the capabilities behind `Feature::available`; `toolcrab_ui`
+depends on `toolcrab_core` (for `Command` and `Settings` in the UI contract) and
+`toolcrab_platform`. `toolcrab_secret`, `toolcrab_speech`, `toolcrab_llm`, `pulse-native` and
+`toolcrab_cli` depend on no other Toolcrab crate (`toolcrab_llm`'s tests use
+`toolcrab_speech`). A feature crate never depends on another feature crate or on the binary: what one
 feature needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps
 through `toolcrab_ui::playback`).
 `toolcrab_awake` uses `toolcrab_platform` only for `keep_awake`.
@@ -72,10 +89,11 @@ SIGTERM to the `brew` child it started.
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point (`main.rs`: menus), the one list of features (`features.rs`), tray and hotkeys (`tray.rs`), popover (`popover.rs`, `popover/`), island glue (`island.rs`), widget panels, quick strip, main window with its Home (`home.rs`) and the Settings window (`settings_window.rs`, `settings_window/`), attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server, the agents it can be registered in (`agents.rs`). It names no feature outside `features.rs`; the surfaces iterate the `UiRegistry` |
+| `toolcrab` | Entry point (`main.rs`: menus), the one list of features (`features.rs`), tray and hotkeys (`tray.rs`), popover (`popover.rs`, `popover/`), island glue (`island.rs`), widget panels, quick strip, main window with its Home (`home.rs`) and the Settings window (`settings_window.rs`, `settings_window/`), attention indicator (`attention.rs`), the settings commands (`settings_commands.rs`), the window and widget commands (`ui_commands.rs`), CLI client, MCP server, the agents it can be registered in (`agents.rs`), `toolcrab doctor` (`doctor.rs`: what this system offers, without the app and without personal data). Outside `features.rs` it names only the clipboard, for the agent guard around its content (`events.rs`, `settings_commands.rs`, `attention.rs`, `mcp.rs`, `settings_window/agents_page.rs`); the surfaces iterate the `UiRegistry` |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller` / `CallerId` / `AgentLabel`, `Settings` and the settings registry (`setting`), atomic file writes, a feature's versioned JSON file (`VersionedFile`), the sampler lease (`lease`), the `notice` channel; knows nothing about UI or the OS |
-| `toolcrab_platform` | Portable access to OS services; the macOS backend in `src/macos/` |
-| `toolcrab_ipc` | JSON lines over a Unix socket: server (in the app), client (CLI, MCP), line reader |
+| `toolcrab_platform` | Portable access to OS services and the session's `capabilities()`; the backends in `src/macos/`, `src/linux/` and `src/windows/` |
+| `pulse-native` | A dependency-free client for the PulseAudio native protocol (PulseAudio and PipeWire's `pipewire-pulse`): devices, streams, volumes, routing, change events, recording; the Linux audio backend's transport |
+| `toolcrab_ipc` | JSON lines over a Unix socket (a named pipe on Windows): server (in the app), client (CLI, MCP), line reader |
 | `toolcrab_ui` | The UI contract (`feature`: `FeatureUi`, `UiRegistry`; `host`: the app's side; `settings_page`: declared pages and their renderer; `attention`: the model; `playback`; `capture`: the capture mode), size tokens, `Section`, `QuickItem`, `ShowSection`, the quick-strip layout, the two-column layout (`layout`), drag to reorder (`sortable`), extra icons, the UI texts in the user's language (`i18n`, `locales/`) |
 | `toolcrab_clipboard` | Clipboard history: watcher thread, history, password modes and holds, store, popover and island views |
 | `toolcrab_audio` | Apps that use audio, per-app volume taps, level meters, output devices and balance, mute |
@@ -87,6 +105,9 @@ SIGTERM to the `brew` child it started.
 | `toolcrab_timer` | Countdown timers on wall-clock time |
 | `toolcrab_media` | Media controls: play / pause, next, previous sent like the media keys; a quick item and a widget that read the mixer's apps through `toolcrab_ui::playback` |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
+| `toolcrab_dictation` | Dictation: the recordings and their list, delivery (copy, paste, paste and send, review), text actions, replacements, voice commands, tags, retention, the model files; the section, the recording panel, the settings page (section 8) |
+| `toolcrab_speech` | Speech to text, portable and without UI: microphone capture (cpal), the wav recording and its playback, cutting at pauses (Silero through whisper.cpp), language choice, Whisper decoding, the speech model catalog and its downloads |
+| `toolcrab_llm` | A local language model over llama.cpp for the text actions: load a GGUF model, stream an answer, cancel, unload; the shipped models' turn format; a scripted `fake` engine for other crates' tests |
 | `toolcrab_cli` | `toolcrab-cli`, the console entry for terminals on Windows: runs `toolcrab.exe` with the same arguments and exits with its code; std only |
 | `toolcrab_secret` | The one "likely password" check of a copied text: PEM keys, token shapes (alone or inside text), credential lines and flags, random mixes, zxcvbn; pure, no UI or OS |
 
@@ -660,8 +681,11 @@ delete`, where the bracketed buttons are emitted only when they apply.
 
 ## 7. Platform layer
 
-`toolcrab_platform` has a portable public API with no OS types, and a macOS backend in
-`src/macos/`. What it wraps:
+`toolcrab_platform` has a portable public API with no OS types, and three backends:
+`src/macos/`, `src/linux/` and `src/windows/` (below, under **Portability**). Rules that need
+no OS call (screen arithmetic, clipboard formats, portal and session rules, the sound models)
+are plain Rust in those folders, so they build and are tested on every OS. What the macOS
+backend wraps:
 
 | Area | Module | macOS API |
 | --- | --- | --- |
@@ -685,9 +709,12 @@ delete`, where the bracketed buttons are emitted only when they apply.
 | Island window support, hiding from capture | `overlay.rs` | notch geometry, Reduce Motion, pointer and screen watches, window level, `NSWindow.sharingType` (none hides any Toolcrab window from screen capture) |
 | File previews, app icons, sounds | `thumbnail.rs`, `icon.rs`, `sound.rs` | Quick Look, app icons, `NSSound` |
 
-The rule is that all `unsafe` code and FFI lives in `toolcrab_platform`. It holds at the time
-of writing: no other crate contains `unsafe` or depends on an `objc2` crate or `libc`. The OS
-interactions outside it are `brew` child processes in `toolcrab_homebrew` (never through a
+The rule is that `unsafe` code and FFI live in `toolcrab_platform`. The exceptions in non-test code
+at the time of writing: `toolcrab_ipc` (`transport.rs`: the peer's user and program through `libc` on Unix;
+`transport/pipe.rs`: the named pipe through `windows`), `toolcrab_speech` (`whisper.rs`: a
+callback whisper.cpp calls before an encode) and the binding crates `whisper-rs` and
+`llama-cpp-2`, which carry the C and C++ of whisper.cpp and llama.cpp. No other crate depends
+on an `objc2` crate. The OS interactions outside it are `brew` child processes in `toolcrab_homebrew` (never through a
 shell, stdin closed, `HOMEBREW_NO_AUTO_UPDATE=1` and `HOMEBREW_NO_ANALYTICS=1`, package names
 checked against brew's characters; it looks in `/opt/homebrew`, `/usr/local` and
 `/home/linuxbrew/.linuxbrew`, then `PATH`) and, for the agents (below), the login shell that
@@ -835,7 +862,7 @@ Who asks:
 | Kind | macOS | Linux (`xdg_dirs`) | Windows (`windows_dirs`) | Holds |
 | --- | --- | --- | --- | --- |
 | config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy |
-| data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/` (history, images, formatting), `color/` (picked colours) |
+| data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/` (history, images, formatting), `color/` (picked colours), `dictation/`, `models/` (speech models, `models/text/` the text models) |
 | state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json`, `agents-log.jsonl` |
 | cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | nothing yet |
 | runtime | same | `$XDG_RUNTIME_DIR/toolcrab` (else the data folder) | none: IPC is a named pipe | `toolcrab.sock` |
@@ -1047,31 +1074,152 @@ GUI start never joins and clears console std handles. `toolcrab-cli.exe` (`crate
 is the console entry for terminals: it runs `toolcrab.exe` with the same arguments and waits.
 MCP clients start `toolcrab.exe mcp` directly over pipes.
 
-**Linux skeleton.** `toolcrab_platform::linux` holds the module plan (`x11`, `wayland`,
-`portal`, built only on Linux) and `session::detect`, a pure function of the environment
-(`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP` → `Session {
-protocol, desktop }`; Wayland when `WAYLAND_DISPLAY` is set, as GPUI picks).
+**Linux backend** (`src/linux.rs`, `src/linux/`). `session::detect` is a pure function of the
+environment (`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP` →
+`Session { protocol, desktop, xwayland }`; Wayland when `WAYLAND_DISPLAY` is set, as GPUI
+picks). `session::backend` sends the app's windows through X11 on GNOME on Wayland with
+XWayland (`gpui_platform` is built with both `wayland` and `x11`), since GNOME's compositor lets
+no client place its windows or keep them on top. The clipboard watch needs an X server
+(`x11_reachable`: an X11 session or XWayland) and the island windows on X11
+(`overlay_windows_for`: an X11 session, or GNOME on Wayland as above); `linux/wayland.rs` is
+only a placeholder, so without them these are absent. What it wraps:
 
-**CI** (`.github/workflows/ci.yml`): a Linux job (ubuntu-24.04) runs fmt, clippy and the
-tests on every push to main and every pull request; macOS is checked locally (a private
-repository's macOS minutes cost ten times as much).
+| Area | Module | Linux API |
+| --- | --- | --- |
+| Tray icon | `tray.rs` | StatusNotifierItem (`ksni`), shown by a StatusNotifierWatcher (KDE, GNOME's AppIndicator extension); no icon frame, so the popover uses `fallback_anchor` |
+| Displays, popover panel, island overlay, focused window, keyboard map | `x11.rs`, `screens.rs` | `x11rb`: RandR monitors, `_NET_WORKAREA`, input shaping, each on a short connection (the overlay keeps one on the UI thread) |
+| Clipboard and the copy's app | `clipboard.rs`, `selection.rs`, `source.rs` | the X11 CLIPBOARD selection, owner changes through XFIXES, INCR transfers; the owner's `_NET_WM_PID` (under XWayland only an active X window names an app: `Limited`) |
+| Global hotkeys | `portal.rs`, `shortcuts.rs` | the GlobalShortcuts portal (the user confirms the keys), on `toolcrab-portal` |
+| Paste into the front app | `paste.rs`, `remote_desktop.rs` | the RemoteDesktop portal (one dialog, then a restore token), Ctrl+V in a short session on `toolcrab-paste` |
+| Keep awake | `awake.rs` | the portal's Inhibit, else `org.freedesktop.ScreenSaver.Inhibit` |
+| Colour pick | `color.rs` | the portal's `Screenshot.PickColor` (version 2 on) |
+| Media keys, per-app play / pause | `media.rs` | MPRIS on the session bus (`playerctld` first when it runs) |
+| Sound: devices, mutes, balance, per-app volume and meters | `audio.rs`, `audio/` | the PulseAudio native protocol through `pulse-native` (PulseAudio or `pipewire-pulse`); what a tap changed is given back when it ends (`audio/restore.rs`) |
+| Machine load, GPU, facts | `monitor.rs`, `gpu.rs`, `machine.rs`, `os_release.rs` | `/proc`, sysfs or `nvidia-smi`, DMI or the device tree, `/etc/os-release` |
+| Processes and ports, apps | `processes.rs`, `procfs.rs`, `apps.rs`, `desktop_entry.rs`, `icon_theme.rs` | procfs; an app by its Flatpak sandbox, systemd unit, `GIO_LAUNCHED_DESKTOP_FILE` or executable, its icon from the icon theme |
+| Files, terminal, sounds, thumbnails | `files.rs`, `programs.rs`, `sound.rs`, `thumbnail_cache.rs` | `xdg-open`, `org.freedesktop.FileManager1`, `xdg-terminal-exec` or `x-terminal-emulator`, `canberra-gtk-play` / `pw-play` / `paplay`, the shared thumbnail cache |
+| Reduce motion, user name, launch at login, startup notification | `motion.rs`, `user.rs`, `login_item.rs`, `startup.rs` | the portal's Settings (else GNOME's or KDE's key), `getpwuid_r`, an XDG autostart entry, the X11 startup-notification message |
+
+Each of these is probed at the first `capabilities()` call (`bus_support`: the bus, the portal's
+interfaces, the watcher) and offered only where it answers. Capture hiding, the caret position
+and `delayed_boost` are absent on Linux.
+
+**Windows backend** (`src/windows.rs`, `src/windows/`). The tray icon is a notification-area
+icon (`Shell_NotifyIconW`) owned by a hidden window on its own thread; the displays come from
+the monitors' work areas (`monitors.rs`); the hotkeys run on their own thread (`hotkeys.rs`); a
+paste is a synthetic Ctrl+V (`paste.rs`); the clipboard is read and written in its own formats
+(`clipboard.rs`, rules in `formats.rs`); keep awake is a power request (`awake.rs`); the island
+is GPUI's pop-up window made a layered, never-activated overlay (`overlay.rs`, rules in
+`overlay_model.rs`), hidden from capture with `WDA_EXCLUDEFROMCAPTURE` from Windows 10 2004;
+the machine load, processes, colour loupe, media sessions, sound and launch at login are
+described below. The rules (screen arithmetic, the tray glyph and menu model, key numbers,
+clipboard formats, app names, load arithmetic, the process table, the loupe, the settings
+pages, the media session names, the sound model, the per-app volume and the overlay) are plain
+Rust, so they build and are tested on every OS. Homebrew and opening a terminal are absent on
+Windows.
+
+**CI** (`.github/workflows/ci.yml`): a Linux job (ubuntu-24.04: fmt, clippy, tests) and a
+Windows job (windows-latest: clippy, tests) run on every push to main and every pull request,
+the tests with `TOOLCRAB_OS_WORDS=macos`. The Linux job installs the libraries GPUI, cpal
+(ALSA) and whisper.cpp (CMake, libclang) build against. There is no macOS job; macOS is checked
+locally before each push.
 
 A new OS backend implements, in `src/<os>/` behind `cfg`, the functions whose capability it
 turns on (and only those), returns `Unsupported` from the rest, probes its `capabilities()`,
 gives its `OsWords` (with `session_critical`), `app_dirs` and its IPC endpoint, converts between its global
 coordinates and a display's own, and adds its OS's target dependencies in
-`toolcrab_platform/Cargo.toml`. Still needing a design before a Linux backend: the
-clipboard's change count (X11 and Wayland report changes as events, so the backend must mark
-its own writes), pointer watching outside the app's windows (Wayland has none), the global
-hotkey API (the GlobalShortcuts portal lets the user pick the keys), the paste chord (Ctrl+V,
-Ctrl+Shift+V in terminals, a portal or uinput), media control through MPRIS, and packaging (a
-`.desktop` file and icon).
+`toolcrab_platform/Cargo.toml`. Still open on Linux: a native Wayland backend (clipboard
+through the data-control protocols, the island through wlr-layer-shell; `linux/wayland.rs` is
+a placeholder) and packaging beyond the desktop entry and icon in `bundle/linux/`, which
+`scripts/install-linux-dev.sh` installs for a debug build.
 
-## 8. Polling, threads and state
+## 8. Dictation, speech and text models
+
+Three crates: `toolcrab_speech` and `toolcrab_llm` are engines with no UI, no settings and no
+per-OS code; `toolcrab_dictation` is the feature (`service` without gpui, `ui` with it). The
+dictation needs no capability, so it runs on every OS; what it does with the text depends on
+`synthetic_paste`, `app_activation`, `caret_position` and `overlay_windows`, and its options
+that need one are hidden where it is absent.
+
+**Speech** (`toolcrab_speech`). `capture_cpal` opens the default input device in its default
+config and downmixes to mono in the audio callback; a lock-free ring (`rtrb`) carries it to the
+writer thread (`recorder`, `toolcrab-dictation-writer`), which resamples to 16 kHz (`resample`,
+a box filter down, linear up) and writes `audio.wav` (`wav`: 16 kHz mono 16-bit PCM, data chunk
+last, so a file a crash left without its header fixed still reads to its last write) and
+reports gaps and silence. `pipeline::transcribe_window` turns a window of that audio into
+chunks: the Silero detector (`Vad`) finds the speech, `cut` splits it at pauses and merges short
+pieces, the Whisper `Recognizer` decodes each final chunk, `filter` drops what Whisper invents
+on silence or noise, and `language` picks each chunk's language among the chosen ones,
+borrowing from confident chunks when a detection is weak. Both engines are whisper.cpp
+(`whisper.rs`, through `whisper-rs`); the traits in `engine.rs` let the tests use fakes.
+`playback` plays a recording back through cpal on a feeder thread. `models` is the catalog
+(three Whisper models and the Silero detector, each with its exact size, SHA-256 and a URL
+pinned to a repository commit) and `suggest` (the large turbo model on Apple silicon with
+enough memory, else the small one where cores and memory allow, else not recommended);
+`download` fetches with resume over `ureq` and rustls and checks the hash. `languages` lists
+the offered languages with a quality tier from the Whisper paper.
+
+**Text models** (`toolcrab_llm`). `Engine` loads a GGUF model, streams the answer to a system
+instruction and a user text, cancels, and unloads by dropping it (`llama.rs`, over
+`llama-cpp-2`); `model` writes the Gemma 4 turn format itself, since llama.cpp's template engine
+does not know it; `clean` removes thought channels and template markers from an answer. `fake`
+is a scripted engine for other crates' tests.
+
+**Build.** whisper.cpp and llama.cpp are built from source with CMake, and bindgen needs
+libclang. `vendor/whisper-rs-sys` (`[patch.crates-io]`, changes in `vendor/whisper-rs-sys.patch`)
+builds whisper.cpp against the ggml of `llama-cpp-sys-2`, so the program has one ggml, and skips
+an encode of input the state has just encoded. On macOS both are built with Metal; on Linux and
+Windows they run on the CPU, without OpenMP.
+
+**The feature** (`toolcrab_dictation`). Threads:
+
+- `toolcrab-dictation`, the controller (`service/mod.rs`): owns the dictations, every store
+  write, the `Outlet` (pasteboard and the app in front) and playback; takes calls, recorder and
+  player events, worker reports and download progress, and publishes a `Snapshot` after each
+  change, which the `ui` model receives through a channel and a GPUI task.
+- `toolcrab-dictation-worker` (`worker.rs`): decodes one `Job` at a time, while the dictation
+  records (each chunk once a pause makes it final) and after the stop, then a draft of the
+  unfinished end when asked (`drafts.rs` paces drafts by how long they take and stops them on
+  slow hardware). It keeps the engines loaded while jobs come and drops them after 5 minutes
+  without one.
+- `toolcrab-dictation-rewrite` (`running.rs`): one text action at a time, beside the worker;
+  a chain runs its actions in order, each result a version of its own (`Dictation::versions`,
+  so Undo steps back one action), and a name the result corrects becomes a replacement. The
+  text model stays loaded as `[dictation] text_model_keep` says (`holder.rs`).
+- `toolcrab-dictation-calls` (`calls.rs`): runs the changing commands in order off the main
+  thread; a command answers at once with a call number and `dictation.status --call` gives the
+  answer.
+
+Pure parts, each tested alone: `dictation.rs` (one dictation and every change to it),
+`deliver.rs` (nothing, copy, or copy and paste), `review.rs` (`after_stop = review` and
+continuing a dictation), `replacements.rs` and `builtin.rs` (the user's pairs and the shipped
+`starter.tsv`, the user's winning), `voice.rs` (a known phrase at the end of a final chunk does
+its command; phrases in `phrases.tsv`, plus the user's own), `actions.rs` (the built-in
+`clean_up`, `as_prompt`, `summarize` and the user's own), `tags.rs` (the built-in `PROMPT` tag),
+`retention.rs` (audio removed after `audio_days`, prompt dictations after `prompt_days`, the
+text kept), `recovery.rs` (a dictation a quit or crash interrupted goes back to Pending at the
+next start) and `filter.rs` (`dictation.list` filters and search). The store (`store.rs`) is one
+folder per dictation, `sessions/<id>/dictation.json` (rewritten atomically) beside its
+`audio.wav`, plus `state.json`, `tags.json`, `replacements.json`, `voice_phrases.json`,
+`voice_commands.json` and `actions.json`; there is no index, the list is a scan of the folders.
+While a dictation records the machine is kept awake (where `keep_awake` exists) and the closed
+island shows an activity.
+
+The UI: the section (`ui/section.rs`, one view for the popover, the island and the main
+window), the quick-strip button `dictation.dictate`, the recording panel (`ui/panel.rs`: at the
+bottom centre or by the text caret; the level, the draft, Stop and Cancel; in review the text
+to edit with Paste and send, Paste and Copy), the global hotkey, the tray mark while it records,
+attention items (the speech model missing, a language heard to add) and the settings page
+(languages, models, replacements, text actions, voice commands). Agents never record and never
+run text actions: `dictation.toggle`, `dictation.start` and the text-action and review
+commands are `user_only`.
+
+## 9. Polling, threads and state
 
 - **Main thread.** GPUI runs on the main thread; every `Feature` method and every
   `Registry::dispatch` runs there. Tray and hotkey callbacks arrive inside AppKit event
-  handling and are forwarded through a channel to a GPUI task.
+  handling on macOS, and on their own threads on Linux (ksni, the portal) and Windows, and are
+  forwarded through a channel to a GPUI task.
 - **Service threads.** Each feature that does slow work owns a thread: the Homebrew worker
   reads the lists on the first show, on Refresh and every `check_every_hours` of wall-clock
   time, sleep included (the first timed check 30 s after the start), and runs one operation at
@@ -1118,7 +1266,7 @@ Ctrl+Shift+V in terminals, a portal or uinput), media control through MPRIS, and
   read (600 ms lease), and the FFT (`toolcrab_audio::service::spectrum`) runs on the UI
   thread. Otherwise the IO block only checks that lease.
 
-## 9. Configuration and data
+## 10. Configuration and data
 
 On macOS everything lives under `~/Library/Application Support/toolcrab/`
 (`toolcrab_platform::app_dirs()`: the config folder holds `config.toml`, the runtime folder the
@@ -1132,18 +1280,23 @@ socket, the data folder the rest; on macOS they are one):
 | `audio/volumes.json` | Remembered app volumes and balances by app (`AppId`) (apps at 100 %, not muted and centred are left out) |
 | `color/history.json` | Picked colours |
 | `timer/timers.json` | Timers, written after every change |
-| `dictation/` | One folder per dictation (its record and, for `audio_days`, its audio) and the remembered language |
+| `dictation/` | One folder per dictation (its record and, for `audio_days`, its audio) and the remembered language, tags, replacements, voice phrases and commands, text actions (section 8) |
 | `models/` | The speech models (`toolcrab_speech::models`), downloaded by `dictation.model_download`; kept out of backups |
+| `models/text/` | The text models (`toolcrab_dictation::service::text_model`), downloaded by `dictation.text_model_download` |
+
+On Linux and Windows the same files are spread over the config, data and state folders of the
+table under **Portability** (section 7).
 
 The folders and everything in them are the owner's only: `toolcrab_core::write_atomically`
-and `keep_copy` make files 0600 and folders 0700 (`toolcrab_platform::owner_only`), and at
+and `keep_copy` make files 0600 and folders 0700 (`toolcrab_platform::owner_only`; on Windows
+they are created plainly, private by the user profile's inherited ACL), and at
 start `settings::init` takes the group's and others' bits off each folder and every entry
 inside (`make_owner_only`; links are never followed). The files are not encrypted. At every start the clipboard service makes
 `clipboard/` if missing and asks `toolcrab_platform::exclude_from_backup` to set
 `NSURLIsExcludedFromBackupKey` on it (the flag lives in the folder's metadata, so a remade
-folder loses it); a failure is one line on stderr and the service runs anyway, and an OS
-without the flag (`BackupExclusionError::Unsupported`) logs nothing. Everything else is
-backed up.
+folder loses it); the dictation does the same for `models/` when it starts. A failure is one
+line on stderr and the service runs anyway, and an OS without the flag (Linux, Windows:
+`BackupExclusionError::Unsupported`) logs nothing. Everything else is backed up.
 
 An entry the clipboard holds for an undo (one slot for "never save" and a held password, a
 separate one for an agent's deletes) is already gone from `history.json`; its files stay until
@@ -1164,7 +1317,7 @@ key does not drop the app rules. The binary reads every section through
 `settings::section` / `settings::section_by_key`, which log a broken section once and again
 only when its problem changes (or after it was read fine), not at every draw.
 
-## 10. Testing
+## 11. Testing
 
 - **Pure logic in small functions.** Most decisions are free functions without I/O, tested
   directly: `quick::decide`, the island state machine and spring, the mixer order, the monitor
@@ -1176,7 +1329,9 @@ only when its problem changes (or after it was read fine), not at every draw.
   only against it); the MCP server takes a `Backend` (`FakeBackend` in tests); the
   HAL watcher's listener bookkeeping is tested against `FakeHal`; agent detection, the
   agent CLI runs and the config file edits against `FakeSystem` (in-memory files; the atomic
-  write, permissions, links and backup also in a temporary folder). `toolcrab_core::testing`
+  write, permissions, links and backup also in a temporary folder); the dictation against fake
+  speech engines, `FakeOutlet` and `toolcrab_llm::fake` (scripted answers, failures and
+  delays without a model). `toolcrab_core::testing`
   (feature `test-support`) offers a temporary directory guard to all crates.
   `toolcrab_core::lease::Lease::with_clock` takes a fake clock, so the lease's end is tested
   to the nanosecond without waiting; each versioned store pins its JSON file byte for byte.
@@ -1184,12 +1339,13 @@ only when its problem changes (or after it was read fine), not at every draw.
   MCP tool list are pinned byte for byte in `crates/toolcrab/src/snapshots/` (one JSON item
   without whitespace per line; `TOOLCRAB_BLESS=1 cargo test` rewrites them after a meant change), the agent log row
   and notice of every logged command and each refusal text in the tests themselves.
-- **Ignored tests for the real system.** A few `#[ignore]` tests read this Mac (devices,
-  machine numbers, processes, ports, Homebrew's read-only lists) or write the real
-  pasteboard, for a manual comparison.
+- **Ignored tests for the real system.** A few `#[ignore]` tests read this machine (devices,
+  machine numbers, processes, ports, Homebrew's read-only lists), write the real
+  pasteboard, or download and run the real models (`toolcrab_speech` downloads,
+  `crates/toolcrab_llm/tests/real_models.rs`), for a manual comparison.
   Run them with `cargo test --workspace -- --ignored`.
 
-## 11. Localisation
+## 12. Localisation
 
 - **Where.** `toolcrab_ui::i18n`, since every crate with a view depends on `toolcrab_ui`.
   One `rust_i18n::i18n!` there compiles `crates/toolcrab_ui/locales/<code>.yml` in (a
@@ -1272,7 +1428,7 @@ only when its problem changes (or after it was read fine), not at every draw.
   window titles. Still English: the details of an error a feature returns when it fails to
   start (shown under a translated title).
 
-## 12. How to add a feature
+## 13. How to add a feature
 
 Say the feature is "snippets" (saved texts to paste).
 
@@ -1309,7 +1465,7 @@ The tests then check the rest: a registered feature without a `FeatureUi` fails 
 `NO_SETTINGS_CONTROL`; a quick item without commands, a logged command without `LogArgs`, or a
 setting without a live apply fail too. Nothing else in the binary names the feature.
 
-## 13. Conventions
+## 14. Conventions
 
 - Commit messages follow Conventional Commits (`feat(scope): …`, `fix(scope): …`).
 - The code is kept free of clippy warnings (`cargo clippy --workspace --all-targets -- -D
