@@ -49,7 +49,9 @@ use ::windows::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleHandleExW,
 };
-use ::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+use ::windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+};
 use ::windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use ::windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, w};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -123,14 +125,43 @@ pub(crate) fn boost_support() -> Support {
 
 /// The Windows build number from the registry (`None` when it cannot be read).
 pub(crate) fn build_number() -> Option<u32> {
-    let mut text = [0u16; 32];
+    registry_text(
+        HKEY_LOCAL_MACHINE,
+        w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+        w!("CurrentBuildNumber"),
+    )?
+    .trim()
+    .parse()
+    .ok()
+}
+
+/// The `Value`s of the microphone switches in Privacy & security that apply to a desktop app:
+/// for the device, for the user, for desktop apps (`settings::microphone` reads them).
+pub(crate) fn microphone_consent() -> [Option<String>; 3] {
+    const STORE: &str =
+        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+    let microphone = HSTRING::from(format!(r"{STORE}\microphone"));
+    let desktop_apps = HSTRING::from(format!(r"{STORE}\microphone\NonPackaged"));
+    [
+        (HKEY_LOCAL_MACHINE, &microphone),
+        (HKEY_CURRENT_USER, &microphone),
+        (HKEY_CURRENT_USER, &desktop_apps),
+    ]
+    .map(|(root, key)| registry_text(root, PCWSTR(key.as_ptr()), w!("Value")))
+}
+
+/// The string value `value` of `key` under `root`, without its ending NULs; `None` when it is
+/// not set or cannot be read.
+fn registry_text(root: HKEY, key: PCWSTR, value: PCWSTR) -> Option<String> {
+    let mut text = [0u16; 64];
     let mut size = size_of_val(&text) as u32;
-    // SAFETY: the buffer has room for `size` bytes; the strings are static.
+    // SAFETY: the buffer has room for `size` bytes; `key` and `value` are NUL-terminated
+    // strings that outlive the call.
     unsafe {
         RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
-            w!("CurrentBuildNumber"),
+            root,
+            key,
+            value,
             RRF_RT_REG_SZ,
             None,
             Some(text.as_mut_ptr().cast()),
@@ -140,11 +171,11 @@ pub(crate) fn build_number() -> Option<u32> {
     .ok()
     .ok()?;
     let units = (size as usize / 2).min(text.len());
-    String::from_utf16_lossy(&text[..units])
-        .trim_end_matches('\0')
-        .trim()
-        .parse()
-        .ok()
+    Some(
+        String::from_utf16_lossy(&text[..units])
+            .trim_end_matches('\0')
+            .to_owned(),
+    )
 }
 
 fn usable() -> bool {
