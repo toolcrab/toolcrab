@@ -5,6 +5,13 @@ What changed in each version of Toolcrab, newest first. The format follows
 [Semantic Versioning](https://semver.org/). A version with a suffix such as `-beta.1` is a
 pre-release.
 
+## [Unreleased]
+
+### Added
+
+- A double-tap hotkey can name a side: `right_cmd+right_cmd` reacts to the right key only.
+  Recording a double tap in Settings keeps the side you pressed.
+
 ## [0.1.0-beta.2] - 2026-11-29
 
 ### Added
