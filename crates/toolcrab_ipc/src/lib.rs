@@ -14,7 +14,7 @@ pub use server::{AlreadyRunning, Handler, Server};
 pub use transport::Endpoint;
 
 /// A test directory that is removed when the returned guard is dropped.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn test_dir(name: &str) -> toolcrab_core::testing::TempDir {
     toolcrab_core::testing::TempDir::new(name)
 }

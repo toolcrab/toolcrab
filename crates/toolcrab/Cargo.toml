@@ -5,8 +5,7 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Small everyday tools in the top bar"
-homepage = "https://github.com/toolcrab/toolcrab"
-repository = "https://github.com/toolcrab/toolcrab"
+repository.workspace = true
 
 # The .deb (packaging/linux/build-deb.sh).
 # depends:
