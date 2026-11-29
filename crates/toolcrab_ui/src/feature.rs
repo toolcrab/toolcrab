@@ -200,6 +200,11 @@ pub trait FeatureUi {
         false
     }
 
+    /// Whether the running feature needs the microphone permission now.
+    fn needs_microphone(&self, _cx: &App) -> bool {
+        false
+    }
+
     /// Whether its tool's row in the main window's sidebar ends with a `badge`.
     fn has_badge(&self) -> bool {
         false

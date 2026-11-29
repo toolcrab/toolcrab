@@ -289,7 +289,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 18),
+            ("general", 19),
             ("modules", 11),
             ("agents", 3),
             ("clipboard", 9),
@@ -1850,6 +1850,17 @@ fn the_tray_icon_row_follows_the_hotkey_only_where_the_os_has_a_page_for_it() {
             .skip_while(|row| row != "general.language")
             .collect()
     };
+    let all = rows(url, &Capabilities::ALL);
+    assert_eq!(
+        all.last().map(String::as_str),
+        Some("Permissions"),
+        "the Permissions group closes the page"
+    );
+    let rows = |url, capabilities: &Capabilities| -> Vec<String> {
+        let mut rows = rows(url, capabilities);
+        rows.retain(|row| row != "Permissions");
+        rows
+    };
     assert_eq!(
         rows(url, &Capabilities::ALL),
         [
@@ -1893,7 +1904,7 @@ fn the_tray_icon_row_follows_the_hotkey_only_where_the_os_has_a_page_for_it() {
     );
     let groups =
         (super::app_pages::general_page(url).groups)(&Config::default(), &Capabilities::ALL);
-    let tray = groups.last().unwrap().rows.last().unwrap();
+    let tray = groups[groups.len() - 2].rows.last().unwrap();
     assert_eq!(tray.needs, Some(Capability::Tray));
     assert!(
         tray.description

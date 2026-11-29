@@ -261,6 +261,24 @@ impl FeatureUi for DictationFeatureUi {
         items
     }
 
+    /// Running dictation records from the microphone.
+    fn needs_microphone(&self, cx: &App) -> bool {
+        host::is_running(cx, ID)
+    }
+
+    /// Running dictation pastes what it wrote when copy and auto-paste are on.
+    fn needs_accessibility(&self, cx: &App) -> bool {
+        let settings = dictation_settings(cx);
+        host::is_running(cx, ID)
+            && super::logic::paste_need(
+                settings.copy,
+                settings.auto_paste,
+                toolcrab_platform::capabilities().offers(Some(Capability::SyntheticPaste)),
+                toolcrab_platform::Permission::Missing { can_request: true },
+            )
+            .is_missing()
+    }
+
     /// Also keeps the model row of the settings page live.
     fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
         self.observe_quick(on_change, cx)

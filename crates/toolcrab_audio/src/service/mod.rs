@@ -26,8 +26,8 @@ pub use balance::{
 pub use debounce::Debounce;
 pub use meters::{
     ANSWER_POLL, DeviceLevel, FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction,
-    awaiting_answer, display_level, lease_active, plan_device_levels, plan_levels, plan_meters,
-    record_failure, retry_delay, smooth, waiting_targets,
+    awaiting_answer, display_level, lease_active, level_reason, plan_device_levels, plan_levels,
+    plan_meters, record_failure, retry_delay, smooth, waiting_targets,
 };
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
 pub use store::VolumeStore;
@@ -253,6 +253,8 @@ pub struct Shared {
     /// Made on the first `spectra` call.
     analyzer: Mutex<Option<spectrum::Analyzer>>,
     errors: Mutex<BTreeMap<String, TapError>>,
+    /// Until when a refused volume tap is tried again each `ANSWER_POLL` (`retry_refused_for`).
+    retry_refused_until: Mutex<Option<Instant>>,
     /// The setting before a change whose tap is still starting; restored if it fails.
     previous: Mutex<BTreeMap<String, Setting>>,
     store: Mutex<Option<VolumeStore>>,
@@ -755,6 +757,18 @@ impl Shared {
     }
 
     /// Turns the microphone's level on or off; while the panel shows it starts or stops at once.
+    /// Tries a refused volume tap again each `ANSWER_POLL` for `period`, while the user may be
+    /// allowing audio capture in the system's settings: once one starts, every refusal and its
+    /// notice clear.
+    pub fn retry_refused_for(&self, period: Duration) {
+        *lock(&self.retry_refused_until) = Some(Instant::now() + period);
+        self.ask_reconcile();
+    }
+
+    fn retrying_refused(&self, now: Instant) -> bool {
+        lock(&self.retry_refused_until).is_some_and(|until| now < until)
+    }
+
     pub fn set_mic_listening(&self, on: bool) {
         let changed = std::mem::replace(&mut *lock(&self.mic_listening), on) != on;
         if changed {
@@ -1223,6 +1237,7 @@ impl AudioService {
             route_failed: BTreeMap::new(),
             route_attempts: BTreeMap::new(),
             levels: BTreeMap::new(),
+            mic_refused_missing: false,
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -1345,6 +1360,9 @@ struct Controller {
     /// The device levels by side: the device measured, and the level or why it did not start
     /// (see `plan_device_levels`).
     levels: BTreeMap<AudioSide, DeviceLevel<Box<dyn VolumeTap>>>,
+    /// The microphone level was refused access while the permission read missing; it starts
+    /// again once the permission reads allowed.
+    mic_refused_missing: bool,
 }
 
 impl Controller {
@@ -1368,7 +1386,10 @@ impl Controller {
                 .chain(self.failed.values())
                 .map(|failed| failed.retry_at.saturating_duration_since(now))
                 .min();
-            let answer = awaiting_answer(&self.levels).then_some(ANSWER_POLL);
+            let answer = (awaiting_answer(&self.levels)
+                || self.mic_refused_missing
+                || (!self.refused.is_empty() && self.shared.retrying_refused(now)))
+            .then_some(ANSWER_POLL);
             let wait = [saving.wait(now), lease, panel, retry, answer]
                 .into_iter()
                 .flatten()
@@ -1381,6 +1402,9 @@ impl Controller {
                             self.shared.save();
                         }
                         let now = Instant::now();
+                        if self.shared.retrying_refused(now) {
+                            self.try_refused();
+                        }
                         if self.failed.values().any(|failed| failed.retry_at <= now) {
                             // Also re-plans the meters.
                             self.reconcile();
@@ -1705,20 +1729,33 @@ impl Controller {
             input_level: self.shared.offers(Capability::InputLevel),
         };
         let default_input = self.shared.default_input();
+        let mic_regained = self.mic_refused_missing && !self.source.microphone().is_missing();
         for action in plan_device_levels(
             wants,
             self.output.as_deref(),
             default_input.as_deref(),
             &self.levels,
+            mic_regained,
         ) {
             match action {
                 LevelAction::Stop(side) => {
+                    if side == AudioSide::Input {
+                        self.mic_refused_missing = false;
+                    }
                     self.levels.remove(&side);
                     lock(&self.shared.device_meters).remove(&side);
                     lock(&self.shared.device_errors).remove(&side);
                 }
                 LevelAction::Start(side, device) => {
-                    let level = self.source.start_level(side);
+                    let level = self
+                        .source
+                        .start_level(side)
+                        .map_err(|error| level_reason(side, error, self.source.microphone()));
+                    if side == AudioSide::Input {
+                        self.mic_refused_missing =
+                            matches!(level, Err(TapError::NoMicrophoneAccess))
+                                && self.source.microphone().is_missing();
+                    }
                     match &level {
                         Ok(level) => {
                             lock(&self.shared.device_meters).insert(side, level.meter());
@@ -1807,6 +1844,28 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// Tries one refused target at unity gain: a tap that starts shows audio capture is allowed
+    /// now, so the refusals are dropped (their notice clears) and the wanted taps start.
+    fn try_refused(&mut self) {
+        let Some(target) = self.refused.values().next().cloned() else {
+            return;
+        };
+        if self
+            .source
+            .start_tap(&target.pids, 1.0, &target.output)
+            .is_err()
+        {
+            return;
+        }
+        for app in std::mem::take(&mut self.refused).into_keys() {
+            let mut errors = lock(&self.shared.errors);
+            if matches!(errors.get(&app), Some(TapError::Refused { .. })) {
+                errors.remove(&app);
+            }
+        }
+        self.reconcile();
     }
 
     /// Starts the tap of `app`; true when it runs.

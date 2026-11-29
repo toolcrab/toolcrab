@@ -2,11 +2,14 @@
 //! the executable inside the bundle at the next login. It is never loaded with `launchctl` now,
 //! which would start a second instance. The plist is written as XML and read back tolerantly
 //! (only `ProgramArguments`); System Settings → Login Items names it after
-//! `AssociatedBundleIdentifiers`.
+//! `AssociatedBundleIdentifiers`. Its switch there is read with
+//! `SMAppService.statusForLegacyURL` (macOS 13+), Apple's API for a legacy LaunchAgent.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use objc2::{class, msg_send};
+use objc2_foundation::NSURL;
 
 use crate::APP_ID;
 use crate::login_item::{
@@ -20,8 +23,32 @@ fn path() -> Result<PathBuf> {
         .join(format!("{ENTRY_ID}.plist")))
 }
 
+#[link(name = "ServiceManagement", kind = "framework")]
+unsafe extern "C" {}
+
+/// `SMAppServiceStatusRequiresApproval`: the user switched the item off in Login Items.
+const REQUIRES_APPROVAL: isize = 2;
+
 pub(crate) fn read() -> Result<Option<LoginEntry>> {
-    read_entry(&path()?, parse)
+    let path = path()?;
+    let entry = read_entry(&path, parse)?;
+    Ok(entry.map(|entry| LoginEntry {
+        enabled: allowed(status(&path)),
+        ..entry
+    }))
+}
+
+/// The `SMAppServiceStatus` of the LaunchAgent at `path`; `None` when it cannot be asked.
+fn status(path: &Path) -> Option<isize> {
+    let url = NSURL::from_file_path(path)?;
+    // SAFETY: a class method of SMAppService (macOS 13+, below the bundle's minimum) taking an
+    // NSURL and returning an NSInteger.
+    Some(unsafe { msg_send![class!(SMAppService), statusForLegacyURL: &*url] })
+}
+
+/// Whether Login Items lets an entry of `status` run; a status that cannot be read lets it.
+fn allowed(status: Option<isize>) -> bool {
+    status != Some(REQUIRES_APPROVAL)
 }
 
 pub(crate) fn write(command: &LoginCommand) -> Result<()> {
@@ -273,5 +300,20 @@ mod tests {
             "past the last code point"
         );
         assert_eq!(unescape("Інструменти"), "Інструменти");
+    }
+
+    #[test]
+    fn only_a_switch_turned_off_in_login_items_blocks_the_entry() {
+        assert!(
+            !allowed(Some(REQUIRES_APPROVAL)),
+            "switched off by the user"
+        );
+        for status in [0, 1, 3] {
+            assert!(
+                allowed(Some(status)),
+                "not registered, enabled, not found: {status}"
+            );
+        }
+        assert!(allowed(None), "cannot be asked: as written");
     }
 }

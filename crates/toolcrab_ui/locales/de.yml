@@ -283,6 +283,7 @@ settings:
     set_up_description: "„Einrichten…“ nimmt Toolcrab dort auf."
     unsupported: "Die Arbeitsumgebung bietet keine globalen Tastenkürzel."
     failed: "Die Arbeitsumgebung konnte die Tasten nicht einrichten; das Protokoll nennt den Grund."
+    dismissed: "Du hast den Dialog der Arbeitsumgebung geschlossen, daher sind keine Tasten gesetzt. „Tasten zuweisen“ fragt erneut."
     record: "Aufnehmen"
     press_keys: "Tasten drücken …"
     clear: "Entfernen"
@@ -310,6 +311,27 @@ settings:
     processes: "Prozesse"
     homebrew: "Homebrew"
     about: "Über"
+  permissions:
+    title: "Berechtigungen"
+    description: "Was die eingeschalteten Funktionen vom System brauchen."
+    none: "Nichts Eingeschaltetes braucht eine Berechtigung."
+    accessibility:
+      macos: "Bedienungshilfen"
+      others: "Einsetzen"
+    accessibility_why:
+      macos: "Setzt für dich ein und findet die Einfügemarke in der aktiven App."
+      others: "Drückt %{cmd}V für dich in der aktiven App."
+    microphone: "Mikrofon"
+    microphone_why: "Das Diktat nimmt deine Stimme auf."
+    launch_at_login: "Bei der Anmeldung starten"
+    allowed: "Erlaubt"
+    allow: "Erlauben"
+    open_settings:
+      macos: "Systemeinstellungen öffnen"
+      others: "%{settings_app} öffnen"
+    turn_on: "Einschalten"
+    open_login_items: "Anmeldeobjekte öffnen"
+    accessibility_stale_entry: "In der Liste schon eingeschaltet? Entferne Toolcrab dort mit „−“ und klicke dann noch einmal auf Erlauben."
   general:
     hotkey_none: "Keiner"
     hotkey_description: "Öffnet oder schließt das Toolcrab-Panel aus jeder App, wie ein Klick auf sein Symbol."
@@ -330,6 +352,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Im Task-Manager unter „Autostart-Apps“ ausgeschaltet. Toolcrab dort einschalten, damit es wieder bei der Anmeldung startet."
       off_in_desktop_tool: "In den Autostart-Einstellungen der Arbeitsumgebung ausgeschaltet. Toolcrab dort einschalten, damit es wieder bei der Anmeldung startet."
+      off_in_login_items: "In Systemeinstellungen → Allgemein → Anmeldeobjekte ausgeschaltet. Schalte Toolcrab dort ein, damit es wieder bei der Anmeldung startet."
       failed: "Startet Toolcrab bei der Anmeldung im Hintergrund. Die Änderung hat nicht geklappt: %{error}"
     language:
       description: "Die Sprache der Fenster von Toolcrab. „System“ nimmt die erste Sprache der %{os}-Liste, die Toolcrab hat."
@@ -793,6 +816,10 @@ popover:
     open_in_window: "In Fenster öffnen"
 
 attention:
+  microphone:
+    missing: "Mikrofonzugriff ist aus (Diktat)"
+  launch_at_login:
+    blocked: "Start bei der Anmeldung ist vom System ausgeschaltet"
   quick:
     title: "Hinweise"
   button:
@@ -1099,6 +1126,7 @@ color:
     title: "Farbwähler"
     pick: "Farbe aufnehmen"
     pick_tooltip: "Eine Farbe irgendwo auf dem Bildschirm aufnehmen (Esc bricht ab)"
+    pick_failed: "Die Farbe wurde nicht aufgenommen: %{reason}"
     no_colour: "Noch keine Farbe"
     input_placeholder: "Farbe eingeben oder einsetzen, z. B. #1e90ff"
   format:

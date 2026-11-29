@@ -28,10 +28,10 @@ use gpui_component::tag::Tag as TagChip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_platform::{Capability, Permission, SystemSetting};
+use toolcrab_platform::Capability;
 use toolcrab_ui::calendar;
 use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
-use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, t, tokens};
+use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, permission, t, tokens};
 
 use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
@@ -62,10 +62,6 @@ const PLAY_TICK: Duration = Duration::from_millis(100);
 /// The editor grows with its text up to this many lines, then scrolls; it stays within
 /// `logic::OPEN_TEXT_MAX_HEIGHT`.
 const EDITOR_ROWS: usize = 6;
-/// How often, and how long, a permission is read again after Allow: the system's prompt (or
-/// System Settings) answers without telling the app.
-const PERMISSION_POLL: Duration = Duration::from_millis(500);
-const PERMISSION_POLL_FOR: Duration = Duration::from_secs(60);
 
 pub(super) fn has_hotkeys() -> bool {
     toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys))
@@ -104,6 +100,13 @@ fn offset_at(unix_ms: u64) -> i32 {
     toolcrab_platform::utc_offset(i64::try_from(unix_ms / 1000).unwrap_or(i64::MAX))
 }
 
+/// The line under the open paste step (`permission::accessibility_hint`), if any.
+fn paste_hint(step: &Step, cx: &App) -> Option<String> {
+    matches!(step, Step::Paste { done: false })
+        .then(|| permission::accessibility_hint(cx))
+        .flatten()
+}
+
 /// The section's height now, from the model.
 pub fn wanted_height(cx: &App) -> f32 {
     let Some(ui) = cx.try_global::<DictationUi>() else {
@@ -123,7 +126,13 @@ pub fn wanted_height(cx: &App) -> f32 {
     } else {
         0.0
     };
-    section_height(&steps(cx), notes, items.len(), days, chips) + hint
+    let steps = steps(cx);
+    let paste_hint = if steps.iter().any(|step| paste_hint(step, cx).is_some()) {
+        logic::PASTE_HINT_HEIGHT
+    } else {
+        0.0
+    };
+    section_height(&steps, notes, items.len(), days, chips) + hint + paste_hint
 }
 
 /// The language suggestion now, from the model and the chosen languages.
@@ -225,6 +234,11 @@ pub fn section(
         focus: Rc::new(|_, _| {}),
         preferred_width: None,
     }
+}
+
+/// The microphone step's button: the system's prompt while it can show, else its settings.
+fn allow_microphone(cx: &mut App) {
+    permission::ask(permission::Asked::Microphone, cx);
 }
 
 /// Why a start from the section (or of a probe) did not happen, when the dispatch says only
@@ -339,8 +353,6 @@ pub struct DictationSection {
     /// Redraws the level and the time once; set again by each draw while recording, so nothing
     /// ticks while the section is not drawn.
     tick: Option<Task<()>>,
-    /// Reads a permission again after its Allow.
-    permission_watch: Option<Task<()>>,
     fields: Option<Fields>,
     narrow: Narrow,
     /// The row whose tag popover is open; its "+" stays shown.
@@ -380,7 +392,6 @@ impl DictationSection {
             shared,
             presentation,
             tick: None,
-            permission_watch: None,
             fields: None,
             narrow: Narrow::default(),
             tagging: None,
@@ -700,34 +711,6 @@ impl DictationSection {
         toggle_from(self.presentation, self.model.clone(), cx);
     }
 
-    fn allow_microphone(&mut self, cx: &mut Context<Self>) {
-        toolcrab_platform::request_microphone();
-        self.watch_permission(toolcrab_platform::microphone, cx);
-    }
-
-    fn allow_paste(&mut self, cx: &mut Context<Self>) {
-        toolcrab_platform::request_accessibility();
-        self.watch_permission(toolcrab_platform::accessibility, cx);
-    }
-
-    /// Redraws until `read` no longer says the permission is still to be asked for, or a while.
-    fn watch_permission(&mut self, read: fn() -> Permission, cx: &mut Context<Self>) {
-        self.permission_watch = Some(cx.spawn(async move |view, cx| {
-            let mut waited = Duration::ZERO;
-            while waited < PERMISSION_POLL_FOR {
-                cx.background_executor().timer(PERMISSION_POLL).await;
-                waited += PERMISSION_POLL;
-                if view.update(cx, |_, cx| cx.notify()).is_err() {
-                    return;
-                }
-                if read() != (Permission::Missing { can_request: true }) {
-                    return;
-                }
-            }
-        }));
-        cx.notify();
-    }
-
     fn meter(&self, cx: &App) -> gpui::Div {
         let theme = cx.theme();
         let (lit, unlit) = (theme.foreground, theme.border);
@@ -862,7 +845,7 @@ impl DictationSection {
                         .primary()
                         .small()
                         .label(t!("dictation.section.allow"))
-                        .on_click(cx.listener(|view, _, _, cx| view.allow_microphone(cx)))
+                        .on_click(|_, _, cx| allow_microphone(cx))
                         .into_any_element(),
                 ),
             ),
@@ -876,15 +859,7 @@ impl DictationSection {
                         .tooltip(toolcrab_ui::tooltip::text(t!(
                             "audio.microphone_permission.open_tooltip"
                         )))
-                        .on_click(|_, _, _| {
-                            if let Err(error) =
-                                toolcrab_platform::open_system_settings(SystemSetting::Microphone)
-                            {
-                                eprintln!(
-                                    "toolcrab: cannot open the microphone settings: {error:#}"
-                                );
-                            }
-                        })
+                        .on_click(|_, _, cx| allow_microphone(cx))
                         .into_any_element(),
                 ),
             ),
@@ -904,7 +879,7 @@ impl DictationSection {
                         .tooltip(toolcrab_ui::tooltip::text(t!(
                             "settings.clipboard.allow_accessibility_tooltip"
                         )))
-                        .on_click(cx.listener(|view, _, _, cx| view.allow_paste(cx)))
+                        .on_click(|_, _, cx| permission::ask(permission::Asked::Accessibility, cx))
                         .into_any_element(),
                 ),
             ),
@@ -955,6 +930,18 @@ impl DictationSection {
                     .min_h(px(logic::MODEL_STATE_HEIGHT)),
                 cx,
             ));
+        }
+        if let Some(hint) = paste_hint(step, cx) {
+            block = block.child(
+                div()
+                    .pl(px(16.0 + tokens::GAP))
+                    .h(px(logic::PASTE_HINT_HEIGHT))
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .line_height(px(logic::LINE_HEIGHT))
+                    .text_color(theme.muted_foreground)
+                    .line_clamp(2)
+                    .child(hint),
+            );
         }
         block.into_any_element()
     }

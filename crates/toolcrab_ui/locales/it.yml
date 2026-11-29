@@ -289,6 +289,7 @@ settings:
     set_up_description: "«Configura…» aggiunge Toolcrab lì."
     unsupported: "Il desktop non offre scorciatoie globali."
     failed: "Il desktop non è riuscito a impostare i tasti; il log dice perché."
+    dismissed: "Hai chiuso la finestra del desktop, quindi nessun tasto è impostato. «Assegna i tasti» lo chiede di nuovo."
     record: "Registra"
     press_keys: "Premi i tasti…"
     clear: "Cancella"
@@ -316,6 +317,27 @@ settings:
     processes: Processi
     homebrew: Homebrew
     about: "Informazioni"
+  permissions:
+    title: "Permessi"
+    description: "Ciò che le funzioni attive chiedono al sistema."
+    none: "Nulla di attivo richiede un permesso."
+    accessibility:
+      macos: "Accessibilità"
+      others: "Incolla"
+    accessibility_why:
+      macos: "Incolla per te e trova il cursore nell’app attiva."
+      others: "Preme %{cmd}V per te nell’app attiva."
+    microphone: "Microfono"
+    microphone_why: "La dettatura registra la tua voce."
+    launch_at_login: "Avvia al login"
+    allowed: "Consentito"
+    allow: "Consenti"
+    open_settings:
+      macos: "Apri Impostazioni di Sistema"
+      others: "Apri %{settings_app}"
+    turn_on: "Attiva"
+    open_login_items: "Apri Elementi login"
+    accessibility_stale_entry: "Già attivo nell’elenco? Rimuovi lì Toolcrab con «−», poi fai di nuovo clic su Consenti."
   general:
     hotkey_none: Nessuna
     hotkey_description: "Apre o chiude il pannello di Toolcrab da qualsiasi app, come un clic sulla sua icona."
@@ -336,6 +358,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Disattivato in Gestione attività → App di avvio. Attiva lì Toolcrab perché si apra di nuovo all’accesso."
       off_in_desktop_tool: "Disattivato nelle impostazioni delle app di avvio dell’ambiente desktop. Attiva lì Toolcrab perché si apra di nuovo all’accesso."
+      off_in_login_items: "Disattivato in Impostazioni di Sistema → Generali → Elementi login. Attiva Toolcrab lì perché si avvii di nuovo al login."
       failed: "Apre Toolcrab in background quando accedi. Non è stato possibile applicare la modifica: %{error}"
     language:
       description: "La lingua delle finestre di Toolcrab. Sistema usa la prima lingua dell'elenco di %{os} disponibile in Toolcrab."
@@ -813,6 +836,10 @@ popover:
     open_in_window: Apri in finestra
 
 attention:
+  microphone:
+    missing: "L’accesso al microfono è disattivato (dettatura)"
+  launch_at_login:
+    blocked: "L’avvio al login è stato disattivato dal sistema"
   quick:
     title: Richiede attenzione
   button:
@@ -1134,6 +1161,7 @@ color:
     title: Selettore colore
     pick: Preleva colore
     pick_tooltip: Preleva un colore in qualsiasi punto dello schermo (Esc annulla)
+    pick_failed: "Il colore non è stato prelevato: %{reason}"
     no_colour: Ancora nessun colore
     input_placeholder: "Digita o incolla un colore, es. #1e90ff"
   format:

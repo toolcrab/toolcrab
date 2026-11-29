@@ -283,6 +283,7 @@ settings:
     set_up_description: "“Kur…” Toolcrab'i oraya ekler."
     unsupported: "Masaüstü genel kısayol sunmuyor."
     failed: "Masaüstü tuşları ayarlayamadı; nedeni günlükte yazıyor."
+    dismissed: "Masaüstünün penceresini kapattınız, bu yüzden tuş ayarlanmadı. “Tuş ata” yeniden sorar."
     record: "Yakala"
     press_keys: "Tuşlara basın…"
     clear: "Temizle"
@@ -310,6 +311,27 @@ settings:
     processes: "İşlemler"
     homebrew: "Homebrew"
     about: "Hakkında"
+  permissions:
+    title: "İzinler"
+    description: "Açık özelliklerin sistemden istedikleri."
+    none: "Açık hiçbir şey izin istemiyor."
+    accessibility:
+      macos: "Erişilebilirlik"
+      others: "Yapıştırma"
+    accessibility_why:
+      macos: "Sizin için yapıştırır ve etkin uygulamada imleci bulur."
+      others: "Etkin uygulamada sizin için %{cmd}V’ye basar."
+    microphone: "Mikrofon"
+    microphone_why: "Dikte sesinizi kaydeder."
+    launch_at_login: "Oturum açınca başlat"
+    allowed: "İzin verildi"
+    allow: "İzin ver"
+    open_settings:
+      macos: "Sistem Ayarları’nı aç"
+      others: "%{settings_app} uygulamasını aç"
+    turn_on: "Aç"
+    open_login_items: "Giriş Öğeleri’ni aç"
+    accessibility_stale_entry: "Listede zaten açık mı? Toolcrab’ı orada “−” ile kaldırın, sonra İzin ver’e yeniden basın."
   general:
     hotkey_none: "Yok"
     hotkey_description: "Toolcrab panelini herhangi bir uygulamadan açar veya kapatır, simgesine tıklamak gibi."
@@ -330,6 +352,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Görev Yöneticisi → Başlangıç uygulamaları'nda kapatılmış. Oturum açılınca yeniden başlaması için Toolcrab'i orada açın."
       off_in_desktop_tool: "Masaüstü ortamının başlangıç uygulamaları ayarlarında kapatılmış. Oturum açılınca yeniden başlaması için Toolcrab'i orada açın."
+      off_in_login_items: "Sistem Ayarları → Genel → Giriş Öğeleri’nde kapatıldı. Oturum açınca yeniden başlaması için Toolcrab’ı orada açın."
       failed: "Oturum açtığınızda Toolcrab'i arka planda başlatır. Değişiklik yapılamadı: %{error}"
     language:
       description: "Toolcrab pencerelerinin dili. Sistem, %{os} listesinde Toolcrab'ın sunduğu ilk dili kullanır."
@@ -793,6 +816,10 @@ popover:
     open_in_window: "Pencerede aç"
 
 attention:
+  microphone:
+    missing: "Mikrofon erişimi kapalı (dikte)"
+  launch_at_login:
+    blocked: "Oturum açınca başlatma sistem tarafından kapatıldı"
   quick:
     title: "Dikkat gerekiyor"
   button:
@@ -1099,6 +1126,7 @@ color:
     title: "Renk seçici"
     pick: "Renk seç"
     pick_tooltip: "Ekranın herhangi bir yerinden renk seçin (Esc iptal eder)"
+    pick_failed: "Renk seçilemedi: %{reason}"
     no_colour: "Henüz renk yok"
     input_placeholder: "Bir renk yazın veya yapıştırın, örn. #1e90ff"
   format:

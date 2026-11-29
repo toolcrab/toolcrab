@@ -289,6 +289,7 @@ settings:
     set_up_description: "“Configurar…” adiciona o Toolcrab lá."
     unsupported: "O ambiente de trabalho não oferece atalhos globais."
     failed: "O ambiente de trabalho não conseguiu configurar as teclas; o log diz por quê."
+    dismissed: "Você fechou a janela do ambiente de trabalho, então nenhuma tecla foi definida. “Atribuir teclas” pergunta de novo."
     record: "Gravar"
     press_keys: "Pressione as teclas…"
     clear: "Limpar"
@@ -316,6 +317,27 @@ settings:
     processes: "Processos"
     homebrew: "Homebrew"
     about: "Sobre"
+  permissions:
+    title: "Permissões"
+    description: "O que os recursos ativados precisam do sistema."
+    none: "Nada ativado precisa de permissão."
+    accessibility:
+      macos: "Acessibilidade"
+      others: "Colar"
+    accessibility_why:
+      macos: "Cola para você e encontra o cursor no app ativo."
+      others: "Pressiona %{cmd}V para você no app ativo."
+    microphone: "Microfone"
+    microphone_why: "O ditado grava a sua voz."
+    launch_at_login: "Abrir ao iniciar sessão"
+    allowed: "Permitido"
+    allow: "Permitir"
+    open_settings:
+      macos: "Abrir Ajustes do Sistema"
+      others: "Abrir %{settings_app}"
+    turn_on: "Ativar"
+    open_login_items: "Abrir Itens de Início"
+    accessibility_stale_entry: "Já aparece ativado na lista? Remova o Toolcrab de lá com “−” e clique em Permitir de novo."
   general:
     hotkey_none: "Nenhum"
     hotkey_description: "Abre ou fecha o painel do Toolcrab em qualquer app, como um clique no seu ícone."
@@ -336,6 +358,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Desativado no Gerenciador de Tarefas → Aplicativos de inicialização. Ative o Toolcrab lá para que ele volte a abrir ao iniciar a sessão."
       off_in_desktop_tool: "Desativado nas configurações de aplicativos de inicialização do ambiente de trabalho. Ative o Toolcrab lá para que ele volte a abrir ao iniciar a sessão."
+      off_in_login_items: "Desativado em Ajustes do Sistema → Geral → Itens de Início. Ative o Toolcrab lá para que ele volte a abrir ao iniciar a sessão."
       failed: "Abre o Toolcrab em segundo plano quando você inicia a sessão. Não foi possível fazer a alteração: %{error}"
     language:
       description: "O idioma das janelas do Toolcrab. Sistema usa o primeiro idioma da lista do %{os} que o Toolcrab tiver."
@@ -813,6 +836,10 @@ popover:
     open_in_window: "Abrir em janela"
 
 attention:
+  microphone:
+    missing: "O acesso ao microfone está desativado (ditado)"
+  launch_at_login:
+    blocked: "O sistema desativou a abertura ao iniciar sessão"
   quick:
     title: "Requer atenção"
   button:
@@ -1131,6 +1158,7 @@ color:
     title: "Seletor de cores"
     pick: "Capturar cor"
     pick_tooltip: "Capturar uma cor em qualquer lugar da tela (Esc cancela)"
+    pick_failed: "A cor não foi capturada: %{reason}"
     no_colour: "Nenhuma cor ainda"
     input_placeholder: "Digite ou cole uma cor, ex.: #1e90ff"
   format:

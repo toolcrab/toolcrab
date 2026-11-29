@@ -1,6 +1,6 @@
 //! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
 //! `attention_rank`) and the app's own (a config file that could not be read, a missing
-//! Accessibility permission, agents' questions, the update, an error report), merged into the model `toolcrab_ui::attention::Attention`, and
+//! permission, agents' questions, the update, an error report), merged into the model `toolcrab_ui::attention::Attention`, and
 //! the small warning button with a count that lists them in a menu (in the popover's header
 //! row and the island's quick strip).
 
@@ -18,11 +18,11 @@ use toolcrab_ui::{QuickItem, QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::agents::{once, permission};
 
-pub const ACCESSIBILITY: &str = "accessibility";
+pub const PERMISSIONS: &str = "permissions";
 pub const SETTINGS: &str = "settings";
 /// The places of the app's own sources among the features' (`FeatureUi::attention_rank`).
 const SETTINGS_RANK: u32 = 30;
-const ACCESSIBILITY_RANK: u32 = 40;
+const PERMISSIONS_RANK: u32 = 40;
 const AGENTS_RANK: u32 = 50;
 const UPDATE_RANK: u32 = 60;
 const CRASH_RANK: u32 = 70;
@@ -39,7 +39,7 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
         return Vec::new();
     }
     vec![Item {
-        source: ACCESSIBILITY,
+        source: PERMISSIONS,
         id: "accessibility.missing",
         count: None,
         file: None,
@@ -48,6 +48,36 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
         text: t!("attention.accessibility.missing"),
         target: Target::RequestAccessibility,
     }]
+}
+
+/// The items of the permissions besides Accessibility (`accessibility_items`): one for each that
+/// a feature that is on needs and the system has not given.
+pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
+    use crate::permissions::Need;
+    entries
+        .iter()
+        .filter(|entry| entry.warns())
+        .filter_map(|entry| {
+            let (id, text) = match entry.need {
+                Need::Accessibility => return None,
+                Need::Microphone => ("microphone.missing", t!("attention.microphone.missing")),
+                Need::LaunchAtLogin => (
+                    "launch_at_login.blocked",
+                    t!("attention.launch_at_login.blocked"),
+                ),
+            };
+            Some(Item {
+                source: PERMISSIONS,
+                id,
+                count: None,
+                file: None,
+                agent: None,
+                severity: Severity::Warning,
+                text,
+                target: Target::RequestPermission(entry.need.id()),
+            })
+        })
+        .collect()
 }
 
 /// The item for a config file that failed to load, naming its `copy`, until the user has looked
@@ -114,14 +144,13 @@ pub fn current(cx: &App) -> Attention {
         SETTINGS,
         config_items(crate::settings::broken_copy(cx).as_deref()),
     ));
-    sources.push((
-        ACCESSIBILITY_RANK,
-        ACCESSIBILITY,
-        accessibility_items(
-            toolcrab_platform::accessibility_granted(),
-            uis.iter().any(|ui| ui.needs_accessibility(cx)),
-        ),
-    ));
+    let permissions = crate::permissions::entries(cx);
+    let mut permission_warnings = accessibility_items(
+        toolcrab_platform::accessibility_granted(),
+        uis.iter().any(|ui| ui.needs_accessibility(cx)),
+    );
+    permission_warnings.extend(permission_items(&permissions));
+    sources.push((PERMISSIONS_RANK, PERMISSIONS, permission_warnings));
     let mut agents = permission::attention_items(&permission::waiting(cx));
     agents.extend(once_items(&once::waiting(cx)));
     sources.push((AGENTS_RANK, permission::SOURCE, agents));
@@ -255,8 +284,11 @@ pub fn header_height(count: usize) -> f32 {
 pub fn run(target: Target, cx: &mut App) {
     match target {
         Target::Tool(id) => crate::main_window::show_tool(id, cx),
-        Target::RequestAccessibility => {
-            toolcrab_platform::request_accessibility();
+        Target::RequestAccessibility => crate::permissions::Need::Accessibility.request(cx),
+        Target::RequestPermission(id) => {
+            if let Some(need) = crate::permissions::Need::from_id(id) {
+                need.request(cx);
+            }
         }
         Target::RevealConfigCopy => {
             if let Some(copy) = crate::settings::broken_copy(cx)
@@ -400,7 +432,7 @@ mod tests {
 
         attention.set(HOMEBREW, homebrew_items(Some(12), false, true));
         attention.set(CLIPBOARD, clipboard_items(3, true));
-        attention.set(ACCESSIBILITY, accessibility_items(false, true));
+        attention.set(PERMISSIONS, accessibility_items(false, true));
         let several = listing(&attention);
         assert_eq!(several["count"], 3);
         let ids: Vec<&str> = several["items"]
@@ -625,6 +657,55 @@ mod tests {
             items[0].text,
             "Accessibility permission is missing (paste and media keys)"
         );
+    }
+
+    #[test]
+    fn the_microphone_and_start_at_login_are_asked_for_only_when_missing_and_needed() {
+        use crate::permissions::{Entry, Need};
+        use toolcrab_platform::Permission;
+        let entry = |need, state, needed| Entry {
+            need,
+            state,
+            needed,
+        };
+        let blocked = Permission::Missing { can_request: false };
+        let not_asked = Permission::Missing { can_request: true };
+        let items = permission_items(&[
+            entry(Need::Accessibility, not_asked, true),
+            entry(Need::Microphone, not_asked, true),
+            entry(Need::LaunchAtLogin, blocked, true),
+        ]);
+        let shown: Vec<_> = items.iter().map(|item| (item.id, item.target)).collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "microphone.missing",
+                    Target::RequestPermission("microphone")
+                ),
+                (
+                    "launch_at_login.blocked",
+                    Target::RequestPermission("launch_at_login")
+                ),
+            ],
+            "Accessibility keeps its own item"
+        );
+        assert_eq!(items[0].severity, Severity::Warning);
+        assert_eq!(items[0].text, "Microphone access is off (dictation)");
+        assert_eq!(
+            permission_items(&[entry(Need::Microphone, blocked, true)]).len(),
+            1,
+            "blocked in the settings warns like not asked"
+        );
+        for quiet in [
+            entry(Need::Microphone, not_asked, false),
+            entry(Need::Microphone, Permission::Granted, true),
+            entry(Need::Microphone, Permission::NotNeeded, true),
+            entry(Need::LaunchAtLogin, blocked, false),
+            entry(Need::LaunchAtLogin, Permission::Granted, true),
+        ] {
+            assert!(permission_items(&[quiet]).is_empty(), "{quiet:?}");
+        }
     }
 
     #[test]

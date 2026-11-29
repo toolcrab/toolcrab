@@ -377,7 +377,10 @@ impl Render for MediaButtons {
                                 let _ = view.update(cx, |this, cx| this.clicked(cx));
                             }
                         } else {
-                            toolcrab_platform::request_accessibility();
+                            toolcrab_ui::permission::ask(
+                                toolcrab_ui::permission::Asked::Accessibility,
+                                cx,
+                            );
                         }
                     })
             }))

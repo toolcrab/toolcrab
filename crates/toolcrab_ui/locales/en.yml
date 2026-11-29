@@ -291,6 +291,7 @@ settings:
     set_up_description: "“Set up…” adds Toolcrab there."
     unsupported: "The desktop offers no global shortcuts."
     failed: "The desktop could not set up the keys; the log says why."
+    dismissed: "You closed the desktop's dialog, so no keys are set. “Assign keys” asks again."
     record: "Record"
     press_keys: "Press the keys…"
     clear: "Clear"
@@ -318,6 +319,27 @@ settings:
     processes: Processes
     homebrew: Homebrew
     about: About
+  permissions:
+    title: "Permissions"
+    description: "What the features that are on need from the system."
+    none: "Nothing that is on needs a permission."
+    accessibility:
+      macos: "Accessibility"
+      others: "Pasting"
+    accessibility_why:
+      macos: "Pastes for you and finds the caret in the active app."
+      others: "Presses %{cmd}V for you in the active app."
+    microphone: "Microphone"
+    microphone_why: "Dictation records your voice."
+    launch_at_login: "Start at login"
+    allowed: "Allowed"
+    allow: "Allow"
+    open_settings:
+      macos: "Open System Settings"
+      others: "Open %{settings_app}"
+    turn_on: "Turn on"
+    open_login_items: "Open Login Items"
+    accessibility_stale_entry: "Already on in the list? Remove Toolcrab there with “−”, then press Allow again."
   general:
     hotkey_none: None
     hotkey_description: "Opens or closes the Toolcrab panel from any app, like a click on its icon."
@@ -338,6 +360,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Turned off in Task Manager → Startup apps. Turn Toolcrab on there to start it at login again."
       off_in_desktop_tool: "Turned off in the desktop's startup apps settings. Turn Toolcrab on there to start it at login again."
+      off_in_login_items: "Turned off in System Settings → General → Login Items. Turn Toolcrab on there to start it at login again."
       failed: "Starts Toolcrab in the background when you log in. The change did not work: %{error}"
     language:
       description: "The language of Toolcrab's windows. System takes the first language in the %{os} list that Toolcrab has."
@@ -812,6 +835,10 @@ popover:
     open_in_window: Open in window
 
 attention:
+  microphone:
+    missing: "Microphone access is off (dictation)"
+  launch_at_login:
+    blocked: "Start at login is turned off by the system"
   quick:
     title: Needs attention
   button:
@@ -1123,6 +1150,7 @@ color:
     title: Colour picker
     pick: Pick colour
     pick_tooltip: Pick a colour anywhere on the screen (Esc cancels)
+    pick_failed: "The colour was not picked: %{reason}"
     no_colour: No colour yet
     input_placeholder: "Type or paste a colour, e.g. #1e90ff"
   format:

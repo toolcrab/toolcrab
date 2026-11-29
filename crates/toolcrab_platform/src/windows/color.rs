@@ -75,18 +75,7 @@ pub(crate) fn pick_color(on_done: OnColorPicked) -> Result<()> {
         .spawn(move || {
             let answer = std::panic::catch_unwind(run);
             RUNNING.store(false, Ordering::Release);
-            let colour = match answer {
-                Ok(Ok(colour)) => colour,
-                Ok(Err(error)) => {
-                    eprintln!("toolcrab: the colour picker failed: {error:#}");
-                    None
-                }
-                Err(_) => {
-                    eprintln!("toolcrab: the colour picker stopped");
-                    None
-                }
-            };
-            on_done(colour);
+            on_done(crate::pick_outcome(answer));
         });
     if let Err(error) = spawned {
         RUNNING.store(false, Ordering::Release);

@@ -27,6 +27,8 @@ pub enum Glyph {
     Agent,
     /// Dictation: a recording, or what became of one.
     Dictation,
+    /// The colour picker, when there is no colour to show.
+    Pipette,
     /// A small square of the colour `0xRRGGBB`.
     Swatch(u32),
 }

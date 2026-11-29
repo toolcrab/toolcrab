@@ -30,8 +30,8 @@ use objc2_core_audio_types::{
 use objc2_foundation::NSString;
 
 use super::audio::default_input;
-use crate::Permission;
 use crate::audio::{SampleFormat, TapError, TapMeter, VolumeTap, peak_of_bytes};
+use crate::{Answer, Permission};
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -77,13 +77,29 @@ pub(crate) fn microphone() -> Permission {
     permission_of(microphone_status())
 }
 
-/// Shows the prompt unless it was shown in this process; whether access is granted now.
-pub(crate) fn request_microphone() -> bool {
-    let status = microphone_status();
-    if status == 0 && !ASKED.swap(true, Ordering::Relaxed) {
-        show_microphone_prompt();
+/// Shows the prompt unless it was shown in this process or the user answered it already.
+pub(crate) fn request_microphone() -> Answer {
+    let start = mic_start(microphone_status(), ASKED.load(Ordering::Relaxed));
+    if start == MicStart::Ask {
+        ask();
     }
-    status == 3
+    request_answer(start)
+}
+
+/// What a request does at `start`: only "not determined, not asked yet" shows the prompt. A
+/// prompt shown earlier and not answered is usually still up, so nothing opens over it (the
+/// Microphone pane does not list an app before its answer either).
+fn request_answer(start: MicStart) -> Answer {
+    match start {
+        MicStart::Start => Answer::Granted,
+        MicStart::Ask | MicStart::Wait => Answer::Prompted,
+        MicStart::Refuse => Answer::NoPrompt,
+    }
+}
+
+fn ask() {
+    ASKED.store(true, Ordering::Relaxed);
+    show_microphone_prompt();
 }
 
 /// The sample format of a stream, if the level can read it.
@@ -138,8 +154,7 @@ pub(crate) fn start_input() -> Result<Box<dyn VolumeTap>, TapError> {
         match mic_start(microphone_status(), ASKED.load(Ordering::Relaxed)) {
             MicStart::Start => {}
             MicStart::Ask => {
-                ASKED.store(true, Ordering::Relaxed);
-                show_microphone_prompt();
+                ask();
                 return Err(TapError::MicrophoneAccessPending);
             }
             MicStart::Wait => return Err(TapError::MicrophoneAccessPending),
@@ -345,6 +360,23 @@ mod tests {
             MicStart::Wait,
             "the prompt is up: not shown a second time"
         );
+    }
+
+    #[test]
+    fn a_request_prompts_only_while_undetermined_and_not_asked_yet() {
+        let answer = |status, asked| request_answer(mic_start(status, asked));
+        assert_eq!(answer(0, false), Answer::Prompted, "not determined");
+        assert_eq!(
+            answer(0, true),
+            Answer::Prompted,
+            "the prompt is up: no pane over it"
+        );
+        for asked in [false, true] {
+            assert_eq!(answer(3, asked), Answer::Granted, "authorized");
+            assert_eq!(answer(2, asked), Answer::NoPrompt, "denied");
+            assert_eq!(answer(1, asked), Answer::NoPrompt, "restricted");
+            assert_eq!(answer(7, asked), Answer::NoPrompt, "unknown");
+        }
     }
 
     #[test]

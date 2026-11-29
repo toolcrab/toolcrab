@@ -289,6 +289,7 @@ settings:
     set_up_description: "« Configurer… » y ajoute Toolcrab."
     unsupported: "L’environnement de bureau n’offre aucun raccourci global."
     failed: "L’environnement de bureau n’a pas pu configurer les touches ; le journal indique pourquoi."
+    dismissed: "Vous avez fermé la fenêtre de l’environnement de bureau, donc aucune touche n’est attribuée. « Attribuer les touches » redemande."
     record: "Enregistrer"
     press_keys: "Appuyez sur les touches…"
     clear: "Effacer"
@@ -316,6 +317,27 @@ settings:
     processes: "Processus"
     homebrew: "Homebrew"
     about: "À propos"
+  permissions:
+    title: "Autorisations"
+    description: "Ce dont les fonctions activées ont besoin du système."
+    none: "Rien d’activé n’a besoin d’une autorisation."
+    accessibility:
+      macos: "Accessibilité"
+      others: "Collage"
+    accessibility_why:
+      macos: "Colle pour vous et trouve le curseur dans l’app active."
+      others: "Appuie sur %{cmd}V pour vous dans l’app active."
+    microphone: "Micro"
+    microphone_why: "La dictée enregistre votre voix."
+    launch_at_login: "Lancer à l’ouverture de session"
+    allowed: "Autorisé"
+    allow: "Autoriser"
+    open_settings:
+      macos: "Ouvrir Réglages Système"
+      others: "Ouvrir %{settings_app}"
+    turn_on: "Activer"
+    open_login_items: "Ouvrir Ouverture"
+    accessibility_stale_entry: "Déjà activé dans la liste ? Retirez-y Toolcrab avec « − », puis cliquez de nouveau sur Autoriser."
   general:
     hotkey_none: "Aucun"
     hotkey_description: "Ouvre ou ferme le panneau de Toolcrab depuis n’importe quelle app, comme un clic sur son icône."
@@ -336,6 +358,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "Désactivé dans le Gestionnaire des tâches → Applications de démarrage. Activez-y Toolcrab pour qu’il s’ouvre de nouveau à la connexion."
       off_in_desktop_tool: "Désactivé dans les paramètres des applications au démarrage de l’environnement de bureau. Activez-y Toolcrab pour qu’il s’ouvre de nouveau à la connexion."
+      off_in_login_items: "Désactivé dans Réglages Système → Général → Ouverture. Activez Toolcrab à cet endroit pour qu’il se lance de nouveau à l’ouverture de session."
       failed: "Ouvre Toolcrab en arrière-plan à la connexion. La modification n’a pas fonctionné : %{error}"
     language:
       description: "La langue des fenêtres de Toolcrab. Système prend la première langue de la liste de %{os} que Toolcrab propose."
@@ -813,6 +836,10 @@ popover:
     open_in_window: "Ouvrir dans une fenêtre"
 
 attention:
+  microphone:
+    missing: "L’accès au micro est désactivé (dictée)"
+  launch_at_login:
+    blocked: "Le système a désactivé le lancement à l’ouverture de session"
   quick:
     title: "Attention requise"
   button:
@@ -1131,6 +1158,7 @@ color:
     title: "Sélecteur de couleurs"
     pick: "Prélever"
     pick_tooltip: "Prélever une couleur n’importe où à l’écran (Échap pour annuler)"
+    pick_failed: "La couleur n’a pas été prélevée : %{reason}"
     no_colour: "Aucune couleur pour l’instant"
     input_placeholder: "Saisissez ou collez une couleur, p. ex. #1e90ff"
   format:

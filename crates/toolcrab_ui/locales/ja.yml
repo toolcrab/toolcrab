@@ -277,6 +277,7 @@ settings:
     set_up_description: "「設定…」で Toolcrab をそこに追加します。"
     unsupported: "デスクトップにグローバルショートカットがありません。"
     failed: "デスクトップがキーを設定できませんでした。理由はログにあります。"
+    dismissed: "デスクトップのダイアログを閉じたため、キーは設定されていません。「キーを割り当てる」でもう一度尋ねます。"
     record: "記録"
     press_keys: "キーを押してください…"
     clear: "消去"
@@ -304,6 +305,27 @@ settings:
     processes: "プロセス"
     homebrew: "Homebrew"
     about: "情報"
+  permissions:
+    title: "許可"
+    description: "オンの機能がシステムに求めるもの。"
+    none: "オンの機能に必要な許可はありません。"
+    accessibility:
+      macos: "アクセシビリティ"
+      others: "ペースト"
+    accessibility_why:
+      macos: "代わりにペーストし、アクティブなアプリでカーソル位置を見つけます。"
+      others: "アクティブなアプリで代わりに%{cmd}Vを押します。"
+    microphone: "マイク"
+    microphone_why: "音声入力があなたの声を録音します。"
+    launch_at_login: "ログイン時に起動"
+    allowed: "許可済み"
+    allow: "許可"
+    open_settings:
+      macos: "システム設定を開く"
+      others: "%{settings_app}を開く"
+    turn_on: "オンにする"
+    open_login_items: "ログイン項目を開く"
+    accessibility_stale_entry: "リストですでにオンになっていますか？そこで「−」でToolcrabを削除してから、もう一度「許可」を押してください。"
   general:
     hotkey_none: "なし"
     hotkey_description: "どのアプリからでもToolcrabのパネルを開閉します（アイコンのクリックと同じ）。"
@@ -324,6 +346,7 @@ settings:
     launch_at_login:
       off_in_startup_apps: "タスク マネージャー → スタートアップ アプリでオフになっています。ログイン時に再び起動するには、そこで Toolcrab をオンにしてください。"
       off_in_desktop_tool: "デスクトップのスタートアップ アプリの設定でオフになっています。ログイン時に再び起動するには、そこで Toolcrab をオンにしてください。"
+      off_in_login_items: "「システム設定」→「一般」→「ログイン項目」でオフになっています。ログイン時にまた起動するには、そこでToolcrabをオンにしてください。"
       failed: "ログイン時に Toolcrab をバックグラウンドで起動します。変更できませんでした: %{error}"
     language:
       description: "Toolcrabのウインドウの言語です。「システム」を選ぶと、%{os}の言語リストのうちToolcrabが対応している最初の言語を使います。"
@@ -773,6 +796,10 @@ popover:
     open_in_window: "ウインドウで開く"
 
 attention:
+  microphone:
+    missing: "マイクへのアクセスがオフです（音声入力）"
+  launch_at_login:
+    blocked: "ログイン時の起動がシステムでオフになっています"
   quick:
     title: "要確認"
   button:
@@ -1067,6 +1094,7 @@ color:
     title: "カラーピッカー"
     pick: "色を取得"
     pick_tooltip: "画面上の任意の場所から色を取得（Escでキャンセル）"
+    pick_failed: "色を取得できませんでした: %{reason}"
     no_colour: "まだ色がありません"
     input_placeholder: "色を入力またはペースト（例：#1e90ff）"
   format:

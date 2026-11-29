@@ -37,21 +37,7 @@ pub(crate) fn pick_color(on_done: crate::OnColorPicked) -> anyhow::Result<()> {
         .spawn(move || {
             let answer =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| zbus::block_on(ask())));
-            let colour = match answer {
-                Ok(Ok(colour)) => colour,
-                Ok(Err(error)) => {
-                    eprintln!("toolcrab: the colour picker failed: {error:#}");
-                    None
-                }
-                Err(panic) => {
-                    eprintln!(
-                        "toolcrab: the colour picker stopped: {}",
-                        super::portal::panic_text(panic.as_ref())
-                    );
-                    None
-                }
-            };
-            on_done(colour);
+            on_done(crate::pick_outcome(answer));
         })?;
     Ok(())
 }

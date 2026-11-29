@@ -17,7 +17,9 @@ use ashpd::desktop::global_shortcuts::{
 use ashpd::desktop::{CreateSessionOptions, Session};
 
 use super::shortcuts::{self, Failure, HotkeySetup, PortalSeen};
-use crate::{HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support};
+use crate::{
+    HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support, panic_text,
+};
 
 pub(super) const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 pub(super) const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -296,15 +298,22 @@ fn serve(
     shared: &Arc<Shared>,
     asked: &mpsc::Receiver<Ask>,
 ) {
-    let Some((connection, portal)) = connected(app_id, shared, asked) else {
-        return;
-    };
     let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
-    if let Err(error) = listen(&connection, ids, shared.clone()) {
+    let (connection, portal) = loop {
+        let Some((connection, portal)) = connected(app_id, shared, asked) else {
+            return;
+        };
+        let Err(error) = listen(&connection, ids.clone(), shared.clone()) else {
+            break (connection, portal);
+        };
         let state = HotkeysState::Failed(format!("cannot read the portal's signals: {error}"));
         shared.change(|status| status.state = state);
-        return;
-    }
+        let _ = zbus::block_on(connection.close());
+        if !asked_to_bind(asked) {
+            return;
+        }
+        shared.change(|status| status.state = HotkeysState::Pending);
+    };
     *shared
         .setup
         .lock()
@@ -364,15 +373,22 @@ fn connected(
             Ok(connected) => return Some(connected),
             Err(state) => shared.change(|status| status.state = state),
         }
-        loop {
-            match asked.recv() {
-                Ok(Ask::Bind) => break,
-                Ok(Ask::Configure) => {}
-                Err(_) => return None,
-            }
+        if !asked_to_bind(asked) {
+            return None;
         }
         asked_again = true;
         shared.change(|status| status.state = HotkeysState::Pending);
+    }
+}
+
+/// Waits for the next `Ask::Bind`, skipping the rest; `false` once the handle is gone.
+fn asked_to_bind(asked: &mpsc::Receiver<Ask>) -> bool {
+    loop {
+        match asked.recv() {
+            Ok(Ask::Bind) => return true,
+            Ok(Ask::Configure) => {}
+            Err(_) => return false,
+        }
     }
 }
 
@@ -382,15 +398,6 @@ fn setup_for(version: u32, app_id: &str) -> Option<HotkeySetup> {
     shortcuts::hotkey_setup(version, &session.desktop, app_id, |program| {
         super::programs::find(&[program]).is_some()
     })
-}
-
-/// What a panic said, for the log.
-pub(super) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a panic".into())
 }
 
 /// A new connection registered under `app_id` with the GlobalShortcuts portal on it.
@@ -525,28 +532,5 @@ fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) {
             shared.change(|status| status.bindings = shortcuts::merged(&status.bindings, &named));
         }
         _ => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_panic_is_logged_with_its_message() {
-        let caught = |run: fn()| std::panic::catch_unwind(run).unwrap_err();
-        assert_eq!(
-            panic_text(caught(|| panic!("left != right")).as_ref()),
-            "left != right"
-        );
-        assert_eq!(
-            panic_text(caught(|| panic!("{} != {}", 1, 2)).as_ref()),
-            "1 != 2",
-            "a formatted message"
-        );
-        assert_eq!(
-            panic_text(caught(|| std::panic::panic_any(7_u8)).as_ref()),
-            "a panic"
-        );
     }
 }

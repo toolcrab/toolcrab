@@ -186,6 +186,12 @@ pub trait AudioSource: Send {
     /// default now; a later change of the default needs a new one. Dropping it stops the
     /// recording. Same threading rules as `start_tap`.
     fn start_level(&self, side: AudioSide) -> Result<Box<dyn VolumeTap>, TapError>;
+
+    /// The microphone permission (`crate::microphone`), read again to tell when a refused
+    /// microphone level may start.
+    fn microphone(&self) -> crate::Permission {
+        crate::microphone()
+    }
 }
 
 /// A running volume tap. Dropping it stops the tap.

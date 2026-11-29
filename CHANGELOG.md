@@ -7,6 +7,52 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-29
+
+### Added
+
+- A Permissions group at the end of the General page lists every permission the features
+  you turned on need, start at login among them, each as allowed or with the button that
+  asks for it. The island warns about a missing microphone too, not only about
+  Accessibility.
+- `toolcrab doctor` lists the microphone and start at login under "Permissions", next to
+  Accessibility, each only where the system asks for it. On Windows the microphone reads
+  as allowed there and in the Permissions group while Privacy & security allows it.
+
+### Fixed
+
+- On macOS, "Allow" for the microphone opens System Settings at Microphone when its prompt
+  was already shown, instead of doing nothing.
+- On macOS, when "Allow" opened the Accessibility pane and access is still missing, the
+  Accessibility rows say what to do when Toolcrab already reads as on there (an older
+  build's entry after an update): remove it with "−", then press Allow again.
+- A permission you grant in the system's prompt or settings shows in Toolcrab within a
+  second, on the settings pages, the media buttons and the island too, not only in the
+  dictation's setup.
+- On Windows, a microphone turned off in Privacy & security shows in the dictation's setup
+  as blocked, with a button to that page, instead of only an error when the recording fails.
+  A switch that reads off no longer stops a dictation by itself: the dictation starts, and
+  only when the microphone really does not open does it say the microphone is blocked
+  instead of the raw error.
+- On macOS, a second press of the dictation hotkey while the microphone prompt is still on
+  screen no longer opens System Settings over it. A settings pane opens only when you click
+  a permission's button.
+- The sound panel's microphone and system-audio notices go away within a second of your
+  allowing it in the system's settings, while the panel stays open.
+- Allowing one permission no longer stops Toolcrab from noticing that you allowed another.
+- Start at login switched off in System Settings → General → Login Items (or Windows'
+  Startup apps, or the desktop's startup apps) no longer looks on in Toolcrab: the row says
+  where it is off, the island warns, and a button turns it back on (Windows, Linux) or opens
+  that page (macOS). This shows within a few seconds while Toolcrab runs, not only after a
+  restart, and a start-at-login entry deleted while the setting is on is written again.
+- On Linux, a hotkey row whose desktop dialog you closed says so instead of only "None",
+  and a row where the desktop failed to set up the keys offers "Assign keys" to try again.
+- A colour pick that the desktop refused (Linux) or that could not start its loupe
+  (Windows) shows a notice saying why, instead of ending silently as if you had pressed
+  Esc. A pick you cancel stays silent.
+- On Linux, the previous AppImage no longer keeps running in the background after
+  "Restart to update" finished an update.
+
 ## [0.1.1] - 2026-11-29
 
 ### Fixed

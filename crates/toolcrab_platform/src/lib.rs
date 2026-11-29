@@ -69,7 +69,9 @@ pub use launch::no_console_window;
 pub use launch::{
     ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap, spawn_detached,
 };
-pub use login_item::{LoginAction, LoginCommand, LoginEntry, LoginItem, login_action};
+pub use login_item::{
+    LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
+};
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program};
 pub use process::{ForceNeeded, Pid, StopMode, app_label, listen_address, walk_to_app};
@@ -629,14 +631,24 @@ pub fn media_keys_need_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Asks the system to show its prompt for `accessibility`: on macOS the Accessibility prompt,
-/// plus System Settings at the Accessibility pane while access is still not granted; on Linux
-/// the portal's dialog, shown from the paste thread, after which `prepare_paste`'s callback
-/// runs if it was granted. Call only on an explicit user action; never blocks. Returns whether
-/// access is granted now.
+/// Asks the system for `accessibility`: on macOS its prompt, and the Accessibility pane while
+/// access is still not granted (`request_with`); on Linux the portal's dialog, shown from the
+/// paste thread, after which `prepare_paste`'s callback runs if it was granted. Call only on an
+/// explicit user action; never blocks. Returns whether access is granted now.
 pub fn request_accessibility() -> bool {
+    // Whether the prompt showed cannot be read: macOS shows it once per app entry.
     #[cfg(target_os = "macos")]
-    return request_accessibility_with(macos::request_accessibility, open_url);
+    return request_with(
+        ACCESSIBILITY_SETTINGS_URL,
+        || {
+            if macos::request_accessibility() {
+                Answer::Granted
+            } else {
+                Answer::NoPrompt
+            }
+        },
+        open_url,
+    );
 
     #[cfg(target_os = "linux")]
     return linux::paste::request();
@@ -645,41 +657,97 @@ pub fn request_accessibility() -> bool {
     false
 }
 
-/// Runs `request` (the system's prompt; returns whether access is granted) and, while access is
-/// still not granted, opens the Accessibility pane with `open`. macOS shows its prompt only once
-/// per app entry, so without the pane a later request shows nothing.
-#[cfg(any(target_os = "macos", test))]
-fn request_accessibility_with(
-    request: impl FnOnce() -> bool,
-    open: impl FnOnce(&str) -> Result<()>,
-) -> bool {
-    let granted = request();
-    if !granted && let Err(error) = open(ACCESSIBILITY_SETTINGS_URL) {
-        eprintln!("toolcrab: cannot open the Accessibility settings: {error:#}");
-    }
-    granted
-}
-
-/// Whether this app may record from the microphone: Microphone in Privacy & Security on macOS.
-/// Windows and Linux ask nothing (`NotNeeded`); a microphone the system's privacy settings
-/// block shows up as an error of the input stream. Cheap enough to call on every redraw.
-pub fn microphone() -> Permission {
+/// The microphone permission a recording must have before it opens the microphone: `microphone`
+/// on macOS, where the system answers for itself; elsewhere `NotNeeded`, since Windows' privacy
+/// switches may not gate a desktop app and are read only to explain a stream that did not open.
+pub fn microphone_gate() -> Permission {
     #[cfg(target_os = "macos")]
-    return macos::microphone();
+    return microphone();
 
     #[cfg(not(target_os = "macos"))]
     Permission::NotNeeded
 }
 
-/// Asks the system to show its microphone prompt (macOS, once per process and only while the
-/// user has not answered); the answer is read by a later `microphone`. Call only on an explicit
-/// user action; never blocks. Returns whether access is granted now; where `microphone` is
-/// `NotNeeded` nothing is asked and it returns true.
-pub fn request_microphone() -> bool {
+/// Shows the system's microphone prompt where it can (macOS, while not answered) and never a
+/// settings pane: for a start that did not come from a click on a permission control, such as
+/// the dictation hotkey. Returns whether access is granted now.
+pub fn prompt_microphone() -> bool {
     #[cfg(target_os = "macos")]
-    return macos::request_microphone();
+    return macos::request_microphone() == Answer::Granted;
 
     #[cfg(not(target_os = "macos"))]
+    !microphone().is_missing()
+}
+
+/// What the system did when a permission was asked for.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+// Windows shows no prompt, so it never answers `Prompted`.
+#[cfg_attr(all(target_os = "windows", not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Granted,
+    /// Its prompt shows now; the answer is read later.
+    Prompted,
+    /// Not granted and no prompt shows: denied, restricted, the prompt already used, or a
+    /// system that does not say.
+    NoPrompt,
+}
+
+/// The one rule of a permission request: runs `request`, and when it is not granted and no
+/// prompt shows, opens `pane` (that permission's settings) with `open`, so a request always
+/// leads somewhere. Returns whether access is granted now.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn request_with(
+    pane: &str,
+    request: impl FnOnce() -> Answer,
+    open: impl FnOnce(&str) -> Result<()>,
+) -> bool {
+    let answer = request();
+    if answer == Answer::NoPrompt
+        && let Err(error) = open(pane)
+    {
+        eprintln!("toolcrab: cannot open the settings at {pane}: {error:#}");
+    }
+    answer == Answer::Granted
+}
+
+/// Whether this app may record from the microphone: Microphone in Privacy & Security on macOS;
+/// on Windows `Missing` only while a microphone switch in Privacy & security is off, else
+/// `NotNeeded` (Windows asks nothing). Linux asks nothing. Cheap enough to call on every redraw.
+pub fn microphone() -> Permission {
+    #[cfg(target_os = "macos")]
+    return macos::microphone();
+
+    #[cfg(target_os = "windows")]
+    return windows::settings::microphone(&windows::audio::microphone_consent());
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    Permission::NotNeeded
+}
+
+/// Asks the system for the microphone (`request_with`): on macOS its prompt (once per process
+/// and only while the user has not answered), else the Microphone pane; on Windows the
+/// microphone privacy page while a switch is off. The answer to a prompt is read by a later
+/// `microphone`. Call only on an explicit user action; never blocks. Returns whether access is
+/// granted now; where `microphone` is not missing it opens nothing and returns true.
+pub fn request_microphone() -> bool {
+    #[cfg(target_os = "macos")]
+    return request_with(MICROPHONE_SETTINGS_URL, macos::request_microphone, open_url);
+
+    #[cfg(target_os = "windows")]
+    return request_with(
+        windows::settings::MICROPHONE_PAGE,
+        || {
+            if microphone().is_missing() {
+                Answer::NoPrompt
+            } else {
+                Answer::Granted
+            }
+        },
+        open_url,
+    );
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     true
 }
 
@@ -1498,9 +1566,37 @@ pub fn play_system_sound(name: &str) -> bool {
     }
 }
 
-/// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, or `None`
-/// when the user cancelled (Esc) or the picker failed after it started.
-pub type OnColorPicked = Box<dyn FnOnce(Option<[f64; 3]>) + Send>;
+/// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, `None` when
+/// the user cancelled (Esc or the desktop's dialog), or why the picker failed after it started
+/// (a portal that refused or broke, a hook that could not be set).
+pub type OnColorPicked = Box<dyn FnOnce(Result<Option<[f64; 3]>, String>) + Send>;
+
+/// A picker thread's run as `OnColorPicked` takes it: an error or a panic becomes the reason,
+/// which is also logged.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn pick_outcome(
+    run: std::thread::Result<Result<Option<[f64; 3]>>>,
+) -> std::result::Result<Option<[f64; 3]>, String> {
+    let outcome = match run {
+        Ok(Ok(colour)) => Ok(colour),
+        Ok(Err(error)) => Err(format!("{error:#}")),
+        Err(panic) => Err(panic_text(panic.as_ref())),
+    };
+    if let Err(reason) = &outcome {
+        eprintln!("toolcrab: the colour picker failed: {reason}");
+    }
+    outcome
+}
+
+/// What a panic said, for the log.
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".into())
+}
 
 /// Shows the system colour loupe (it needs no screen-recording permission). Returns at once;
 /// `on_done` runs once when the user clicked or cancelled: on macOS on the main thread, on
@@ -1686,6 +1782,42 @@ pub fn launch_at_login(wanted: &LoginCommand) -> Result<LoginItem> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let entry = None;
     Ok(LoginItem::of(entry.as_ref(), wanted))
+}
+
+/// Asks for the login entry of `command` back after the system's own switch turned it off
+/// (`LoginItem::OffBySystem`). Where Toolcrab may switch it on (Windows, Linux) the entry is
+/// written afresh, which drops the switch's record; where only the user may (macOS), or a
+/// rewrite leaves it off, its switch's page opens (`request_with`). Call only on an explicit
+/// user action. Returns whether it is on now.
+pub fn request_launch_at_login(command: &LoginCommand) -> bool {
+    let on = |item: Result<LoginItem>| matches!(item, Ok(LoginItem::On { .. }));
+    #[cfg(not(target_os = "macos"))]
+    let rewrite = || -> Result<LoginItem> {
+        set_launch_at_login(false, command)?;
+        set_launch_at_login(true, command)?;
+        launch_at_login(command)
+    };
+    #[cfg(target_os = "macos")]
+    let rewrite = || launch_at_login(command);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(page) = login_item::SYSTEM_SWITCH.and_then(login_item::SystemSwitch::page) {
+        return request_with(
+            page,
+            || {
+                if on(rewrite()) {
+                    Answer::Granted
+                } else {
+                    Answer::NoPrompt
+                }
+            },
+            open_url,
+        );
+    }
+    let item = rewrite();
+    if let Err(error) = &item {
+        eprintln!("toolcrab: launch at login: {error:#}");
+    }
+    on(item)
 }
 
 /// Writes the entry that starts `command` at login (`enabled`), or removes it. It takes effect
@@ -1901,12 +2033,53 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// What `request_accessibility_with` does when the request answers `granted` and opening a
-    /// pane fails when `open_fails`: its answer and the URLs it tried to open.
-    fn accessibility_request(granted: bool, open_fails: bool) -> (bool, Vec<String>) {
+    #[test]
+    fn a_panic_is_logged_with_its_message() {
+        let caught = |run: fn()| std::panic::catch_unwind(run).unwrap_err();
+        assert_eq!(
+            panic_text(caught(|| panic!("left != right")).as_ref()),
+            "left != right"
+        );
+        assert_eq!(
+            panic_text(caught(|| panic!("{} != {}", 1, 2)).as_ref()),
+            "1 != 2",
+            "a formatted message"
+        );
+        assert_eq!(
+            panic_text(caught(|| std::panic::panic_any(7_u8)).as_ref()),
+            "a panic"
+        );
+    }
+
+    #[test]
+    fn a_pick_ends_with_its_colour_a_cancel_or_why_it_failed() {
+        assert_eq!(
+            pick_outcome(Ok(Ok(Some([0.0, 0.5, 1.0])))),
+            Ok(Some([0.0, 0.5, 1.0]))
+        );
+        assert_eq!(
+            pick_outcome(Ok(Ok(None))),
+            Ok(None),
+            "a cancel is no failure"
+        );
+        let failed = Err(anyhow::anyhow!("denied").context("the portal refused"));
+        assert_eq!(
+            pick_outcome(Ok(failed)),
+            Err("the portal refused: denied".into()),
+            "with its causes"
+        );
+        let panicked =
+            std::panic::catch_unwind(|| -> Result<Option<[f64; 3]>> { panic!("the loupe broke") });
+        assert_eq!(pick_outcome(panicked), Err("the loupe broke".into()));
+    }
+
+    /// What `request_with` does for `pane` when the system answers `answer` and opening a pane
+    /// fails when `open_fails`: whether it reports access granted, and the URLs it tried.
+    fn request(pane: &str, answer: Answer, open_fails: bool) -> (bool, Vec<String>) {
         let mut opened = Vec::new();
-        let answer = request_accessibility_with(
-            || granted,
+        let granted = request_with(
+            pane,
+            || answer,
             |url| {
                 opened.push(url.to_owned());
                 if open_fails {
@@ -1915,34 +2088,63 @@ mod tests {
                 Ok(())
             },
         );
-        (answer, opened)
+        (granted, opened)
+    }
+
+    const PANES: [&str; 3] = [
+        ACCESSIBILITY_SETTINGS_URL,
+        MICROPHONE_SETTINGS_URL,
+        windows::settings::MICROPHONE_PAGE,
+    ];
+
+    #[test]
+    fn a_granted_request_opens_nothing() {
+        for pane in PANES {
+            assert_eq!(request(pane, Answer::Granted, false), (true, vec![]));
+            assert_eq!(request(pane, Answer::Granted, true), (true, vec![]));
+        }
     }
 
     #[test]
-    fn a_granted_accessibility_request_opens_nothing() {
-        assert_eq!(accessibility_request(true, false), (true, vec![]));
-        assert_eq!(accessibility_request(true, true), (true, vec![]));
+    fn a_request_whose_prompt_shows_opens_nothing_and_waits_for_the_answer() {
+        for pane in PANES {
+            assert_eq!(request(pane, Answer::Prompted, false), (false, vec![]));
+        }
     }
 
     #[test]
-    fn an_accessibility_request_still_not_granted_opens_its_pane_once() {
-        assert_eq!(
-            accessibility_request(false, false),
-            (false, vec![ACCESSIBILITY_SETTINGS_URL.to_owned()])
-        );
-        assert_eq!(
-            ACCESSIBILITY_SETTINGS_URL.replace("Accessibility", "Microphone"),
-            MICROPHONE_SETTINGS_URL,
-            "the Accessibility pane of the same Privacy & Security settings"
-        );
+    fn a_request_without_a_prompt_opens_its_own_pane_once() {
+        for pane in PANES {
+            assert_eq!(
+                request(pane, Answer::NoPrompt, false),
+                (false, vec![pane.to_owned()])
+            );
+        }
     }
 
     #[test]
-    fn a_pane_that_cannot_open_still_reports_accessibility_not_granted() {
-        assert_eq!(
-            accessibility_request(false, true),
-            (false, vec![ACCESSIBILITY_SETTINGS_URL.to_owned()])
-        );
+    fn a_pane_that_cannot_open_still_reports_access_not_granted() {
+        for pane in PANES {
+            assert_eq!(
+                request(pane, Answer::NoPrompt, true),
+                (false, vec![pane.to_owned()])
+            );
+        }
+    }
+
+    #[test]
+    fn each_macos_permission_has_its_own_privacy_pane() {
+        let panes = [
+            (ACCESSIBILITY_SETTINGS_URL, "Privacy_Accessibility"),
+            (MICROPHONE_SETTINGS_URL, "Privacy_Microphone"),
+            (AUDIO_CAPTURE_SETTINGS_URL, "Privacy_AudioCapture"),
+        ];
+        for (url, anchor) in panes {
+            assert_eq!(
+                url,
+                format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
+            );
+        }
     }
 
     fn menu() -> Vec<TrayMenuItem> {

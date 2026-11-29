@@ -76,7 +76,7 @@ pub(crate) fn prepare(app_id: &str, on_change: Box<dyn Fn() + Send>) {
             if let Err(panic) = served {
                 eprintln!(
                     "toolcrab: the paste thread stopped: {}",
-                    super::portal::panic_text(panic.as_ref())
+                    crate::panic_text(panic.as_ref())
                 );
             }
         });

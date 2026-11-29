@@ -1,16 +1,22 @@
 //! Launch at login: `[general] launch_at_login` (on by default) and the OS's entry kept in step
-//! with it at each GUI start and each change. The entry starts this program with
+//! with it at each GUI start, each change and every few seconds while the app runs. The entry starts this program with
 //! `cli::BACKGROUND`, so a login start shows the tray icon and no window. An entry the system
-//! switched off stays off while the setting is on; the General page's row says so.
+//! switched off stays off while the setting is on; the General page's row says so, and the
+//! Permissions list (`permissions::Need::LaunchAtLogin`) asks for it back.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use gpui::App;
 use serde_json::json;
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::login_item::{SYSTEM_SWITCH, SystemSwitch};
-use toolcrab_platform::{Capability, LoginAction, LoginCommand, LoginItem, login_action};
+use toolcrab_platform::{
+    Capability, LoginAction, LoginCommand, LoginItem, Permission, login_action,
+    login_recheck_action,
+};
 use toolcrab_ui::settings_page::Text;
 use toolcrab_ui::{key, t};
 
@@ -68,17 +74,93 @@ pub fn apply(cx: &mut App) {
     if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
         return;
     }
+    let wanted = wanted(settings::get(cx));
+    WANTED.store(if wanted { ON } else { OFF }, Ordering::SeqCst);
+    let _one_at_a_time = RECONCILE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let status = reconcile(
-        wanted(settings::get(cx)),
+        wanted,
         LoginCommand::this_program(&[crate::cli::BACKGROUND]),
         toolcrab_platform::launch_at_login,
         toolcrab_platform::set_launch_at_login,
     );
+    keep(&STATUS, status);
+    cx.refresh_windows();
+}
+
+/// The setting as `apply` last saw it: `UNSET` until then, so `watch` only reads an entry the
+/// start left alone (`apply_at_start`).
+static WANTED: AtomicU8 = AtomicU8::new(UNSET);
+const UNSET: u8 = 0;
+const OFF: u8 = 1;
+const ON: u8 = 2;
+/// Held around a reconcile, so a `watch` round never undoes a change `apply` just made.
+static RECONCILE: Mutex<()> = Mutex::new(());
+/// How often `watch` reads the entry again.
+const RECHECK: Duration = Duration::from_secs(2);
+
+/// Reads the entry again each `RECHECK` while the app runs, off the UI thread, since the system's
+/// switch tells the app nothing; writes a wanted entry that went missing
+/// (`login_recheck_action`), and redraws when the result changes. The warnings and the Permissions
+/// group read the result through `permission`.
+pub fn watch(cx: &mut App) {
+    if !toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(RECHECK).await;
+            let changed = cx
+                .background_executor()
+                .spawn(async {
+                    let _one_at_a_time = RECONCILE
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    let status = refresh(
+                        WANTED.load(Ordering::SeqCst),
+                        LoginCommand::this_program(&[crate::cli::BACKGROUND]),
+                        toolcrab_platform::launch_at_login,
+                        toolcrab_platform::set_launch_at_login,
+                    );
+                    keep(&STATUS, status)
+                })
+                .await;
+            if changed {
+                cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    })
+    .detach();
+}
+
+/// The status of one `watch` round for `wanted` (`WANTED`): a reconcile by
+/// `login_recheck_action`, or only a read while it is `UNSET`.
+fn refresh(
+    wanted: u8,
+    command: anyhow::Result<LoginCommand>,
+    read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
+    set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
+) -> Status {
+    if wanted != UNSET {
+        return reconcile_by(login_recheck_action, wanted == ON, command, read, set);
+    }
+    command
+        .and_then(|command| read(&command))
+        .map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item)
+}
+
+/// Puts `status` into `slot`; returns whether it changed. A new failure is logged once.
+fn keep(slot: &Mutex<Option<Status>>, status: Status) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
+    if slot.as_ref() == Some(&status) {
+        return false;
+    }
     if let Status::Failed(error) = &status {
         eprintln!("toolcrab: launch at login: {error}");
     }
-    *STATUS.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(status);
-    cx.refresh_windows();
+    *slot = Some(status);
+    true
 }
 
 /// Reads the entry with `read` for `command`, changes it with `set` when `wanted` asks, and says
@@ -89,10 +171,21 @@ fn reconcile(
     read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
     set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
 ) -> Status {
+    reconcile_by(login_action, wanted, command, read, set)
+}
+
+/// `reconcile` with the rule `action` (`login_action`, `login_recheck_action`).
+fn reconcile_by(
+    action: fn(bool, LoginItem) -> LoginAction,
+    wanted: bool,
+    command: anyhow::Result<LoginCommand>,
+    read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
+    set: impl Fn(bool, &LoginCommand) -> anyhow::Result<()>,
+) -> Status {
     let run = || -> anyhow::Result<LoginItem> {
         let command = command?;
         let item = read(&command)?;
-        match login_action(wanted, item) {
+        match action(wanted, item) {
             LoginAction::Nothing => Ok(item),
             LoginAction::Write => {
                 set(true, &command)?;
@@ -105,6 +198,62 @@ fn reconcile(
         }
     };
     run().map_or_else(|error| Status::Failed(format!("{error:#}")), Status::Item)
+}
+
+/// The entry as a permission, from the last reconcile or `recheck`: `Granted` while it runs at
+/// login, `Missing` while the system's own switch keeps it off (`can_request` where Toolcrab may
+/// switch it back on), else `NotNeeded` (off as set, or a failure the row says).
+pub fn permission() -> Permission {
+    let status = STATUS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    permission_of(status.as_ref(), CAN_SWITCH_ON)
+}
+
+/// Toolcrab may switch an entry the system switched off back on (not on macOS).
+const CAN_SWITCH_ON: bool = cfg!(not(target_os = "macos"));
+
+/// `item` (`None`: it could not be read) as a permission, as `permission` reads it in the app.
+pub fn item_permission(item: Option<LoginItem>) -> Permission {
+    permission_of(item.map(Status::Item).as_ref(), CAN_SWITCH_ON)
+}
+
+fn permission_of(status: Option<&Status>, can_switch_on: bool) -> Permission {
+    match status {
+        Some(Status::Item(LoginItem::On { .. })) => Permission::Granted,
+        Some(Status::Item(LoginItem::OffBySystem)) => Permission::Missing {
+            can_request: can_switch_on,
+        },
+        _ => Permission::NotNeeded,
+    }
+}
+
+/// Reads the entry again (nothing is written) and keeps it for the row; the watch after a
+/// request reads it with this.
+pub fn recheck() -> Permission {
+    if toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
+        let status = refresh(
+            UNSET,
+            LoginCommand::this_program(&[crate::cli::BACKGROUND]),
+            toolcrab_platform::launch_at_login,
+            |_, _| unreachable!("a read only"),
+        );
+        keep(&STATUS, status);
+    }
+    permission()
+}
+
+/// Asks for the entry the system switched off back (`request_launch_at_login`): written afresh
+/// where Toolcrab may, else the system's page of the switch. Returns whether it is on now.
+pub fn request() -> bool {
+    match LoginCommand::this_program(&[crate::cli::BACKGROUND]) {
+        Ok(command) => toolcrab_platform::request_launch_at_login(&command),
+        Err(error) => {
+            eprintln!("toolcrab: launch at login: {error:#}");
+            false
+        }
+    }
 }
 
 /// The row's description: what the setting does, or why the entry is not as it says.
@@ -120,6 +269,9 @@ fn describe(status: Option<&Status>, switch: Option<SystemSwitch>) -> Text {
     match (status, switch) {
         (Some(Status::Failed(error)), _) => {
             Text::Plain(t!("settings.general.launch_at_login.failed", error = error))
+        }
+        (Some(Status::Item(LoginItem::OffBySystem)), Some(SystemSwitch::LoginItems)) => {
+            Text::Key(key!("settings.general.launch_at_login.off_in_login_items"))
         }
         (Some(Status::Item(LoginItem::OffBySystem)), Some(SystemSwitch::StartupApps)) => {
             Text::Key(key!("settings.general.launch_at_login.off_in_startup_apps"))
@@ -319,7 +471,170 @@ mod tests {
                 .text()
                 .contains("startup apps")
         );
+        assert!(
+            describe(Some(&off), Some(SystemSwitch::LoginItems))
+                .text()
+                .contains("Login Items")
+        );
         let failed = describe(Some(&Status::Failed("denied".into())), None).text();
         assert!(failed.ends_with("denied"), "{failed}");
+    }
+
+    #[test]
+    fn the_entry_reads_as_a_permission_only_while_the_system_keeps_it_off() {
+        let off = Status::Item(LoginItem::OffBySystem);
+        assert_eq!(
+            permission_of(Some(&off), false),
+            Permission::Missing { can_request: false },
+            "macOS: only the user switches it back on"
+        );
+        assert_eq!(
+            permission_of(Some(&off), true),
+            Permission::Missing { can_request: true },
+            "rewritten where Toolcrab may"
+        );
+        for stale in [false, true] {
+            assert_eq!(
+                permission_of(Some(&Status::Item(LoginItem::On { stale })), true),
+                Permission::Granted
+            );
+        }
+        for not_asked in [
+            None,
+            Some(Status::Item(LoginItem::Off)),
+            Some(Status::Failed("denied".into())),
+        ] {
+            assert_eq!(
+                permission_of(not_asked.as_ref(), true),
+                Permission::NotNeeded,
+                "turned off in Toolcrab, or a failure the row says: {not_asked:?}"
+            );
+        }
+    }
+
+    /// The warnings for the entry as `slot` holds it, with the setting on.
+    fn warnings(slot: &Mutex<Option<Status>>) -> Vec<&'static str> {
+        let state = permission_of(slot.lock().unwrap().as_ref(), true);
+        let entry = crate::permissions::Entry {
+            need: crate::permissions::Need::LaunchAtLogin,
+            state,
+            needed: true,
+        };
+        crate::attention::permission_items(&[entry])
+            .iter()
+            .map(|item| item.id)
+            .collect()
+    }
+
+    #[test]
+    fn a_refresh_that_reads_another_state_changes_the_warnings() {
+        let slot = Mutex::new(None);
+        assert!(warnings(&slot).is_empty(), "nothing read yet");
+        let on = Status::Item(LoginItem::On { stale: false });
+        let off = Status::Item(LoginItem::OffBySystem);
+        assert!(keep(&slot, on.clone()));
+        assert!(warnings(&slot).is_empty());
+        assert!(!keep(&slot, on.clone()), "the same state: no redraw");
+        assert!(keep(&slot, off.clone()), "switched off in the system");
+        assert_eq!(warnings(&slot), ["launch_at_login.blocked"]);
+        assert!(!keep(&slot, off));
+        assert!(keep(&slot, on), "switched back on");
+        assert!(warnings(&slot).is_empty());
+        assert!(keep(&slot, Status::Failed("denied".into())));
+        assert!(warnings(&slot).is_empty(), "a failure the row says");
+    }
+
+    /// One `watch` round for the setting `wanted` against an entry that starts as `item`.
+    fn round(wanted: u8, item: LoginItem) -> (Status, Vec<bool>) {
+        let state = RefCell::new(item);
+        let sets = RefCell::new(Vec::new());
+        let status = refresh(
+            wanted,
+            LoginCommand::this_program(&[crate::cli::BACKGROUND]),
+            |_| Ok(*state.borrow()),
+            |enabled, _| {
+                sets.borrow_mut().push(enabled);
+                *state.borrow_mut() = if enabled {
+                    LoginItem::On { stale: false }
+                } else {
+                    LoginItem::Off
+                };
+                Ok(())
+            },
+        );
+        (status, sets.into_inner())
+    }
+
+    #[test]
+    fn a_round_writes_only_a_wanted_entry_that_went_missing() {
+        let on = LoginItem::On { stale: false };
+        assert_eq!(round(ON, LoginItem::Off), (Status::Item(on), vec![true]));
+        assert_eq!(
+            round(ON, LoginItem::OffBySystem),
+            (Status::Item(LoginItem::OffBySystem), vec![])
+        );
+        assert_eq!(round(ON, on), (Status::Item(on), vec![]));
+        let stale = LoginItem::On { stale: true };
+        assert_eq!(
+            round(ON, stale),
+            (Status::Item(stale), vec![]),
+            "another copy's path: left for the start, never fought over"
+        );
+        for item in [on, stale, LoginItem::OffBySystem, LoginItem::Off] {
+            assert_eq!(
+                round(OFF, item),
+                (Status::Item(item), vec![]),
+                "removed only by a change of the setting or the start: {item:?}"
+            );
+        }
+        for item in [LoginItem::Off, LoginItem::OffBySystem, on] {
+            assert_eq!(
+                round(UNSET, item),
+                (Status::Item(item), vec![]),
+                "the start left it alone (config not loaded): only read, {item:?}"
+            );
+        }
+    }
+
+    /// The three ways an autostart file reads with the setting on, after one `watch` round: a
+    /// desktop's switch keeps it off and warns, a missing file is written again. A deleted
+    /// Windows Run value reads as the missing file.
+    #[cfg(unix)]
+    #[test]
+    fn on_linux_a_switched_off_file_warns_and_a_missing_one_is_written_again() {
+        use toolcrab_platform::linux::login_item::{parse, render};
+        let command = LoginCommand::this_program(&[crate::cli::BACKGROUND]).unwrap();
+        let written = render(&command, "Toolcrab", "org.toolcrab.Toolcrab").unwrap();
+        let gnome_off = written.replace(
+            "X-GNOME-Autostart-enabled=true",
+            "X-GNOME-Autostart-enabled=false",
+        );
+        assert_ne!(gnome_off, written);
+        let hidden = format!("{written}Hidden=true\n");
+        for (file, after, writes, warns) in [
+            (Some(gnome_off), LoginItem::OffBySystem, 0, true),
+            (Some(hidden), LoginItem::OffBySystem, 0, true),
+            (None, LoginItem::On { stale: false }, 1, false),
+            (Some(written), LoginItem::On { stale: false }, 0, false),
+        ] {
+            let store = RefCell::new(file.as_deref().map(parse));
+            let count = RefCell::new(0);
+            let status = refresh(
+                ON,
+                Ok(command.clone()),
+                |wanted| Ok(LoginItem::of(store.borrow().as_ref(), wanted)),
+                |enabled, command| {
+                    assert!(enabled);
+                    *count.borrow_mut() += 1;
+                    let text = render(command, "Toolcrab", "org.toolcrab.Toolcrab")?;
+                    *store.borrow_mut() = Some(parse(&text));
+                    Ok(())
+                },
+            );
+            assert_eq!(status, Status::Item(after), "{file:?}");
+            assert_eq!(count.into_inner(), writes, "{file:?}");
+            let slot = Mutex::new(Some(status));
+            assert_eq!(!warnings(&slot).is_empty(), warns, "{file:?}");
+        }
     }
 }

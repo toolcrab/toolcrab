@@ -189,19 +189,11 @@ impl MixerSection {
         let mic = rows
             .mic
             .then(|| self.master_row(AudioSide::Input, rows, layout, cx));
-        let mic_notice = self.model.read(cx).mic_notice(rows).then(|| {
-            render_notice(
-                Notice {
-                    id: "open-microphone-privacy",
-                    text: t!("audio.microphone_permission.text"),
-                    open: t!("audio.microphone_permission.open"),
-                    open_tooltip: t!("audio.microphone_permission.open_tooltip"),
-                    setting: toolcrab_platform::SystemSetting::Microphone,
-                },
-                cx,
-            )
-            .into_any_element()
-        });
+        let mic_notice = self
+            .model
+            .read(cx)
+            .mic_notice(rows)
+            .then(|| render_notice(microphone_notice(), cx).into_any_element());
         [speakers, balance, picker, mic, mic_notice]
             .into_iter()
             .flatten()
