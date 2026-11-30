@@ -131,7 +131,7 @@ pub fn retitle(cx: &App) {
     if let Some(tray) = cx.try_global::<TrayIcon>()
         && let Err(error) = tray.tray.retitle(&this_tray_menu(cx))
     {
-        eprintln!("toolcrab: {error:#}");
+        log::warn!("tray menu: {error:#}");
     }
 }
 
@@ -164,7 +164,7 @@ pub fn start(cx: &mut App) {
                 });
                 follow_marks(cx);
             }
-            Err(error) => eprintln!("toolcrab: no tray icon: {error:#}"),
+            Err(error) => log::error!("no tray icon: {error:#}"),
         }
     }
 
@@ -251,7 +251,7 @@ fn bind_hotkeys(cx: &mut App) {
     for (id, text) in &texts {
         let duplicate = duplicates.contains(id);
         if duplicate {
-            eprintln!("toolcrab: no {id} hotkey `{text}`: another Toolcrab hotkey has it");
+            log::warn!("no {id} hotkey: another Toolcrab hotkey has it");
         }
         let problem = duplicate.then_some(toolcrab_ui::hotkeys::HotkeyProblem::Duplicate);
         toolcrab_ui::hotkeys::set_problem(cx, id, text, problem);
@@ -393,8 +393,9 @@ fn duplicates(texts: &[(&'static str, String)]) -> Vec<&'static str> {
 /// one is reported in one line and asks for none either (the desktop may still let the user
 /// pick one).
 fn request(id: &'static str, text: &str) -> HotkeyRequest {
-    let preferred = Hotkey::parse(text).unwrap_or_else(|problem| {
-        eprintln!("toolcrab: no {id} hotkey: {problem}");
+    // The parse problem quotes the setting's text, so it is not logged.
+    let preferred = Hotkey::parse(text).unwrap_or_else(|_| {
+        log::warn!("no {id} hotkey: its setting is not a key combination");
         None
     });
     HotkeyRequest {
@@ -422,7 +423,7 @@ fn report(
     cx: &mut App,
 ) {
     for line in new_problems(previous, status, texts) {
-        eprintln!("toolcrab: {line}");
+        log::warn!("{line}");
     }
     for (id, text) in texts {
         if let HotkeyBinding::Failed { taken: true, .. } = status.binding(id) {
@@ -445,12 +446,12 @@ fn new_problems(
     {
         lines.push(format!("no hotkeys: {problem}"));
     }
-    for (id, text) in texts {
+    for (id, _) in texts {
         let binding = status.binding(id);
         if let HotkeyBinding::Failed { message, .. } = binding
             && previous.map(|previous| previous.binding(id)) != Some(binding)
         {
-            lines.push(format!("no {id} hotkey `{text}`: {message}"));
+            lines.push(format!("no {id} hotkey: {message}"));
         }
     }
     lines
@@ -951,15 +952,12 @@ mod tests {
         assert_eq!(new_problems(Some(&pending), &cancelled, &texts).len(), 1);
 
         let taken = status(HotkeysState::Ready, failed("held"));
-        assert_eq!(
-            new_problems(None, &taken, &texts),
-            ["no open hotkey `cmd+t`: held"]
-        );
+        assert_eq!(new_problems(None, &taken, &texts), ["no open hotkey: held"]);
         assert!(new_problems(Some(&taken), &taken, &texts).is_empty());
         let retaken = status(HotkeysState::Ready, failed("held again"));
         assert_eq!(
             new_problems(Some(&taken), &retaken, &texts),
-            ["no open hotkey `cmd+t`: held again"]
+            ["no open hotkey: held again"]
         );
         let ready = status(HotkeysState::Ready, HotkeyBinding::Active { shown: None });
         assert!(new_problems(Some(&taken), &ready, &texts).is_empty());

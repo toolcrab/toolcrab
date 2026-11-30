@@ -1,6 +1,7 @@
 //! Error reports. A panic hook writes `<state>/crashes/<unix>-<pid>.txt`; `toolcrab report`
-//! and the About page (`view`) open a GitHub issue page prefilled from one. The app sends
-//! nothing itself: the user reads the page and submits it. A panic in a thread does not end the
+//! and the About page (`view`) open a GitHub issue page prefilled from one, or without one a bug
+//! page with this system's details; both end with the log's last lines (`app_log::tail`). The
+//! app sends nothing itself: the user reads the page and submits it. A panic in a thread does not end the
 //! app, so the words are "Toolcrab hit an error", not "crashed".
 //!
 //! A report holds the version, OS and architecture, install kind, thread name, panic location,
@@ -42,6 +43,8 @@ pub const BUG_TEMPLATE: &str = "bug.yml";
 pub const BUG_FIELD: &str = "environment";
 /// Ends a field `page_url` had to cut.
 const TRUNCATED: &str = "\n(truncated — attach the file)";
+/// Starts the log's lines in an issue page's last field.
+const LOG_HEADING: &str = "\n\nLast log lines:";
 
 /// One report file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,14 +391,29 @@ fn parse(id: String, path: PathBuf, time: u64, text: &str) -> Option<Report> {
 
 /// `2026-11-29 10:00:00 UTC`.
 fn utc(time: u64) -> String {
+    let (date, clock) = utc_parts(time);
+    format!("{date} {clock} UTC")
+}
+
+/// `2026-11-29T10:00:00Z`.
+pub fn utc_iso(time: u64) -> String {
+    let (date, clock) = utc_parts(time);
+    format!("{date}T{clock}Z")
+}
+
+/// `("2026-11-29", "10:00:00")` of `time` in Unix seconds.
+fn utc_parts(time: u64) -> (String, String) {
     let seconds = i64::try_from(time).unwrap_or(i64::MAX);
     let (year, month, day) = toolcrab_ui::calendar::civil_from_days(seconds.div_euclid(86_400));
     let of_day = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
-        of_day / 3600,
-        of_day / 60 % 60,
-        of_day % 60
+    (
+        format!("{year:04}-{month:02}-{day:02}"),
+        format!(
+            "{:02}:{:02}:{:02}",
+            of_day / 3600,
+            of_day / 60 % 60,
+            of_day % 60
+        ),
     )
 }
 
@@ -691,9 +709,9 @@ fn is_machinery(name: &str) -> bool {
         .contains(&name)
 }
 
-/// The issue page for `report` on the `crash.yml` form, the whole link at most `max_len`
-/// bytes (`URL_MAX` for a browser).
-pub fn issue_url(report: &Report, max_len: usize) -> String {
+/// The issue page for `report` on the `crash.yml` form with the newest lines of `log` that fit
+/// (`with_log`), the whole link at most `max_len` bytes (`URL_MAX` for a browser).
+pub fn issue_url(report: &Report, log: &str, max_len: usize) -> String {
     let title = format!("Error: {}", cap(&report.message, 80));
     let environment = format!("OS: {}\nInstall: {}", report.os, report.install);
     let error = format!(
@@ -704,7 +722,7 @@ pub fn issue_url(report: &Report, max_len: usize) -> String {
         report.message
     );
     let [version, environment_id, error_id, backtrace] = CRASH_FIELDS;
-    page_url(
+    with_log(
         CRASH_TEMPLATE,
         &[
             ("title", &title),
@@ -713,13 +731,49 @@ pub fn issue_url(report: &Report, max_len: usize) -> String {
             (error_id, &error),
             (backtrace, &report.backtrace),
         ],
+        log,
         max_len,
     )
 }
 
-/// The issue page on the `bug.yml` form with `environment` (`doctor::summary`) filled in.
-pub fn bug_url(environment: &str, max_len: usize) -> String {
-    page_url(BUG_TEMPLATE, &[(BUG_FIELD, environment)], max_len)
+/// The issue page on the `bug.yml` form with `environment` (`doctor::summary`) filled in and the
+/// newest lines of `log` that fit (`with_log`).
+pub fn bug_url(environment: &str, log: &str, max_len: usize) -> String {
+    with_log(BUG_TEMPLATE, &[(BUG_FIELD, environment)], log, max_len)
+}
+
+/// The bug page with this system's details (`app` as given) and the log's last lines.
+pub fn bug_page(app: doctor::AppState) -> String {
+    let summary = doctor::summary(&doctor::facts(app));
+    bug_url(&summary, &crate::app_log::tail(), URL_MAX)
+}
+
+/// `page_url`, and when every field fits whole, the newest whole lines of `log` that still fit
+/// added to the last field under `LOG_HEADING`. The log is what gives way: a field cut to fit
+/// gets no log.
+fn with_log(template: &str, fields: &[(&str, &str)], log: &str, max_len: usize) -> String {
+    let url = page_url(template, fields, usize::MAX);
+    if url.len() > max_len {
+        return page_url(template, fields, max_len);
+    }
+    let heading = encode(LOG_HEADING);
+    let Some(mut room) = max_len.checked_sub(url.len() + heading.len()) else {
+        return url;
+    };
+    let mut kept = Vec::new();
+    for line in log.lines().rev().filter(|line| !line.trim().is_empty()) {
+        let line = encode(&format!("\n{line}"));
+        if line.len() > room {
+            break;
+        }
+        room -= line.len();
+        kept.push(line);
+    }
+    if kept.is_empty() {
+        return url;
+    }
+    kept.reverse();
+    url + &heading + &kept.concat()
 }
 
 /// The new-issue link for `template` with `fields` as query parameters, in order. When the link
@@ -796,10 +850,13 @@ fn encoded_prefix(encoded: &str, room: usize) -> &str {
 pub fn run_cli(print: bool) -> i32 {
     let newest = pending().into_iter().next();
     let (text, url) = match &newest {
-        Some(report) => (report.text(), issue_url(report, URL_MAX)),
+        Some(report) => (
+            report.text(),
+            issue_url(report, &crate::app_log::tail(), URL_MAX),
+        ),
         None => {
             let summary = doctor::summary(&doctor::facts(doctor::app_state()));
-            let url = bug_url(&summary, URL_MAX);
+            let url = bug_url(&summary, &crate::app_log::tail(), URL_MAX);
             (summary, url)
         }
     };

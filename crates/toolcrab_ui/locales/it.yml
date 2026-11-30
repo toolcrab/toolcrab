@@ -670,6 +670,11 @@ settings:
       show: "Mostra il file"
       dismiss: "Ignora"
       dismiss_all: "Ignora tutte"
+    log:
+      title: "Registro"
+      description: "Ciò che Toolcrab ha annotato sui problemi durante il funzionamento. Non contiene mai il contenuto degli appunti, dettature, testo digitato o valori delle impostazioni. “Segnala un problema” apre una pagina di GitHub con i dati di questo sistema e le ultime righe del registro; la leggi prima di inviarla."
+      show: "Mostra registro"
+      report: "Segnala un problema"
   agents:
     intro: Gli agenti IA (Claude Code, Claude Desktop, altri client MCP) possono leggere e controllare Toolcrab tramite il suo server MCP. Tutto ciò che un agente modifica appare sull'isola e in `toolcrab agents log`.
     connect:

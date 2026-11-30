@@ -64,7 +64,7 @@ pub fn apply_at_start(cx: &mut App) {
     if settings::loaded_at_start(cx) {
         apply(cx);
     } else {
-        eprintln!("toolcrab: launch at login: left as it is, the config file did not load");
+        log::warn!("launch at login: left as it is, the config file did not load");
     }
 }
 
@@ -157,7 +157,7 @@ fn keep(slot: &Mutex<Option<Status>>, status: Status) -> bool {
         return false;
     }
     if let Status::Failed(error) = &status {
-        eprintln!("toolcrab: launch at login: {error}");
+        log::warn!("launch at login: {error}");
     }
     *slot = Some(status);
     true
@@ -250,7 +250,7 @@ pub fn request() -> bool {
     match LoginCommand::this_program(&[crate::cli::BACKGROUND]) {
         Ok(command) => toolcrab_platform::request_launch_at_login(&command),
         Err(error) => {
-            eprintln!("toolcrab: launch at login: {error:#}");
+            log::warn!("launch at login: {error:#}");
             false
         }
     }

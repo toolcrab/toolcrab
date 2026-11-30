@@ -669,6 +669,11 @@ settings:
       show: "Show the file"
       dismiss: "Dismiss"
       dismiss_all: "Dismiss all"
+    log:
+      title: "Log"
+      description: "What Toolcrab noted about problems while it ran. It never holds clipboard contents, dictation, typed text or settings values. Report a problem opens a GitHub page with this system's details and the last log lines; you read it before you submit it."
+      show: "Show log"
+      report: "Report a problem"
   agents:
     intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
     connect:

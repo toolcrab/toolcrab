@@ -197,7 +197,7 @@ pub fn run(args: &[String]) -> i32 {
     ) {
         Ok(()) => crate::cli::EXIT_OK,
         Err(error) => {
-            eprintln!("toolcrab mcp: {error}");
+            log::error!("mcp: {error}");
             crate::cli::EXIT_COMMAND_ERROR
         }
     }

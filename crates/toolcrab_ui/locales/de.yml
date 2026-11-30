@@ -659,6 +659,11 @@ settings:
       show: "Datei zeigen"
       dismiss: "Verwerfen"
       dismiss_all: "Alle verwerfen"
+    log:
+      title: "Protokoll"
+      description: "Was Toolcrab während der Ausführung über Probleme notiert hat. Es enthält nie Inhalte der Zwischenablage, Diktate, getippten Text oder Werte der Einstellungen. „Problem melden“ öffnet eine GitHub-Seite mit den Angaben zu diesem System und den letzten Protokollzeilen; du liest sie, bevor du sie absendest."
+      show: "Protokoll zeigen"
+      report: "Problem melden"
   agents:
     intro: "KI-Agenten (Claude Code, Claude Desktop, andere MCP-Clients) können Toolcrab über seinen MCP-Server lesen und steuern. Alles, was ein Agent ändert, erscheint auf der Island und in `toolcrab agents log`."
     connect:

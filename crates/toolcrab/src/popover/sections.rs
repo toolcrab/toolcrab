@@ -65,7 +65,7 @@ fn known_section(id: &str, cx: &App) -> Option<Rc<dyn FeatureUi>> {
         .cloned();
     if ui.is_none() {
         debug_assert!(false, "no section for {id:?}");
-        eprintln!("toolcrab: no section for {id:?}, left out");
+        log::warn!("no section for `{id}`, left out");
     }
     ui
 }
