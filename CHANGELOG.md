@@ -7,6 +7,13 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- A fourth MCP tool, `run_change`, for commands that change something but delete nothing
+  (Awake on, a volume, a timer). In Claude Desktop choose Always allow for it and keep
+  `run_action` on ask: the agent stops asking for every change and still asks before it
+  deletes, clears or stops something. `run_action` still runs any command.
+
 ## [0.1.4] - 2026-11-30
 
 ### Added

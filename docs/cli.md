@@ -204,16 +204,23 @@ is plain for agents too.
 
 ### Tools
 
-By default the server offers three tools, so the list stays small in the agent's context:
+By default the server offers four tools, so the list stays small in the agent's context:
 
 | Tool | What it does | MCP hints |
 | --- | --- | --- |
-| `list_commands` | The commands by group: name, first sentence of the description, the effect of each that is not read-only; or their input schemas | read-only |
+| `list_commands` | The commands by group: name, first sentence of the description, the class of each that is not read-only; or their input schemas | read-only |
 | `run_readonly` | Runs a read-only command, refuses others | read-only, open-world |
-| `run_action` | Runs any command | destructive, open-world |
+| `run_change` | Runs a read-only, idempotent or changes command, refuses destructive ones | not destructive, open-world |
+| `run_action` | Runs any command; meant for destructive ones | destructive, open-world |
 
-A command is named `clipboard.list` or `clipboard_list`. When the app rejects the arguments,
-the error carries that command's input schema.
+A command is named `clipboard.list` or `clipboard_list`. A refused command's error names the
+tool that runs it. When the app rejects the arguments, the error carries that command's input
+schema.
+
+In Claude Desktop, choose **Always allow** for `run_change` and leave `run_action` on ask: the
+agent then switches Awake on or starts a timer without asking you, and still asks before it
+deletes, clears or stops something. Which tool runs a command never changes what Toolcrab
+itself allows an agent.
 
 `toolcrab mcp --full` offers one tool per command instead, named with `_` for `.`
 (`clipboard_list`, `timer_start`). Each has a `title` and MCP `annotations` (`readOnlyHint`,

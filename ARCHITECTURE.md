@@ -349,7 +349,8 @@ burst kept). No event carries content. An agent without `clipboard_reads` gets n
   `params._meta`. It builds the tool list from `all_features()` without the app, so an agent
   not yet allowed still sees the tools; calls go through the socket.
   - `Mode::Compact` (default): `list_commands`, `run_readonly` (only `ReadOnly` commands),
-    `run_action`. `--full`: one tool per command (`.` → `_`), with `title` and annotations from
+    `run_change` (all but `Destructive`), `run_action` (any). The run tools differ only in what
+    they refuse before the request; the app's checks are the same for all. `--full`: one tool per command (`.` → `_`), with `title` and annotations from
     `effect` for the protocol versions that define them.
   - Not offered: `user_only` commands; a `When::Always`-gated command (`processes.stop`) while
     its switch is off (`CommandSpec::offered_to_agents`; the app checks again per call);
