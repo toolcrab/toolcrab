@@ -649,8 +649,12 @@ impl Rig {
     }
 }
 
+/// How long `wait_for` polls. Every state change the controller saves is a full disk flush, and
+/// parallel tests queue behind each other's: a save took up to 3.5 s at 64 test threads.
+const WAIT: Duration = Duration::from_secs(30);
+
 pub(crate) fn wait_for(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(1));
@@ -1611,10 +1615,7 @@ fn the_worker_decodes_final_chunks_during_the_recording_from_three_seconds_on() 
     let mut rest = pieces[early..].to_vec();
     rest.extend(audio(&[(2_500, None)]));
     rig.record(&id, &rest, total);
-    wait_for("the live chunks", || {
-        rig.clock.advance(LIVE_CHECK_MS);
-        find(&handle, &id).chunks.len() >= 4
-    });
+    wait_for("the live chunks", || find(&handle, &id).chunks.len() >= 4);
     for _ in 0..3 {
         rig.clock.advance(LIVE_CHECK_MS);
     }
@@ -1636,10 +1637,7 @@ fn the_worker_decodes_final_chunks_during_the_recording_from_three_seconds_on() 
     assert_eq!(rig.outlet.calls(), [], "nothing leaves before the stop");
     let total = total + one(6).len();
     rig.record(&id, &one(6), total);
-    wait_for("the fifth chunk", || {
-        rig.clock.advance(LIVE_CHECK_MS);
-        find(&handle, &id).chunks.len() == 5
-    });
+    wait_for("the fifth chunk", || find(&handle, &id).chunks.len() == 5);
     assert_eq!(rig.decoded(), [1, 2, 3, 4, 5]);
     handle.stop().unwrap();
     let d = wait_state(&handle, &id, State::Done);
