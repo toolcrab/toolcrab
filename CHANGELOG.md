@@ -15,6 +15,12 @@ pre-release.
   values are kept, and only the value that cannot be read takes its default.
 - An invalid switch under `[features]` reads as off instead of on.
 
+### Fixed
+
+- Agents: one Update now also updates Claude Code's usage link; the card no longer shows two
+  Update buttons.
+- Dictation: Cancel no longer runs past the edge of the recording panel.
+
 ## [0.1.5] - 2026-11-30
 
 ### Added
