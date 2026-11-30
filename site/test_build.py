@@ -1,0 +1,316 @@
+"""Tests of the project page build: python3 -m unittest site/test_build.py"""
+
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+
+SITE = Path(__file__).resolve().parent
+PHRASES = SITE.parent / "crates" / "toolcrab_dictation" / "src" / "service" / "phrases.tsv"
+sys.path.insert(0, str(SITE))
+import build  # noqa: E402
+
+VERSION = "0.1.2"
+BASE = "https://toolcrab.github.io/toolcrab/"
+DOWNLOAD = f"https://github.com/toolcrab/toolcrab/releases/download/v{VERSION}/"
+PACKAGE_FILES = {
+    f"Toolcrab-{VERSION}-macos-arm64.zip",
+    f"Toolcrab-{VERSION}-windows-x64-setup.exe",
+    f"Toolcrab-{VERSION}-windows-arm64-setup.exe",
+    f"Toolcrab-{VERSION}-linux-amd64.deb",
+    f"Toolcrab-{VERSION}-linux-arm64.deb",
+    f"Toolcrab-{VERSION}-linux-x86_64.AppImage",
+    f"Toolcrab-{VERSION}-linux-aarch64.AppImage",
+}
+
+
+class Page(HTMLParser):
+    """The parts of a built page the tests look at."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.html_attrs = {}
+        self.links = []  # (tag, attrs) of every element with href or src
+        self.alternates = {}
+        self.canonical = None
+        self.h1 = 0
+        self.landmarks = set()
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "html":
+            self.html_attrs = attrs
+        if tag == "h1":
+            self.h1 += 1
+        if tag in ("header", "main", "footer", "nav"):
+            self.landmarks.add(tag)
+        if tag == "link" and attrs.get("rel") == "alternate":
+            self.alternates[attrs["hreflang"]] = attrs["href"]
+        if tag == "link" and attrs.get("rel") == "canonical":
+            self.canonical = attrs["href"]
+        for name in ("href", "src", "data-src"):
+            if name in attrs:
+                self.links.append((tag, attrs, attrs[name]))
+
+
+class BuiltSite(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.out = cls.tmp / "dist"
+        build.build(VERSION, cls.out, BASE)
+        cls.pages = {
+            code: (cls.out / path / "index.html").read_text(encoding="utf-8")
+            for code, path in build.LANGUAGES
+        }
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def test_every_language_has_a_page(self):
+        self.assertEqual(len(build.LANGUAGES), 12)
+        self.assertEqual(len({path for _, path in build.LANGUAGES}), 12)
+        for code, path in build.LANGUAGES:
+            self.assertTrue((self.out / path / "index.html").is_file(), code)
+
+    def test_lang_and_dir_match_the_language(self):
+        for code, text in self.pages.items():
+            page = Page(text)
+            self.assertEqual(page.html_attrs.get("lang"), code)
+            self.assertIn(page.html_attrs.get("dir"), ("ltr", "rtl"))
+
+    def test_one_h1_and_the_landmarks(self):
+        for code, text in self.pages.items():
+            page = Page(text)
+            self.assertEqual(page.h1, 1, code)
+            self.assertEqual(page.landmarks, {"header", "main", "footer", "nav"}, code)
+
+    def test_exactly_the_seven_packages_of_the_version(self):
+        for code, text in self.pages.items():
+            urls = {href for _, _, href in Page(text).links if href.startswith(DOWNLOAD)}
+            packages = {url[len(DOWNLOAD):] for url in urls} - {"SHA256SUMS"}
+            self.assertEqual(packages, PACKAGE_FILES, code)
+            self.assertIn(DOWNLOAD + "SHA256SUMS", urls, code)
+            # Each package is linked once, from its row in the list.
+            for name in PACKAGE_FILES:
+                self.assertEqual(text.count(f'href="{DOWNLOAD}{name}"'), 1, f"{code} {name}")
+            self.assertNotIn("/download/v0.0.0", text)
+
+    def test_hreflang_set_is_complete_and_consistent(self):
+        expected = {code: BASE + path for code, path in build.LANGUAGES}
+        expected["x-default"] = BASE
+        for code, path in build.LANGUAGES:
+            page = Page(self.pages[code])
+            self.assertEqual(page.alternates, expected, code)
+            self.assertEqual(page.canonical, BASE + path, code)
+            self.assertEqual(page.alternates[code], page.canonical, code)
+
+    def test_internal_links_are_relative_and_resolve(self):
+        for code, path in build.LANGUAGES:
+            page_dir = self.out / path
+            for tag, attrs, href in Page(self.pages[code]).links:
+                if tag == "link" and attrs.get("rel") in ("canonical", "alternate"):
+                    continue
+                if re.match(r"^(https?:|mailto:)", href):
+                    self.assertNotIn("toolcrab.github.io", href, f"{code}: absolute internal link {href}")
+                    continue
+                self.assertFalse(href.startswith("/"), f"{code}: root-relative link {href}")
+                if href.startswith("#"):
+                    self.assertIn(f'id="{href[1:]}"', self.pages[code], f"{code}: no target for {href}")
+                    continue
+                target = (page_dir / href).resolve()
+                if target.is_dir():
+                    target = target / "index.html"
+                self.assertTrue(target.is_file(), f"{code}: {href} does not resolve")
+
+    def test_language_list_links_every_page_and_marks_this_one(self):
+        for code, text in self.pages.items():
+            items = re.findall(r'<li><a href="([^"]+)" hreflang="([^"]+)"[^>]*?( aria-current="page")?>', text)
+            self.assertEqual([lang for _, lang, _ in items], [c for c, _ in build.LANGUAGES], code)
+            self.assertEqual([lang for _, lang, cur in items if cur], [code], code)
+
+    def test_language_hints_name_the_other_languages(self):
+        for code, text in self.pages.items():
+            data = json.loads(re.search(r'<script type="application/json" id="langs">(.*?)</script>', text).group(1))
+            self.assertEqual(set(data), {c for c, _ in build.LANGUAGES} - {code}, code)
+
+    def test_no_placeholder_left_and_the_version_is_filled_in(self):
+        for code, text in self.pages.items():
+            left = re.findall(r"\{\{[^}]*\}\}|\{version\}", text)
+            self.assertEqual(left, [], code)
+            self.assertIn(VERSION, text, code)
+
+    def test_no_external_requests_before_the_shader(self):
+        for code, text in self.pages.items():
+            for tag, attrs, src in Page(text).links:
+                if tag in ("script", "img", "iframe") or (tag == "link" and attrs.get("rel") in ("stylesheet", "preload", "icon")):
+                    self.assertNotRegex(src, r"^(https?:)?//", f"{code}: external {tag} {src}")
+
+    def test_weight_budget(self):
+        assets = self.out / "assets"
+        fonts = sum(f.stat().st_size for f in (assets / "fonts").glob("*.woff2"))
+        self.assertLessEqual(fonts, 40 * 1024, "fonts")
+        for code, path in build.LANGUAGES:
+            text = self.pages[code]
+            self.assertLessEqual(len(text.encode("utf-8")), 60 * 1024, code)
+            inline = sum(len(s.encode("utf-8")) for s in re.findall(r"<script>(.*?)</script>", text, re.S))
+            self.assertLessEqual(inline + (assets / "shader.js").stat().st_size, 25 * 1024, code)
+            # Images the page itself loads (the og image and the touch icon are fetched by others).
+            images = {src for tag, attrs, src in Page(text).links if tag == "img" or attrs.get("rel") == "icon"}
+            size = sum((self.out / path / src).resolve().stat().st_size for src in images)
+            self.assertLessEqual(size, 60 * 1024, code)
+
+    def test_dictation_comes_before_mcp(self):
+        for code, text in self.pages.items():
+            dictation, mcp = text.index('id="dictation"'), text.index('id="mcp"')
+            self.assertLess(dictation, mcp, code)
+            self.assertIn('<span class="n">01</span>', text[dictation:mcp], code)
+            self.assertIn('<span class="n">02</span>', text[mcp:], code)
+            nav = re.search(r"<nav.*?</nav>", text, re.S).group(0)
+            self.assertLess(nav.index('href="#dictation"'), nav.index('href="#mcp"'), code)
+
+    def test_voice_command_examples_are_real_built_in_phrases(self):
+        first = {}
+        for line in PHRASES.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#"):
+                lang, command, phrase = line.split("\t")
+                first.setdefault((lang, command), phrase)
+        self.assertGreaterEqual(len({lang for lang, _ in first}), 44)
+        for code, _ in build.LANGUAGES:
+            texts = json.loads((SITE / "i18n" / f"{code}.json").read_text(encoding="utf-8"))
+            lang = code.split("-")[0]
+            for key, command in (("dict.cmd_new_line", "new_line"), ("dict.cmd_stop", "stop")):
+                self.assertEqual(texts[key], first[(lang, command)], f"{code} {key}")
+                self.assertIn(texts[key], texts["dict.p1"], f"{code} dict.p1 names {key}")
+            self.assertIn(texts["dict.cmd_new_line"], texts["dict.demo_alt"], code)
+            self.assertIn(f"<mark>{texts['dict.cmd_new_line']}</mark>".replace("'", "&#x27;"), self.pages[code], code)
+            for wrong in ("Ukrainian and Russian", "украинском и русском", "українською та російською"):
+                self.assertNotIn(wrong, texts["dict.p1"], code)
+
+    def test_demo_words_are_the_spoken_text(self):
+        for code, text in self.pages.items():
+            texts = json.loads((SITE / "i18n" / f"{code}.json").read_text(encoding="utf-8"))
+            words = re.findall(r'<span style="--d:([\d.]+)s">([^<]*)</span>', text)
+            spoken = texts["dict.raw1"].split() + texts["dict.raw2"].split()
+            self.assertEqual([w for _, w in words], [build.html.escape(w) for w in spoken], code)
+            delays = [float(d) for d, _ in words]
+            self.assertEqual(delays, sorted(delays), f"{code}: words appear in order")
+            self.assertLessEqual(delays[-1], 5.6, f"{code}: the last word comes before the stop")
+
+    def test_font_is_preloaded_except_in_japanese(self):
+        for code, text in self.pages.items():
+            preload = 'rel="preload" href="' in text and "onest-display.woff2" in text.split("<style>")[0]
+            self.assertEqual(preload, code != "ja", code)
+        self.assertTrue((self.out / "assets" / "fonts" / "OFL-Onest.txt").is_file())
+
+    def test_screenshot_slot_is_empty_without_an_image(self):
+        if (SITE / "assets" / "screens").exists():
+            self.skipTest("screenshots exist")
+        for text in self.pages.values():
+            self.assertNotIn('class="shot"', text)
+
+
+class BrokenInput(unittest.TestCase):
+    """The build refuses a language file that does not match English, and a bad template."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.site = self.tmp / "site"
+        shutil.copytree(SITE, self.site, ignore=shutil.ignore_patterns("dist", "__pycache__"))
+        self.old_site = build.SITE
+        build.SITE = self.site
+
+    def tearDown(self):
+        build.SITE = self.old_site
+        shutil.rmtree(self.tmp)
+
+    def edit(self, code, change):
+        path = self.site / "i18n" / f"{code}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def fails(self, *, version=VERSION, message):
+        with self.assertRaises(build.BuildError) as error:
+            build.build(version, self.tmp / "out", BASE)
+        self.assertIn(message, str(error.exception))
+        self.assertFalse((self.tmp / "out").exists(), "nothing is written when the build fails")
+
+    def test_a_missing_key_fails(self):
+        self.edit("de", lambda d: d.pop("hero.title"))
+        self.fails(message="de.json misses keys: hero.title")
+
+    def test_an_extra_key_fails(self):
+        self.edit("ja", lambda d: d.update({"hero.extra": "x"}))
+        self.fails(message="ja.json has extra keys: hero.extra")
+
+    def test_a_key_missing_only_in_the_last_language_fails(self):
+        last = build.LANGUAGES[-1][0]
+        self.edit(last, lambda d: d.pop("foot.security"))
+        self.fails(message=f"{last}.json misses keys: foot.security")
+
+    def test_an_unknown_text_placeholder_fails(self):
+        self.edit("uk", lambda d: d.update({"hero.cta_note": "Версія {versoin}"}))
+        self.fails(message="unknown placeholder {versoin}")
+
+    def test_an_unknown_template_key_fails(self):
+        path = self.site / "template.html"
+        path.write_text(path.read_text(encoding="utf-8").replace("{{skip}}", "{{skip.nope}}"), encoding="utf-8")
+        self.fails(message="unknown key {{skip.nope}}")
+
+    def test_an_unfilled_placeholder_fails(self):
+        path = self.site / "template.html"
+        path.write_text(path.read_text(encoding="utf-8").replace("</footer>", "{{ }}</footer>"), encoding="utf-8")
+        self.fails(message="unfilled placeholders")
+
+    def test_a_missing_language_file_fails(self):
+        (self.site / "i18n" / "tr.json").unlink()
+        self.fails(message="missing language file")
+
+    def test_a_version_with_a_v_fails(self):
+        self.fails(version="v0.1.2", message="expected a version such as 0.1.2")
+
+    def test_an_empty_version_fails(self):
+        self.fails(version="", message="expected a version")
+
+    def test_a_pre_release_version_builds(self):
+        build.build("0.2.0-beta.1", self.tmp / "out", BASE)
+        text = (self.tmp / "out" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("/releases/download/v0.2.0-beta.1/Toolcrab-0.2.0-beta.1-macos-arm64.zip", text)
+
+    def test_a_base_url_without_slash_gets_one(self):
+        build.build(VERSION, self.tmp / "out", "https://example.org")
+        text = (self.tmp / "out" / "de" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<link rel="canonical" href="https://example.org/de/">', text)
+
+    def test_a_foreign_output_directory_is_not_deleted(self):
+        foreign = self.tmp / "foreign"
+        foreign.mkdir()
+        (foreign / "keep.txt").write_text("x")
+        with self.assertRaises(build.BuildError):
+            build.build(VERSION, foreign, BASE)
+        self.assertTrue((foreign / "keep.txt").exists())
+
+    def test_the_command_line_exits_non_zero_on_a_missing_key(self):
+        self.edit("fr-CA", lambda d: d.pop("down.title"))
+        code = build.main(["--version", VERSION, "--out", str(self.tmp / "out")])
+        self.assertEqual(code, 1)
+
+    def test_a_screenshot_fills_its_slot(self):
+        screens = self.site / "assets" / "screens"
+        screens.mkdir()
+        shutil.copy(self.site / "assets" / "favicon-32.png", screens / "mcp.png")
+        build.build(VERSION, self.tmp / "out", BASE)
+        text = (self.tmp / "out" / "uk" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<figure class="shot"><img src="../assets/screens/mcp.png" width="32" height="32"', text)
+        self.assertNotIn('src="../assets/screens/dictation.png"', text)
+
+
+if __name__ == "__main__":
+    unittest.main()
