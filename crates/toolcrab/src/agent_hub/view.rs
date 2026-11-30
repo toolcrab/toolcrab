@@ -248,6 +248,7 @@ impl AgentHubView {
         let block = match &usage.show {
             Show::Offer {
                 update,
+                by_row,
                 keeps_own,
                 preview,
             } => {
@@ -288,7 +289,9 @@ impl AgentHubView {
                 block
                     .child(with_controls(
                         small(t!("agent_hub.claude.offer"), muted, false),
-                        [preview_button.into_any_element(), button.into_any_element()],
+                        [preview_button.into_any_element()]
+                            .into_iter()
+                            .chain((!*by_row).then(|| button.into_any_element())),
                     ))
                     .when(*keeps_own, |this| {
                         this.child(small(t!("agent_hub.claude.keeps_own"), muted, false))

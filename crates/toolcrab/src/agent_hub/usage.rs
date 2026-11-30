@@ -9,6 +9,7 @@ use toolcrab_ui::{key, t, tn, tokens};
 
 use super::claude::{Limit, Live, Session};
 use crate::agents::status_bridge::{Bridge, Found};
+use crate::settings_window::agent_rows::Action;
 
 /// From this percent a bar is a warning, and from `DANGER_FROM` a danger.
 pub(crate) const WARNING_FROM: u8 = 75;
@@ -58,6 +59,9 @@ pub(crate) enum Show {
     /// what will change while `preview` is open.
     Offer {
         update: bool,
+        /// Claude Code's row Update also updates the bridge (`row_updates_bridge`): no button
+        /// of its own, the sentence and "Show what will change" stay.
+        by_row: bool,
         /// The user's own status line stays and is shown.
         keeps_own: bool,
         preview: Option<String>,
@@ -143,9 +147,34 @@ pub(crate) fn auto_install(
         && matches!(found, Some(Ok(found)) if found.bridge == Bridge::Off)
 }
 
+/// Whether Claude Code's row, offering `row`, updates a `stale` bridge with it: Update on the
+/// row, and `with_connect` (the press then also installs the bridge).
+pub(crate) fn row_updates_bridge(row: Option<Action>, stale: bool, with_connect: bool) -> bool {
+    row == Some(Action::Update) && stale && with_connect
+}
+
+/// What an ended operation on Claude Code leaves to do for the bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterRun {
+    Install,
+    /// Read it, and install only if it is stale: an Update never installs an Off bridge.
+    UpdateStale,
+    Recheck,
+}
+
+/// `action` on Claude Code ended (`ok`: it worked); `with_connect` as for `with_connect`.
+pub(crate) fn after_run(action: Action, ok: bool, with_connect: bool) -> AfterRun {
+    match action {
+        Action::Connect if ok && with_connect => AfterRun::Install,
+        Action::Update if ok && with_connect => AfterRun::UpdateStale,
+        _ => AfterRun::Recheck,
+    }
+}
+
 fn offer(update: bool, keeps_own: bool, preview: Option<String>) -> Show {
     Show::Offer {
         update,
+        by_row: false,
         keeps_own,
         preview,
     }
@@ -231,6 +260,14 @@ fn session_line(session: &Session) -> String {
 }
 
 impl Usage {
+    /// The block with `by_row` set for Claude Code's `row` button.
+    pub(crate) fn with_row(mut self, row: Option<Action>, with_connect: bool) -> Self {
+        if let Show::Offer { update, by_row, .. } = &mut self.show {
+            *by_row = row_updates_bridge(row, *update, with_connect);
+        }
+        self
+    }
+
     /// How tall the block is, the same in every surface.
     pub(crate) fn height(&self) -> f32 {
         let note = if self.error.is_some() {

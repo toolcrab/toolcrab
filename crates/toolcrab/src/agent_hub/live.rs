@@ -11,7 +11,7 @@ use gpui::{App, AppContext, Context, Entity, Global};
 use super::claude::{Event, Live};
 use crate::agent_log::unix_now;
 use crate::agents::config_file::FileError;
-use crate::agents::status_bridge::{self, Found, SAVED_FILE};
+use crate::agents::status_bridge::{self, Bridge, Found, SAVED_FILE};
 use crate::agents::{Os, RealSystem};
 use crate::settings_window::agent_rows::file_text;
 use crate::settings_window::agents_page::cli_path;
@@ -101,6 +101,16 @@ impl ClaudeLink {
 
     /// Reads whether the bridge is installed, in the background.
     pub(crate) fn check(&mut self, cx: &mut Context<Self>) {
+        self.read(false, cx);
+    }
+
+    /// Reads the settings, then installs when the bridge is stale (never when it is off or
+    /// on), unless an install or removal runs.
+    pub(crate) fn update_stale(&mut self, cx: &mut Context<Self>) {
+        self.read(true, cx);
+    }
+
+    fn read(&mut self, update_stale: bool, cx: &mut Context<Self>) {
         self.started = true;
         cx.spawn(async move |link, cx| {
             let found = cx
@@ -113,6 +123,10 @@ impl ClaudeLink {
             let _ = link.update(cx, |link, cx| {
                 link.found = Some(found);
                 cx.notify();
+                let stale = matches!(&link.found, Some(Ok(found)) if found.bridge == Bridge::Stale);
+                if update_stale && stale {
+                    link.run(true, cx);
+                }
             });
         })
         .detach();

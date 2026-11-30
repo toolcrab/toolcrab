@@ -853,7 +853,7 @@ fn the_cli_routes_show_the_command_that_connect_runs_quoted_for_the_shell() {
 #[test]
 fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
     let not_connected = state(AgentId::ClaudeCode, Some(Ok(Status::NotConnected)));
-    let bridge = agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, true)
+    let bridge = agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, true, None)
         .expect("Connect installs the bridge too");
     assert_eq!(
         bridge,
@@ -869,7 +869,7 @@ fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
         assert!(bridge.contains(part), "{part} in {bridge}");
     }
     assert_eq!(
-        agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, false),
+        agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, false, None),
         None,
         "usage turned off: Connect adds only the MCP server"
     );
@@ -881,7 +881,13 @@ fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
     ] {
         let shown = format!("{status:?}");
         assert_eq!(
-            agent_rows::connect_bridge(&state(AgentId::ClaudeCode, status), Os::Mac, BUNDLE, true),
+            agent_rows::connect_bridge(
+                &state(AgentId::ClaudeCode, status),
+                Os::Mac,
+                BUNDLE,
+                true,
+                None
+            ),
             None,
             "no Connect to press: {shown}"
         );
@@ -894,11 +900,34 @@ fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
     ] {
         let other = state(id, Some(Ok(Status::NotConnected)));
         assert_eq!(
-            agent_rows::connect_bridge(&other, Os::Mac, BUNDLE, true),
+            agent_rows::connect_bridge(&other, Os::Mac, BUNDLE, true, None),
             None,
             "{id:?} has no bridge"
         );
     }
+}
+
+#[test]
+fn claude_codes_update_preview_lists_the_bridge_only_when_the_press_updates_it() {
+    use crate::agents::status_bridge::Bridge;
+    let stale = state(AgentId::ClaudeCode, Some(Ok(Status::Stale)));
+    assert_eq!(
+        agent_rows::connect_bridge(&stale, Os::Mac, BUNDLE, true, Some(Bridge::Stale)),
+        Some(crate::agents::status_bridge::preview(Os::Mac, BUNDLE)),
+        "Update also updates the stale bridge"
+    );
+    for bridge in [None, Some(Bridge::Off), Some(Bridge::On)] {
+        assert_eq!(
+            agent_rows::connect_bridge(&stale, Os::Mac, BUNDLE, true, bridge),
+            None,
+            "Update leaves a {bridge:?} bridge"
+        );
+    }
+    assert_eq!(
+        agent_rows::connect_bridge(&stale, Os::Mac, BUNDLE, false, Some(Bridge::Stale)),
+        None,
+        "usage turned off"
+    );
 }
 
 #[test]
