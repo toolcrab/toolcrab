@@ -212,7 +212,7 @@ impl Shared {
                     };
                     self.store(snapshot_of(start, &sample, models.clone()));
                 }
-                Err(error) => eprintln!("toolcrab: cannot read the system load: {error:#}"),
+                Err(error) => log::error!("cannot read the system load: {error:#}"),
             }
             if !self.lease.pause(SYSTEM_EVERY) {
                 return;

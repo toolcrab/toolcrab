@@ -74,8 +74,8 @@ pub(crate) fn prepare(app_id: &str, on_change: Box<dyn Fn() + Send>) {
                 serve(&app_id, &queued, on_change.as_ref())
             }));
             if let Err(panic) = served {
-                eprintln!(
-                    "toolcrab: the paste thread stopped: {}",
+                log::error!(
+                    "the paste thread stopped: {}",
                     crate::panic_text(panic.as_ref())
                 );
             }
@@ -84,7 +84,7 @@ pub(crate) fn prepare(app_id: &str, on_change: Box<dyn Fn() + Send>) {
         Ok(_) => {
             let _ = JOBS.set(jobs);
         }
-        Err(error) => eprintln!("toolcrab: cannot start the paste thread: {error}"),
+        Err(error) => log::error!("cannot start the paste thread: {error}"),
     }
 }
 
@@ -134,7 +134,7 @@ pub(crate) fn this_app_is_active() -> bool {
             Ok(None) => "no X11 window",
             Err(_) => "no answer",
         };
-        eprintln!("toolcrab: paste focus: {seen} active, ours: {ours}");
+        log::info!("paste focus: {seen} active, ours: {ours}");
     }
     ours
 }
@@ -166,7 +166,7 @@ async fn run(
     job: Job,
 ) -> bool {
     let Some(store) = store else {
-        eprintln!("toolcrab: cannot paste: no folder for the app's state");
+        log::error!("cannot paste: no folder for the app's state");
         return false;
     };
     let token = match job {
@@ -180,7 +180,7 @@ async fn run(
     if portal.is_none() {
         match connect(app_id).await {
             Ok(connected) => *portal = Some(connected),
-            Err(error) => eprintln!("toolcrab: cannot reach the RemoteDesktop portal: {error:#}"),
+            Err(error) => log::error!("cannot reach the RemoteDesktop portal: {error:#}"),
         }
     }
     let outcome = match portal.as_ref() {
@@ -224,13 +224,13 @@ async fn session(proxy: &RemoteDesktop, token: Option<&str>, job: &Job) -> Outco
     let session = match proxy.create_session(Default::default()).await {
         Ok(session) => session,
         Err(error) => {
-            eprintln!("toolcrab: cannot open a RemoteDesktop session: {error}");
+            log::error!("cannot open a RemoteDesktop session: {error}");
             return Outcome::Unreached;
         }
     };
     let outcome = in_session(proxy, &session, token, job).await;
     if let Err(error) = session.close().await {
-        eprintln!("toolcrab: cannot close the RemoteDesktop session: {error}");
+        log::warn!("cannot close the RemoteDesktop session: {error}");
     }
     if debug() {
         let kind = match job {
@@ -247,8 +247,8 @@ async fn session(proxy: &RemoteDesktop, token: Option<&str>, job: &Job) -> Outco
             Outcome::Refused => "refused",
             Outcome::Unreached => "not started",
         };
-        eprintln!(
-            "toolcrab: paste {kind}: {ended} in {} ms",
+        log::info!(
+            "paste {kind}: {ended} in {} ms",
             started.elapsed().as_millis()
         );
     }
@@ -270,7 +270,7 @@ async fn in_session(
         .await
         .and_then(|request| request.response());
     if let Err(error) = selected {
-        eprintln!("toolcrab: the RemoteDesktop portal refused the keyboard: {error}");
+        log::error!("the RemoteDesktop portal refused the keyboard: {error}");
         return Outcome::Unreached;
     }
     let answer = proxy
@@ -281,20 +281,20 @@ async fn in_session(
         Ok(devices) => devices,
         Err(ashpd::Error::Response(_)) => return Outcome::Refused,
         Err(error) => {
-            eprintln!("toolcrab: the RemoteDesktop session did not start: {error}");
+            log::error!("the RemoteDesktop session did not start: {error}");
             return Outcome::Refused;
         }
     };
     let keyboard = devices.devices().contains(DeviceType::Keyboard);
     if !keyboard {
-        eprintln!("toolcrab: cannot paste: the user did not allow the keyboard");
+        log::warn!("cannot paste: the user did not allow the keyboard");
     } else if let Job::Keys { asked, enter } = job {
         let since_asked = asked.elapsed();
         if rules::sends_keys(since_asked) {
             send_keys(proxy, session, *enter).await;
         } else if debug() {
-            eprintln!(
-                "toolcrab: paste skipped: the session started {} ms after the choice",
+            log::info!(
+                "paste skipped: the session started {} ms after the choice",
                 since_asked.as_millis()
             );
         }
@@ -343,7 +343,7 @@ async fn send_keys(proxy: &RemoteDesktop, session: &Session<RemoteDesktop>, ente
             }
         };
         if let Err(error) = sent {
-            eprintln!("toolcrab: cannot send a paste key: {error}");
+            log::error!("cannot send a paste key: {error}");
         }
     }
 }

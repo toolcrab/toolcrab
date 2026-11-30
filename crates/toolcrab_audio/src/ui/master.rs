@@ -123,7 +123,7 @@ impl MixerSection {
                 }
                 let start = self.master.dragging.and_then(|(_, start)| start);
                 if let Err(error) = handle.drag_device_volume(side, percent / 100.0, start) {
-                    eprintln!("toolcrab: {error}");
+                    log::error!("{error}");
                 }
                 cx.notify();
             }
@@ -238,7 +238,7 @@ impl MixerSection {
                     AudioSide::Input => mute_handle.mic_mute(None),
                 };
                 if let Err(error) = result {
-                    eprintln!("toolcrab: {error}");
+                    log::error!("{error}");
                 }
                 refresh.update(cx, |model, cx| model.refresh(cx));
             });
@@ -420,7 +420,7 @@ pub(super) fn device_picker(
                         AudioSide::Input => handle.set_default_input(&uid),
                     };
                     if let Err(error) = result {
-                        eprintln!("toolcrab: {error}");
+                        log::error!("{error}");
                     }
                 }),
             )

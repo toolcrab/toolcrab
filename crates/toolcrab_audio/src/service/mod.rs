@@ -1136,7 +1136,7 @@ impl Shared {
         if let Some(store) = store
             && let Err(error) = store.save_all(&lock(&self.settings), &lock(&self.routes))
         {
-            eprintln!("toolcrab: cannot save the app volumes: {error:#}");
+            log::error!("cannot save the app volumes: {error:#}");
         }
     }
 
@@ -1193,7 +1193,7 @@ impl AudioService {
     ) -> Result<Self> {
         *lock(&shared.capabilities) = Some(capabilities);
         let saved = store.load_all().unwrap_or_else(|error| {
-            eprintln!("toolcrab: app volumes start empty: {error:#}");
+            log::warn!("app volumes start empty: {error:#}");
             store::Saved::default()
         });
         *lock(&shared.settings) = saved.apps;
@@ -1270,7 +1270,7 @@ fn run_players(players: &dyn Players, shared: &Shared, messages: &mpsc::Receiver
                             }
                             shared.notify();
                         }
-                        Err(error) => eprintln!("toolcrab: cannot play or pause {player}: {error}"),
+                        Err(error) => log::error!("cannot play or pause {player}: {error}"),
                     }
                 }
             }
@@ -1284,7 +1284,7 @@ fn run_players(players: &dyn Players, shared: &Shared, messages: &mpsc::Receiver
                         shared.notify();
                     }
                 }
-                Err(error) => eprintln!("toolcrab: cannot read the media players: {error}"),
+                Err(error) => log::error!("cannot read the media players: {error}"),
             }
         }
     }
@@ -1481,7 +1481,7 @@ impl Controller {
                     self.shared.ask_players();
                 }
                 Message::Update(Err(error)) => {
-                    eprintln!("toolcrab: cannot read audio processes: {error:#}")
+                    log::error!("cannot read audio processes: {error:#}")
                 }
                 Message::Reconcile { retry, reply } => {
                     if let Some(app) = &retry {
@@ -1502,7 +1502,7 @@ impl Controller {
                         .set_default_output(&uid)
                         .map_err(|error| format!("{error:#}"));
                     if let Err(error) = &outcome {
-                        eprintln!("toolcrab: cannot switch the output device: {error}");
+                        log::error!("cannot switch the output device: {error}");
                         // A choice that failed may have hidden the pickers (a withdrawn capability).
                         self.shared.notify();
                     }
@@ -1519,7 +1519,7 @@ impl Controller {
                         // Again, in case a read queued before this one showed the old value.
                         Ok(()) => *lock(&self.shared.output_balance) = Some(balance),
                         Err(error) => {
-                            eprintln!("toolcrab: cannot change the output balance: {error:#}");
+                            log::error!("cannot change the output balance: {error:#}");
                             self.read_balance();
                         }
                     }
@@ -1563,7 +1563,7 @@ impl Controller {
                     self.shared.notify();
                     if let Err(error) = &outcome {
                         let name = if input { "microphone" } else { "output" };
-                        eprintln!("toolcrab: cannot change the {name} mute: {error}");
+                        log::error!("cannot change the {name} mute: {error}");
                     }
                     if let Some(reply) = reply {
                         let _ = reply.send(outcome);
@@ -1571,7 +1571,7 @@ impl Controller {
                 }
                 Message::SetVolume(side, volume) => {
                     if let Err(error) = self.source.set_volume(side, volume) {
-                        eprintln!("toolcrab: cannot change the {side:?} volume: {error:#}");
+                        log::error!("cannot change the {side:?} volume: {error:#}");
                         // The server kept its volume, so the slider shows that one again.
                         *lock(&self.shared.volumes) = self.device_volumes.clone();
                         self.shared.notify();
@@ -1579,7 +1579,7 @@ impl Controller {
                 }
                 Message::SetInput(uid) => {
                     if let Err(error) = self.source.set_default_input(&uid) {
-                        eprintln!("toolcrab: cannot switch the input device: {error:#}");
+                        log::error!("cannot switch the input device: {error:#}");
                         self.shared.notify();
                     }
                 }
@@ -1615,7 +1615,7 @@ impl Controller {
 
     fn read_balance(&self) {
         let balance = self.source.output_balance().unwrap_or_else(|error| {
-            eprintln!("toolcrab: cannot read the output balance: {error:#}");
+            log::error!("cannot read the output balance: {error:#}");
             None
         });
         *lock(&self.shared.output_balance) = balance.map(balance_from_platform);
@@ -1768,7 +1768,7 @@ impl Controller {
                                     Some((_, Err(TapError::MicrophoneAccessPending)))
                                 );
                             if !polled {
-                                eprintln!("toolcrab: no {side:?} level on {device}: {error}");
+                                log::warn!("no {side:?} level on {device}: {error}");
                             }
                             lock(&self.shared.device_errors).insert(side, error.clone());
                         }
@@ -1808,7 +1808,7 @@ impl Controller {
             match action {
                 MeterAction::Destroy { app } => {
                     if debug_meter() {
-                        eprintln!("toolcrab: meter: stop {app}");
+                        log::info!("meter: stop {app}");
                     }
                     self.meter_taps.remove(&app);
                     lock(&self.shared.passive).remove(&app);
@@ -1818,8 +1818,8 @@ impl Controller {
                     let result = self.source.start_meter(&target.pids);
                     if debug_meter() {
                         let outcome = result.as_ref().err().map_or("ok".into(), |e| e.to_string());
-                        eprintln!(
-                            "toolcrab: meter: start {app} on {:?} in {:?}: {outcome}",
+                        log::info!(
+                            "meter: start {app} on {:?} in {:?}: {outcome}",
                             target.pids,
                             started.elapsed()
                         );
@@ -1834,8 +1834,8 @@ impl Controller {
                         Err(error) => {
                             let failed =
                                 record_failure(self.meter_failed.get(&app), target, Instant::now());
-                            eprintln!(
-                                "toolcrab: no level meter for {app} ({error}); trying again in {:?}",
+                            log::warn!(
+                                "no level meter for {app} ({error}); trying again in {:?}",
                                 retry_delay(failed.attempts)
                             );
                             self.meter_failed.insert(app, failed);
@@ -1890,7 +1890,7 @@ impl Controller {
                 // One retry on the chosen device, then the app falls back to the default.
                 let attempts = self.route_attempts.entry(app.clone()).or_insert(0);
                 *attempts += 1;
-                eprintln!("toolcrab: {app} cannot play on its chosen device ({error})");
+                log::warn!("{app} cannot play on its chosen device ({error})");
                 if *attempts >= 2 {
                     self.route_failed.insert(app.clone(), target.output.clone());
                 } else {
@@ -1906,13 +1906,13 @@ impl Controller {
                 if heals {
                     let failed =
                         record_failure(self.failed.get(&app), target.clone(), Instant::now());
-                    eprintln!(
-                        "toolcrab: no volume control for {app} ({error}); trying again in {:?}",
+                    log::warn!(
+                        "no volume control for {app} ({error}); trying again in {:?}",
                         retry_delay(failed.attempts)
                     );
                     self.failed.insert(app.clone(), failed);
                 } else {
-                    eprintln!("toolcrab: no volume control for {app}: {error}");
+                    log::error!("no volume control for {app}: {error}");
                     self.refused.insert(app.clone(), target.clone());
                 }
                 // The change did not happen, so the app keeps (and shows) its earlier setting.

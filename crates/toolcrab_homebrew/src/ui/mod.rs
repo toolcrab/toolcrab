@@ -205,7 +205,7 @@ impl HomebrewSection {
                             .tab_stop(true)
                             .on_click(|_, _, _| {
                                 if let Err(error) = toolcrab_platform::open_url(BREW_URL) {
-                                    eprintln!("toolcrab: {error:#}");
+                                    log::error!("{error:#}");
                                 }
                             }),
                     )
@@ -424,7 +424,7 @@ impl HomebrewSection {
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                         if let Err(error) = toolcrab_platform::open_terminal() {
-                            eprintln!("toolcrab: {error:#}");
+                            log::error!("{error:#}");
                         }
                     })
                     .into_any_element(),

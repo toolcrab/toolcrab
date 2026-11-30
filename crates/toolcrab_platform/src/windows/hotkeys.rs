@@ -187,7 +187,7 @@ fn run(
             }))
             .is_err()
             {
-                eprintln!("toolcrab: hotkey handler panicked");
+                log::error!("hotkey handler panicked");
             }
         }
     }

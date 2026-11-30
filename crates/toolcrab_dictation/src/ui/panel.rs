@@ -511,7 +511,7 @@ fn give_keys_back(window: &mut Window) {
     if let Err(error) = toolcrab_platform::unfocus_overlay(window)
         && !toolcrab_platform::is_unsupported(&error)
     {
-        eprintln!("toolcrab: {error:#}");
+        log::error!("{error:#}");
     }
 }
 
@@ -1239,7 +1239,7 @@ fn follow_escape(phase: Phase, cx: &mut App) {
             let panel = cx.global_mut::<Panel>();
             if !panel.escape_logged {
                 panel.escape_logged = true;
-                eprintln!("toolcrab: Escape does not reach the dictation panel: {error:#}");
+                log::warn!("Escape does not reach the dictation panel: {error:#}");
             }
         }
     }
@@ -1337,7 +1337,7 @@ fn log_once(error: &anyhow::Error, cx: &mut App) {
     let panel = cx.global_mut::<Panel>();
     if !panel.logged {
         panel.logged = true;
-        eprintln!("toolcrab: cannot show the dictation panel: {error:#}");
+        log::error!("cannot show the dictation panel: {error:#}");
     }
 }
 
@@ -2113,7 +2113,7 @@ impl PanelView {
                     cx.notify();
                     return;
                 }
-                Err(error) => eprintln!("toolcrab: {error:#}"),
+                Err(error) => log::error!("{error:#}"),
                 Ok(()) => {}
             }
         }

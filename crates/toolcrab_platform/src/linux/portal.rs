@@ -219,7 +219,7 @@ impl Hotkeys for PortalHotkeys {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null());
                 if let Err(error) = super::launch(command) {
-                    eprintln!("toolcrab: cannot open the desktop's shortcut settings: {error:#}");
+                    log::error!("cannot open the desktop's shortcut settings: {error:#}");
                 }
             }
             None => {}
@@ -234,7 +234,7 @@ impl Hotkeys for PortalHotkeys {
         match super::desktop_entry::install(&self.app_id) {
             Ok(()) => self.ask_again(),
             Err(error) => {
-                eprintln!("toolcrab: cannot add Toolcrab to the desktop's apps menu: {error:#}");
+                log::error!("cannot add Toolcrab to the desktop's apps menu: {error:#}");
             }
         }
     }
@@ -331,7 +331,7 @@ fn serve(
                 None => Err("no portal session".into()),
             };
             if let Err(error) = shown {
-                eprintln!("toolcrab: cannot open the desktop's shortcut dialog: {error}");
+                log::error!("cannot open the desktop's shortcut dialog: {error}");
             }
             continue;
         }

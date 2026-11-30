@@ -138,7 +138,7 @@ impl Store {
             if let Err(error) = fs::remove_file(&path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
-                eprintln!("toolcrab: cannot delete {}: {error}", path.display());
+                log::warn!("cannot delete {}: {error}", path.display());
             }
         }
     }

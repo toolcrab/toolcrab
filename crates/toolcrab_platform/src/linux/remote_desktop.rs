@@ -267,7 +267,7 @@ impl TokenStore {
                         self.file_trusted = true;
                     }
                     Err(error) => {
-                        eprintln!("toolcrab: cannot keep the paste permission: {error:#}");
+                        log::error!("cannot keep the paste permission: {error:#}");
                         self.unsaved = Some(token);
                         self.remove_file();
                     }
@@ -288,7 +288,7 @@ impl TokenStore {
                 self.file_trusted = true;
             }
             Err(error) => {
-                eprintln!("toolcrab: cannot remove {}: {error}", self.path.display());
+                log::warn!("cannot remove {}: {error}", self.path.display());
                 self.file_trusted = false;
             }
         }

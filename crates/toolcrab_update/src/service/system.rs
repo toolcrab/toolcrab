@@ -153,7 +153,7 @@ pub fn load_file(path: &Path) -> Saved {
     match FILE.load(path, |file: SavedFile| Ok(file.saved)) {
         Ok(saved) => saved.unwrap_or_default(),
         Err(error) => {
-            eprintln!("toolcrab: update: {error:#}");
+            log::warn!("update: {error:#}");
             Saved::default()
         }
     }
@@ -198,7 +198,7 @@ impl System for RealSystem {
 
     fn save(&self, saved: &Saved) {
         if let Err(error) = save_file(&self.state_file, saved) {
-            eprintln!("toolcrab: update: {error:#}");
+            log::error!("update: {error:#}");
         }
     }
 

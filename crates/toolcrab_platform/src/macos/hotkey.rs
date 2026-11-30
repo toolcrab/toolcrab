@@ -138,7 +138,7 @@ extern "C" fn on_hotkey(
     }
     // A panic must not unwind into Carbon.
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (callback.on_press)())).is_err() {
-        eprintln!("toolcrab: hotkey handler panicked");
+        log::error!("hotkey handler panicked");
     }
     0
 }

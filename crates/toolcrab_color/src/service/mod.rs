@@ -115,7 +115,7 @@ impl Shared {
     /// Starts using `store` (loading its history) and `writer` for copies.
     pub fn start(&self, store: Store, writer: Box<dyn Pasteboard>) {
         let colors = store.load().unwrap_or_else(|error| {
-            eprintln!("toolcrab: the colour history starts empty: {error:#}");
+            log::warn!("the colour history starts empty: {error:#}");
             Vec::new()
         });
         {
@@ -294,7 +294,7 @@ impl Shared {
                     };
                     lock(&self.notifier).notice(notice);
                 }
-                Err(error) => eprintln!("toolcrab: the picked colour was not copied: {error:#}"),
+                Err(error) => log::error!("the picked colour was not copied: {error:#}"),
             }
         }
         self.notify();
@@ -322,7 +322,7 @@ impl Shared {
         if let Some(store) = store
             && let Err(error) = store.save(&self.history())
         {
-            eprintln!("toolcrab: cannot save the colour history: {error:#}");
+            log::error!("cannot save the colour history: {error:#}");
         }
     }
 }

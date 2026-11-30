@@ -214,7 +214,7 @@ fn watch(conn: &RustConnection, clipboard: Atom) {
             }
             Ok(_) => {}
             Err(error) => {
-                eprintln!("toolcrab: the clipboard watch stopped: {error}");
+                log::error!("the clipboard watch stopped: {error}");
                 return;
             }
         }
@@ -421,7 +421,7 @@ impl Serving {
             });
             if let Err(error) = handled {
                 OWN_WINDOW.store(0, Ordering::SeqCst);
-                eprintln!("toolcrab: the clipboard owner stopped: {error}");
+                log::error!("the clipboard owner stopped: {error}");
                 return;
             }
         }

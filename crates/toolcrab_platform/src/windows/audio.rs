@@ -201,7 +201,7 @@ pub(crate) fn give_back_at_start() {
                 && ledger_file().is_some_and(|path| path.exists())
                 && let Err(error) = worker()
             {
-                eprintln!("toolcrab: cannot give back the changed app volumes: {error:#}");
+                log::error!("cannot give back the changed app volumes: {error:#}");
             }
         });
 }
@@ -1392,7 +1392,7 @@ impl State {
         } else if let Err(error) =
             crate::owner_only::write_atomically(path, self.ledger.encode().as_bytes())
         {
-            eprintln!("toolcrab: cannot keep the changed app volumes: {error:#}");
+            log::error!("cannot keep the changed app volumes: {error:#}");
         }
     }
 
@@ -1622,11 +1622,11 @@ impl State {
         if let Some(Err(error)) = &replan
             && !sessions::settling(error)
         {
-            eprintln!("toolcrab: a boosted app plays at 100 % for now: {error}");
+            log::warn!("a boosted app plays at 100 % for now: {error}");
         }
         let mut boosted = hold.boost.is_some() && !dead && !refused && !moved;
         if dead {
-            eprintln!("toolcrab: a boosted app's capture ended; it plays at 100 % for now");
+            log::warn!("a boosted app's capture ended; it plays at 100 % for now");
         }
         let starting = want && !boosted && !retry_wait && !dead && !refused;
         let state = (gain, balance, want && (boosted || starting));
@@ -1681,7 +1681,7 @@ impl State {
                 }
                 Err(error) => {
                     if !sessions::settling(&error) {
-                        eprintln!("toolcrab: no boost above 100 % for this app: {error}");
+                        log::warn!("no boost above 100 % for this app: {error}");
                     }
                     if let Some(hold) = self.holds.get_mut(&id) {
                         // After the attempt, which can take seconds.
@@ -1856,7 +1856,7 @@ impl State {
                 hold.sampling_failed = None;
             }
             Some(Err(error)) => {
-                eprintln!("toolcrab: no spectrum for this app for now: {error}");
+                log::warn!("no spectrum for this app for now: {error}");
                 hold.sampling_failed = Some(Instant::now());
             }
             None => {}
@@ -2055,7 +2055,7 @@ impl State {
 
     /// Sends hold `id`'s apps to `output`, noting the device each had first; true when one was
     /// moved (it was not there already). An app the system refuses stays where it plays, with
-    /// one line on stderr. When the answers point at the interface itself
+    /// one line in the log. When the answers point at the interface itself
     /// (`audio_model::route_outcome`), the per-app device choice is withdrawn for the run, so its
     /// buttons disappear; the tap goes on where the apps play.
     fn route(&mut self, id: u64, output: &str) -> bool {
@@ -2109,8 +2109,8 @@ impl State {
                 if noted && !self.routes.contains_key(&exe) && self.ledger.remove_route(&exe) {
                     self.save_ledger();
                 }
-                eprintln!(
-                    "toolcrab: an app stays on its own device, as the system refused to send it \
+                log::warn!(
+                    "an app stays on its own device, as the system refused to send it \
                      elsewhere ({answers:?})"
                 );
                 continue;
@@ -2424,8 +2424,8 @@ fn withdraw_choice(detail: &str) -> anyhow::Error {
 /// Withdraws the per-app device choice for the run and says why (`detail`), once.
 fn withdraw_app_output(detail: &str) {
     crate::capabilities::withdraw(Capability::AppOutput);
-    eprintln!(
-        "toolcrab: playing an app on another sound device does not work on this system \
+    log::warn!(
+        "playing an app on another sound device does not work on this system \
          ({detail}); the app device buttons are hidden until Toolcrab restarts"
     );
 }

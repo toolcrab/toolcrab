@@ -705,11 +705,8 @@ impl Core {
             launch(plan, &ready.path, &self.system.updates_dir()).ok_or(Failure::StartFailed)?;
         let started = self.system.spawn_detached(&program, &args);
         match &started {
-            Ok(()) => eprintln!("toolcrab: update: started {}", program.display()),
-            Err(error) => eprintln!(
-                "toolcrab: update: cannot start {}: {error}",
-                program.display()
-            ),
+            Ok(()) => log::info!("update: started {}", program.display()),
+            Err(error) => log::error!("update: cannot start {}: {error}", program.display()),
         }
         started.map_err(|_| Failure::StartFailed)
     }
@@ -789,10 +786,7 @@ fn clean(dir: &Path, remove: impl Fn(&OsStr) -> bool) {
         if let Err(error) = removed
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!(
-                "toolcrab: update: cannot remove {}: {error}",
-                path.display()
-            );
+            log::warn!("update: cannot remove {}: {error}", path.display());
         }
     }
 }

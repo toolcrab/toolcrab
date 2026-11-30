@@ -564,7 +564,7 @@ impl MixerSection {
         };
         let handle = self.model.read(cx).handle.clone();
         if let Err(error) = change(&handle, &app_id) {
-            eprintln!("toolcrab: {error}");
+            log::error!("{error}");
         }
         self.model.update(cx, |model, cx| model.refresh(cx));
     }
@@ -596,7 +596,7 @@ impl MixerSection {
             return;
         };
         if let Err(error) = self.model.read(cx).handle.toggle_playback(playback) {
-            eprintln!("toolcrab: {error}");
+            log::error!("{error}");
         }
     }
 
@@ -667,7 +667,7 @@ impl MixerSection {
     fn set_balance(&mut self, balance: i32, cx: &mut Context<Self>) {
         let handle = self.model.read(cx).handle.clone();
         if let Err(error) = handle.set_output_balance(balance) {
-            eprintln!("toolcrab: {error}");
+            log::error!("{error}");
         }
         self.model.update(cx, |model, cx| model.refresh(cx));
     }
@@ -1368,7 +1368,7 @@ impl Render for QuickMuteButton {
                     QuickMute::Microphone => handle.mic_mute(None),
                 };
                 if let Err(error) = result {
-                    eprintln!("toolcrab: {error}");
+                    log::error!("{error}");
                 }
                 refresh.update(cx, |model, cx| model.refresh(cx));
             })
@@ -1438,7 +1438,7 @@ fn audio_capture_notice(handle: AudioHandle) -> Notice {
             if let Err(error) = toolcrab_platform::open_system_settings(
                 toolcrab_platform::SystemSetting::AudioCapture,
             ) {
-                eprintln!("toolcrab: {error:#}");
+                log::error!("{error:#}");
             }
             handle.retry_refused_for(toolcrab_ui::permission::POLL_FOR);
         }),
@@ -1672,7 +1672,7 @@ impl MixerSection {
                     lines,
                     Rc::new(move |uid, _| {
                         if let Err(error) = handle.set_app_output(&bundle, uid.as_deref()) {
-                            eprintln!("toolcrab: {error}");
+                            log::error!("{error}");
                         }
                     }),
                 )

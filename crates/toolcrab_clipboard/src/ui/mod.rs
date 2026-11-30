@@ -409,7 +409,7 @@ impl ClipboardModel {
         match taken {
             Ok(Some(app)) => self.show_banner(banner(app.to_string()), UNDO_WINDOW, cx),
             Ok(None) => {}
-            Err(error) => eprintln!("toolcrab: {error:#}"),
+            Err(error) => log::error!("{error:#}"),
         }
         cx.notify();
     }
@@ -417,7 +417,7 @@ impl ClipboardModel {
     /// "Keep" on a likely password: it becomes a normal entry.
     pub fn keep(&mut self, entry: &Entry) {
         if let Err(error) = self.handle.keep_secret(&entry.id) {
-            eprintln!("toolcrab: {error:#}");
+            log::error!("{error:#}");
         }
     }
 
@@ -490,7 +490,7 @@ impl ClipboardModel {
         self.agent_timer = None;
         self.agent_bar = None;
         if let Err(error) = self.handle.undo_agent_delete() {
-            eprintln!("toolcrab: {error:#}");
+            log::error!("{error:#}");
         }
         cx.notify();
     }
@@ -507,7 +507,7 @@ impl ClipboardModel {
             self.handle.undo_never_save()
         };
         if let Err(error) = done {
-            eprintln!("toolcrab: {error:#}");
+            log::error!("{error:#}");
         }
         cx.notify();
     }
@@ -1147,7 +1147,7 @@ fn open_entry(target: &OpenTarget) {
         OpenTarget::Reveal(paths) => toolcrab_platform::reveal_files(paths),
     };
     if let Err(error) = result {
-        eprintln!("toolcrab: cannot open the entry: {error:#}");
+        log::error!("cannot open the entry: {error:#}");
     }
 }
 

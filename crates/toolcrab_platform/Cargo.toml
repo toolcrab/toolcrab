@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+log.workspace = true
 raw-window-handle = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true

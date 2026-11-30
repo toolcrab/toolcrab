@@ -256,7 +256,7 @@ impl Controller {
                     .map_err(|error| error.to_string())
             });
         if let Err(error) = cut {
-            eprintln!("toolcrab: dictation {id}: the cancelled part stays in the audio: {error}");
+            log::warn!("dictation {id}: the cancelled part stays in the audio: {error}");
         }
         self.change(id, Dictation::cancel)?;
         self.continued_done(id);
@@ -431,7 +431,7 @@ impl Controller {
             return;
         };
         if let Err(error) = self.review_paste(&id, None, true) {
-            eprintln!("toolcrab: dictation {id}: the previewed text is not sent: {error}");
+            log::error!("dictation {id}: the previewed text is not sent: {error}");
             self.review_hold(&id).ok();
         }
     }

@@ -195,7 +195,7 @@ fn run(engines: &dyn Engines, clock: &dyn Clock, inbox: &Receiver<Order>, report
             }
             Some(Order::Preload(files)) => {
                 if let Err(error) = load(&mut loaded, engines, files) {
-                    eprintln!("toolcrab: cannot preload the speech model: {error}");
+                    log::warn!("cannot preload the speech model: {error}");
                 }
                 last_used = clock.now_ms();
             }
@@ -345,7 +345,7 @@ fn run_job(
                 }));
             }
             Ok(_) => {}
-            Err(error) => eprintln!("toolcrab: no draft of dictation {id}: {error}"),
+            Err(error) => log::warn!("no draft of dictation {id}: {error}"),
         }
     }
     if abort.load(Ordering::Relaxed) {

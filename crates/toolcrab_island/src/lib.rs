@@ -109,10 +109,7 @@ impl IslandSettings {
             return true;
         };
         self.notice_switch(key).unwrap_or_else(|| {
-            eprintln!(
-                "toolcrab: notice {}: no [island] switch {key:?}",
-                notice.kind
-            );
+            log::warn!("notice {}: no [island] switch {key:?}", notice.kind);
             true
         })
     }
