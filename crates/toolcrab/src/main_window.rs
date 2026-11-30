@@ -522,8 +522,17 @@ impl MainWindow {
                     .active(Some(section.id) == shown)
                     .on_click(self.on_go(Request::Tools(Some(section.id)), cx));
                 let ui = cx.global::<UiRegistry>().get(section.id).cloned();
-                match ui.filter(|ui| ui.has_badge()) {
-                    Some(ui) => row.suffix(move |_, cx| updates_badge(ui.badge(cx))),
+                match ui {
+                    Some(ui) if ui.has_badge() => {
+                        row.suffix(move |_, cx| updates_badge(ui.badge(cx)))
+                    }
+                    Some(ui) => row.suffix(move |_, cx| {
+                        if ui.tab_mark(cx) {
+                            toolcrab_ui::warning_mark(cx).into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    }),
                     None => row,
                 }
             }))

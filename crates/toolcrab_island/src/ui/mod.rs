@@ -353,6 +353,14 @@ impl Island {
         });
     }
 
+    /// Draws the island again (a tab's warning mark may have changed).
+    pub fn redraw(&self, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |_, cx| cx.notify());
+        });
+    }
+
     /// Rebuilds the quick strip and the widget panel of an open island (the items or widgets
     /// it shows changed); the island moves to its new size. Does nothing while it is closed.
     pub fn reload_quick(&self, cx: &mut App) {
