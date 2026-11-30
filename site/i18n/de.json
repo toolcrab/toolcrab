@@ -108,7 +108,7 @@
   "down.title": "Toolcrab herunterladen",
   "down.lede": "Version {version}. Kostenlos, für macOS, Windows und Linux.",
   "down.mac_req": "Apple silicon · macOS 14.4 oder neuer",
-  "down.mac_signed": "Von Apple signiert und notarisiert, öffnet sich mit einem Doppelklick.",
+  "down.mac_signed": "Mit einer Developer ID signiert und von Apple geprüft, öffnet sich mit einem Doppelklick.",
   "down.win_req": "Installer · aktualisiert sich nach deiner Bestätigung selbst",
   "down.linux_req": "X11 oder XWayland",
   "down.zip": "App als ZIP",

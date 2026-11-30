@@ -108,7 +108,7 @@
   "down.title": "Toolcrab’i indirin",
   "down.lede": "Sürüm {version}. macOS, Windows ve Linux için ücretsiz.",
   "down.mac_req": "Apple silicon · macOS 14.4 veya üzeri",
-  "down.mac_signed": "Apple tarafından imzalanmış ve onaylanmış; çift tıklayınca açılır.",
+  "down.mac_signed": "Developer ID ile imzalanmış ve Apple tarafından kontrol edilmiş; çift tıklayınca açılır.",
   "down.win_req": "Yükleyici · onayınızdan sonra kendini günceller",
   "down.linux_req": "X11 veya XWayland",
   "down.zip": "ZIP içinde uygulama",
