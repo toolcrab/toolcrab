@@ -194,8 +194,9 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 
 .ink{--bg:#121824;--surface:#192030;--sunk:#0c111b;--text:#eef1f6;--muted:#a6afbe;--line:#2a3346;--accent:#f08a5d;--code-edge:#2a3346;background:var(--bg);color:var(--text)}
 @media (prefers-color-scheme:dark){.ink{--bg:#0b1019;--sunk:#070b12}}
-.split{display:grid;gap:clamp(36px,5vw,72px);margin-top:clamp(44px,6vw,72px)}
-@media (min-width:980px){.split{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}}
+.split{display:grid;gap:clamp(36px,5vw,72px);margin-top:clamp(44px,6vw,72px);grid-template-areas:"ag" "ask" "code"}
+.split>.ask{grid-area:ask}
+@media (min-width:980px){.split{grid-template-columns:minmax(0,5fr) minmax(0,6fr);grid-template-areas:"ask ag" "ask code";grid-template-rows:auto 1fr;row-gap:32px}}
 .asks li{padding:16px 0;border-top:1px solid var(--line)}
 .asks li:last-child{border-bottom:1px solid var(--line)}
 .asks p{font-size:1.1rem;font-weight:550}
@@ -206,8 +207,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .guard li{position:relative;padding-left:30px;margin-top:12px}
 .guard li::before{content:"";position:absolute;left:2px;top:.42em;width:16px;height:9px;border:solid var(--accent);border-width:0 0 2.2px 2.2px;transform:rotate(-45deg) scale(.8)}
 .guard .note a{white-space:nowrap}
-.term{background:var(--code-bg);color:var(--code-text);border-radius:var(--r2);padding:8px;box-shadow:inset 0 0 0 1px var(--code-edge),0 40px 80px -40px #000;align-self:start}
-@media (min-width:980px){.term{margin-top:40px}}
+.term{grid-area:code;background:var(--code-bg);color:var(--code-text);border-radius:var(--r2);padding:8px;box-shadow:inset 0 0 0 1px var(--code-edge),0 40px 80px -40px #000;align-self:start}
 .term section{padding:18px 20px 20px}
 .term section+section{border-top:1px solid rgba(255,255,255,.07)}
 .term .cap{display:flex;align-items:center;gap:10px;font-size:.82rem;color:var(--code-muted);margin-bottom:10px}
@@ -215,6 +215,35 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .term code{background:none;padding:0;font-size:1em}
 .term pre{margin:0;font:400 .88rem/1.65 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .term .k{color:var(--code-key)}.term .s{color:var(--code-str)}.term .p{color:var(--code-muted)}
+
+.ag-f{grid-area:ag;margin:0}
+@media (min-width:980px){.ag-f{margin-top:40px}}
+.ag{padding:14px 16px;border-radius:var(--r2);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line),0 40px 80px -40px #000;font-size:.92rem;line-height:1.35}
+.ag-tb{display:flex;gap:4px;padding-bottom:12px;color:var(--muted);font-size:.86rem}
+.ag-tb span{position:relative;padding:5px 11px;border-radius:8px}
+.ag-tb .ag-t1{background:var(--sunk);color:var(--text);font-weight:600}
+.ag-dot{position:absolute;top:2px;right:2px;width:7px;height:7px;border-radius:50%;background:var(--accent);opacity:0}
+.ag-v{display:grid}
+.ag-v>div{grid-area:1/1;min-width:0}
+.ag-l{opacity:0}
+.ag-r,.ag-h{display:flex;align-items:center;gap:10px;min-height:46px}
+.ag-r,.ag-h,.ag-u,.ag-more,.ag-k{padding:8px 0;border-top:1px solid var(--line)}
+.ag-r>span:nth-child(2),.ag-h>span{flex:1;min-width:0;font-weight:600}
+.ag small,.ag-s,.ag-k,.ag-h em{font-size:.8rem;font-style:normal;color:var(--muted)}
+.ag small{display:block}
+.ag-h em::before{content:"● ";color:#7bd389}
+.ag-i{flex:none;width:22px;height:22px;border-radius:6px;background:var(--accent)}
+.ag-b{position:relative;padding:5px 12px;border-radius:8px;background:var(--sunk);box-shadow:inset 0 0 0 1px var(--line);font-size:.84rem;font-weight:600;isolation:isolate}
+.ag-b::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;background:color-mix(in srgb,var(--accent) 30%,transparent);box-shadow:inset 0 0 0 1.5px var(--accent);opacity:0}
+.ag-more{padding-bottom:0;font-size:.84rem;font-weight:600;color:var(--accent)}
+.ag-u{display:grid}
+.ag-off,.ag-bars{grid-area:1/1}
+.ag-off{justify-self:start;align-self:start;opacity:0}
+.ag-bars{display:grid;gap:10px}
+.ag-m p{display:flex;justify-content:space-between;font-size:.86rem}
+.ag-m>i{display:block;height:5px;margin:5px 0 4px;border-radius:3px;background:var(--sunk);overflow:hidden}
+.ag-m>i i{display:block;height:100%;background:var(--accent);transform-origin:0;transform:scaleX(var(--v))}
+.ag-k{padding-bottom:0;font-family:var(--mono)}
 
 .more-sec{padding:clamp(84px,10vw,140px) 0}
 .more-sec h2,.down h2{font-size:clamp(1.9rem,1.2rem + 2.6vw,3.3rem);max-width:20ch}
@@ -326,6 +355,17 @@ footer a{color:var(--muted)}
 .mr.mu .ic .x{animation:mute 8s infinite var(--pop)}
 .mr.mu .sp{animation:gate2 8s infinite}
 .trk .f.vc{animation-name:vcf}
+.ag-dot,.ag-l{animation:agl 12s infinite}
+.ag-c{animation:agc 12s infinite}
+.ag-go{animation:agp 12s infinite}
+.ag-go::before,.ag-off::before{animation:agr 12s infinite}
+.ag-off{animation:ago 12s infinite,agp 12s 2.76s infinite}
+.ag-off::before{animation-delay:2.76s}
+.ag-bars{animation:agb 12s infinite}
+.ag-s{animation:agb 12s .9s infinite}
+.ag-k{animation:agb 12s 2s infinite}
+.ag-m>i i{animation:agf 12s infinite var(--spring)}
+.ag-m+.ag-m>i i{animation-delay:.25s}
 }
 @keyframes isl{
  0%,8%{clip-path:inset(0 124px 202px 124px round 0 0 14px 14px);animation-timing-function:var(--pop)}
@@ -357,6 +397,13 @@ footer a{color:var(--muted)}
 @keyframes mute{0%,50%{transform:rotate(-45deg) scaleX(0)}54%,88%{transform:rotate(-45deg) scaleX(1)}92%,100%{transform:rotate(-45deg) scaleX(0)}}
 @keyframes gate2{0%,50%{opacity:1}54%,88%{opacity:.12}92%,100%{opacity:1}}
 @keyframes vcf{0%,22%{transform:scaleX(.6)}34%,86%{transform:scaleX(.35)}96%,100%{transform:scaleX(.6)}}
+@keyframes agl{0%,20%,98%,100%{opacity:1}23%,94%{opacity:0}}
+@keyframes agc{0%,21%,97%,100%{opacity:0}25%,93%{opacity:1}}
+@keyframes agp{0%,15%,19%,100%{transform:none}17%{transform:scale(.9)}}
+@keyframes agr{0%,14%,23%,100%{opacity:0}16%,21%{opacity:1}}
+@keyframes ago{0%,24%,46%,100%{opacity:0}27%,43%{opacity:1}}
+@keyframes agb{0%,45%{opacity:0}48%,100%{opacity:1}}
+@keyframes agf{0%,46%{transform:scaleX(0)}58%,100%{transform:scaleX(var(--v))}}
 </style>
 </head>
 <body>
@@ -456,7 +503,33 @@ footer a{color:var(--muted)}
     <h2 id="mcp-h">{{mcp.title}}</h2>
     <p class="lede">{{mcp.lede_html}}</p>
     <div class="split">
-      <div>
+      <figure class="ag-f rv">
+        <div class="ag demo" aria-hidden="true">
+          <div class="ag-tb"><span>{{ag.tab_dict}}</span><span class="ag-t1">{{ag.tab}}<i class="ag-dot"></i></span></div>
+          <div class="ag-v">
+            <div class="ag-l">
+              <div class="ag-r"><b class="ag-i"></b><span>Claude Code</span><span class="ag-b ag-go">{{ag.connect}}</span></div>
+              <div class="ag-r"><b class="ag-i" style="background:#8f98a8"></b><span>Codex<small>{{ag.chatgpt}}</small></span><span class="ag-b">{{ag.connect}}</span></div>
+              <div class="ag-r"><b class="ag-i" style="background:#e9d6bf"></b><span>Claude Desktop</span><span class="ag-b">{{ag.connect}}</span></div>
+              <p class="ag-more">{{ag.show_more}}</p>
+            </div>
+            <div class="ag-c">
+              <div class="ag-h"><b class="ag-i"></b><span>Claude Code</span><em>{{ag.connected}}</em></div>
+              <div class="ag-u">
+                <span class="ag-b ag-off">{{ag.offer}}</span>
+                <div class="ag-bars">
+                  <div class="ag-m"><p><b>{{ag.five}}</b><span>{{@pct.23}}</span></p><i style="--v:.23"><i></i></i><small>{{ag.reset5}}</small></div>
+                  <div class="ag-m"><p><b>{{ag.week}}</b><span>{{@pct.41}}</span></p><i style="--v:.41"><i></i></i><small>{{ag.resetw}}</small></div>
+                  <p class="ag-s">{{ag.session}}</p>
+                </div>
+              </div>
+              <p class="ag-k">{{ag.call}}</p>
+            </div>
+          </div>
+        </div>
+        <figcaption class="demo-alt">{{ag.demo_alt}} {{ag.sample_note}}</figcaption>
+      </figure>
+      <div class="ask">
         <h3>{{mcp.can_title}}</h3>
         <ul class="asks">
           <li><p>{{mcp.ex1}}</p><code>toolcrab clipboard list --limit 5</code></li>
@@ -472,6 +545,7 @@ footer a{color:var(--muted)}
             <li>{{mcp.g2}}</li>
             <li>{{mcp.g3}}</li>
             <li>{{mcp.g4}}</li>
+            <li>{{mcp.g5_html}}</li>
           </ul>
           <p class="note">{{mcp.note}} <a href="{{@repo}}/blob/main/docs/cli.md">{{mcp.docs}}</a></p>
         </div>
@@ -491,7 +565,7 @@ footer a{color:var(--muted)}
         </section>
         <section>
           <p class="cap">{{mcp.cap_call}} <span>tools/call</span></p>
-<pre><span class="p">{</span> <span class="k">"name"</span>: <span class="s">"run_action"</span>,
+<pre><span class="p">{</span> <span class="k">"name"</span>: <span class="s">"run_change"</span>,
   <span class="k">"arguments"</span>: <span class="p">{</span>
     <span class="k">"command"</span>: <span class="s">"audio.set"</span>,
     <span class="k">"args"</span>: <span class="p">{</span> <span class="k">"app"</span>: <span class="s">"Music"</span>, <span class="k">"volume"</span>: 50 <span class="p">}</span>
