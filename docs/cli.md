@@ -113,8 +113,10 @@ Connect each, the installed ones first; an agent not found on this computer keep
 disabled and says so. Once one is connected, the others wait under "Show more". A connected
 agent gets a card with its status (Update when it points at another path), whether it may read the
 clipboard history and its last three calls from the agent log. An orange dot on the tab's icon
-means an agent is installed and nothing is connected yet. Codex's row also covers the ChatGPT desktop app on macOS, which
-reads the same `~/.codex/config.toml`. A question waiting for your answer is answered in
+means an agent is installed and nothing is connected yet. On macOS Codex's row also covers
+Codex inside the ChatGPT desktop app, which reads the same `~/.codex/config.toml`: Toolcrab
+works in the app's Codex after the app restarts, not in its regular chat. A question waiting
+for your answer is answered in
 Settings → Agents.
 
 ### Claude Code usage and sessions
@@ -173,8 +175,10 @@ Settings → Agents has a row per known agent. It shows whether the agent is ins
 connected, with Connect, Update (the entry points at another path, for example after the app
 moved) and Disconnect. "Show what will change" shows the command or entry Connect uses, with
 Copy, without changing anything. Update writes Toolcrab's standard arguments, so a `--full`
-you added by hand is dropped. Claude Desktop loads the entry when it starts: after Connect or
-Update its row asks for a restart while a Claude Desktop started before the change still runs.
+you added by hand is dropped. Claude Desktop loads the entry when it starts and then runs
+`<Toolcrab> mcp --agent claude_desktop` as its child: its row asks for a restart while Claude
+Desktop runs without that server (after Update, without one of the new path). The row reads
+the running processes again when the page or tab is shown and when Claude Desktop calls.
 
 `--agent <id>` names the agent in the agent log and in its permission. Without it the calls
 count as "Unnamed agents". A registration from before agent names (plain `mcp`) keeps working

@@ -59,8 +59,10 @@ pre-release.
   every supported AI agent with one Connect each (disabled, with a note, for one not found on
   this computer), and for a connected agent its
   status, whether it may read the clipboard history and its last calls in Toolcrab. An orange
-  dot on the tab's icon means no agent is connected yet. Codex also names the ChatGPT desktop
-  app on macOS, which one Connect covers too. Turn the tab off in Modules.
+  dot on the tab's icon means no agent is connected yet. On macOS Codex also covers Codex in
+  the ChatGPT desktop app (not its regular chat), after the app restarts. Claude Desktop's row
+  asks for a restart while it runs without Toolcrab's server, also after Toolcrab restarted.
+  Turn the tab off in Modules.
 - A log file, `toolcrab.log` in the state folder, with what went wrong while Toolcrab ran;
   past 1 MB it moves to `toolcrab.log.1`, so it stays near 2 MB. It never holds clipboard
   contents, dictations, typed text or settings values; the home folder reads as `~`.

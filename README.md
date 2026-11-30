@@ -206,7 +206,8 @@ toolcrab window open --page island   # the main window on the Island settings pa
 the menu-bar panel, the island and the main window, right after Dictation) connects Claude
 Code, Claude Desktop, Codex, OpenCode and Hermes Agent with one button, and shows the last
 calls of each connected agent; an orange dot on its icon means no agent is connected yet. One
-Connect for Codex also covers the ChatGPT desktop app, which shares its config. Settings →
+Connect for Codex also covers Codex in the ChatGPT desktop app (not its regular chat), which
+shares its config. Settings →
 Agents has the same rows with Disconnect and the switches. Claude Code's card can also show
 its 5-hour and weekly usage and running sessions, through a status line and hooks it adds to
 Claude Code's settings on request. Each agent needs your
