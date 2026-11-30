@@ -113,11 +113,10 @@ Connect each, the installed ones first; an agent not found on this computer keep
 disabled and says so. Once one is connected, the others wait under "Show more". A connected
 agent gets a card with its status (Update when it points at another path), whether it may read the
 clipboard history and its last three calls from the agent log. An orange dot on the tab's icon
-means an agent is installed and nothing is connected yet. On macOS Codex's row also covers
-Codex inside the ChatGPT desktop app, which reads the same `~/.codex/config.toml`: Toolcrab
-works in the app's Codex after the app restarts, not in its regular chat. A question waiting
-for your answer is answered in
-Settings → Agents.
+means an agent is installed and nothing is connected yet. Toolcrab works in the Codex CLI and
+the Codex IDE extension, which share `~/.codex/config.toml`; the ChatGPT app's chat does not
+load local MCP servers (with the ChatGPT desktop app installed, Codex's row says so). A
+question waiting for your answer is answered in Settings → Agents.
 
 ### Claude Code usage and sessions
 

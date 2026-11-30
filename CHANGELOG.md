@@ -32,6 +32,12 @@ pre-release.
 - A command that fails because a file or system call failed answers with the error code
   `internal` instead of `failed`.
 
+### Fixed
+
+- The Agents tab no longer says that Toolcrab works in the ChatGPT app's Codex. It works in the
+  Codex CLI and the Codex IDE extension, which share `~/.codex/config.toml`; the ChatGPT app's
+  chat does not load local MCP servers.
+
 ## [0.1.4] - 2026-11-30
 
 ### Added

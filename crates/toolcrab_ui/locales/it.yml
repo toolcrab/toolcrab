@@ -773,9 +773,8 @@ agent_hub:
   checking: "Ricerca degli agenti…"
   none_installed: "Su questo dispositivo non è stato trovato alcun agente supportato."
   not_found: "%{name} non è stato trovato su questo dispositivo."
-  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
-  chatgpt: "Anche Codex nell’app desktop di ChatGPT (non la chat normale)"
-  chatgpt_connected: "Nell’app ChatGPT, Toolcrab funziona in Codex, dopo il riavvio dell’app."
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Funziona nella CLI di Codex e nell’estensione Codex per IDE; la chat dell’app ChatGPT non carica server MCP locali."
   clipboard_reads:
     on: "Può leggere la cronologia degli appunti"
     off: "Non può leggere la cronologia degli appunti"

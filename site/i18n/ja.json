@@ -54,7 +54,7 @@
   "ag.tab_dict": "音声入力",
   "ag.tab": "エージェント",
   "ag.connect": "接続",
-  "ag.chatgpt": "ChatGPTデスクトップアプリのCodexにも適用（通常のチャットは対象外）",
+  "ag.chatgpt": "Codex CLI と Codex の IDE 拡張機能で使えます。ChatGPT アプリのチャットはローカルの MCP サーバーを読み込みません。",
   "ag.show_more": "さらに表示",
   "ag.connected": "接続済み",
   "ag.five": "5時間",

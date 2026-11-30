@@ -762,9 +762,8 @@ agent_hub:
   checking: "Ajanlar aranıyor…"
   none_installed: "Bu bilgisayarda desteklenen bir ajan bulunamadı."
   not_found: "%{name} bu bilgisayarda bulunamadı."
-  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
-  chatgpt: "ChatGPT masaüstü uygulamasındaki Codex’i de kapsar (normal sohbeti değil)"
-  chatgpt_connected: "ChatGPT uygulamasında Toolcrab, uygulama yeniden başladıktan sonra Codex’te çalışır."
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Codex CLI’da ve Codex IDE uzantısında çalışır; ChatGPT uygulamasının sohbeti yerel MCP sunucularını yüklemez."
   clipboard_reads:
     on: "Pano geçmişini okuyabilir"
     off: "Pano geçmişini okuyamaz"

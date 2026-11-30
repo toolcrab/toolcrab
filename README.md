@@ -205,9 +205,9 @@ toolcrab window open --page island   # the main window on the Island settings pa
 `toolcrab mcp` is an MCP server over stdin / stdout for desktop AI agents. The Agents tab (in
 the menu-bar panel, the island and the main window, right after Dictation) connects Claude
 Code, Claude Desktop, Codex, OpenCode and Hermes Agent with one button, and shows the last
-calls of each connected agent; an orange dot on its icon means no agent is connected yet. One
-Connect for Codex also covers Codex in the ChatGPT desktop app (not its regular chat), which
-shares its config. Settings →
+calls of each connected agent; an orange dot on its icon means no agent is connected yet.
+Toolcrab works in the Codex CLI and the Codex IDE extension, which share
+`~/.codex/config.toml`; the ChatGPT app's chat does not load local MCP servers. Settings →
 Agents has the same rows with Disconnect and the switches. Claude Code's card can also show
 its 5-hour and weekly usage and running sessions, through a status line and hooks that Connect
 adds to Claude Code's settings (Remove takes them out for good). Each agent needs your

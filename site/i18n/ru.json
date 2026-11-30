@@ -54,7 +54,7 @@
   "ag.tab_dict": "Диктовка",
   "ag.tab": "Агенты",
   "ag.connect": "Подключить",
-  "ag.chatgpt": "Заодно и Codex в приложении ChatGPT (не обычный чат)",
+  "ag.chatgpt": "Работает в Codex CLI и расширении Codex для IDE; чат приложения ChatGPT не загружает локальные MCP-серверы.",
   "ag.show_more": "Показать ещё",
   "ag.connected": "Подключён",
   "ag.five": "5 часов",

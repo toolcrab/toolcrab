@@ -751,9 +751,8 @@ agent_hub:
   checking: "エージェントを探しています…"
   none_installed: "このコンピュータに対応するエージェントは見つかりませんでした。"
   not_found: "このコンピュータに %{name} は見つかりませんでした。"
-  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
-  chatgpt: "ChatGPTデスクトップアプリのCodexにも適用（通常のチャットは対象外）"
-  chatgpt_connected: "ChatGPTアプリでは、アプリの再起動後にCodexでToolcrabを使えます。"
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Codex CLI と Codex の IDE 拡張機能で使えます。ChatGPT アプリのチャットはローカルの MCP サーバーを読み込みません。"
   clipboard_reads:
     on: "クリップボード履歴の読み取りを許可"
     off: "クリップボード履歴の読み取りは不可"

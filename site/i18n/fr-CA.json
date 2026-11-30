@@ -54,7 +54,7 @@
   "ag.tab_dict": "Dictée",
   "ag.tab": "Agents",
   "ag.connect": "Connecter",
-  "ag.chatgpt": "Aussi Codex dans l’app de bureau ChatGPT (pas le clavardage habituel)",
+  "ag.chatgpt": "Fonctionne dans la CLI Codex et l’extension Codex pour IDE; le clavardage de l’app ChatGPT ne charge pas les serveurs MCP locaux.",
   "ag.show_more": "Afficher plus",
   "ag.connected": "Connecté",
   "ag.five": "5 heures",

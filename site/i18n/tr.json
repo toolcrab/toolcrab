@@ -54,7 +54,7 @@
   "ag.tab_dict": "Dikte",
   "ag.tab": "Ajanlar",
   "ag.connect": "Bağla",
-  "ag.chatgpt": "ChatGPT masaüstü uygulamasındaki Codex’i de kapsar (normal sohbeti değil)",
+  "ag.chatgpt": "Codex CLI’da ve Codex IDE uzantısında çalışır; ChatGPT uygulamasının sohbeti yerel MCP sunucularını yüklemez.",
   "ag.show_more": "Daha fazla göster",
   "ag.connected": "Bağlı",
   "ag.five": "5 saat",

@@ -30,8 +30,8 @@ pub(crate) struct Entry {
     /// Its place in `AGENTS` and in the model.
     pub index: usize,
     pub name: &'static str,
-    /// What Connect means for the ChatGPT desktop app (Codex in it, not its chat): that it
-    /// covers it, and once connected, that it works there after the app restarts.
+    /// Where Toolcrab works with Codex, for a user of the ChatGPT desktop app: the Codex CLI
+    /// and IDE extension, not the app's chat.
     pub chatgpt: Option<String>,
     /// `None` for an agent not installed: its note says so.
     pub status: Option<String>,
@@ -120,13 +120,7 @@ pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entr
             .detection
             .as_ref()
             .filter(|detection| detection.installed && detection.chatgpt_app)
-            .map(|_| {
-                if linked(state) {
-                    t!("agent_hub.chatgpt_connected")
-                } else {
-                    t!("agent_hub.chatgpt")
-                }
-            }),
+            .map(|_| t!("agent_hub.chatgpt")),
         status: (!absent).then_some(row.status),
         button: if absent {
             Some((Action::Connect, false))
@@ -506,10 +500,9 @@ mod tests {
             state.detection.as_mut().unwrap().chatgpt_app = state.id == AgentId::Codex;
         }
         let page = page_of(&all);
-        assert_eq!(
-            page.rows[1].chatgpt.as_deref(),
-            Some("Also Codex in the ChatGPT desktop app (not the regular chat)")
-        );
+        let note = "Works in the Codex CLI and the Codex IDE extension; the ChatGPT app's chat \
+                    does not load local MCP servers.";
+        assert_eq!(page.rows[1].chatgpt.as_deref(), Some(note));
         assert_eq!(page.rows[0].chatgpt, None, "Claude Code");
         assert_eq!(
             page.rows.iter().filter(|row| row.name == "Codex").count(),
@@ -523,8 +516,8 @@ mod tests {
             let page = page_of(&all);
             assert_eq!(
                 page.cards[0].entry.chatgpt.as_deref(),
-                Some("In the ChatGPT app, Toolcrab works in Codex, after the app restarts."),
-                "connected: once, where it works"
+                Some(note),
+                "connected: the same, once"
             );
         }
 

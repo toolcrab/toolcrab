@@ -54,7 +54,7 @@
   "ag.tab_dict": "Ditado",
   "ag.tab": "Agentes",
   "ag.connect": "Conectar",
-  "ag.chatgpt": "Também o Codex no app de desktop do ChatGPT (não o chat comum)",
+  "ag.chatgpt": "Funciona no Codex CLI e na extensão do Codex para IDE; o chat do app do ChatGPT não carrega servidores MCP locais.",
   "ag.show_more": "Mostrar mais",
   "ag.connected": "Conectado",
   "ag.five": "5 horas",

@@ -784,9 +784,8 @@ agent_hub:
   checking: "Шукаємо агентів…"
   none_installed: "На цьому комп’ютері не знайдено жодного підтримуваного агента."
   not_found: "%{name} не знайдено на цьому комп’ютері."
-  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
-  chatgpt: "Також Codex у застосунку ChatGPT (не звичайний чат)"
-  chatgpt_connected: "У застосунку ChatGPT Toolcrab працює в Codex — після перезапуску застосунку."
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Працює в Codex CLI та розширенні Codex для IDE; чат застосунку ChatGPT не завантажує локальні MCP-сервери."
   clipboard_reads:
     on: "Може читати історію буфера обміну"
     off: "Не може читати історію буфера обміну"
