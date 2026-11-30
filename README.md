@@ -47,8 +47,9 @@ dictations has search, tags, editing, Try again and the recording to play back (
 default; the text stays). Text actions such as "Clean up" and "Summarize" rewrite a dictation
 with a local language model (llama.cpp); you can change them and add your own. Replacements
 ("heard → written", with built-in spellings of product names) fix words. Voice commands such
-as "new line" or "stop recording" come in English, Ukrainian and Russian, plus your own. The models are downloaded once from Hugging Face, when
-you ask for them; after that nothing leaves the computer.
+as "new line" or "stop recording" work in every dictation language out of the box; add your own
+phrases and your own commands. The models are downloaded once from Hugging Face, when you ask
+for them; after that nothing leaves the computer.
 
 **Where it shows:**
 
