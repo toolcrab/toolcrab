@@ -24,6 +24,7 @@ mod language;
 mod login_item;
 mod main_window;
 mod mcp;
+mod move_app;
 mod panel_commands;
 mod permissions;
 mod poll;
@@ -129,6 +130,7 @@ fn main() {
             app_log::log_session(cx);
             if start != cli::Start::Background {
                 main_window::raise_or_open(cx);
+                move_app::offer_at_start(cx);
             }
         });
 }
