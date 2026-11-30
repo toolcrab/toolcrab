@@ -674,6 +674,10 @@ settings:
       title: "Sorun bildir"
       description: "Bu sistemin bilgileriyle bir GitHub sayfası açar. Göndermeden önce okursun."
       open: "GitHub’ı aç"
+    support:
+      title: "Toolcrab’ı destekle"
+      description: "Toolcrab ücretsizdir ve ücretli özelliği yoktur. Bağış, geliştirilmesine yardımcı olur."
+      open: "Bağış yap"
   agents:
     intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
     connect:

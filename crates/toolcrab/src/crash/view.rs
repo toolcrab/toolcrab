@@ -222,6 +222,9 @@ mod tests {
             "settings.about.report.title",
             "settings.about.report.description",
             "settings.about.report.open",
+            "settings.about.support.title",
+            "settings.about.support.description",
+            "settings.about.support.open",
         ];
         for language in LANGUAGES {
             for key in keys {

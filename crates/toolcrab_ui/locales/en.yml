@@ -684,6 +684,10 @@ settings:
       title: "Report a problem"
       description: "Opens a GitHub page with this system's details. You read it before sending."
       open: "Open GitHub"
+    support:
+      title: "Support Toolcrab"
+      description: "Toolcrab is free and has no paid features. A donation helps its development."
+      open: "Donate"
   agents:
     intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
     connect:

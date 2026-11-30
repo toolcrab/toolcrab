@@ -25,6 +25,8 @@ use crate::{app_log, doctor};
 
 /// The page of the releases, whose notes say what each version brought.
 const RELEASES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+/// The Monobank jar that takes donations to Toolcrab.
+const DONATE_URL: &str = "https://send.monobank.ua/jar/5dT98qVKc";
 /// The choices of `[update] check_every_hours`, in hours.
 const CHECK_CHOICES: [u32; 6] = [1, 6, 12, 24, 72, 168];
 /// The release notes scroll past this height.
@@ -41,14 +43,15 @@ pub fn about_page(reach: Reach) -> PageSpec {
 }
 
 /// The groups of the About page for a copy of `reach`: first the newest of `reports`, on every
-/// build; then a development build shows only its version; a copy that opens the download page
+/// build; then a development build shows only its version, the log, the report and support; a copy that opens the download page
 /// has no "download automatically".
 pub(super) fn about_groups(reach: Reach, settings: &Settings, reports: &[Report]) -> Vec<Group> {
     let error = crash::view::notice(reports).map(error_group);
     let mut app = Group::new()
         .row(app_row(reach))
         .row(log_row())
-        .row(report_row());
+        .row(report_row())
+        .row(support_row());
     if reach == Reach::Off {
         return error.into_iter().chain([app]).collect();
     }
@@ -243,6 +246,19 @@ fn report_row() -> Row {
     });
     Row::new(Text::Key(key!("settings.about.report.title")), button)
         .description(Text::Key(key!("settings.about.report.description")))
+}
+
+/// The button that opens the donation page.
+fn support_row() -> Row {
+    let button = Control::custom("support", |options, _, _| {
+        capped(Button::new("about-support"), options.layout())
+            .label(t!("settings.about.support.open"))
+            .small()
+            .on_click(|_, _, _| open(DONATE_URL))
+            .into_any_element()
+    });
+    Row::new(Text::Key(key!("settings.about.support.title")), button)
+        .description(Text::Key(key!("settings.about.support.description")))
 }
 
 /// How long "Copied" stays on the copy button, as on the app's other copy buttons.
@@ -512,10 +528,10 @@ mod tests {
     }
 
     #[test]
-    fn a_development_build_shows_only_its_version_the_log_and_the_report() {
+    fn a_development_build_shows_only_its_version_the_log_the_report_and_support() {
         assert_eq!(
             described(Reach::Off, &Settings::default()),
-            ["release_notes", "log", "report"]
+            ["release_notes", "log", "report", "support"]
         );
     }
 
@@ -551,6 +567,7 @@ mod tests {
                 "release_notes",
                 "log",
                 "report",
+                "support",
                 "update",
                 "update.check",
                 "update.check_every_hours",
@@ -559,7 +576,14 @@ mod tests {
         );
         assert_eq!(
             described(Reach::InPlace, &off),
-            ["release_notes", "log", "report", "update", "update.check"]
+            [
+                "release_notes",
+                "log",
+                "report",
+                "support",
+                "update",
+                "update.check"
+            ]
         );
         assert_eq!(
             described(Reach::Page, &on),
@@ -567,6 +591,7 @@ mod tests {
                 "release_notes",
                 "log",
                 "report",
+                "support",
                 "update",
                 "update.check",
                 "update.check_every_hours"

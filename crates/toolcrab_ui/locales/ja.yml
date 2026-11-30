@@ -663,6 +663,10 @@ settings:
       title: "問題を報告"
       description: "このシステムの情報を含む GitHub のページを開きます。送信前に内容を確認できます。"
       open: "GitHub を開く"
+    support:
+      title: "Toolcrab を支援"
+      description: "Toolcrab は無料で、有料機能はありません。寄付は開発の助けになります。"
+      open: "寄付する"
   agents:
     intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
     connect:
