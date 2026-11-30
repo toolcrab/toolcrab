@@ -5,11 +5,12 @@ files on the [releases page](https://github.com/toolcrab/toolcrab/releases) only
 
 ## Today
 
-No release file is signed with a vendor certificate yet.
+From the release after 0.1.2, the macOS app is signed with a Developer ID and notarised by
+Apple. Release 0.1.2 and earlier are ad-hoc signed and not notarised.
 
 | Platform | File | Signature | What you see the first time |
 | --- | --- | --- | --- |
-| macOS | `.zip` with the app | Ad-hoc, not notarised | macOS blocks the app. Open System Settings → Privacy & Security and choose Open Anyway. |
+| macOS | `.zip` with the app | Developer ID Application: Oleksandr Kever (8S7Z2T53LB), hardened runtime, notarised, ticket stapled | Nothing: the app opens with a double click. |
 | Windows | Installer `.exe` | None | SmartScreen warns about an unknown publisher. Choose More info, then Run anyway. |
 | Linux | `.deb`, AppImage | None | Nothing. |
 
@@ -23,6 +24,23 @@ What protects the release files today:
 - `v*` tags cannot be moved or deleted.
 - `main` takes changes only through a pull request with green checks.
 - The in-app update checks the downloaded file against `SHA256SUMS` before it installs it.
+
+## macOS signing
+
+The Developer ID certificate and the App Store Connect API key used for notarisation live only
+as secrets of the repository's `signing` environment on GitHub, which only `main` and `v*` tags
+can use. The release workflow imports them into a keychain of that run, which it deletes at the
+end. Pull requests build the app unsigned and never get the secrets.
+`packaging/macos/build-zip.sh` signs (through `scripts/bundle.sh`), notarises and staples; the
+app's only entitlement is the microphone (`packaging/macos/Toolcrab.entitlements`).
+
+To check a downloaded app, unzip it and run:
+
+```sh
+codesign -dv --verbose=2 Toolcrab.app      # Authority=Developer ID Application: Oleksandr Kever (8S7Z2T53LB)
+spctl -a -vv Toolcrab.app                  # accepted, source=Notarized Developer ID
+xcrun stapler validate Toolcrab.app        # The validate action worked!
+```
 
 ## What gets signed
 
@@ -78,5 +96,4 @@ To check that GitHub Actions built the file from this repository, install the
   open-source projects. Once it is active, this applies to the Windows files:
   Free code signing provided by [SignPath.io](https://signpath.io), certificate by
   [SignPath Foundation](https://signpath.org).
-- macOS: Developer ID signing and notarisation.
 - Updates: a project signature over `SHA256SUMS`, checked by the in-app update.

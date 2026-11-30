@@ -13,8 +13,10 @@ main window with the tools and the settings. Closing the window keeps the app ru
 
 **Status:** early. Builds for macOS (Apple silicon, 14.4 or later), Windows (x64, ARM64) and
 Linux (x86_64, aarch64; .deb and AppImage) are on the
-[releases page](https://github.com/toolcrab/toolcrab/releases). The builds are not signed yet:
-see [CHANGELOG.md](CHANGELOG.md) for how to open them. You can also build from source (below).
+[releases page](https://github.com/toolcrab/toolcrab/releases). From the release after 0.1.2,
+the macOS app is signed with a Developer ID and notarized by Apple, so it opens with a normal
+double click. The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
+for how to open them. You can also build from source (below).
 
 ## Features
 
@@ -220,7 +222,7 @@ Every command, the exit codes, connecting agents by hand, permissions and the MC
 
 ## Not yet
 
-- No signed or notarised builds.
+- No signed Windows or Linux builds.
 - No track title or artwork for the media controls (macOS gives apps none).
 - No native Wayland backend: on Linux the clipboard and the island work through X11 / XWayland.
 - Homebrew: no search, install, uninstall or `brew doctor`. A cask whose upgrade asks for a
