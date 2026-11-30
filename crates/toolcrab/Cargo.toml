@@ -45,6 +45,7 @@ serde_json.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gpui_platform.workspace = true
+log.workspace = true
 toolcrab_audio.workspace = true
 toolcrab_awake.workspace = true
 toolcrab_clipboard.workspace = true

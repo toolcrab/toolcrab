@@ -55,14 +55,15 @@ fn start(path: &Path) -> Startup {
         }
         Err(error) => error,
     };
-    eprintln!("toolcrab: using default settings: {error:#}");
+    // Only the outer context: the TOML error quotes the file's lines.
+    log::error!("using default settings: {error}");
     let broken_copy = match toolcrab_core::keep_copy(path) {
         Ok(copy) => {
-            eprintln!("toolcrab: the config file was copied to {}", copy.display());
+            log::warn!("the config file was copied to {}", copy.display());
             Some(copy)
         }
         Err(error) => {
-            eprintln!("toolcrab: settings will not be saved: {error:#}");
+            log::error!("settings will not be saved: {error:#}");
             None
         }
     };
@@ -85,13 +86,13 @@ pub fn init(cx: &mut App) {
             // Before the socket and the features make anything in them.
             for dir in dirs.all() {
                 if let Err(error) = toolcrab_platform::owner_only::make_owner_only(dir) {
-                    eprintln!("toolcrab: cannot restrict {}: {error}", dir.display());
+                    log::warn!("cannot restrict {}: {error}", dir.display());
                 }
             }
             Some(dirs.config.join("config.toml"))
         }
         Err(error) => {
-            eprintln!("toolcrab: settings will not be saved: {error:#}");
+            log::error!("settings will not be saved: {error:#}");
             None
         }
     };
@@ -118,7 +119,7 @@ pub fn init(cx: &mut App) {
         && let Some(path) = path.as_ref().filter(|_| save)
         && let Err(error) = settings.save(path)
     {
-        eprintln!("toolcrab: cannot save settings: {error:#}");
+        log::error!("cannot save settings: {error:#}");
     }
     language::init(&settings);
     cx.set_global(AppSettings {
@@ -173,7 +174,19 @@ pub fn log_problems(cx: &App, id: &str, problems: Vec<String>) {
         problems,
     );
     for line in lines {
-        eprintln!("toolcrab: {line}");
+        log::warn!("{}", without_value(&line));
+    }
+}
+
+/// A section problem without the TOML error after its first ": ", which quotes the config's
+/// text: "invalid `key` in the [id] section of the config; using its default".
+fn without_value(line: &str) -> String {
+    let Some((head, _)) = line.split_once(": ") else {
+        return line.to_string();
+    };
+    match line.rfind("; ") {
+        Some(at) if at > head.len() => format!("{head}{}", &line[at..]),
+        _ => head.to_string(),
     }
 }
 
@@ -207,7 +220,7 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     if let Some(path) = path
         && let Err(error) = settings.save(&path)
     {
-        eprintln!("toolcrab: cannot save settings: {error:#}");
+        log::error!("cannot save settings: {error:#}");
     }
 }
 
@@ -455,6 +468,28 @@ count = \"x\"
         assert_eq!(value, Demo::default());
         assert_eq!(problems.len(), 2, "one line per bad key");
         assert_eq!(unlogged(&mut logged, "demo", problems).len(), 2);
+    }
+
+    #[test]
+    fn a_logged_problem_keeps_the_key_and_drops_the_value() {
+        let config = parsed("[demo]\non = \"secret-yes\"\ncount = 987654\n");
+        let (_, by_key) = read_section_by_key::<Demo>(&config, "demo");
+        assert_eq!(
+            by_key
+                .iter()
+                .map(|line| without_value(line))
+                .collect::<Vec<_>>(),
+            ["invalid `on` in the [demo] section of the config; using its default"]
+        );
+        let (_, whole) = read_section::<Demo>(&config, "demo");
+        let line = without_value(&whole[0]);
+        assert!(
+            !line.contains("secret") && !line.contains("987654"),
+            "{line}"
+        );
+        assert!(line.ends_with("; using the [demo] defaults"), "{line}");
+        assert_eq!(without_value("no colon; at all"), "no colon; at all");
+        assert_eq!(without_value("head: tail"), "head");
     }
 
     #[test]

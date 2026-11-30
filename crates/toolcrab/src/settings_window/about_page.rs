@@ -20,6 +20,7 @@ use toolcrab_update::service::Request;
 use crate::crash::{self, Report, view::Notice};
 use crate::update::view::{self, Action, Panel};
 use crate::update::{self, Reach, UpdateSettings};
+use crate::{app_log, doctor};
 
 /// The page of the releases, whose notes say what each version brought.
 const RELEASES_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
@@ -43,7 +44,7 @@ pub fn about_page(reach: Reach) -> PageSpec {
 /// has no "download automatically".
 pub(super) fn about_groups(reach: Reach, settings: &Settings, reports: &[Report]) -> Vec<Group> {
     let error = crash::view::notice(reports).map(error_group);
-    let mut app = Group::new().row(app_row(reach));
+    let mut app = Group::new().row(app_row(reach)).row(log_row());
     if reach == Reach::Off {
         return error.into_iter().chain([app]).collect();
     }
@@ -101,7 +102,7 @@ fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
     if let Some(earlier) = notice.earlier_text() {
         when = format!("{when} · {earlier}");
     }
-    let url = notice.issue_url();
+    let reported = notice.clone();
     let mut buttons = h_flex()
         .gap_2()
         .flex_wrap()
@@ -110,7 +111,7 @@ fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
                 .label(t!("settings.about.error.report"))
                 .small()
                 .primary()
-                .on_click(move |_, _, _| open(&url)),
+                .on_click(move |_, _, _| open(&reported.issue_url(&app_log::tail()))),
         )
         .child(
             Button::new("about-error-dismiss")
@@ -118,7 +119,7 @@ fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
                 .small()
                 .on_click(|_, _, cx| {
                     if let Err(error) = crash::dismiss_shown() {
-                        eprintln!("toolcrab: error report: not deleted: {error}");
+                        log::warn!("error report: not deleted: {error}");
                     }
                     cx.refresh_windows();
                 }),
@@ -131,7 +132,7 @@ fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
                 .small()
                 .on_click(move |_, _, _| {
                     if let Err(error) = toolcrab_platform::reveal_in_file_manager(&path) {
-                        eprintln!("toolcrab: {error:#}");
+                        log::warn!("{error:#}");
                     }
                 }),
         );
@@ -178,6 +179,48 @@ fn app_row(reach: Reach) -> Row {
     Row::new(Text::Plain("Toolcrab".into()), notes)
 }
 
+/// "Show log" where the OS can show a file, and "Report a problem", which opens a bug page with
+/// this system's details and the log's last lines; the always-present button at the edge.
+fn log_row() -> Row {
+    let buttons = Control::custom("log", |_, _, _| {
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .when(toolcrab_platform::REVEALS_FILES, |this| {
+                this.child(
+                    Button::new("about-show-log")
+                        .label(t!("settings.about.log.show"))
+                        .small()
+                        .on_click(|_, _, _| show_log()),
+                )
+            })
+            .child(
+                Button::new("about-report-problem")
+                    .label(t!("settings.about.log.report"))
+                    .small()
+                    .on_click(|_, _, _| open(&crash::bug_page(doctor::AppState::Running))),
+            )
+            .into_any_element()
+    });
+    Row::new(Text::Key(key!("settings.about.log.title")), buttons)
+        .description(Text::Key(key!("settings.about.log.description")))
+}
+
+/// Shows the log file in the file manager, or its folder before the first line.
+fn show_log() {
+    let Some(path) = app_log::path() else {
+        return;
+    };
+    if let Some(folder) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(folder)
+    {
+        log::warn!("cannot create {}: {error}", folder.display());
+    }
+    if let Err(error) = toolcrab_platform::reveal_in_file_manager(&path) {
+        log::warn!("{error:#}");
+    }
+}
+
 /// The dropdown of `check_every_hours`; a value from a hand-edited file that is no choice is
 /// offered as it is, so the dropdown shows what is in use.
 fn interval_control(hours: u32) -> Control {
@@ -206,7 +249,7 @@ pub(super) fn interval_label(hours: u32) -> SharedString {
 
 fn open(url: &str) {
     if let Err(error) = toolcrab_platform::open_url(url) {
-        eprintln!("toolcrab: {error:#}");
+        log::warn!("{error:#}");
     }
 }
 
@@ -364,7 +407,7 @@ fn action_button(action: Action, first: bool, page_url: Option<String>) -> Butto
 
 fn ask(request: Request, cx: &mut App) {
     if let Err(error) = update::request(request, cx) {
-        eprintln!("toolcrab: update: {}", error.message);
+        log::warn!("update: {}", error.message);
     }
 }
 
@@ -388,10 +431,10 @@ mod tests {
     }
 
     #[test]
-    fn a_development_build_shows_only_its_version() {
+    fn a_development_build_shows_only_its_version_and_the_log() {
         assert_eq!(
             described(Reach::Off, &Settings::default()),
-            ["release_notes"]
+            ["release_notes", "log"]
         );
     }
 
@@ -404,6 +447,7 @@ mod tests {
             described(Reach::InPlace, &on),
             [
                 "release_notes",
+                "log",
                 "update",
                 "update.check",
                 "update.check_every_hours",
@@ -412,12 +456,13 @@ mod tests {
         );
         assert_eq!(
             described(Reach::InPlace, &off),
-            ["release_notes", "update", "update.check"]
+            ["release_notes", "log", "update", "update.check"]
         );
         assert_eq!(
             described(Reach::Page, &on),
             [
                 "release_notes",
+                "log",
                 "update",
                 "update.check",
                 "update.check_every_hours"

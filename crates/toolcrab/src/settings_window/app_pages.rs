@@ -104,7 +104,7 @@ fn themes_folder_row() -> Row {
                         if let Some(dir) = &dir
                             && let Err(error) = toolcrab_platform::reveal_in_file_manager(dir)
                         {
-                            eprintln!("toolcrab: {error:#}");
+                            log::warn!("{error:#}");
                         }
                     }),
             )
@@ -128,7 +128,7 @@ fn tray_icon_row(url: &'static str) -> Row {
             .small()
             .on_click(move |_, _, _| {
                 if let Err(error) = toolcrab_platform::open_url(url) {
-                    eprintln!("toolcrab: {error:#}");
+                    log::warn!("{error:#}");
                 }
             })
             .into_any_element()

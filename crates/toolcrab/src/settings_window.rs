@@ -353,10 +353,11 @@ pub fn settings(
 }
 
 /// Stores `value` for registry setting `name` the way `settings.set` does: check, store and
-/// apply at once. The controls offer only values that pass; a refusal is logged.
+/// apply at once. The controls offer only values that pass; a refusal is logged by its code, as
+/// its message may quote the value.
 pub fn store(name: &str, value: Value, cx: &mut App) {
     if let Err(error) = crate::settings_commands::change_by_user(name, value, cx) {
-        eprintln!("toolcrab: {}", error.message);
+        log::warn!("`{name}` not stored: {:?}", error.code);
     }
 }
 

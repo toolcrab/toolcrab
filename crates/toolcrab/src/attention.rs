@@ -294,7 +294,7 @@ pub fn run(target: Target, cx: &mut App) {
             if let Some(copy) = crate::settings::broken_copy(cx)
                 && let Err(error) = toolcrab_platform::reveal_in_file_manager(&copy)
             {
-                eprintln!("toolcrab: cannot show {}: {error:#}", copy.display());
+                log::warn!("cannot show {}: {error:#}", copy.display());
             }
             crate::settings::forget_broken_copy(cx);
         }
