@@ -1,6 +1,6 @@
 //! What the Agents tab shows, as plain data: which agents get a card (connected), which a row
-//! with Connect, which wait under "Show more", whether the tab carries the warning mark, and
-//! how tall it is. The rows' status, button and error come from the Agents page's
+//! with Connect (disabled with a note for one not installed), which wait under "Show more",
+//! whether the tab carries the warning mark, and how tall it is. The rows' status, button and error come from the Agents page's
 //! `agent_rows::row`. No GPUI and no OS access, so every state is tested.
 
 use toolcrab_core::setting::AgentPermission;
@@ -31,11 +31,13 @@ pub(crate) struct Entry {
     /// That one Connect also covers the ChatGPT desktop app.
     pub chatgpt: Option<String>,
     pub status: String,
-    /// Connect or Update and whether it can be pressed now; the tab offers no Disconnect.
+    /// Connect or Update and whether it can be pressed now; the tab offers no Disconnect. An
+    /// agent not installed keeps a disabled Connect, its note saying why.
     pub button: Option<(Action, bool)>,
     /// An operation runs for it.
     pub busy: bool,
-    /// The last operation's error or what to do after it, else why the status is unknown.
+    /// The last operation's error or what to do after it, else why the status is unknown or
+    /// that the agent was not found.
     pub note: Option<String>,
     /// The last operation failed (the note is its error).
     pub failed: bool,
@@ -63,12 +65,12 @@ pub(crate) struct Page {
     /// An agent waits for an answer about its permission or a call.
     pub waiting: bool,
     pub cards: Vec<Card>,
-    /// The installed agents to connect, while nothing is connected.
+    /// Every agent while nothing is connected: the installed ones, then those not installed.
     pub rows: Vec<Entry>,
     /// Detection found no agent.
     pub none_installed: bool,
-    /// Under "Show more": the other installed agents once one is connected, then the agents
-    /// not installed.
+    /// Under "Show more" once one is connected: the other installed agents, then those not
+    /// installed.
     pub more: Vec<Entry>,
 }
 
@@ -106,6 +108,7 @@ pub(crate) fn wants_mark(agents: &[AgentState]) -> bool {
 /// `state` (at `index`) as the tab shows it.
 pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entry {
     let row = agent_rows::row(state, os, cli);
+    let absent = state.detection.is_some() && !state.installed();
     Entry {
         index,
         name: state.id.agent().name,
@@ -115,11 +118,18 @@ pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entr
             .filter(|detection| detection.installed && detection.chatgpt_app)
             .map(|_| t!("agent_hub.chatgpt")),
         status: row.status,
-        button: row
-            .button
-            .filter(|(action, _)| *action != Action::Disconnect),
+        button: if absent {
+            Some((Action::Connect, false))
+        } else {
+            row.button
+                .filter(|(action, _)| *action != Action::Disconnect)
+        },
         busy: state.working.is_some(),
-        note: row.note,
+        note: if absent {
+            Some(t!("agent_hub.not_found", name = state.id.agent().name))
+        } else {
+            row.note
+        },
         failed: matches!(state.outcome, Some(Err(_))),
     }
 }
@@ -166,7 +176,7 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
     let (installed, absent): (Vec<usize>, Vec<usize>) =
         (0..agents.len()).partition(|&index| agents[index].installed());
     page.none_installed = installed.is_empty();
-    for index in installed {
+    for index in installed.into_iter().chain(absent) {
         let state = &agents[index];
         if linked(state) {
             let id = state.id;
@@ -182,7 +192,6 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
             page.more.push(entry(index));
         }
     }
-    page.more.extend(absent.into_iter().map(entry));
     page
 }
 
@@ -302,8 +311,19 @@ mod tests {
         Status::Unknown(Reason::File(FileError::NoPath))
     }
 
+    /// What an agent not installed shows: its status, a disabled Connect and why.
+    fn assert_absent(entry: &Entry) {
+        assert_eq!(entry.status, "Not installed", "{entry:?}");
+        assert_eq!(entry.button, Some((Action::Connect, false)), "{entry:?}");
+        assert_eq!(
+            entry.note,
+            Some(format!("{} was not found on this computer.", entry.name))
+        );
+        assert!(!entry.busy && !entry.failed && entry.chatgpt.is_none());
+    }
+
     #[test]
-    fn nothing_connected_lists_the_installed_agents_with_connect_and_the_rest_under_more() {
+    fn nothing_connected_lists_every_agent_installed_ones_first_and_nothing_under_more() {
         let all = agents(&[
             (AgentId::Codex, Some(Status::NotConnected)),
             (AgentId::ClaudeCode, Some(Status::NotConnected)),
@@ -313,23 +333,44 @@ mod tests {
         assert!(page.cards.is_empty());
         assert_eq!(
             names(&page.rows),
-            ["Claude Code", "Codex"],
-            "in AGENTS order"
+            [
+                "Claude Code",
+                "Codex",
+                "Claude Desktop",
+                "OpenCode",
+                "Hermes Agent"
+            ],
+            "installed ones first, each part in AGENTS order"
         );
+        for row in &page.rows[..2] {
+            assert_eq!(row.button, Some((Action::Connect, true)));
+            assert_eq!(row.note, None);
+        }
+        page.rows[2..].iter().for_each(assert_absent);
         assert!(
-            page.rows
-                .iter()
-                .all(|row| row.button == Some((Action::Connect, true)))
-        );
-        assert_eq!(
-            names(&page.more),
-            ["Claude Desktop", "OpenCode", "Hermes Agent"]
-        );
-        assert!(
-            page.more.iter().all(|row| row.button.is_none()),
-            "not installed: no button"
+            page.more.is_empty(),
+            "no \"Show more\" while nothing is connected"
         );
         assert!(wants_mark(&all));
+    }
+
+    #[test]
+    fn the_middle_agent_alone_installed_still_leads_the_rows() {
+        let all = agents(&[(AgentId::ClaudeDesktop, Some(Status::NotConnected))]);
+        let page = page_of(&all);
+        assert_eq!(
+            names(&page.rows),
+            [
+                "Claude Desktop",
+                "Claude Code",
+                "Codex",
+                "OpenCode",
+                "Hermes Agent"
+            ]
+        );
+        assert_eq!(page.rows[0].button, Some((Action::Connect, true)));
+        page.rows[1..].iter().for_each(assert_absent);
+        assert!(page.more.is_empty());
     }
 
     #[test]
@@ -350,24 +391,48 @@ mod tests {
             "the other installed ones first, then those not installed"
         );
         assert_eq!(page.more[0].button, Some((Action::Connect, true)));
+        assert_eq!(page.more[1].button, None, "unknown: as before");
+        page.more[2..].iter().for_each(assert_absent);
         assert!(!wants_mark(&all));
     }
 
     #[test]
+    fn every_agent_connected_leaves_nothing_under_more() {
+        let all = agents(
+            &AGENTS
+                .iter()
+                .map(|agent| (agent.id, Some(Status::Connected)))
+                .collect::<Vec<_>>(),
+        );
+        let page = page_of(&all);
+        assert_eq!(card_names(&page).len(), AGENTS.len());
+        assert!(page.rows.is_empty() && page.more.is_empty());
+        assert!(!page.intro && !wants_mark(&all));
+    }
+
+    #[test]
     fn a_stale_entry_counts_as_connected_and_offers_update() {
-        let all = agents(&[(AgentId::ClaudeCode, Some(Status::Stale))]);
+        let all = agents(&[
+            (AgentId::ClaudeCode, Some(Status::Stale)),
+            (AgentId::Codex, Some(Status::NotConnected)),
+        ]);
         let page = page_of(&all);
         assert_eq!(card_names(&page), ["Claude Code"]);
         assert_eq!(page.cards[0].entry.button, Some((Action::Update, true)));
-        assert!(!page.intro);
-        assert!(!wants_mark(&all), "no mark for nothing connected");
+        assert!(!page.intro && page.rows.is_empty());
+        assert_eq!(
+            names(&page.more),
+            ["Codex", "Claude Desktop", "OpenCode", "Hermes Agent"]
+        );
+        page.more[1..].iter().for_each(assert_absent);
+        assert!(!wants_mark(&all), "it counts as connected: no mark");
     }
 
     #[test]
     fn an_unknown_status_is_a_row_without_a_button_and_keeps_the_mark() {
         let all = agents(&[(AgentId::OpenCode, Some(unknown()))]);
         let page = page_of(&all);
-        assert_eq!(names(&page.rows), ["OpenCode"]);
+        assert_eq!(page.rows[0].name, "OpenCode");
         assert_eq!(page.rows[0].button, None, "no dead button");
         assert!(page.rows[0].note.is_some(), "it says why");
         assert!(!page.rows[0].failed);
@@ -375,13 +440,14 @@ mod tests {
     }
 
     #[test]
-    fn without_any_agent_the_page_says_so_and_shows_no_mark() {
+    fn without_any_agent_the_page_says_so_lists_all_disabled_and_shows_no_mark() {
         let all = agents(&[]);
         let page = page_of(&all);
         assert!(page.none_installed && page.intro);
-        assert!(page.rows.is_empty() && page.cards.is_empty());
-        assert_eq!(page.more.len(), AGENTS.len());
-        assert!(!wants_mark(&all));
+        assert!(page.cards.is_empty() && page.more.is_empty());
+        assert_eq!(page.rows.len(), AGENTS.len());
+        page.rows.iter().for_each(assert_absent);
+        assert!(!wants_mark(&all), "nothing can be set up");
     }
 
     #[test]
@@ -395,7 +461,8 @@ mod tests {
 
         let reading = agents(&[(AgentId::Codex, None)]);
         assert!(!page_of(&reading).checking, "detection is done");
-        assert_eq!(names(&page_of(&reading).rows), ["Codex"]);
+        assert_eq!(page_of(&reading).rows[0].name, "Codex");
+        assert_eq!(page_of(&reading).rows[0].button, None, "its status is read");
         assert!(!wants_mark(&reading), "a status is still read");
 
         let mut one_left = agents(&[(AgentId::Codex, Some(Status::NotConnected))]);
@@ -441,13 +508,18 @@ mod tests {
             Some("Also covers the ChatGPT desktop app")
         );
         assert_eq!(page.rows[0].chatgpt, None, "Claude Code");
-        assert_eq!(page.rows.len(), 2, "one row for Codex and the app");
+        assert_eq!(
+            page.rows.iter().filter(|row| row.name == "Codex").count(),
+            1,
+            "one row for Codex and the app"
+        );
+        assert_eq!(page.rows.len(), AGENTS.len());
 
         all[2].detection.as_mut().unwrap().installed = false;
         all[2].status = None;
         let page = page_of(&all);
         assert!(
-            page.more.iter().all(|entry| entry.chatgpt.is_none()),
+            page.rows.iter().all(|entry| entry.chatgpt.is_none()),
             "not installed"
         );
     }
@@ -514,12 +586,20 @@ mod tests {
         let card = page_of(&agents(&[(AgentId::Codex, Some(Status::Connected))]));
         for compact in [false, true] {
             assert!(none.height(compact, false) > 0.0);
-            assert!(one.height(compact, true) > one.height(compact, false));
+            assert_eq!(
+                none.height(compact, true),
+                none.height(compact, false),
+                "no \"Show more\" to open"
+            );
             assert!(
-                none.height(compact, true) > none.height(compact, false),
+                card.height(compact, true) > card.height(compact, false),
                 "\"Show more\" opened"
             );
         }
+        assert!(
+            none.height(false, false) > one.height(false, false),
+            "a disabled row's note is a line more than an installed row's"
+        );
         assert!(
             card.cards[0].height(true) < card.cards[0].height(false),
             "the island's card is its head only"

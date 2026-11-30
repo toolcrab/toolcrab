@@ -750,6 +750,7 @@ agent_hub:
   intro_short: "AIエージェントを接続してToolcrabを使えるようにします。"
   checking: "エージェントを探しています…"
   none_installed: "このコンピュータに対応するエージェントは見つかりませんでした。"
+  not_found: "このコンピュータに %{name} は見つかりませんでした。"
   # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
   chatgpt: "ChatGPTデスクトップアプリにも適用されます"
   clipboard_reads:

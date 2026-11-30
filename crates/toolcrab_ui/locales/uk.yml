@@ -783,6 +783,7 @@ agent_hub:
   intro_short: "Під’єднайте ШІ-агента, щоб він міг користуватися Toolcrab."
   checking: "Шукаємо агентів…"
   none_installed: "На цьому комп’ютері не знайдено жодного підтримуваного агента."
+  not_found: "%{name} не знайдено на цьому комп’ютері."
   # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
   chatgpt: "Також для застосунку ChatGPT"
   clipboard_reads:

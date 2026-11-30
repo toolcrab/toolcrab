@@ -56,7 +56,8 @@ pre-release.
 ### Added
 
 - An Agents tab right after Dictation, in the menu-bar panel, the island and the main window:
-  the AI agents installed on this computer with one Connect each, and for a connected agent its
+  every supported AI agent with one Connect each (disabled, with a note, for one not found on
+  this computer), and for a connected agent its
   status, whether it may read the clipboard history and its last calls in Toolcrab. An orange
   dot on the tab's icon means no agent is connected yet. Codex also names the ChatGPT desktop
   app on macOS, which one Connect covers too. Turn the tab off in Modules.

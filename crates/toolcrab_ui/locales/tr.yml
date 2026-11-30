@@ -761,6 +761,7 @@ agent_hub:
   intro_short: "Toolcrab'ı kullanabilmesi için bir yapay zekâ ajanı bağlayın."
   checking: "Ajanlar aranıyor…"
   none_installed: "Bu bilgisayarda desteklenen bir ajan bulunamadı."
+  not_found: "%{name} bu bilgisayarda bulunamadı."
   # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
   chatgpt: "ChatGPT masaüstü uygulamasını da kapsar"
   clipboard_reads:

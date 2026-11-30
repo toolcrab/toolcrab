@@ -761,6 +761,7 @@ agent_hub:
   intro_short: "Verbinde einen KI-Agenten, damit er Toolcrab nutzen kann."
   checking: "Agenten werden gesucht…"
   none_installed: "Auf diesem Gerät wurde kein unterstützter Agent gefunden."
+  not_found: "%{name} wurde auf diesem Gerät nicht gefunden."
   # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
   chatgpt: "Gilt auch für die ChatGPT-Desktop-App"
   clipboard_reads:

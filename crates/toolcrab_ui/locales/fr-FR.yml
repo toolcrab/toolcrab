@@ -772,6 +772,7 @@ agent_hub:
   intro_short: "Connectez un agent IA pour qu’il utilise Toolcrab."
   checking: "Recherche des agents…"
   none_installed: "Aucun agent pris en charge n’a été trouvé sur cet appareil."
+  not_found: "%{name} n’a pas été trouvé sur cet appareil."
   # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
   chatgpt: "Vaut aussi pour l’app de bureau ChatGPT"
   clipboard_reads:
