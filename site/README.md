@@ -1,7 +1,9 @@
 # Project page
 
 The page at <https://toolcrab.github.io/toolcrab/>: one template, one static page per language.
-`.github/workflows/pages.yml` builds it for the latest published release and deploys it.
+`.github/workflows/pages.yml` builds it for the latest published release and deploys it,
+with `--assets` naming that release's files: the page links only files the release has (the
+macOS `.dmg`, or the `.zip` of releases up to 0.1.3), and a missing package fails the build.
 
 Build and preview (Python 3, standard library only):
 

@@ -24,7 +24,7 @@ pre-release.
 
 - macOS comes as a disk image, `Toolcrab-<version>-macos-arm64.dmg`: open it and drag
   Toolcrab to Applications. The image is signed and notarized like the app. The `.zip` stays
-  in the release for the in-app update.
+  in the release for the in-app update. The project page links the disk image.
 
 ## [0.1.3] - 2026-11-30
 

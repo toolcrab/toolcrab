@@ -112,6 +112,7 @@
   "down.win_req": "Інсталятор · оновлюється сам після вашого підтвердження",
   "down.linux_req": "X11 або XWayland",
   "down.zip": "Програма в ZIP",
+  "down.dmg": "Образ диска (DMG)",
   "down.installer": "Інсталятор",
   "down.deb": "Пакет Debian / Ubuntu",
   "down.appimage": "AppImage, оновлюється сам",

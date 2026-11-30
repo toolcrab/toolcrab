@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Builds the Toolcrab project page: one static HTML page per language.
 
-Usage: python3 site/build.py --version 0.1.2 --out site/dist [--base-url URL]
+Usage: python3 site/build.py --version 0.1.2 --out site/dist [--assets FILE] [--base-url URL]
+
+--assets names a file with the release's file names, one per line (pages.yml writes it from
+the release): a package with several formats links the first one the release has, and a
+package the release lacks stops the build. Without it the page links each first format.
 
 Inputs: site/template.html, site/i18n/<code>.json (en.json is the source; every file has the
 same keys), site/assets/ (copied as is), site/shader.js. In the template `{{key}}` is a text
@@ -40,15 +44,16 @@ LANGUAGES = [
     ("tr", "tr/"),
 ]
 
-# (id, file name pattern); the ids are what the template and the page script use.
+# (id, [(file name pattern, text key of its label)] best first); the ids are what the template
+# and the page script use. Releases up to 0.1.3 have the macOS zip only.
 PACKAGES = [
-    ("mac-arm64", "Toolcrab-{v}-macos-arm64.zip"),
-    ("win-x64", "Toolcrab-{v}-windows-x64-setup.exe"),
-    ("win-arm64", "Toolcrab-{v}-windows-arm64-setup.exe"),
-    ("deb-amd64", "Toolcrab-{v}-linux-amd64.deb"),
-    ("deb-arm64", "Toolcrab-{v}-linux-arm64.deb"),
-    ("appimage-x86_64", "Toolcrab-{v}-linux-x86_64.AppImage"),
-    ("appimage-aarch64", "Toolcrab-{v}-linux-aarch64.AppImage"),
+    ("mac-arm64", [("Toolcrab-{v}-macos-arm64.dmg", "down.dmg"), ("Toolcrab-{v}-macos-arm64.zip", "down.zip")]),
+    ("win-x64", [("Toolcrab-{v}-windows-x64-setup.exe", "down.installer")]),
+    ("win-arm64", [("Toolcrab-{v}-windows-arm64-setup.exe", "down.installer")]),
+    ("deb-amd64", [("Toolcrab-{v}-linux-amd64.deb", "down.deb")]),
+    ("deb-arm64", [("Toolcrab-{v}-linux-arm64.deb", "down.deb")]),
+    ("appimage-x86_64", [("Toolcrab-{v}-linux-x86_64.AppImage", "down.appimage")]),
+    ("appimage-aarch64", [("Toolcrab-{v}-linux-aarch64.AppImage", "down.appimage")]),
 ]
 
 # Screenshot slots: a figure appears only when site/assets/screens/<slot>.png exists.
@@ -96,6 +101,23 @@ def check_keys(texts):
         raise BuildError("\n".join(problems))
 
 
+def choose_packages(version, assets):
+    """{id: (file name, label key)}: per package its first format in `assets` (None: any)."""
+    chosen, missing = {}, []
+    for package_id, formats in PACKAGES:
+        names = [(pattern.format(v=version), label) for pattern, label in formats]
+        present = [item for item in names if assets is None or item[0] in assets]
+        if present:
+            chosen[package_id] = present[0]
+        else:
+            missing.append(" or ".join(name for name, _ in names))
+    if assets is not None and "SHA256SUMS" not in assets:
+        missing.append("SHA256SUMS")
+    if missing:
+        raise BuildError(f"the release {version} has no {', '.join(missing)}")
+    return chosen
+
+
 def png_size(path):
     head = path.read_bytes()[:24]
     if head[:8] != b"\x89PNG\r\n\x1a\n":
@@ -130,7 +152,7 @@ def demo_words(text, start, end):
     )
 
 
-def render(template, code, path, texts, version, base_url):
+def render(template, code, path, texts, version, base_url, packages):
     data = texts[code]
     prefix = "../" * path.count("/")
     download = f"{REPO_URL}/releases/download/v{version}/"
@@ -161,10 +183,10 @@ def render(template, code, path, texts, version, base_url):
             ensure_ascii=False,
         ).replace("</", "<\\/"),
     }
-    for package_id, pattern in PACKAGES:
-        name = pattern.format(v=version)
+    for package_id, (name, label) in packages.items():
         values[f"@url.{package_id}"] = download + name
         values[f"@file.{package_id}"] = name
+        values[f"@label.{package_id}"] = html.escape(data[label])
     for key, start, end in DEMO_WORDS:
         values[f"@w.{key.split('.')[1]}"] = demo_words(data[key], start, end)
     for value in DEMO_PERCENTS:
@@ -197,15 +219,17 @@ def render(template, code, path, texts, version, base_url):
     return page
 
 
-def build(version, out, base_url):
+def build(version, out, base_url, assets=None):
+    """`assets`: the release's file names, or None to link each package's first format."""
     if not VERSION_RE.match(version):
         raise BuildError(f"--version {version!r}: expected a version such as 0.1.2 (no leading v)")
+    packages = choose_packages(version, assets)
     if not base_url.endswith("/"):
         base_url += "/"
     texts = {code: load_language(code) for code, _ in LANGUAGES}
     check_keys(texts)
     template = (SITE / "template.html").read_text(encoding="utf-8")
-    pages = {code: render(template, code, path, texts, version, base_url) for code, path in LANGUAGES}
+    pages = {code: render(template, code, path, texts, version, base_url, packages) for code, path in LANGUAGES}
 
     if out.exists():
         if any(out.iterdir()) and not (out / "index.html").exists():
@@ -229,9 +253,17 @@ def main(argv=None):
     parser.add_argument("--version", required=True, help="release version without the v, e.g. 0.1.2")
     parser.add_argument("--out", required=True, type=Path, help="output directory")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="public URL of the site root")
+    parser.add_argument("--assets", type=Path, help="file with the release's file names, one per line")
     args = parser.parse_args(argv)
     try:
-        build(args.version, args.out, args.base_url)
+        assets = None
+        if args.assets:
+            try:
+                lines = args.assets.read_text(encoding="utf-8").splitlines()
+            except OSError as error:
+                raise BuildError(f"--assets: {error}")
+            assets = {line.strip() for line in lines if line.strip()}
+        build(args.version, args.out, args.base_url, assets)
     except BuildError as error:
         print(f"site build failed:\n{error}", file=sys.stderr)
         return 1

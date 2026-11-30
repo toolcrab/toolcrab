@@ -1,5 +1,7 @@
 # Builds the project page (site/) for the latest published release and deploys it to GitHub
 # Pages: on each published release, on a change of the page on main, or by hand.
+# The page links the files that release has (build.py --assets): the macOS disk image when it
+# has one, else the zip of releases up to 0.1.3.
 name: Pages
 
 on:
@@ -30,19 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read the version of the latest published release
+      - name: Read the latest published release and its files
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag=$(gh release view --json tagName --jq .tagName)
+          release="$RUNNER_TEMP/release.json"
+          gh release view --json tagName,assets > "$release"
+          tag=$(jq -r .tagName "$release")
+          jq -r '.assets[].name' "$release" > "$RUNNER_TEMP/assets.txt"
+          cat "$RUNNER_TEMP/assets.txt"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - name: Build the page
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: python3 site/build.py --version "$VERSION" --out site/dist
+        run: python3 site/build.py --version "$VERSION" --assets "$RUNNER_TEMP/assets.txt" --out site/dist
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 

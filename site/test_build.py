@@ -18,7 +18,7 @@ VERSION = "0.1.2"
 BASE = "https://toolcrab.github.io/toolcrab/"
 DOWNLOAD = f"https://github.com/toolcrab/toolcrab/releases/download/v{VERSION}/"
 PACKAGE_FILES = {
-    f"Toolcrab-{VERSION}-macos-arm64.zip",
+    f"Toolcrab-{VERSION}-macos-arm64.dmg",
     f"Toolcrab-{VERSION}-windows-x64-setup.exe",
     f"Toolcrab-{VERSION}-windows-arm64-setup.exe",
     f"Toolcrab-{VERSION}-linux-amd64.deb",
@@ -242,6 +242,77 @@ class BuiltSite(unittest.TestCase):
             self.assertNotIn('class="shot"', text)
 
 
+class ReleaseAssets(unittest.TestCase):
+    """The page links only files the release has: the macOS dmg when present, else the zip."""
+
+    ZIP = f"Toolcrab-{VERSION}-macos-arm64.zip"
+    DMG = f"Toolcrab-{VERSION}-macos-arm64.dmg"
+    OTHERS = PACKAGE_FILES - {DMG}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def build_with(self, assets):
+        build.build(VERSION, self.tmp / "out", BASE, assets)
+        return {code: (self.tmp / "out" / path / "index.html").read_text(encoding="utf-8") for code, path in build.LANGUAGES}
+
+    def mac_row(self, text):
+        return re.search(r'<a data-pkg="mac-arm64" href="([^"]+)"><span><b>(.*?)<em>', text).groups()
+
+    def test_a_release_with_the_dmg_links_the_dmg(self):
+        pages = self.build_with(self.OTHERS | {self.ZIP, self.DMG, "SHA256SUMS"})
+        for code, text in pages.items():
+            label = build.html.escape(build.load_language(code)["down.dmg"])
+            self.assertEqual(self.mac_row(text), (DOWNLOAD + self.DMG, label), code)
+            self.assertNotIn(self.ZIP, text, code)
+
+    def test_a_release_with_only_the_zip_links_the_zip(self):
+        pages = self.build_with(self.OTHERS | {self.ZIP, "SHA256SUMS"})
+        for code, text in pages.items():
+            label = build.html.escape(build.load_language(code)["down.zip"])
+            self.assertEqual(self.mac_row(text), (DOWNLOAD + self.ZIP, label), code)
+            self.assertNotIn(self.DMG, text, code)
+            self.assertIn(f"<small>{self.ZIP}</small>", text, code)
+
+    def test_other_packages_keep_their_labels(self):
+        text = self.build_with(self.OTHERS | {self.ZIP, "SHA256SUMS"})["de"]
+        texts = build.load_language("de")
+        row = re.search(r'data-pkg="win-arm64" href="[^"]+"><span><b>(.*?)<em>', text).group(1)
+        self.assertEqual(row, build.html.escape(texts["down.installer"]))
+
+    def test_a_release_without_any_mac_file_fails(self):
+        with self.assertRaises(build.BuildError) as error:
+            self.build_with(self.OTHERS | {"SHA256SUMS"})
+        self.assertIn(f"{self.DMG} or {self.ZIP}", str(error.exception))
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_a_release_without_a_linux_package_or_sums_fails(self):
+        appimage = f"Toolcrab-{VERSION}-linux-aarch64.AppImage"
+        with self.assertRaises(build.BuildError) as error:
+            self.build_with(PACKAGE_FILES - {appimage})
+        self.assertIn(appimage, str(error.exception))
+        self.assertIn("SHA256SUMS", str(error.exception))
+
+    def test_assets_of_another_version_do_not_count(self):
+        other = {name.replace(VERSION, "0.1.1") for name in PACKAGE_FILES} | {"SHA256SUMS"}
+        with self.assertRaises(build.BuildError):
+            self.build_with(other)
+
+    def test_the_command_line_reads_the_asset_list(self):
+        listing = self.tmp / "assets.txt"
+        listing.write_text("\n".join(sorted(self.OTHERS | {self.ZIP, "SHA256SUMS"})) + "\n\n", encoding="utf-8")
+        self.assertEqual(build.main(["--version", VERSION, "--out", str(self.tmp / "out"), "--assets", str(listing)]), 0)
+        text = (self.tmp / "out" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(self.mac_row(text)[0], DOWNLOAD + self.ZIP)
+
+    def test_a_missing_asset_list_fails(self):
+        code = build.main(["--version", VERSION, "--out", str(self.tmp / "out"), "--assets", str(self.tmp / "none.txt")])
+        self.assertEqual(code, 1)
+
+
 class BrokenInput(unittest.TestCase):
     """The build refuses a language file that does not match English, and a bad template."""
 
@@ -308,7 +379,7 @@ class BrokenInput(unittest.TestCase):
     def test_a_pre_release_version_builds(self):
         build.build("0.2.0-beta.1", self.tmp / "out", BASE)
         text = (self.tmp / "out" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("/releases/download/v0.2.0-beta.1/Toolcrab-0.2.0-beta.1-macos-arm64.zip", text)
+        self.assertIn("/releases/download/v0.2.0-beta.1/Toolcrab-0.2.0-beta.1-macos-arm64.dmg", text)
 
     def test_a_base_url_without_slash_gets_one(self):
         build.build(VERSION, self.tmp / "out", "https://example.org")
