@@ -1,7 +1,9 @@
 //! The app's log: a `log::Log` sink that writes `<state>/log/toolcrab.log` and mirrors every
 //! line to stderr. Past `CAP` bytes the file becomes `toolcrab.log.1` (the older one goes) and a
-//! new one starts. Each line is `2026-11-30T12:34:56Z LEVEL target: message`, every message line
-//! through `crash::scrub`; continuation lines of a message are indented.
+//! new one starts. Each line is `2026-11-30T12:34:56Z LEVEL [thread] target: message (file.rs:12)`
+//! (the thread when it is named and not `main`, the call site on warnings and errors), every
+//! message line through `crash::scrub_uncapped`, cargo registry paths shortened, cut at
+//! `LINE_CAP` characters; continuation lines of a message are indented.
 //!
 //! Levels: Toolcrab's own targets from `Info`, others (GPUI, libraries) from `Warn`.
 //! `TOOLCRAB_LOG=debug|trace` lowers Toolcrab's threshold; a `TOOLCRAB_DEBUG_*=1` switch lowers it
@@ -27,6 +29,8 @@ pub const OLD: &str = "toolcrab.log.1";
 pub const CAP: u64 = 1024 * 1024;
 /// The environment variable of Toolcrab's own threshold.
 pub const ENV: &str = "TOOLCRAB_LOG";
+/// The most characters of one message line in the file.
+pub const LINE_CAP: usize = 2000;
 /// How much of the end of the log `tail` reads, in bytes.
 pub const TAIL_BYTES: usize = 16 * 1024;
 /// The most lines `tail` gives.
@@ -79,12 +83,19 @@ fn install(folder: Option<PathBuf>) {
         std::env::var(ENV).ok().as_deref(),
         debug_switch_on(std::env::vars_os()),
     );
+    let home = std::env::home_dir()
+        .and_then(|home| home.to_str().map(str::to_string))
+        .unwrap_or_default();
+    let identity = identity_words(
+        &home,
+        toolcrab_platform::user_name().as_deref(),
+        toolcrab_platform::user_full_name().as_deref(),
+    );
     let sink = Sink {
         own,
         folder,
-        home: std::env::home_dir()
-            .and_then(|home| home.to_str().map(str::to_string))
-            .unwrap_or_default(),
+        home,
+        identity,
         file: Mutex::new(()),
     };
     if log::set_boxed_logger(Box::new(sink)).is_ok() {
@@ -97,6 +108,8 @@ struct Sink {
     /// `None`: stderr only.
     folder: Option<PathBuf>,
     home: String,
+    /// The user's names (`identity_words`), never written.
+    identity: Vec<String>,
     /// One writer at a time, so a rotation never splits a line.
     file: Mutex<()>,
 }
@@ -111,10 +124,11 @@ impl Log for Sink {
             return;
         }
         let message = record.args().to_string();
+        let target = target_of(record.target(), record.module_path(), record.file());
         let _ = writeln!(
             std::io::stderr().lock(),
             "{}",
-            stderr_line(record.target(), &message)
+            stderr_line(target, &message)
         );
         let Some(folder) = &self.folder else {
             return;
@@ -122,7 +136,20 @@ impl Log for Sink {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        let text = line(time, record.level(), record.target(), &message, &self.home);
+        let thread = std::thread::current();
+        let origin = Origin {
+            target,
+            thread: thread_label(thread.name()),
+            site: call_site(record.level(), record.file(), record.line()),
+        };
+        let text = line(
+            time,
+            record.level(),
+            &origin,
+            &message,
+            &self.home,
+            &self.identity,
+        );
         let _guard = self.file.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = write_line(folder, &text, CAP);
     }
@@ -180,15 +207,194 @@ fn stderr_line(target: &str, message: &str) -> String {
     }
 }
 
+/// Where a record comes from.
+pub struct Origin<'a> {
+    pub target: &'a str,
+    /// The thread's name, `None` for `main` and an unnamed thread (`thread_label`).
+    pub thread: Option<&'a str>,
+    /// The call site's file name and line (`call_site`).
+    pub site: Option<(&'a str, u32)>,
+}
+
+/// The record's target; when it is empty its module path, else its file name, else `-`.
+pub fn target_of<'a>(target: &'a str, module: Option<&'a str>, file: Option<&'a str>) -> &'a str {
+    [Some(target), module, file.map(file_name)]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty())
+        .unwrap_or("-")
+}
+
+/// A thread's name for the line: `None` for `main` and an unnamed thread.
+pub fn thread_label(name: Option<&str>) -> Option<&str> {
+    name.filter(|name| !name.is_empty() && *name != "main")
+}
+
+/// The file name (no folders, either separator) and line of a warning's or an error's call site.
+pub fn call_site(level: Level, file: Option<&str>, line: Option<u32>) -> Option<(&str, u32)> {
+    if level > Level::Warn {
+        return None;
+    }
+    Some((file_name(file?), line?)).filter(|(file, _)| !file.is_empty())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// The shortest name `scrub_identity` replaces; a shorter one is often part of plain words.
+pub const NAME_MIN: usize = 3;
+
+/// The words that name the user: the home folder's last part, the login name and each word of
+/// the full name, those of at least `NAME_MIN` characters, each once (any case).
+pub fn identity_words(home: &str, login: Option<&str>, full: Option<&str>) -> Vec<String> {
+    let last = home
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next();
+    let mut words: Vec<String> = Vec::new();
+    let names = [last, login].into_iter().flatten().chain(
+        full.into_iter()
+            .flat_map(|full| full.split(|c: char| !c.is_alphanumeric())),
+    );
+    for name in names {
+        let name = name.trim();
+        if name.chars().count() >= NAME_MIN && !words.iter().any(|w| same_text(w, name)) {
+            words.push(name.to_string());
+        }
+    }
+    words
+}
+
+fn same_char(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    a.chars().count() == b.chars().count() && a.chars().zip(b.chars()).all(|(a, b)| same_char(a, b))
+}
+
+/// `text` with each of `words` that stands as a whole word (no letter or digit next to it), in
+/// any case, as `<user>`.
+pub fn scrub_identity(text: &str, words: &[String]) -> String {
+    if words.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let starts_word = !prev.is_some_and(char::is_alphanumeric);
+        let found = starts_word
+            .then(|| words.iter().find_map(|word| whole_word_len(rest, word)))
+            .flatten();
+        if let Some(len) = found {
+            out += "<user>";
+            prev = rest[..len].chars().last();
+            at += len;
+            continue;
+        }
+        let c = rest.chars().next().unwrap_or_default();
+        out.push(c);
+        prev = Some(c);
+        at += c.len_utf8();
+    }
+    out
+}
+
+/// The byte length of `word` at the start of `text` when it is there in any case and no letter
+/// or digit follows it.
+fn whole_word_len(text: &str, word: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    for expected in word.chars() {
+        let (_, c) = chars.next()?;
+        if !same_char(c, expected) {
+            return None;
+        }
+    }
+    let len = chars.next().map_or(text.len(), |(at, c)| {
+        if c.is_alphanumeric() { usize::MAX } else { at }
+    });
+    (len != usize::MAX).then_some(len)
+}
+
+const REGISTRY: &str = ".cargo/registry/src/";
+
+/// Each cargo registry path in `text` from the crate's folder on, `\` separators as `/`:
+/// `~/.cargo/registry/src/index.crates.io-<hash>/gpui-0.3.1/src/x.rs` becomes
+/// `gpui-0.3.1/src/x.rs`. The index folder is the part after `src` that starts with `index.`
+/// or `github.com-`; a `.cargo` that does not start a path part (`my.cargo/…`) stays.
+pub fn shorten_registry_paths(text: &str) -> String {
+    let unified = text.replace('\\', "/");
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    let mut from = 0;
+    while let Some(found) = unified[from..].find(REGISTRY) {
+        let at = from + found;
+        from = at + REGISTRY.len();
+        let before = &unified[..at];
+        if !(before.is_empty()
+            || before.ends_with(['/', '~'])
+            || before.ends_with(char::is_whitespace))
+        {
+            continue;
+        }
+        let start = before
+            .rfind(|c: char| c.is_whitespace() || "(\"'=".contains(c))
+            .map_or(0, |at| at + 1);
+        let mut rest = from;
+        if let Some(end) = unified[rest..].find('/') {
+            let part = &unified[rest..rest + end];
+            if part.starts_with("index.") || part.starts_with("github.com-") {
+                rest += end + 1;
+            }
+        }
+        let end = unified[rest..]
+            .find(char::is_whitespace)
+            .map_or(unified.len(), |space| rest + space);
+        out += &text[done..start];
+        out += &unified[rest..end];
+        done = end;
+        from = end;
+    }
+    out += &text[done..];
+    out
+}
+
 /// The file's text of one record at `time` (Unix seconds), `\n` ended: each line of `message`
-/// through `crash::scrub` with `home`, empty lines dropped, the lines after the first indented.
-pub fn line(time: u64, level: Level, target: &str, message: &str, home: &str) -> String {
+/// through `crash::scrub_uncapped` with `home` and `scrub_identity` with `identity`, registry
+/// paths shortened, cut at `LINE_CAP`, empty lines dropped, the lines after the first indented;
+/// the call site ends the first line.
+pub fn line(
+    time: u64,
+    level: Level,
+    origin: &Origin,
+    message: &str,
+    home: &str,
+    identity: &[String],
+) -> String {
     let mut lines = message
         .lines()
-        .map(|line| crash::scrub(line, home))
+        .map(|line| {
+            let scrubbed = scrub_identity(&crash::scrub_uncapped(line, home), identity);
+            crash::cap(&shorten_registry_paths(&scrubbed), LINE_CAP)
+        })
         .filter(|line| !line.is_empty());
     let first = lines.next().unwrap_or_default();
-    let mut text = format!("{} {level} {target}: {first}\n", crash::utc_iso(time));
+    let thread = origin
+        .thread
+        .map(|name| format!(" [{name}]"))
+        .unwrap_or_default();
+    let site = origin
+        .site
+        .map(|(file, line)| format!(" ({file}:{line})"))
+        .unwrap_or_default();
+    let target = origin.target;
+    let mut text = format!(
+        "{} {level}{thread} {target}: {first}{site}\n",
+        crash::utc_iso(time)
+    );
     for line in lines {
         text += "    ";
         text += &line;
@@ -299,23 +505,99 @@ mod tests {
         );
     }
 
+    fn origin(target: &str) -> Origin<'_> {
+        Origin {
+            target,
+            thread: None,
+            site: None,
+        }
+    }
+
     #[test]
     fn a_line_has_the_utc_time_level_and_target_and_keeps_its_lines_indented() {
         let text = line(
             1_000_000_000,
             Level::Warn,
-            "toolcrab::tray",
+            &origin("toolcrab::tray"),
             "first\nsecond\n\nthird",
             "",
+            &[],
         );
         assert_eq!(
             text,
             "2001-09-09T01:46:40Z WARN toolcrab::tray: first\n    second\n    third\n"
         );
         assert_eq!(
-            line(0, Level::Info, "gpui", "", ""),
+            line(0, Level::Info, &origin("gpui"), "", "", &[]),
             "1970-01-01T00:00:00Z INFO gpui: \n"
         );
+    }
+
+    #[test]
+    fn the_thread_follows_the_level_and_the_call_site_ends_the_first_line() {
+        let full = Origin {
+            target: "toolcrab_dictation::service",
+            thread: Some("dictation"),
+            site: Some(("worker.rs", 42)),
+        };
+        assert_eq!(
+            line(0, Level::Error, &full, "failed\nbecause", "", &[]),
+            "1970-01-01T00:00:00Z ERROR [dictation] toolcrab_dictation::service: failed \
+             (worker.rs:42)\n    because\n"
+        );
+    }
+
+    #[test]
+    fn the_target_falls_back_to_the_module_then_the_file_then_a_dash() {
+        assert_eq!(target_of("gpui", Some("m"), Some("f.rs")), "gpui");
+        assert_eq!(
+            target_of("", Some("gpui::window"), Some("a/b.rs")),
+            "gpui::window"
+        );
+        assert_eq!(target_of("", None, Some("/src/x/window.rs")), "window.rs");
+        assert_eq!(target_of("", Some(""), Some(r"C:\src\w.rs")), "w.rs");
+        assert_eq!(target_of("", None, None), "-");
+        assert_eq!(
+            target_of("", Some(""), Some("dir/")),
+            "-",
+            "a file without a name"
+        );
+    }
+
+    #[test]
+    fn only_warnings_and_errors_carry_the_call_site_as_a_file_name() {
+        let file = Some("/Users/alice/.cargo/registry/src/x/gpui-0.3/src/window.rs");
+        assert_eq!(
+            call_site(Level::Error, file, Some(2136)),
+            Some(("window.rs", 2136))
+        );
+        assert_eq!(
+            call_site(Level::Warn, Some(r"src\a.rs"), Some(1)),
+            Some(("a.rs", 1))
+        );
+        assert_eq!(
+            call_site(Level::Warn, Some("a.rs"), Some(0)),
+            Some(("a.rs", 0))
+        );
+        for level in [Level::Info, Level::Debug, Level::Trace] {
+            assert_eq!(call_site(level, file, Some(1)), None, "{level}");
+        }
+        assert_eq!(call_site(Level::Error, None, Some(1)), None, "no file");
+        assert_eq!(call_site(Level::Error, file, None), None, "no line");
+        assert_eq!(
+            call_site(Level::Error, Some("src/"), Some(1)),
+            None,
+            "no name"
+        );
+    }
+
+    #[test]
+    fn a_named_thread_shows_but_main_and_an_unnamed_one_do_not() {
+        assert_eq!(thread_label(Some("dictation")), Some("dictation"));
+        assert_eq!(thread_label(Some("main")), None);
+        assert_eq!(thread_label(Some("")), None);
+        assert_eq!(thread_label(None), None);
+        assert_eq!(thread_label(Some("mainloop")), Some("mainloop"));
     }
 
     #[test]
@@ -323,9 +605,10 @@ mod tests {
         let text = line(
             0,
             Level::Error,
-            "toolcrab",
+            &origin("toolcrab"),
             "cannot read /Users/alice/x.toml: \"secret\"\nat /Volumes/b/Users/alice/y",
             HOME,
+            &[],
         );
         assert!(
             !text.contains("alice") && !text.contains("secret"),
@@ -336,8 +619,142 @@ mod tests {
             text.contains("\n    at /Volumes/b/Users/<user>/y\n"),
             "{text}"
         );
-        let long = line(0, Level::Info, "toolcrab", &"a".repeat(1000), "");
-        assert!(long.trim_end().ends_with('…'));
+    }
+
+    fn message_of(text: &str) -> &str {
+        text.trim_end_matches('\n')
+            .split_once(": ")
+            .map_or("", |(_, message)| message)
+    }
+
+    #[test]
+    fn a_message_line_is_cut_at_the_line_cap_on_a_character() {
+        let at = |message: &str| line(0, Level::Info, &origin("t"), message, "", &[]);
+        let exact = "a".repeat(LINE_CAP);
+        assert_eq!(message_of(&at(&exact)), exact, "exactly at the cap");
+        let over = at(&"a".repeat(LINE_CAP + 1));
+        let over = message_of(&over);
+        assert_eq!(over.chars().count(), LINE_CAP);
+        assert!(over.ends_with("a…"), "one over");
+        let crabs = at(&"\u{1F980}".repeat(LINE_CAP + 5));
+        let crabs = message_of(&crabs);
+        assert_eq!(crabs.chars().count(), LINE_CAP);
+        assert_eq!(
+            crabs,
+            "\u{1F980}".repeat(LINE_CAP - 1) + "…",
+            "multi-byte at the cut"
+        );
+        assert!(
+            crash::scrub(&"a".repeat(LINE_CAP), "").chars().count() == crash::MESSAGE_CAP,
+            "error reports keep their own cap"
+        );
+    }
+
+    #[test]
+    fn the_long_gpui_error_keeps_its_useful_part() {
+        let message = "handling move: RefCell already borrowed: attempted mutable App borrow at \
+            /Users/alice/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.12/src/\
+            window.rs:2136:22; existing mutable borrow group began at /Users/alice/.cargo/registry/\
+            src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.12/src/app.rs:10:5";
+        let text = line(0, Level::Error, &origin("-"), message, HOME, &[]);
+        assert!(
+            text.ends_with(
+                "borrow at gpui-pre-0.3.12/src/window.rs:2136:22; existing mutable borrow group \
+                 began at gpui-pre-0.3.12/src/app.rs:10:5\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn registry_paths_start_at_the_crate_folder() {
+        let short = shorten_registry_paths;
+        assert_eq!(
+            short(
+                "at ~/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde-1.0.1/src/de.rs:9 x"
+            ),
+            "at serde-1.0.1/src/de.rs:9 x"
+        );
+        assert_eq!(
+            short("/home/a/.cargo/registry/src/serde-1.0.1/src/de.rs"),
+            "serde-1.0.1/src/de.rs",
+            "without an index folder"
+        );
+        assert_eq!(
+            short("(~/.cargo/registry/src/github.com-1ecc6299db9ec823/log-0.4.0/src/lib.rs)"),
+            "(log-0.4.0/src/lib.rs)"
+        );
+        assert_eq!(
+            short(r"at C:\Users\a\.cargo\registry\src\index.crates.io-abc\gpui-0.3.1\src\w.rs:1"),
+            "at gpui-0.3.1/src/w.rs:1",
+            "Windows separators"
+        );
+        assert_eq!(
+            short(
+                "a .cargo/registry/src/index.x/c-1/src/a.rs and ~/.cargo/registry/src/index.y/d-2/b.rs"
+            ),
+            "a c-1/src/a.rs and d-2/b.rs",
+            "two paths"
+        );
+        for untouched in [
+            "/tmp/my.cargo/registry/src/index.x/c-1/a.rs",
+            "~/.cargo/registry/srcs/index.x/c-1/a.rs",
+            "~/.cargo/git/checkouts/c-1/a.rs",
+            "registry/src/c-1/a.rs",
+            "",
+        ] {
+            assert_eq!(short(untouched), untouched);
+        }
+    }
+
+    #[test]
+    fn the_user_names_come_from_the_home_login_and_full_name() {
+        let words = identity_words("/Users/alice/", Some("Alice"), Some("Alice Mary O'Neil-Ng"));
+        assert_eq!(
+            words,
+            ["alice", "Mary", "Neil"],
+            "once each, short words skipped"
+        );
+        assert_eq!(
+            identity_words(r"C:\Users\bob\", None, None),
+            ["bob"],
+            "exactly the minimum"
+        );
+        assert_eq!(
+            identity_words(r"C:\Users\al", None, None),
+            Vec::<String>::new(),
+            "short"
+        );
+        assert_eq!(identity_words("", Some("Олена"), None), ["Олена"]);
+        assert_eq!(identity_words("/", None, Some("  ")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn user_names_become_user_only_as_whole_words() {
+        let words = vec!["alice".to_string(), "Олена".to_string()];
+        let scrub = |text: &str| scrub_identity(text, &words);
+        assert_eq!(scrub("Alice's AirPods"), "<user>'s AirPods");
+        assert_eq!(
+            scrub("/Volumes/x/ALICE/y"),
+            "/Volumes/x/<user>/y",
+            "inside a path"
+        );
+        assert_eq!(scrub("by alice"), "by <user>", "at the end");
+        assert_eq!(
+            scrub("malice aliced alice1"),
+            "malice aliced alice1",
+            "part of a word"
+        );
+        assert_eq!(
+            scrub("олена: ОЛЕНА-телефон"),
+            "<user>: <user>-телефон",
+            "non-ASCII"
+        );
+        assert_eq!(scrub("Оленам"), "Оленам");
+        assert_eq!(scrub("alic"), "alic");
+        assert_eq!(scrub_identity("Alice", &[]), "Alice");
+        let text = line(0, Level::Warn, &origin("t"), "Alice's Mac", "", &words);
+        assert!(text.ends_with(": <user>'s Mac\n"), "{text}");
     }
 
     #[test]

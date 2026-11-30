@@ -12,7 +12,9 @@ pre-release.
 - A log file, `toolcrab.log` in the state folder, with what went wrong while Toolcrab ran;
   past 1 MB it moves to `toolcrab.log.1`, so it stays near 2 MB. It never holds clipboard
   contents, dictations, typed text or settings values; the home folder reads as `~`.
-  `TOOLCRAB_LOG=debug` logs more. `toolcrab doctor` prints its path.
+  `TOOLCRAB_LOG=debug` logs more. `toolcrab doctor` prints its path. A line names the thread
+  and, on warnings and errors, the source file and line; it is cut at 2000 characters, and a
+  library's source path starts at its crate. Your user name and full name read as `<user>`.
 - About → Log: Show log shows the file (macOS and Linux; on Windows, Open log folder opens its
   folder) and Copy last lines copies the last 100 log lines (at most 16 KB). About → Report a
   problem → Open GitHub opens a GitHub bug page with this system's details and the last log lines, without an error

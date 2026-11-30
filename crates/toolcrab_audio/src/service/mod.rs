@@ -1768,7 +1768,7 @@ impl Controller {
                                     Some((_, Err(TapError::MicrophoneAccessPending)))
                                 );
                             if !polled {
-                                log::warn!("no {side:?} level on {device}: {error}");
+                                log::warn!("no {side:?} level on the default device: {error}");
                             }
                             lock(&self.shared.device_errors).insert(side, error.clone());
                         }

@@ -435,8 +435,13 @@ fn utc_parts(time: u64) -> (String, String) {
 ///
 /// Plain text a panic formats in by itself (`panic!("{text}")`) stays beyond these rules.
 pub fn scrub(text: &str, home: &str) -> String {
+    cap(&scrub_uncapped(text, home), MESSAGE_CAP)
+}
+
+/// `scrub` without rule 4's cut, for a caller with a cap of its own.
+pub fn scrub_uncapped(text: &str, home: &str) -> String {
     let text = blank_literals(&cut_payload(text));
-    cap(&one_line(&scrub_paths(&text, home)), MESSAGE_CAP)
+    one_line(&scrub_paths(&text, home))
 }
 
 fn cut_payload(message: &str) -> String {
@@ -610,7 +615,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// `text` cut to `max` characters, the last one "…" when it was longer.
-fn cap(text: &str, max: usize) -> String {
+pub fn cap(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
     }
