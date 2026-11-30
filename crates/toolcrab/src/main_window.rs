@@ -399,6 +399,8 @@ impl MainWindow {
         subscriptions.extend(crate::attention::observe(cx));
         let agents = settings_window::AgentsModel::shared(cx);
         subscriptions.push(cx.observe(&agents, |_, _, cx| cx.notify()));
+        let bridge = crate::agent_hub::live::link(cx);
+        subscriptions.push(cx.observe(&bridge, |_, _, cx| cx.notify()));
         let mut view = Self {
             agents,
             nav,

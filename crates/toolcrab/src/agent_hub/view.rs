@@ -7,19 +7,24 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div, px,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
+use super::live::{self, ClaudeLink};
 use super::page::{Card, Entry};
+use super::usage::{Bar, Level, Show, Usage};
 use crate::main_window;
 use crate::settings_window::agent_rows::Action;
-use crate::settings_window::agents_page::action_label;
+use crate::settings_window::agents_page::{action_label, copy_block};
 use crate::settings_window::{AgentsModel, SettingsPage};
 
 pub(super) struct AgentHubView {
     model: Entity<AgentsModel>,
+    /// The Claude Code bridge: installed or not, Install and Remove.
+    link: Entity<ClaudeLink>,
     /// The island's layout.
     compact: bool,
     /// "Show more" is open; shared with the section's height.
@@ -35,12 +40,18 @@ impl AgentHubView {
         cx: &mut Context<Self>,
     ) -> Self {
         model.update(cx, |model, cx| model.start(cx));
+        let link = live::link(cx);
+        link.update(cx, |link, cx| link.start(cx));
+        let status = live::live(cx);
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&link, |_, _, cx| cx.notify()),
+            cx.observe(&status, |_, _, cx| cx.notify()),
             crate::agent_log::observe(cx),
         ];
         Self {
             model,
+            link,
             compact: presentation == Presentation::Island,
             more_open,
             _subscriptions: subscriptions,
@@ -117,7 +128,16 @@ impl AgentHubView {
     /// calls; in the island its row only.
     fn card(&self, card: &Card, cx: &App) -> AnyElement {
         if self.compact {
-            return self.entry_row(&card.entry, cx);
+            let summary = card.usage.as_ref().and_then(|usage| match &usage.show {
+                Show::Live { summary, .. } if !summary.is_empty() => Some(summary.clone()),
+                _ => None,
+            });
+            let muted = cx.theme().muted_foreground;
+            return v_flex()
+                .w_full()
+                .child(self.entry_row(&card.entry, cx))
+                .when_some(summary, |this, summary| this.child(small(summary, muted, true)))
+                .into_any_element();
         }
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -146,8 +166,159 @@ impl AgentHubView {
                 this.child(small(text, muted, false))
             })
             .child(calls)
+            .when_some(card.usage.as_ref(), |this, usage| {
+                this.child(self.usage_block(usage, cx))
+            })
             .into_any_element()
     }
+
+    /// Claude Code's usage and sessions: the offer to install the bridge, the wait for its
+    /// first report, or the bars and sessions; Remove at the end once installed.
+    fn usage_block(&self, usage: &Usage, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let link = self.link.clone();
+        let remove = {
+            let link = link.clone();
+            Button::new("agent-hub-claude-remove")
+                .label(t!("agent_hub.claude.remove"))
+                .ghost()
+                .small()
+                .loading(usage.busy)
+                .disabled(usage.busy)
+                .on_click(move |_, _, cx| link.update(cx, |link, cx| link.run(false, cx)))
+        };
+        let block = v_flex().w_full().gap_1().pt_2();
+        let block = match &usage.show {
+            Show::Offer {
+                update,
+                keeps_own,
+                preview,
+            } => {
+                let open = preview.is_some();
+                let toggle = link.clone();
+                let install = link.clone();
+                let label = if *update {
+                    action_label(Action::Update)
+                } else {
+                    t!("agent_hub.claude.install")
+                };
+                let button = Button::new("agent-hub-claude-install")
+                    .label(label)
+                    .small()
+                    .loading(usage.busy)
+                    .disabled(usage.busy)
+                    .on_click(move |_, _, cx| install.update(cx, |link, cx| link.run(true, cx)));
+                let button = if *update {
+                    button.warning()
+                } else {
+                    button.primary()
+                };
+                block
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_h(px(tokens::ROW_HEIGHT))
+                            .gap_2()
+                            .items_center()
+                            .child(small(t!("agent_hub.claude.offer"), muted, false).flex_1())
+                            .child(
+                                Button::new("agent-hub-claude-preview")
+                                    .label(t!("settings.agents.connect.show"))
+                                    .icon(Icon::from(if open {
+                                        Lucide::ChevronUp
+                                    } else {
+                                        Lucide::ChevronDown
+                                    }))
+                                    .ghost()
+                                    .small()
+                                    .on_click(move |_, _, cx| {
+                                        toggle.update(cx, |link, cx| {
+                                            link.preview_open = !link.preview_open;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(button),
+                    )
+                    .when(*keeps_own, |this| {
+                        this.child(small(t!("agent_hub.claude.keeps_own"), muted, false))
+                    })
+                    .when_some(preview.clone(), |this, text| {
+                        this.child(small(t!("agent_hub.claude.preview_place"), muted, false))
+                            .child(copy_block(
+                                "agent-hub-claude-copy".into(),
+                                SharedString::from(text),
+                                cx,
+                            ))
+                    })
+            }
+            Show::Waiting => block.child(
+                h_flex()
+                    .w_full()
+                    .min_h(px(tokens::ROW_HEIGHT))
+                    .gap_2()
+                    .items_center()
+                    .child(small(t!("agent_hub.claude.waiting"), muted, false).flex_1())
+                    .child(remove),
+            ),
+            Show::Live { bars, sessions, .. } => block
+                .children(bars.iter().map(|bar| usage_bar(bar, cx)))
+                .children(
+                    sessions
+                        .iter()
+                        .map(|line| small(line.clone(), muted, true)),
+                )
+                .child(h_flex().w_full().justify_end().child(remove)),
+        };
+        block
+            .when_some(usage.error.clone(), |this, error| {
+                this.child(small(error, theme.danger, false))
+            })
+            .into_any_element()
+    }
+}
+
+/// One usage window: its name, percent and reset above a slim bar in the level's colour.
+fn usage_bar(bar: &Bar, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let color = match bar.level {
+        Level::Normal => theme.primary,
+        Level::Warning => theme.warning,
+        Level::Danger => theme.danger,
+    };
+    let percent = t!("format.percent", value = bar.percent);
+    let value = match &bar.resets {
+        Some(resets) => format!("{percent} · {resets}"),
+        None => percent,
+    };
+    v_flex()
+        .w_full()
+        .gap(px(4.0))
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .justify_between()
+                .text_size(px(tokens::TEXT_SMALL))
+                .child(div().flex_none().child(bar.label.clone()))
+                .child(small(value, theme.muted_foreground, true)),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(6.0))
+                .rounded(px(3.0))
+                .bg(theme.muted)
+                .child(
+                    div()
+                        .h_full()
+                        .rounded(px(3.0))
+                        .bg(color)
+                        .w(relative(f32::from(bar.percent) / 100.0)),
+                ),
+        )
+        .into_any_element()
 }
 
 /// A line of small text in `color`, cut to one line when `one_line`.

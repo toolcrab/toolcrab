@@ -12,6 +12,7 @@ pub mod detect;
 mod jsonc;
 pub mod once;
 pub mod permission;
+pub mod status_bridge;
 
 use std::ffi::OsString;
 use std::fs;

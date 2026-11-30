@@ -726,8 +726,13 @@ settings:
         top_not_object: "The top level of %{path} is not an object; fix it or connect by hand."
         not_object: "In %{path}, %{key} is not an object; fix it or connect by hand."
         duplicate: "In %{path}, %{key} appears more than once; remove the extra one or connect by hand."
+        not_array: "In %{path}, %{key} is not a list; fix it or connect by hand."
         unsafe: "Toolcrab could not plan a safe edit of %{path}; nothing was changed. Connect by hand."
         changed: "%{path} changed while Toolcrab was editing it; nothing was written, try again."
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Claude Code usage and sessions"
+      description: "Claude Code's status line and session hooks report to the Agents tab. Remove takes them out and puts your own status line back."
     permission:
       unnamed: "Unnamed agents"
       unnamed_description: "Agents connected without a name Toolcrab knows (set up by hand, or by an older Toolcrab) share this permission."
@@ -782,6 +787,39 @@ agent_hub:
   show_less: "Show less"
   open_window: "Open in window"
   settings: "Settings"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "See Claude Code's usage limits and running sessions here."
+    install: "Show usage and sessions"
+    preview_place: "Added to Claude Code's settings.json:"
+    keeps_own: "Your own status line stays: Toolcrab runs it and shows its text."
+    waiting: "Waiting for Claude Code: usage shows after its next reply."
+    five_hours: "5 hours"
+    week: "Week"
+    resets_in: "resets in %{time}"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "resets %{day} %{time}"
+    weekday:
+      sun: "Sun"
+      mon: "Mon"
+      tue: "Tue"
+      wed: "Wed"
+      thu: "Thu"
+      fri: "Fri"
+      sat: "Sat"
+    # The island's one line: the two windows and the sessions.
+    short_five: "5h %{percent}%"
+    short_week: "week %{percent}%"
+    sessions:
+      one: "%{count} session"
+      other: "%{count} sessions"
+    # A session whose project folder is unknown.
+    session: "Session"
+    context: "context %{percent}%"
+    subagents:
+      one: "%{count} subagent"
+      other: "%{count} subagents"
+    remove: "Remove"
 
 # The agent log on the Agents page and its island notice; the agents.log command keeps its
 # own English text.

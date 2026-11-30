@@ -727,8 +727,13 @@ settings:
         top_not_object: "Il livello superiore di %{path} non è un oggetto; correggilo o collega a mano."
         not_object: "In %{path}, %{key} non è un oggetto; correggilo o collega a mano."
         duplicate: "In %{path}, %{key} compare più di una volta; rimuovi quello in più o collega a mano."
+        not_array: "In %{path}, %{key} non è un elenco; correggilo o collega a mano."
         unsafe: "Toolcrab non è riuscito a pianificare una modifica sicura di %{path}; non è cambiato nulla. Collega a mano."
         changed: "%{path} è cambiato mentre Toolcrab lo modificava; non è stato scritto nulla, riprova."
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Utilizzo e sessioni di Claude Code"
+      description: "La riga di stato e gli hook di sessione di Claude Code inviano i dati alla scheda Agenti. Rimuovi li toglie e ripristina la tua riga di stato."
     permission:
       unnamed: "Agenti senza nome"
       unnamed_description: "Gli agenti collegati senza un nome noto a Toolcrab (a mano o da una versione precedente di Toolcrab) condividono questo permesso."
@@ -782,6 +787,41 @@ agent_hub:
   show_less: "Mostra meno"
   open_window: "Apri in una finestra"
   settings: "Impostazioni"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "Vedi qui i limiti di utilizzo e le sessioni in corso di Claude Code."
+    install: "Mostra utilizzo e sessioni"
+    preview_place: "Aggiunto al settings.json di Claude Code:"
+    keeps_own: "La tua riga di stato resta: Toolcrab la esegue e ne mostra il testo."
+    waiting: "In attesa di Claude Code: l’utilizzo appare dopo la sua prossima risposta."
+    five_hours: "5 ore"
+    week: "Settimana"
+    resets_in: "si azzera tra %{time}"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "si azzera %{day} alle %{time}"
+    weekday:
+      sun: "dom"
+      mon: "lun"
+      tue: "mar"
+      wed: "mer"
+      thu: "gio"
+      fri: "ven"
+      sat: "sab"
+    # The island's one line: the two windows and the sessions.
+    short_five: "5 h %{percent}%"
+    short_week: "settimana %{percent}%"
+    sessions:
+      one: "%{count} sessione"
+      many: "%{count} sessioni"
+      other: "%{count} sessioni"
+    # A session whose project folder is unknown.
+    session: "Sessione"
+    context: "contesto %{percent}%"
+    subagents:
+      one: "%{count} subagente"
+      many: "%{count} subagenti"
+      other: "%{count} subagenti"
+    remove: "Rimuovi"
 
 agent_log:
   empty: Nessuna modifica degli agenti finora.

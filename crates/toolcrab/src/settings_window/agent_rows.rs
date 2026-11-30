@@ -553,6 +553,11 @@ pub fn file_text(error: &FileError) -> String {
             path = path.display(),
             key = key
         ),
+        FileError::NotArray { path, key } => t!(
+            "settings.agents.connect.file.not_array",
+            path = path.display(),
+            key = key
+        ),
         FileError::Duplicate { path, key } => t!(
             "settings.agents.connect.file.duplicate",
             path = path.display(),

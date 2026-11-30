@@ -52,6 +52,11 @@ pub enum FileError {
         path: PathBuf,
         key: String,
     },
+    /// `key` (dotted) is not an array.
+    NotArray {
+        path: PathBuf,
+        key: String,
+    },
     /// `key` (dotted) appears more than once in its object.
     Duplicate {
         path: PathBuf,
@@ -100,6 +105,9 @@ impl fmt::Display for FileError {
                     "in {}, {key} is not an object; {by_hand}",
                     path.display()
                 )
+            }
+            FileError::NotArray { path, key } => {
+                write!(f, "in {}, {key} is not a list; {by_hand}", path.display())
             }
             FileError::Duplicate { path, key } => write!(
                 f,
@@ -394,7 +402,7 @@ fn paths(id: AgentId) -> &'static [&'static [&'static str]] {
 
 /// The top-level object of `text`; `None` when the text is blank (taken as an empty config).
 /// Claude Desktop's must also be strict JSON.
-fn parse(id: AgentId, path: &Path, text: &str) -> Result<Option<Value>, FileError> {
+pub(super) fn parse(id: AgentId, path: &Path, text: &str) -> Result<Option<Value>, FileError> {
     let body = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     if body.trim().is_empty() {
         return Ok(None);
@@ -422,7 +430,7 @@ fn parse(id: AgentId, path: &Path, text: &str) -> Result<Option<Value>, FileErro
     Ok(Some(root))
 }
 
-fn lookup<'a>(path: &Path, root: &'a Value, keys: &[&str]) -> Result<Lookup<'a>, FileError> {
+pub(super) fn lookup<'a>(path: &Path, root: &'a Value, keys: &[&str]) -> Result<Lookup<'a>, FileError> {
     jsonc::lookup(root, keys).map_err(|error| match error {
         PathError::NotObject(depth) => FileError::NotObject {
             path: path.into(),
@@ -469,7 +477,7 @@ fn is_ours(id: AgentId, entry: &Value, cli: &str) -> bool {
 }
 
 /// `text` with `splices`, refused unless every byte outside them is unchanged.
-fn checked_splice(path: &Path, text: &str, splices: &[Splice]) -> Result<String, FileError> {
+pub(super) fn checked_splice(path: &Path, text: &str, splices: &[Splice]) -> Result<String, FileError> {
     let after = jsonc::splice(text, splices);
     let (Some(first), Some(last)) = (splices.first(), splices.last()) else {
         return Ok(after);

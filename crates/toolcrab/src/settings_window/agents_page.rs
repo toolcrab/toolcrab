@@ -23,7 +23,8 @@ use super::agent_rows::{self, Action, AgentState, Answer};
 use crate::agents::detect::{self, Detection};
 use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
-use crate::agents::{AGENTS, Os, RealSystem, connect};
+use crate::agents::status_bridge::{self, Bridge};
+use crate::agents::{AGENTS, AgentId, Os, RealSystem, connect};
 use crate::settings;
 use toolcrab_core::setting::AgentPermission;
 
@@ -94,6 +95,7 @@ impl AgentsModel {
     /// Detects every agent, then reads each installed one's status independently.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.started = true;
+        crate::agent_hub::recheck_bridge(cx);
         for state in &mut self.agents {
             *state = AgentState::new(state.id);
         }
@@ -163,6 +165,9 @@ impl AgentsModel {
                 if let Some(record) = agent_rows::after_run(action, done.is_ok(), press, now) {
                     permission::store(key, record, cx);
                 }
+                if model.agents[index].id == AgentId::ClaudeCode {
+                    crate::agent_hub::recheck_bridge(cx);
+                }
                 let state = &mut model.agents[index];
                 state.working = None;
                 state.outcome = Some(done.map(|()| action));
@@ -179,7 +184,17 @@ fn operate(action: Action, detection: &Detection) -> Result<(), connect::Error> 
         Action::Connect | Action::Update => {
             connect::connect(Os::CURRENT, &RealSystem, detection, &cli())
         }
-        Action::Disconnect => connect::disconnect(Os::CURRENT, &RealSystem, detection, &cli()),
+        Action::Disconnect => {
+            connect::disconnect(Os::CURRENT, &RealSystem, detection, &cli())?;
+            if detection.id == AgentId::ClaudeCode
+                && let Ok(dirs) = toolcrab_platform::app_dirs()
+            {
+                // Best effort: the agent is already disconnected; the tab shows what is left.
+                let saved = dirs.data.join(status_bridge::SAVED_FILE);
+                let _ = status_bridge::remove(Os::CURRENT, &RealSystem, &saved);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -365,6 +380,9 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                 })
         });
         group = group.item(SettingItem::new(agent.id.agent().name, field).description(description));
+        if agent.id == AgentId::ClaudeCode {
+            group = bridge_item(group, cx);
+        }
         group = permission_items(group, agent.id.as_str(), None, cx);
         if let Some(preview) = row.preview.filter(|_| open) {
             let id = SharedString::from(format!("agent-copy-{index}"));
@@ -394,6 +412,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
         if !started {
             refresh.update(cx, |model, cx| model.start(cx));
         }
+        crate::agent_hub::live::link(cx).update(cx, |link, cx| link.start(cx));
         let refresh = refresh.clone();
         h_flex().justify_end().child(
             Button::new("agents-refresh")
@@ -409,6 +428,47 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                 }),
         )
     })
+}
+
+/// Under Claude Code's row while its usage bridge is installed (also in part or with an old
+/// path): what it does, Update when needed, and Remove.
+fn bridge_item(group: SettingGroup, cx: &App) -> SettingGroup {
+    let Some(link) = crate::agent_hub::live::existing_link(cx) else {
+        return group;
+    };
+    let state = link.read(cx);
+    let bridge = match &state.found {
+        Some(Ok(found)) if found.bridge != Bridge::Off => found.bridge,
+        _ => return group,
+    };
+    let busy = state.working;
+    let description = match &state.error {
+        Some(error) => format!("{}\n{error}", t!("settings.agents.bridge.description")),
+        None => t!("settings.agents.bridge.description"),
+    };
+    let field = SettingField::render(move |_, _, _| {
+        let (update, remove) = (link.clone(), link.clone());
+        h_flex()
+            .gap_2()
+            .when(bridge == Bridge::Stale, |this| {
+                this.child(
+                    Button::new("agents-bridge-update")
+                        .label(action_label(Action::Update))
+                        .small()
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| update.update(cx, |link, cx| link.run(true, cx))),
+                )
+            })
+            .child(
+                Button::new("agents-bridge-remove")
+                    .label(t!("agent_hub.claude.remove"))
+                    .small()
+                    .loading(busy)
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| remove.update(cx, |link, cx| link.run(false, cx))),
+            )
+    });
+    group.item(SettingItem::new(t!("settings.agents.bridge.title"), field).description(description))
 }
 
 /// The permission of agent `key` under its row (`agent_rows::permission_row`). `shared` is the
@@ -490,7 +550,7 @@ pub(crate) fn action_label(action: Action) -> String {
 }
 
 /// Read-only monospace `text` that wraps inside the page, and a copy button.
-pub(super) fn copy_block(
+pub(crate) fn copy_block(
     id: SharedString,
     text: SharedString,
     cx: &App,

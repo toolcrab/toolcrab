@@ -705,8 +705,13 @@ settings:
         top_not_object: "%{path}の最上位がオブジェクトではありません。修正するか、手動で接続してください。"
         not_object: "%{path}の%{key}がオブジェクトではありません。修正するか、手動で接続してください。"
         duplicate: "%{path}に%{key}が複数あります。余分なものを削除するか、手動で接続してください。"
+        not_array: "%{path} の %{key} がリストではありません。修正するか手動で接続してください。"
         unsafe: "Toolcrabは%{path}の安全な変更を計画できませんでした。何も変更していません。手動で接続してください。"
         changed: "Toolcrabの編集中に%{path}が変更されました。何も書き込んでいません。もう一度試してください。"
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Claude Codeの使用量とセッション"
+      description: "Claude Codeのステータスラインとセッションのフックがエージェントタブに報告します。削除するとこれらを外し、お使いのステータスラインを元に戻します。"
     permission:
       unnamed: "名前のないエージェント"
       unnamed_description: "Toolcrab が知らない名前で接続されたエージェント（手動、または古い Toolcrab で登録）は、この許可を共有します。"
@@ -760,6 +765,37 @@ agent_hub:
   show_less: "表示を減らす"
   open_window: "ウインドウで開く"
   settings: "設定"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "Claude Codeの使用量の上限と実行中のセッションをここに表示します。"
+    install: "使用量とセッションを表示"
+    preview_place: "Claude Codeのsettings.jsonに追加される内容:"
+    keeps_own: "お使いのステータスラインはそのまま残り、Toolcrabが実行してその表示を出します。"
+    waiting: "Claude Codeを待っています。次の応答の後に使用量が表示されます。"
+    five_hours: "5時間"
+    week: "週"
+    resets_in: "%{time}後にリセット"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "%{day} %{time}にリセット"
+    weekday:
+      sun: "日"
+      mon: "月"
+      tue: "火"
+      wed: "水"
+      thu: "木"
+      fri: "金"
+      sat: "土"
+    # The island's one line: the two windows and the sessions.
+    short_five: "5時間 %{percent}%"
+    short_week: "週 %{percent}%"
+    sessions:
+      other: "%{count}セッション"
+    # A session whose project folder is unknown.
+    session: "セッション"
+    context: "コンテキスト %{percent}%"
+    subagents:
+      other: "サブエージェント%{count}個"
+    remove: "削除"
 
 agent_log:
   empty: "エージェントによる変更はまだありません。"

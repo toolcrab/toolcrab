@@ -6,6 +6,7 @@
 use toolcrab_core::setting::AgentPermission;
 use toolcrab_ui::{t, tokens};
 
+use super::usage::Usage;
 use crate::agents::connect::Status;
 use crate::agents::{AgentId, Os};
 use crate::settings_window::agent_rows::{self, Action, AgentState};
@@ -48,6 +49,8 @@ pub(crate) struct Card {
     pub clipboard_reads: Option<String>,
     /// Its newest calls in Toolcrab (`agent_log::agent_calls`), at most `CALLS`.
     pub calls: Vec<String>,
+    /// Claude Code's usage and sessions block (`usage::usage`); no other agent has one.
+    pub usage: Option<Usage>,
 }
 
 /// The tab's content.
@@ -78,6 +81,8 @@ pub(crate) struct Inputs<'a> {
     pub permission: &'a dyn Fn(AgentId) -> AgentPermission,
     /// The newest `CALLS` calls of an agent.
     pub calls: &'a dyn Fn(AgentId) -> Vec<String>,
+    /// Claude Code's usage block.
+    pub usage: Option<Usage>,
 }
 
 /// Connected for the tab: registered, also with an old path (its row offers Update).
@@ -120,7 +125,12 @@ pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entr
 }
 
 /// The card of connected `entry` with its stored `permission` and newest `calls`.
-fn card(entry: Entry, permission: AgentPermission, mut calls: Vec<String>) -> Card {
+fn card(
+    entry: Entry,
+    permission: AgentPermission,
+    mut calls: Vec<String>,
+    usage: Option<Usage>,
+) -> Card {
     calls.truncate(CALLS);
     let reads =
         agent_rows::permission_row(permission, false, false).and_then(|row| row.clipboard_reads);
@@ -134,6 +144,7 @@ fn card(entry: Entry, permission: AgentPermission, mut calls: Vec<String>) -> Ca
             }
         }),
         calls,
+        usage,
     }
 }
 
@@ -163,6 +174,7 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
                 entry(index),
                 (inputs.permission)(id),
                 (inputs.calls)(id),
+                inputs.usage.clone().filter(|_| id == AgentId::ClaudeCode),
             ));
         } else if page.intro {
             page.rows.push(entry(index));
@@ -191,11 +203,15 @@ impl Entry {
 impl Card {
     /// In the island a card is its head only.
     fn height(&self, compact: bool) -> f32 {
+        let usage = self
+            .usage
+            .as_ref()
+            .map_or(0.0, |usage| usage.height(compact));
         if compact {
-            return self.entry.height(true);
+            return self.entry.height(true) + usage;
         }
         let lines = usize::from(self.clipboard_reads.is_some()) + self.calls.len().max(1);
-        2.0 * CARD_PADDING + self.entry.height(false) + SMALL_LINE * lines as f32
+        2.0 * CARD_PADDING + self.entry.height(false) + SMALL_LINE * lines as f32 + usage
     }
 }
 
@@ -269,6 +285,7 @@ mod tests {
                 waiting: false,
                 permission: &|_| AgentPermission::default(),
                 calls: &|_| Vec::new(),
+                usage: None,
             },
         )
     }
@@ -462,6 +479,7 @@ mod tests {
                     AgentId::Codex => calls[..1].to_vec(),
                     _ => Vec::new(),
                 },
+                usage: None,
             },
         );
         assert!(page.waiting);
@@ -522,5 +540,38 @@ mod tests {
             more: Vec::new(),
         };
         assert_eq!(empty.height(false, true), 0.0, "nothing, no gap");
+    }
+    #[test]
+    fn only_claude_codes_card_gets_the_usage_block_and_grows_with_it() {
+        use crate::agent_hub::usage::{Show, Usage};
+        let all = agents(&[
+            (AgentId::ClaudeCode, Some(Status::Connected)),
+            (AgentId::Codex, Some(Status::Connected)),
+        ]);
+        let usage = Usage {
+            show: Show::Waiting,
+            busy: false,
+            error: None,
+        };
+        let with = page(
+            &all,
+            &Inputs {
+                os: Os::Mac,
+                cli: CLI,
+                waiting: false,
+                permission: &|_| AgentPermission::default(),
+                calls: &|_| Vec::new(),
+                usage: Some(usage.clone()),
+            },
+        );
+        assert_eq!(with.cards[0].usage, Some(usage));
+        assert_eq!(with.cards[1].usage, None, "no other agent gets it");
+        let without = page_of(&all);
+        assert!(with.height(false, false) > without.height(false, false));
+        assert_eq!(
+            with.height(true, false),
+            without.height(true, false),
+            "the island shows no wait"
+        );
     }
 }

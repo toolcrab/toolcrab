@@ -3,21 +3,26 @@
 //! model (`AgentsModel`) knows and runs its Connect and Update; the settings stay on that page.
 //! Its id is not `agents`, which the page, the `[agents]` settings and the commands use.
 
+pub(crate) mod claude;
+pub(crate) mod live;
 mod page;
+mod usage;
 mod view;
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use anyhow::Result;
+use serde_json::{Value, json};
 use gpui::{AnyView, App, AppContext, Subscription, Window};
-use toolcrab_core::Feature;
+use toolcrab_core::{CommandError, ErrorCode, Feature};
 use toolcrab_core::setting;
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
 use toolcrab_ui::{Lucide, Presentation, Section, key};
 
 use crate::agents::once;
 use crate::agents::permission;
+use crate::agents::status_bridge;
 use crate::agents::{AGENTS, AgentId, Os};
 use crate::settings_window::AgentsModel;
 use crate::settings_window::agent_rows::AgentState;
@@ -114,6 +119,40 @@ impl FeatureUi for AgentHubUi {
     }
 }
 
+/// Takes a report of `toolcrab claude-status-line` or `toolcrab claude-hook` (`claude::REPORT`).
+pub(crate) fn receive(args: Value, cx: &mut App) -> Result<Value, CommandError> {
+    let event = serde_json::from_value(args)
+        .map_err(|_| CommandError::new(ErrorCode::InvalidArgs, "not a Claude Code report"))?;
+    live::live(cx).update(cx, |live, cx| live.apply(event, cx));
+    Ok(json!({}))
+}
+
+/// Reads again whether the bridge is installed, once something may have changed it.
+pub(crate) fn recheck_bridge(cx: &mut App) {
+    if let Some(link) = live::existing_link(cx) {
+        link.update(cx, |link, cx| link.check(cx));
+    }
+}
+
+/// Claude Code's usage block as the app knows it now.
+fn usage(cx: &App) -> Option<usage::Usage> {
+    let link = live::existing_link(cx)?.read(cx);
+    let live = live::existing_live(cx);
+    let empty = claude::Live::default();
+    let now = agent_log::unix_now();
+    usage::usage(usage::Inputs {
+        found: link.found.as_ref(),
+        working: link.working,
+        error: link.error.as_deref(),
+        preview: link
+            .preview_open
+            .then(|| status_bridge::preview(Os::CURRENT, cli_path())),
+        live: live.as_ref().map_or(&empty, |live| &live.read(cx).live),
+        now,
+        offset: toolcrab_platform::utc_offset(now as i64),
+    })
+}
+
 /// The page as the app knows it now.
 fn current(cx: &App) -> page::Page {
     let agents = AgentsModel::existing(cx)
@@ -133,6 +172,7 @@ fn current(cx: &App) -> page::Page {
             waiting: !permission::waiting(cx).is_empty() || !once::waiting(cx).is_empty(),
             permission: &|id: AgentId| setting::agent_permission(stored, id.as_str()),
             calls: &|id| agent_log::agent_calls(id, page::CALLS, cx),
+            usage: usage(cx),
         },
     )
 }

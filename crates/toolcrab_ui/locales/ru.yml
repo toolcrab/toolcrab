@@ -738,8 +738,13 @@ settings:
         top_not_object: "Верхний уровень %{path} не является объектом; исправьте это или подключите вручную."
         not_object: "В %{path} %{key} не является объектом; исправьте это или подключите вручную."
         duplicate: "В %{path} %{key} встречается больше одного раза; удалите лишнее или подключите вручную."
+        not_array: "В %{path} %{key} не список; исправьте это или подключите вручную."
         unsafe: "Toolcrab не смог спланировать безопасное изменение %{path}; ничего не изменено. Подключите вручную."
         changed: "%{path} изменился, пока Toolcrab его редактировал; ничего не записано, попробуйте ещё раз."
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Использование и сессии Claude Code"
+      description: "Строка состояния и хуки сессий Claude Code передают данные во вкладку «Агенты». «Убрать» удаляет их и возвращает вашу строку состояния."
     permission:
       unnamed: "Агенты без названия"
       unnamed_description: "Агенты, подключённые без названия, известного Toolcrab (вручную или более старой версией Toolcrab), имеют общее разрешение."
@@ -793,6 +798,43 @@ agent_hub:
   show_less: "Свернуть"
   open_window: "Открыть в окне"
   settings: "Настройки"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "Здесь видны лимиты использования и запущенные сессии Claude Code."
+    install: "Показывать использование и сессии"
+    preview_place: "Добавляется в settings.json Claude Code:"
+    keeps_own: "Ваша строка состояния остаётся: Toolcrab запускает её и показывает её текст."
+    waiting: "Ждём Claude Code: использование появится после его следующего ответа."
+    five_hours: "5 часов"
+    week: "Неделя"
+    resets_in: "сброс через %{time}"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "сброс %{day} в %{time}"
+    weekday:
+      sun: "вс"
+      mon: "пн"
+      tue: "вт"
+      wed: "ср"
+      thu: "чт"
+      fri: "пт"
+      sat: "сб"
+    # The island's one line: the two windows and the sessions.
+    short_five: "5 ч %{percent}%"
+    short_week: "неделя %{percent}%"
+    sessions:
+      one: "%{count} сессия"
+      few: "%{count} сессии"
+      many: "%{count} сессий"
+      other: "%{count} сессии"
+    # A session whose project folder is unknown.
+    session: "Сессия"
+    context: "контекст %{percent}%"
+    subagents:
+      one: "%{count} субагент"
+      few: "%{count} субагента"
+      many: "%{count} субагентов"
+      other: "%{count} субагента"
+    remove: "Убрать"
 
 agent_log:
   empty: "Агенты пока ничего не меняли."
