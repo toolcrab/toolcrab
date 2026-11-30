@@ -672,12 +672,15 @@ settings:
       dismiss_all: "Descartar todos"
     log:
       title: "Registro"
-      description: "Lo que Toolcrab anotó sobre problemas mientras funcionaba. Nunca contiene el contenido del portapapeles, dictados, texto escrito ni valores de la configuración. “Reportar un problema” abre una página de GitHub con los datos de este sistema y las últimas líneas del registro; la lees antes de enviarla. “Copiar últimas líneas” copia más del registro de lo que cabe en esa página, para pegarlo en ella."
+      description: "Problemas que Toolcrab notó mientras funcionaba. Nunca el portapapeles, dictados ni texto escrito."
       show: "Mostrar registro"
-      report: "Reportar un problema"
       open_folder: "Abrir carpeta del registro"
       copy: "Copiar últimas líneas"
       copied: "Copiado"
+    report:
+      title: "Reportar un problema"
+      description: "Abre una página de GitHub con los datos de este sistema. La lees antes de enviarla."
+      open: "Abrir GitHub"
   agents:
     intro: "Los agentes de IA (Claude Code, Claude Desktop, otros clientes MCP) pueden leer y controlar Toolcrab a través de su servidor MCP. Todo lo que cambia un agente se muestra en la isla y en `toolcrab agents log`."
     connect:

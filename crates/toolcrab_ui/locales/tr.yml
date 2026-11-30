@@ -661,12 +661,15 @@ settings:
       dismiss_all: "Tümünü yok say"
     log:
       title: "Günlük"
-      description: "Toolcrab’in çalışırken sorunlar hakkında not ettikleri. Pano içeriği, dikte, yazılan metin veya ayar değerleri asla içinde yer almaz. “Sorun bildir”, bu sistemin bilgilerini ve günlüğün son satırlarını içeren bir GitHub sayfası açar; göndermeden önce okursun. “Son satırları kopyala”, günlüğün o sayfaya sığandan fazlasını, oraya yapıştırman için kopyalar."
+      description: "Toolcrab’in çalışırken fark ettiği sorunlar. Pano, dikte ve yazılan metin asla yer almaz."
       show: "Günlüğü göster"
-      report: "Sorun bildir"
       open_folder: "Günlük klasörünü aç"
       copy: "Son satırları kopyala"
       copied: "Kopyalandı"
+    report:
+      title: "Sorun bildir"
+      description: "Bu sistemin bilgileriyle bir GitHub sayfası açar. Göndermeden önce okursun."
+      open: "GitHub’ı aç"
   agents:
     intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
     connect:

@@ -650,12 +650,15 @@ settings:
       dismiss_all: "すべて破棄"
     log:
       title: "ログ"
-      description: "Toolcrab が動作中に気づいた問題の記録です。クリップボードの内容、音声入力、入力したテキスト、設定値は記録されません。「問題を報告」は、このシステムの情報とログの最後の行を含む GitHub のページを開きます。送信前に内容を確認できます。 「最後の行をコピー」は、そのページに収まるよりも多くのログをコピーします。ページに貼り付けてください。"
+      description: "Toolcrab が動作中に記録した問題です。クリップボード、音声入力、入力したテキストは記録しません。"
       show: "ログを表示"
-      report: "問題を報告"
       open_folder: "ログのフォルダを開く"
       copy: "最後の行をコピー"
       copied: "コピーしました"
+    report:
+      title: "問題を報告"
+      description: "このシステムの情報を含む GitHub のページを開きます。送信前に内容を確認できます。"
+      open: "GitHub を開く"
   agents:
     intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
     connect:

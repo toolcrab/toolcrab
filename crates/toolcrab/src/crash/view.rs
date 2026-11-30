@@ -216,10 +216,12 @@ mod tests {
             "settings.about.log.title",
             "settings.about.log.description",
             "settings.about.log.show",
-            "settings.about.log.report",
             "settings.about.log.open_folder",
             "settings.about.log.copy",
             "settings.about.log.copied",
+            "settings.about.report.title",
+            "settings.about.report.description",
+            "settings.about.report.open",
         ];
         for language in LANGUAGES {
             for key in keys {

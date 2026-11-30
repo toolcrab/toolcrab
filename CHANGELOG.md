@@ -14,8 +14,8 @@ pre-release.
   contents, dictations, typed text or settings values; the home folder reads as `~`.
   `TOOLCRAB_LOG=debug` logs more. `toolcrab doctor` prints its path.
 - About → Log: Show log shows the file (macOS and Linux; on Windows, Open log folder opens its
-  folder), Copy last lines copies the last 100 log lines (at most 16 KB), and Report a problem
-  opens a GitHub bug page with this system's details and the last log lines, without an error
+  folder) and Copy last lines copies the last 100 log lines (at most 16 KB). About → Report a
+  problem → Open GitHub opens a GitHub bug page with this system's details and the last log lines, without an error
   report too. The error report's page and `toolcrab report` also end with the last log lines
   that fit in the link; when some do not, the page asks you to paste the copied lines. Nothing
   is sent until you submit the page.

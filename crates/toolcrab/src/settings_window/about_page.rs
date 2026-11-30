@@ -45,7 +45,10 @@ pub fn about_page(reach: Reach) -> PageSpec {
 /// has no "download automatically".
 pub(super) fn about_groups(reach: Reach, settings: &Settings, reports: &[Report]) -> Vec<Group> {
     let error = crash::view::notice(reports).map(error_group);
-    let mut app = Group::new().row(app_row(reach)).row(log_row());
+    let mut app = Group::new()
+        .row(app_row(reach))
+        .row(log_row())
+        .row(report_row());
     if reach == Reach::Off {
         return error.into_iter().chain([app]).collect();
     }
@@ -189,11 +192,9 @@ enum LogButton {
     Reveal,
     /// Opens the log's folder, where the OS cannot select a file.
     OpenFolder,
-    /// Opens a bug page with this system's details and the log's last lines.
-    Report,
 }
 
-/// The Log row's buttons in order, the always-present ones nearest the edge: "Copy last lines"
+/// The Log row's buttons in order, the always-present one nearest the edge: "Copy last lines"
 /// while the log `has_lines`, then the file shown (`reveals_files`) or its folder opened.
 fn log_buttons(reveals_files: bool, has_lines: bool) -> Vec<LogButton> {
     let show = if reveals_files {
@@ -202,7 +203,7 @@ fn log_buttons(reveals_files: bool, has_lines: bool) -> Vec<LogButton> {
         LogButton::OpenFolder
     };
     let copy = has_lines.then_some(LogButton::Copy);
-    copy.into_iter().chain([show, LogButton::Report]).collect()
+    copy.into_iter().chain([show]).collect()
 }
 
 fn log_row() -> Row {
@@ -211,6 +212,7 @@ fn log_row() -> Row {
         h_flex()
             .gap_2()
             .flex_wrap()
+            .justify_end()
             .children(buttons.into_iter().map(|button| {
                 match button {
                     LogButton::Copy => copy_log_button(window, cx),
@@ -222,16 +224,25 @@ fn log_row() -> Row {
                         .label(t!("settings.about.log.open_folder"))
                         .small()
                         .on_click(|_, _, _| show_log(LogButton::OpenFolder)),
-                    LogButton::Report => Button::new("about-report-problem")
-                        .label(t!("settings.about.log.report"))
-                        .small()
-                        .on_click(|_, _, _| open(&crash::bug_page(doctor::AppState::Running))),
                 }
             }))
             .into_any_element()
     });
     Row::new(Text::Key(key!("settings.about.log.title")), buttons)
         .description(Text::Key(key!("settings.about.log.description")))
+}
+
+/// The button that opens a GitHub bug page with this system's details and the log's last lines.
+fn report_row() -> Row {
+    let button = Control::custom("report", |options, _, _| {
+        capped(Button::new("about-report-problem"), options.layout())
+            .label(t!("settings.about.report.open"))
+            .small()
+            .on_click(|_, _, _| open(&crash::bug_page(doctor::AppState::Running)))
+            .into_any_element()
+    });
+    Row::new(Text::Key(key!("settings.about.report.title")), button)
+        .description(Text::Key(key!("settings.about.report.description")))
 }
 
 /// How long "Copied" stays on the copy button, as on the app's other copy buttons.
@@ -501,28 +512,24 @@ mod tests {
     }
 
     #[test]
-    fn a_development_build_shows_only_its_version_and_the_log() {
+    fn a_development_build_shows_only_its_version_the_log_and_the_report() {
         assert_eq!(
             described(Reach::Off, &Settings::default()),
-            ["release_notes", "log"]
+            ["release_notes", "log", "report"]
         );
     }
 
     #[test]
     fn the_log_is_shown_on_every_os_and_copied_only_when_it_has_lines() {
-        use LogButton::{Copy, OpenFolder, Report, Reveal};
-        assert_eq!(log_buttons(true, true), [Copy, Reveal, Report]);
-        assert_eq!(
-            log_buttons(true, false),
-            [Reveal, Report],
-            "nothing to copy"
-        );
+        use LogButton::{Copy, OpenFolder, Reveal};
+        assert_eq!(log_buttons(true, true), [Copy, Reveal]);
+        assert_eq!(log_buttons(true, false), [Reveal], "nothing to copy");
         assert_eq!(
             log_buttons(false, true),
-            [Copy, OpenFolder, Report],
+            [Copy, OpenFolder],
             "where no file can be selected, its folder opens"
         );
-        assert_eq!(log_buttons(false, false), [OpenFolder, Report]);
+        assert_eq!(log_buttons(false, false), [OpenFolder]);
         assert_eq!(
             log_buttons(toolcrab_platform::REVEALS_FILES, false)[0],
             if cfg!(target_os = "windows") {
@@ -543,6 +550,7 @@ mod tests {
             [
                 "release_notes",
                 "log",
+                "report",
                 "update",
                 "update.check",
                 "update.check_every_hours",
@@ -551,13 +559,14 @@ mod tests {
         );
         assert_eq!(
             described(Reach::InPlace, &off),
-            ["release_notes", "log", "update", "update.check"]
+            ["release_notes", "log", "report", "update", "update.check"]
         );
         assert_eq!(
             described(Reach::Page, &on),
             [
                 "release_notes",
                 "log",
+                "report",
                 "update",
                 "update.check",
                 "update.check_every_hours"

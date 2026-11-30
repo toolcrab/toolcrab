@@ -661,12 +661,15 @@ settings:
       dismiss_all: "Alle verwerfen"
     log:
       title: "Protokoll"
-      description: "Was Toolcrab während der Ausführung über Probleme notiert hat. Es enthält nie Inhalte der Zwischenablage, Diktate, getippten Text oder Werte der Einstellungen. „Problem melden“ öffnet eine GitHub-Seite mit den Angaben zu diesem System und den letzten Protokollzeilen; du liest sie, bevor du sie absendest. „Letzte Zeilen kopieren“ kopiert mehr vom Protokoll, als auf diese Seite passt, zum Einfügen dort."
+      description: "Probleme, die Toolcrab beim Laufen bemerkt hat. Nie Zwischenablage, Diktate oder getippter Text."
       show: "Protokoll zeigen"
-      report: "Problem melden"
       open_folder: "Protokollordner öffnen"
       copy: "Letzte Zeilen kopieren"
       copied: "Kopiert"
+    report:
+      title: "Problem melden"
+      description: "Öffnet eine GitHub-Seite mit den Angaben zu diesem System. Du liest sie vor dem Senden."
+      open: "GitHub öffnen"
   agents:
     intro: "KI-Agenten (Claude Code, Claude Desktop, andere MCP-Clients) können Toolcrab über seinen MCP-Server lesen und steuern. Alles, was ein Agent ändert, erscheint auf der Island und in `toolcrab agents log`."
     connect:

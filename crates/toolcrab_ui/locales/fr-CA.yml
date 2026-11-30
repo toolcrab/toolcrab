@@ -672,12 +672,15 @@ settings:
       dismiss_all: "Tout ignorer"
     log:
       title: "Journal"
-      description: "Ce que Toolcrab a noté sur les problèmes pendant son fonctionnement. Il ne contient jamais le contenu du presse-papiers, les dictées, le texte saisi ni les valeurs des paramètres. « Signaler un problème » ouvre une page GitHub avec les informations de ce système et les dernières lignes du journal; vous la lisez avant de la soumettre. « Copier les dernières lignes » copie une plus grande partie du journal que ce qui tient dans cette page, pour l’y coller."
+      description: "Problèmes notés par Toolcrab pendant son fonctionnement. Jamais le presse-papiers, les dictées ni le texte saisi."
       show: "Afficher le journal"
-      report: "Signaler un problème"
       open_folder: "Ouvrir le dossier du journal"
       copy: "Copier les dernières lignes"
       copied: "Copié"
+    report:
+      title: "Signaler un problème"
+      description: "Ouvre une page GitHub avec les informations de ce système. Vous la lisez avant de la soumettre."
+      open: "Ouvrir GitHub"
   agents:
     intro: "Les agents IA (Claude Code, Claude Desktop, d’autres clients MCP) peuvent lire et contrôler Toolcrab par son serveur MCP. Tout ce qu’un agent modifie s’affiche sur l’îlot et dans `toolcrab agents log`."
     connect:
