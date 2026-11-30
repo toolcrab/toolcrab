@@ -534,6 +534,152 @@ mod tests {
   "error": null
 }"#;
 
+    /// `file` holding `text` in a fresh store folder.
+    fn store_with(test: &str, file: &str, text: &str) -> (TempDir, Store) {
+        let dir = TempDir::new(test);
+        fs::write(dir.path().join(file), text).unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        (dir, store)
+    }
+
+    /// Nothing in `dir` (a store folder or a session folder) was moved aside.
+    fn assert_none_broken(dir: &Path) {
+        let names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.contains(".broken")),
+            "{names:?}"
+        );
+    }
+
+    /// The file `path` holds the JSON of `fixture`: every field of the file was read and written
+    /// back.
+    fn assert_written_back(path: &Path, fixture: &str) {
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(
+            json(&fs::read_to_string(path).unwrap()),
+            json(fixture),
+            "{}",
+            path.display()
+        );
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_dictation_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/dictation_v1.json");
+        let dir = TempDir::new("dictation-released");
+        let store = Store::new(dir.path().to_path_buf());
+        let path = store.session_dir(ID).unwrap().join(JSON);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, FIXTURE).unwrap();
+        let loaded = store.load(ID).unwrap().unwrap();
+        assert_eq!(
+            (
+                loaded.chunks.len(),
+                loaded.versions.len(),
+                loaded.gaps.len()
+            ),
+            (4, 2, 2)
+        );
+        assert!(loaded.waiting.is_some() && loaded.error.is_some() && loaded.recovered);
+        assert!(loaded.edited_at.is_some() && loaded.continued.is_some());
+        assert!(loaded.stopped_by.is_some() && !loaded.learned.is_empty());
+        assert_eq!(store.scan().unwrap().len(), 1);
+        assert_none_broken(path.parent().unwrap());
+        store.save(&loaded).unwrap();
+        assert_eq!(store.load(ID).unwrap(), Some(loaded));
+        assert_written_back(&path, FIXTURE);
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_state_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/state_v1.json");
+        let (dir, store) = store_with("dictation-state-released", "state.json", FIXTURE);
+        let state = store.load_state().unwrap();
+        assert_eq!(state.last_language.as_deref(), Some("uk"));
+        assert_none_broken(dir.path());
+        store.save_state(&state).unwrap();
+        assert_eq!(store.load_state().unwrap(), state);
+        assert_written_back(&store.state_path(), FIXTURE);
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_tags_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/tags_v1.json");
+        let (dir, store) = store_with("dictation-tags-released", "tags.json", FIXTURE);
+        let tags = store.load_tags().unwrap();
+        assert_eq!(tags.len(), 3);
+        assert_none_broken(dir.path());
+        store.save_tags(&tags).unwrap();
+        assert_eq!(store.load_tags().unwrap(), tags);
+        assert_written_back(&store.tags_path(), FIXTURE);
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_replacements_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/replacements_v1.json");
+        let (dir, store) = store_with(
+            "dictation-replacements-released",
+            "replacements.json",
+            FIXTURE,
+        );
+        let saved = store.load_replacements().unwrap();
+        assert_eq!((saved.replacements.len(), saved.builtin_off.len()), (3, 2));
+        assert_none_broken(dir.path());
+        store.save_replacements(&saved).unwrap();
+        assert_eq!(store.load_replacements().unwrap(), saved);
+        assert_written_back(&store.replacements_path(), FIXTURE);
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_voice_phrases_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/voice_phrases_v1.json");
+        let (dir, store) = store_with("dictation-phrases-released", "voice_phrases.json", FIXTURE);
+        let phrases = store.load_voice_phrases().unwrap();
+        assert_eq!(phrases.len(), 6);
+        assert_none_broken(dir.path());
+        store.save_voice_phrases(&phrases).unwrap();
+        assert_eq!(store.load_voice_phrases().unwrap(), phrases);
+        assert_written_back(&store.voice_phrases_path(), FIXTURE);
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_voice_commands_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/voice_commands_v1.json");
+        let (dir, store) = store_with(
+            "dictation-commands-released",
+            "voice_commands.json",
+            FIXTURE,
+        );
+        let commands = store.load_voice_commands().unwrap();
+        assert_eq!(commands.len(), 3);
+        assert_none_broken(dir.path());
+        store.save_voice_commands(&commands).unwrap();
+        assert_eq!(store.load_voice_commands().unwrap(), commands);
+        assert_written_back(&store.voice_commands_path(), FIXTURE);
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn an_actions_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/actions_v1.json");
+        let (dir, store) = store_with("dictation-actions-released", "actions.json", FIXTURE);
+        let saved = store.load_actions().unwrap();
+        assert_eq!((saved.own.len(), saved.overrides.len()), (2, 1));
+        assert_none_broken(dir.path());
+        store.save_actions(&saved).unwrap();
+        assert_eq!(store.load_actions().unwrap(), saved);
+        assert_written_back(&store.actions_path(), FIXTURE);
+    }
+
     #[test]
     fn the_file_is_written_byte_for_byte_and_is_the_owners_only() {
         let dir = TempDir::new("dictation-fixture");

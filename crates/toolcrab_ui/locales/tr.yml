@@ -385,7 +385,6 @@ settings:
       macos: "Toolcrab için sistemin Erişilebilirlik istemini gösterir"
       others: "Toolcrab için sistemin izin istemini gösterir"
     hotkey_none: "Yok"
-    hotkey_invalid: "Geçersiz [clipboard] bölümü"
     hotkey_description: "Panoyu herhangi bir uygulamadan açar."
     config_file: "Yapılandırma dosyası"
     config_file_description: "Burada henüz denetimi olmayan ayarlar bu dosyadadır."
@@ -539,7 +538,6 @@ settings:
     live_draft_description: "Konuşurken sözlerinizin bir taslağını gösterir. Yavaş donanımda kendiliğinden kapanır."
     place_bottom_centre: "Altta ortada"
     place_caret: "İmlecin yanında"
-    hotkey_invalid: "Geçersiz [dictation] bölümü"
     hotkey_description: "Herhangi bir uygulamadan dikteyi başlatır ve durdurur."
     replacements: "Değiştirmeler"
     replacements_description: "Her yeni diktede modelin yanlış duyduğu sözcükler istediğiniz gibi yazılır, örneğin “cloud code” → “Claude Code”. Boş bir “Şöyle yaz” sözcükleri kaldırır."
@@ -945,6 +943,7 @@ attention:
     failed: "Toolcrab güncellemesi başarısız oldu"
   settings:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
+    config_migrated: "Ayarlar Toolcrab'ın bu sürümü için güncellendi; önceki config.toml %{file} olarak saklandı"
   agents:
     question: "%{agent} Toolcrab'i kullanabilsin mi?"
     question_unnamed: "Adsız ajanlar Toolcrab'i kullanabilsin mi?"

@@ -19,6 +19,8 @@ pub enum Target {
     RequestPermission(&'static str),
     /// Shows the copy of the config file that failed to load in Finder; the item goes away.
     RevealConfigCopy,
+    /// Shows the copy kept of the config file before a migration in Finder; the item goes away.
+    RevealMigratedCopy,
     /// Opens the Settings page with this id (`window.open --page`), such as `agents`, where the
     /// user answers an agent's question.
     SettingsPage(&'static str),

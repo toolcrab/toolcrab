@@ -192,6 +192,7 @@ fn is_plain_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::history::SecretMark;
     use crate::service::history::tests::{image, text};
     use crate::test_dir;
     use std::path::Path;
@@ -215,6 +216,33 @@ mod tests {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/history_v1.json");
+        let (dir, store) = store("store-released");
+        fs::write(dir.join("history.json"), FIXTURE).unwrap();
+        let entries = store.load().unwrap();
+        assert_eq!(entries.len(), 7);
+        assert_eq!(names_in(&dir), ["history.json"], "no .broken file");
+        assert!(entries.iter().any(|entry| entry.pinned));
+        assert!(entries.iter().any(|entry| entry.has_rich()));
+        assert!(entries.iter().any(Entry::is_likely_secret));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.secret == Some(SecretMark::Kept))
+        );
+        store.save(&entries).unwrap();
+        assert_eq!(store.load().unwrap(), entries);
+        let saved = fs::read_to_string(dir.join("history.json")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+            serde_json::from_str::<serde_json::Value>(FIXTURE).unwrap(),
+            "every field of the file is read and written back"
+        );
     }
 
     #[test]

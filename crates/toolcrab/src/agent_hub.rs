@@ -6,7 +6,7 @@
 pub(crate) mod claude;
 pub(crate) mod live;
 mod page;
-mod usage;
+pub(crate) mod usage;
 mod view;
 
 use std::cell::Cell;
@@ -22,10 +22,10 @@ use toolcrab_ui::{Lucide, Presentation, Section, key};
 
 use crate::agents::once;
 use crate::agents::permission;
-use crate::agents::status_bridge;
+use crate::agents::status_bridge::{self, Bridge};
 use crate::agents::{AGENTS, AgentId, Os};
 use crate::settings_window::AgentsModel;
-use crate::settings_window::agent_rows::AgentState;
+use crate::settings_window::agent_rows::{Action, AgentState};
 use crate::settings_window::agents_page::cli_path;
 use crate::{agent_log, settings};
 
@@ -178,13 +178,23 @@ pub(crate) fn bridge_with_connect(cx: &App) -> bool {
     usage::with_connect(usage_choice(cx))
 }
 
-/// After an operation on Claude Code ended (`connected`: a Connect that worked): installs
-/// the usage bridge in the same step unless the user turned usage off, else reads it again.
-pub(crate) fn after_claude_connect(connected: bool, cx: &mut App) {
-    if connected && bridge_with_connect(cx) {
-        live::link(cx).update(cx, |link, cx| link.run(true, cx));
-    } else {
-        recheck_bridge(cx);
+/// After `action` on Claude Code ended (`ok`: it worked): installs the usage bridge in the
+/// same step for a Connect, updates a stale one for an Update, unless the user turned usage
+/// off; else reads it again.
+pub(crate) fn after_claude_run(action: Action, ok: bool, cx: &mut App) {
+    let link = live::link(cx);
+    match usage::after_run(action, ok, bridge_with_connect(cx)) {
+        usage::AfterRun::Install => link.update(cx, |link, cx| link.run(true, cx)),
+        usage::AfterRun::UpdateStale => link.update(cx, |link, cx| link.update_stale(cx)),
+        usage::AfterRun::Recheck => link.update(cx, |link, cx| link.check(cx)),
+    }
+}
+
+/// What the last read found of the bridge; `None` before it finished or when it failed.
+pub(crate) fn bridge_state(cx: &App) -> Option<Bridge> {
+    match live::existing_link(cx)?.read(cx).found.as_ref()? {
+        Ok(found) => Some(found.bridge),
+        Err(_) => None,
     }
 }
 
@@ -227,6 +237,7 @@ fn current(cx: &App) -> page::Page {
             permission: &|id: AgentId| setting::agent_permission(stored, id.as_str()),
             calls: &|id| agent_log::agent_calls(id, page::CALLS, cx),
             usage: usage(cx),
+            bridge_with_connect: bridge_with_connect(cx),
         },
     )
 }

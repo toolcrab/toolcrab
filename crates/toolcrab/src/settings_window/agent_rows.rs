@@ -23,7 +23,7 @@ use crate::agents::connect::{
 use crate::agents::detect::Detection;
 use crate::agents::once::{Request, Rule};
 use crate::agents::permission;
-use crate::agents::status_bridge;
+use crate::agents::status_bridge::{self, Bridge};
 use crate::agents::{AgentId, Os, Route};
 
 /// What a row's button asks for.
@@ -415,14 +415,23 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
     row
 }
 
-/// What Connect also adds to Claude Code's `settings.json` for its usage (the status line and
-/// hooks, `status_bridge::preview`): for Claude Code while it offers Connect and Connect
-/// installs the bridge (`with_bridge`), else `None`.
-pub fn connect_bridge(state: &AgentState, os: Os, cli: &str, with_bridge: bool) -> Option<String> {
-    (with_bridge
-        && state.id == AgentId::ClaudeCode
-        && state.status == Some(Ok(Status::NotConnected)))
-    .then(|| status_bridge::preview(os, cli))
+/// What Connect or Update also changes in Claude Code's `settings.json` for its usage (the
+/// status line and hooks, `status_bridge::preview`): for Claude Code while it offers Connect, or
+/// Update with a `Stale` bridge, and the press touches the bridge (`with_bridge`), else `None`.
+pub fn connect_bridge(
+    state: &AgentState,
+    os: Os,
+    cli: &str,
+    with_bridge: bool,
+    bridge: Option<Bridge>,
+) -> Option<String> {
+    let touched = match state.status {
+        Some(Ok(Status::NotConnected)) => true,
+        Some(Ok(Status::Stale)) => bridge == Some(Bridge::Stale),
+        _ => false,
+    };
+    (with_bridge && state.id == AgentId::ClaudeCode && touched)
+        .then(|| status_bridge::preview(os, cli))
 }
 
 /// What Connect does for the detected agent: the CLI's command line, or Claude Desktop's entry.

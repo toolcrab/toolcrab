@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "timers": [
+    {
+      "id": 1,
+      "label": "Чай 🍵",
+      "total_ms": 300000,
+      "state": "running",
+      "ends_at": 1795616853250
+    },
+    {
+      "id": 2,
+      "label": null,
+      "total_ms": 5400000,
+      "state": "paused",
+      "remaining_ms": 4980000
+    },
+    {
+      "id": 3,
+      "label": "Stand up, café break",
+      "total_ms": 60000,
+      "state": "done",
+      "ended_at": 1795616400000
+    }
+  ],
+  "next_id": 4
+}

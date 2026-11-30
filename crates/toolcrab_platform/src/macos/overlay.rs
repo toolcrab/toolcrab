@@ -7,8 +7,8 @@ use std::ptr::NonNull;
 
 use anyhow::{Context, Result, bail};
 use block2::RcBlock;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::{MainThreadMarker, Message};
 use std::ffi::CString;
 
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
@@ -23,7 +23,7 @@ use objc2_foundation::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{primary_height, to_top_left};
+use super::{main_queue, primary_height, to_top_left};
 use crate::{
     Display, ModifierKey, NotchSize, PointerEvent, PointerWatch, ScreenRect, ScreenWatch,
     TopOfScreen,
@@ -168,16 +168,29 @@ pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) 
     place_overlay(&ns_window, frame)
 }
 
+/// The move, resize and redraw happen on the next run-loop turn: AppKit reports them to GPUI
+/// synchronously, and GPUI drops them while the caller holds the `App`. A window GPUI has
+/// closed in between (no delegate any more) is left alone. A window opened hidden
+/// (`show: false`) appears once it is placed.
 fn place_overlay(ns_window: &NSWindow, frame: ScreenRect) -> Result<()> {
     let mtm = MainThreadMarker::new().context("main thread")?;
     configure_overlay(ns_window);
     allow_top_edge(ns_window);
-    let bottom = primary_height(mtm) - (frame.y + frame.height);
-    let rect = NSRect::new(
-        NSPoint::new(frame.x, bottom),
-        NSSize::new(frame.width, frame.height),
-    );
-    ns_window.setFrame_display(rect, true);
+    let ns_window = ns_window.retain();
+    main_queue::defer(mtm, move || {
+        if ns_window.delegate().is_none() {
+            return;
+        }
+        let bottom = primary_height(mtm) - (frame.y + frame.height);
+        let rect = NSRect::new(
+            NSPoint::new(frame.x, bottom),
+            NSSize::new(frame.width, frame.height),
+        );
+        ns_window.setFrame_display(rect, true);
+        if !ns_window.isVisible() {
+            ns_window.orderFrontRegardless();
+        }
+    });
     Ok(())
 }
 
@@ -195,7 +208,8 @@ pub(crate) fn set_panel_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -
     Ok(())
 }
 
-/// The window's drawing flags and frame, for the island's debug dump.
+/// The window's drawing flags and frame, for the island's debug dump. A frame requested in
+/// the same run-loop turn is not applied yet.
 pub(crate) fn overlay_debug(window: &dyn HasWindowHandle) -> Result<String> {
     let ns_window = overlay_window(window)?;
     let background = ns_window.backgroundColor().alphaComponent();

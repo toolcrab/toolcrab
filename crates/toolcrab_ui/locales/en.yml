@@ -393,7 +393,6 @@ settings:
       macos: Shows the system's Accessibility prompt for Toolcrab
       others: "Shows the system's permission prompt for Toolcrab"
     hotkey_none: None
-    hotkey_invalid: Invalid [clipboard] section
     hotkey_description: "Opens the clipboard from any app."
     config_file: Config file
     config_file_description: Settings that have no control here yet live in this file.
@@ -548,7 +547,6 @@ settings:
     live_draft_description: "Shows a draft of your words as you speak. Turned off by itself on slow hardware."
     place_bottom_centre: "Bottom centre"
     place_caret: "At the caret"
-    hotkey_invalid: "Invalid [dictation] section"
     hotkey_description: "Starts and stops a dictation from any app."
     replacements: "Replacements"
     replacements_description: "In every new dictation, words the model hears wrong become what you mean, for example “cloud code” → “Claude Code”. An empty “Write as” removes the words."
@@ -965,6 +963,7 @@ attention:
     failed: The Toolcrab update failed
   settings:
     config_broken: "config.toml could not be read, so the defaults are in use; it was kept as %{file}"
+    config_migrated: "Your settings were updated for this version of Toolcrab; the previous config.toml was kept as %{file}"
   agents:
     question: "Allow %{agent} to use Toolcrab?"
     question_unnamed: "Allow unnamed agents to use Toolcrab?"

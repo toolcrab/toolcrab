@@ -397,7 +397,6 @@ settings:
       macos: "Показує системний запит Доступності для Toolcrab"
       others: "Показує системний запит дозволу для Toolcrab"
     hotkey_none: "Немає"
-    hotkey_invalid: "Неправильний розділ [clipboard]"
     hotkey_description: "Відкриває буфер обміну з будь-якої програми."
     config_file: "Файл конфігурації"
     config_file_description: "Налаштування, для яких тут ще немає елементів керування, зберігаються в цьому файлі."
@@ -553,7 +552,6 @@ settings:
     live_draft_description: "Показує чернетку ваших слів, поки ви говорите. Вимикається сам на повільному обладнанні."
     place_bottom_centre: "Внизу посередині"
     place_caret: "Біля курсора"
-    hotkey_invalid: "Неправильний розділ [dictation]"
     hotkey_description: "Починає й зупиняє диктування з будь-якої програми."
     replacements: "Заміни"
     replacements_description: "У кожному новому диктуванні слова, які модель чує неправильно, пишуться так, як треба, наприклад «клод код» → «Claude Code». Порожнє поле «Писати як» прибирає ці слова."
@@ -997,6 +995,7 @@ attention:
     failed: "Не вдалося оновити Toolcrab"
   settings:
     config_broken: "Не вдалося прочитати config.toml, тому діють типові налаштування; файл збережено як %{file}"
+    config_migrated: "Налаштування оновлено для цієї версії Toolcrab; попередній config.toml збережено як %{file}"
   agents:
     question: "Дозволити %{agent} користуватися Toolcrab?"
     question_unnamed: "Дозволити агентам без назви користуватися Toolcrab?"

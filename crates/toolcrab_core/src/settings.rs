@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::migrate::{Step, VERSION_KEY, migrate};
 use crate::write_atomically;
 
 /// All user settings. A key missing from the file takes its default value. Everything else
@@ -36,7 +37,7 @@ pub struct Settings {
 }
 
 /// Light / dark appearance of the app's windows. In the file the value is lowercase and
-/// case-sensitive: `"dark"` is valid, `"Dark"` is an error.
+/// case-sensitive: `"dark"` is valid, `"Dark"` is invalid and takes the default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
@@ -47,20 +48,70 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// What `Settings::load_with` read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loaded {
+    pub settings: Settings,
+    /// One line per value that could not be read (key names only, never values), including an
+    /// invalid `config_version`.
+    pub problems: Vec<String>,
+    /// `Some(version found)` when the migration steps changed the file's content, so the file
+    /// needs saving (after a backup).
+    pub migrated_from: Option<u32>,
+    /// Whether only `config_version` changed, so the file needs one save without a backup.
+    pub stamped: bool,
+}
+
 impl Settings {
-    /// Reads settings from `path`. A missing file gives the defaults.
-    /// A file that cannot be read, is not valid TOML or has an invalid value is an error.
+    /// Like `load_with` without steps, keeping only the settings.
     pub fn load(path: &Path) -> Result<Settings> {
+        Self::load_with(path, &[]).map(|loaded| loaded.settings)
+    }
+
+    /// Defaults for a start without a file: carries the current `config_version` when there
+    /// are `steps`, so the first save marks the file as migrated.
+    pub fn fresh(steps: &[Step]) -> Settings {
+        let mut settings = Settings::default();
+        if !steps.is_empty() {
+            let version = i64::try_from(steps.len()).expect("a step list is short");
+            settings
+                .other
+                .insert(VERSION_KEY.to_string(), toml::Value::Integer(version));
+        }
+        settings
+    }
+
+    /// Reads settings from `path`, running the migration `steps` first. A missing file gives
+    /// `fresh(steps)`. A file that cannot be read or is not valid TOML is an error. An invalid
+    /// `theme` takes its default alone, a `[features]` entry that is not a bool reads as off; both
+    /// are reported in `problems`.
+    pub fn load_with(path: &Path, steps: &[Step]) -> Result<Loaded> {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Settings::default());
+                return Ok(Loaded {
+                    settings: Settings::fresh(steps),
+                    problems: Vec::new(),
+                    migrated_from: None,
+                    stamped: false,
+                });
             }
             Err(error) => {
                 return Err(error).with_context(|| format!("cannot read {}", path.display()));
             }
         };
-        toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
+        let invalid = || format!("invalid config {}", path.display());
+        let mut table: toml::Table = toml::from_str(&text).with_context(invalid)?;
+        let migrated = migrate(&mut table, steps);
+        let mut problems = migrated.problems;
+        drop_invalid_values(&mut table, &mut problems);
+        let settings = toml::Value::Table(table).try_into().with_context(invalid)?;
+        Ok(Loaded {
+            settings,
+            problems,
+            migrated_from: migrated.altered.then_some(migrated.from),
+            stamped: migrated.stamped && !migrated.altered,
+        })
     }
 
     /// Writes settings to `path`, creating its directory, without ever leaving a
@@ -162,6 +213,33 @@ impl Settings {
     }
 }
 
+/// Removes an invalid `theme` so it takes its default, and turns a `[features]` entry that is
+/// not a bool into `false` (a module never switches on by a typo); adds one line per change to
+/// `problems`.
+fn drop_invalid_values(table: &mut toml::Table, problems: &mut Vec<String>) {
+    if let Some(theme) = table.get("theme")
+        && theme.clone().try_into::<ThemeMode>().is_err()
+    {
+        table.remove("theme");
+        problems.push("invalid `theme` in the config; using its default".to_string());
+    }
+    match table.get_mut("features") {
+        None => {}
+        Some(toml::Value::Table(features)) => {
+            for (key, value) in features.iter_mut().filter(|(_, value)| !value.is_bool()) {
+                *value = toml::Value::Boolean(false);
+                problems.push(format!(
+                    "invalid `{key}` in the [features] section of the config; the module is off"
+                ));
+            }
+        }
+        Some(_) => {
+            table.remove("features");
+            problems.push("invalid [features] section in the config; using its defaults".into());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,8 +312,15 @@ mod tests {
         }
     }
 
+    fn load_problems(name: &str, text: &str) -> Loaded {
+        let tmp = test_dir(name);
+        let path = tmp.join("config.toml");
+        fs::write(&path, text).unwrap();
+        Settings::load_with(&path, &[]).unwrap()
+    }
+
     #[test]
-    fn invalid_theme_values_are_errors() {
+    fn invalid_theme_values_take_the_default_and_report_one_problem() {
         for text in [
             "theme = \"purple\"",
             "theme = \"Dark\"",
@@ -245,11 +330,24 @@ mod tests {
             "theme = true",
             "theme = [\"dark\"]",
         ] {
-            assert!(
-                load_text("invalid-theme", text).is_err(),
-                "{text} must be rejected"
+            let loaded = load_problems("invalid-theme", text);
+            assert_eq!(loaded.settings, Settings::default(), "{text}");
+            assert_eq!(
+                loaded.problems,
+                ["invalid `theme` in the config; using its default"],
+                "{text}"
             );
+            assert_eq!(loaded.migrated_from, None);
         }
+    }
+
+    #[test]
+    fn a_bad_theme_does_not_drop_the_rest_of_the_file() {
+        let text = "theme = \"purple\"\n[features]\nclipboard = false\n[demo]\ncount = 2\n";
+        let loaded = load_problems("bad-theme-rest", text);
+        assert_eq!(loaded.settings.features, features(&[("clipboard", false)]));
+        assert_eq!(loaded.settings.section::<Demo>("demo").unwrap().count, 2);
+        assert_eq!(loaded.problems.len(), 1);
     }
 
     #[test]
@@ -361,17 +459,146 @@ mod tests {
     }
 
     #[test]
-    fn non_bool_feature_value_is_an_error() {
-        for text in [
-            "[features]\nclipboard = \"no\"",
-            "[features]\nclipboard = 0",
-            "features = 1",
-        ] {
-            assert!(
-                load_text("features-bad", text).is_err(),
-                "{text} must be rejected"
+    fn a_non_bool_feature_value_reads_as_off_with_one_problem() {
+        let loaded = load_problems(
+            "features-bad",
+            "[features]\nclipboard = \"no\"\naudio = false\nisland = 0\n",
+        );
+        assert_eq!(
+            loaded.settings.features,
+            features(&[("clipboard", false), ("audio", false), ("island", false)])
+        );
+        assert!(!loaded.settings.feature_enabled("clipboard"));
+        assert_eq!(
+            loaded.problems,
+            [
+                "invalid `clipboard` in the [features] section of the config; the module is off",
+                "invalid `island` in the [features] section of the config; the module is off",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_features_value_that_is_not_a_table_is_dropped_with_one_problem() {
+        for text in ["features = 1", "features = \"x\"", "features = [true]"] {
+            let loaded = load_problems("features-not-table", &format!("theme = \"dark\"\n{text}"));
+            assert_eq!(loaded.settings.theme, ThemeMode::Dark, "{text}");
+            assert!(loaded.settings.features.is_empty(), "{text}");
+            assert_eq!(
+                loaded.problems,
+                ["invalid [features] section in the config; using its defaults"],
+                "{text}"
             );
         }
+    }
+
+    #[test]
+    fn problems_never_quote_the_files_values() {
+        let loaded = load_problems(
+            "no-values",
+            "theme = \"secret-theme\"\n[features]\nclipboard = \"secret-flag\"\n",
+        );
+        assert_eq!(loaded.problems.len(), 2);
+        for line in &loaded.problems {
+            assert!(!line.contains("secret"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_good_file_reports_no_problems() {
+        let loaded = load_problems("no-problems", "theme = \"dark\"\n[features]\na = true\n");
+        assert!(loaded.problems.is_empty());
+        assert_eq!(loaded.migrated_from, None);
+    }
+
+    fn rename_old_to_new(table: &mut toml::Table) {
+        crate::rename_key(table, "demo", "old", "count");
+    }
+
+    #[test]
+    fn load_with_runs_steps_and_reports_the_version_found() {
+        let loaded = {
+            let tmp = test_dir("load-with");
+            let path = tmp.join("config.toml");
+            fs::write(&path, "theme = \"dark\"\n[demo]\nold = 5\n").unwrap();
+            Settings::load_with(&path, &[rename_old_to_new]).unwrap()
+        };
+        assert_eq!(loaded.migrated_from, Some(0));
+        assert_eq!(loaded.settings.section::<Demo>("demo").unwrap().count, 5);
+        assert_eq!(
+            loaded.settings.other["config_version"].as_integer(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn load_with_no_steps_and_a_newer_file_report_no_migration() {
+        let loaded = load_problems("newer", "config_version = 4\ntheme = \"dark\"\n");
+        assert_eq!(loaded.migrated_from, None);
+        assert_eq!(
+            loaded.settings.other["config_version"].as_integer(),
+            Some(4)
+        );
+        let loaded = load_problems("no-version", "theme = \"dark\"\n");
+        assert!(!loaded.settings.other.contains_key("config_version"));
+    }
+
+    #[test]
+    fn a_bad_config_version_is_a_problem_and_the_rest_loads() {
+        let loaded = load_problems("bad-version", "config_version = \"x\"\ntheme = \"dark\"\n");
+        assert_eq!(loaded.settings.theme, ThemeMode::Dark);
+        assert_eq!(
+            loaded.problems,
+            ["invalid `config_version` in the config; read as 0"]
+        );
+        assert!(!loaded.settings.other.contains_key("config_version"));
+        assert!(loaded.stamped && loaded.migrated_from.is_none());
+    }
+
+    #[test]
+    fn a_missing_file_carries_the_current_version_only_when_there_are_steps() {
+        let tmp = test_dir("fresh");
+        let path = tmp.join("config.toml");
+        let loaded = Settings::load_with(&path, &[rename_old_to_new]).unwrap();
+        assert_eq!(loaded.settings, Settings::fresh(&[rename_old_to_new]));
+        assert_eq!(
+            loaded.settings.other["config_version"].as_integer(),
+            Some(1)
+        );
+        assert_eq!((loaded.migrated_from, loaded.stamped), (None, false));
+        assert_eq!(Settings::fresh(&[]), Settings::default());
+        assert!(Settings::default().other.is_empty());
+    }
+
+    #[test]
+    fn a_file_a_step_does_not_alter_is_stamped_not_migrated() {
+        let tmp = test_dir("stamp-only");
+        let path = tmp.join("config.toml");
+        fs::write(&path, "theme = \"dark\"\n").unwrap();
+        let loaded = Settings::load_with(&path, &[rename_old_to_new]).unwrap();
+        assert_eq!((loaded.migrated_from, loaded.stamped), (None, true));
+        assert_eq!(
+            loaded.settings.other["config_version"].as_integer(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn config_version_survives_load_then_save_before_the_tables() {
+        let tmp = test_dir("version-round-trip");
+        let path = tmp.join("config.toml");
+        fs::write(
+            &path,
+            "config_version = 3\ntheme = \"light\"\n[features]\nclipboard = false\n[demo]\ncount = 1\n",
+        )
+        .unwrap();
+        let settings = Settings::load(&path).unwrap();
+        settings.save(&path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        let version = saved.find("config_version = 3").expect(&saved);
+        assert!(version < saved.find("[features]").unwrap(), "{saved}");
+        assert!(version < saved.find("[demo]").unwrap(), "{saved}");
+        assert_eq!(Settings::load(&path).unwrap(), settings);
     }
 
     #[test]

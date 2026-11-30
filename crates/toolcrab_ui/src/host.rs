@@ -56,38 +56,16 @@ pub fn settings(cx: &App) -> &Settings {
     (host(cx).settings)(cx)
 }
 
-/// Section `[id]` as `T`; one that does not fit gives `T::default()`, logged once until its
-/// problem changes.
+/// Section `[id]` as `T`; a key that does not fit takes its default alone
+/// (`Settings::section_by_key`), logged once until the problem changes.
 pub fn section<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
     let (value, problems) = read_section(settings(cx), id);
     (host(cx).log_problems)(cx, id, problems);
     value
 }
 
-/// Like `section`, but a key that does not fit takes its default alone
-/// (`Settings::section_by_key`), so one bad key does not drop the section's other keys.
-pub fn section_by_key<T: DeserializeOwned + Default>(cx: &App, id: &str) -> T {
-    let (value, problems) = read_section_by_key(settings(cx), id);
-    (host(cx).log_problems)(cx, id, problems);
-    value
-}
-
-/// `[id]` as `T` or its defaults, with the line to log when it does not fit.
-pub fn read_section<T: DeserializeOwned + Default>(
-    settings: &Settings,
-    id: &str,
-) -> (T, Vec<String>) {
-    match settings.section(id) {
-        Ok(value) => (value, Vec::new()),
-        Err(error) => (
-            T::default(),
-            vec![format!("{}; using the [{id}] defaults", one_line(&error))],
-        ),
-    }
-}
-
 /// `[id]` as `T` key by key, with one line to log per key that does not fit.
-pub fn read_section_by_key<T: DeserializeOwned + Default>(
+pub fn read_section<T: DeserializeOwned + Default>(
     settings: &Settings,
     id: &str,
 ) -> (T, Vec<String>) {

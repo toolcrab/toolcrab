@@ -89,11 +89,29 @@ pub struct DictationSettings {
     /// transcribed, before it is delivered; unknown ids are skipped. Empty: none.
     pub auto_actions: Vec<String>,
     /// With `after_stop = paste_and_send` and automatic actions, the result is shown for
-    /// `service::review::SEND_PREVIEW_MS` before it is sent; off: sent at once.
+    /// `service::review::SEND_PREVIEW_MS` before it is sent; off: sent at once. A value that is
+    /// not a bool reads as on.
+    #[serde(deserialize_with = "bool_or_on")]
     pub send_preview: bool,
     /// Seconds the panel says a recording stopped with Escape is kept (`saved_note_ms`); 0:
     /// no note.
     pub saved_note_seconds: i64,
+}
+
+/// A bool as it is, any other value as `true`: the safe side of a switch that guards sending.
+fn bool_or_on<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Bool(bool),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(
+        match <Flag as serde::Deserialize>::deserialize(deserializer)? {
+            Flag::Bool(on) => on,
+            Flag::Other(_) => true,
+        },
+    )
 }
 
 impl Default for DictationSettings {
@@ -2054,6 +2072,26 @@ mod tests {
         let (section, errors) = settings.section_by_key::<DictationSettings>(ID);
         assert_eq!(errors.len(), 1, "a broken value is reported");
         assert_eq!(section.saved_note_ms(), 4_000, "and is the default");
+    }
+
+    #[test]
+    fn a_send_preview_that_is_not_a_bool_reads_as_on_and_keeps_the_other_keys() {
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "after_stop", "paste_and_send");
+        let mut read = |set: &dyn Fn(&mut toolcrab_core::Settings), expected: bool| {
+            set(&mut settings);
+            let section = settings.section::<DictationSettings>(ID).unwrap();
+            assert_eq!(section.send_preview, expected);
+            assert_eq!(section.after_stop, "paste_and_send");
+        };
+        read(&|s| s.set_key(ID, "send_preview", "yes"), true);
+        read(&|s| s.set_key(ID, "send_preview", 1), true);
+        read(
+            &|s| s.set_key(ID, "send_preview", Vec::<String>::new()),
+            true,
+        );
+        read(&|s| s.set_key(ID, "send_preview", true), true);
+        read(&|s| s.set_key(ID, "send_preview", false), false);
     }
 
     #[test]

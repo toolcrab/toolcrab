@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "commands": [
+    {
+      "id": "v7f3a",
+      "name": "Sign off",
+      "phrases": [
+        "sign off",
+        "підпис"
+      ],
+      "effect": {
+        "kind": "insert",
+        "text": "Best regards,\nAnna"
+      }
+    },
+    {
+      "id": "v09c2",
+      "name": "Finish and tidy",
+      "phrases": [
+        "finish and tidy"
+      ],
+      "effect": {
+        "kind": "stop",
+        "action": "clean_up",
+        "ending": "review"
+      }
+    },
+    {
+      "id": "v1d5e",
+      "name": "Just stop",
+      "phrases": [
+        "end of note"
+      ],
+      "effect": {
+        "kind": "stop",
+        "action": null,
+        "ending": "as_set"
+      }
+    }
+  ]
+}

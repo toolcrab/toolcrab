@@ -1,0 +1,142 @@
+# A config.toml as Toolcrab 0.1.5 could write it: every setting at a non-default value.
+theme = "light"
+
+[features]
+clipboard = false
+audio = false
+island = false
+awake = false
+color = false
+monitor = false
+processes = false
+homebrew = false
+dictation = false
+agent_hub = false
+timer = false
+media = false
+
+[general]
+hide_from_capture = "always"
+tab_order = ["timer", "agent_hub", "dictation", "homebrew", "processes", "monitor", "color", "audio"]
+language = "en"
+theme_light = "Catppuccin Latte"
+theme_dark = "Catppuccin Mocha"
+hotkey = "ctrl+opt+cmd+t"
+launch_at_login = false
+
+[update]
+check = false
+check_every_hours = 1
+automatic = true
+move_declined = "/Users/example/Downloads/Toolcrab.app"
+
+[popover]
+quick = ["dictation.dictate", "clipboard.privacy", "awake.keep", "audio.mic_mute"]
+section = "audio"
+quick_offered = ["audio.output_mute", "audio.mic_mute", "awake.keep", "clipboard.privacy", "dictation.dictate"]
+
+[island]
+open_on_hover = false
+open_delay_ms = 100
+hover_modifier = "option"
+hotkey = "ctrl+opt+cmd+i"
+close_on_leave = false
+close_delay_ms = 200
+sections = ["audio", "clipboard", "agent_hub"]
+notify_copy = false
+notify_volume = false
+show_activities = false
+strip_thickness = 2
+quick = ["dictation.dictate", "clipboard.privacy", "awake.keep", "audio.mic_mute"]
+widgets = ["memory", "gpu", "cpu"]
+wide_widgets = ["memory", "gpu", "cpu"]
+quick_offered = ["audio.output_mute", "audio.mic_mute", "awake.keep", "clipboard.privacy", "dictation.dictate"]
+sections_offered = ["dictation", "agent_hub", "clipboard", "audio"]
+
+[window]
+home_widgets = ["memory", "gpu"]
+home_wide_widgets = ["memory", "gpu", "cpu"]
+
+[clipboard]
+hotkey = "cmd+shift+v"
+paste_on_select = false
+passwords = "expire"
+password_signal = false
+privacy = true
+
+[clipboard.apps]
+"com.example.vault" = "never"
+"com.example.notes" = "passwords"
+
+[audio]
+sort = "active_first"
+order = ["com.spotify.client", "org.mozilla.firefox", "com.apple.Music"]
+listen_mic = true
+device_controls_open = true
+allow_call_apps = true
+boost_above_100 = true
+
+[color]
+formats = ["hsl", "rgb"]
+copy_format = "hex_alpha"
+uppercase_hex = true
+legacy_commas = true
+history_limit = 1
+
+[monitor]
+models = false
+cards = ["gpu", "memory"]
+wide = ["cpu"]
+
+[timer]
+sound = false
+default_minutes = 1
+presets = [10, 30, 60]
+
+[dictation]
+languages = ["es"]
+fallback_language = "es"
+model = "turbo"
+audio_days = "1"
+prompt_days = "1"
+after_stop = "paste_and_send"
+review_hotkey = "paste_and_send"
+copy = false
+auto_paste = false
+panel_place = "caret"
+live_draft = false
+language_hint = false
+voice_commands = false
+hotkey = "ctrl+opt+cmd+d"
+builtin_replacements = false
+text_model = "gemma-4-e2b"
+text_model_keep = "at_once"
+auto_actions = ["clean_up"]
+send_preview = true
+saved_note_seconds = 0
+
+[processes]
+agent_stop = true
+view = "processes"
+sort = "memory"
+
+[homebrew]
+check_every_hours = 0
+attention = false
+
+[agent_hub]
+claude_usage = false
+
+[agents]
+privacy_write = true
+reveal_passwords = true
+
+[agents.permissions.claude_code]
+decision = "allowed"
+clipboard_reads = true
+
+[agents.permissions.codex]
+decision = "denied"
+
+[agents.permissions.opencode]
+clipboard_reads = false

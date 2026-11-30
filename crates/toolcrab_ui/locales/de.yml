@@ -385,7 +385,6 @@ settings:
       macos: "Zeigt die Bedienungshilfen-Abfrage des Systems für Toolcrab"
       others: "Zeigt die Berechtigungsabfrage des Systems für Toolcrab"
     hotkey_none: "Keiner"
-    hotkey_invalid: "Ungültiger Abschnitt [clipboard]"
     hotkey_description: "Öffnet die Zwischenablage aus jeder App."
     config_file: "Konfigurationsdatei"
     config_file_description: "Einstellungen, die hier noch kein Bedienelement haben, stehen in dieser Datei."
@@ -539,7 +538,6 @@ settings:
     live_draft_description: "Zeigt einen Entwurf deiner Worte, während du sprichst. Auf langsamer Hardware schaltet er sich von selbst ab."
     place_bottom_centre: "Unten in der Mitte"
     place_caret: "Am Textcursor"
-    hotkey_invalid: "Ungültiger Abschnitt [dictation]"
     hotkey_description: "Startet und stoppt ein Diktat aus jeder App."
     replacements: "Ersetzungen"
     replacements_description: "In jedem neuen Diktat werden Wörter, die das Modell falsch hört, so geschrieben, wie du sie meinst, zum Beispiel „cloud code“ → „Claude Code“. Ein leeres „Schreiben als“ entfernt die Wörter."
@@ -945,6 +943,7 @@ attention:
     failed: "Das Toolcrab-Update ist fehlgeschlagen"
   settings:
     config_broken: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen; die Datei wurde als %{file} aufbewahrt"
+    config_migrated: "Die Einstellungen wurden für diese Version von Toolcrab aktualisiert; die bisherige config.toml wurde als %{file} aufbewahrt"
   agents:
     question: "%{agent} erlauben, Toolcrab zu verwenden?"
     question_unnamed: "Agenten ohne Namen erlauben, Toolcrab zu verwenden?"

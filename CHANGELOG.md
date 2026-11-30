@@ -7,6 +7,23 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-11-30
+
+### Changed
+
+- Your settings are migrated when a new version changes how one is stored. The old
+  `config.toml` is kept next to it as `config.toml.v<n>`, and a notice names the copy.
+- One invalid value in `config.toml` no longer resets your other settings: a section's other
+  values are kept, and only the value that cannot be read takes its default.
+- An invalid switch under `[features]` reads as off instead of on.
+
+### Fixed
+
+- Agents: one Update now also updates Claude Code's usage link; the card no longer shows two
+  Update buttons.
+- Dictation: Cancel no longer runs past the edge of the recording panel.
+- macOS: moving and resizing Toolcrab's own windows no longer logs an error at every start.
+
 ## [0.1.5] - 2026-11-30
 
 ### Added

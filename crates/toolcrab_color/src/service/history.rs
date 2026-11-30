@@ -178,6 +178,31 @@ mod tests {
         );
     }
 
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/history_v1.json");
+        let dir = TempDir::new("color-released");
+        let store = Store::new(dir.path().to_path_buf());
+        fs::write(store.path(), FIXTURE).unwrap();
+        let colors = store.load().unwrap();
+        assert_eq!(colors.len(), 5);
+        assert_eq!(colors[0], Rgb::new(255, 136, 0));
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no .broken file"
+        );
+        store.save(&colors).unwrap();
+        assert_eq!(store.load().unwrap(), colors);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&fs::read_to_string(store.path()).unwrap())
+                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(FIXTURE).unwrap(),
+            "every field of the file is read and written back"
+        );
+    }
+
     #[test]
     fn broken_and_newer_files_are_moved_aside_and_give_an_empty_history() {
         for (name, content) in [

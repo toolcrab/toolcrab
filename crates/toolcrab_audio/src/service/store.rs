@@ -119,6 +119,28 @@ mod tests {
             .collect()
     }
 
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/volumes_v1.json");
+        let dir = TempDir::new("vol-released");
+        let store = VolumeStore::new(dir.path().to_path_buf());
+        fs::write(dir.path().join("volumes.json"), FIXTURE).unwrap();
+        let saved = store.load_all().unwrap();
+        assert_eq!((saved.apps.len(), saved.outputs.len()), (4, 2));
+        assert_eq!(saved.apps["com.example.music"].balance, -60);
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(names.len(), 1, "no .broken file");
+        store.save_all(&saved.apps, &saved.outputs).unwrap();
+        assert_eq!(store.load_all().unwrap(), saved);
+        let written = fs::read_to_string(dir.path().join("volumes.json")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&written).unwrap(),
+            serde_json::from_str::<serde_json::Value>(FIXTURE).unwrap(),
+            "every field of the file is read and written back"
+        );
+    }
+
     #[test]
     fn output_choices_round_trip_and_older_files_have_none() {
         let dir = TempDir::new("vol-outputs");

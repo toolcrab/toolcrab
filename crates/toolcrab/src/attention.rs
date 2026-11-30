@@ -83,6 +83,34 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
 /// The item for a config file that failed to load, naming its `copy`, until the user has looked
 /// at the copy (`Target::RevealConfigCopy`); a later save does not clear it.
 pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
+    copy_item(
+        copy,
+        "settings.config_broken",
+        Severity::Error,
+        Target::RevealConfigCopy,
+        |file| t!("attention.settings.config_broken", file = file),
+    )
+}
+
+/// The item for a config file a migration changed at start, naming the `copy` kept of the old
+/// one, until the user has looked at it (`Target::RevealMigratedCopy`).
+pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
+    copy_item(
+        copy,
+        "settings.config_migrated",
+        Severity::Warning,
+        Target::RevealMigratedCopy,
+        |file| t!("attention.settings.config_migrated", file = file),
+    )
+}
+
+fn copy_item(
+    copy: Option<&std::path::Path>,
+    id: &'static str,
+    severity: Severity,
+    target: Target,
+    text: impl FnOnce(&str) -> String,
+) -> Vec<Item> {
     let Some(copy) = copy else {
         return Vec::new();
     };
@@ -92,13 +120,13 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     );
     vec![Item {
         source: SETTINGS,
-        id: "settings.config_broken",
+        id,
         count: None,
-        severity: Severity::Error,
-        text: t!("attention.settings.config_broken", file = file),
+        severity,
+        text: text(&file),
         file: Some(file),
         agent: None,
-        target: Target::RevealConfigCopy,
+        target,
     }]
 }
 
@@ -139,11 +167,11 @@ pub fn current(cx: &App) -> Attention {
         .iter()
         .map(|ui| (ui.attention_rank(), ui.id(), ui.attention(cx)))
         .collect();
-    sources.push((
-        SETTINGS_RANK,
-        SETTINGS,
-        config_items(crate::settings::broken_copy(cx).as_deref()),
+    let mut settings = config_items(crate::settings::broken_copy(cx).as_deref());
+    settings.extend(migrated_items(
+        crate::settings::migrated_copy(cx).as_deref(),
     ));
+    sources.push((SETTINGS_RANK, SETTINGS, settings));
     let permissions = crate::permissions::entries(cx);
     let mut permission_warnings = accessibility_items(
         toolcrab_platform::accessibility_granted(),
@@ -297,6 +325,14 @@ pub fn run(target: Target, cx: &mut App) {
                 log::warn!("cannot show {}: {error:#}", copy.display());
             }
             crate::settings::forget_broken_copy(cx);
+        }
+        Target::RevealMigratedCopy => {
+            if let Some(copy) = crate::settings::migrated_copy(cx)
+                && let Err(error) = toolcrab_platform::reveal_in_file_manager(&copy)
+            {
+                log::warn!("cannot show {}: {error:#}", copy.display());
+            }
+            crate::settings::forget_migrated_copy(cx);
         }
         Target::SettingsPage(page) => {
             if page == crate::update::view::PAGE {
@@ -870,6 +906,47 @@ mod tests {
             );
         }
         attention.set(SETTINGS, config_items(None));
+        assert_eq!(attention.count(), 1, "seen: only Homebrew is left");
+    }
+
+    #[test]
+    fn a_migrated_config_names_its_copy_until_it_is_seen() {
+        assert!(
+            migrated_items(None).is_empty(),
+            "nothing migrated, or already seen"
+        );
+        let copy = std::path::Path::new("/data/toolcrab/config.toml.v0");
+        let items = migrated_items(Some(copy));
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].source, items[0].severity, items[0].target),
+            (SETTINGS, Severity::Warning, Target::RevealMigratedCopy)
+        );
+        assert_eq!(
+            items[0].text,
+            "Your settings were updated for this version of Toolcrab; the previous config.toml was kept as config.toml.v0"
+        );
+        let mut attention = Attention::default();
+        attention.set(HOMEBREW, homebrew_items(Some(2), false, true));
+        attention.set(SETTINGS, items);
+        let listed = &listing(&attention)["items"][1];
+        assert_eq!(listed["id"], "settings.config_migrated");
+        assert_eq!(listed["severity"], "warning");
+        assert_eq!(listed["count"], serde_json::Value::Null);
+        assert_eq!(
+            listed["text"],
+            attention.items()[1].text,
+            "English, with the file name"
+        );
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let text = text_in(&attention.items()[1], language.code);
+            assert!(
+                text.contains("config.toml.v0") && !text.contains("%{"),
+                "{} {text}",
+                language.code
+            );
+        }
+        attention.set(SETTINGS, migrated_items(None));
         assert_eq!(attention.count(), 1, "seen: only Homebrew is left");
     }
 

@@ -391,7 +391,6 @@ settings:
       macos: "Mostra a solicitação de Acessibilidade do sistema para o Toolcrab"
       others: "Mostra a solicitação de permissão do sistema para o Toolcrab"
     hotkey_none: "Nenhum"
-    hotkey_invalid: "Seção [clipboard] inválida"
     hotkey_description: "Abre a Área de Transferência em qualquer app."
     config_file: "Arquivo de configuração"
     config_file_description: "Os ajustes que ainda não têm controle aqui ficam neste arquivo."
@@ -546,7 +545,6 @@ settings:
     live_draft_description: "Mostra um rascunho das suas palavras enquanto você fala. Desliga sozinho em hardware lento."
     place_bottom_centre: "Embaixo, no centro"
     place_caret: "Junto ao cursor"
-    hotkey_invalid: "Seção [dictation] inválida"
     hotkey_description: "Inicia e para um ditado em qualquer app."
     replacements: "Substituições"
     replacements_description: "Em cada novo ditado, as palavras que o modelo ouve errado são escritas como você quer, por exemplo “cloud code” → “Claude Code”. Um “Escrever como” vazio remove as palavras."
@@ -971,6 +969,7 @@ attention:
     failed: "A atualização do Toolcrab falhou"
   settings:
     config_broken: "Não foi possível ler o config.toml, então os ajustes padrão estão em uso; o arquivo foi guardado como %{file}"
+    config_migrated: "Os ajustes foram atualizados para esta versão do Toolcrab; o config.toml anterior foi guardado como %{file}"
   agents:
     question: "Permitir que %{agent} use o Toolcrab?"
     question_unnamed: "Permitir que agentes sem nome usem o Toolcrab?"

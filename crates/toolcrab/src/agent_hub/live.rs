@@ -11,7 +11,7 @@ use gpui::{App, AppContext, Context, Entity, Global};
 use super::claude::{Event, Live};
 use crate::agent_log::unix_now;
 use crate::agents::config_file::FileError;
-use crate::agents::status_bridge::{self, Found, SAVED_FILE};
+use crate::agents::status_bridge::{self, Bridge, Found, SAVED_FILE};
 use crate::agents::{Os, RealSystem};
 use crate::settings_window::agent_rows::file_text;
 use crate::settings_window::agents_page::cli_path;
@@ -101,7 +101,18 @@ impl ClaudeLink {
 
     /// Reads whether the bridge is installed, in the background.
     pub(crate) fn check(&mut self, cx: &mut Context<Self>) {
+        self.read(false, cx);
+    }
+
+    /// Reads the settings, then installs when the bridge is stale (never when it is off or
+    /// on), unless an install or removal runs.
+    pub(crate) fn update_stale(&mut self, cx: &mut Context<Self>) {
+        self.read(true, cx);
+    }
+
+    fn read(&mut self, update_stale: bool, cx: &mut Context<Self>) {
         self.started = true;
+        let busy_at_start = self.working;
         cx.spawn(async move |link, cx| {
             let found = cx
                 .background_executor()
@@ -113,6 +124,11 @@ impl ClaudeLink {
             let _ = link.update(cx, |link, cx| {
                 link.found = Some(found);
                 cx.notify();
+                let stale = matches!(&link.found, Some(Ok(found)) if found.bridge == Bridge::Stale);
+                let wanted = super::bridge_with_connect(cx);
+                if update_stale && should_update(stale, wanted, busy_at_start, link.working) {
+                    link.run(true, cx);
+                }
             });
         })
         .detach();
@@ -155,6 +171,13 @@ impl ClaudeLink {
     }
 }
 
+/// Whether a read that ended installs the bridge for an update: it is `stale`, usage is still
+/// `wanted` (a Remove stored otherwise meanwhile) and no install or removal ran when the read
+/// started or runs now.
+fn should_update(stale: bool, wanted: bool, busy_at_start: bool, busy_now: bool) -> bool {
+    stale && wanted && !busy_at_start && !busy_now
+}
+
 impl ClaudeLive {
     /// Takes in a report and keeps the expiry timer running while anything is shown.
     pub(crate) fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -179,5 +202,29 @@ impl ClaudeLive {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_update;
+
+    #[test]
+    fn a_stale_read_installs_only_while_usage_is_wanted_and_nothing_ran() {
+        assert!(should_update(true, true, false, false));
+        assert!(!should_update(false, true, false, false), "not stale");
+        assert!(
+            !should_update(true, false, false, false),
+            "Remove finished meanwhile"
+        );
+        assert!(
+            !should_update(true, true, true, false),
+            "an operation ran at the start"
+        );
+        assert!(
+            !should_update(true, true, false, true),
+            "an operation runs now"
+        );
+        assert!(!should_update(true, false, true, true));
     }
 }

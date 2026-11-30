@@ -89,6 +89,8 @@ pub(crate) struct Inputs<'a> {
     pub calls: &'a dyn Fn(AgentId) -> Vec<String>,
     /// Claude Code's usage block.
     pub usage: Option<Usage>,
+    /// Whether Connect and Update of Claude Code also act on the bridge (`usage::with_connect`).
+    pub bridge_with_connect: bool,
 }
 
 /// Connected for the tab: registered, also with an old path (its row offers Update).
@@ -184,11 +186,15 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
         let state = &agents[index];
         if linked(state) {
             let id = state.id;
+            let entry = entry(index);
+            let row = entry.button.map(|(action, _)| action);
+            let row_failed = entry.failed;
+            let usage = inputs.usage.clone().filter(|_| id == AgentId::ClaudeCode);
             page.cards.push(card(
-                entry(index),
+                entry,
                 (inputs.permission)(id),
                 (inputs.calls)(id),
-                inputs.usage.clone().filter(|_| id == AgentId::ClaudeCode),
+                usage.map(|usage| usage.with_row(row, inputs.bridge_with_connect, row_failed)),
             ));
         } else if page.intro {
             page.rows.push(entry(index));
@@ -292,6 +298,7 @@ mod tests {
                 permission: &|_| AgentPermission::default(),
                 calls: &|_| Vec::new(),
                 usage: None,
+                bridge_with_connect: true,
             },
         )
     }
@@ -558,6 +565,7 @@ mod tests {
                     _ => Vec::new(),
                 },
                 usage: None,
+                bridge_with_connect: true,
             },
         );
         assert!(page.waiting);
@@ -648,6 +656,7 @@ mod tests {
                 permission: &|_| AgentPermission::default(),
                 calls: &|_| Vec::new(),
                 usage: Some(usage.clone()),
+                bridge_with_connect: true,
             },
         );
         assert_eq!(with.cards[0].usage.as_ref(), Some(&usage));
@@ -660,5 +669,66 @@ mod tests {
                 "every surface shows the same block"
             );
         }
+    }
+    #[test]
+    fn the_bridge_button_goes_only_where_the_rows_update_does_it() {
+        use crate::agent_hub::usage::{Show, Usage};
+        let by_row = |status, bridge_update: bool, with_connect: bool, failed: bool| {
+            let usage = Usage {
+                show: Show::Offer {
+                    update: bridge_update,
+                    by_row: false,
+                    keeps_own: false,
+                    preview: None,
+                },
+                busy: false,
+                error: None,
+            };
+            let mut agents = agents(&[(AgentId::ClaudeCode, Some(status))]);
+            if failed {
+                agents
+                    .iter_mut()
+                    .find(|state| state.id == AgentId::ClaudeCode)
+                    .unwrap()
+                    .outcome = Some(Err(Error::CliUnknown));
+            }
+            let page = page(
+                &agents,
+                &Inputs {
+                    os: Os::Mac,
+                    cli: CLI,
+                    waiting: false,
+                    permission: &|_| AgentPermission::default(),
+                    calls: &|_| Vec::new(),
+                    usage: Some(usage),
+                    bridge_with_connect: with_connect,
+                },
+            );
+            let card = &page.cards[0];
+            let hidden = matches!(
+                card.usage.as_ref().map(|usage| &usage.show),
+                Some(Show::Offer { by_row: true, .. })
+            );
+            (card.entry.button, hidden)
+        };
+        let (button, hidden) = by_row(Status::Stale, true, true, false);
+        assert_eq!(button, Some((Action::Update, true)));
+        assert!(hidden, "one Update does both");
+        assert!(
+            !by_row(Status::Connected, true, true, false).1,
+            "the bridge's is the only one"
+        );
+        assert!(
+            !by_row(Status::Stale, false, true, false).1,
+            "bridge off: its install offer stays"
+        );
+        assert!(
+            !by_row(Status::Stale, true, false, false).1,
+            "usage off: both stay"
+        );
+        assert!(
+            !by_row(Status::Stale, true, true, true).1,
+            "the row's Update failed: both stay"
+        );
     }
 }

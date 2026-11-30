@@ -379,7 +379,6 @@ settings:
       macos: "Toolcrabに対するシステムのアクセシビリティの確認画面を表示します"
       others: "Toolcrabに対するシステムの許可の確認画面を表示します"
     hotkey_none: "なし"
-    hotkey_invalid: "[clipboard]セクションが無効です"
     hotkey_description: "どのアプリからでもクリップボードを開きます。"
     config_file: "設定ファイル"
     config_file_description: "ここにまだ項目がない設定は、このファイルにあります。"
@@ -532,7 +531,6 @@ settings:
     live_draft_description: "話している間、言葉の下書きを表示します。処理の遅いハードウェアでは自動的にオフになります。"
     place_bottom_centre: "下部中央"
     place_caret: "カーソルの位置"
-    hotkey_invalid: "[dictation]セクションが無効です"
     hotkey_description: "どのアプリからでも音声入力を開始・停止します。"
     replacements: "置き換え"
     replacements_description: "新しい音声入力のたびに、モデルが聞き違える語を意図どおりに書きます（例：「クロードコード」→「Claude Code」）。「書き方」が空なら、その語を消します。"
@@ -919,6 +917,7 @@ attention:
     failed: "Toolcrabのアップデートに失敗しました"
   settings:
     config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
+    config_migrated: "設定をこのバージョンの Toolcrab 向けに更新しました。以前の config.toml は %{file} として保存されました"
   agents:
     question: "%{agent} に Toolcrab の使用を許可しますか？"
     question_unnamed: "名前のないエージェントに Toolcrab の使用を許可しますか？"

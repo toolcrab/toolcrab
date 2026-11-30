@@ -36,7 +36,8 @@ pub struct ProcessesSettings {
     pub sort: Option<String>,
 }
 
-/// `[processes] agent_stop`; false when absent or broken.
+/// `[processes] agent_stop`; false when absent or broken. The section is read whole on purpose:
+/// a bad value there must mean off.
 pub fn agent_stop(settings: &toolcrab_core::Settings) -> bool {
     settings
         .section::<ProcessesSettings>(ID)

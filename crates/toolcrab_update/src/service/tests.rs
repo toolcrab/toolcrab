@@ -1890,6 +1890,29 @@ fn the_state_file_round_trips_and_a_broken_or_newer_one_is_empty() {
     }
 }
 
+/// A version bump of this store needs a migration path first.
+#[test]
+fn a_file_written_by_a_release_still_loads() {
+    const FIXTURE: &str = include_str!("fixtures/update_v1.json");
+    let dir = TempDir::new();
+    let path = dir.0.join("update.json");
+    fs::write(&path, FIXTURE).unwrap();
+    let saved = load_file(&path);
+    assert_ne!(saved, Saved::default(), "the file was read");
+    let release = saved.release.as_ref().unwrap();
+    assert_eq!(release.assets.len(), 2);
+    assert!(release.notes.contains("Нова вкладка"));
+    assert_eq!(saved.snoozed.as_ref().unwrap().until, 1795702953);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1, "no .broken file");
+    save_file(&path, &saved).unwrap();
+    assert_eq!(load_file(&path), saved);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&path).unwrap()).unwrap(),
+        serde_json::from_str::<serde_json::Value>(FIXTURE).unwrap(),
+        "every field of the file is read and written back"
+    );
+}
+
 #[test]
 fn the_real_probe_tells_a_writable_folder_from_a_missing_one() {
     let dir = TempDir::new();

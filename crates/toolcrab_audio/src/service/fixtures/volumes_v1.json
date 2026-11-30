@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "apps": {
+    "com.example.browser": {
+      "volume": 35,
+      "muted": false
+    },
+    "com.example.music": {
+      "volume": 150,
+      "muted": false,
+      "balance": -60
+    },
+    "com.example.podcasts": {
+      "volume": 100,
+      "muted": true,
+      "balance": 35
+    },
+    "desktop:org.example.player": {
+      "volume": 0,
+      "muted": false
+    }
+  },
+  "outputs": {
+    "com.example.music": {
+      "uid": "AppleUSBAudioEngine:Example Audio:Studio Monitors:1A2B3C:1",
+      "name": "Студійні монітори"
+    },
+    "com.example.podcasts": {
+      "uid": "BuiltInHeadphoneOutputDevice",
+      "name": "Headphones"
+    }
+  }
+}

@@ -1355,7 +1355,8 @@ fn open_window(
         titlebar: None,
         kind: WindowKind::PopUp,
         focus: false,
-        show: true,
+        // macOS shows it when it is placed (`set_panel_frame`), not at the first frame's spot.
+        show: !cfg!(target_os = "macos"),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -1378,9 +1379,13 @@ fn put(window: WindowHandle<Root>, frame: ScreenRect, cx: &mut App) -> anyhow::R
     window
         .update(cx, |_, window, cx| {
             toolcrab_platform::set_panel_frame(window, frame)?;
-            // macOS and Windows report the new size synchronously, while this update holds the
-            // app, so GPUI's resize handler cannot run and would keep laying out the old size.
+            // Windows reports the new size synchronously, while this update holds the app, so
+            // GPUI's resize handler cannot run and would keep laying out the old size. macOS
+            // places the window on the next turn, and GPUI's handler then runs.
+            #[cfg(not(target_os = "macos"))]
             window.bounds_changed(cx);
+            #[cfg(target_os = "macos")]
+            let _ = cx;
             Ok(())
         })
         .and_then(|placed| placed)
@@ -1749,7 +1754,7 @@ impl PanelView {
             .w(px(52.0))
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .child(elapsed_text(self.shared.elapsed().unwrap_or_default()));
-        let row = h_flex().flex_1().gap_2().items_center().child(
+        let row = h_flex().flex_1().min_w_0().gap_2().items_center().child(
             Icon::from(Lucide::MicAudioLines)
                 .small()
                 .text_color(cx.theme().danger),
@@ -1976,6 +1981,7 @@ impl PanelView {
             .appearance(false)
             .overlay_closable(false)
             .anchor(anchor)
+            .trigger_style(gpui::StyleRefinement::default().min_w_0())
             .when_some(above_box, |popover, height| {
                 popover.offset(px(auto_menu_offset(height) as f32))
             })

@@ -1,5 +1,6 @@
 //! Running a short piece of work on the main thread from any thread, for the APIs that assert
-//! the main queue (Text Input Sources).
+//! the main queue (Text Input Sources); it also defers AppKit calls past the current run-loop
+//! turn (`defer`).
 
 use std::ffi::c_void;
 use std::sync::mpsc;
@@ -17,12 +18,31 @@ unsafe extern "C" {
     );
 }
 
-type Job = Box<dyn FnOnce() + Send>;
+type Job = Box<dyn FnOnce()>;
 
 extern "C" fn run_job(context: *mut c_void) {
-    // SAFETY: `context` is the `Box<Job>` leaked in `on_main`, handed to this function once.
+    // SAFETY: `context` is the `Box<Job>` leaked in `enqueue`, handed to this function once.
     let job = unsafe { Box::from_raw(context.cast::<Job>()) };
     job();
+}
+
+fn enqueue(job: Job) {
+    let job: Box<Job> = Box::new(job);
+    // SAFETY: the main queue lives for the whole process; `run_job` takes back the box once.
+    unsafe {
+        dispatch_async_f(
+            &raw const _dispatch_main_q,
+            Box::into_raw(job).cast(),
+            run_job,
+        )
+    };
+}
+
+/// Runs `work` on the main queue after the current run-loop turn, in the order of the calls. The
+/// way to reach AppKit calls that deliver GPUI's window callbacks synchronously from code that
+/// holds the `App`: GPUI cannot borrow it again there and drops the callback.
+pub(crate) fn defer(_: MainThreadMarker, work: impl FnOnce() + 'static) {
+    enqueue(Box::new(work));
 }
 
 /// Runs `work` on the main thread and returns its result: at once on the main thread, else
@@ -37,17 +57,9 @@ pub(crate) fn on_main<T: Send + 'static>(
         return Some(work());
     }
     let (sender, result) = mpsc::sync_channel(1);
-    let job: Box<Job> = Box::new(Box::new(move || {
+    enqueue(Box::new(move || {
         let _ = sender.send(work());
     }));
-    // SAFETY: the main queue lives for the whole process; `run_job` takes back the box once.
-    unsafe {
-        dispatch_async_f(
-            &raw const _dispatch_main_q,
-            Box::into_raw(job).cast(),
-            run_job,
-        )
-    };
     result.recv_timeout(wait).ok()
 }
 
