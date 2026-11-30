@@ -6,7 +6,8 @@ Usage: python3 site/build.py --version 0.1.2 --out site/dist [--base-url URL]
 Inputs: site/template.html, site/i18n/<code>.json (en.json is the source; every file has the
 same keys), site/assets/ (copied as is), site/shader.js. In the template `{{key}}` is a text
 of the language file (HTML-escaped; keys ending in `_html` are inserted as written) and
-`{{@name}}` a value the build computes. A text may hold `{version}`. Any key that is missing,
+`{{@name}}` a value the build computes. A text may hold `{version}`; `ui.percent` holds
+`{value}`. Any key that is missing,
 extra or left unfilled stops the build with exit code 1.
 """
 
@@ -53,7 +54,7 @@ PACKAGES = [
 # Screenshot slots: a figure appears only when site/assets/screens/<slot>.png exists.
 SLOTS = ["mcp", "dictation"]
 
-TEXT_PLACEHOLDERS = {"version"}
+TEXT_PLACEHOLDERS = {"version", "value"}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
 TEMPLATE_KEY_RE = re.compile(r"\{\{\s*(@?[\w.\-]+)\s*\}\}")
 TEXT_PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
@@ -114,6 +115,21 @@ def slot_html(slot, prefix, texts):
     )
 
 
+# Spoken words of the dictation demo: (key, first word's start, latest end) in seconds of its loop.
+DEMO_WORDS = [("dict.raw1", 0.35, 2.5), ("dict.raw2", 3.6, 5.6)]
+# Values the mixer demo shows.
+DEMO_PERCENTS = [100, 70, 61, 60, 35, 23]
+
+
+def demo_words(text, start, end):
+    """`text` as one span per word, each with the moment (`--d`) the demo shows it."""
+    words = text.split()
+    step = min(0.3, (end - start) / max(len(words), 1))
+    return " ".join(
+        f'<span style="--d:{start + i * step:.2f}s">{html.escape(word)}</span>' for i, word in enumerate(words)
+    )
+
+
 def render(template, code, path, texts, version, base_url):
     data = texts[code]
     prefix = "../" * path.count("/")
@@ -149,6 +165,14 @@ def render(template, code, path, texts, version, base_url):
         name = pattern.format(v=version)
         values[f"@url.{package_id}"] = download + name
         values[f"@file.{package_id}"] = name
+    for key, start, end in DEMO_WORDS:
+        values[f"@w.{key.split('.')[1]}"] = demo_words(data[key], start, end)
+    for value in DEMO_PERCENTS:
+        values[f"@pct.{value}"] = html.escape(data["ui.percent"].replace("{value}", str(value)))
+    # Japanese headings keep the system font, so their page does not fetch the Latin/Cyrillic one.
+    values["@font_preload"] = "" if code == "ja" else (
+        f'<link rel="preload" href="{prefix}assets/fonts/onest-display.woff2" as="font" type="font/woff2" crossorigin>'
+    )
     for slot in SLOTS:
         values[f"@slot.{slot}"] = slot_html(slot, prefix, data)
 

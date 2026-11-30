@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 SITE = Path(__file__).resolve().parent
+PHRASES = SITE.parent / "crates" / "toolcrab_dictation" / "src" / "service" / "phrases.tsv"
 sys.path.insert(0, str(SITE))
 import build  # noqa: E402
 
@@ -152,10 +153,61 @@ class BuiltSite(unittest.TestCase):
                     self.assertNotRegex(src, r"^(https?:)?//", f"{code}: external {tag} {src}")
 
     def test_weight_budget(self):
+        assets = self.out / "assets"
+        fonts = sum(f.stat().st_size for f in (assets / "fonts").glob("*.woff2"))
+        self.assertLessEqual(fonts, 40 * 1024, "fonts")
+        for code, path in build.LANGUAGES:
+            text = self.pages[code]
+            self.assertLessEqual(len(text.encode("utf-8")), 60 * 1024, code)
+            inline = sum(len(s.encode("utf-8")) for s in re.findall(r"<script>(.*?)</script>", text, re.S))
+            self.assertLessEqual(inline + (assets / "shader.js").stat().st_size, 25 * 1024, code)
+            # Images the page itself loads (the og image and the touch icon are fetched by others).
+            images = {src for tag, attrs, src in Page(text).links if tag == "img" or attrs.get("rel") == "icon"}
+            size = sum((self.out / path / src).resolve().stat().st_size for src in images)
+            self.assertLessEqual(size, 60 * 1024, code)
+
+    def test_dictation_comes_before_mcp(self):
         for code, text in self.pages.items():
-            self.assertLessEqual(len(text.encode("utf-8")), 40 * 1024, code)
-            inline = sum(len(s) for s in re.findall(r"<script>(.*?)</script>", text, re.S))
-            self.assertLessEqual(inline + (self.out / "assets" / "shader.js").stat().st_size, 15 * 1024, code)
+            dictation, mcp = text.index('id="dictation"'), text.index('id="mcp"')
+            self.assertLess(dictation, mcp, code)
+            self.assertIn('<span class="n">01</span>', text[dictation:mcp], code)
+            self.assertIn('<span class="n">02</span>', text[mcp:], code)
+            nav = re.search(r"<nav.*?</nav>", text, re.S).group(0)
+            self.assertLess(nav.index('href="#dictation"'), nav.index('href="#mcp"'), code)
+
+    def test_voice_command_examples_are_real_built_in_phrases(self):
+        first = {}
+        for line in PHRASES.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#"):
+                lang, command, phrase = line.split("\t")
+                first.setdefault((lang, command), phrase)
+        self.assertGreaterEqual(len({lang for lang, _ in first}), 44)
+        for code, _ in build.LANGUAGES:
+            texts = json.loads((SITE / "i18n" / f"{code}.json").read_text(encoding="utf-8"))
+            lang = code.split("-")[0]
+            for key, command in (("dict.cmd_new_line", "new_line"), ("dict.cmd_stop", "stop")):
+                self.assertEqual(texts[key], first[(lang, command)], f"{code} {key}")
+                self.assertIn(texts[key], texts["dict.p1"], f"{code} dict.p1 names {key}")
+            self.assertIn(texts["dict.cmd_new_line"], texts["dict.demo_alt"], code)
+            self.assertIn(f"<mark>{texts['dict.cmd_new_line']}</mark>".replace("'", "&#x27;"), self.pages[code], code)
+            for wrong in ("Ukrainian and Russian", "украинском и русском", "українською та російською"):
+                self.assertNotIn(wrong, texts["dict.p1"], code)
+
+    def test_demo_words_are_the_spoken_text(self):
+        for code, text in self.pages.items():
+            texts = json.loads((SITE / "i18n" / f"{code}.json").read_text(encoding="utf-8"))
+            words = re.findall(r'<span style="--d:([\d.]+)s">([^<]*)</span>', text)
+            spoken = texts["dict.raw1"].split() + texts["dict.raw2"].split()
+            self.assertEqual([w for _, w in words], [build.html.escape(w) for w in spoken], code)
+            delays = [float(d) for d, _ in words]
+            self.assertEqual(delays, sorted(delays), f"{code}: words appear in order")
+            self.assertLessEqual(delays[-1], 5.6, f"{code}: the last word comes before the stop")
+
+    def test_font_is_preloaded_except_in_japanese(self):
+        for code, text in self.pages.items():
+            preload = 'rel="preload" href="' in text and "onest-display.woff2" in text.split("<style>")[0]
+            self.assertEqual(preload, code != "ja", code)
+        self.assertTrue((self.out / "assets" / "fonts" / "OFL-Onest.txt").is_file())
 
     def test_screenshot_slot_is_empty_without_an_image(self):
         if (SITE / "assets" / "screens").exists():

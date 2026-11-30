@@ -34,3 +34,9 @@ licence and terms.
 
 The exact URLs, sizes and checksums are in `crates/toolcrab_speech/src/models.rs` (speech) and
 `crates/toolcrab_dictation/src/service/text_model.rs` (text).
+
+## On the project page, not in the app
+
+| Part | Where it comes from | Licence |
+| --- | --- | --- |
+| Onest (the headings' font on the project page), a weight-680 instance subset to Latin and Cyrillic: `site/assets/fonts/onest-display.woff2` | [google/fonts](https://github.com/google/fonts/tree/main/ofl/onest), `Onest[wght].ttf` | SIL Open Font License 1.1, Copyright 2021 The Onest Project Authors (`site/assets/fonts/OFL-Onest.txt`) |

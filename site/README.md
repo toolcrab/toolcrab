@@ -18,3 +18,13 @@ as written), `{{@name}}` a value the build computes. A missing or extra key fail
 Add a language: copy `en.json` to `<code>.json`, translate every value, and add
 `(code, path)` to `LANGUAGES` in `build.py`. Screenshots: drop `site/assets/screens/mcp.png`
 or `dictation.png` in and rebuild; without them the slots stay empty.
+
+The page stays within the budgets `test_build.py` checks: HTML ≤ 60 KB, JS ≤ 25 KB, images
+≤ 60 KB, font ≤ 40 KB, no external requests. The product demos (island, mixer, dictation) are
+CSS and inline SVG; their words come from the `ui.*`, `mix.*` and `dict.*` keys, and the spoken
+command must be the first phrase of that command in
+`crates/toolcrab_dictation/src/service/phrases.tsv`. Headings use Onest (SIL OFL 1.1,
+`assets/fonts/`), one weight-680 instance subset to Latin and Cyrillic with fontTools:
+`fonttools varLib.instancer "Onest[wght].ttf" wght=680`, then `pyftsubset` with
+`--unicodes=U+20-7E,U+A0-17F,U+400-45F,U+490-491,U+2013-201E,U+2026,U+2039-203A,U+2192,U+2212
+--layout-features=kern,liga,calt,case,locl --flavor=woff2 --no-hinting --desubroutinize`.

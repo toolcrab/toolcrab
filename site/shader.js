@@ -1,33 +1,47 @@
-// Hero background: slow tide lines (contours of a drifting noise field) in the icon's coral
-// over the theme's background. Raw WebGL 1, one fullscreen triangle. Loaded after the page
-// is painted; the CSS gradient under the canvas stays the fallback.
+// Hero background: warm ribbons of a domain-warped noise field in the icon's coral and amber
+// over the theme's background, with film grain. The pointer (followed by a critically damped
+// spring) draws the field towards it and swirls it; a click or tap sends a ripple. Raw WebGL 1,
+// one fullscreen triangle, no loops. Loaded after the page is painted; the CSS gradient under
+// the canvas stays the fallback.
 (function () {
   var canvas = document.getElementById('hero-canvas');
+  var hero = canvas && canvas.parentNode;
   if (!canvas || !window.WebGLRenderingContext) return;
 
   var FRAG = [
+    '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+    'precision highp float;',
+    '#else',
     'precision mediump float;',
-    'uniform vec2 R;uniform float T;uniform vec3 A,B,C;uniform float LA,GA;',
+    '#endif',
+    'uniform vec2 R;uniform float T,DK;uniform vec3 M,K,A,B,C,D;',
     'float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}',
     'float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);',
     ' return mix(mix(h(i),h(i+vec2(1.,0.)),f.x),mix(h(i+vec2(0.,1.)),h(i+1.),f.x),f.y);}',
-    'float fbm(vec2 p){return .5*n(p)+.3*n(p*2.03+7.1)+.2*n(p*4.07+3.3);}',
+    'float fbm(vec2 p){return .5*n(p)+.3*n(p*2.03+7.1)+.2*n(p*4.01+3.3);}',
     'void main(){',
-    ' vec2 uv=gl_FragCoord.xy/R;',
-    ' vec2 p=(gl_FragCoord.xy-.5*R)/max(R.y,R.x*.55)*2.4;',
-    ' float t=T*.035;',
-    ' vec2 q=vec2(fbm(p+vec2(0.,t)),fbm(p+vec2(5.2,1.3)-t*.7));',
-    ' float f=fbm(p*.9+1.7*q+vec2(t*.4,0.));',
-    ' float b=f*11.;',
-    ' float d=abs(fract(b)-.5);',
-    ' float w=max(fwidth(b),1e-3);',
-    ' float line=1.-smoothstep(.0,w*1.3,d-.5+w*.9);',
-    ' float right=smoothstep(.05,.85,uv.x*.8+(1.-uv.y)*.15+.1);',
-    ' vec2 g=uv-vec2(.86,.62);g.x*=R.x/R.y;',
-    ' float glow=exp(-dot(g,g)*2.6)*GA;',
+    ' vec2 fc=gl_FragCoord.xy,uv=fc/R;float s=1./R.y;',
+    ' vec2 p=(fc-.5*R)*s;',
+    // The pointer: pull the field in and swirl it around the smoothed position.
+    ' vec2 dm=p-(M.xy-.5*R)*s;float pull=M.z*exp(-dot(dm,dm)*7.);',
+    ' p-=dm*pull*.6;p+=vec2(-dm.y,dm.x)*pull*.45;',
+    // The click: one expanding ring that pushes the field outwards and fades.
+    ' vec2 dk=p-(K.xy-.5*R)*s;float rk=length(dk);',
+    ' float ring=exp(-pow((rk-K.z*.6)*9.,2.))*exp(-K.z*1.3);',
+    ' p+=dk/(rk+1e-3)*ring*.06;',
+    ' float t=T*.05;vec2 q=p*1.5;',
+    ' vec2 w=vec2(fbm(q+vec2(0.,t)),fbm(q+vec2(5.2,1.3)-t*.8));',
+    ' vec2 v=vec2(fbm(q+2.*w+vec2(1.7,9.2)+t*.6),fbm(q+2.*w+vec2(8.3,2.8)-t*.4));',
+    ' float f=fbm(q+2.4*v);',
+    ' float band=.5+.5*sin((f*6.+w.x*2.5)*6.2832);',
+    ' float rib=pow(band,10.),fold=smoothstep(.25,.85,f);',
+    ' float side=smoothstep(.05,.8,uv.x*.95+.2*(1.-uv.y));',
     ' vec3 col=mix(B,A,uv.y);',
-    ' col=mix(col,C,glow);',
-    ' col=mix(col,C,line*LA*right*(.45+.55*smoothstep(.25,.75,q.x)));',
+    ' vec3 tint=mix(C,D,smoothstep(.35,.7,v.y));',
+    ' float amt=(fold*.42+rib*.6)*side+pull*.3+ring*.7;',
+    ' col=mix(col,tint,clamp(amt,0.,1.)*mix(.5,.64,DK));',
+    ' col*=1.-(1.-DK)*.07*(1.-fold)*side;',
+    ' col+=(h(fc+fract(T*7.)*91.7)-.5)*mix(.035,.05,DK);',
     ' gl_FragColor=vec4(col,1.);',
     '}'
   ].join('\n');
@@ -35,7 +49,10 @@
 
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
   var dark = window.matchMedia('(prefers-color-scheme: dark)');
-  var gl, prog, loc = {}, raf = 0, visible = true, last = 0, t0 = performance.now();
+  var gl, loc = {}, raf = 0, visible = true, last = 0, t0 = performance.now(), dpr = 1;
+  // Pointer in CSS pixels from the canvas' top left: target, spring position and velocity,
+  // presence (0..1) and its target; the click's position and time.
+  var tx = 0, ty = 0, px = 0, py = 0, vx = 0, vy = 0, pres = 0, presT = 0, kx = 0, ky = 0, kt = -1e9;
 
   function hex(v) {
     v = v.trim().replace('#', '');
@@ -44,26 +61,26 @@
 
   function colours() {
     var s = getComputedStyle(document.documentElement);
-    gl.uniform3fv(loc.A, hex(s.getPropertyValue('--sh-top') || '#fbf6f0'));
-    gl.uniform3fv(loc.B, hex(s.getPropertyValue('--sh-bottom') || '#f1e4d8'));
-    gl.uniform3fv(loc.C, hex(s.getPropertyValue('--sh-line') || '#db6c49'));
-    gl.uniform1f(loc.LA, dark.matches ? 0.34 : 0.3);
-    gl.uniform1f(loc.GA, dark.matches ? 0.26 : 0.2);
+    function c(name, fallback) { return hex(s.getPropertyValue(name) || fallback); }
+    gl.uniform3fv(loc.A, c('--sh-top', '#fbf6f0'));
+    gl.uniform3fv(loc.B, c('--sh-bottom', '#f0e2d5'));
+    gl.uniform3fv(loc.C, c('--sh-line', '#d9653f'));
+    gl.uniform3fv(loc.D, c('--sh-hi', '#e9a066'));
+    gl.uniform1f(loc.DK, dark.matches ? 1 : 0);
   }
 
   function init() {
     gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
-    if (!gl || !gl.getExtension('OES_standard_derivatives')) return false;
+    if (!gl) return false;
     function sh(type, src) {
       var s = gl.createShader(type);
       gl.shaderSource(s, src);
       gl.compileShader(s);
       return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
     }
-    var vs = sh(gl.VERTEX_SHADER, VERT);
-    var fs = sh(gl.FRAGMENT_SHADER, '#extension GL_OES_standard_derivatives : enable\n' + FRAG);
+    var vs = sh(gl.VERTEX_SHADER, VERT), fs = sh(gl.FRAGMENT_SHADER, FRAG);
     if (!vs || !fs) return false;
-    prog = gl.createProgram();
+    var prog = gl.createProgram();
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
@@ -74,13 +91,13 @@
     var p = gl.getAttribLocation(prog, 'P');
     gl.enableVertexAttribArray(p);
     gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
-    ['R', 'T', 'A', 'B', 'C', 'LA', 'GA'].forEach(function (k) { loc[k] = gl.getUniformLocation(prog, k); });
+    ['R', 'T', 'DK', 'M', 'K', 'A', 'B', 'C', 'D'].forEach(function (k) { loc[k] = gl.getUniformLocation(prog, k); });
     colours();
     return true;
   }
 
   function resize() {
-    var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     var w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
@@ -90,18 +107,32 @@
     gl.uniform2f(loc.R, w, h);
   }
 
+  // Critically damped spring towards the pointer; frame-rate independent.
+  function step(dt) {
+    var k = 42, c = 2 * Math.sqrt(k);
+    vx += ((tx - px) * k - vx * c) * dt;
+    vy += ((ty - py) * k - vy * c) * dt;
+    px += vx * dt;
+    py += vy * dt;
+    pres += (presT - pres) * (1 - Math.exp(-dt * 2.5));
+  }
+
   function draw(now) {
     resize();
-    gl.uniform1f(loc.T, reduce.matches ? 40 : (now - t0) / 1000 + 40);
+    var h = canvas.height, still = reduce.matches;
+    gl.uniform1f(loc.T, still ? 40 : (now - t0) / 1000 + 40);
+    gl.uniform3f(loc.M, px * dpr, h - py * dpr, still ? 0 : pres);
+    gl.uniform3f(loc.K, kx * dpr, h - ky * dpr, still ? 99 : (now - kt) / 1000);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     canvas.classList.add('on');
   }
 
-  // About 30 frames a second is plenty for motion this slow.
+  // Every frame while the pointer acts, about 30 a second while the field drifts alone.
   function frame(now) {
     raf = 0;
     if (!running()) return;
-    if (now - last > 32) { last = now; draw(now); }
+    var dt = Math.min((now - last) / 1000, 0.05), busy = pres > 0.01 || presT > 0 || now - kt < 3000;
+    if (busy || dt > 0.032) { step(dt); last = now; draw(now); }
     raf = requestAnimationFrame(frame);
   }
 
@@ -109,12 +140,33 @@
 
   function update() {
     if (!gl || gl.isContextLost()) return;
-    if (running()) { if (!raf) raf = requestAnimationFrame(frame); }
+    if (running()) { if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame); } }
     else if (reduce.matches) draw(performance.now());
   }
 
+  function at(e) {
+    var r = canvas.getBoundingClientRect();
+    tx = e.clientX - r.left;
+    ty = e.clientY - r.top;
+  }
+
   if (!init()) return;
+  px = tx = canvas.clientWidth * 0.75;
+  py = ty = canvas.clientHeight * 0.45;
   update();
+
+  hero.addEventListener('pointermove', function (e) { at(e); presT = 1; update(); });
+  hero.addEventListener('pointerleave', function () { presT = 0; });
+  hero.addEventListener('pointerdown', function (e) {
+    at(e);
+    kx = tx;
+    ky = ty;
+    kt = performance.now();
+    presT = 1;
+    update();
+  });
+  hero.addEventListener('pointerup', function (e) { if (e.pointerType !== 'mouse') presT = 0; });
+  hero.addEventListener('pointercancel', function () { presT = 0; });
 
   new IntersectionObserver(function (e) { visible = e[0].isIntersecting; update(); }).observe(canvas);
   document.addEventListener('visibilitychange', update);
