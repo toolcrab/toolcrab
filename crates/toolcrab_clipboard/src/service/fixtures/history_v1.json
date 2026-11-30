@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "3f2b8c1e-5a47-4d0b-9c26-7e1d4a8b6f01",
+      "kind": {
+        "type": "text",
+        "text": "Привіт, світ — café ☕ naïve"
+      },
+      "created_at": 1795616553,
+      "pinned": true,
+      "source_app": "com.example.editor",
+      "rich": {
+        "rtf": "5c1a9d20-8e3b-4f6a-a7d4-0b2e6c9f1a33.rtf",
+        "html": "5c1a9d20-8e3b-4f6a-a7d4-0b2e6c9f1a33.html"
+      }
+    },
+    {
+      "id": "7d4e1b90-2c58-4a3f-8b61-d90a5e7c2f12",
+      "kind": {
+        "type": "text",
+        "text": "example-token-0123456789abcdef"
+      },
+      "created_at": 1795616500,
+      "pinned": false,
+      "source_app": "desktop:org.example.vault",
+      "secret": "likely"
+    },
+    {
+      "id": "a91c6f35-0d2e-4b78-9e14-3c5b8d7a0e24",
+      "kind": {
+        "type": "text",
+        "text": "a note the user chose to keep"
+      },
+      "created_at": 1795616400,
+      "pinned": false,
+      "source_app": "aumid:Example.Notes_8wekyb3d8bbwe!App",
+      "secret": "kept",
+      "rich": {
+        "rtf": "e2b7d514-6f90-4c1a-b3a8-9d0c4e1f7b45.rtf"
+      }
+    },
+    {
+      "id": "c04f9a72-1b6d-4e83-a5c9-2d8e0b7f3a56",
+      "kind": {
+        "type": "link",
+        "url": "https://example.com/docs?lang=uk&q=%D0%BF%D1%80%D0%B8%D0%BA%D0%BB%D0%B0%D0%B4"
+      },
+      "created_at": 1795616300,
+      "pinned": false,
+      "source_app": "exe:/usr/bin/example-browser",
+      "rich": {
+        "html": "0d8a3c67-9e1f-4b52-8c74-6a1e5d2b9f67.html"
+      }
+    },
+    {
+      "id": "e6b2d803-4a9c-4f17-b0e5-8c3a7d1f5b78",
+      "kind": {
+        "type": "image",
+        "file": "e6b2d803-4a9c-4f17-b0e5-8c3a7d1f5b78.png",
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "width": 1280,
+        "height": 720
+      },
+      "created_at": 1795616200,
+      "pinned": false,
+      "source_app": null
+    },
+    {
+      "id": "1b7f4c95-3e0a-4d68-9f21-5a8c2e6d0b89",
+      "kind": {
+        "type": "image",
+        "file": "1b7f4c95-3e0a-4d68-9f21-5a8c2e6d0b89.png",
+        "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+        "width": null,
+        "height": null
+      },
+      "created_at": 1795616100,
+      "pinned": false,
+      "source_app": null
+    },
+    {
+      "id": "8e3a5d17-7c2b-4f90-a6d4-1b9e0c4f8a9a",
+      "kind": {
+        "type": "files",
+        "paths": [
+          "/Users/example/Documents/звіт 2026.pdf",
+          "/Users/example/Pictures/photo.jpg"
+        ]
+      },
+      "created_at": 1795616000,
+      "pinned": false,
+      "source_app": null
+    }
+  ]
+}

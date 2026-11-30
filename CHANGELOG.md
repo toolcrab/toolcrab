@@ -7,6 +7,14 @@ pre-release.
 
 ## [Unreleased]
 
+### Changed
+
+- Your settings are migrated when a new version changes how one is stored. The old
+  `config.toml` is kept next to it as `config.toml.v<n>`, and a notice names the copy.
+- One invalid value in `config.toml` no longer resets your other settings: a section's other
+  values are kept, and only the value that cannot be read takes its default.
+- An invalid switch under `[features]` reads as off instead of on.
+
 ## [0.1.5] - 2026-11-30
 
 ### Added

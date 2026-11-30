@@ -16,10 +16,15 @@ use anyhow::{Context, Result};
 /// an existing copy is never replaced. A taken name that already holds the same bytes is
 /// returned instead of making another copy, so the same broken file is kept once.
 pub fn keep_copy(path: &Path) -> Result<PathBuf> {
+    keep_copy_as(path, "broken")
+}
+
+/// `keep_copy` with the copy named `<path>.<suffix>` (`.1`, `.2`, … when taken).
+pub fn keep_copy_as(path: &Path, suffix: &str) -> Result<PathBuf> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     for number in 0u32.. {
         let mut name = path.as_os_str().to_owned();
-        name.push(".broken");
+        name.push(format!(".{suffix}"));
         if number > 0 {
             name.push(format!(".{number}"));
         }
@@ -237,6 +242,29 @@ mod tests {
         );
         fs::write(&path, "y").unwrap();
         assert_eq!(keep_copy(&path).unwrap(), dir.join("config.toml.broken.3"));
+    }
+
+    #[test]
+    fn keep_copy_as_names_the_copy_by_suffix_and_numbers_like_keep_copy() {
+        let dir = test_dir("keep-copy-as");
+        let path = dir.join("config.toml");
+        fs::write(&path, "a").unwrap();
+        assert_eq!(
+            keep_copy_as(&path, "v0").unwrap(),
+            dir.join("config.toml.v0")
+        );
+        assert_eq!(
+            keep_copy_as(&path, "v0").unwrap(),
+            dir.join("config.toml.v0"),
+            "same bytes reuse the copy"
+        );
+        fs::write(&path, "b").unwrap();
+        assert_eq!(
+            keep_copy_as(&path, "v0").unwrap(),
+            dir.join("config.toml.v0.1")
+        );
+        assert_eq!(fs::read_to_string(dir.join("config.toml.v0")).unwrap(), "a");
+        assert_eq!(keep_copy(&path).unwrap(), dir.join("config.toml.broken"));
     }
 
     #[test]

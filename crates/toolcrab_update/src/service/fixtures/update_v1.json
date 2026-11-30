@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "last_check": 1795616553,
+  "etag": "W/\"3f2b8c1e5a474d0b\"",
+  "checked_on": "0.1.4",
+  "release": {
+    "tag": "v0.1.5",
+    "page_url": "https://github.com/example/example/releases/tag/v0.1.5",
+    "notes": "## What's new\n\n- Нова вкладка «Агенти»\n- Fixes for café mode ☕\n",
+    "assets": [
+      {
+        "name": "Example-0.1.5-aarch64.dmg",
+        "size": 48234496,
+        "url": "https://github.com/example/example/releases/download/v0.1.5/Example-0.1.5-aarch64.dmg"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 312,
+        "url": "https://github.com/example/example/releases/download/v0.1.5/SHA256SUMS"
+      }
+    ]
+  },
+  "skipped": "0.1.3",
+  "snoozed": {
+    "version": "0.1.5",
+    "until": 1795702953
+  },
+  "pending": "0.1.5"
+}

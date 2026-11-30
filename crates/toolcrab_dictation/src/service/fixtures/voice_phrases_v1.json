@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "phrases": [
+    {
+      "command": "stop",
+      "phrase": "that is all"
+    },
+    {
+      "command": "new_line",
+      "phrase": "з нового рядка"
+    },
+    {
+      "command": "new_paragraph",
+      "phrase": "новий абзац"
+    },
+    {
+      "command": "delete_last",
+      "phrase": "scratch that"
+    },
+    {
+      "command": "stop_and_paste",
+      "phrase": "paste it now"
+    },
+    {
+      "command": "stop_and_send",
+      "phrase": "send it"
+    }
+  ]
+}

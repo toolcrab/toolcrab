@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "id": "20261125T142233-7f3a",
+  "started_at": 1795616553250,
+  "duration_ms": 14500,
+  "state": "pending",
+  "waiting": "downloading",
+  "recovered": true,
+  "consumed": 160000,
+  "chunks": [
+    {
+      "start": 0,
+      "end": 64000,
+      "lang": "uk",
+      "p": 0.93,
+      "source": "detected",
+      "text": "Привіт, це перевірка диктовки.",
+      "dropped_stock": false,
+      "decode_ms": 420
+    },
+    {
+      "start": 64000,
+      "end": 80000,
+      "lang": "uk",
+      "p": null,
+      "source": "previous",
+      "text": "новий рядок",
+      "dropped_stock": true,
+      "decode_ms": 130,
+      "mark": {
+        "command": "new_line"
+      }
+    },
+    {
+      "start": 80000,
+      "end": 120000,
+      "lang": "en",
+      "p": 0.71,
+      "source": "fallback",
+      "text": "Cafe meeting at noon.",
+      "dropped_stock": false,
+      "decode_ms": 310
+    },
+    {
+      "start": 120000,
+      "end": 160000,
+      "lang": "en",
+      "p": 0.4,
+      "source": "weak",
+      "text": "scratch that",
+      "dropped_stock": false,
+      "decode_ms": 250,
+      "mark": "deleted"
+    }
+  ],
+  "text": "Привіт, це перевірка диктовки.\nCafe meeting at noon, ok?",
+  "edited_at": 1795616700000,
+  "model": "turbo-q5_0",
+  "app": "com.example.editor",
+  "labels": [
+    "prompt",
+    "t1a2b"
+  ],
+  "audio": "kept",
+  "gaps": [
+    {
+      "at": 64000,
+      "ms": 120
+    },
+    {
+      "at": 120000,
+      "ms": 80
+    }
+  ],
+  "error": "the speech model download was interrupted",
+  "versions": [
+    {
+      "text": "Привіт, це перевірка диктовки.\nCafe meeting at noon.",
+      "action": "clean_up",
+      "at": 1795616650000
+    },
+    {
+      "text": "Привіт, це перевірка диктовки.\nCafe meeting at noon, ok",
+      "edited_at": 1795616650000,
+      "action": null,
+      "at": 1795616700000
+    }
+  ],
+  "continued": {
+    "from": 160000,
+    "text": "Привіт, це перевірка диктовки.\nCafe meeting at noon, ok?",
+    "at": 25
+  },
+  "stopped_by": {
+    "action": "clean_up",
+    "ending": "paste_and_send"
+  },
+  "learned": [
+    {
+      "heard": "клод код",
+      "written": "Claude Code"
+    },
+    {
+      "heard": "cafe",
+      "written": "café"
+    }
+  ]
+}

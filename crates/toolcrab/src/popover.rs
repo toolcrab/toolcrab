@@ -20,6 +20,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
 use toolcrab_platform::{PanelWindow, PointerEvent, PointerWatch, ScreenRect};
+use toolcrab_ui::host::read_section;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, Lucide, Presentation, QuickItem, Section, ShowSection, quick_strip_height, tokens,
@@ -220,10 +221,9 @@ pub fn close(cx: &mut App) {
 
 /// The section shown last, from `[popover] section`.
 fn saved_section(cx: &App) -> Option<String> {
-    settings::get(cx)
-        .section::<PopoverSettings>("popover")
-        .ok()
-        .and_then(|section| section.section)
+    read_section::<PopoverSettings>(settings::get(cx), "popover")
+        .0
+        .section
 }
 
 /// Saves `id` as `[popover] section` when it differs from what is saved.

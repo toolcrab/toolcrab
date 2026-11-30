@@ -49,7 +49,7 @@ impl HasUi for ClipboardFeature {
 /// `[clipboard]` with each key that does not fit at its default, so one bad key never drops
 /// the app rules.
 fn clipboard_settings(cx: &App) -> ClipboardSettings {
-    host::section_by_key(cx, ID)
+    host::section(cx, ID)
 }
 
 fn model(cx: &App) -> Entity<ClipboardModel> {
@@ -298,14 +298,12 @@ impl FeatureUi for ClipboardFeatureUi {
 /// not shown where the session lacks it (capture hiding, the app rules that need the app a
 /// copy came from, the synthetic paste and its permission, the hotkey).
 fn page_groups(settings: &Settings) -> Vec<Group> {
-    let section = settings.section::<ClipboardSettings>(ID);
-    let current = section
-        .as_ref()
-        .map_or_else(|_| String::new(), |section| section.hotkey.clone());
-    let hotkey = match section {
-        Ok(section) if section.hotkey.trim().is_empty() => t!("settings.clipboard.hotkey_none"),
-        Ok(section) => section.hotkey,
-        Err(_) => t!("settings.clipboard.hotkey_invalid"),
+    let section = host::read_section::<ClipboardSettings>(settings, ID).0;
+    let current = section.hotkey.clone();
+    let hotkey = if section.hotkey.trim().is_empty() {
+        t!("settings.clipboard.hotkey_none")
+    } else {
+        section.hotkey
     };
     let hotkey_field = toolcrab_ui::hotkeys::field(ID, hotkey, current);
     let file_field = Control::custom("config-file", |options, _, cx| {
@@ -339,7 +337,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     let access_field = toolcrab_ui::settings_page::paste_permission(
         toolcrab_ui::settings_page::PermissionNeed::Paste,
     );
-    let mode = host::read_section_by_key::<ClipboardSettings>(settings, ID)
+    let mode = host::read_section::<ClipboardSettings>(settings, ID)
         .0
         .password_mode();
     let mode_options = password_mode_choices()

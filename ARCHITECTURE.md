@@ -162,6 +162,14 @@ does not know its keys. `set_key` keeps every other key, also keys this version 
 Saves go through `write_atomically` (temp, `sync_all`, rename, directory sync), so no reader
 and no power loss sees a half-written file.
 
+The load is lenient. An invalid `theme` takes its default, an invalid `[features]` entry reads
+as off, and a section read through `host::section` / `read_section` falls back key by key, so
+one bad value never resets the others. Two readers are deliberate exceptions on the safe side:
+`[processes] agent_stop` reads its section whole, so a bad value there means off, and
+`[dictation] send_preview` reads any value that is not a bool as on. The top-level
+`config_version` counts the migration steps applied to the file (section 10). Settings that
+start from defaults carry the current `config_version`.
+
 **The settings registry** (`src/setting.rs`). Every user-facing setting is declared once as a
 `SettingSpec` (key, `Kind`, default, description, label, place, `Protection`, when a change
 applies). Feature crates declare theirs next to their settings struct and hand them over in
@@ -698,7 +706,7 @@ activity. Agents never record and never run text actions (section 5, step 3).
 
 | Kind | macOS | Linux | Windows | Holds |
 | --- | --- | --- | --- | --- |
-| config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml` and a broken config's copy |
+| config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy (`config.toml.broken`) and the copies kept by a migration (`config.toml.v<n>`) |
 | data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/`, `color/`, `dictation/`, `models/` (`models/text/`) |
 | state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json`, `agents-log.jsonl` |
 | cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | nothing yet |
@@ -729,11 +737,29 @@ Invariants:
   start, because a remade folder loses the flag. A failure is one stderr line; the service runs.
 - **Versioned files.** The four JSON stores and `update.json` use `toolcrab_core::VersionedFile`: missing means
   empty; a broken file or another version is moved to `<name>.broken` (`.broken.1`, …, never
-  replaced) and the feature starts empty.
-- **Broken config.** It is copied to `config.toml.broken` (numbered, never replaced) and the
-  defaults are used; if no copy can be made, nothing is saved. A broken feature section falls
-  back to its defaults; `[clipboard]` falls back key by key, so one bad key keeps the app rules.
-  A broken section is logged once, not at every draw.
+  replaced) and the feature starts empty. `VersionedFile` has no migration yet: a store's
+  version is not bumped without a migration path, and the fixture tests fail when it is.
+- **Broken config.** A file that is not TOML or cannot be read is copied to `config.toml.broken`
+  (numbered, never replaced) and the defaults are used; if no copy can be made, nothing is
+  saved. A valid file is never dropped as a whole: a section read through `host::section` /
+  `read_section` falls back key by key (`[processes] agent_stop` reads its section whole, so a
+  bad value means off; `[dictation] send_preview` reads a non-bool as on), and a dropped
+  top-level value keeps a `.broken` copy of the file. A broken section is logged once, not at
+  every draw.
+- **Config migrations.** `config_version` is the number of steps applied to the file; a
+  missing key is 0. The steps live in `config_migrations::STEPS` and run at start, before the
+  settings are read. The old file is copied to `config.toml.v<n>` (numbered, never replaced)
+  before the migrated one is saved; if no copy can be made, nothing is saved. A file of a newer
+  app is left as it is. The copy and the notice happen only when a step altered the content; a
+  file no step alters is stamped with the version and saved once, quietly. An invalid
+  `config_version` is dropped and read as 0. Nothing is written at start (migration, copies,
+  stamp) until this process is the single instance (`settings::finish_start`, after the IPC
+  socket is taken), so a second instance that exits at once leaves `config.toml` alone.
+- **Changing a released setting.** A key is never reused with another meaning. A rename, a
+  removal, or a narrower type, range or choice list of a released key needs one step. Steps are
+  append-only: never deleted or reordered, so an old key is read forever. A step must be
+  idempotent: run on a file it already converted, it changes nothing. Adding a key or widening
+  one needs no step.
 - **Held entries.** An entry held for undo is already gone from `history.json`; its files stay
   until the undo ends, the service stops or, after a crash, the next start removes orphans.
 
@@ -749,6 +775,14 @@ Invariants:
 - **Golden outputs** in `crates/toolcrab/src/snapshots/`: `settings.list`,
   `toolcrab.capabilities`, the MCP tool list and the UI declarations, byte for byte.
   `TOOLCRAB_BLESS=1 cargo test` rewrites them after an intended change.
+- **Released formats.** `snapshots/released/settings_<version>.jsonl` is the frozen registry of
+  each release: `TOOLCRAB_BLESS=1 cargo test -p toolcrab` once after the version bump creates
+  the file of the new version and never rewrites an existing one. A test reads every file
+  and fails for a setting of any release that the registry no longer reads, after the steps.
+  `config_<version>.toml` is a whole config of each release up to 0.1.5 and must still load; a
+  later release adds one when it adds or changes a table-kind setting (no test demands it); the
+  frozen registry file is the one every release needs. The per-store
+  `fixtures/*_v1.json` are files of the stores and must still load without a `.broken` copy.
 - **Ignored tests for the real system** (devices, pasteboard, Homebrew lists, real models):
   `cargo test --workspace -- --ignored`.
 

@@ -126,7 +126,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     use crate::agents::once::{Once, Rule};
     use crate::agents::permission::{UNNAMED, attention_items};
     use crate::attention::{
-        Attention, Item, accessibility_items, config_items, listing, once_items,
+        Attention, Item, accessibility_items, config_items, listing, migrated_items, once_items,
     };
     use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items};
     use toolcrab_homebrew::ui::contract::homebrew_items;
@@ -188,6 +188,9 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     }
     for copy in [None, Some(path)] {
         items.push(json!({ "config": copy.is_some(), "items": row(&config_items(copy)) }));
+    }
+    for copy in [None, Some(std::path::Path::new("/tmp/config.toml.v0"))] {
+        items.push(json!({ "migrated": copy.is_some(), "items": row(&migrated_items(copy)) }));
     }
     let (mut once, now) = (Once::default(), std::time::Instant::now());
     let mut agents = |calls: &[(&'static str, &str)]| {

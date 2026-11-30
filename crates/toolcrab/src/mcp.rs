@@ -254,10 +254,16 @@ fn tool_specs_on(settings: &Settings, capabilities: &Capabilities) -> Vec<Comman
         .collect()
 }
 
-/// The config file, read once at the start; `None` when it cannot be read.
+/// The config file, read once at the start and migrated in memory only; `None` when it cannot
+/// be read.
 fn config() -> Option<Settings> {
     let dirs = toolcrab_platform::app_dirs().ok()?;
-    Settings::load(&dirs.config.join("config.toml")).ok()
+    Settings::load_with(
+        &dirs.config.join("config.toml"),
+        crate::config_migrations::STEPS,
+    )
+    .ok()
+    .map(|loaded| loaded.settings)
 }
 
 /// `(id, name, on)` of every feature that offers agents a command, in the app's order. The

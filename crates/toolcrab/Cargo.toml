@@ -77,3 +77,4 @@ embed-resource.workspace = true
 
 [dev-dependencies]
 toolcrab_core = { workspace = true, features = ["test-support"] }
+toml.workspace = true

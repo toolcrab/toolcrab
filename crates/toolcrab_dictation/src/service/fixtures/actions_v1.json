@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "own": [
+    {
+      "id": "a0b1c",
+      "name": "Переклад",
+      "instruction": "Translate the text into English and keep the tone."
+    },
+    {
+      "id": "a2d3e",
+      "name": "Bullet points",
+      "instruction": "Turn the text into short bullet points."
+    }
+  ],
+  "overrides": [
+    {
+      "id": "clean_up",
+      "instruction": "Fix punctuation and remove filler words; keep the wording."
+    }
+  ]
+}

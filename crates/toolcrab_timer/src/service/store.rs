@@ -82,6 +82,33 @@ mod tests {
         assert!(text.contains("\"version\": 1"), "{text}");
     }
 
+    /// A version bump of this store needs a migration path first.
+    #[test]
+    fn a_file_written_by_a_release_still_loads() {
+        const FIXTURE: &str = include_str!("fixtures/timers_v1.json");
+        let dir = TempDir::new("timer-released");
+        let store = Store::new(dir.path().to_path_buf());
+        std::fs::write(store.path(), FIXTURE).unwrap();
+        let timers = store.load().unwrap();
+        assert_eq!((timers.timers.len(), timers.next_id), (3, 4));
+        assert!(timers.get(1).unwrap().is_running() && timers.get(3).unwrap().is_done());
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "no .broken file"
+        );
+        store.save(&timers).unwrap();
+        assert_eq!(store.load().unwrap(), timers);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                &std::fs::read_to_string(store.path()).unwrap()
+            )
+            .unwrap(),
+            serde_json::from_str::<serde_json::Value>(FIXTURE).unwrap(),
+            "every field of the file is read and written back"
+        );
+    }
+
     #[test]
     fn broken_and_newer_files_are_moved_aside_and_give_no_timers() {
         for content in [

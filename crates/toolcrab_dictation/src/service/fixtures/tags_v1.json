@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "tags": [
+    {
+      "id": "prompt",
+      "name": "Prompt",
+      "created_at": 1795616000000
+    },
+    {
+      "id": "t1a2b",
+      "name": "Зустрічі",
+      "created_at": 1795616100000
+    },
+    {
+      "id": "t3c4d",
+      "name": "Ideas ☕",
+      "created_at": 1795616200000
+    }
+  ]
+}

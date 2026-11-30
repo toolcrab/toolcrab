@@ -297,9 +297,7 @@ impl FeatureUi for DictationFeatureUi {
             groups: {
                 let shared = self.shared.clone();
                 Rc::new(move |settings, capabilities| {
-                    let chosen = settings
-                        .section::<DictationSettings>(ID)
-                        .unwrap_or_default();
+                    let chosen = host::read_section::<DictationSettings>(settings, ID).0;
                     let (others, memory, rewriter) = shared
                         .read_snapshot(|s| {
                             (
@@ -896,8 +894,7 @@ fn page_groups(
     memory: Option<u64>,
     rewriter: RewriterState,
 ) -> Vec<Group> {
-    let section = settings.section::<DictationSettings>(ID);
-    let current = section.as_ref().cloned().unwrap_or_default();
+    let current = host::read_section::<DictationSettings>(settings, ID).0;
     let fallback_options = std::iter::once((
         SharedString::from(AUTO),
         SharedString::from(t!("settings.dictation.fallback_auto")),
@@ -936,10 +933,10 @@ fn page_groups(
     let days_field = Control::words("dictation.audio_days", days_options, |cx| {
         SharedString::from(dictation_settings(cx).audio_days().as_config())
     });
-    let hotkey = match &section {
-        Ok(section) if section.hotkey.trim().is_empty() => t!("settings.hotkeys.none"),
-        Ok(section) => section.hotkey.clone(),
-        Err(_) => t!("settings.dictation.hotkey_invalid"),
+    let hotkey = if current.hotkey.trim().is_empty() {
+        t!("settings.hotkeys.none")
+    } else {
+        current.hotkey.clone()
     };
     let hotkey_field = toolcrab_ui::hotkeys::field(ID, hotkey, current.hotkey.clone());
     // Sending is an Enter after the paste keys: not offered where they are not.

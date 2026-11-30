@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "replacements": [
+    {
+      "heard": "клод код",
+      "written": "Claude Code"
+    },
+    {
+      "heard": "cafe",
+      "written": "café"
+    },
+    {
+      "heard": "um",
+      "written": ""
+    }
+  ],
+  "builtin_off": [
+    "github",
+    "chatgpt"
+  ]
+}

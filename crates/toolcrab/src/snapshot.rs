@@ -18,8 +18,7 @@ pub fn check(name: &str, lines: &[String]) {
         .join(name);
     let actual = lines.join("\n") + "\n";
     if std::env::var_os("TOOLCRAB_BLESS").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, &actual).unwrap();
+        toolcrab_core::write_atomically(&path, actual.as_bytes()).unwrap();
         return;
     }
     let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {

@@ -15,6 +15,7 @@ mod attention;
 mod capture;
 mod claude_bridge;
 mod cli;
+mod config_migrations;
 mod crash;
 mod doctor;
 mod events;
@@ -133,6 +134,7 @@ fn main() {
                 // Nothing is started yet, so a plain exit is clean and gives scripts a status.
                 std::process::exit(code);
             }
+            settings::finish_start(cx);
             start_features(cx);
             events::follow(cx);
             toolcrab_platform::give_back_app_volumes();

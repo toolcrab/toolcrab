@@ -1,6 +1,6 @@
 //! Core building blocks shared by all features: the `Feature` trait, the `Registry` that
 //! starts, stops and dispatches commands to features, the app `Settings` and the `setting`
-//! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file,
+//! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file, the config migrations (`migrate`),
 //! a feature's versioned JSON file (`VersionedFile`), the watcher `lease` of a sampler thread and
 //! the `notice` channel from features to the closed island.
 //! Knows nothing about UI or the OS.
@@ -9,6 +9,7 @@ pub mod choice;
 mod commands;
 mod files;
 pub mod lease;
+mod migrate;
 pub mod notice;
 pub mod setting;
 mod settings;
@@ -20,8 +21,9 @@ pub use commands::{
     AgentLabel, Caller, CallerId, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate,
     LogArgs, Rules, When, validate_args,
 };
-pub use files::{keep_copy, move_aside, write_atomically};
-pub use settings::{Settings, ThemeMode};
+pub use files::{keep_copy, keep_copy_as, move_aside, write_atomically};
+pub use migrate::{Migrated, Step, VERSION_KEY, migrate, rename_key};
+pub use settings::{Loaded, Settings, ThemeMode};
 pub use versioned::VersionedFile;
 
 use anyhow::Result;

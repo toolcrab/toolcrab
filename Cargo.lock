@@ -6945,6 +6945,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "toml 1.2.1+spec-1.1.0",
  "toolcrab_audio",
  "toolcrab_awake",
  "toolcrab_clipboard",
