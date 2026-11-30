@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+Entitlements of the Developer ID signed release (hardened runtime); scripts/bundle.sh uses them
+when TOOLCRAB_SIGN_IDENTITY is set. Only what the hardened runtime would otherwise block:
+  com.apple.security.device.audio-input  the microphone: dictation and the mixer's input level.
+Not needed: the audio taps (Screen & System Audio Recording) and Accessibility are TCC
+permissions without an entitlement; the app only receives Apple Events (the Dock's reopen),
+never sends them; llama.cpp / whisper.cpp are linked in statically and Metal needs no JIT or
+unsigned memory, so library validation and the code-signing rules stay on.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

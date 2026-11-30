@@ -13,7 +13,9 @@
 #
 # Signing: with the "Toolcrab Dev" identity when it exists (see scripts/create-dev-cert.sh),
 # otherwise ad-hoc. macOS remembers privacy permissions per signing identity, so only the
-# first keeps them across rebuilds.
+# first keeps them across rebuilds. With TOOLCRAB_SIGN_IDENTITY set (the release, see
+# packaging/macos/build-zip.sh) it signs with that identity instead, with the hardened runtime,
+# a secure timestamp and packaging/macos/Toolcrab.entitlements.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -75,14 +77,37 @@ for lproj in bundle/lproj/*.lproj; do
     plutil -lint -s "$app/Contents/Resources/$(basename "$lproj")/InfoPlist.strings"
 done
 
-identity="Toolcrab Dev"
-if security find-identity -v -p codesigning | grep -q "\"$identity\""; then
-    sign_with="$identity"
+options=()
+entitlements=()
+if [[ -n "${TOOLCRAB_SIGN_IDENTITY:-}" ]]; then
+    sign_with="$TOOLCRAB_SIGN_IDENTITY"
+    options=(--options runtime --timestamp)
+    entitlements=(--entitlements packaging/macos/Toolcrab.entitlements)
 else
-    echo "warning: no \"$identity\" signing identity; signing ad-hoc, so privacy grants will not survive rebuilds (run scripts/create-dev-cert.sh once)" >&2
-    sign_with="-"
+    identity="Toolcrab Dev"
+    if security find-identity -v -p codesigning | grep -q "\"$identity\""; then
+        sign_with="$identity"
+    else
+        echo "warning: no \"$identity\" signing identity; signing ad-hoc, so privacy grants will not survive rebuilds (run scripts/create-dev-cert.sh once)" >&2
+        sign_with="-"
+    fi
 fi
-codesign --force --sign "$sign_with" --identifier "$bundle_id" "$app"
-codesign --verify --strict "$app"
+# Nested code first, deepest path first (no --deep): every Mach-O file except the main
+# executable, then nested bundles. Today the bundle has none; this keeps a future helper signed.
+nested=$(
+    find "$app/Contents" -type f ! -path "$app/Contents/MacOS/toolcrab" -print0 |
+        while IFS= read -r -d '' file; do
+            if file -b "$file" | grep -q '^Mach-O'; then echo "$file"; fi
+        done
+    find "$app/Contents" -mindepth 1 -type d \
+        \( -name '*.framework' -o -name '*.app' -o -name '*.appex' -o -name '*.xpc' -o -name '*.bundle' \)
+)
+if [[ -n "$nested" ]]; then
+    while IFS= read -r code; do
+        codesign --force --sign "$sign_with" ${options[@]+"${options[@]}"} "$code"
+    done < <(awk -F/ '{ print NF "\t" $0 }' <<<"$nested" | sort -rn | cut -f2-)
+fi
+codesign --force --sign "$sign_with" ${options[@]+"${options[@]}"} ${entitlements[@]+"${entitlements[@]}"} --identifier "$bundle_id" "$app"
+codesign --verify --strict --deep "$app"
 
 echo "Built $app ($bundle_id $version, signed with: $sign_with)"

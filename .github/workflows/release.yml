@@ -1,6 +1,10 @@
-# Builds the installable packages, unsigned: macOS ARM64 (.zip of the .app), Windows x64 and
-# ARM64 (per-user Inno Setup installers), Linux x86_64 and aarch64 (.deb and AppImage). The
-# packaging itself is in packaging/, one script per format that also runs locally.
+# Builds the installable packages: macOS ARM64 (.zip of the .app), Windows x64 and ARM64
+# (per-user Inno Setup installers), Linux x86_64 and aarch64 (.deb and AppImage). The packaging
+# itself is in packaging/, one script per format that also runs locally.
+#
+# The macOS app is Developer ID signed and notarized on every run but a pull request's: those
+# runs use the `signing` environment (main and v* tags only) and its secrets. A pull request
+# builds the app unsigned and never gets the secrets. The Windows and Linux packages are unsigned.
 #
 # A pushed tag v<version> must be on main, match the workspace version and have a section in
 # CHANGELOG.md (checked before any build); its packages and SHA256SUMS go to a draft GitHub Release whose
@@ -74,6 +78,9 @@ jobs:
   macos:
     needs: version
     runs-on: macos-latest
+    environment: ${{ github.event_name != 'pull_request' && 'signing' || '' }}
+    env:
+      SIGN_IDENTITY: "Developer ID Application: Oleksandr Kever (8S7Z2T53LB)"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -85,7 +92,70 @@ jobs:
         with:
           key: release-macos-arm64
 
-      - run: packaging/macos/build-zip.sh
+      # A release must never go out unsigned: an empty secret stops the run.
+      - name: The signing secrets are set
+        if: github.event_name != 'pull_request'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          missing=0
+          for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD MACOS_NOTARY_KEY \
+              MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::the secret $name of the signing environment is empty: the macOS app cannot be signed and notarized"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      # A keychain of this run only, with the Developer ID certificate; and the notary key.
+      - name: Import the signing certificate and the notary key
+        if: github.event_name != 'pull_request'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          p12="$RUNNER_TEMP/certificate.p12"
+          password=$(openssl rand -base64 32)
+          echo "::add-mask::$password"
+          (umask 077; printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$p12")
+          security create-keychain -p "$password" "$keychain"
+          # Locks after 6 hours, longer than any build and notarization.
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # The runner's keychains keep their place after this one; their paths have no spaces.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | xargs)
+          security find-identity -v -p codesigning "$keychain" | grep -qF "\"$SIGN_IDENTITY\"" || {
+            echo "::error::MACOS_CERTIFICATE_P12 does not hold the identity \"$SIGN_IDENTITY\""
+            exit 1
+          }
+          (umask 077; printf '%s\n' "$MACOS_NOTARY_KEY" > "$RUNNER_TEMP/notary_key.p8")
+          chmod 600 "$RUNNER_TEMP/notary_key.p8"
+
+      - name: Build the zip (signed and notarized unless a pull request)
+        env:
+          TOOLCRAB_SIGN_IDENTITY: ${{ github.event_name != 'pull_request' && env.SIGN_IDENTITY || '' }}
+          TOOLCRAB_NOTARIZE: ${{ github.event_name != 'pull_request' && '1' || '0' }}
+          TOOLCRAB_NOTARY_KEY_PATH: ${{ github.event_name != 'pull_request' && format('{0}/notary_key.p8', runner.temp) || '' }}
+          TOOLCRAB_NOTARY_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.MACOS_NOTARY_KEY_ID || '' }}
+          TOOLCRAB_NOTARY_ISSUER_ID: ${{ github.event_name != 'pull_request' && secrets.MACOS_NOTARY_ISSUER_ID || '' }}
+        run: packaging/macos/build-zip.sh
+
+      - name: Remove the keychain and the key files
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2> /dev/null || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary_key.p8"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

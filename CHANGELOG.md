@@ -26,6 +26,14 @@ pre-release.
   that fit in the link; when some do not, the page asks you to paste the copied lines. Nothing
   is sent until you submit the page.
 
+### Changed
+
+- The macOS app is signed with a Developer ID and notarized by Apple: it opens with a normal
+  double click, without Open Anyway. Because its signature changes, macOS asks once more for
+  the privacy permissions (Accessibility, Microphone, Screen & System Audio Recording, Login
+  Items) after an update from 0.1.2 or earlier; Settings → General → Permissions shows what is
+  missing.
+
 ## [0.1.2] - 2026-11-29
 
 ### Added
