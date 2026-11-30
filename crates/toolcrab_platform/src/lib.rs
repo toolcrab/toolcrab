@@ -14,6 +14,7 @@ pub const APP_ID: &str = if cfg!(debug_assertions) {
     "org.toolcrab.Toolcrab"
 };
 
+mod app_bundle;
 mod app_group;
 mod app_id;
 mod audio;
@@ -39,6 +40,9 @@ pub mod tray_mark;
 mod unix;
 pub mod windows;
 
+pub use app_bundle::{
+    RunningBundle, bundle_of, bundle_running_at, move_to_trash, read_only_volume, running_bundle,
+};
 pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
 pub use audio::{

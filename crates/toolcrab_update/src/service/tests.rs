@@ -7,7 +7,9 @@ use sha2::{Digest, Sha256};
 use toolcrab_fetch::{Response, TextResponse};
 
 use super::*;
-use crate::install::Os;
+use crate::bundle::tests::FakeTools;
+use crate::bundle::{APP_NAME, Tools};
+use crate::install::{BundleFacts, Os};
 
 const NOW: u64 = 1_800_000_000;
 const HOUR: u64 = 3600;
@@ -233,6 +235,7 @@ struct World {
     published_at_spawn: Mutex<Vec<usize>>,
     /// Timeouts `wait` still gives before it reports the end.
     timeouts: AtomicUsize,
+    tools: FakeTools,
 }
 
 impl World {
@@ -282,6 +285,10 @@ impl System for FakeSystem {
         !lock(&self.0.not_writable).contains(dir)
     }
 
+    fn tools(&self) -> &dyn Tools {
+        &self.0.tools
+    }
+
     fn spawn_detached(&self, program: &Path, args: &[OsString]) -> Result<(), String> {
         let published = lock(&self.0.history).len();
         lock(&self.0.published_at_spawn).push(published);
@@ -321,6 +328,7 @@ fn facts(os: Os, exe: &str) -> ProgramFacts {
         exe: PathBuf::from(exe),
         appimage: None,
         uninstaller_beside_exe: false,
+        bundle: None,
     }
 }
 
@@ -349,6 +357,7 @@ struct Rig {
     facts: ProgramFacts,
     running: Version,
     settings: Settings,
+    arch: Arch,
 }
 
 impl Rig {
@@ -368,6 +377,7 @@ impl Rig {
             history: history.clone(),
             published_at_spawn: Mutex::new(Vec::new()),
             timeouts: AtomicUsize::new(0),
+            tools: FakeTools::release("1.1.0"),
         });
         let changes = Arc::new(AtomicUsize::new(0));
         let (counter, seen) = (changes.clone(), history.clone());
@@ -402,7 +412,30 @@ impl Rig {
             facts,
             running: v("1.0.0"),
             settings: SETTINGS,
+            arch: Arch::X64,
         }
+    }
+
+    /// A signed app at `<dir>/Applications/Toolcrab.app` that may update in place, whose
+    /// tools answer as `tools`.
+    fn mac_app(tools: FakeTools) -> Self {
+        let mut rig = Rig::new(facts(Os::MacOs, ""));
+        let app = rig.mac_app_path();
+        rig.facts.exe = app.join("Contents").join("MacOS").join("toolcrab");
+        rig.facts.bundle = Some(BundleFacts {
+            translocated: false,
+            read_only_volume: false,
+            folder_writable: true,
+            signed_by_us: true,
+        });
+        rig.arch = Arch::Arm64;
+        write_app(&app, "old");
+        Arc::get_mut(&mut rig.world).unwrap().tools = tools;
+        rig
+    }
+
+    fn mac_app_path(&self) -> PathBuf {
+        self.dir.0.join("Applications").join(APP_NAME)
     }
 
     /// An AppImage at `<dir>/apps/Toolcrab.AppImage` holding `old`, known by its identity.
@@ -434,7 +467,7 @@ impl Rig {
         let config = Config {
             facts: self.facts.clone(),
             running: self.running.clone(),
-            arch: Arch::X64,
+            arch: self.arch,
             source: Source {
                 api_base: "https://api.test/".into(),
                 repo: "toolcrab/toolcrab",
@@ -470,7 +503,7 @@ impl Rig {
     fn serve(&self, tag: &str, file: &[u8], size: Option<u64>) {
         let version = v(tag);
         let install = install::kind(&self.facts);
-        let name = install::asset_name(&install, &version, Arch::X64).unwrap();
+        let name = install::asset_name(&install, &version, self.arch).unwrap();
         let size = size.unwrap_or(file.len() as u64);
         self.net.list([ok(list(&[release(
             tag,
@@ -484,7 +517,7 @@ impl Rig {
         let install = install::kind(&self.facts);
         url(
             tag,
-            &install::asset_name(&install, &v(tag), Arch::X64).unwrap(),
+            &install::asset_name(&install, &v(tag), self.arch).unwrap(),
         )
     }
 }
@@ -1790,6 +1823,9 @@ impl System for RealishSystem {
     fn writable(&self, dir: &Path) -> bool {
         self.0.writable(dir)
     }
+    fn tools(&self) -> &dyn Tools {
+        self.0.tools()
+    }
     fn spawn_detached(&self, program: &Path, args: &[OsString]) -> Result<(), String> {
         self.0.spawn_detached(program, args)
     }
@@ -1897,7 +1933,15 @@ fn the_outcome_line_names_the_versions_install_and_failure() {
         automatic: false,
     };
     assert_eq!(
-        outcome_line(&checked(Some(v("0.1.3"))), &running, &Install::MacApp, None),
+        outcome_line(
+            &checked(Some(v("0.1.3"))),
+            &running,
+            &Install::MacApp(MacApp {
+                bundle: "/Applications/Toolcrab.app".into(),
+                in_place: true,
+            }),
+            None
+        ),
         "update: checked, running 0.1.2, latest 0.1.3, mac app"
     );
     assert_eq!(
@@ -1922,4 +1966,297 @@ fn the_outcome_line_names_the_versions_install_and_failure() {
     );
     let checked_image = outcome_line(&checked(None), &running, &image, None);
     assert!(checked_image.ends_with(", appimage") && !checked_image.contains("alice"));
+}
+
+/// An app bundle at `app` whose executable holds `mark`.
+fn write_app(app: &Path, mark: &str) {
+    let macos = app.join("Contents").join("MacOS");
+    fs::create_dir_all(&macos).unwrap();
+    fs::write(macos.join("toolcrab"), mark).unwrap();
+}
+
+/// The mark of the app bundle at `app`; `None` when there is none.
+fn app_mark(app: &Path) -> Option<String> {
+    fs::read_to_string(app.join("Contents").join("MacOS").join("toolcrab")).ok()
+}
+
+fn mac_stage() -> String {
+    prepared_name("Toolcrab-1.1.0-macos-arm64")
+}
+
+/// A Mac rig whose tools answer as `tools`, with v1.1.0 offered and its download asked for.
+fn mac_downloaded(tools: FakeTools) -> (Rig, Core) {
+    let rig = Rig::mac_app(tools);
+    rig.serve("v1.1.0", b"zip bytes", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.status().page_only, None);
+    core.request(Request::Install);
+    (rig, core)
+}
+
+#[test]
+fn a_mac_app_unpacks_and_checks_the_new_app_beside_the_old_one_before_the_restart() {
+    let (rig, _core) = mac_downloaded(FakeTools::release("1.1.0"));
+    assert_eq!(rig.state(), ready("1.1.0"));
+    let folder = rig.dir.0.join("Applications");
+    assert_eq!(entries(&folder), [mac_stage(), APP_NAME.to_string()]);
+    assert_eq!(
+        app_mark(&folder.join(mac_stage()).join(APP_NAME)).as_deref(),
+        Some("new")
+    );
+    assert_eq!(
+        app_mark(&rig.mac_app_path()).as_deref(),
+        Some("old"),
+        "not touched yet"
+    );
+    assert!(
+        entries(&rig.world.updates).is_empty(),
+        "the zip is gone once unpacked"
+    );
+    let tools = &rig.world.tools;
+    assert_eq!(
+        tools.programs(),
+        [
+            bundle::DITTO,
+            bundle::XATTR,
+            bundle::PLUTIL,
+            bundle::PLUTIL,
+            bundle::CODESIGN,
+            bundle::SPCTL
+        ]
+    );
+    assert!(rig.world.spawned().is_empty());
+}
+
+#[test]
+fn the_restart_swaps_the_mac_app_and_opens_the_new_one() {
+    let (mut rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    core.request(Request::Restart);
+    assert_eq!(
+        rig.state(),
+        State::Installing {
+            version: v("1.1.0")
+        }
+    );
+    let target = rig.mac_app_path();
+    let folder = target.parent().unwrap();
+    assert_eq!(app_mark(&target).as_deref(), Some("new"));
+    let old = prepared_name("old");
+    assert_eq!(entries(folder), [old.clone(), APP_NAME.to_string()]);
+    assert_eq!(
+        app_mark(&folder.join(&old)).as_deref(),
+        Some("old"),
+        "kept while it runs"
+    );
+    let checks = rig.world.tools.programs();
+    assert_eq!(
+        checks[checks.len() - 4..],
+        [
+            bundle::PLUTIL,
+            bundle::PLUTIL,
+            bundle::CODESIGN,
+            bundle::SPCTL
+        ],
+        "checked again just before the swap"
+    );
+    let spawned = rig.world.spawned();
+    assert_eq!(spawned.len(), 1);
+    assert_eq!(spawned[0].0, PathBuf::from("/usr/bin/open"));
+    assert_eq!(
+        spawned[0].1,
+        [
+            OsString::from("-n"),
+            target.clone().into_os_string(),
+            OsString::from("--args"),
+            OsString::from(AFTER_UPDATE_ARG)
+        ]
+    );
+    assert_eq!(
+        spawned[0].2.as_deref(),
+        Some("1.1.0"),
+        "pending saved first"
+    );
+
+    // The new version starts: the update took and the old app goes.
+    drop(core);
+    rig.running = v("1.1.0");
+    let _core = rig.core();
+    assert_eq!(
+        rig.state(),
+        State::Updated {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(entries(folder), [APP_NAME.to_string()]);
+    assert_eq!(app_mark(&target).as_deref(), Some("new"));
+}
+
+/// The download of v1.1.0 failed with `failure`: the installed app is untouched and nothing is
+/// left beside it or in the cache.
+fn assert_mac_download_failed(tools: FakeTools, failure: Failure) {
+    let (rig, _core) = mac_downloaded(tools);
+    assert_eq!(
+        rig.state(),
+        State::DownloadFailed {
+            version: v("1.1.0")
+        },
+        "{failure:?}"
+    );
+    assert_eq!(rig.status().error, Some(failure));
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("old"));
+    assert_eq!(entries(&rig.dir.0.join("Applications")), [APP_NAME]);
+    assert!(entries(&rig.world.updates).is_empty());
+    assert!(rig.world.spawned().is_empty());
+}
+
+#[test]
+fn a_new_mac_app_that_fails_a_check_is_removed_and_the_old_one_stays() {
+    let release = || FakeTools::release("1.1.0");
+    let cases = [
+        (
+            "signature",
+            FakeTools {
+                codesign_ok: false,
+                ..release()
+            },
+        ),
+        (
+            "another bundle id",
+            FakeTools {
+                bundle_id: Some("com.other.App".into()),
+                ..release()
+            },
+        ),
+        (
+            "an older version",
+            FakeTools {
+                version: Some("1.0.0".into()),
+                ..release()
+            },
+        ),
+        (
+            "a newer version",
+            FakeTools {
+                version: Some("1.2.0".into()),
+                ..release()
+            },
+        ),
+        (
+            "gatekeeper",
+            FakeTools {
+                spctl_ok: false,
+                ..release()
+            },
+        ),
+        (
+            "no app in the zip",
+            FakeTools {
+                unpacks_app: false,
+                ..release()
+            },
+        ),
+    ];
+    for (_why, tools) in cases {
+        assert_mac_download_failed(tools, Failure::Unverified);
+    }
+}
+
+#[test]
+fn a_zip_ditto_cannot_unpack_is_a_disk_failure() {
+    assert_mac_download_failed(
+        FakeTools {
+            ditto_ok: false,
+            ..FakeTools::release("1.1.0")
+        },
+        Failure::Disk,
+    );
+}
+
+#[test]
+fn a_damaged_mac_download_never_reaches_the_tools() {
+    let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+    rig.serve("v1.1.0", b"zip bytes", None);
+    lock(&rig.net.files).insert(rig.asset_url("v1.1.0"), b"zip bytez".to_vec());
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    core.request(Request::Install);
+    assert_eq!(rig.status().error, Some(Failure::Damaged));
+    assert!(rig.world.tools.programs().is_empty());
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("old"));
+}
+
+/// The restart failed with `failure`: nothing started, the old app in place, nothing beside it.
+fn assert_mac_restart_failed(rig: &Rig, failure: Failure) {
+    assert_eq!(
+        rig.state(),
+        State::InstallFailed {
+            version: v("1.1.0")
+        }
+    );
+    assert_eq!(rig.status().error, Some(failure));
+    assert_eq!(rig.world.saved().pending, None);
+    assert!(rig.world.spawned().is_empty());
+}
+
+#[test]
+fn a_new_mac_app_changed_before_the_restart_is_not_swapped_in() {
+    let (rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    let staged = rig
+        .dir
+        .0
+        .join("Applications")
+        .join(mac_stage())
+        .join(APP_NAME);
+    fs::remove_dir_all(&staged).unwrap();
+    core.request(Request::Restart);
+    assert_mac_restart_failed(&rig, Failure::Unverified);
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("old"));
+    assert_eq!(entries(&rig.dir.0.join("Applications")), [APP_NAME]);
+}
+
+#[test]
+fn an_installed_mac_app_that_cannot_be_moved_aside_is_not_replaced() {
+    let (rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    fs::remove_dir_all(rig.mac_app_path()).unwrap();
+    core.request(Request::Restart);
+    assert_mac_restart_failed(&rig, Failure::NotReplaced);
+    assert!(
+        entries(&rig.dir.0.join("Applications")).is_empty(),
+        "the new app went with its folder"
+    );
+}
+
+#[test]
+fn a_swapped_mac_app_that_cannot_be_opened_is_install_failed_but_stays_new() {
+    let (rig, mut core) = mac_downloaded(FakeTools::release("1.1.0"));
+    rig.world.spawn_fails.store(true, Ordering::SeqCst);
+    core.request(Request::Restart);
+    assert_eq!(rig.status().error, Some(Failure::StartFailed));
+    assert_eq!(app_mark(&rig.mac_app_path()).as_deref(), Some("new"));
+}
+
+#[test]
+fn a_mac_app_that_cannot_update_in_place_only_opens_the_page() {
+    let mut rig = Rig::mac_app(FakeTools::release("1.1.0"));
+    rig.facts.bundle = Some(BundleFacts::default());
+    rig.serve("v1.1.0", b"zip bytes", None);
+    let mut core = rig.core();
+    core.request(Request::CheckNow);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert_eq!(rig.status().page_only, Some(PageReason::AppLocation));
+    core.request(Request::Install);
+    assert_eq!(rig.state(), available("1.1.0"));
+    assert!(rig.world.tools.programs().is_empty());
+}
+
+#[test]
+fn a_leftover_from_an_interrupted_mac_update_is_removed_at_the_start() {
+    let rig = Rig::mac_app(FakeTools::release("1.1.0"));
+    let folder = rig.dir.0.join("Applications");
+    write_app(&folder.join(prepared_name("old")), "older");
+    write_app(&folder.join(mac_stage()).join(APP_NAME), "half");
+    fs::write(folder.join("Other.txt"), "keep").unwrap();
+    let _core = rig.core();
+    assert_eq!(entries(&folder), ["Other.txt", APP_NAME]);
 }

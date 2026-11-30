@@ -139,6 +139,7 @@ fn an_update_toolcrab_cannot_install_opens_the_page_and_says_why() {
         PageReason::NoAsset,
         PageReason::NoSums,
         PageReason::NotWritable,
+        PageReason::AppLocation,
     ] {
         let mut available = status(State::Available {
             version: v("0.2.0"),
@@ -161,12 +162,13 @@ fn an_update_toolcrab_cannot_install_opens_the_page_and_says_why() {
         PageReason::NoAsset,
         PageReason::NoSums,
         PageReason::NotWritable,
+        PageReason::AppLocation,
     ]
     .map(page_key)
     .to_vec();
     let mut unique = keys.clone();
     unique.dedup();
-    assert_eq!(unique.len(), 4, "each reason has its own sentence");
+    assert_eq!(unique.len(), 5, "each reason has its own sentence");
 }
 
 #[test]
@@ -257,6 +259,8 @@ fn a_failure_reads_as_its_own_sentence_only_in_a_failed_state() {
         Failure::Disk,
         Failure::FileChanged,
         Failure::StartFailed,
+        Failure::Unverified,
+        Failure::NotReplaced,
     ];
     let mut sentences = Vec::new();
     for failure in failures {
@@ -467,6 +471,8 @@ fn every_update_text_reads_in_every_language() {
             Failure::Disk,
             Failure::FileChanged,
             Failure::StartFailed,
+            Failure::Unverified,
+            Failure::NotReplaced,
         ]
         .map(failure_key),
     );
@@ -476,6 +482,7 @@ fn every_update_text_reads_in_every_language() {
             PageReason::NoAsset,
             PageReason::NoSums,
             PageReason::NotWritable,
+            PageReason::AppLocation,
         ]
         .map(page_key),
     );

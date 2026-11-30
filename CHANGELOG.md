@@ -7,6 +7,37 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-11-30
+
+### Added
+
+- The macOS app updates itself: Restart to update downloads the zip, checks it against
+  `SHA256SUMS`, unpacks it beside the installed app and checks the new app (bundle id, version,
+  Developer ID signature of our team, notarisation) before it swaps the two and starts the new
+  one. A failed check or swap leaves the installed app as it is. A copy that cannot be replaced
+  (run from Downloads, a disk image or a folder you cannot write) still opens the download page.
+- macOS: the normal way in is to drag Toolcrab to Applications in the `.dmg` window. A copy
+  started outside Applications (from the disk image or Downloads) asks once "Move Toolcrab to
+  Applications?". Move copies it to `/Applications` (or `~/Applications` when that one cannot
+  be written), checks the copy's signature, starts it and puts the original from Downloads in
+  the Trash; a disk image is left alone. An older Toolcrab there is replaced unless it runs;
+  another app of the same name is never overwritten. Not now is remembered for that copy
+  (`[update] move_declined`).
+
+### Changed
+
+- macOS comes as a disk image, `Toolcrab-<version>-macos-arm64.dmg`: open it and drag
+  Toolcrab to Applications. The image is signed and notarized like the app. The `.zip` stays
+  in the release for the in-app update. The project page links the disk image.
+
+### Fixed
+
+- The project page is published again after a release (the run on the release tag was refused
+  by the page's deploy rules; it now restarts itself on main).
+- macOS: `toolcrab mcp` no longer puts a bouncing Toolcrab icon in the Dock. Every MCP server
+  an agent started (Claude Desktop starts two) showed one for as long as it ran; it read the
+  screen when it listed the tools.
+
 ## [0.1.3] - 2026-11-30
 
 ### Added

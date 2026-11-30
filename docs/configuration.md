@@ -144,6 +144,7 @@ check = true                   # look for a new version now and then (GitHub's r
 check_every_hours = 24         # 1 to 168
 automatic = false              # download and prepare a new version without asking; the
                                # restart is still asked
+move_declined = ""             # macOS: the copy whose "Move to Applications?" got Not now
 
 [dictation]
 hotkey = "ctrl+opt+cmd+d"      # starts and stops a dictation; none by default

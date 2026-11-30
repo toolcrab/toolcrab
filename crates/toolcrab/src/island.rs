@@ -34,14 +34,23 @@ fn capture_hidden(mode: CaptureMode, drawn: Option<&str>) -> bool {
     mode.hides(capture::shows_clipboard(drawn))
 }
 
-/// `toolcrab_island::closed_shape_is_strip` on the primary screen now. Main thread only. In a
-/// test build always true, so a test never depends on the machine's screen.
+/// `toolcrab_island::closed_shape_is_strip` on the primary screen now; false outside the app
+/// (`crate::app_runs`), which reads no screen. Main thread only. In a test build always true,
+/// so a test never depends on the machine's screen.
 pub fn closed_shape_is_strip() -> bool {
     #[cfg(test)]
     return true;
     #[cfg(not(test))]
-    toolcrab_platform::top_of_screen()
-        .is_some_and(|top| toolcrab_island::closed_shape_is_strip(&top))
+    strip_on_screen(crate::app_runs(), toolcrab_platform::top_of_screen)
+}
+
+/// Whether the closed island is a strip on the screen `top` reads; `top` is read only when
+/// `app_runs`.
+fn strip_on_screen(
+    app_runs: bool,
+    top: impl FnOnce() -> Option<toolcrab_platform::TopOfScreen>,
+) -> bool {
+    app_runs && top().is_some_and(|top| toolcrab_island::closed_shape_is_strip(&top))
 }
 
 /// The `[island]` section, or its defaults when it is broken.
@@ -321,6 +330,34 @@ pub fn apply_hover_modifier(cx: &mut App) {
 mod tests {
     use super::*;
     use toolcrab_core::Settings;
+
+    #[test]
+    fn only_the_app_reads_the_screen_for_the_strip() {
+        use toolcrab_platform::{NotchSize, ScreenRect, TopOfScreen};
+        let top = |notch: Option<NotchSize>, over_foreign_content| TopOfScreen {
+            screen: ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1440.0,
+                height: 900.0,
+            },
+            menu_bar_height: 24.0,
+            notch,
+            centre_x: None,
+            over_foreign_content,
+        };
+        let notch = Some(NotchSize {
+            width: 180.0,
+            height: 32.0,
+        });
+        // The CLI and `toolcrab mcp` (the test process is not the app either).
+        assert!(!crate::app_runs());
+        assert!(!strip_on_screen(false, || panic!("read the screen")));
+        assert!(strip_on_screen(true, || Some(top(None, true))));
+        assert!(!strip_on_screen(true, || Some(top(None, false))));
+        assert!(!strip_on_screen(true, || Some(top(notch, true))));
+        assert!(!strip_on_screen(true, || None));
+    }
 
     #[test]
     fn the_island_is_on_by_default_and_the_config_wins() {

@@ -112,6 +112,7 @@
   "down.win_req": "Instalador · se actualiza solo cuando lo confirmas",
   "down.linux_req": "X11 o XWayland",
   "down.zip": "App en ZIP",
+  "down.dmg": "Imagen de disco (DMG)",
   "down.installer": "Instalador",
   "down.deb": "Paquete Debian / Ubuntu",
   "down.appimage": "AppImage, se actualiza solo",

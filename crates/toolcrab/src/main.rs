@@ -24,6 +24,7 @@ mod language;
 mod login_item;
 mod main_window;
 mod mcp;
+mod move_app;
 mod panel_commands;
 mod permissions;
 mod poll;
@@ -54,6 +55,15 @@ use features::{Features, all_features, set_feature_enabled, start_features, togg
 
 pub use toolcrab_platform::APP_ID;
 
+/// Set once GPUI runs; the CLI and `toolcrab mcp` never set it.
+static APP_RUNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process is the app, not the CLI or `toolcrab mcp`. Only the app may ask the
+/// window server: on macOS the first question checks the process in as a Dock app.
+pub fn app_runs() -> bool {
+    APP_RUNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn main() {
     crash::install_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,6 +88,7 @@ fn main() {
         // Closing the main window leaves the app running with its tray icon and island.
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
+            APP_RUNS.store(true, std::sync::atomic::Ordering::Relaxed);
             toolcrab_ui::i18n::init();
             gpui_component::init(cx);
             // After gpui-component, so the features' key bindings win over the search field's.
@@ -129,6 +140,7 @@ fn main() {
             app_log::log_session(cx);
             if start != cli::Start::Background {
                 main_window::raise_or_open(cx);
+                move_app::offer_at_start(cx);
             }
         });
 }

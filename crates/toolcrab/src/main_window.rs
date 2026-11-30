@@ -317,6 +317,33 @@ pub fn show_error(message: &str, detail: &str, cx: &mut App) {
     log::error!("{message}: {detail}");
 }
 
+/// Asks `message` on the main window with `answers` (the first is the default button);
+/// `on_answer` gets the chosen index. False when the window is closed, so nothing was asked.
+pub fn ask(
+    level: PromptLevel,
+    message: &str,
+    detail: &str,
+    answers: &[&str],
+    cx: &mut App,
+    on_answer: impl FnOnce(usize, &mut App) + 'static,
+) -> bool {
+    let Some(OpenWindow(window, _)) = cx.try_global::<OpenWindow>().cloned() else {
+        return false;
+    };
+    let Ok(answer) = window.update(cx, |_, window, cx| {
+        window.prompt(level, message, Some(detail), answers, cx)
+    }) else {
+        return false;
+    };
+    cx.spawn(async move |cx| {
+        if let Ok(index) = answer.await {
+            cx.update(|cx| on_answer(index, cx));
+        }
+    })
+    .detach();
+    true
+}
+
 /// The window title in the current language; Tools mode is the app's name.
 fn title(mode: Mode) -> String {
     match mode {

@@ -285,7 +285,7 @@ pub(crate) fn install_word(install: &Install) -> &'static str {
         Install::WindowsInstaller => "Windows installer",
         Install::AppImage(_) => "AppImage",
         Install::Deb => "deb package",
-        Install::MacApp => "app bundle",
+        Install::MacApp(_) => "app bundle",
         Install::Unmanaged => "development or source build",
     }
 }

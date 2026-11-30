@@ -552,7 +552,7 @@ footer a{color:var(--muted)}
         <h3>macOS</h3>
         <p>{{down.mac_req}}</p>
         <ul>
-          <li><a data-pkg="mac-arm64" href="{{@url.mac-arm64}}"><span><b>{{down.zip}}<em>Apple silicon</em></b><small>{{@file.mac-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="mac-arm64" href="{{@url.mac-arm64}}"><span><b>{{@label.mac-arm64}}<em>Apple silicon</em></b><small>{{@file.mac-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
         </ul>
         <p class="ok">{{down.mac_signed}}</p>
       </div>
@@ -560,18 +560,18 @@ footer a{color:var(--muted)}
         <h3>Windows</h3>
         <p>{{down.win_req}}</p>
         <ul>
-          <li><a data-pkg="win-x64" href="{{@url.win-x64}}"><span><b>{{down.installer}}<em>x64</em></b><small>{{@file.win-x64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
-          <li><a data-pkg="win-arm64" href="{{@url.win-arm64}}"><span><b>{{down.installer}}<em>ARM64</em></b><small>{{@file.win-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="win-x64" href="{{@url.win-x64}}"><span><b>{{@label.win-x64}}<em>x64</em></b><small>{{@file.win-x64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="win-arm64" href="{{@url.win-arm64}}"><span><b>{{@label.win-arm64}}<em>ARM64</em></b><small>{{@file.win-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
         </ul>
       </div>
       <div class="os">
         <h3>Linux</h3>
         <p>{{down.linux_req}}</p>
         <ul>
-          <li><a data-pkg="deb-amd64" href="{{@url.deb-amd64}}"><span><b>{{down.deb}}<em>x86_64</em></b><small>{{@file.deb-amd64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
-          <li><a data-pkg="deb-arm64" href="{{@url.deb-arm64}}"><span><b>{{down.deb}}<em>aarch64</em></b><small>{{@file.deb-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
-          <li><a data-pkg="appimage-x86_64" href="{{@url.appimage-x86_64}}"><span><b>{{down.appimage}}<em>x86_64</em></b><small>{{@file.appimage-x86_64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
-          <li><a data-pkg="appimage-aarch64" href="{{@url.appimage-aarch64}}"><span><b>{{down.appimage}}<em>aarch64</em></b><small>{{@file.appimage-aarch64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="deb-amd64" href="{{@url.deb-amd64}}"><span><b>{{@label.deb-amd64}}<em>x86_64</em></b><small>{{@file.deb-amd64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="deb-arm64" href="{{@url.deb-arm64}}"><span><b>{{@label.deb-arm64}}<em>aarch64</em></b><small>{{@file.deb-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="appimage-x86_64" href="{{@url.appimage-x86_64}}"><span><b>{{@label.appimage-x86_64}}<em>x86_64</em></b><small>{{@file.appimage-x86_64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="appimage-aarch64" href="{{@url.appimage-aarch64}}"><span><b>{{@label.appimage-aarch64}}<em>aarch64</em></b><small>{{@file.appimage-aarch64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
         </ul>
       </div>
     </div>

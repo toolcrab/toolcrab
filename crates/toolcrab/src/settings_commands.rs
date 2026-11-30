@@ -58,6 +58,7 @@ pub fn all(features: &[FeatureInfo]) -> Vec<SettingSpec> {
     specs.push(crate::tray::setting());
     specs.push(crate::login_item::setting());
     specs.extend(crate::update::settings());
+    specs.push(crate::move_app::setting());
     specs.push(crate::quick::setting(crate::quick::Place::Popover));
     specs.push(crate::popover::setting());
     specs.extend(toolcrab_island::settings(&crate::popover::section_ids()));
@@ -1092,7 +1093,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 12] = [
+    const NO_SETTINGS_CONTROL: [&str; 13] = [
         "agents.permissions",
         "general.tab_order",
         "popover.section",
@@ -1105,14 +1106,19 @@ pub(crate) mod tests {
         "processes.view",
         "processes.sort",
         "audio.device_controls_open",
+        "update.move_declined",
     ];
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 12] = [
+        let sections: [(&str, &[&str]); 13] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
+            ),
+            (
+                crate::update::SECTION,
+                field_names::<crate::move_app::MoveSettings>(),
             ),
             (
                 "clipboard",
@@ -1711,6 +1717,7 @@ pub(crate) mod tests {
             "update.check",
             "update.check_every_hours",
             "update.automatic",
+            "update.move_declined",
         ];
         assert_eq!(of(Protection::UserOnly), user_only.map(String::from).into());
     }

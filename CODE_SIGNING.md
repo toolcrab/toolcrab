@@ -10,7 +10,8 @@ Apple. Release 0.1.2 and earlier are ad-hoc signed and not notarised.
 
 | Platform | File | Signature | What you see the first time |
 | --- | --- | --- | --- |
-| macOS | `.zip` with the app | Developer ID Application: Oleksandr Kever (8S7Z2T53LB), hardened runtime, notarised, ticket stapled | Nothing: the app opens with a double click. |
+| macOS | `.dmg` disk image with the app (from 0.1.4) | The image and the app inside: Developer ID Application: Oleksandr Kever (8S7Z2T53LB), notarised, ticket stapled; the app with the hardened runtime | Nothing: the image and the app open with a double click. |
+| macOS | `.zip` with the app (what the in-app update downloads) | The app: as in the `.dmg` | Nothing. |
 | Windows | Installer `.exe` | None | SmartScreen warns about an unknown publisher. Choose More info, then Run anyway. |
 | Linux | `.deb`, AppImage | None | Nothing. |
 
@@ -24,6 +25,9 @@ What protects the release files today:
 - `v*` tags cannot be moved or deleted.
 - `main` takes changes only through a pull request with green checks.
 - The in-app update checks the downloaded file against `SHA256SUMS` before it installs it.
+  On macOS it updates from the `.zip`, not the `.dmg`, and also checks that the new app has our
+  bundle id, the offered version, a valid Developer ID signature of team 8S7Z2T53LB and
+  Gatekeeper's approval as notarised.
 
 ## macOS signing
 
@@ -31,11 +35,20 @@ The Developer ID certificate and the App Store Connect API key used for notarisa
 only as GitHub Actions secrets of the repository. The release workflow's macOS job reads them
 only when it runs in the repository's `signing` environment, which only `main` and `v*` tags can
 use. It imports them into a keychain of that run, which it deletes at the end. Pull requests
-build the app unsigned and never read the secrets.
-`packaging/macos/build-zip.sh` signs (through `scripts/bundle.sh`), notarises and staples; the
+build the app and the disk image unsigned and never read the secrets.
+`packaging/macos/build.sh` signs the app (through `scripts/bundle.sh`), notarises and staples
+it, packs it into the `.zip` and the `.dmg`, then signs, notarises and staples the `.dmg`; the
 app's only entitlement is the microphone (`packaging/macos/Toolcrab.entitlements`).
 
-To check a downloaded app, unzip it and run:
+To check a downloaded disk image:
+
+```sh
+codesign -dv --verbose=2 Toolcrab-*.dmg    # Authority=Developer ID Application: Oleksandr Kever (8S7Z2T53LB)
+spctl -a -t open --context context:primary-signature -vv Toolcrab-*.dmg   # accepted, source=Notarized Developer ID
+xcrun stapler validate Toolcrab-*.dmg      # The validate action worked!
+```
+
+To check the app, open the image (or unzip the `.zip`) and run:
 
 ```sh
 codesign -dv --verbose=2 Toolcrab.app      # Authority=Developer ID Application: Oleksandr Kever (8S7Z2T53LB)

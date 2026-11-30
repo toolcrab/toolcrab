@@ -82,6 +82,7 @@ toolcrab update status                             # state, offered version, dow
 toolcrab update check                              # look for a new version now
 toolcrab update install                            # download it (or skip, later, cancel)
 toolcrab update restart                            # quit and start the downloaded version
+                                                   # (macOS: swaps the app bundle in place)
 ```
 
 ### Settings from the CLI

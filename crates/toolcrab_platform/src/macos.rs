@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod about;
+pub(crate) mod app_bundle;
 mod audio;
 mod awake;
 mod backup;

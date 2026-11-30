@@ -112,6 +112,7 @@
   "down.win_req": "Yükleyici · onayınızdan sonra kendini günceller",
   "down.linux_req": "X11 veya XWayland",
   "down.zip": "ZIP içinde uygulama",
+  "down.dmg": "Disk görüntüsü (DMG)",
   "down.installer": "Yükleyici",
   "down.deb": "Debian / Ubuntu paketi",
   "down.appimage": "AppImage, kendini günceller",
