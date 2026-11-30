@@ -54,6 +54,9 @@ pub struct Detection {
     pub program: Option<Found>,
     /// The config file, overrides applied; it may not exist. `None` without a home folder.
     pub config: Option<PathBuf>,
+    /// The ChatGPT desktop app is installed and shares this agent's config (Codex on macOS),
+    /// so one Connect covers both.
+    pub chatgpt_app: bool,
 }
 
 /// Every agent of `AGENTS`, in its order. Blocking: it checks files and may wait up to
@@ -99,6 +102,7 @@ pub fn detect(os: Os, system: &dyn System) -> Vec<Detection> {
             },
             program,
             config: agent.config_file(os, system),
+            chatgpt_app: agent.id == AgentId::Codex && chatgpt_installed(os, system),
         })
         .collect()
 }
@@ -202,6 +206,14 @@ fn chatgpt_codex(os: Os, system: &dyn System) -> Option<Found> {
             path,
             source: Source::AppBundle,
         })
+}
+
+/// The ChatGPT app in `/Applications` or `~/Applications` (macOS only).
+fn chatgpt_installed(os: Os, system: &dyn System) -> bool {
+    os == Os::Mac
+        && applications(os, system)
+            .iter()
+            .any(|dir| system.exists(&dir.join(CHATGPT_CODEX[0])))
 }
 
 /// macOS's `/Applications`, then `~/Applications`.
@@ -432,6 +444,35 @@ mod tests {
             found(&detect(Os::Mac, &on_path), AgentId::Codex),
             at("/usr/bin/codex", Source::Path)
         );
+    }
+
+    #[test]
+    fn the_chatgpt_app_is_noted_on_codex_only_and_on_macos_only() {
+        let chatgpt_app = |os: Os, system: &FakeSystem| {
+            detect(os, system)
+                .into_iter()
+                .filter(|detection| detection.chatgpt_app)
+                .map(|detection| detection.id)
+                .collect::<Vec<_>>()
+        };
+        let app = mac().path("/Applications/ChatGPT.app");
+        assert_eq!(chatgpt_app(Os::Mac, &app), [AgentId::Codex]);
+        let user_app = mac().path(PathBuf::from("/Users/me/Applications").join("ChatGPT.app"));
+        assert_eq!(chatgpt_app(Os::Mac, &user_app), [AgentId::Codex]);
+        assert!(chatgpt_app(Os::Mac, &mac()).is_empty(), "no app");
+        assert!(chatgpt_app(Os::Linux, &app).is_empty(), "macOS only");
+        assert!(
+            chatgpt_app(Os::Mac, &mac().path("/Applications/ChatGPT")).is_empty(),
+            "only the app bundle counts"
+        );
+        let with_cli = mac()
+            .path("/Applications/ChatGPT.app")
+            .program("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex");
+        let codex = detect(Os::Mac, &with_cli)
+            .into_iter()
+            .find(|detection| detection.id == AgentId::Codex)
+            .unwrap();
+        assert!(codex.installed && codex.chatgpt_app, "the app's own CLI");
     }
 
     #[test]

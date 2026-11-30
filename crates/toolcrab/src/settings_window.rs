@@ -7,8 +7,8 @@
 pub use agents_page::AgentsModel;
 
 mod about_page;
-mod agent_rows;
-mod agents_page;
+pub(crate) mod agent_rows;
+pub(crate) mod agents_page;
 mod app_pages;
 mod modules_page;
 #[cfg(test)]
@@ -297,8 +297,12 @@ pub(crate) fn declared_pages() -> Vec<PageSpec> {
         .collect()
 }
 
-/// The settings page of feature `id`; `None` for a feature without one.
+/// The settings page of feature `id` (the Agents tab's is the Agents page); `None` for a
+/// feature without one.
 pub fn page_for_feature(id: &str) -> Option<SettingsPage> {
+    if id == crate::agent_hub::ID {
+        return Some(SettingsPage::AGENTS);
+    }
     let app = [
         SettingsPage::GENERAL,
         SettingsPage::MODULES,

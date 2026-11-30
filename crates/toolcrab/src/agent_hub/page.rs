@@ -1,0 +1,526 @@
+//! What the Agents tab shows, as plain data: which agents get a card (connected), which a row
+//! with Connect, which wait under "Show more", whether the tab carries the warning mark, and
+//! how tall it is. The rows' status, button and error come from the Agents page's
+//! `agent_rows::row`. No GPUI and no OS access, so every state is tested.
+
+use toolcrab_core::setting::AgentPermission;
+use toolcrab_ui::{t, tokens};
+
+use crate::agents::connect::Status;
+use crate::agents::{AgentId, Os};
+use crate::settings_window::agent_rows::{self, Action, AgentState};
+
+/// Calls a card lists at most.
+pub(crate) const CALLS: usize = 3;
+
+/// A text line of the tab, and a smaller one (status, notes, calls).
+const LINE: f32 = 18.0;
+const SMALL_LINE: f32 = 16.0;
+/// Lines the intro takes at the popover's width.
+const INTRO_LINES: f32 = 3.0;
+/// Padding inside a card.
+const CARD_PADDING: f32 = 8.0;
+
+/// One agent as a row or a card's head.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Entry {
+    /// Its place in `AGENTS` and in the model.
+    pub index: usize,
+    pub name: &'static str,
+    /// That one Connect also covers the ChatGPT desktop app.
+    pub chatgpt: Option<String>,
+    pub status: String,
+    /// Connect or Update and whether it can be pressed now; the tab offers no Disconnect.
+    pub button: Option<(Action, bool)>,
+    /// An operation runs for it.
+    pub busy: bool,
+    /// The last operation's error or what to do after it, else why the status is unknown.
+    pub note: Option<String>,
+    /// The last operation failed (the note is its error).
+    pub failed: bool,
+}
+
+/// A connected agent's card.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Card {
+    pub entry: Entry,
+    /// Whether it may read the clipboard history, for an allowed agent.
+    pub clipboard_reads: Option<String>,
+    /// Its newest calls in Toolcrab (`agent_log::agent_calls`), at most `CALLS`.
+    pub calls: Vec<String>,
+}
+
+/// The tab's content.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Page {
+    /// Detection still runs: nothing else is known.
+    pub checking: bool,
+    /// The sentence of what this is, while nothing is connected.
+    pub intro: bool,
+    /// An agent waits for an answer about its permission or a call.
+    pub waiting: bool,
+    pub cards: Vec<Card>,
+    /// The installed agents to connect, while nothing is connected.
+    pub rows: Vec<Entry>,
+    /// Detection found no agent.
+    pub none_installed: bool,
+    /// Under "Show more": the other installed agents once one is connected, then the agents
+    /// not installed.
+    pub more: Vec<Entry>,
+}
+
+/// What the page reads besides the agents.
+pub(crate) struct Inputs<'a> {
+    pub os: Os,
+    pub cli: &'a str,
+    pub waiting: bool,
+    /// The stored permission of an agent.
+    pub permission: &'a dyn Fn(AgentId) -> AgentPermission,
+    /// The newest `CALLS` calls of an agent.
+    pub calls: &'a dyn Fn(AgentId) -> Vec<String>,
+}
+
+/// Connected for the tab: registered, also with an old path (its row offers Update).
+pub(crate) fn linked(state: &AgentState) -> bool {
+    matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
+}
+
+/// Every detection and every installed agent's status is in.
+fn settled(agents: &[AgentState]) -> bool {
+    agents
+        .iter()
+        .all(|state| state.detection.is_some() && (!state.installed() || state.status.is_some()))
+}
+
+/// The tab's warning mark: once everything is checked, an agent is installed and none is
+/// connected. No mark while checking, nor without any agent to connect.
+pub(crate) fn wants_mark(agents: &[AgentState]) -> bool {
+    settled(agents) && agents.iter().any(AgentState::installed) && !agents.iter().any(linked)
+}
+
+/// `state` (at `index`) as the tab shows it.
+pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entry {
+    let row = agent_rows::row(state, os, cli);
+    Entry {
+        index,
+        name: state.id.agent().name,
+        chatgpt: state
+            .detection
+            .as_ref()
+            .filter(|detection| detection.installed && detection.chatgpt_app)
+            .map(|_| t!("agent_hub.chatgpt")),
+        status: row.status,
+        button: row
+            .button
+            .filter(|(action, _)| *action != Action::Disconnect),
+        busy: state.working.is_some(),
+        note: row.note,
+        failed: matches!(state.outcome, Some(Err(_))),
+    }
+}
+
+/// The card of connected `entry` with its stored `permission` and newest `calls`.
+fn card(entry: Entry, permission: AgentPermission, mut calls: Vec<String>) -> Card {
+    calls.truncate(CALLS);
+    let reads =
+        agent_rows::permission_row(permission, false, false).and_then(|row| row.clipboard_reads);
+    Card {
+        entry,
+        clipboard_reads: reads.map(|on| {
+            if on {
+                t!("agent_hub.clipboard_reads.on")
+            } else {
+                t!("agent_hub.clipboard_reads.off")
+            }
+        }),
+        calls,
+    }
+}
+
+/// The page for `agents` (in `AGENTS` order).
+pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
+    let mut page = Page {
+        checking: agents.iter().any(|state| state.detection.is_none()),
+        intro: !agents.iter().any(linked),
+        waiting: inputs.waiting,
+        cards: Vec::new(),
+        rows: Vec::new(),
+        none_installed: false,
+        more: Vec::new(),
+    };
+    if page.checking {
+        return page;
+    }
+    let entry = |index: usize| entry(index, &agents[index], inputs.os, inputs.cli);
+    let (installed, absent): (Vec<usize>, Vec<usize>) =
+        (0..agents.len()).partition(|&index| agents[index].installed());
+    page.none_installed = installed.is_empty();
+    for index in installed {
+        let state = &agents[index];
+        if linked(state) {
+            let id = state.id;
+            page.cards.push(card(
+                entry(index),
+                (inputs.permission)(id),
+                (inputs.calls)(id),
+            ));
+        } else if page.intro {
+            page.rows.push(entry(index));
+        } else {
+            page.more.push(entry(index));
+        }
+    }
+    page.more.extend(absent.into_iter().map(entry));
+    page
+}
+
+impl Entry {
+    /// Its lines below the name: the status (on the name's line in a `compact` row), the
+    /// ChatGPT app and the note.
+    fn lines(&self, compact: bool) -> usize {
+        usize::from(!compact)
+            + usize::from(self.chatgpt.is_some())
+            + usize::from(self.note.is_some())
+    }
+
+    fn height(&self, compact: bool) -> f32 {
+        tokens::ROW_HEIGHT.max(LINE + SMALL_LINE * self.lines(compact) as f32)
+    }
+}
+
+impl Card {
+    /// In the island a card is its head only.
+    fn height(&self, compact: bool) -> f32 {
+        if compact {
+            return self.entry.height(true);
+        }
+        let lines = usize::from(self.clipboard_reads.is_some()) + self.calls.len().max(1);
+        2.0 * CARD_PADDING + self.entry.height(false) + SMALL_LINE * lines as f32
+    }
+}
+
+impl Page {
+    /// How tall the page is: `compact` in the island, `more_open` with "Show more" open.
+    pub(crate) fn height(&self, compact: bool, more_open: bool) -> f32 {
+        let mut blocks: Vec<f32> = Vec::new();
+        if self.intro {
+            blocks.push(if compact { LINE } else { LINE * INTRO_LINES });
+        }
+        if self.waiting {
+            blocks.push(tokens::ROW_HEIGHT);
+        }
+        if self.checking || self.none_installed {
+            blocks.push(LINE);
+        }
+        blocks.extend(self.cards.iter().map(|card| card.height(compact)));
+        blocks.extend(self.rows.iter().map(|entry| entry.height(compact)));
+        if !self.more.is_empty() {
+            blocks.push(tokens::ROW_HEIGHT);
+            if more_open {
+                blocks.extend(self.more.iter().map(|entry| entry.height(compact)));
+            }
+        }
+        if compact {
+            blocks.push(tokens::ROW_HEIGHT);
+        }
+        let gaps = blocks.len().saturating_sub(1) as f32 * tokens::GAP;
+        blocks.iter().sum::<f32>() + gaps
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::AGENTS;
+    use crate::agents::config_file::FileError;
+    use crate::agents::connect::{Error, Reason};
+    use crate::agents::detect::Detection;
+    use toolcrab_core::setting::Decision;
+
+    const CLI: &str = "/Applications/Toolcrab.app/Contents/MacOS/toolcrab";
+
+    /// Every agent detected: those in `installed` with their status, the others not installed.
+    fn agents(installed: &[(AgentId, Option<Status>)]) -> Vec<AgentState> {
+        AGENTS
+            .iter()
+            .map(|agent| {
+                let found = installed.iter().find(|(id, _)| *id == agent.id);
+                AgentState {
+                    detection: Some(Detection {
+                        id: agent.id,
+                        installed: found.is_some(),
+                        program: None,
+                        config: None,
+                        chatgpt_app: false,
+                    }),
+                    status: found.and_then(|(_, status)| status.clone().map(Ok)),
+                    ..AgentState::new(agent.id)
+                }
+            })
+            .collect()
+    }
+
+    fn page_of(agents: &[AgentState]) -> Page {
+        page(
+            agents,
+            &Inputs {
+                os: Os::Mac,
+                cli: CLI,
+                waiting: false,
+                permission: &|_| AgentPermission::default(),
+                calls: &|_| Vec::new(),
+            },
+        )
+    }
+
+    fn names(entries: &[Entry]) -> Vec<&'static str> {
+        entries.iter().map(|entry| entry.name).collect()
+    }
+
+    fn card_names(page: &Page) -> Vec<&'static str> {
+        page.cards.iter().map(|card| card.entry.name).collect()
+    }
+
+    fn unknown() -> Status {
+        Status::Unknown(Reason::File(FileError::NoPath))
+    }
+
+    #[test]
+    fn nothing_connected_lists_the_installed_agents_with_connect_and_the_rest_under_more() {
+        let all = agents(&[
+            (AgentId::Codex, Some(Status::NotConnected)),
+            (AgentId::ClaudeCode, Some(Status::NotConnected)),
+        ]);
+        let page = page_of(&all);
+        assert!(page.intro && !page.checking && !page.none_installed);
+        assert!(page.cards.is_empty());
+        assert_eq!(
+            names(&page.rows),
+            ["Claude Code", "Codex"],
+            "in AGENTS order"
+        );
+        assert!(
+            page.rows
+                .iter()
+                .all(|row| row.button == Some((Action::Connect, true)))
+        );
+        assert_eq!(
+            names(&page.more),
+            ["Claude Desktop", "OpenCode", "Hermes Agent"]
+        );
+        assert!(
+            page.more.iter().all(|row| row.button.is_none()),
+            "not installed: no button"
+        );
+        assert!(wants_mark(&all));
+    }
+
+    #[test]
+    fn one_connected_agent_gets_a_card_and_the_others_wait_under_more() {
+        let all = agents(&[
+            (AgentId::ClaudeCode, Some(Status::NotConnected)),
+            (AgentId::Codex, Some(Status::Connected)),
+            (AgentId::Hermes, Some(unknown())),
+        ]);
+        let page = page_of(&all);
+        assert!(!page.intro);
+        assert_eq!(card_names(&page), ["Codex"]);
+        assert_eq!(page.cards[0].entry.button, None, "no Disconnect in the tab");
+        assert!(page.rows.is_empty());
+        assert_eq!(
+            names(&page.more),
+            ["Claude Code", "Hermes Agent", "Claude Desktop", "OpenCode"],
+            "the other installed ones first, then those not installed"
+        );
+        assert_eq!(page.more[0].button, Some((Action::Connect, true)));
+        assert!(!wants_mark(&all));
+    }
+
+    #[test]
+    fn a_stale_entry_counts_as_connected_and_offers_update() {
+        let all = agents(&[(AgentId::ClaudeCode, Some(Status::Stale))]);
+        let page = page_of(&all);
+        assert_eq!(card_names(&page), ["Claude Code"]);
+        assert_eq!(page.cards[0].entry.button, Some((Action::Update, true)));
+        assert!(!page.intro);
+        assert!(!wants_mark(&all), "no mark for nothing connected");
+    }
+
+    #[test]
+    fn an_unknown_status_is_a_row_without_a_button_and_keeps_the_mark() {
+        let all = agents(&[(AgentId::OpenCode, Some(unknown()))]);
+        let page = page_of(&all);
+        assert_eq!(names(&page.rows), ["OpenCode"]);
+        assert_eq!(page.rows[0].button, None, "no dead button");
+        assert!(page.rows[0].note.is_some(), "it says why");
+        assert!(!page.rows[0].failed);
+        assert!(wants_mark(&all), "nothing is known to be connected");
+    }
+
+    #[test]
+    fn without_any_agent_the_page_says_so_and_shows_no_mark() {
+        let all = agents(&[]);
+        let page = page_of(&all);
+        assert!(page.none_installed && page.intro);
+        assert!(page.rows.is_empty() && page.cards.is_empty());
+        assert_eq!(page.more.len(), AGENTS.len());
+        assert!(!wants_mark(&all));
+    }
+
+    #[test]
+    fn while_checking_nothing_is_listed_and_no_mark_shows() {
+        let fresh: Vec<AgentState> = AGENTS.iter().map(|a| AgentState::new(a.id)).collect();
+        let page = page_of(&fresh);
+        assert!(page.checking);
+        assert!(page.rows.is_empty() && page.more.is_empty() && page.cards.is_empty());
+        assert!(!page.none_installed);
+        assert!(!wants_mark(&fresh));
+
+        let reading = agents(&[(AgentId::Codex, None)]);
+        assert!(!page_of(&reading).checking, "detection is done");
+        assert_eq!(names(&page_of(&reading).rows), ["Codex"]);
+        assert!(!wants_mark(&reading), "a status is still read");
+
+        let mut one_left = agents(&[(AgentId::Codex, Some(Status::NotConnected))]);
+        one_left[4].detection = None;
+        assert!(page_of(&one_left).checking);
+        assert!(!wants_mark(&one_left));
+    }
+
+    #[test]
+    fn a_running_connect_is_busy_and_a_failed_one_shows_its_error() {
+        let mut all = agents(&[(AgentId::Codex, Some(Status::NotConnected))]);
+        all[2].working = Some(Action::Connect);
+        let page = page_of(&all);
+        let codex = &page.rows[0];
+        assert!(codex.busy);
+        assert_eq!(codex.button, Some((Action::Connect, false)));
+        assert_eq!(codex.status, "Connecting…");
+
+        all[2].working = None;
+        all[2].outcome = Some(Err(Error::CliUnknown));
+        let page = page_of(&all);
+        let codex = &page.rows[0];
+        assert!(!codex.busy && codex.failed);
+        assert_eq!(
+            codex.note.as_deref(),
+            Some("Connecting needs the installed app.")
+        );
+        assert_eq!(codex.button, Some((Action::Connect, true)), "try again");
+    }
+
+    #[test]
+    fn the_chatgpt_app_shows_on_an_installed_codex_only() {
+        let mut all = agents(&[
+            (AgentId::Codex, Some(Status::NotConnected)),
+            (AgentId::ClaudeCode, Some(Status::NotConnected)),
+        ]);
+        for state in &mut all {
+            state.detection.as_mut().unwrap().chatgpt_app = state.id == AgentId::Codex;
+        }
+        let page = page_of(&all);
+        assert_eq!(
+            page.rows[1].chatgpt.as_deref(),
+            Some("Also covers the ChatGPT desktop app")
+        );
+        assert_eq!(page.rows[0].chatgpt, None, "Claude Code");
+        assert_eq!(page.rows.len(), 2, "one row for Codex and the app");
+
+        all[2].detection.as_mut().unwrap().installed = false;
+        all[2].status = None;
+        let page = page_of(&all);
+        assert!(
+            page.more.iter().all(|entry| entry.chatgpt.is_none()),
+            "not installed"
+        );
+    }
+
+    #[test]
+    fn a_card_shows_clipboard_reads_of_an_allowed_agent_and_at_most_three_calls() {
+        let all = agents(&[
+            (AgentId::ClaudeCode, Some(Status::Connected)),
+            (AgentId::Codex, Some(Status::Connected)),
+            (AgentId::Hermes, Some(Status::Connected)),
+        ]);
+        let calls: Vec<String> = (1..=5).map(|n| format!("call {n}")).collect();
+        let page = page(
+            &all,
+            &Inputs {
+                os: Os::Mac,
+                cli: CLI,
+                waiting: true,
+                permission: &|id| match id {
+                    AgentId::ClaudeCode => AgentPermission {
+                        decision: Some(Decision::Allowed),
+                        clipboard_reads: true,
+                    },
+                    AgentId::Codex => AgentPermission::ALLOWED,
+                    _ => AgentPermission::DENIED,
+                },
+                calls: &|id| match id {
+                    AgentId::ClaudeCode => calls.clone(),
+                    AgentId::Codex => calls[..1].to_vec(),
+                    _ => Vec::new(),
+                },
+            },
+        );
+        assert!(page.waiting);
+        let [claude, codex, hermes] = &page.cards[..] else {
+            panic!("three cards: {page:?}");
+        };
+        assert_eq!(
+            claude.clipboard_reads.as_deref(),
+            Some("May read the clipboard history")
+        );
+        assert_eq!(
+            claude.calls,
+            ["call 1", "call 2", "call 3"],
+            "the newest three"
+        );
+        assert_eq!(
+            codex.clipboard_reads.as_deref(),
+            Some("May not read the clipboard history")
+        );
+        assert_eq!(codex.calls, ["call 1"]);
+        assert_eq!(hermes.clipboard_reads, None, "denied: no switch to tell");
+        assert!(
+            hermes.calls.is_empty(),
+            "the card says there is no call yet"
+        );
+    }
+
+    #[test]
+    fn the_height_grows_with_what_is_shown() {
+        let none = page_of(&agents(&[]));
+        let one = page_of(&agents(&[(AgentId::Codex, Some(Status::NotConnected))]));
+        let card = page_of(&agents(&[(AgentId::Codex, Some(Status::Connected))]));
+        for compact in [false, true] {
+            assert!(none.height(compact, false) > 0.0);
+            assert!(one.height(compact, true) > one.height(compact, false));
+            assert!(
+                none.height(compact, true) > none.height(compact, false),
+                "\"Show more\" opened"
+            );
+        }
+        assert!(
+            card.cards[0].height(true) < card.cards[0].height(false),
+            "the island's card is its head only"
+        );
+        let mut waiting = one.clone();
+        waiting.waiting = true;
+        assert_eq!(
+            waiting.height(false, false),
+            one.height(false, false) + tokens::ROW_HEIGHT + tokens::GAP
+        );
+        let empty = Page {
+            checking: false,
+            intro: false,
+            waiting: false,
+            cards: Vec::new(),
+            rows: Vec::new(),
+            none_installed: false,
+            more: Vec::new(),
+        };
+        assert_eq!(empty.height(false, true), 0.0, "nothing, no gap");
+    }
+}

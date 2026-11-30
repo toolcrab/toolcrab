@@ -1,0 +1,138 @@
+//! The Agents tab: connects Toolcrab's MCP server to the AI agents on this computer with one
+//! button, and shows what each connected agent did in Toolcrab. It draws what the Agents page's
+//! model (`AgentsModel`) knows and runs its Connect and Update; the settings stay on that page.
+//! Its id is not `agents`, which the page, the `[agents]` settings and the commands use.
+
+mod page;
+mod view;
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use anyhow::Result;
+use gpui::{AnyView, App, AppContext, Subscription, Window};
+use toolcrab_core::Feature;
+use toolcrab_core::setting;
+use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
+use toolcrab_ui::{Lucide, Presentation, Section, key};
+
+use crate::agents::once;
+use crate::agents::permission;
+use crate::agents::{AGENTS, AgentId, Os};
+use crate::settings_window::AgentsModel;
+use crate::settings_window::agent_rows::AgentState;
+use crate::settings_window::agents_page::cli_path;
+use crate::{agent_log, settings};
+
+pub const ID: &str = "agent_hub";
+
+/// The feature: nothing runs while it is on; it only gives the tab.
+#[derive(Default)]
+pub struct AgentHubFeature;
+
+impl Feature for AgentHubFeature {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn name(&self) -> &'static str {
+        "Agents"
+    }
+
+    fn description(&self) -> &'static str {
+        "Connects your AI agents to Toolcrab and shows what each one did."
+    }
+
+    fn start(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn stop(&mut self) {}
+}
+
+impl HasUi for AgentHubFeature {
+    fn ui(&self) -> Rc<dyn FeatureUi> {
+        Rc::new(AgentHubUi)
+    }
+}
+
+struct AgentHubUi;
+
+impl FeatureUi for AgentHubUi {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    /// Checks the agents at start, so the tab's mark is right from the first look.
+    fn install(&self, cx: &mut App) {
+        if settings::get(cx).feature_enabled(ID) {
+            let model = AgentsModel::shared(cx);
+            model.update(cx, |model, cx| model.start(cx));
+        }
+    }
+
+    fn section(&self) -> Option<SectionSpec> {
+        Some(SectionSpec {
+            title_key: key!("agent_hub.section.title"),
+            shows_clipboard: false,
+        })
+    }
+
+    fn first_height(&self, cx: &App) -> f32 {
+        current(cx).height(false, false)
+    }
+
+    fn build_section(
+        &self,
+        at: &SectionContext,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Section> {
+        let model = AgentsModel::shared(cx);
+        let compact = at.presentation == Presentation::Island;
+        let more_open = Rc::new(Cell::new(false));
+        let shown = more_open.clone();
+        let view = cx.new(|cx| view::AgentHubView::new(model, at.presentation, more_open, cx));
+        Some(Section {
+            id: ID,
+            title_key: key!("agent_hub.section.title"),
+            icon: Lucide::Bot.into(),
+            view: AnyView::from(view),
+            height: Rc::new(move |cx| current(cx).height(compact, shown.get())),
+            focus: Rc::new(|_, _| {}),
+            preferred_width: None,
+        })
+    }
+
+    fn tab_mark(&self, cx: &App) -> bool {
+        AgentsModel::existing(cx).is_some_and(|model| page::wants_mark(model.read(cx).agents()))
+    }
+
+    fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+        let model = AgentsModel::shared(cx);
+        Some(cx.observe(&model, move |_, cx| on_change(cx)))
+    }
+}
+
+/// The page as the app knows it now.
+fn current(cx: &App) -> page::Page {
+    let agents = AgentsModel::existing(cx)
+        .map(|model| model.read(cx).agents().to_vec())
+        .unwrap_or_else(|| {
+            AGENTS
+                .iter()
+                .map(|agent| AgentState::new(agent.id))
+                .collect()
+        });
+    let stored = settings::get(cx);
+    page::page(
+        &agents,
+        &page::Inputs {
+            os: Os::CURRENT,
+            cli: cli_path(),
+            waiting: !permission::waiting(cx).is_empty() || !once::waiting(cx).is_empty(),
+            permission: &|id: AgentId| setting::agent_permission(stored, id.as_str()),
+            calls: &|id| agent_log::agent_calls(id, page::CALLS, cx),
+        },
+    )
+}

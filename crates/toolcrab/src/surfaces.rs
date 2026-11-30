@@ -229,7 +229,7 @@ fn an_absent_capability_hides_only_its_features_items() {
     }
 }
 
-const TABS: [&str; 8] = [
+const TABS: [&str; 9] = [
     "clipboard",
     "audio",
     "color",
@@ -237,6 +237,7 @@ const TABS: [&str; 8] = [
     "processes",
     "homebrew",
     "dictation",
+    "agent_hub",
     "timer",
 ];
 const QUICK: [&str; 5] = [
@@ -257,7 +258,7 @@ fn with_every_capability_the_surfaces_are_as_before() {
             tools: [&["home"][..], &TABS].concat(),
             popover_quick: QUICK.to_vec(),
             island_quick: QUICK.to_vec(),
-            island_sections: vec!["dictation", "clipboard", "audio"],
+            island_sections: vec!["dictation", "agent_hub", "clipboard", "audio"],
             island_widgets: vec![],
             home_widgets: vec!["cpu", "gpu", "memory"],
         }
@@ -360,7 +361,7 @@ fn the_shared_tab_order_moves_the_popover_tabs_but_not_the_island_sections() {
     assert_eq!(reordered.tabs[..3], ["audio", "clipboard", "dictation"]);
     assert_eq!(
         reordered.island_sections,
-        ["dictation", "clipboard", "audio"]
+        ["dictation", "agent_hub", "clipboard", "audio"]
     );
     settings.set_key("island", "sections", vec!["audio", "timer", "dictation"]);
     assert_eq!(
@@ -375,13 +376,13 @@ fn an_island_without_audio_still_shows_a_section_by_default() {
     let no_audio = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
     assert_eq!(
         shown(&Settings::default(), &no_audio, false).island_sections,
-        ["dictation", "clipboard"]
+        ["dictation", "agent_hub", "clipboard"]
     );
     let neither = no_audio.with(Capability::PasteboardWatch, Support::Absent);
     assert_eq!(
         shown(&Settings::default(), &neither, false).island_sections,
-        ["dictation"],
-        "the one of the three that is left"
+        ["dictation", "agent_hub"],
+        "the defaults that are left"
     );
     let mut empty = Settings::default();
     empty.set_key(toolcrab_island::ID, "sections", Vec::<String>::new());

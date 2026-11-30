@@ -33,6 +33,9 @@ ui:
     tooltip: "%{title}（%{ctrl}⇥で次へ。ドラッグ、または%{alt}%{shift}← / %{alt}%{shift}→で並べ替え）"
 
 features:
+  agent_hub:
+    name: "エージェント"
+    description: "AIエージェントをToolcrabに接続し、それぞれが行ったことを表示します。"
   audio:
     name: "アプリ別の音量"
     description: "サウンドを再生しているアプリを表示し、その音量を変更します。"
@@ -732,6 +735,31 @@ settings:
     recent: "最近のエージェントによる変更"
     recent_description: "すべての変更：`toolcrab agents log`"
     copy: "コピー"
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "エージェント"
+  intro: "AIエージェントを接続すると、クリップボード履歴、サウンド、タイマーなどToolcrabの機能を使えるようになります。"
+  # The island's one line in place of the intro.
+  intro_short: "AIエージェントを接続してToolcrabを使えるようにします。"
+  checking: "エージェントを探しています…"
+  none_installed: "このコンピュータに対応するエージェントは見つかりませんでした。"
+  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
+  chatgpt: "ChatGPTデスクトップアプリにも適用されます"
+  clipboard_reads:
+    on: "クリップボード履歴の読み取りを許可"
+    off: "クリップボード履歴の読み取りは不可"
+  no_calls: "まだ呼び出しはありません"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "エージェントが応答を待っています。"
+  # Opens Settings → Agents, where the question is answered.
+  answer: "応答"
+  show_more: "さらに表示"
+  show_less: "表示を減らす"
+  open_window: "ウインドウで開く"
+  settings: "設定"
 
 agent_log:
   empty: "エージェントによる変更はまだありません。"

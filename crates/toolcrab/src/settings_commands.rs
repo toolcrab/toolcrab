@@ -800,9 +800,9 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
     spec
 }
 
-/// The defaults that came with the `<key>_offered` records: a saved list without a record was
-/// offered every other default.
-const NEW_WITH_THE_RECORDS: [&str; 2] = ["dictation", "dictation.dictate"];
+/// The defaults that came with the `<key>_offered` records or later: a saved list without a
+/// record was offered every other default.
+const NEW_WITH_THE_RECORDS: [&str; 3] = ["dictation", "dictation.dictate", "agent_hub"];
 
 /// Defaults that are never added to a saved list: a list saved before they became defaults
 /// stays as its owner left it.
@@ -3122,10 +3122,15 @@ pub(crate) mod tests {
                     "{command} {section}"
                 );
             }
+            // The Agents tab shows what `agents.log` lists; connecting is the user's own act.
+            let owner = match section {
+                crate::agent_hub::ID => "agents",
+                other => other,
+            };
             assert!(
                 commands
                     .iter()
-                    .any(|spec| spec.name.starts_with(&format!("{section}."))),
+                    .any(|spec| spec.name.starts_with(&format!("{owner}."))),
                 "the {section} tab's feature has commands"
             );
         }
@@ -3792,11 +3797,18 @@ pub(crate) mod tests {
         );
         assert_eq!(
             stored(&settings, "island", "sections").unwrap(),
-            words(&["audio", "clipboard", "monitor", "color", "dictation"])
+            words(&[
+                "audio",
+                "clipboard",
+                "monitor",
+                "color",
+                "dictation",
+                "agent_hub"
+            ])
         );
         assert_eq!(
             stored(&settings, "island", "sections_offered").unwrap(),
-            words(&["clipboard", "audio", "dictation"])
+            words(&["clipboard", "audio", "dictation", "agent_hub"])
         );
         assert_eq!(
             stored(&settings, "popover", "quick_offered"),
@@ -3818,7 +3830,11 @@ pub(crate) mod tests {
         for saved in [&["audio", "dictation"][..], &["audio"], &[]] {
             let mut settings = Settings::default();
             settings.set_key("island", "sections", words(saved));
-            settings.set_key("island", "sections_offered", words(&["audio", "dictation"]));
+            settings.set_key(
+                "island",
+                "sections_offered",
+                words(&["audio", "dictation", "agent_hub"]),
+            );
             offer_new_defaults(&mut settings, &all);
             assert_eq!(
                 stored(&settings, "island", "sections").unwrap(),
@@ -3846,14 +3862,51 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_list_that_has_dictation_or_is_absent_is_left_as_it_is() {
+    fn a_saved_island_list_gets_the_agents_tab_once() {
         let all = toolcrab_platform::Capabilities::ALL;
         let mut settings = Settings::default();
+        settings.set_key(
+            "island",
+            "sections",
+            words(&["dictation", "clipboard", "audio"]),
+        );
+        settings.set_key(
+            "island",
+            "sections_offered",
+            words(&["clipboard", "audio", "dictation"]),
+        );
+        assert!(offer_new_defaults(&mut settings, &all));
+        assert_eq!(
+            stored(&settings, "island", "sections").unwrap(),
+            words(&["dictation", "clipboard", "audio", "agent_hub"]),
+            "at its rank: no saved tab ranks after it"
+        );
+        assert_eq!(
+            stored(&settings, "island", "sections_offered").unwrap(),
+            words(&["clipboard", "audio", "dictation", "agent_hub"])
+        );
+        let once = settings.clone();
+        assert!(!offer_new_defaults(&mut settings, &all), "the next load");
+        assert_eq!(settings, once);
         settings.set_key("island", "sections", words(&["dictation", "audio"]));
+        let removed = settings.clone();
+        assert!(!offer_new_defaults(&mut settings, &all));
+        assert_eq!(settings, removed, "removed after the add stays removed");
+    }
+
+    #[test]
+    fn a_list_that_has_the_new_defaults_or_is_absent_is_left_as_it_is() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = Settings::default();
+        settings.set_key(
+            "island",
+            "sections",
+            words(&["dictation", "agent_hub", "audio"]),
+        );
         assert!(!offer_new_defaults(&mut settings, &all));
         assert_eq!(
             stored(&settings, "island", "sections").unwrap(),
-            words(&["dictation", "audio"]),
+            words(&["dictation", "agent_hub", "audio"]),
             "not duplicated"
         );
         assert_eq!(
@@ -3870,7 +3923,7 @@ pub(crate) mod tests {
                 island.sections.as_deref(),
                 &crate::popover::section_ids()
             ),
-            ["dictation", "clipboard", "audio"],
+            ["dictation", "agent_hub", "clipboard", "audio"],
             "the defaults, in the island's own order"
         );
         assert!(crate::quick::defaults().contains(&"dictation.dictate"));

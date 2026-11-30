@@ -290,11 +290,11 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         counts,
         [
             ("general", 19),
-            ("modules", 11),
+            ("modules", 12),
             ("agents", 3),
             ("clipboard", 9),
             ("audio", 6),
-            ("island", 29),
+            ("island", 30),
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
@@ -335,7 +335,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             .iter()
             .map(|(item, _)| item.as_str())
             .collect::<Vec<_>>(),
-        ["module dictation", "module timer"]
+        ["module dictation", "module agent_hub", "module timer"]
     );
     let agents = &none[2].items;
     assert_eq!(
@@ -396,6 +396,7 @@ fn each_feature_with_settings_reaches_its_page() {
         ("dictation", SettingsPage("dictation")),
         ("processes", SettingsPage("processes")),
         ("homebrew", SettingsPage("homebrew")),
+        ("agent_hub", SettingsPage::AGENTS),
     ];
     for (id, page) in pairs {
         assert_eq!(page_for_feature(id), Some(page), "{id}");
@@ -410,10 +411,9 @@ fn each_feature_with_settings_reaches_its_page() {
         [
             SettingsPage::GENERAL,
             SettingsPage::MODULES,
-            SettingsPage::AGENTS,
             SettingsPage::ABOUT
         ],
-        "only the app-wide pages belong to no feature"
+        "only the app-wide pages belong to no feature (the Agents tab opens Agents)"
     );
 }
 
@@ -567,6 +567,7 @@ fn found(id: AgentId, program: Option<&str>, config: Option<&str>) -> Detection 
             source: Source::Path,
         }),
         config: config.map(Into::into),
+        chatgpt_app: false,
     }
 }
 
@@ -1690,6 +1691,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.text_model",
             "dictation.text_model_keep",
             "dictation.voice_commands",
+            "features.agent_hub",
             "features.dictation",
             "features.homebrew",
             "features.timer",

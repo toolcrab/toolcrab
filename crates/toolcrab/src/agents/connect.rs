@@ -458,6 +458,7 @@ mod tests {
                 source: Source::Path,
             }),
             config: None,
+            chatgpt_app: false,
         }
     }
 

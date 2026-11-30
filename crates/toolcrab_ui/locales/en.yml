@@ -45,6 +45,9 @@ ui:
 # Looked up by feature id on the Modules page; the English must equal the feature's own name
 # and description, which the commands print.
 features:
+  agent_hub:
+    name: "Agents"
+    description: "Connects your AI agents to Toolcrab and shows what each one did."
   audio:
     name: Per-app audio
     description: Shows which apps play sound and changes their volume.
@@ -754,6 +757,31 @@ settings:
     recent: Recent agent changes
     recent_description: "All of them: `toolcrab agents log`."
     copy: Copy
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Agents"
+  intro: "Connect your AI agent, and it can use Toolcrab: the clipboard history, sound, timers and more."
+  # The island's one line in place of the intro.
+  intro_short: "Connect an AI agent so it can use Toolcrab."
+  checking: "Looking for agents…"
+  none_installed: "No supported agent was found on this computer."
+  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
+  chatgpt: "Also covers the ChatGPT desktop app"
+  clipboard_reads:
+    on: "May read the clipboard history"
+    off: "May not read the clipboard history"
+  no_calls: "No calls yet"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "An agent is waiting for your answer."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Answer"
+  show_more: "Show more"
+  show_less: "Show less"
+  open_window: "Open in window"
+  settings: "Settings"
 
 # The agent log on the Agents page and its island notice; the agents.log command keeps its
 # own English text.

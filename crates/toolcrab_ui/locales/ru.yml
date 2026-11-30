@@ -51,6 +51,9 @@ ui:
     tooltip: "%{title} (%{ctrl}⇥ — следующая; перетащите, чтобы изменить порядок, или %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
+  agent_hub:
+    name: "Агенты"
+    description: "Подключает ИИ-агентов к Toolcrab и показывает, что сделал каждый из них."
   audio:
     name: "Звук приложений"
     description: "Показывает, какие приложения воспроизводят звук, и меняет их громкость."
@@ -765,6 +768,31 @@ settings:
     recent: "Последние изменения агентов"
     recent_description: "Все изменения: `toolcrab agents log`."
     copy: "Скопировать"
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Агенты"
+  intro: "Подключите своего ИИ-агента, и он сможет пользоваться Toolcrab: историей буфера обмена, звуком, таймерами и не только."
+  # The island's one line in place of the intro.
+  intro_short: "Подключите ИИ-агента, чтобы он мог пользоваться Toolcrab."
+  checking: "Ищем агентов…"
+  none_installed: "На этом компьютере не найден ни один поддерживаемый агент."
+  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
+  chatgpt: "Заодно и для приложения ChatGPT"
+  clipboard_reads:
+    on: "Может читать историю буфера обмена"
+    off: "Не может читать историю буфера обмена"
+  no_calls: "Вызовов пока не было"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "Агент ждёт вашего ответа."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Ответить"
+  show_more: "Показать ещё"
+  show_less: "Свернуть"
+  open_window: "Открыть в окне"
+  settings: "Настройки"
 
 agent_log:
   empty: "Агенты пока ничего не меняли."

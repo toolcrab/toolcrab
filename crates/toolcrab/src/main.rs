@@ -7,6 +7,7 @@
 
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+mod agent_hub;
 mod agent_log;
 mod agents;
 mod app_log;

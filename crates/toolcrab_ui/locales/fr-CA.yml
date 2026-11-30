@@ -45,6 +45,9 @@ ui:
     tooltip: "%{title} (%{ctrl}⇥ suivant; glisser pour réordonner, ou %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
+  agent_hub:
+    name: "Agents"
+    description: "Connecte vos agents IA à Toolcrab et montre ce que chacun a fait."
   audio:
     name: "Audio par app"
     description: "Affiche les apps qui émettent du son et modifie leur volume."
@@ -754,6 +757,31 @@ settings:
     recent: "Modifications récentes des agents"
     recent_description: "Toutes les modifications : `toolcrab agents log`."
     copy: "Copier"
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Agents"
+  intro: "Connectez votre agent IA : il pourra utiliser Toolcrab, l’historique du presse-papiers, le son, les minuteries et plus encore."
+  # The island's one line in place of the intro.
+  intro_short: "Connectez un agent IA pour qu’il utilise Toolcrab."
+  checking: "Recherche des agents…"
+  none_installed: "Aucun agent pris en charge n’a été trouvé sur cet appareil."
+  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
+  chatgpt: "Vaut aussi pour l’app de bureau ChatGPT"
+  clipboard_reads:
+    on: "Peut lire l’historique du presse-papiers"
+    off: "Ne peut pas lire l’historique du presse-papiers"
+  no_calls: "Aucun appel pour l’instant"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "Un agent attend votre réponse."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Répondre"
+  show_more: "Afficher plus"
+  show_less: "Afficher moins"
+  open_window: "Ouvrir dans une fenêtre"
+  settings: "Paramètres"
 
 agent_log:
   empty: "Aucune modification par un agent pour l’instant."

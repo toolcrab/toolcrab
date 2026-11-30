@@ -15,7 +15,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{App, Global};
+use gpui::{App, Context, Global, Subscription};
 use serde_json::{Value, json};
 use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_core::setting::{self, Protection, SettingSpec};
@@ -25,6 +25,7 @@ use toolcrab_core::{
 };
 use toolcrab_platform::owner_only;
 
+use crate::agents::AgentId;
 use crate::agents::once::{self, Call};
 use crate::agents::permission::{self, Verdict};
 use crate::{island, settings_commands};
@@ -635,6 +636,41 @@ fn labels<'a>(rows: impl IntoIterator<Item = &'a Row>, limit: usize, now: u64) -
             )
         })
         .collect()
+}
+
+/// The newest `limit` calls of agent `id` for the Agents tab, newest first: how long ago, the
+/// outcome and the summary `agents.log` shows (never content).
+pub(crate) fn agent_calls(id: AgentId, limit: usize, cx: &App) -> Vec<String> {
+    cx.try_global::<AgentLog>().map_or_else(Vec::new, |log| {
+        agent_labels(&log.rows, id, limit, unix_now())
+    })
+}
+
+/// The first `limit` of `rows` (newest first) whose session claims agent `id`, as Agents tab
+/// lines at `now`.
+fn agent_labels<'a>(
+    rows: impl IntoIterator<Item = &'a Row>,
+    id: AgentId,
+    limit: usize,
+    now: u64,
+) -> Vec<String> {
+    rows.into_iter()
+        .filter(|row| permission::known(row.agent.as_ref().map(AgentLabel::as_str)) == Some(id))
+        .take(limit)
+        .map(|row| {
+            toolcrab_ui::t!(
+                "agent_hub.call",
+                when = toolcrab_ui::i18n::ago(now.saturating_sub(row.at)),
+                outcome = row.outcome.label(),
+                summary = row.summary,
+            )
+        })
+        .collect()
+}
+
+/// Redraws the view of `cx` whenever a row is added.
+pub(crate) fn observe<V: 'static>(cx: &mut Context<V>) -> Subscription {
+    cx.observe_global::<AgentLog>(|_, cx| cx.notify())
 }
 
 /// The first `limit` of `rows` (newest first) as text lines at `now`.
@@ -1320,6 +1356,59 @@ mod tests {
             "the page says what the command says"
         );
         assert_eq!(Outcome::Failed.label(), Outcome::Failed.word());
+    }
+
+    #[test]
+    fn an_agents_calls_are_its_own_newest_rows_with_refusals_and_no_other_agent() {
+        let row = |at, agent: Option<&str>, summary: &str, outcome| Row {
+            at,
+            agent: agent.and_then(AgentLabel::new),
+            command: summary.split(' ').next().unwrap_or_default().into(),
+            summary: summary.into(),
+            outcome,
+        };
+        const NOW: u64 = 10_000;
+        let rows = [
+            row(10_000, Some("codex"), "timer.start minutes=5", Outcome::Ok),
+            row(9_990, Some("claude_code"), "island.open", Outcome::Ok),
+            row(9_900, None, "audio.set_volume", Outcome::Ok),
+            row(9_880, Some("Codex"), "island.close", Outcome::Ok),
+            row(
+                9_400,
+                Some("codex"),
+                "settings.set clipboard.privacy",
+                Outcome::Refused,
+            ),
+            row(
+                6_400,
+                Some("codex"),
+                "clipboard.get reveal=true",
+                Outcome::Ok,
+            ),
+            row(5_000, Some("codex"), "island.close", Outcome::Ok),
+        ];
+        let codex = |limit| agent_labels(&rows, AgentId::Codex, limit, NOW);
+        assert_eq!(
+            codex(3),
+            [
+                "just now · ok · timer.start minutes=5",
+                "10 min ago · refused · settings.set clipboard.privacy",
+                "1 h ago · ok · clipboard.get reveal=true",
+            ],
+            "only its own label (not another agent's, an unnamed one or a look-alike), newest \
+             first, cut at the limit"
+        );
+        assert_eq!(codex(50).len(), 4, "past its rows");
+        assert_eq!(codex(1), [codex(3)[0].clone()], "a limit of 1");
+        assert!(codex(0).is_empty(), "a limit of 0");
+        assert!(
+            agent_labels(&rows, AgentId::Hermes, 3, NOW).is_empty(),
+            "no call yet"
+        );
+        assert!(
+            agent_labels(&[], AgentId::Codex, 3, NOW).is_empty(),
+            "an empty log"
+        );
     }
 
     #[test]

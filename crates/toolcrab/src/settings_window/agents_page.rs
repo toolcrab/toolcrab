@@ -69,6 +69,23 @@ impl AgentsModel {
         }
     }
 
+    /// The app's model when it was made.
+    pub(crate) fn existing(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<AgentsUi>().map(|ui| ui.0.clone())
+    }
+
+    /// What is known of each agent, in `AGENTS` order.
+    pub(crate) fn agents(&self) -> &[AgentState] {
+        &self.agents
+    }
+
+    /// Starts the first check unless one was started (by the Agents page or the Agents tab).
+    pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
+        if !self.started {
+            self.refresh(cx);
+        }
+    }
+
     /// Whether Refresh may start: nothing is being checked or changed.
     fn idle(&self) -> bool {
         !self.agents.iter().any(AgentState::busy)
@@ -122,7 +139,7 @@ impl AgentsModel {
 
     /// Runs `action` on agent `index` in the background, then reads its status again; ignored
     /// while that agent is busy.
-    fn run(&mut self, index: usize, action: Action, cx: &mut Context<Self>) {
+    pub(crate) fn run(&mut self, index: usize, action: Action, cx: &mut Context<Self>) {
         let state = &mut self.agents[index];
         let Some(detection) = state.detection.clone().filter(|_| !state.busy()) else {
             return;
@@ -375,11 +392,7 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
     let refresh = model.clone();
     group.footer(move |_, cx| {
         if !started {
-            refresh.update(cx, |model, cx| {
-                if !model.started {
-                    model.refresh(cx);
-                }
-            });
+            refresh.update(cx, |model, cx| model.start(cx));
         }
         let refresh = refresh.clone();
         h_flex().justify_end().child(
@@ -468,7 +481,7 @@ fn answer_label(answer: Answer) -> String {
     }
 }
 
-fn action_label(action: Action) -> String {
+pub(crate) fn action_label(action: Action) -> String {
     match action {
         Action::Connect => t!("settings.agents.connect.connect"),
         Action::Update => t!("settings.agents.connect.update"),
@@ -567,7 +580,7 @@ pub(super) fn agent_switch_on(spec: &SettingSpec, settings: &toolcrab_core::Sett
 /// The `toolcrab` program, which is also the CLI and the MCP server (in a bundle
 /// `Toolcrab.app/Contents/MacOS/toolcrab`, on Linux the AppImage it runs from), by the path
 /// that starts it again (`lasting_program`); `toolcrab` (found through `PATH`) when unknown.
-pub(super) fn cli_path() -> &'static str {
+pub(crate) fn cli_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
         toolcrab_platform::lasting_program()

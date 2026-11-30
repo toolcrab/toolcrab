@@ -39,6 +39,9 @@ ui:
     tooltip: "%{title} (%{ctrl}⇥ nächster; zum Sortieren ziehen oder %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
+  agent_hub:
+    name: "Agenten"
+    description: "Verbindet deine KI-Agenten mit Toolcrab und zeigt, was jeder davon getan hat."
   audio:
     name: "Audio pro App"
     description: "Zeigt, welche Apps Ton abspielen, und ändert ihre Lautstärke."
@@ -743,6 +746,31 @@ settings:
     recent: "Letzte Änderungen durch Agenten"
     recent_description: "Alle: `toolcrab agents log`."
     copy: "Kopieren"
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Agenten"
+  intro: "Verbinde deinen KI-Agenten, dann kann er Toolcrab nutzen: den Zwischenablageverlauf, den Ton, Timer und mehr."
+  # The island's one line in place of the intro.
+  intro_short: "Verbinde einen KI-Agenten, damit er Toolcrab nutzen kann."
+  checking: "Agenten werden gesucht…"
+  none_installed: "Auf diesem Gerät wurde kein unterstützter Agent gefunden."
+  # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
+  chatgpt: "Gilt auch für die ChatGPT-Desktop-App"
+  clipboard_reads:
+    on: "Darf den Zwischenablageverlauf lesen"
+    off: "Darf den Zwischenablageverlauf nicht lesen"
+  no_calls: "Noch keine Aufrufe"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "Ein Agent wartet auf deine Antwort."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Antworten"
+  show_more: "Mehr zeigen"
+  show_less: "Weniger zeigen"
+  open_window: "Im Fenster öffnen"
+  settings: "Einstellungen"
 
 agent_log:
   empty: "Noch keine Änderungen durch Agenten."
