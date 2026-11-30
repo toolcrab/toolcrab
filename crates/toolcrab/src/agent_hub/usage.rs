@@ -20,6 +20,8 @@ const SMALL_LINE: f32 = 16.0;
 const BAR: f32 = 6.0;
 const PREVIEW_LINE: f32 = 15.0;
 const PREVIEW_PADDING: f32 = 18.0;
+/// A sentence over its buttons: two lines at the narrow width, then the buttons' row.
+const TEXT_OVER_CONTROLS: f32 = 2.0 * SMALL_LINE + 4.0 + tokens::ROW_HEIGHT;
 
 /// How full a usage window is, for its colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,9 +228,9 @@ impl Usage {
                 let preview = preview.as_ref().map_or(0.0, |text| {
                     PREVIEW_PADDING + PREVIEW_LINE * text.lines().count() as f32
                 });
-                tokens::ROW_HEIGHT + note + if *keeps_own { SMALL_LINE } else { 0.0 } + preview
+                TEXT_OVER_CONTROLS + note + if *keeps_own { SMALL_LINE } else { 0.0 } + preview
             }
-            Show::Waiting => tokens::ROW_HEIGHT + note,
+            Show::Waiting => TEXT_OVER_CONTROLS + note,
             Show::Live { bars, sessions, .. } => {
                 bars.len() as f32 * (LINE + BAR + 4.0)
                     + sessions.len() as f32 * SMALL_LINE

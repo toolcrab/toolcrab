@@ -19,6 +19,8 @@ const LINE: f32 = 18.0;
 const SMALL_LINE: f32 = 16.0;
 /// Lines the intro takes at the popover's width.
 const INTRO_LINES: f32 = 3.0;
+/// "An agent is waiting" over its Answer button.
+const WAITING: f32 = LINE + 4.0 + tokens::ROW_HEIGHT;
 /// Padding inside a card.
 const CARD_PADDING: f32 = 8.0;
 
@@ -204,16 +206,12 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
 }
 
 impl Entry {
-    /// Its lines below the name: the status (on the name's line in a `compact` row), the
-    /// ChatGPT app and the note.
-    fn lines(&self, compact: bool) -> usize {
-        usize::from(!compact && self.status.is_some())
-            + usize::from(self.chatgpt.is_some())
-            + usize::from(self.note.is_some())
-    }
-
+    /// The row with its button, the status under the name (on the name's line when
+    /// `compact`), then the notes below at the full width.
     fn height(&self, compact: bool) -> f32 {
-        tokens::ROW_HEIGHT.max(LINE + SMALL_LINE * self.lines(compact) as f32)
+        let status = usize::from(!compact && self.status.is_some()) as f32;
+        let notes = usize::from(self.chatgpt.is_some()) + usize::from(self.note.is_some());
+        tokens::ROW_HEIGHT.max(LINE + SMALL_LINE * status) + SMALL_LINE * notes as f32
     }
 }
 
@@ -240,7 +238,7 @@ impl Page {
             blocks.push(if compact { LINE } else { LINE * INTRO_LINES });
         }
         if self.waiting {
-            blocks.push(tokens::ROW_HEIGHT);
+            blocks.push(WAITING);
         }
         if self.checking || self.none_installed {
             blocks.push(LINE);
@@ -626,7 +624,7 @@ mod tests {
         waiting.waiting = true;
         assert_eq!(
             waiting.height(false, false),
-            one.height(false, false) + tokens::ROW_HEIGHT + tokens::GAP
+            one.height(false, false) + WAITING + tokens::GAP
         );
         let empty = Page {
             checking: false,

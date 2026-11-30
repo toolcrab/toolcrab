@@ -58,7 +58,8 @@ impl AgentHubView {
         }
     }
 
-    /// An agent: its icon, name and lines, and its button at the edge.
+    /// An agent: its icon, name and status with its button at the edge, then its notes below
+    /// at the full width, so a narrow window wraps them by words.
     fn entry_row(&self, entry: &Entry, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -85,26 +86,34 @@ impl AgentHubView {
             .child(head)
             .when_some(entry.status.clone().filter(|_| !compact), |this, status| {
                 this.child(small(status, muted, false))
-            })
-            .when_some(entry.chatgpt.clone(), |this, text| {
-                this.child(small(text, muted, compact))
-            })
-            .when_some(entry.note.clone(), |this, note| {
-                this.child(small(note, note_color, compact))
             });
-        h_flex()
+        let notes: Vec<_> = entry
+            .chatgpt
+            .clone()
+            .map(|text| small(text, muted, false))
+            .into_iter()
+            .chain(entry.note.clone().map(|note| small(note, note_color, false)))
+            .collect();
+        v_flex()
             .w_full()
-            .min_h(px(tokens::ROW_HEIGHT))
-            .gap_2()
-            .items_center()
             .child(
-                div()
-                    .flex_none()
-                    .text_color(muted)
-                    .child(Icon::from(Lucide::Bot).small()),
+                h_flex()
+                    .w_full()
+                    .min_h(px(tokens::ROW_HEIGHT))
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(muted)
+                            .child(Icon::from(Lucide::Bot).small()),
+                    )
+                    .child(details)
+                    .children(self.button(entry).map(|button| button.flex_none())),
             )
-            .child(details)
-            .children(self.button(entry))
+            .when(!notes.is_empty(), |this| {
+                this.child(v_flex().w_full().min_w_0().pl(px(NOTE_INDENT)).children(notes))
+            })
             .into_any_element()
     }
 
@@ -216,33 +225,29 @@ impl AgentHubView {
                 } else {
                     button.primary()
                 };
+                let preview_button = Button::new("agent-hub-claude-preview")
+                    .label(t!("settings.agents.connect.show"))
+                    .icon(Icon::from(if open {
+                        Lucide::ChevronUp
+                    } else {
+                        Lucide::ChevronDown
+                    }))
+                    .ghost()
+                    .small()
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |link, cx| {
+                            link.preview_open = !link.preview_open;
+                            cx.notify();
+                        });
+                    });
                 block
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_h(px(tokens::ROW_HEIGHT))
-                            .gap_2()
-                            .items_center()
-                            .child(small(t!("agent_hub.claude.offer"), muted, false).flex_1())
-                            .child(
-                                Button::new("agent-hub-claude-preview")
-                                    .label(t!("settings.agents.connect.show"))
-                                    .icon(Icon::from(if open {
-                                        Lucide::ChevronUp
-                                    } else {
-                                        Lucide::ChevronDown
-                                    }))
-                                    .ghost()
-                                    .small()
-                                    .on_click(move |_, _, cx| {
-                                        toggle.update(cx, |link, cx| {
-                                            link.preview_open = !link.preview_open;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(button),
-                    )
+                    .child(with_controls(
+                        small(t!("agent_hub.claude.offer"), muted, false),
+                        [
+                            preview_button.into_any_element(),
+                            button.into_any_element(),
+                        ],
+                    ))
                     .when(*keeps_own, |this| {
                         this.child(small(t!("agent_hub.claude.keeps_own"), muted, false))
                     })
@@ -255,15 +260,10 @@ impl AgentHubView {
                             ))
                     })
             }
-            Show::Waiting => block.child(
-                h_flex()
-                    .w_full()
-                    .min_h(px(tokens::ROW_HEIGHT))
-                    .gap_2()
-                    .items_center()
-                    .child(small(t!("agent_hub.claude.waiting"), muted, false).flex_1())
-                    .child(remove),
-            ),
+            Show::Waiting => block.child(with_controls(
+                small(t!("agent_hub.claude.waiting"), muted, false),
+                [remove.into_any_element()],
+            )),
             Show::Live { bars, sessions, .. } => block
                 .children(bars.iter().map(|bar| usage_bar(bar, cx)))
                 .children(
@@ -323,6 +323,22 @@ fn usage_bar(bar: &Bar, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Where an agent's notes start: below its name, past the icon.
+const NOTE_INDENT: f32 = 24.0;
+
+/// `text` at the full width, wrapping by words, over its `controls` at the end; the controls
+/// wrap to another line where the width is short (the island, the popover), so none is cut.
+fn with_controls(text: gpui::Div, controls: impl IntoIterator<Item = AnyElement>) -> gpui::Div {
+    v_flex().w_full().gap_1().child(text.w_full()).child(
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .children(controls),
+    )
+}
+
 /// A line of small text in `color`, cut to one line when `one_line`.
 fn small(text: impl Into<SharedString>, color: Hsla, one_line: bool) -> gpui::Div {
     div()
@@ -335,20 +351,16 @@ fn small(text: impl Into<SharedString>, color: Hsla, one_line: bool) -> gpui::Di
 
 /// That an agent waits for an answer, and the button to the Agents page where it is given.
 fn waiting_line() -> AnyElement {
-    h_flex()
-        .w_full()
-        .min_h(px(tokens::ROW_HEIGHT))
-        .gap_2()
-        .items_center()
-        .child(div().flex_1().min_w_0().child(t!("agent_hub.waiting")))
-        .child(
-            Button::new("agent-hub-answer")
-                .label(t!("agent_hub.answer"))
-                .small()
-                .warning()
-                .on_click(|_, _, cx| main_window::show_settings(SettingsPage::AGENTS, cx)),
-        )
-        .into_any_element()
+    with_controls(
+        div().min_w_0().child(t!("agent_hub.waiting")),
+        [Button::new("agent-hub-answer")
+            .label(t!("agent_hub.answer"))
+            .small()
+            .warning()
+            .on_click(|_, _, cx| main_window::show_settings(SettingsPage::AGENTS, cx))
+            .into_any_element()],
+    )
+    .into_any_element()
 }
 
 impl Render for AgentHubView {
