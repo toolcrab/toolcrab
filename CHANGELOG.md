@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-30
+
 ### Added
 
 - A fourth MCP tool, `run_change`, for commands that change something but delete nothing
