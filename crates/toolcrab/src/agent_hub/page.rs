@@ -28,9 +28,11 @@ pub(crate) struct Entry {
     /// Its place in `AGENTS` and in the model.
     pub index: usize,
     pub name: &'static str,
-    /// That one Connect also covers the ChatGPT desktop app.
+    /// What Connect means for the ChatGPT desktop app (Codex in it, not its chat): that it
+    /// covers it, and once connected, that it works there after the app restarts.
     pub chatgpt: Option<String>,
-    pub status: String,
+    /// `None` for an agent not installed: its note says so.
+    pub status: Option<String>,
     /// Connect or Update and whether it can be pressed now; the tab offers no Disconnect. An
     /// agent not installed keeps a disabled Connect, its note saying why.
     pub button: Option<(Action, bool)>,
@@ -116,8 +118,14 @@ pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entr
             .detection
             .as_ref()
             .filter(|detection| detection.installed && detection.chatgpt_app)
-            .map(|_| t!("agent_hub.chatgpt")),
-        status: row.status,
+            .map(|_| {
+                if linked(state) {
+                    t!("agent_hub.chatgpt_connected")
+                } else {
+                    t!("agent_hub.chatgpt")
+                }
+            }),
+        status: (!absent).then_some(row.status),
         button: if absent {
             Some((Action::Connect, false))
         } else {
@@ -199,7 +207,7 @@ impl Entry {
     /// Its lines below the name: the status (on the name's line in a `compact` row), the
     /// ChatGPT app and the note.
     fn lines(&self, compact: bool) -> usize {
-        usize::from(!compact)
+        usize::from(!compact && self.status.is_some())
             + usize::from(self.chatgpt.is_some())
             + usize::from(self.note.is_some())
     }
@@ -311,9 +319,9 @@ mod tests {
         Status::Unknown(Reason::File(FileError::NoPath))
     }
 
-    /// What an agent not installed shows: its status, a disabled Connect and why.
+    /// What an agent not installed shows: no status word, a disabled Connect and why.
     fn assert_absent(entry: &Entry) {
-        assert_eq!(entry.status, "Not installed", "{entry:?}");
+        assert_eq!(entry.status, None, "the note says it: {entry:?}");
         assert_eq!(entry.button, Some((Action::Connect, false)), "{entry:?}");
         assert_eq!(
             entry.note,
@@ -479,7 +487,7 @@ mod tests {
         let codex = &page.rows[0];
         assert!(codex.busy);
         assert_eq!(codex.button, Some((Action::Connect, false)));
-        assert_eq!(codex.status, "Connecting…");
+        assert_eq!(codex.status.as_deref(), Some("Connecting…"));
 
         all[2].working = None;
         all[2].outcome = Some(Err(Error::CliUnknown));
@@ -505,7 +513,7 @@ mod tests {
         let page = page_of(&all);
         assert_eq!(
             page.rows[1].chatgpt.as_deref(),
-            Some("Also covers the ChatGPT desktop app")
+            Some("Also Codex in the ChatGPT desktop app (not the regular chat)")
         );
         assert_eq!(page.rows[0].chatgpt, None, "Claude Code");
         assert_eq!(
@@ -514,6 +522,16 @@ mod tests {
             "one row for Codex and the app"
         );
         assert_eq!(page.rows.len(), AGENTS.len());
+
+        for status in [Status::Connected, Status::Stale] {
+            all[2].status = Some(Ok(status));
+            let page = page_of(&all);
+            assert_eq!(
+                page.cards[0].entry.chatgpt.as_deref(),
+                Some("In the ChatGPT app, Toolcrab works in Codex, after the app restarts."),
+                "connected: once, where it works"
+            );
+        }
 
         all[2].detection.as_mut().unwrap().installed = false;
         all[2].status = None;

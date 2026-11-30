@@ -775,7 +775,8 @@ agent_hub:
   # Under an agent that is not installed, beside its disabled Connect.
   not_found: "%{name} was not found on this computer."
   # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
-  chatgpt: "Also covers the ChatGPT desktop app"
+  chatgpt: "Also Codex in the ChatGPT desktop app (not the regular chat)"
+  chatgpt_connected: "In the ChatGPT app, Toolcrab works in Codex, after the app restarts."
   clipboard_reads:
     on: "May read the clipboard history"
     off: "May not read the clipboard history"

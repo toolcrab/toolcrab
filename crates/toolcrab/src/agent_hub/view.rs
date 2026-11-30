@@ -73,7 +73,9 @@ impl AgentHubView {
                 .gap_2()
                 .min_w_0()
                 .child(name)
-                .child(small(entry.status.clone(), muted, true))
+                .when_some(entry.status.clone(), |this, status| {
+                    this.child(small(status, muted, true))
+                })
         } else {
             h_flex().child(name)
         };
@@ -81,8 +83,8 @@ impl AgentHubView {
             .flex_1()
             .min_w_0()
             .child(head)
-            .when(!compact, |this| {
-                this.child(small(entry.status.clone(), muted, false))
+            .when_some(entry.status.clone().filter(|_| !compact), |this, status| {
+                this.child(small(status, muted, false))
             })
             .when_some(entry.chatgpt.clone(), |this, text| {
                 this.child(small(text, muted, compact))

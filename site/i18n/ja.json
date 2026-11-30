@@ -54,7 +54,7 @@
   "ag.tab_dict": "音声入力",
   "ag.tab": "エージェント",
   "ag.connect": "接続",
-  "ag.chatgpt": "ChatGPTデスクトップアプリにも適用されます",
+  "ag.chatgpt": "ChatGPTデスクトップアプリのCodexにも適用（通常のチャットは対象外）",
   "ag.show_more": "さらに表示",
   "ag.connected": "接続済み",
   "ag.offer": "使用量とセッションを表示",

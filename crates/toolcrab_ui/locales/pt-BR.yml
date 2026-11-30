@@ -774,7 +774,8 @@ agent_hub:
   none_installed: "Nenhum agente compatível foi encontrado neste computador."
   not_found: "%{name} não foi encontrado neste computador."
   # Under Codex when the ChatGPT desktop app shares its config: one Connect covers both.
-  chatgpt: "Vale também para o app de desktop do ChatGPT"
+  chatgpt: "Também o Codex no app de desktop do ChatGPT (não o chat comum)"
+  chatgpt_connected: "No app do ChatGPT, o Toolcrab funciona no Codex depois que o app reinicia."
   clipboard_reads:
     on: "Pode ler o histórico da área de transferência"
     off: "Não pode ler o histórico da área de transferência"
