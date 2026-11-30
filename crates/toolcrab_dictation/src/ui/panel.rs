@@ -1749,7 +1749,7 @@ impl PanelView {
             .w(px(52.0))
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .child(elapsed_text(self.shared.elapsed().unwrap_or_default()));
-        let row = h_flex().flex_1().gap_2().items_center().child(
+        let row = h_flex().flex_1().min_w_0().gap_2().items_center().child(
             Icon::from(Lucide::MicAudioLines)
                 .small()
                 .text_color(cx.theme().danger),
@@ -1976,6 +1976,7 @@ impl PanelView {
             .appearance(false)
             .overlay_closable(false)
             .anchor(anchor)
+            .trigger_style(gpui::StyleRefinement::default().min_w_0())
             .when_some(above_box, |popover, height| {
                 popover.offset(px(auto_menu_offset(height) as f32))
             })
