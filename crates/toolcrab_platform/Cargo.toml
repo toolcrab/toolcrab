@@ -109,6 +109,8 @@ objc2-core-graphics = { workspace = true, features = [
 objc2-foundation = { workspace = true, features = [
     "std",
     "block2",
+    "NSError",
+    "NSFileManager",
     "NSNotification",
     "NSOperation",
     "NSArray",
