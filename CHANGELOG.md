@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-11-30
+
 ### Added
 
 - The macOS app updates itself: Restart to update downloads the zip, checks it against
