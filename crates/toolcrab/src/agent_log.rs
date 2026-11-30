@@ -349,6 +349,11 @@ pub fn dispatch(command: Command, caller: CallerId, cx: &mut App) -> Result<Valu
     if caller.kind == Caller::Cli {
         return settings_commands::dispatch(command, caller.kind, cx);
     }
+    if let Some(id) = permission::known(caller.agent.as_ref().map(AgentLabel::as_str))
+        && let Some(model) = crate::settings_window::AgentsModel::existing(cx)
+    {
+        model.update(cx, |model, cx| model.heard(id, cx));
+    }
     let (name, args) = (command.name.clone(), command.args.clone());
     let spec = command_spec(&name, cx);
     let key = permission::key(caller.agent.as_ref());

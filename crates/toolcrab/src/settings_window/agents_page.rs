@@ -80,10 +80,47 @@ impl AgentsModel {
         &self.agents
     }
 
-    /// Starts the first check unless one was started (by the Agents page or the Agents tab).
+    /// Starts the first check unless one was started (by the Agents page or the Agents tab);
+    /// after it, reads again whether Claude Desktop still has to be restarted.
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
-        if !self.started {
+        if self.started {
+            self.recheck_restart(cx);
+        } else {
             self.refresh(cx);
+        }
+    }
+
+    /// Reads Claude Desktop's process again while its row asks for a restart, as the user may
+    /// have restarted it since. For the page or tab being shown.
+    pub(crate) fn recheck_restart(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.agents.iter().position(|state| {
+            state.id == AgentId::ClaudeDesktop && state.asks_restart() && state.working.is_none()
+        }) else {
+            return;
+        };
+        cx.spawn(async move |model, cx| {
+            let running = cx
+                .background_executor()
+                .spawn(async { connect::desktop_running(Os::CURRENT, &RealSystem) })
+                .await;
+            let _ = model.update(cx, |model, cx| {
+                model.agents[index].running = Some(running);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Notes an MCP call of agent `id` now: without a start time of Claude Desktop, its first
+    /// call after Connect shows it loaded the entry.
+    pub(crate) fn heard(&mut self, id: AgentId, cx: &mut Context<Self>) {
+        let Some(state) = self.agents.iter_mut().find(|state| state.id == id) else {
+            return;
+        };
+        let before = state.asks_restart();
+        state.heard = Some(SystemTime::now());
+        if state.asks_restart() != before {
+            cx.notify();
         }
     }
 
@@ -127,12 +164,19 @@ impl AgentsModel {
         self.agents[index].status = None;
         cx.notify();
         cx.spawn(async move |model, cx| {
-            let status = cx
+            let (status, running) = cx
                 .background_executor()
-                .spawn(async move { connect::status(Os::CURRENT, &RealSystem, &detection, &cli()) })
+                .spawn(async move {
+                    let status = connect::status(Os::CURRENT, &RealSystem, &detection, &cli());
+                    let running = (detection.id == AgentId::ClaudeDesktop)
+                        .then(|| connect::desktop_running(Os::CURRENT, &RealSystem));
+                    (status, running)
+                })
                 .await;
             let _ = model.update(cx, |model, cx| {
-                model.agents[index].status = Some(status);
+                let state = &mut model.agents[index];
+                state.status = Some(status);
+                state.running = running;
                 cx.notify();
             });
         })
@@ -171,6 +215,7 @@ impl AgentsModel {
                 let state = &mut model.agents[index];
                 state.working = None;
                 state.outcome = Some(done.map(|()| action));
+                state.ended = Some(SystemTime::now());
                 model.check(index, cx);
             });
         })

@@ -20,6 +20,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use toolcrab_platform::{Pid, ProcessSample};
+
 /// One supported agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentId {
@@ -180,6 +182,8 @@ pub trait System {
         bytes: &[u8],
         expected: Option<&[u8]>,
     ) -> Result<(), ReplaceError>;
+    /// This user's processes; `None` when the listing failed (it lacks Toolcrab itself).
+    fn processes(&self) -> Option<Vec<ProcessSample>>;
 }
 
 /// Why `System::replace_file` did not replace.
@@ -295,6 +299,12 @@ impl System for RealSystem {
             true => Ok(()),
             false => Err(ReplaceError::Changed),
         }
+    }
+
+    fn processes(&self) -> Option<Vec<ProcessSample>> {
+        let all = toolcrab_platform::user_processes();
+        let me = Pid(std::process::id());
+        all.iter().any(|process| process.pid == me).then_some(all)
     }
 }
 
@@ -437,6 +447,8 @@ pub(crate) mod tests {
         pub run_writes: Option<(PathBuf, String)>,
         /// Files that are read-only.
         pub read_only: HashSet<PathBuf>,
+        /// What `processes` lists; `None`: the listing fails.
+        pub processes: Option<Vec<ProcessSample>>,
     }
 
     impl FakeSystem {
@@ -548,6 +560,10 @@ pub(crate) mod tests {
             }
             files.insert(path.to_path_buf(), bytes.to_vec());
             Ok(())
+        }
+
+        fn processes(&self) -> Option<Vec<ProcessSample>> {
+            self.processes.clone()
         }
     }
 

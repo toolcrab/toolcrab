@@ -8,7 +8,9 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use toolcrab_platform::ProcessSample;
 
 use super::config_file::{self, FileError};
 use super::detect::Detection;
@@ -261,6 +263,49 @@ fn runs_cli(line: &str, cli: &str) -> bool {
             .is_none_or(char::is_whitespace)
             && after.is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace))
     })
+}
+
+/// Whether Claude Desktop runs, as this user's process list shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Running {
+    No,
+    /// Since the start of its oldest process (later ones are its helpers).
+    Since(SystemTime),
+    /// The list could not be read, or it gave no start time.
+    Unknown,
+}
+
+/// Whether Claude Desktop runs on `os` and since when. Blocking (one process listing): never
+/// on the UI thread.
+pub fn desktop_running(os: Os, system: &dyn System) -> Running {
+    let Some(processes) = system.processes() else {
+        return Running::Unknown;
+    };
+    let starts: Vec<i64> = processes
+        .iter()
+        .filter(|process| is_claude_desktop(os, process))
+        .map(|process| process.started_us)
+        .collect();
+    match starts.iter().min() {
+        None => Running::No,
+        Some(&start) if start <= 0 => Running::Unknown,
+        Some(&start) => Running::Since(UNIX_EPOCH + Duration::from_micros(start as u64)),
+    }
+}
+
+/// Whether `process` is Claude Desktop's: its app's program on macOS, `claude.exe` from its
+/// install folder on Windows (not Claude Code's `claude.exe`), a `claude-desktop` build on Linux.
+fn is_claude_desktop(os: Os, process: &ProcessSample) -> bool {
+    let path = process.path.as_deref().unwrap_or_default();
+    match os {
+        Os::Mac => path.ends_with("/Claude.app/Contents/MacOS/Claude"),
+        Os::Windows => {
+            let path = path.to_ascii_lowercase();
+            path.ends_with(r"\claude.exe")
+                && (path.contains(r"\anthropicclaude\") || path.contains(r"\windowsapps\"))
+        }
+        Os::Linux => process.name == "claude-desktop" || path.contains("/claude-desktop/"),
+    }
 }
 
 /// Whether the server is registered in the agent, by its CLI or its config file; `cli` is
@@ -1101,6 +1146,89 @@ mod tests {
         let cli = Path::new(r"C:\Program Files\Toolcrab\toolcrab.exe");
         assert_eq!(disconnect(Os::Windows, &system, &codex, cli), Ok(()));
         assert_eq!(system.runs.borrow()[0].2, PathBuf::from(r"C:\Users\me"));
+    }
+
+    fn process(name: &str, path: Option<&str>, started_us: i64) -> ProcessSample {
+        ProcessSample {
+            pid: toolcrab_platform::Pid(1),
+            ppid: toolcrab_platform::Pid(0),
+            uid: 501,
+            name: name.into(),
+            path: path.map(str::to_string),
+            started_us,
+            cpu_ns: None,
+            resident: 0,
+        }
+    }
+
+    fn running(os: Os, processes: Option<Vec<ProcessSample>>) -> Running {
+        let system = FakeSystem {
+            processes,
+            ..FakeSystem::default()
+        };
+        desktop_running(os, &system)
+    }
+
+    #[test]
+    fn claude_desktop_runs_since_its_oldest_process() {
+        let app = "/Applications/Claude.app/Contents/MacOS/Claude";
+        let helper = "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper";
+        let since = |us: u64| Running::Since(UNIX_EPOCH + Duration::from_micros(us));
+        let list = vec![
+            process("Claude Helper", Some(helper), 1_000),
+            process("Claude", Some(app), 5_000_000),
+            process("claude", Some("/opt/homebrew/bin/claude"), 10),
+        ];
+        assert_eq!(
+            running(Os::Mac, Some(list.clone())),
+            since(5_000_000),
+            "the app, not its helper nor Claude Code"
+        );
+        let mut two = list.clone();
+        two.push(process("Claude", Some(app), 7_000_000));
+        assert_eq!(running(Os::Mac, Some(two)), since(5_000_000), "the oldest");
+        assert_eq!(running(Os::Mac, Some(list[2..].to_vec())), Running::No);
+        assert_eq!(running(Os::Mac, Some(Vec::new())), Running::No);
+        assert_eq!(running(Os::Mac, None), Running::Unknown, "no listing");
+        assert_eq!(
+            running(Os::Mac, Some(vec![process("Claude", Some(app), 0)])),
+            Running::Unknown,
+            "no start time"
+        );
+    }
+
+    #[test]
+    fn claude_desktop_is_told_from_claude_code_on_windows_and_linux() {
+        let at = |path: &str| vec![process("claude.exe", Some(path), 42)];
+        let since = Running::Since(UNIX_EPOCH + Duration::from_micros(42));
+        for path in [
+            r"C:\Users\me\AppData\Local\AnthropicClaude\app-0.9.3\claude.exe",
+            r"C:\Program Files\WindowsApps\Claude_1.0.0.0_x64__abc\app\Claude.exe",
+        ] {
+            assert_eq!(running(Os::Windows, Some(at(path))), since, "{path}");
+        }
+        for path in [
+            r"C:\Users\me\.local\bin\claude.exe",
+            r"C:\Users\me\AppData\Local\AnthropicClaude\Update.exe",
+        ] {
+            assert_eq!(running(Os::Windows, Some(at(path))), Running::No, "{path}");
+        }
+        let linux = |name: &str, path: &str| Some(vec![process(name, Some(path), 42)]);
+        assert_eq!(
+            running(
+                Os::Linux,
+                linux("electron", "/usr/lib/claude-desktop/electron")
+            ),
+            since
+        );
+        assert_eq!(
+            running(Os::Linux, linux("claude-desktop", "/opt/x/run")),
+            since
+        );
+        assert_eq!(
+            running(Os::Linux, linux("claude", "/home/me/.local/bin/claude")),
+            Running::No
+        );
     }
 
     /// Changes the named agent's real configuration: for a hand check only.

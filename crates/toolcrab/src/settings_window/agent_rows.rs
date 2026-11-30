@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use toolcrab_clipboard::service::Entry;
 use toolcrab_clipboard::ui::apps_logic::kind_label;
@@ -17,7 +17,7 @@ use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{i18n, key, t};
 
 use crate::agents::config_file::{self, FileError};
-use crate::agents::connect::{self, Error, Problem, Reason, RunError, Status};
+use crate::agents::connect::{self, Error, Problem, Reason, RunError, Running, Status};
 use crate::agents::detect::Detection;
 use crate::agents::once::{Request, Rule};
 use crate::agents::permission;
@@ -44,6 +44,13 @@ pub struct AgentState {
     pub working: Option<Action>,
     /// How the last operation ended, until the next one or a refresh.
     pub outcome: Option<Result<Action, Error>>,
+    /// When the last operation ended: a Connect or Update had written the entry by then.
+    pub ended: Option<SystemTime>,
+    /// Whether Claude Desktop runs, read with its status and when the page or tab is shown;
+    /// `None` for the other agents and before the first read.
+    pub running: Option<Running>,
+    /// The newest MCP call of this agent in this run.
+    pub heard: Option<SystemTime>,
 }
 
 impl AgentState {
@@ -55,6 +62,9 @@ impl AgentState {
             status: None,
             working: None,
             outcome: None,
+            ended: None,
+            running: None,
+            heard: None,
         }
     }
 
@@ -65,11 +75,36 @@ impl AgentState {
             .is_some_and(|detection| detection.installed)
     }
 
+    /// Whether the row asks to restart the agent to load the entry Connect or Update just wrote
+    /// (only Claude Desktop, which reads its config file at start), per `needs_restart`.
+    pub fn asks_restart(&self) -> bool {
+        self.id.agent().route == Route::ConfigMerge
+            && matches!(self.outcome, Some(Ok(Action::Connect | Action::Update)))
+            && self.status == Some(Ok(Status::Connected))
+            && needs_restart(self.running, self.ended, self.heard)
+    }
+
     /// Detection, a status check or an operation is running for it.
     pub fn busy(&self) -> bool {
         self.detection.is_none()
             || self.working.is_some()
             || (self.installed() && self.status.is_none())
+    }
+}
+
+/// Whether an agent that runs as `running` has still to be restarted to load an entry written
+/// at `written`: not when it does not run (it loads the entry at start) or started after the
+/// write; when it started before. Without a start time (`running` unknown or not read yet, or
+/// `written` unknown) only until its first call after the write (`heard`, the newest call).
+pub fn needs_restart(
+    running: Option<Running>,
+    written: Option<SystemTime>,
+    heard: Option<SystemTime>,
+) -> bool {
+    match (running, written) {
+        (Some(Running::No), _) => false,
+        (Some(Running::Since(start)), Some(written)) => start <= written,
+        _ => !heard.is_some_and(|heard| written.is_none_or(|written| heard > written)),
     }
 }
 
@@ -318,15 +353,10 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
     row.preview = Some(preview(detection, os, cli, stale));
     row.note = match &state.outcome {
         Some(Err(error)) => Some(error_text(error)),
-        Some(Ok(Action::Connect | Action::Update))
-            if state.id.agent().route == Route::ConfigMerge
-                && state.status == Some(Ok(Status::Connected)) =>
-        {
-            Some(t!(
-                "settings.agents.connect.restart",
-                name = state.id.agent().name
-            ))
-        }
+        Some(Ok(Action::Connect | Action::Update)) if state.asks_restart() => Some(t!(
+            "settings.agents.connect.restart",
+            name = state.id.agent().name
+        )),
         _ => None,
     };
     if let Some(action) = state.working {
@@ -577,5 +607,115 @@ pub fn file_text(error: &FileError) -> String {
             path = path.display(),
             reason = reason
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+
+    /// Seconds after an arbitrary start.
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds)
+    }
+
+    /// The entry was written at 100 s.
+    const WRITTEN: u64 = 100;
+
+    #[test]
+    fn not_running_needs_no_restart_whatever_else_is_known() {
+        for written in [None, Some(at(WRITTEN))] {
+            for heard in [None, Some(at(50)), Some(at(150))] {
+                assert!(!needs_restart(Some(Running::No), written, heard));
+            }
+        }
+    }
+
+    #[test]
+    fn a_start_after_the_write_needs_none_and_one_before_or_at_it_does() {
+        let written = Some(at(WRITTEN));
+        let started = |seconds| Some(Running::Since(at(seconds)));
+        assert!(!needs_restart(started(WRITTEN + 1), written, None));
+        assert!(!needs_restart(started(WRITTEN + 3600), written, None));
+        assert!(needs_restart(started(WRITTEN - 1), written, None));
+        assert!(needs_restart(started(0), written, None), "long before");
+        assert!(
+            needs_restart(started(WRITTEN), written, None),
+            "the same instant"
+        );
+        assert!(
+            needs_restart(started(WRITTEN - 1), written, Some(at(WRITTEN + 5))),
+            "a known start outranks a call"
+        );
+    }
+
+    #[test]
+    fn without_a_start_time_the_first_call_after_the_write_settles_it() {
+        let written = Some(at(WRITTEN));
+        for running in [Some(Running::Unknown), None] {
+            assert!(
+                needs_restart(running, written, None),
+                "{running:?}: no call yet"
+            );
+            assert!(
+                needs_restart(running, written, Some(at(WRITTEN - 1))),
+                "{running:?}: a call before the write"
+            );
+            assert!(needs_restart(running, written, Some(at(WRITTEN))));
+            assert!(!needs_restart(running, written, Some(at(WRITTEN + 1))));
+        }
+        let start = Some(Running::Since(at(WRITTEN + 1)));
+        assert!(
+            needs_restart(start, None, None),
+            "no write time: the start tells nothing"
+        );
+        assert!(!needs_restart(start, None, Some(at(1))), "any call then");
+        assert!(!needs_restart(Some(Running::Unknown), None, Some(at(1))));
+    }
+
+    /// Claude Desktop after `action` ended at `WRITTEN`, its process `running`, `heard` last.
+    fn desktop(action: Action, running: Option<Running>, heard: Option<SystemTime>) -> AgentState {
+        AgentState {
+            detection: Some(Detection {
+                id: AgentId::ClaudeDesktop,
+                installed: true,
+                program: None,
+                config: Some("/home/u/claude_desktop_config.json".into()),
+                chatgpt_app: false,
+            }),
+            status: Some(Ok(Status::Connected)),
+            outcome: Some(Ok(action)),
+            ended: Some(at(WRITTEN)),
+            running,
+            heard,
+            ..AgentState::new(AgentId::ClaudeDesktop)
+        }
+    }
+
+    #[test]
+    fn the_row_asks_for_a_restart_after_connect_and_update_alike() {
+        let note = |state: &AgentState| row(state, Os::Mac, "/bin/toolcrab").note;
+        let restart = Some("Restart Claude Desktop to load it.".to_string());
+        let unknown = Some(Running::Unknown);
+        for action in [Action::Connect, Action::Update] {
+            let before = Some(Running::Since(at(WRITTEN - 60)));
+            let after = Some(Running::Since(at(WRITTEN + 60)));
+            assert_eq!(note(&desktop(action, before, None)), restart, "{action:?}");
+            assert_eq!(note(&desktop(action, after, None)), None, "{action:?}");
+            assert_eq!(note(&desktop(action, Some(Running::No), None)), None);
+            assert_eq!(note(&desktop(action, unknown, None)), restart);
+            let called = Some(at(WRITTEN + 5));
+            assert_eq!(
+                note(&desktop(action, unknown, called)),
+                None,
+                "it called since"
+            );
+        }
+        assert!(!desktop(Action::Disconnect, unknown, None).asks_restart());
+        let mut code = desktop(Action::Connect, unknown, None);
+        code.id = AgentId::ClaudeCode;
+        assert!(!code.asks_restart(), "an agent with a CLI loads it itself");
     }
 }
