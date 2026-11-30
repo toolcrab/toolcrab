@@ -14,7 +14,7 @@
 # Signing: with the "Toolcrab Dev" identity when it exists (see scripts/create-dev-cert.sh),
 # otherwise ad-hoc. macOS remembers privacy permissions per signing identity, so only the
 # first keeps them across rebuilds. With TOOLCRAB_SIGN_IDENTITY set (the release, see
-# packaging/macos/build-zip.sh) it signs with that identity instead, with the hardened runtime,
+# packaging/macos/build.sh) it signs with that identity instead, with the hardened runtime,
 # a secure timestamp and packaging/macos/Toolcrab.entitlements.
 set -euo pipefail
 

@@ -1,10 +1,12 @@
-# Builds the installable packages: macOS ARM64 (.zip of the .app), Windows x64 and ARM64
-# (per-user Inno Setup installers), Linux x86_64 and aarch64 (.deb and AppImage). The packaging
-# itself is in packaging/, one script per format that also runs locally.
+# Builds the installable packages: macOS ARM64 (a .dmg disk image to download, and a .zip of
+# the .app for the in-app update), Windows x64 and ARM64 (per-user Inno Setup installers),
+# Linux x86_64 and aarch64 (.deb and AppImage). The packaging itself is in packaging/, scripts
+# that also run locally.
 #
-# The macOS app is Developer ID signed and notarized on every run but a pull request's: those
-# runs use the `signing` environment (main and v* tags only) and its secrets. A pull request
-# builds the app unsigned and never gets the secrets. The Windows and Linux packages are unsigned.
+# The macOS app and disk image are Developer ID signed and notarized on every run but a pull
+# request's: those runs use the `signing` environment (main and v* tags only) and its secrets.
+# A pull request builds both unsigned and never gets the secrets. The Windows and Linux
+# packages are unsigned.
 #
 # A pushed tag v<version> must be on main, match the workspace version and have a section in
 # CHANGELOG.md (checked before any build); its packages and SHA256SUMS go to a draft GitHub Release whose
@@ -142,14 +144,14 @@ jobs:
           (umask 077; printf '%s\n' "$MACOS_NOTARY_KEY" > "$RUNNER_TEMP/notary_key.p8")
           chmod 600 "$RUNNER_TEMP/notary_key.p8"
 
-      - name: Build the zip (signed and notarized unless a pull request)
+      - name: Build the disk image and the zip (signed and notarized unless a pull request)
         env:
           TOOLCRAB_SIGN_IDENTITY: ${{ github.event_name != 'pull_request' && env.SIGN_IDENTITY || '' }}
           TOOLCRAB_NOTARIZE: ${{ github.event_name != 'pull_request' && '1' || '0' }}
           TOOLCRAB_NOTARY_KEY_PATH: ${{ github.event_name != 'pull_request' && format('{0}/notary_key.p8', runner.temp) || '' }}
           TOOLCRAB_NOTARY_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.MACOS_NOTARY_KEY_ID || '' }}
           TOOLCRAB_NOTARY_ISSUER_ID: ${{ github.event_name != 'pull_request' && secrets.MACOS_NOTARY_ISSUER_ID || '' }}
-        run: packaging/macos/build-zip.sh
+        run: packaging/macos/build.sh
 
       - name: Remove the keychain and the key files
         if: always() && github.event_name != 'pull_request'

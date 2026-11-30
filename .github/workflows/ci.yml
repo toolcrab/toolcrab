@@ -25,6 +25,9 @@ jobs:
       - name: The project page builds in every language
         run: python3 -m unittest discover -s site
 
+      - name: The macOS disk image's window layout (.DS_Store) is well formed
+        run: python3 -m unittest discover -s packaging/macos
+
       - name: Install the system libraries GPUI, cpal (ALSA) and whisper.cpp (cmake, libclang) build against
         run: |
           sudo apt-get update

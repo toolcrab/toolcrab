@@ -20,6 +20,12 @@ pre-release.
   image is left alone. An app of the same name that is not ours, or ours while it runs, is never
   overwritten. Not now is remembered for that copy (`[update] move_declined`).
 
+### Changed
+
+- macOS comes as a disk image, `Toolcrab-<version>-macos-arm64.dmg`: open it and drag
+  Toolcrab to Applications. The image is signed and notarized like the app. The `.zip` stays
+  in the release for the in-app update.
+
 ## [0.1.3] - 2026-11-30
 
 ### Added
