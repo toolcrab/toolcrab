@@ -68,7 +68,7 @@ for them; after that nothing leaves the computer.
   system.
 - **Attention:** a warning icon with a count while something needs you, such as Homebrew
   updates, a missing permission or a speech model to download. A click lists them.
-- **Updates:** Settings → About checks GitHub for a new version. The Windows installer and the AppImage update in place after you confirm; the `.deb` and macOS open the download page.
+- **Updates:** Settings → About checks GitHub for a new version. The Windows installer, the AppImage and the macOS app update in place after you confirm; the macOS app does so from a folder you can write, such as Applications, and only after it checked the new app's Developer ID signature and notarisation. The `.deb`, and a macOS app run from Downloads or a disk image, open the download page; started from there, Toolcrab offers once to move itself to Applications.
 - **Launch at login:** on by default (Settings → General). Toolcrab then starts with only its
   tray icon; `toolcrab --background` does the same by hand.
 

@@ -24,6 +24,8 @@ What protects the release files today:
 - `v*` tags cannot be moved or deleted.
 - `main` takes changes only through a pull request with green checks.
 - The in-app update checks the downloaded file against `SHA256SUMS` before it installs it.
+  On macOS it also checks that the new app has our bundle id, the offered version, a valid
+  Developer ID signature of team 8S7Z2T53LB and Gatekeeper's approval as notarised.
 
 ## macOS signing
 

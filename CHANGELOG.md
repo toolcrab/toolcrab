@@ -7,6 +7,19 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- The macOS app updates itself: Restart to update downloads the zip, checks it against
+  `SHA256SUMS`, unpacks it beside the installed app and checks the new app (bundle id, version,
+  Developer ID signature of our team, notarisation) before it swaps the two and starts the new
+  one. A failed check or swap leaves the installed app as it is. A copy that cannot be replaced
+  (run from Downloads, a disk image or a folder you cannot write) still opens the download page.
+- macOS: a copy started outside Applications asks once "Move Toolcrab to Applications?". Move
+  copies it to `/Applications` (or `~/Applications` when that one cannot be written), checks
+  the copy's signature, starts it and puts the original from Downloads in the Trash; a disk
+  image is left alone. An app of the same name that is not ours, or ours while it runs, is never
+  overwritten. Not now is remembered for that copy (`[update] move_declined`).
+
 ## [0.1.3] - 2026-11-30
 
 ### Added
