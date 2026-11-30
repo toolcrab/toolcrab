@@ -7,6 +7,14 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-11-30
+
+### Added
+
+- About: a Support Toolcrab row that opens the Monobank jar that takes donations.
+- The project page and the README show how to donate: the Monobank jar, its QR code and card
+  number.
+
 ## [0.1.6] - 2026-11-30
 
 ### Changed
