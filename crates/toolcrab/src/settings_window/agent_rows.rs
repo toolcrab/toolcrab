@@ -17,7 +17,9 @@ use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{i18n, key, t};
 
 use crate::agents::config_file::{self, FileError};
-use crate::agents::connect::{self, Error, Problem, Reason, RunError, Running, Status};
+use crate::agents::connect::{
+    self, Error, Problem, Reason, RunError, Running, Seen, Server, Status,
+};
 use crate::agents::detect::Detection;
 use crate::agents::once::{Request, Rule};
 use crate::agents::permission;
@@ -46,9 +48,10 @@ pub struct AgentState {
     pub outcome: Option<Result<Action, Error>>,
     /// When the last operation ended: a Connect or Update had written the entry by then.
     pub ended: Option<SystemTime>,
-    /// Whether Claude Desktop runs, read with its status and when the page or tab is shown;
-    /// `None` for the other agents and before the first read.
-    pub running: Option<Running>,
+    /// Whether Claude Desktop and its Toolcrab server run, read with its status, when the page
+    /// or tab is shown and when it calls; `None` for the other agents, before the first read and
+    /// when the process list cannot be read.
+    pub seen: Option<Seen>,
     /// The newest MCP call of this agent in this run.
     pub heard: Option<SystemTime>,
 }
@@ -63,7 +66,7 @@ impl AgentState {
             working: None,
             outcome: None,
             ended: None,
-            running: None,
+            seen: None,
             heard: None,
         }
     }
@@ -75,13 +78,24 @@ impl AgentState {
             .is_some_and(|detection| detection.installed)
     }
 
-    /// Whether the row asks to restart the agent to load the entry Connect or Update just wrote
-    /// (only Claude Desktop, which reads its config file at start), per `needs_restart`.
+    /// Whether the row asks to restart the agent to load its entry (only Claude Desktop, which
+    /// reads its config file at start), per `needs_restart`.
     pub fn asks_restart(&self) -> bool {
         self.id.agent().route == Route::ConfigMerge
-            && matches!(self.outcome, Some(Ok(Action::Connect | Action::Update)))
-            && self.status == Some(Ok(Status::Connected))
-            && needs_restart(self.running, self.ended, self.heard)
+            && matches!(self.status, Some(Ok(Status::Connected | Status::Stale)))
+            && needs_restart(self.seen, self.written(), self.heard)
+    }
+
+    /// When this run's last Connect or Update wrote the entry.
+    fn written(&self) -> Option<SystemTime> {
+        self.ended
+            .filter(|_| matches!(self.outcome, Some(Ok(Action::Connect | Action::Update))))
+    }
+
+    /// The program whose server loads the entry: Toolcrab's own `cli` for a current entry,
+    /// any for one with an old path.
+    pub fn server_program<'a>(&self, cli: &'a Path) -> Option<&'a Path> {
+        (self.status != Some(Ok(Status::Stale))).then_some(cli)
     }
 
     /// Detection, a status check or an operation is running for it.
@@ -92,19 +106,27 @@ impl AgentState {
     }
 }
 
-/// Whether an agent that runs as `running` has still to be restarted to load an entry written
-/// at `written`: not when it does not run (it loads the entry at start) or started after the
-/// write; when it started before. Without a start time (`running` unknown or not read yet, or
-/// `written` unknown) only until its first call after the write (`heard`, the newest call).
+/// Whether Claude Desktop, as its processes were `seen`, has still to be restarted to load its
+/// entry: not when it does not run (it loads the entry at start) or its Toolcrab server runs;
+/// when it runs without one. When the server's arguments could not be read, when it started
+/// before this run's Connect or Update wrote the entry (at `written`). Without a process list
+/// only after this run's write and until a call since (`heard`, the newest call).
 pub fn needs_restart(
-    running: Option<Running>,
+    seen: Option<Seen>,
     written: Option<SystemTime>,
     heard: Option<SystemTime>,
 ) -> bool {
-    match (running, written) {
-        (Some(Running::No), _) => false,
-        (Some(Running::Since(start)), Some(written)) => start <= written,
-        _ => !heard.is_some_and(|heard| written.is_none_or(|written| heard > written)),
+    let unheard = written.is_some_and(|written| !heard.is_some_and(|heard| heard > written));
+    let Some(seen) = seen else {
+        return unheard;
+    };
+    match (seen.app, seen.server) {
+        (Running::No, _) | (_, Server::Found) => false,
+        (_, Server::Missing) => true,
+        (Running::Since(start), Server::Unreadable) => {
+            written.is_some_and(|written| start <= written)
+        }
+        (Running::Unknown, Server::Unreadable) => unheard,
     }
 }
 
@@ -353,7 +375,7 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
     row.preview = Some(preview(detection, os, cli, stale));
     row.note = match &state.outcome {
         Some(Err(error)) => Some(error_text(error)),
-        Some(Ok(Action::Connect | Action::Update)) if state.asks_restart() => Some(t!(
+        _ if state.working.is_none() && state.asks_restart() => Some(t!(
             "settings.agents.connect.restart",
             name = state.id.agent().name
         )),
@@ -624,59 +646,99 @@ mod tests {
     /// The entry was written at 100 s.
     const WRITTEN: u64 = 100;
 
+    fn seen(app: Running, server: Server) -> Option<Seen> {
+        Some(Seen { app, server })
+    }
+
+    fn since(seconds: u64) -> Running {
+        Running::Since(at(seconds))
+    }
+
+    /// Every way the write and the calls may have gone: none in this run, before and after.
+    fn histories() -> Vec<(Option<SystemTime>, Option<SystemTime>)> {
+        let written = [None, Some(at(WRITTEN))];
+        let heard = [None, Some(at(WRITTEN - 1)), Some(at(WRITTEN + 1))];
+        written
+            .into_iter()
+            .flat_map(|written| heard.map(|heard| (written, heard)))
+            .collect()
+    }
+
     #[test]
-    fn not_running_needs_no_restart_whatever_else_is_known() {
-        for written in [None, Some(at(WRITTEN))] {
-            for heard in [None, Some(at(50)), Some(at(150))] {
-                assert!(!needs_restart(Some(Running::No), written, heard));
+    fn without_claude_desktop_nothing_asks_for_a_restart() {
+        for server in [Server::Found, Server::Missing, Server::Unreadable] {
+            for (written, heard) in histories() {
+                assert!(!needs_restart(seen(Running::No, server), written, heard));
             }
         }
     }
 
     #[test]
-    fn a_start_after_the_write_needs_none_and_one_before_or_at_it_does() {
-        let written = Some(at(WRITTEN));
-        let started = |seconds| Some(Running::Since(at(seconds)));
-        assert!(!needs_restart(started(WRITTEN + 1), written, None));
-        assert!(!needs_restart(started(WRITTEN + 3600), written, None));
-        assert!(needs_restart(started(WRITTEN - 1), written, None));
-        assert!(needs_restart(started(0), written, None), "long before");
-        assert!(
-            needs_restart(started(WRITTEN), written, None),
-            "the same instant"
-        );
-        assert!(
-            needs_restart(started(WRITTEN - 1), written, Some(at(WRITTEN + 5))),
-            "a known start outranks a call"
-        );
+    fn its_server_running_settles_it_whatever_else_is_known() {
+        for app in [since(WRITTEN - 60), since(WRITTEN + 60), Running::Unknown] {
+            for (written, heard) in histories() {
+                assert!(!needs_restart(seen(app, Server::Found), written, heard));
+            }
+        }
     }
 
     #[test]
-    fn without_a_start_time_the_first_call_after_the_write_settles_it() {
-        let written = Some(at(WRITTEN));
-        for running in [Some(Running::Unknown), None] {
-            assert!(
-                needs_restart(running, written, None),
-                "{running:?}: no call yet"
-            );
-            assert!(
-                needs_restart(running, written, Some(at(WRITTEN - 1))),
-                "{running:?}: a call before the write"
-            );
-            assert!(needs_restart(running, written, Some(at(WRITTEN))));
-            assert!(!needs_restart(running, written, Some(at(WRITTEN + 1))));
+    fn claude_desktop_without_its_server_asks_also_after_toolcrab_restarted() {
+        for app in [since(WRITTEN - 60), since(WRITTEN + 60), Running::Unknown] {
+            for (written, heard) in histories() {
+                assert!(
+                    needs_restart(seen(app, Server::Missing), written, heard),
+                    "{app:?} {written:?} {heard:?}"
+                );
+            }
         }
-        let start = Some(Running::Since(at(WRITTEN + 1)));
-        assert!(
-            needs_restart(start, None, None),
-            "no write time: the start tells nothing"
-        );
-        assert!(!needs_restart(start, None, Some(at(1))), "any call then");
-        assert!(!needs_restart(Some(Running::Unknown), None, Some(at(1))));
     }
 
-    /// Claude Desktop after `action` ended at `WRITTEN`, its process `running`, `heard` last.
-    fn desktop(action: Action, running: Option<Running>, heard: Option<SystemTime>) -> AgentState {
+    #[test]
+    fn unreadable_arguments_fall_back_to_the_start_time() {
+        let written = Some(at(WRITTEN));
+        let unreadable = |app| seen(app, Server::Unreadable);
+        assert!(needs_restart(unreadable(since(WRITTEN - 1)), written, None));
+        assert!(
+            needs_restart(unreadable(since(WRITTEN)), written, None),
+            "same instant"
+        );
+        assert!(!needs_restart(
+            unreadable(since(WRITTEN + 1)),
+            written,
+            None
+        ));
+        assert!(
+            !needs_restart(unreadable(since(0)), None, None),
+            "no write in this run: nothing to compare"
+        );
+        assert!(needs_restart(unreadable(Running::Unknown), written, None));
+        assert!(!needs_restart(
+            unreadable(Running::Unknown),
+            written,
+            Some(at(WRITTEN + 1))
+        ));
+    }
+
+    #[test]
+    fn without_a_process_list_only_this_run_s_write_asks_until_a_call() {
+        assert!(!needs_restart(None, None, None), "no Connect in this run");
+        assert!(!needs_restart(None, None, Some(at(1))));
+        let written = Some(at(WRITTEN));
+        assert!(needs_restart(None, written, None));
+        assert!(
+            needs_restart(None, written, Some(at(WRITTEN - 1))),
+            "a call before"
+        );
+        assert!(
+            needs_restart(None, written, Some(at(WRITTEN))),
+            "the same instant"
+        );
+        assert!(!needs_restart(None, written, Some(at(WRITTEN + 1))));
+    }
+
+    /// Claude Desktop with `status`, its processes `seen`, nothing done in this run.
+    fn desktop(status: Status, seen: Option<Seen>) -> AgentState {
         AgentState {
             detection: Some(Detection {
                 id: AgentId::ClaudeDesktop,
@@ -685,37 +747,86 @@ mod tests {
                 config: Some("/home/u/claude_desktop_config.json".into()),
                 chatgpt_app: false,
             }),
-            status: Some(Ok(Status::Connected)),
-            outcome: Some(Ok(action)),
-            ended: Some(at(WRITTEN)),
-            running,
-            heard,
+            status: Some(Ok(status)),
+            seen,
             ..AgentState::new(AgentId::ClaudeDesktop)
         }
     }
 
+    fn note(state: &AgentState) -> Option<String> {
+        row(state, Os::Mac, "/bin/toolcrab").note
+    }
+
     #[test]
-    fn the_row_asks_for_a_restart_after_connect_and_update_alike() {
-        let note = |state: &AgentState| row(state, Os::Mac, "/bin/toolcrab").note;
+    fn the_row_asks_for_a_restart_from_the_processes_alone() {
         let restart = Some("Restart Claude Desktop to load it.".to_string());
-        let unknown = Some(Running::Unknown);
-        for action in [Action::Connect, Action::Update] {
-            let before = Some(Running::Since(at(WRITTEN - 60)));
-            let after = Some(Running::Since(at(WRITTEN + 60)));
-            assert_eq!(note(&desktop(action, before, None)), restart, "{action:?}");
-            assert_eq!(note(&desktop(action, after, None)), None, "{action:?}");
-            assert_eq!(note(&desktop(action, Some(Running::No), None)), None);
-            assert_eq!(note(&desktop(action, unknown, None)), restart);
-            let called = Some(at(WRITTEN + 5));
+        let missing = seen(since(1), Server::Missing);
+        let found = seen(since(1), Server::Found);
+        for status in [Status::Connected, Status::Stale] {
             assert_eq!(
-                note(&desktop(action, unknown, called)),
-                None,
-                "it called since"
+                note(&desktop(status.clone(), missing)),
+                restart,
+                "{status:?}"
             );
+            assert_eq!(note(&desktop(status.clone(), found)), None, "{status:?}");
+            assert_eq!(note(&desktop(status.clone(), None)), None, "{status:?}");
         }
-        assert!(!desktop(Action::Disconnect, unknown, None).asks_restart());
-        let mut code = desktop(Action::Connect, unknown, None);
+        assert_eq!(note(&desktop(Status::NotConnected, missing)), None);
+
+        let mut connected = desktop(Status::Connected, None);
+        connected.outcome = Some(Ok(Action::Connect));
+        connected.ended = Some(at(WRITTEN));
+        assert_eq!(note(&connected), restart, "no list after a Connect");
+        connected.heard = Some(at(WRITTEN + 5));
+        assert_eq!(note(&connected), None, "it called since");
+        connected.outcome = Some(Ok(Action::Disconnect));
+        connected.heard = None;
+        assert_eq!(note(&connected), None, "a Disconnect wrote no entry");
+
+        let mut failed = desktop(Status::Connected, missing);
+        failed.outcome = Some(Err(Error::CliUnknown));
+        assert_eq!(
+            note(&failed),
+            Some("Connecting needs the installed app.".into())
+        );
+        let mut working = desktop(Status::Connected, missing);
+        working.working = Some(Action::Disconnect);
+        assert_eq!(note(&working), None, "not while it changes");
+
+        let mut code = desktop(Status::Connected, missing);
         code.id = AgentId::ClaudeCode;
         assert!(!code.asks_restart(), "an agent with a CLI loads it itself");
+    }
+
+    #[test]
+    fn a_stale_entry_is_loaded_by_any_toolcrab_server() {
+        let cli = Path::new("/bin/toolcrab");
+        assert_eq!(
+            desktop(Status::Connected, None).server_program(cli),
+            Some(cli)
+        );
+        assert_eq!(desktop(Status::Stale, None).server_program(cli), None);
+        assert_eq!(
+            desktop(Status::NotConnected, None).server_program(cli),
+            Some(cli)
+        );
+    }
+
+    #[test]
+    fn an_agent_not_installed_shows_its_status_word() {
+        let mut state = AgentState::new(AgentId::Codex);
+        state.detection = Some(Detection {
+            id: AgentId::Codex,
+            installed: false,
+            program: None,
+            config: None,
+            chatgpt_app: false,
+        });
+        let shown = row(&state, Os::Mac, "/bin/toolcrab");
+        assert_eq!(shown.status, "Not installed");
+        assert_eq!(
+            (shown.button, shown.note, shown.preview),
+            (None, None, None)
+        );
     }
 }

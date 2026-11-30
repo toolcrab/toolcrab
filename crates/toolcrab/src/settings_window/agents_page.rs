@@ -20,6 +20,7 @@ use toolcrab_ui::settings_page::{setting_description, setting_label, setting_res
 use toolcrab_ui::{Lucide, t};
 
 use super::agent_rows::{self, Action, AgentState, Answer};
+use crate::agents::connect::Status;
 use crate::agents::detect::{self, Detection};
 use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
@@ -90,29 +91,34 @@ impl AgentsModel {
         }
     }
 
-    /// Reads Claude Desktop's process again while its row asks for a restart, as the user may
-    /// have restarted it since. For the page or tab being shown.
+    /// Reads Claude Desktop's processes again while it is connected, as the user may have
+    /// started, quit or restarted it since. For the page or tab being shown.
     pub(crate) fn recheck_restart(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.agents.iter().position(|state| {
-            state.id == AgentId::ClaudeDesktop && state.asks_restart() && state.working.is_none()
+            state.id == AgentId::ClaudeDesktop
+                && matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
+                && state.working.is_none()
         }) else {
             return;
         };
+        let program = self.agents[index].server_program(&cli()).map(PathBuf::from);
         cx.spawn(async move |model, cx| {
-            let running = cx
+            let seen = cx
                 .background_executor()
-                .spawn(async { connect::desktop_running(Os::CURRENT, &RealSystem) })
+                .spawn(async move {
+                    connect::desktop_seen(Os::CURRENT, &RealSystem, program.as_deref())
+                })
                 .await;
             let _ = model.update(cx, |model, cx| {
-                model.agents[index].running = Some(running);
+                model.agents[index].seen = seen;
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Notes an MCP call of agent `id` now: without a start time of Claude Desktop, its first
-    /// call after Connect shows it loaded the entry.
+    /// Notes an MCP call of agent `id` now; while Claude Desktop's row asks for a restart, its
+    /// processes are read again, as the call may come from a server it just started.
     pub(crate) fn heard(&mut self, id: AgentId, cx: &mut Context<Self>) {
         let Some(state) = self.agents.iter_mut().find(|state| state.id == id) else {
             return;
@@ -121,6 +127,9 @@ impl AgentsModel {
         state.heard = Some(SystemTime::now());
         if state.asks_restart() != before {
             cx.notify();
+        }
+        if state.asks_restart() {
+            self.recheck_restart(cx);
         }
     }
 
@@ -164,19 +173,22 @@ impl AgentsModel {
         self.agents[index].status = None;
         cx.notify();
         cx.spawn(async move |model, cx| {
-            let (status, running) = cx
+            let (status, seen) = cx
                 .background_executor()
                 .spawn(async move {
-                    let status = connect::status(Os::CURRENT, &RealSystem, &detection, &cli());
-                    let running = (detection.id == AgentId::ClaudeDesktop)
-                        .then(|| connect::desktop_running(Os::CURRENT, &RealSystem));
-                    (status, running)
+                    let cli = cli();
+                    let status = connect::status(Os::CURRENT, &RealSystem, &detection, &cli);
+                    let program = (!matches!(status, Ok(Status::Stale))).then_some(cli.as_path());
+                    let seen = (detection.id == AgentId::ClaudeDesktop)
+                        .then(|| connect::desktop_seen(Os::CURRENT, &RealSystem, program))
+                        .flatten();
+                    (status, seen)
                 })
                 .await;
             let _ = model.update(cx, |model, cx| {
                 let state = &mut model.agents[index];
                 state.status = Some(status);
-                state.running = running;
+                state.seen = seen;
                 cx.notify();
             });
         })

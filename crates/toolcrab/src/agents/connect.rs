@@ -275,21 +275,108 @@ pub enum Running {
     Unknown,
 }
 
-/// Whether Claude Desktop runs on `os` and since when. Blocking (one process listing): never
-/// on the UI thread.
-pub fn desktop_running(os: Os, system: &dyn System) -> Running {
-    let Some(processes) = system.processes() else {
-        return Running::Unknown;
-    };
+/// Whether Toolcrab's MCP server for Claude Desktop runs, as this user's processes show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Server {
+    Found,
+    Missing,
+    /// None was found, but the arguments of a process that may be it could not be read.
+    Unreadable,
+}
+
+/// What one listing of this user's processes tells of Claude Desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub app: Running,
+    pub server: Server,
+}
+
+/// What this user's processes on `os` tell of Claude Desktop and of the server it starts from
+/// its entry, `program mcp --agent claude_desktop`; with `program` `None` (an entry with an old
+/// path) a server of any Toolcrab program counts. `None` when the list cannot be read.
+/// Blocking (one process listing and the arguments of Toolcrab's processes): never on the UI
+/// thread.
+pub fn desktop_seen(os: Os, system: &dyn System, program: Option<&Path>) -> Option<Seen> {
+    let processes = system.processes()?;
     let starts: Vec<i64> = processes
         .iter()
         .filter(|process| is_claude_desktop(os, process))
         .map(|process| process.started_us)
         .collect();
-    match starts.iter().min() {
+    let app = match starts.iter().min() {
         None => Running::No,
         Some(&start) if start <= 0 => Running::Unknown,
         Some(&start) => Running::Since(UNIX_EPOCH + Duration::from_micros(start as u64)),
+    };
+    let program = program.map(|program| program.to_string_lossy());
+    let mut server = Server::Missing;
+    for process in processes
+        .iter()
+        .filter(|process| toolcrab_like(os, process))
+    {
+        match system.process_args(process.pid) {
+            Some(args) if is_server(os, &args, process, program.as_deref()) => {
+                server = Server::Found;
+                break;
+            }
+            Some(_) => {}
+            None => server = Server::Unreadable,
+        }
+    }
+    Some(Seen { app, server })
+}
+
+/// Whether `process` may be Toolcrab: its program or name starts with `toolcrab` in any case
+/// (an AppImage is named `Toolcrab-…`).
+fn toolcrab_like(os: Os, process: &ProcessSample) -> bool {
+    let file = process
+        .path
+        .as_deref()
+        .map_or("", |path| file_name(os, path));
+    [file, process.name.as_str()]
+        .iter()
+        .any(|name| name.to_ascii_lowercase().starts_with(SERVER_NAME))
+}
+
+/// The last part of `path` on `os`.
+fn file_name(os: Os, path: &str) -> &str {
+    let separators: &[char] = if os == Os::Windows {
+        &['\\', '/']
+    } else {
+        &['/']
+    };
+    path.rsplit(separators).next().unwrap_or(path)
+}
+
+/// Whether `process`, started with `args`, is Claude Desktop's server: `mcp --agent
+/// claude_desktop` after the program, which is `program` (by the process's executable or its
+/// first argument) when one is given.
+fn is_server(os: Os, args: &[String], process: &ProcessSample, program: Option<&str>) -> bool {
+    let wanted = server_args(AgentId::ClaudeDesktop);
+    args.len() == wanted.len() + 1
+        && args[1..] == wanted
+        && program.is_none_or(|program| {
+            [process.path.as_deref(), Some(args[0].as_str())]
+                .into_iter()
+                .flatten()
+                .any(|path| same_program(os, path, program))
+        })
+}
+
+/// Whether two paths name the same program on `os`: on Windows without the `\\?\` prefix,
+/// with either slash and in any case.
+fn same_program(os: Os, a: &str, b: &str) -> bool {
+    match os {
+        Os::Windows => {
+            let plain = |path: &str| {
+                path.strip_prefix(r"\\?\")
+                    .unwrap_or(path)
+                    .replace('/', r"\")
+                    .to_lowercase()
+            };
+            plain(a) == plain(b)
+        }
+        Os::Mac | Os::Linux => a == b,
     }
 }
 
@@ -1166,7 +1253,190 @@ mod tests {
             processes,
             ..FakeSystem::default()
         };
-        desktop_running(os, &system)
+        desktop_seen(os, &system, None).map_or(Running::Unknown, |seen| seen.app)
+    }
+
+    const APP: &str = "/Applications/Claude.app/Contents/MacOS/Claude";
+    const OLD: &str = "/Users/me/Downloads/Toolcrab.app/Contents/MacOS/toolcrab";
+
+    /// Claude Desktop and, with pids from 10, `processes` as (path, arguments; `None`:
+    /// unreadable), as `desktop_seen` finds the server of `program` on macOS.
+    fn server(processes: &[(&str, Option<&[&str]>)], program: Option<&str>) -> Server {
+        let mut system = FakeSystem {
+            processes: Some(vec![process("Claude", Some(APP), 5)]),
+            ..FakeSystem::default()
+        };
+        for (index, (path, args)) in processes.iter().enumerate() {
+            let pid = toolcrab_platform::Pid(10 + index as u32);
+            let name = path.rsplit('/').next().unwrap();
+            let listed = ProcessSample {
+                pid,
+                ..process(name, Some(path), 7)
+            };
+            system.processes.as_mut().unwrap().push(listed);
+            if let Some(args) = args {
+                system
+                    .args
+                    .insert(pid, args.iter().map(|arg| arg.to_string()).collect());
+            }
+        }
+        let seen = desktop_seen(Os::Mac, &system, program.map(Path::new)).unwrap();
+        assert_eq!(
+            seen.app,
+            Running::Since(UNIX_EPOCH + Duration::from_micros(5))
+        );
+        seen.server
+    }
+
+    #[test]
+    fn claude_desktop_s_server_is_our_program_with_its_agent() {
+        let ours: &[&str] = &[CLI, "mcp", "--agent", "claude_desktop"];
+        assert_eq!(server(&[(CLI, Some(ours))], Some(CLI)), Server::Found);
+        assert_eq!(server(&[], Some(CLI)), Server::Missing, "none at all");
+        let disclaimer = "/Applications/Claude.app/Contents/Helpers/disclaimer";
+        let wrapped: &[&str] = &[
+            disclaimer,
+            "--pgroup",
+            "--",
+            CLI,
+            "mcp",
+            "--agent",
+            "claude_desktop",
+        ];
+        assert_eq!(
+            server(&[(disclaimer, Some(wrapped))], Some(CLI)),
+            Server::Missing,
+            "the wrapper alone is not the server"
+        );
+        assert_eq!(
+            server(&[(disclaimer, Some(wrapped)), (CLI, Some(ours))], Some(CLI)),
+            Server::Found,
+            "the child of the wrapper is"
+        );
+    }
+
+    #[test]
+    fn a_look_alike_process_is_no_server() {
+        let code: &[&str] = &[CLI, "mcp", "--agent", "claude_code"];
+        let app: &[&str] = &[CLI];
+        let full: &[&str] = &[CLI, "mcp", "--agent", "claude_desktop", "--full"];
+        let bare: &[&str] = &[CLI, "mcp"];
+        for args in [code, app, full, bare] {
+            assert_eq!(
+                server(&[(CLI, Some(args))], Some(CLI)),
+                Server::Missing,
+                "{args:?}"
+            );
+        }
+        let other = "/Users/other/Applications/Toolcrab.app/Contents/MacOS/toolcrab";
+        let theirs: &[&str] = &[other, "mcp", "--agent", "claude_desktop"];
+        assert_eq!(
+            server(&[(other, Some(theirs))], Some(CLI)),
+            Server::Missing,
+            "another Toolcrab's server does not load this entry"
+        );
+        let node: &[&str] = &["node", "mcp", "--agent", "claude_desktop"];
+        assert_eq!(
+            server(
+                &[("/usr/bin/node", Some(node)), ("/usr/bin/node", None)],
+                Some(CLI)
+            ),
+            Server::Missing,
+            "the arguments of a process that is no Toolcrab are not read"
+        );
+    }
+
+    #[test]
+    fn after_an_update_only_a_server_of_the_new_path_counts() {
+        let old: &[&str] = &[OLD, "mcp", "--agent", "claude_desktop"];
+        let new: &[&str] = &[CLI, "mcp", "--agent", "claude_desktop"];
+        assert_eq!(server(&[(OLD, Some(old))], Some(CLI)), Server::Missing);
+        assert_eq!(
+            server(&[(OLD, Some(old)), (CLI, Some(new))], Some(CLI)),
+            Server::Found
+        );
+        assert_eq!(
+            server(&[(OLD, Some(old))], None),
+            Server::Found,
+            "a stale entry is loaded by the old path's server"
+        );
+        assert_eq!(
+            server(&[(OLD, Some(new))], Some(CLI)),
+            Server::Found,
+            "the first argument names the program when the executable is another"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_toolcrab_process_leaves_the_server_unknown() {
+        let ours: &[&str] = &[CLI, "mcp", "--agent", "claude_desktop"];
+        assert_eq!(server(&[(CLI, None)], Some(CLI)), Server::Unreadable);
+        assert_eq!(
+            server(&[(CLI, None), (CLI, Some(ours))], Some(CLI)),
+            Server::Found,
+            "a server found settles it"
+        );
+        assert_eq!(
+            server(&[(CLI, Some(ours)), (CLI, None)], Some(CLI)),
+            Server::Found
+        );
+    }
+
+    #[test]
+    fn without_claude_desktop_its_server_is_still_reported_and_no_list_is_none() {
+        let ours = vec![
+            CLI.to_string(),
+            "mcp".into(),
+            "--agent".into(),
+            "claude_desktop".into(),
+        ];
+        let pid = toolcrab_platform::Pid(10);
+        let system = FakeSystem {
+            processes: Some(vec![ProcessSample {
+                pid,
+                ..process("toolcrab", Some(CLI), 7)
+            }]),
+            args: [(pid, ours)].into(),
+            ..FakeSystem::default()
+        };
+        assert_eq!(
+            desktop_seen(Os::Mac, &system, Some(Path::new(CLI))),
+            Some(Seen {
+                app: Running::No,
+                server: Server::Found
+            })
+        );
+        assert_eq!(desktop_seen(Os::Mac, &FakeSystem::default(), None), None);
+    }
+
+    #[test]
+    fn windows_paths_match_without_the_verbatim_prefix_and_in_any_case() {
+        let cli = r"\\?\C:\Users\me\AppData\Local\Toolcrab\toolcrab.exe";
+        for path in [
+            r"C:\Users\me\AppData\Local\Toolcrab\toolcrab.exe",
+            r"c:\users\ME\AppData\Local\Toolcrab\Toolcrab.exe",
+            "C:/Users/me/AppData/Local/Toolcrab/toolcrab.exe",
+            cli,
+        ] {
+            assert!(same_program(Os::Windows, path, cli), "{path}");
+        }
+        assert!(!same_program(Os::Windows, r"D:\Toolcrab\toolcrab.exe", cli));
+        assert!(
+            !same_program(Os::Mac, "/A/Toolcrab", "/A/toolcrab"),
+            "case counts"
+        );
+        let listed = process("Toolcrab.exe", Some(r"C:\T\Toolcrab.exe"), 1);
+        assert!(toolcrab_like(Os::Windows, &listed));
+        assert!(!toolcrab_like(
+            Os::Windows,
+            &process("claude.exe", Some(r"C:\toolcrab\claude.exe"), 1)
+        ));
+        let appimage = process(
+            "Toolcrab-x86_64",
+            Some("/home/me/Toolcrab-0.2.0-x86_64.AppImage"),
+            1,
+        );
+        assert!(toolcrab_like(Os::Linux, &appimage));
     }
 
     #[test]

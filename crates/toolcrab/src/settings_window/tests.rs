@@ -5,7 +5,9 @@ use super::app_pages::{
 };
 use super::*;
 use crate::agents::config_file::{self, FileError};
-use crate::agents::connect::{Error as ConnectError, Problem, Reason, RunError, Status};
+use crate::agents::connect::{
+    Error as ConnectError, Problem, Reason, RunError, Running, Seen, Server, Status,
+};
 use crate::agents::detect::{Detection, Found, Source};
 use crate::agents::{AGENTS, AgentId, Os};
 use gpui::{Axis, Styled, px};
@@ -671,11 +673,16 @@ fn a_running_operation_shows_it_works_and_disables_its_button() {
 }
 
 #[test]
-fn only_claude_desktop_asks_for_a_restart_after_a_connect() {
+fn only_claude_desktop_asks_for_a_restart_while_it_runs_without_its_server() {
+    let missing = Some(Seen {
+        app: Running::Unknown,
+        server: Server::Missing,
+    });
     for id in AGENTS.iter().map(|agent| agent.id) {
-        for action in [Action::Connect, Action::Update] {
+        for outcome in [None, Some(Ok(Action::Connect)), Some(Ok(Action::Update))] {
             let agent = AgentState {
-                outcome: Some(Ok(action)),
+                outcome,
+                seen: missing,
                 ..state(id, Some(Ok(Status::Connected)))
             };
             let note = agent_rows::row(&agent, Os::Mac, BUNDLE).note;
@@ -688,11 +695,13 @@ fn only_claude_desktop_asks_for_a_restart_after_a_connect() {
     }
     let disconnected = AgentState {
         outcome: Some(Ok(Action::Disconnect)),
+        seen: missing,
         ..state(AgentId::ClaudeDesktop, Some(Ok(Status::NotConnected)))
     };
     assert_eq!(agent_rows::row(&disconnected, Os::Mac, BUNDLE).note, None);
     let rechecking = AgentState {
         outcome: Some(Ok(Action::Connect)),
+        seen: missing,
         ..state(AgentId::ClaudeDesktop, None)
     };
     assert_eq!(
