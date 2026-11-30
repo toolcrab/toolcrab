@@ -19,6 +19,16 @@ pre-release.
   hooks to Claude Code's `settings.json` ("Show what will change" shows them); your own status
   line keeps working and comes back on Remove (in the card or Settings → Agents) or on
   Disconnect. Kept in memory only.
+- An agent can offer to report a Toolcrab bug. When a command fails in a way that may be
+  Toolcrab's own fault, the error tells the agent to ask you; if you say yes, it runs
+  `report.open` and the prefilled GitHub bug page opens in your browser, with the agent's
+  description of what happened (your home folder and names hidden), this system's details and
+  the last log lines. Nothing is sent until you press Submit; one page per agent a minute.
+
+### Changed
+
+- A command that fails because a file or system call failed answers with the error code
+  `internal` instead of `failed`.
 
 ## [0.1.4] - 2026-11-30
 

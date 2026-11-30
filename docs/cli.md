@@ -292,8 +292,33 @@ itself allows an agent.
 | destructive | delete, clear, reset, cancel, stop a process |
 
 Open-world are the two Homebrew reads (`brew` downloads its package index when it has no copy
-yet), the dictation's model downloads and `update.check`. The hints are for the agent's client, not a guard. Both modes send the same request
+yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
 to the app.
+
+### Reporting a bug through an agent
+
+When a command fails in a way that may be Toolcrab's own fault (an internal error such as a
+file that cannot be written, no answer in time, a broken talk with the app), the error the
+agent gets ends with one line: "If this looks like a Toolcrab bug, ask the user whether to
+report it; if yes, run report.open with a title and details." A refusal, bad arguments, an
+unknown command or an app that is not running never carry it.
+
+If you say yes, the agent runs `report.open` (class changes, open-world; through `run_change`)
+with a short title, what it did, what it expected and the error text, and optionally the
+command that failed. Toolcrab opens the same GitHub bug page as Settings → About → Report a
+problem in your browser: your title, a section "Reported through an AI agent (agent name)"
+with the agent's text, this system's details and the last log lines.
+
+- **Nothing is sent** until you press Submit new issue on GitHub; read the page first.
+- The agent's text loses your home folder and your names, as the log does. Its description
+  tells it to leave out clipboard content, dictated text, file contents and secrets.
+- The title is kept to 240 bytes of the link (about 80 plain characters), the details to 1000
+  (about 600); longer text ends with "(cut: the agent's text was longer)". The link stays
+  under 2000 bytes.
+- **One page per agent a minute.** A second call within the minute opens no tab and returns
+  the same link. The agent log shows the call as `report.open`, without the text.
+- From a terminal: `toolcrab report.open "title" "details"`. `toolcrab report` stays as it
+  is.
 
 ### Protocol
 
