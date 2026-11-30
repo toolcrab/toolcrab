@@ -24,6 +24,32 @@ brings no clipboard history back. Other backup tools may ignore the flag. It doe
 APFS local snapshots, and without FileVault anyone with the disk can read the folder.
 `config.toml` and the other data are backed up as usual. Linux and Windows exclude nothing.
 
+## Log
+
+Toolcrab writes what goes wrong while it runs to `toolcrab.log` in the state folder:
+
+| | Log file |
+| --- | --- |
+| macOS | `~/Library/Application Support/toolcrab/log/toolcrab.log` |
+| Linux | `$XDG_STATE_HOME/toolcrab/log/toolcrab.log` (usually `~/.local/state/toolcrab/log/`) |
+| Windows | `%LOCALAPPDATA%\toolcrab\state\log\toolcrab.log` |
+
+The app and `toolcrab mcp` write it; other CLI commands print to the terminal only. Past 1 MB
+the file becomes `toolcrab.log.1` (replacing the one before) and a new one starts, so the log
+never takes more than about 2 MB. Each line is `2026-11-30T12:34:56Z WARN target: message`, in
+UTC. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
+Linux), and Report a problem opens a GitHub bug page with this system's details and the last
+log lines, which you read before you submit.
+
+The log never holds clipboard contents, dictation text, typed text, settings values, window
+titles, tokens or passwords. Your home folder is written as `~` and your user name as
+`<user>`; quoted text in a message is blanked.
+
+By default Toolcrab logs from `INFO` and other libraries (GPUI and the rest) from `WARN`.
+`TOOLCRAB_LOG=debug` or `TOOLCRAB_LOG=trace` logs more of Toolcrab's own records; a
+`TOOLCRAB_DEBUG_…=1` switch (such as `TOOLCRAB_DEBUG_TIMING=1`) turns on `debug` for the output
+it gates. Every line also goes to stderr, so a start from a terminal shows it there.
+
 ## Example
 
 ```toml

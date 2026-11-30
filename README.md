@@ -176,7 +176,12 @@ after_stop = "review"          # "paste", "paste_and_send" or "review"
 ```
 
 The file locations, data folders, backups, every key and every id:
-[docs/configuration.md](docs/configuration.md). `toolcrab settings list` lists all settings
+[docs/configuration.md](docs/configuration.md).
+
+**Log.** Toolcrab writes problems to `toolcrab.log` in its state folder (at most about 2 MB),
+never your clipboard, dictations, typed text or settings values. About → Log shows the file
+and Report a problem opens a GitHub bug page with the last log lines, which you read before
+you submit; `toolcrab doctor` prints the path. Details: [docs/configuration.md](docs/configuration.md#log). `toolcrab settings list` lists all settings
 with their descriptions.
 
 ## CLI and MCP

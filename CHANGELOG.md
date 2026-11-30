@@ -7,6 +7,17 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- A log file, `toolcrab.log` in the state folder, with what went wrong while Toolcrab ran;
+  past 1 MB it moves to `toolcrab.log.1`, so it stays near 2 MB. It never holds clipboard
+  contents, dictations, typed text or settings values; the home folder reads as `~`.
+  `TOOLCRAB_LOG=debug` logs more. `toolcrab doctor` prints its path.
+- About → Log: Show log shows the file (macOS and Linux), and Report a problem opens a GitHub
+  bug page with this system's details and the last log lines, without an error report too.
+  The error report's page and `toolcrab report` also end with the last log lines. Nothing is
+  sent until you submit the page.
+
 ## [0.1.2] - 2026-11-29
 
 ### Added
