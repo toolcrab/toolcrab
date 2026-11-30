@@ -680,7 +680,7 @@ settings:
     intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
     connect:
       title: "Ajanları bağla"
-      description: "Toolcrab, MCP sunucusunu her ajana bu uygulamayı komut olarak kullanan “toolcrab” adıyla kaydeder. Denetim yalnızca okur; Bağla ve Bağlantıyı kes yalnızca Toolcrab'ın girdisini değiştirir."
+      description: "Toolcrab, MCP sunucusunu her ajana bu uygulamayı komut olarak kullanan “toolcrab” adıyla kaydeder. Denetim yalnızca okur; Bağla ve Bağlantıyı kes, ajanın yapılandırmasında yalnızca Toolcrab'ın girdilerini değiştirir. Claude Code'da buna kullanım için durum satırı ve oturum kancaları da dahildir."
       refresh: "Yenile"
       checking: "Denetleniyor…"
       not_installed: "Yüklü değil"

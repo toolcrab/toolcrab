@@ -691,7 +691,7 @@ settings:
     intro: "Les agents IA (Claude Code, Claude Desktop, d’autres clients MCP) peuvent lire et contrôler Toolcrab par son serveur MCP. Tout ce qu’un agent modifie s’affiche sur l’îlot et dans `toolcrab agents log`."
     connect:
       title: "Connecter des agents"
-      description: "Toolcrab enregistre son serveur MCP dans chaque agent sous le nom « toolcrab », avec cette app comme commande. La vérification ne fait que lire; Connecter et Déconnecter ne modifient que l’entrée de Toolcrab."
+      description: "Toolcrab enregistre son serveur MCP dans chaque agent sous le nom « toolcrab », avec cette app comme commande. La vérification ne fait que lire; Connecter et Déconnecter ne modifient que les entrées de Toolcrab dans la configuration de l’agent. Pour Claude Code, cela comprend la ligne d’état et les hooks de session pour l’utilisation."
       refresh: "Actualiser"
       checking: "Vérification…"
       not_installed: "Non installé"

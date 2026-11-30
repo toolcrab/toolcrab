@@ -669,7 +669,7 @@ settings:
     intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
     connect:
       title: "エージェントを接続"
-      description: "ToolcrabはこのアプリをコマンドとしてMCPサーバを各エージェントに「toolcrab」として登録します。確認は読み取りのみで、接続と接続解除はToolcrabのエントリだけを変更します。"
+      description: "ToolcrabはこのアプリをコマンドとしてMCPサーバを各エージェントに「toolcrab」として登録します。確認は読み取りのみで、接続と接続解除はエージェントの設定にあるToolcrabのエントリだけを変更します。Claude Codeでは、使用状況のためのステータスラインとセッションのフックも含まれます。"
       refresh: "更新"
       checking: "確認中…"
       not_installed: "未インストール"

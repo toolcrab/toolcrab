@@ -690,7 +690,7 @@ settings:
     intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
     connect:
       title: "Connect agents"
-      description: "Toolcrab registers its MCP server in each agent as “toolcrab”, with this app as the command. Checking only reads; Connect and Disconnect change only Toolcrab’s entry."
+      description: "Toolcrab registers its MCP server in each agent as “toolcrab”, with this app as the command. Checking only reads; Connect and Disconnect change only Toolcrab’s entries in the agent’s config. For Claude Code that includes the status line and session hooks for usage."
       refresh: "Refresh"
       checking: "Checking…"
       not_installed: "Not installed"

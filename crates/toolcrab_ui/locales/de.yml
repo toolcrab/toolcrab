@@ -680,7 +680,7 @@ settings:
     intro: "KI-Agenten (Claude Code, Claude Desktop, andere MCP-Clients) können Toolcrab über seinen MCP-Server lesen und steuern. Alles, was ein Agent ändert, erscheint auf der Island und in `toolcrab agents log`."
     connect:
       title: "Agenten verbinden"
-      description: "Toolcrab trägt seinen MCP-Server in jedem Agenten als „toolcrab“ ein, mit dieser App als Befehl. Die Prüfung liest nur; Verbinden und Trennen ändern nur den Eintrag von Toolcrab."
+      description: "Toolcrab trägt seinen MCP-Server in jedem Agenten als „toolcrab“ ein, mit dieser App als Befehl. Die Prüfung liest nur; Verbinden und Trennen ändern nur die Einträge von Toolcrab in der Konfiguration des Agenten. Bei Claude Code gehören dazu die Statuszeile und die Sitzungs-Hooks für die Nutzung."
       refresh: "Aktualisieren"
       checking: "Wird geprüft…"
       not_installed: "Nicht installiert"
