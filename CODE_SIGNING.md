@@ -5,7 +5,7 @@ files on the [releases page](https://github.com/toolcrab/toolcrab/releases) only
 
 ## Today
 
-From the release after 0.1.2, the macOS app is signed with a Developer ID and notarised by
+From 0.1.3, the macOS app is signed with a Developer ID and notarised by
 Apple. Release 0.1.2 and earlier are ad-hoc signed and not notarised.
 
 | Platform | File | Signature | What you see the first time |
@@ -27,10 +27,11 @@ What protects the release files today:
 
 ## macOS signing
 
-The Developer ID certificate and the App Store Connect API key used for notarisation live only
-as secrets of the repository's `signing` environment on GitHub, which only `main` and `v*` tags
-can use. The release workflow imports them into a keychain of that run, which it deletes at the
-end. Pull requests build the app unsigned and never get the secrets.
+The Developer ID certificate and the App Store Connect API key used for notarisation are kept
+only as GitHub Actions secrets of the repository. The release workflow's macOS job reads them
+only when it runs in the repository's `signing` environment, which only `main` and `v*` tags can
+use. It imports them into a keychain of that run, which it deletes at the end. Pull requests
+build the app unsigned and never read the secrets.
 `packaging/macos/build-zip.sh` signs (through `scripts/bundle.sh`), notarises and staples; the
 app's only entitlement is the microphone (`packaging/macos/Toolcrab.entitlements`).
 
