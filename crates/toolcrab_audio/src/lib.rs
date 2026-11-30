@@ -532,6 +532,8 @@ impl Feature for AudioFeature {
         let self_pid = toolcrab_platform::Pid(std::process::id());
         #[cfg(test)]
         if let Some((source, owner, dir)) = &self.fake {
+            // Never the test process's real pid: it could equal one of the fake processes' pids.
+            let self_pid = service::test_support::SELF;
             let store = VolumeStore::new(dir.clone());
             let service = AudioService::start(
                 Box::new(source.clone()),
@@ -2798,6 +2800,7 @@ pub(crate) mod tests {
         wait_until("muted", || setup.source.mute_calls() == [true]);
         setup.source.0.lock().unwrap().volume_fails = true;
         assert_eq!(setup.handle.mute_all(Some(false)), Ok(false));
+        drained(&setup);
         wait_until("the old state again", || {
             setup.handle.output_muted() == Some(true)
                 && setup.handle.device_volume(Output) == Some(0.0)

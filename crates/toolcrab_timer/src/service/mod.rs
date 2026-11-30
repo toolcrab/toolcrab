@@ -408,8 +408,12 @@ pub(crate) mod tests {
         rig.shared
             .change(|timers, now| timers.start(Duration::from_secs(5), Some("tea".into()), now))
             .unwrap();
-        rig.clock.set(at(5));
-        rig.shared.wake.notify_all();
+        // Under the lock the waiter is either parked (and woken) or has not read the clock yet.
+        {
+            let _inner = lock(&rig.shared.inner);
+            rig.clock.set(at(5));
+            rig.shared.wake.notify_all();
+        }
         wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
         thread::sleep(Duration::from_millis(50));
         let notices = rig.notices.lock().unwrap();
