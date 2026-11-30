@@ -5,15 +5,16 @@ gpui-component. It keeps a searchable clipboard history, sets the volume of each
 sound, turns speech into text on your computer, and bundles a few other everyday tools. Every
 action is also a command for the terminal (`toolcrab …`) and for AI agents (`toolcrab mcp`).
 
+Project page and downloads: <https://toolcrab.github.io/toolcrab/>
+
 Toolcrab lives in the tray: the menu bar on macOS, the notification area on Windows, the
 panel's status icons on Linux. Launching it (on macOS also clicking its Dock icon) opens the
 main window with the tools and the settings. Closing the window keeps the app running.
 
-**Status:** early. The first pre-release is 0.1.0-beta.1, with builds for macOS (Apple
-silicon, 14.4 or later), Windows (x64, ARM64) and Linux (x86_64, aarch64; .deb and AppImage)
-on the [releases page](https://github.com/toolcrab/toolcrab/releases). The builds are not
-signed yet: see [CHANGELOG.md](CHANGELOG.md) for how to open them. You can also build from
-source (below).
+**Status:** early. Builds for macOS (Apple silicon, 14.4 or later), Windows (x64, ARM64) and
+Linux (x86_64, aarch64; .deb and AppImage) are on the
+[releases page](https://github.com/toolcrab/toolcrab/releases). The builds are not signed yet:
+see [CHANGELOG.md](CHANGELOG.md) for how to open them. You can also build from source (below).
 
 ## Features
 
