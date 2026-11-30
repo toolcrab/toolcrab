@@ -29,6 +29,8 @@ pub const CAP: u64 = 1024 * 1024;
 pub const ENV: &str = "TOOLCRAB_LOG";
 /// How much of the end of the log `tail` reads, in bytes.
 pub const TAIL_BYTES: usize = 16 * 1024;
+/// The most lines `tail` gives.
+pub const TAIL_LINES: usize = 100;
 
 /// `<state>/log`; `None` without a home folder.
 pub fn folder() -> Option<PathBuf> {
@@ -197,14 +199,27 @@ fn write_line(folder: &Path, text: &str, cap: u64) -> std::io::Result<()> {
     file.flush()
 }
 
-/// The last whole lines of the log, at most `TAIL_BYTES`; empty without a log.
+/// The last `TAIL_LINES` whole lines of the log, at most `TAIL_BYTES`; empty without a log.
 pub fn tail() -> String {
-    folder().map_or_else(String::new, |folder| tail_in(&folder, TAIL_BYTES))
+    folder().map_or_else(String::new, |folder| {
+        tail_in(&folder, TAIL_BYTES, TAIL_LINES)
+    })
 }
 
-/// The last whole lines in at most `max` bytes of `folder/OLD` then `folder/FILE`, invalid UTF-8
-/// replaced, without the final line break.
-pub fn tail_in(folder: &Path, max: usize) -> String {
+/// Whether the log has a byte in it, without reading it.
+pub fn has_lines() -> bool {
+    folder().is_some_and(|folder| has_lines_in(&folder))
+}
+
+fn has_lines_in(folder: &Path) -> bool {
+    [FILE, OLD]
+        .iter()
+        .any(|name| std::fs::metadata(folder.join(name)).is_ok_and(|metadata| metadata.len() > 0))
+}
+
+/// The last whole lines in at most `max` bytes of `folder/OLD` then `folder/FILE`, at most
+/// `lines` of them, invalid UTF-8 replaced, without the final line break.
+pub fn tail_in(folder: &Path, max: usize, lines: usize) -> String {
     let (mut bytes, mut whole) = read_end(&folder.join(FILE), max);
     if whole && bytes.len() < max {
         let (mut old, old_whole) = read_end(&folder.join(OLD), max - bytes.len());
@@ -217,7 +232,15 @@ pub fn tail_in(folder: &Path, max: usize) -> String {
     } else {
         text.split_once('\n').map_or("", |(_, rest)| rest)
     };
-    text.trim_end_matches('\n').to_string()
+    let text = text.trim_end_matches('\n');
+    let Some(before) = lines.checked_sub(1) else {
+        return String::new();
+    };
+    let start = text
+        .rmatch_indices('\n')
+        .nth(before)
+        .map_or(0, |(at, _)| at + 1);
+    text[start..].to_string()
 }
 
 /// The whole of `path` when it has at most `max` bytes (`true`), else its last `max` bytes after
@@ -399,22 +422,105 @@ mod tests {
     #[test]
     fn the_tail_of_a_missing_or_empty_log_is_empty() {
         let dir = TempDir::new("app-log-tail-empty");
-        assert_eq!(tail_in(&dir.join("none"), 100), "");
+        assert_eq!(tail_in(&dir.join("none"), 100, 10), "");
         std::fs::write(dir.join(FILE), "").unwrap();
-        assert_eq!(tail_in(&dir, 100), "");
-        assert_eq!(tail_in(&dir, 0), "");
+        assert_eq!(tail_in(&dir, 100, usize::MAX), "");
+        assert_eq!(tail_in(&dir, 0, usize::MAX), "");
     }
 
     #[test]
     fn the_tail_keeps_whole_lines_and_reaches_into_the_old_file() {
         let dir = TempDir::new("app-log-tail");
         std::fs::write(dir.join(FILE), "c\nd\n").unwrap();
-        assert_eq!(tail_in(&dir, 100), "c\nd", "the whole file");
-        assert_eq!(tail_in(&dir, 3), "d", "a cut first line is dropped");
+        assert_eq!(tail_in(&dir, 100, usize::MAX), "c\nd", "the whole file");
+        assert_eq!(
+            tail_in(&dir, 3, usize::MAX),
+            "d",
+            "a cut first line is dropped"
+        );
         std::fs::write(dir.join(OLD), "a\nb\n").unwrap();
-        assert_eq!(tail_in(&dir, 100), "a\nb\nc\nd");
-        assert_eq!(tail_in(&dir, 6), "b\nc\nd", "cut inside the old file");
-        assert_eq!(tail_in(&dir, 4), "c\nd", "the new file alone fills it");
+        assert_eq!(tail_in(&dir, 100, usize::MAX), "a\nb\nc\nd");
+        assert_eq!(
+            tail_in(&dir, 6, usize::MAX),
+            "b\nc\nd",
+            "cut inside the old file"
+        );
+        assert_eq!(
+            tail_in(&dir, 4, usize::MAX),
+            "c\nd",
+            "the new file alone fills it"
+        );
+    }
+
+    #[test]
+    fn the_tail_keeps_at_most_the_newest_lines_asked_for() {
+        let dir = TempDir::new("app-log-tail-lines");
+        std::fs::write(dir.join(OLD), "a\nb\n").unwrap();
+        std::fs::write(dir.join(FILE), "c\nd\ne\n").unwrap();
+        let all = usize::MAX;
+        assert_eq!(tail_in(&dir, all, 5), "a\nb\nc\nd\ne", "exactly as many");
+        assert_eq!(
+            tail_in(&dir, all, 6),
+            "a\nb\nc\nd\ne",
+            "more than there are"
+        );
+        assert_eq!(tail_in(&dir, all, 4), "b\nc\nd\ne", "one fewer");
+        assert_eq!(tail_in(&dir, all, 3), "c\nd\ne", "the new file alone");
+        assert_eq!(tail_in(&dir, all, 1), "e");
+        assert_eq!(tail_in(&dir, all, 0), "");
+        assert_eq!(
+            tail_in(&dir, 5, 100),
+            "d\ne",
+            "the byte cap wins over the lines"
+        );
+    }
+
+    #[test]
+    fn the_byte_cap_keeps_a_line_that_fits_exactly_and_drops_one_a_byte_over() {
+        let dir = TempDir::new("app-log-tail-cap");
+        std::fs::write(dir.join(FILE), "1234\nabcd\n").unwrap();
+        assert_eq!(
+            tail_in(&dir, 10, 100),
+            "1234\nabcd",
+            "the whole file at the cap"
+        );
+        assert_eq!(
+            tail_in(&dir, 9, 100),
+            "abcd",
+            "one byte short drops the first line"
+        );
+        assert_eq!(
+            tail_in(&dir, 5, 100),
+            "abcd",
+            "the last line with its break"
+        );
+        assert_eq!(tail_in(&dir, 4, 100), "", "the last line a byte over");
+        std::fs::write(dir.join(FILE), "\u{1F980}x\n\u{e9}\u{e9}\n").unwrap();
+        for max in 1..=10 {
+            let tail = tail_in(&dir, max, 100);
+            assert!(!tail.contains('\u{FFFD}'), "{max}: {tail:?}");
+            assert!(tail.len() <= max, "{max}: {tail:?}");
+        }
+        assert_eq!(
+            tail_in(&dir, 6, 100),
+            "\u{e9}\u{e9}",
+            "a cut inside the crab"
+        );
+        assert_eq!(tail_in(&dir, 11, 100), "\u{1F980}x\n\u{e9}\u{e9}");
+    }
+
+    #[test]
+    fn a_log_has_lines_when_either_file_has_a_byte() {
+        let dir = TempDir::new("app-log-has-lines");
+        assert!(!has_lines_in(&dir.join("none")), "no folder");
+        assert!(!has_lines_in(&dir), "no files");
+        std::fs::write(dir.join(FILE), "").unwrap();
+        assert!(!has_lines_in(&dir), "an empty file");
+        std::fs::write(dir.join(OLD), "a\n").unwrap();
+        assert!(has_lines_in(&dir), "the old file alone");
+        std::fs::remove_file(dir.join(OLD)).unwrap();
+        std::fs::write(dir.join(FILE), "\n").unwrap();
+        assert!(has_lines_in(&dir));
     }
 
     #[test]
@@ -423,7 +529,7 @@ mod tests {
         let mut text: Vec<u8> = "line\n".repeat(100_000).into_bytes();
         text.extend_from_slice(b"bad \xFF\xFE byte\nlast\n");
         std::fs::write(dir.join(FILE), &text).unwrap();
-        let tail = tail_in(&dir, TAIL_BYTES);
+        let tail = tail_in(&dir, TAIL_BYTES, usize::MAX);
         assert!(tail.len() <= TAIL_BYTES + 8, "{}", tail.len());
         assert!(
             tail.ends_with("bad \u{FFFD}\u{FFFD} byte\nlast"),
@@ -431,8 +537,16 @@ mod tests {
         );
         assert!(tail.starts_with("line\n"));
         std::fs::write(dir.join(FILE), "x".repeat(1000)).unwrap();
-        assert_eq!(tail_in(&dir, 10), "", "one line longer than the tail");
+        assert_eq!(
+            tail_in(&dir, 10, usize::MAX),
+            "",
+            "one line longer than the tail"
+        );
         std::fs::write(dir.join(FILE), "\u{e9}\u{e9}\n\u{e9}\n").unwrap();
-        assert_eq!(tail_in(&dir, 4), "\u{e9}", "a cut inside a character");
+        assert_eq!(
+            tail_in(&dir, 4, usize::MAX),
+            "\u{e9}",
+            "a cut inside a character"
+        );
     }
 }

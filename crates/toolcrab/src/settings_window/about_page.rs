@@ -3,9 +3,10 @@
 //! (`update::view::Panel`) and the `[update]` settings.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, SharedString, div, px};
+use gpui::{AnyElement, App, ClipboardItem, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement;
@@ -179,44 +180,113 @@ fn app_row(reach: Reach) -> Row {
     Row::new(Text::Plain("Toolcrab".into()), notes)
 }
 
-/// "Show log" where the OS can show a file, and "Report a problem", which opens a bug page with
-/// this system's details and the log's last lines; the always-present button at the edge.
+/// A button of the Log row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogButton {
+    /// Copies the log's last lines, more than fit in the bug page's link.
+    Copy,
+    /// Selects the log file in the file manager.
+    Reveal,
+    /// Opens the log's folder, where the OS cannot select a file.
+    OpenFolder,
+    /// Opens a bug page with this system's details and the log's last lines.
+    Report,
+}
+
+/// The Log row's buttons in order, the always-present ones nearest the edge: "Copy last lines"
+/// while the log `has_lines`, then the file shown (`reveals_files`) or its folder opened.
+fn log_buttons(reveals_files: bool, has_lines: bool) -> Vec<LogButton> {
+    let show = if reveals_files {
+        LogButton::Reveal
+    } else {
+        LogButton::OpenFolder
+    };
+    let copy = has_lines.then_some(LogButton::Copy);
+    copy.into_iter().chain([show, LogButton::Report]).collect()
+}
+
 fn log_row() -> Row {
-    let buttons = Control::custom("log", |_, _, _| {
+    let buttons = Control::custom("log", |_, window, cx| {
+        let buttons = log_buttons(toolcrab_platform::REVEALS_FILES, app_log::has_lines());
         h_flex()
             .gap_2()
             .flex_wrap()
-            .when(toolcrab_platform::REVEALS_FILES, |this| {
-                this.child(
-                    Button::new("about-show-log")
+            .children(buttons.into_iter().map(|button| {
+                match button {
+                    LogButton::Copy => copy_log_button(window, cx),
+                    LogButton::Reveal => Button::new("about-show-log")
                         .label(t!("settings.about.log.show"))
                         .small()
-                        .on_click(|_, _, _| show_log()),
-                )
-            })
-            .child(
-                Button::new("about-report-problem")
-                    .label(t!("settings.about.log.report"))
-                    .small()
-                    .on_click(|_, _, _| open(&crash::bug_page(doctor::AppState::Running))),
-            )
+                        .on_click(|_, _, _| show_log(LogButton::Reveal)),
+                    LogButton::OpenFolder => Button::new("about-open-log-folder")
+                        .label(t!("settings.about.log.open_folder"))
+                        .small()
+                        .on_click(|_, _, _| show_log(LogButton::OpenFolder)),
+                    LogButton::Report => Button::new("about-report-problem")
+                        .label(t!("settings.about.log.report"))
+                        .small()
+                        .on_click(|_, _, _| open(&crash::bug_page(doctor::AppState::Running))),
+                }
+            }))
             .into_any_element()
     });
     Row::new(Text::Key(key!("settings.about.log.title")), buttons)
         .description(Text::Key(key!("settings.about.log.description")))
 }
 
-/// Shows the log file in the file manager, or its folder before the first line.
-fn show_log() {
+/// How long "Copied" stays on the copy button, as on the app's other copy buttons.
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// "Copy last lines", which reads "Copied" for `COPIED_FOR` after a click.
+fn copy_log_button(window: &mut Window, cx: &mut App) -> Button {
+    let copied = window.use_keyed_state("about-copy-log", cx, |_, _| false);
+    let done = *copied.read(cx);
+    Button::new("about-copy-log")
+        .label(if done {
+            t!("settings.about.log.copied")
+        } else {
+            t!("settings.about.log.copy")
+        })
+        .icon(if done { Lucide::Check } else { Lucide::Copy })
+        .small()
+        .on_click(move |_, _, cx| {
+            if *copied.read(cx) {
+                return;
+            }
+            cx.write_to_clipboard(ClipboardItem::new_string(app_log::tail()));
+            copied.update(cx, |copied, cx| {
+                *copied = true;
+                cx.notify();
+            });
+            let copied = copied.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(COPIED_FOR).await;
+                copied.update(cx, |copied, cx| {
+                    *copied = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        })
+}
+
+/// Shows the log as `how` says (`Reveal` or `OpenFolder`), making its folder before the first
+/// line.
+fn show_log(how: LogButton) {
     let Some(path) = app_log::path() else {
         return;
     };
-    if let Some(folder) = path.parent()
-        && let Err(error) = std::fs::create_dir_all(folder)
-    {
+    let Some(folder) = path.parent() else {
+        return;
+    };
+    if let Err(error) = std::fs::create_dir_all(folder) {
         log::warn!("cannot create {}: {error}", folder.display());
     }
-    if let Err(error) = toolcrab_platform::reveal_in_file_manager(&path) {
+    let shown = match how {
+        LogButton::OpenFolder => toolcrab_platform::open_folder(folder),
+        _ => toolcrab_platform::reveal_in_file_manager(&path),
+    };
+    if let Err(error) = shown {
         log::warn!("{error:#}");
     }
 }
@@ -435,6 +505,31 @@ mod tests {
         assert_eq!(
             described(Reach::Off, &Settings::default()),
             ["release_notes", "log"]
+        );
+    }
+
+    #[test]
+    fn the_log_is_shown_on_every_os_and_copied_only_when_it_has_lines() {
+        use LogButton::{Copy, OpenFolder, Report, Reveal};
+        assert_eq!(log_buttons(true, true), [Copy, Reveal, Report]);
+        assert_eq!(
+            log_buttons(true, false),
+            [Reveal, Report],
+            "nothing to copy"
+        );
+        assert_eq!(
+            log_buttons(false, true),
+            [Copy, OpenFolder, Report],
+            "where no file can be selected, its folder opens"
+        );
+        assert_eq!(log_buttons(false, false), [OpenFolder, Report]);
+        assert_eq!(
+            log_buttons(toolcrab_platform::REVEALS_FILES, false)[0],
+            if cfg!(target_os = "windows") {
+                OpenFolder
+            } else {
+                Reveal
+            }
         );
     }
 

@@ -422,6 +422,9 @@ fn the_log_tail_goes_after_the_last_field_and_its_newest_lines_fit_the_limit() {
     assert!(url.len() <= URL_MAX);
     assert!(url.len() > URL_MAX - 40, "the room is used: {}", url.len());
     let field = query(&url).pop().unwrap().1.unwrap();
+    let field = field
+        .strip_suffix(LOG_HINT)
+        .expect("a cut log ends with the hint");
     let (head, lines) = field.split_once("\n\nLast log lines:\n").unwrap();
     assert_eq!(head, environment);
     assert!(lines.ends_with("line 500 & é"), "the newest line is kept");
@@ -454,7 +457,78 @@ fn the_log_tail_goes_after_the_last_field_and_its_newest_lines_fit_the_limit() {
     assert_eq!(
         bug_url(environment, "one", exact.len() - 1),
         bare,
-        "one byte short"
+        "one byte short, with no room for the hint either"
+    );
+}
+
+#[test]
+fn the_paste_hint_ends_the_link_exactly_when_log_lines_are_left_out() {
+    let environment = "Toolcrab 1.2.3 (release)";
+    let ends_with_hint = |url: &str| query(url).pop().unwrap().1.unwrap().ends_with(LOG_HINT);
+    let short = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
+    let whole = bug_url(environment, short, URL_MAX);
+    assert!(!ends_with_hint(&whole), "the whole log fits");
+    assert!(whole.contains("Last%20log"));
+    assert!(
+        !ends_with_hint(&bug_url(environment, "", URL_MAX)),
+        "no log"
+    );
+    assert!(
+        !ends_with_hint(&bug_url(environment, "\n \n", URL_MAX)),
+        "blank lines"
+    );
+
+    let many: String = (1..=300).map(|n| format!("line {n}\n")).collect();
+    let some = bug_url(environment, &many, URL_MAX);
+    assert!(some.len() <= URL_MAX, "{}", some.len());
+    assert!(ends_with_hint(&some), "older lines left out");
+    assert!(some.contains("Last%20log"), "the newest lines are kept");
+
+    let huge = "x".repeat(URL_MAX);
+    let none = bug_url(environment, &huge, URL_MAX);
+    assert!(none.len() <= URL_MAX);
+    assert!(ends_with_hint(&none), "the only line left out");
+    assert!(!none.contains("Last%20log"), "no heading over no lines");
+    assert_eq!(
+        query(&none).pop().unwrap().1.unwrap(),
+        format!("{environment}{LOG_HINT}")
+    );
+
+    let exact = bug_url(environment, &many, usize::MAX);
+    assert!(!ends_with_hint(&exact));
+    assert_eq!(
+        bug_url(environment, &many, exact.len()),
+        exact,
+        "the log just fits"
+    );
+    assert!(
+        ends_with_hint(&bug_url(environment, &many, exact.len() - 1)),
+        "a byte over"
+    );
+}
+
+#[test]
+fn a_cut_field_makes_room_for_the_hint_and_the_bare_link_takes_none() {
+    let long = report("boom", &"   0: frame::name\n".repeat(200));
+    let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
+    let url = issue_url(&long, log, URL_MAX);
+    assert!(url.len() <= URL_MAX, "{}", url.len());
+    let (key, value) = query(&url).pop().unwrap();
+    assert_eq!(key, "backtrace");
+    assert!(
+        value.unwrap().ends_with(&format!("{TRUNCATED}{LOG_HINT}")),
+        "the cut backtrace, then the hint"
+    );
+    assert!(
+        !issue_url(&long, "", URL_MAX).contains(&encode(LOG_HINT)),
+        "no log, no hint"
+    );
+    let bare = "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml";
+    assert_eq!(issue_url(&long, log, 10), bare, "below the bare link");
+    assert_eq!(
+        issue_url(&long, log, bare.len() + 50),
+        issue_url(&long, "", bare.len() + 50),
+        "no room for a field and the hint: the log takes no part"
     );
 }
 
@@ -463,12 +537,10 @@ fn the_log_gives_way_before_the_panic_part() {
     let long = report("boom", &"   0: frame::name\n".repeat(200));
     let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
     let cut = issue_url(&long, log, URL_MAX);
-    assert_eq!(
-        cut,
-        issue_url(&long, "", URL_MAX),
+    assert!(
+        !cut.contains("Last%20log"),
         "no log when the backtrace is cut"
     );
-    assert!(!cut.contains("Last%20log"));
     let short = report("boom", "   0: x::y");
     let url = issue_url(&short, log, URL_MAX);
     let (key, value) = query(&url).pop().unwrap();

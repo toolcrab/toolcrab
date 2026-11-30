@@ -1634,6 +1634,27 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     }
 }
 
+/// Opens `folder` in the file manager; where `REVEALS_FILES` is false, the way to show a file
+/// is to open its folder.
+pub fn open_folder(folder: &std::path::Path) -> Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return open_file(folder);
+
+    // The shell's "open" of a folder is Explorer on it.
+    #[cfg(target_os = "windows")]
+    return windows::open_url(
+        folder
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("{} is not valid Unicode", folder.display()))?,
+    );
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = folder;
+        Err(Unsupported("opening folders").into())
+    }
+}
+
 /// Shows several files selected in the file manager.
 pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
     #[cfg(target_os = "macos")]

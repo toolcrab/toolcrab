@@ -45,6 +45,9 @@ pub const BUG_FIELD: &str = "environment";
 const TRUNCATED: &str = "\n(truncated — attach the file)";
 /// Starts the log's lines in an issue page's last field.
 const LOG_HEADING: &str = "\n\nLast log lines:";
+/// Ends an issue page's last field when the log did not fit whole.
+pub const LOG_HINT: &str = "\n\nMore log lines: in Toolcrab, Settings → About → Log → Copy last \
+                            lines, then paste them here.";
 
 /// One report file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -750,30 +753,52 @@ pub fn bug_page(app: doctor::AppState) -> String {
 
 /// `page_url`, and when every field fits whole, the newest whole lines of `log` that still fit
 /// added to the last field under `LOG_HEADING`. The log is what gives way: a field cut to fit
-/// gets no log.
+/// gets no log. When some of `log`'s lines are left out, the link ends with `LOG_HINT`: a field
+/// already cut gives way for it, a field that fits whole never does.
 fn with_log(template: &str, fields: &[(&str, &str)], log: &str, max_len: usize) -> String {
-    let url = page_url(template, fields, usize::MAX);
-    if url.len() > max_len {
+    let lines: Vec<String> = log
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| encode(&format!("\n{line}")))
+        .collect();
+    if lines.is_empty() {
         return page_url(template, fields, max_len);
     }
+    let url = page_url(template, fields, usize::MAX);
     let heading = encode(LOG_HEADING);
-    let Some(mut room) = max_len.checked_sub(url.len() + heading.len()) else {
+    let whole = heading.len() + lines.iter().map(String::len).sum::<usize>();
+    if url.len() + whole <= max_len {
+        return url + &heading + &lines.concat();
+    }
+    let hint = encode(LOG_HINT);
+    let budget = max_len.saturating_sub(hint.len());
+    if url.len() > max_len {
+        let cut = page_url(template, fields, budget);
+        return if cut.len() > page_url(template, &[], usize::MAX).len() {
+            cut + &hint
+        } else {
+            page_url(template, fields, max_len)
+        };
+    }
+    let Some(mut room) = budget.checked_sub(url.len()) else {
         return url;
     };
     let mut kept = Vec::new();
-    for line in log.lines().rev().filter(|line| !line.trim().is_empty()) {
-        let line = encode(&format!("\n{line}"));
-        if line.len() > room {
-            break;
+    if let Some(left) = room.checked_sub(heading.len()) {
+        room = left;
+        for line in lines.iter().rev() {
+            if line.len() > room {
+                break;
+            }
+            room -= line.len();
+            kept.push(line.as_str());
         }
-        room -= line.len();
-        kept.push(line);
     }
     if kept.is_empty() {
-        return url;
+        return url + &hint;
     }
     kept.reverse();
-    url + &heading + &kept.concat()
+    url + &heading + &kept.concat() + &hint
 }
 
 /// The new-issue link for `template` with `fields` as query parameters, in order. When the link
