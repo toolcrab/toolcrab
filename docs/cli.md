@@ -116,6 +116,58 @@ means nothing is connected yet. Codex's row also covers the ChatGPT desktop app 
 reads the same `~/.codex/config.toml`. A question waiting for your answer is answered in
 Settings → Agents.
 
+### Claude Code usage and sessions
+
+Claude Code's card can show its 5-hour and weekly usage (percent used, when each resets;
+yellow from 75 %, red from 90 %) and the sessions running now: project folder, model, context
+fill and running subagents. The island shows one line: `5h 23% · week 41% · 2 sessions`. The
+usage comes from Claude Code itself (only for Pro, Max and Ultra subscribers, after the
+session's first reply); Toolcrab never reads Claude Code's credentials or calls Anthropic.
+
+"Show usage and sessions" (in the card; "Show what will change" shows the exact JSON) adds to
+Claude Code's user settings, `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`):
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-status-line"
+  },
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-hook" }] }],
+    "SessionEnd": [ … the same … ],
+    "SubagentStart": [ … the same … ],
+    "SubagentStop": [ … the same … ]
+  }
+}
+```
+
+Every other key and byte of the file stays (a copy is kept as `settings.json.toolcrab-backup`).
+Hooks you already have for those events stay; Toolcrab's group is added after them. A status
+line of your own is kept in Toolcrab's data folder (`claude-status-line.json`) and only its
+`command` is replaced, so `padding` and `refreshInterval` stay. `toolcrab claude-status-line`
+then runs your command with the same input and prints its output unchanged; without one it
+prints `Opus · 5h 23% · week 41%`. On Windows the path is written with forward slashes for Git
+Bash, which Claude Code uses there.
+
+`toolcrab claude-status-line` and `toolcrab claude-hook` read Claude Code's JSON on stdin, hand
+the running app the session id, the project folder's name (never the path), the model name, the
+context and usage percents and the subagents' ids and types, wait at most 150 ms for it, never
+start it, print nothing on errors and always exit 0. The hook prints nothing, as Claude Code
+adds a SessionStart hook's output to the conversation. No prompt, transcript or message is
+read.
+
+The app keeps this in memory only: nothing is written to disk or to its log. A session goes
+away on SessionEnd, or after 30 minutes without a status line or hook (3 hours while subagents
+run), since the status line runs only while a session is active. A usage window goes away when
+its reset time passes.
+
+Remove (in the card, or Settings → Agents under Claude Code) takes Toolcrab's status line and
+hooks out, puts your own status line back byte for byte and removes an event list or the
+`hooks` object it left empty. Disconnect of Claude Code removes them too. Update shows when they
+point at another path (the app moved) or only part of them is there. A `settings.json` that is
+not valid JSON is not touched; the card shows the error.
+
 Settings → Agents has a row per known agent. It shows whether the agent is installed and
 connected, with Connect, Update (the entry points at another path, for example after the app
 moved) and Disconnect. "Show what will change" shows the command or entry Connect uses, with

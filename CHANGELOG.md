@@ -13,6 +13,12 @@ pre-release.
   (Awake on, a volume, a timer). In Claude Desktop choose Always allow for it and keep
   `run_action` on ask: the agent stops asking for every change and still asks before it
   deletes, clears or stops something. `run_action` still runs any command.
+- Claude Code's card in the Agents tab can show its usage and sessions: the 5-hour and weekly
+  limits with when they reset, and each running session with its project folder, model,
+  context fill and subagents. "Show usage and sessions" adds a status line and four session
+  hooks to Claude Code's `settings.json` ("Show what will change" shows them); your own status
+  line keeps working and comes back on Remove (in the card or Settings → Agents) or on
+  Disconnect. Kept in memory only.
 
 ## [0.1.4] - 2026-11-30
 

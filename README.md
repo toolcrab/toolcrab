@@ -207,7 +207,9 @@ the menu-bar panel, the island and the main window, right after Dictation) conne
 Code, Claude Desktop, Codex, OpenCode and Hermes Agent with one button, and shows the last
 calls of each connected agent; an orange dot on its icon means no agent is connected yet. One
 Connect for Codex also covers the ChatGPT desktop app, which shares its config. Settings →
-Agents has the same rows with Disconnect and the switches. Each agent needs your
+Agents has the same rows with Disconnect and the switches. Claude Code's card can also show
+its 5-hour and weekly usage and running sessions, through a status line and hooks it adds to
+Claude Code's settings on request. Each agent needs your
 permission, reads the clipboard history only if you allow it, and cannot change privacy
 settings, reveal passwords or stop processes until you turn on a switch.
 
