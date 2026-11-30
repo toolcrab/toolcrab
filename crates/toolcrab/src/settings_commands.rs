@@ -1098,7 +1098,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 13] = [
+    const NO_SETTINGS_CONTROL: [&str; 14] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "general.tab_order",
