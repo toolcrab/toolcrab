@@ -10,8 +10,8 @@ Apple. Release 0.1.2 and earlier are ad-hoc signed and not notarised.
 
 | Platform | File | Signature | What you see the first time |
 | --- | --- | --- | --- |
-| macOS | `.dmg` disk image with the app (releases after 0.1.3) | The image and the app inside: Developer ID Application: Oleksandr Kever (8S7Z2T53LB), notarised, ticket stapled; the app with the hardened runtime | Nothing: the image and the app open with a double click. |
-| macOS | `.zip` with the app (used by the in-app update) | The app: as in the `.dmg` | Nothing. |
+| macOS | `.dmg` disk image with the app (from 0.1.4) | The image and the app inside: Developer ID Application: Oleksandr Kever (8S7Z2T53LB), notarised, ticket stapled; the app with the hardened runtime | Nothing: the image and the app open with a double click. |
+| macOS | `.zip` with the app (what the in-app update downloads) | The app: as in the `.dmg` | Nothing. |
 | Windows | Installer `.exe` | None | SmartScreen warns about an unknown publisher. Choose More info, then Run anyway. |
 | Linux | `.deb`, AppImage | None | Nothing. |
 
@@ -25,8 +25,9 @@ What protects the release files today:
 - `v*` tags cannot be moved or deleted.
 - `main` takes changes only through a pull request with green checks.
 - The in-app update checks the downloaded file against `SHA256SUMS` before it installs it.
-  On macOS it also checks that the new app has our bundle id, the offered version, a valid
-  Developer ID signature of team 8S7Z2T53LB and Gatekeeper's approval as notarised.
+  On macOS it updates from the `.zip`, not the `.dmg`, and also checks that the new app has our
+  bundle id, the offered version, a valid Developer ID signature of team 8S7Z2T53LB and
+  Gatekeeper's approval as notarised.
 
 ## macOS signing
 

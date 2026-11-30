@@ -14,11 +14,13 @@ pre-release.
   Developer ID signature of our team, notarisation) before it swaps the two and starts the new
   one. A failed check or swap leaves the installed app as it is. A copy that cannot be replaced
   (run from Downloads, a disk image or a folder you cannot write) still opens the download page.
-- macOS: a copy started outside Applications asks once "Move Toolcrab to Applications?". Move
-  copies it to `/Applications` (or `~/Applications` when that one cannot be written), checks
-  the copy's signature, starts it and puts the original from Downloads in the Trash; a disk
-  image is left alone. An app of the same name that is not ours, or ours while it runs, is never
-  overwritten. Not now is remembered for that copy (`[update] move_declined`).
+- macOS: the normal way in is to drag Toolcrab to Applications in the `.dmg` window. A copy
+  started outside Applications (from the disk image or Downloads) asks once "Move Toolcrab to
+  Applications?". Move copies it to `/Applications` (or `~/Applications` when that one cannot
+  be written), checks the copy's signature, starts it and puts the original from Downloads in
+  the Trash; a disk image is left alone. An older Toolcrab there is replaced unless it runs;
+  another app of the same name is never overwritten. Not now is remembered for that copy
+  (`[update] move_declined`).
 
 ### Changed
 

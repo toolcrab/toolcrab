@@ -15,8 +15,8 @@ main window with the tools and the settings. Closing the window keeps the app ru
 Linux (x86_64, aarch64; .deb and AppImage) are on the
 [releases page](https://github.com/toolcrab/toolcrab/releases). From 0.1.3,
 the macOS app is signed with a Developer ID and notarized by Apple, so it opens with a normal
-double click. On macOS, open the `.dmg` and drag Toolcrab to Applications (0.1.3 and earlier
-come as a `.zip`: unzip it and move the app there). The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
+double click. On macOS, open the `.dmg` and drag Toolcrab to Applications in its window
+(0.1.3 and earlier come as a `.zip`: unzip it and move the app there). The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
 for how to open them. You can also build from source (below).
 
 ## Features
@@ -69,7 +69,7 @@ for them; after that nothing leaves the computer.
   system.
 - **Attention:** a warning icon with a count while something needs you, such as Homebrew
   updates, a missing permission or a speech model to download. A click lists them.
-- **Updates:** Settings → About checks GitHub for a new version. The Windows installer, the AppImage and the macOS app update in place after you confirm; the macOS app does so from a folder you can write, such as Applications, and only after it checked the new app's Developer ID signature and notarisation. The `.deb`, and a macOS app run from Downloads or a disk image, open the download page; started from there, Toolcrab offers once to move itself to Applications.
+- **Updates:** Settings → About checks GitHub for a new version. The Windows installer, the AppImage and the macOS app update in place after you confirm; the macOS app does so from a folder you can write, such as Applications, and only after it checked the new app's Developer ID signature and notarisation. The `.deb`, and a macOS app run from Downloads or the disk image, open the download page. Dragging the app to Applications in the `.dmg` window is the normal way in; a copy started from elsewhere offers once to move itself there.
 - **Launch at login:** on by default (Settings → General). Toolcrab then starts with only its
   tray icon; `toolcrab --background` does the same by hand.
 
