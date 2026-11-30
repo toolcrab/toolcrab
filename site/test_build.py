@@ -220,6 +220,7 @@ class BuiltSite(unittest.TestCase):
         used = {key for key in build.TEMPLATE_KEY_RE.findall(template) if not key.startswith("@")}
         used |= {f"shot.{slot}_alt" for slot in build.SLOTS}
         used |= {key for key, _, _ in build.DEMO_WORDS}
+        used |= {key for _, files in build.PACKAGES for _, key in files}
         used |= {"lang.name", "lang.dir", "lang.hint", "lang.hint_close", "ui.percent"}
         used.add("dict.cmd_stop")  # checked against dict.p1 by the voice command test
         self.assertEqual(set(build.load_language("en")) - used, set(), "texts no page shows")
