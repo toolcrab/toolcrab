@@ -57,7 +57,7 @@ impl Flag {
         if self.changes_to(hidden)
             && let Err(error) = toolcrab_platform::set_window_capture_hidden(window, hidden)
         {
-            eprintln!("toolcrab: {error:#}");
+            log::warn!("capture hiding: {error:#}");
         }
     }
 

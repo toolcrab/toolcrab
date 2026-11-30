@@ -670,6 +670,17 @@ settings:
       show: "Afficher le fichier"
       dismiss: "Ignorer"
       dismiss_all: "Tout ignorer"
+    log:
+      title: "Journal"
+      description: "Problèmes notés par Toolcrab pendant son fonctionnement. Jamais le presse-papiers, les dictées ni le texte saisi."
+      show: "Afficher le journal"
+      open_folder: "Ouvrir le dossier du journal"
+      copy: "Copier les dernières lignes"
+      copied: "Copié"
+    report:
+      title: "Signaler un problème"
+      description: "Ouvre une page GitHub avec les informations de ce système. Vous la lisez avant de la soumettre."
+      open: "Ouvrir GitHub"
   agents:
     intro: "Les agents IA (Claude Code, Claude Desktop, d’autres clients MCP) peuvent lire et contrôler Toolcrab par son serveur MCP. Tout ce qu’un agent modifie s’affiche sur l’îlot et dans `toolcrab agents log`."
     connect:

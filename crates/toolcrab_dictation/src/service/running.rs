@@ -80,6 +80,10 @@ pub(super) struct Rewriting {
     shown_at: Option<u64>,
     /// When `partial` is shown next.
     due: Option<u64>,
+    /// Unix ms of the step's start.
+    started_at: u64,
+    /// The characters of the text the step works on.
+    input_chars: usize,
 }
 
 impl Rewriting {
@@ -245,6 +249,7 @@ impl Controller {
         let d = &self.list[i];
         let system = rewrite::fill(&found.instruction, d);
         let user = rewrite::message(&d.text);
+        let input_chars = d.text.chars().count();
         self.rewrite_seq += 1;
         let seq = self.rewrite_seq;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -271,6 +276,8 @@ impl Controller {
                     shown: String::new(),
                     shown_at: None,
                     due: None,
+                    started_at: self.clock.now_ms(),
+                    input_chars,
                 });
             }
             Err(error) => {
@@ -355,6 +362,19 @@ impl Controller {
             }
             Err(error) => Err(error),
         };
+        let ms = self.clock.now_ms().saturating_sub(r.started_at);
+        let model = super::text_model::text_model(self.settings.text_model())
+            .file
+            .id;
+        let step = format!("dictation {}: action {} with model {model}", r.id, r.action);
+        match &result {
+            Ok(()) => log::info!(
+                "{step} done in {ms} ms, {} → {} characters",
+                r.input_chars,
+                self.list[i].text.chars().count()
+            ),
+            Err(error) => log::warn!("{step} failed after {ms} ms: {error}"),
+        }
         match result {
             Ok(()) => {
                 self.save(&self.list[i]);

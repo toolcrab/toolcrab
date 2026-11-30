@@ -13,9 +13,11 @@ bundle on macOS (`target/debug/Toolcrab.app/Contents/MacOS/toolcrab` for a dev b
 These run without the app:
 
 - `toolcrab --version` (or `-V`) prints the version.
-- `toolcrab doctor` prints what this system offers, without personal data, for a bug report.
+- `toolcrab doctor` prints what this system offers, without personal data, for a bug report,
+  and the path of the log file ([configuration.md](configuration.md#log)).
 - `toolcrab report` opens a GitHub issue page prefilled from the newest error report (or a bug
-  page with this system's details); `--print` prints the report and the link instead.
+  page with this system's details), with the last lines of the log at the end; `--print`
+  prints the report and the link instead.
 
 Add `--json` for the raw result.
 

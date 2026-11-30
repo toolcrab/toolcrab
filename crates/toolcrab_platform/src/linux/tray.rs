@@ -33,9 +33,9 @@ pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
     let support = support_from(&watcher, locked);
     if support == Support::Absent {
         match watcher {
-            Err(error) => eprintln!("toolcrab: no tray icon: cannot ask for {WATCHER}: {error}"),
-            Ok(_) => eprintln!(
-                "toolcrab: no tray icon: no {WATCHER} on the session bus (on GNOME: the \
+            Err(error) => log::warn!("no tray icon: cannot ask for {WATCHER}: {error}"),
+            Ok(_) => log::warn!(
+                "no tray icon: no {WATCHER} on the session bus (on GNOME: the \
                  AppIndicator extension is off)"
             ),
         }
@@ -172,7 +172,7 @@ fn end_launch() {
     if let Some(id) = ksni::current_xdg_activation_token()
         && let Err(error) = super::end_startup(&id)
     {
-        eprintln!("toolcrab: cannot end the tray's launch sequence: {error:#}");
+        log::warn!("cannot end the tray's launch sequence: {error:#}");
     }
 }
 

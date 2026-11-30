@@ -670,6 +670,17 @@ settings:
       show: "Mostrar o arquivo"
       dismiss: "Descartar"
       dismiss_all: "Descartar todos"
+    log:
+      title: "Registro"
+      description: "Problemas que o Toolcrab notou enquanto funcionava. Nunca a área de transferência, ditados nem texto digitado."
+      show: "Mostrar registro"
+      open_folder: "Abrir pasta do registro"
+      copy: "Copiar últimas linhas"
+      copied: "Copiado"
+    report:
+      title: "Relatar um problema"
+      description: "Abre uma página do GitHub com os dados deste sistema. Você a lê antes de enviar."
+      open: "Abrir GitHub"
   agents:
     intro: "Agentes de IA (Claude Code, Claude Desktop, outros clientes MCP) podem ler e controlar o Toolcrab pelo servidor MCP dele. Tudo o que um agente altera aparece na ilha e em `toolcrab agents log`."
     connect:

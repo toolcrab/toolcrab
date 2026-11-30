@@ -250,7 +250,7 @@ pub fn start(cx: &mut App) {
                 on_change,
             )?)
         })
-        .inspect_err(|error| eprintln!("toolcrab: update: not started: {error:#}"))
+        .inspect_err(|error| log::error!("update: not started: {error:#}"))
         .ok();
     cx.set_global(Update {
         status: worker.as_ref().map(Worker::status),

@@ -706,7 +706,7 @@ fn request_with(
     if answer == Answer::NoPrompt
         && let Err(error) = open(pane)
     {
-        eprintln!("toolcrab: cannot open the settings at {pane}: {error:#}");
+        log::error!("cannot open the settings at {pane}: {error:#}");
     }
     answer == Answer::Granted
 }
@@ -1583,7 +1583,7 @@ fn pick_outcome(
         Err(panic) => Err(panic_text(panic.as_ref())),
     };
     if let Err(reason) = &outcome {
-        eprintln!("toolcrab: the colour picker failed: {reason}");
+        log::error!("the colour picker failed: {reason}");
     }
     outcome
 }
@@ -1631,6 +1631,27 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     {
         let _ = path;
         Err(Unsupported("opening files").into())
+    }
+}
+
+/// Opens `folder` in the file manager; where `REVEALS_FILES` is false, the way to show a file
+/// is to open its folder.
+pub fn open_folder(folder: &std::path::Path) -> Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return open_file(folder);
+
+    // The shell's "open" of a folder is Explorer on it.
+    #[cfg(target_os = "windows")]
+    return windows::open_url(
+        folder
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("{} is not valid Unicode", folder.display()))?,
+    );
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = folder;
+        Err(Unsupported("opening folders").into())
     }
 }
 
@@ -1815,7 +1836,7 @@ pub fn request_launch_at_login(command: &LoginCommand) -> bool {
     }
     let item = rewrite();
     if let Err(error) = &item {
-        eprintln!("toolcrab: launch at login: {error:#}");
+        log::error!("launch at login: {error:#}");
     }
     on(item)
 }

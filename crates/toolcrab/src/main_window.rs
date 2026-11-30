@@ -273,7 +273,7 @@ fn show(request: Request, cx: &mut App) {
     });
     match (opened, created) {
         (Ok(window), Some(view)) => cx.set_global(OpenWindow(window, view)),
-        (Err(error), _) => eprintln!("toolcrab: cannot open the window: {error:#}"),
+        (Err(error), _) => log::error!("cannot open the window: {error:#}"),
         (Ok(_), None) => {}
     }
 }
@@ -314,7 +314,7 @@ pub fn show_error(message: &str, detail: &str, cx: &mut App) {
     {
         return;
     }
-    eprintln!("toolcrab: {message}: {detail}");
+    log::error!("{message}: {detail}");
 }
 
 /// The window title in the current language; Tools mode is the app's name.

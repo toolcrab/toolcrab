@@ -49,7 +49,7 @@ pub struct SystemSounder;
 impl Sounder for SystemSounder {
     fn play(&self) {
         if !toolcrab_platform::play_system_sound(DONE_SOUND) {
-            eprintln!("toolcrab: the timer sound could not play");
+            log::warn!("the timer sound could not play");
         }
     }
 }
@@ -181,7 +181,7 @@ impl Shared {
     /// Loads the saved timers; the ones that ended meanwhile become done and signal once.
     fn load(&self, store: Store) {
         let timers = store.load().unwrap_or_else(|error| {
-            eprintln!("toolcrab: the timers start empty: {error:#}");
+            log::warn!("the timers start empty: {error:#}");
             Timers::default()
         });
         let mut inner = lock(&self.inner);
@@ -252,7 +252,7 @@ fn save(inner: &Inner) {
     if let Some(store) = &inner.store
         && let Err(error) = store.save(&inner.timers)
     {
-        eprintln!("toolcrab: cannot save the timers: {error:#}");
+        log::error!("cannot save the timers: {error:#}");
     }
 }
 

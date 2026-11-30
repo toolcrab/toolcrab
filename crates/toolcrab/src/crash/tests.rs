@@ -296,7 +296,7 @@ fn the_backtrace_drops_the_panic_machinery_and_the_start_of_the_thread() {
 fn a_short_report_fills_every_field_with_reserved_characters_escaped() {
     let message = "a & b # c + d = e? 100% é 🦀\nnext";
     let report = report(message, "   0: x::y\n   1: z");
-    let url = issue_url(&report, URL_MAX);
+    let url = issue_url(&report, "", URL_MAX);
     assert!(
         url.starts_with(
             "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml&title="
@@ -343,13 +343,17 @@ fn a_short_report_fills_every_field_with_reserved_characters_escaped() {
 #[test]
 fn the_link_is_cut_to_the_limit_exactly_and_marked() {
     let report = report("boom", &"   0: frame::name\n".repeat(200));
-    let full = issue_url(&report, usize::MAX);
+    let full = issue_url(&report, "", usize::MAX);
     assert!(full.len() > URL_MAX);
-    assert_eq!(issue_url(&report, full.len()), full, "exactly at the limit");
-    let cut = issue_url(&report, full.len() - 1);
+    assert_eq!(
+        issue_url(&report, "", full.len()),
+        full,
+        "exactly at the limit"
+    );
+    let cut = issue_url(&report, "", full.len() - 1);
     assert!(cut.len() < full.len());
     assert!(cut.ends_with(&encode(TRUNCATED)), "{cut}");
-    let at_max = issue_url(&report, URL_MAX);
+    let at_max = issue_url(&report, "", URL_MAX);
     assert!(at_max.len() <= URL_MAX);
     assert!(at_max.len() > URL_MAX - 20, "the room is used");
     let backtrace = query(&at_max).pop().unwrap();
@@ -365,10 +369,10 @@ fn the_link_is_cut_to_the_limit_exactly_and_marked() {
 #[test]
 fn a_cut_never_splits_an_escape_or_a_character() {
     let report = report("ü", &"é🦀a ".repeat(400));
-    let full = issue_url(&report, usize::MAX);
-    let start = issue_url(&report, 0).len();
+    let full = issue_url(&report, "", usize::MAX);
+    let start = issue_url(&report, "", 0).len();
     for max in start..full.len().min(start + 600) {
-        let url = issue_url(&report, max);
+        let url = issue_url(&report, "", max);
         assert!(url.len() <= max, "{max}: {}", url.len());
         for (key, value) in query(&url) {
             assert!(value.is_some(), "{max}: {key} is broken UTF-8 or an escape");
@@ -379,7 +383,7 @@ fn a_cut_never_splits_an_escape_or_a_character() {
 #[test]
 fn a_field_that_does_not_fit_leaves_out_the_fields_after_it() {
     let report = report(&"€".repeat(MESSAGE_CAP), "   0: never::shown");
-    let url = issue_url(&report, 1500);
+    let url = issue_url(&report, "", 1500);
     assert!(url.len() <= 1500);
     let keys: Vec<String> = query(&url).into_iter().map(|(key, _)| key).collect();
     assert!(!keys.contains(&"backtrace".to_string()), "{keys:?}");
@@ -390,14 +394,14 @@ fn a_field_that_does_not_fit_leaves_out_the_fields_after_it() {
 fn below_the_bare_link_only_the_bare_link_is_left() {
     let report = report("boom", "x");
     assert_eq!(
-        issue_url(&report, 10),
+        issue_url(&report, "", 10),
         "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml"
     );
 }
 
 #[test]
 fn the_bug_page_carries_the_environment() {
-    let url = bug_url("Toolcrab 1.2.3 (release)\nOS: Linux", URL_MAX);
+    let url = bug_url("Toolcrab 1.2.3 (release)\nOS: Linux", "", URL_MAX);
     assert_eq!(
         query(&url),
         [
@@ -407,6 +411,144 @@ fn the_bug_page_carries_the_environment() {
                 Some(String::from("Toolcrab 1.2.3 (release)\nOS: Linux"))
             ),
         ]
+    );
+}
+
+#[test]
+fn the_log_tail_goes_after_the_last_field_and_its_newest_lines_fit_the_limit() {
+    let environment = "Toolcrab 1.2.3 (release)";
+    let log: String = (1..=500).map(|n| format!("line {n} & é\n")).collect();
+    let url = bug_url(environment, &log, URL_MAX);
+    assert!(url.len() <= URL_MAX);
+    assert!(url.len() > URL_MAX - 40, "the room is used: {}", url.len());
+    let field = query(&url).pop().unwrap().1.unwrap();
+    let field = field
+        .strip_suffix(LOG_HINT)
+        .expect("a cut log ends with the hint");
+    let (head, lines) = field.split_once("\n\nLast log lines:\n").unwrap();
+    assert_eq!(head, environment);
+    assert!(lines.ends_with("line 500 & é"), "the newest line is kept");
+    assert!(!lines.contains("line 1 &"), "the oldest gave way");
+    let first: u32 = lines["line ".len()..]
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        lines.starts_with(&format!("line {first} & é\n")),
+        "whole lines only"
+    );
+    let all: String = (first..=500).map(|n| format!("\nline {n} & é")).collect();
+    assert_eq!(format!("\n{lines}"), all, "no line in between is lost");
+
+    let bare = bug_url(environment, "", URL_MAX);
+    assert_eq!(
+        bug_url(environment, "\n\n", URL_MAX),
+        bare,
+        "an empty log adds nothing"
+    );
+    let exact = bug_url(environment, "one", usize::MAX);
+    assert_eq!(
+        bug_url(environment, "one", exact.len()),
+        exact,
+        "exactly at the limit"
+    );
+    assert_eq!(
+        bug_url(environment, "one", exact.len() - 1),
+        bare,
+        "one byte short, with no room for the hint either"
+    );
+}
+
+#[test]
+fn the_paste_hint_ends_the_link_exactly_when_log_lines_are_left_out() {
+    let environment = "Toolcrab 1.2.3 (release)";
+    let ends_with_hint = |url: &str| query(url).pop().unwrap().1.unwrap().ends_with(LOG_HINT);
+    let short = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
+    let whole = bug_url(environment, short, URL_MAX);
+    assert!(!ends_with_hint(&whole), "the whole log fits");
+    assert!(whole.contains("Last%20log"));
+    assert!(
+        !ends_with_hint(&bug_url(environment, "", URL_MAX)),
+        "no log"
+    );
+    assert!(
+        !ends_with_hint(&bug_url(environment, "\n \n", URL_MAX)),
+        "blank lines"
+    );
+
+    let many: String = (1..=300).map(|n| format!("line {n}\n")).collect();
+    let some = bug_url(environment, &many, URL_MAX);
+    assert!(some.len() <= URL_MAX, "{}", some.len());
+    assert!(ends_with_hint(&some), "older lines left out");
+    assert!(some.contains("Last%20log"), "the newest lines are kept");
+
+    let huge = "x".repeat(URL_MAX);
+    let none = bug_url(environment, &huge, URL_MAX);
+    assert!(none.len() <= URL_MAX);
+    assert!(ends_with_hint(&none), "the only line left out");
+    assert!(!none.contains("Last%20log"), "no heading over no lines");
+    assert_eq!(
+        query(&none).pop().unwrap().1.unwrap(),
+        format!("{environment}{LOG_HINT}")
+    );
+
+    let exact = bug_url(environment, &many, usize::MAX);
+    assert!(!ends_with_hint(&exact));
+    assert_eq!(
+        bug_url(environment, &many, exact.len()),
+        exact,
+        "the log just fits"
+    );
+    assert!(
+        ends_with_hint(&bug_url(environment, &many, exact.len() - 1)),
+        "a byte over"
+    );
+}
+
+#[test]
+fn a_cut_field_makes_room_for_the_hint_and_the_bare_link_takes_none() {
+    let long = report("boom", &"   0: frame::name\n".repeat(200));
+    let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
+    let url = issue_url(&long, log, URL_MAX);
+    assert!(url.len() <= URL_MAX, "{}", url.len());
+    let (key, value) = query(&url).pop().unwrap();
+    assert_eq!(key, "backtrace");
+    assert!(
+        value.unwrap().ends_with(&format!("{TRUNCATED}{LOG_HINT}")),
+        "the cut backtrace, then the hint"
+    );
+    assert!(
+        !issue_url(&long, "", URL_MAX).contains(&encode(LOG_HINT)),
+        "no log, no hint"
+    );
+    let bare = "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml";
+    assert_eq!(issue_url(&long, log, 10), bare, "below the bare link");
+    assert_eq!(
+        issue_url(&long, log, bare.len() + 50),
+        issue_url(&long, "", bare.len() + 50),
+        "no room for a field and the hint: the log takes no part"
+    );
+}
+
+#[test]
+fn the_log_gives_way_before_the_panic_part() {
+    let long = report("boom", &"   0: frame::name\n".repeat(200));
+    let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
+    let cut = issue_url(&long, log, URL_MAX);
+    assert!(
+        !cut.contains("Last%20log"),
+        "no log when the backtrace is cut"
+    );
+    let short = report("boom", "   0: x::y");
+    let url = issue_url(&short, log, URL_MAX);
+    let (key, value) = query(&url).pop().unwrap();
+    assert_eq!(key, "backtrace");
+    assert_eq!(
+        value.unwrap(),
+        format!("   0: x::y\n\nLast log lines:\n{log}"),
+        "the backtrace is whole, the log after it"
     );
 }
 
@@ -467,6 +609,8 @@ fn times_read_as_utc() {
     assert_eq!(utc(951_782_400), "2000-02-29 00:00:00 UTC");
     assert_eq!(utc(1_000_000_000), "2001-09-09 01:46:40 UTC");
     assert_eq!(utc(86_399), "1970-01-01 23:59:59 UTC");
+    assert_eq!(utc_iso(0), "1970-01-01T00:00:00Z");
+    assert_eq!(utc_iso(951_782_400 - 1), "2000-02-28T23:59:59Z");
 }
 
 #[test]

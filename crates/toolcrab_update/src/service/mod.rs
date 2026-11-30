@@ -112,6 +112,37 @@ pub enum Message {
     Settings(Settings),
 }
 
+/// The log line of what a check or a download ended with: `update: checked, running 0.1.2,
+/// latest 0.1.3, mac app`, `update: check failed: Offline`, `update: downloaded`.
+pub fn outcome_line(
+    event: &Event,
+    running: &Version,
+    install: &Install,
+    error: Option<Failure>,
+) -> String {
+    let install = match install {
+        Install::WindowsInstaller => "windows installer",
+        Install::AppImage(_) => "appimage",
+        Install::Deb => "deb package",
+        Install::MacApp => "mac app",
+        Install::Unmanaged => "unmanaged",
+    };
+    let why = error.map_or("unknown".to_string(), |failure| format!("{failure:?}"));
+    match event {
+        Event::Checked { offer, .. } => {
+            let latest = offer
+                .as_ref()
+                .map_or("none newer".to_string(), Version::to_string);
+            format!("update: checked, running {running}, latest {latest}, {install}")
+        }
+        Event::CheckFailed => format!("update: check failed: {why}"),
+        Event::Downloaded => "update: downloaded".to_string(),
+        Event::DownloadFailed => format!("update: download failed: {why}"),
+        Event::Cancel => "update: download cancelled".to_string(),
+        other => format!("update: {other:?}"),
+    }
+}
+
 /// Why the last check, download or start failed. Carries no text from the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
@@ -454,8 +485,24 @@ impl Core {
     fn apply(&mut self, effect: machine::Effect) -> Option<Event> {
         use machine::Effect;
         match effect {
-            Effect::StartCheck => Some(self.check()),
-            Effect::StartDownload { version } => Some(self.download(&version)),
+            Effect::StartCheck => {
+                log::info!("update: checking");
+                let event = self.check();
+                log::info!(
+                    "{}",
+                    outcome_line(&event, &self.running, &self.install, self.error)
+                );
+                Some(event)
+            }
+            Effect::StartDownload { version } => {
+                log::info!("update: downloading {version}");
+                let event = self.download(&version);
+                log::info!(
+                    "{}",
+                    outcome_line(&event, &self.running, &self.install, self.error)
+                );
+                Some(event)
+            }
             Effect::Cancel => {
                 if let Some(part) = self.part.take() {
                     let _ = fs::remove_file(part);
@@ -687,6 +734,7 @@ impl Core {
         match result {
             Ok(()) => Some(Event::Launched),
             Err(failure) => {
+                log::warn!("update: cannot install {version}: {failure:?}");
                 self.error = Some(failure);
                 Some(Event::RunFailed)
             }
@@ -705,11 +753,8 @@ impl Core {
             launch(plan, &ready.path, &self.system.updates_dir()).ok_or(Failure::StartFailed)?;
         let started = self.system.spawn_detached(&program, &args);
         match &started {
-            Ok(()) => eprintln!("toolcrab: update: started {}", program.display()),
-            Err(error) => eprintln!(
-                "toolcrab: update: cannot start {}: {error}",
-                program.display()
-            ),
+            Ok(()) => log::info!("update: started {}", program.display()),
+            Err(error) => log::error!("update: cannot start {}: {error}", program.display()),
         }
         started.map_err(|_| Failure::StartFailed)
     }
@@ -789,10 +834,7 @@ fn clean(dir: &Path, remove: impl Fn(&OsStr) -> bool) {
         if let Err(error) = removed
             && error.kind() != io::ErrorKind::NotFound
         {
-            eprintln!(
-                "toolcrab: update: cannot remove {}: {error}",
-                path.display()
-            );
+            log::warn!("update: cannot remove {}: {error}", path.display());
         }
     }
 }

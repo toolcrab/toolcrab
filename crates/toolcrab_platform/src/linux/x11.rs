@@ -81,7 +81,7 @@ fn connect() -> Result<Screen> {
     );
     let atoms = Atoms::new(&conn)?.reply()?;
     let mut monitors = randr_monitors(&conn, root).unwrap_or_else(|error| {
-        eprintln!("toolcrab: no RandR monitors, using the whole screen: {error:#}");
+        log::warn!("no RandR monitors, using the whole screen: {error:#}");
         Vec::new()
     });
     if monitors.is_empty() {
@@ -142,7 +142,7 @@ pub(crate) fn displays() -> Vec<Display> {
     }) {
         Ok(displays) => displays,
         Err(error) => {
-            eprintln!("toolcrab: cannot read the displays: {error:#}");
+            log::error!("cannot read the displays: {error:#}");
             Vec::new()
         }
     }
@@ -223,7 +223,7 @@ pub(crate) fn finish_panel(window: &dyn HasWindowHandle, frame: ScreenRect) -> R
     // A user time newer than the focused window's lets the window manager focus this one
     // when it shows it (after its first frame), instead of giving focus back.
     let now = server_time(conn, id, atoms._TOOLCRAB_TIME).unwrap_or_else(|error| {
-        eprintln!("toolcrab: no X server time, using CurrentTime: {error:#}");
+        log::warn!("no X server time, using CurrentTime: {error:#}");
         x11rb::CURRENT_TIME
     });
     conn.change_property32(
@@ -476,7 +476,7 @@ pub(crate) fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn S
                     }
                     Ok(_) => {}
                     Err(error) => {
-                        eprintln!("toolcrab: the screen watch ended: {error}");
+                        log::error!("the screen watch ended: {error}");
                         return;
                     }
                 }

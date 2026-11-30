@@ -210,7 +210,7 @@ pub fn problems(dir: &Path) -> Vec<String> {
 fn add_bundled(registry: &mut ThemeRegistry) {
     for (file, text) in BUNDLED {
         if let Err(error) = registry.load_themes_from_str(text) {
-            eprintln!("toolcrab: cannot read the bundled theme {file}: {error}");
+            log::error!("cannot read the bundled theme {file}: {error}");
         }
     }
 }
@@ -231,10 +231,10 @@ pub fn init(cx: &mut App) {
         if !dir.exists()
             && let Err(error) = toolcrab_platform::owner_only::create_dirs(&dir)
         {
-            eprintln!("toolcrab: cannot create {}: {error}", dir.display());
+            log::warn!("cannot create {}: {error}", dir.display());
         }
         if let Err(error) = ThemeRegistry::watch_dir(dir, cx, |_| {}) {
-            eprintln!("toolcrab: cannot watch the themes folder: {error:#}");
+            log::warn!("cannot watch the themes folder: {error:#}");
         }
     }
     apply(cx);
@@ -266,7 +266,7 @@ fn registry_changed(cx: &mut App) {
         let mut logged = logged.borrow_mut();
         if *logged != lines {
             for line in &lines {
-                eprintln!("toolcrab: {line}");
+                log::warn!("{line}");
             }
             *logged = lines;
         }

@@ -35,9 +35,9 @@ impl Notice {
         summary(&self.newest)
     }
 
-    /// The prefilled GitHub issue page of the newest report.
-    pub fn issue_url(&self) -> String {
-        issue_url(&self.newest, URL_MAX)
+    /// The prefilled GitHub issue page of the newest report, with the lines of `log` that fit.
+    pub fn issue_url(&self, log: &str) -> String {
+        issue_url(&self.newest, log, URL_MAX)
     }
 
     /// "2 earlier reports"; `None` with one report.
@@ -173,8 +173,10 @@ mod tests {
     #[test]
     fn the_issue_page_is_the_newest_reports_and_fits_the_link_limit() {
         let reports = [report("30-1", 30, "newest"), report("10-1", 10, "oldest")];
-        let url = notice(&reports).unwrap().issue_url();
-        assert_eq!(url, issue_url(&reports[0], URL_MAX));
+        let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
+        let url = notice(&reports).unwrap().issue_url(log);
+        assert_eq!(url, issue_url(&reports[0], log, URL_MAX));
+        assert!(url.contains("lost%20the%20tray"));
         assert!(url.len() <= URL_MAX);
         assert!(url.contains("newest") && !url.contains("oldest"));
     }
@@ -211,6 +213,15 @@ mod tests {
             "settings.about.error.dismiss_all",
             "settings.about.error.earlier.other",
             "attention.crash.found",
+            "settings.about.log.title",
+            "settings.about.log.description",
+            "settings.about.log.show",
+            "settings.about.log.open_folder",
+            "settings.about.log.copy",
+            "settings.about.log.copied",
+            "settings.about.report.title",
+            "settings.about.report.description",
+            "settings.about.report.open",
         ];
         for language in LANGUAGES {
             for key in keys {

@@ -745,7 +745,7 @@ impl ClipboardService {
         let read = |name: &Option<String>| {
             let path = self.store.rich_path(name.as_deref()?)?;
             std::fs::read(&path)
-                .map_err(|error| eprintln!("toolcrab: cannot read {}: {error}", path.display()))
+                .map_err(|error| log::warn!("cannot read {}: {error}", path.display()))
                 .ok()
         };
         RichText {
@@ -893,11 +893,12 @@ impl Worker {
             let mut history = lock(&self.shared.history);
             let can_save = match loaded {
                 Ok(entries) => {
+                    log::info!("clipboard history opened: {} entries", entries.len());
                     *history = History::from_entries(entries);
                     true
                 }
                 Err(error) => {
-                    eprintln!("toolcrab: clipboard history starts empty: {error:#}");
+                    log::warn!("clipboard history starts empty: {error:#}");
                     !self.store.has_history_file()
                 }
             };
@@ -937,7 +938,7 @@ impl Worker {
                     }
                 }
                 Ok(None) => {}
-                Err(error) => eprintln!("toolcrab: clipboard copy not recorded: {error:#}"),
+                Err(error) => log::error!("clipboard copy not recorded: {error:#}"),
             }
         }
     }
@@ -946,7 +947,7 @@ impl Worker {
     /// expired agent hold go.
     fn sweep(&self) {
         if let Err(error) = self.shared.sweep_secrets(unix_now()) {
-            eprintln!("toolcrab: expired clipboard passwords not deleted: {error:#}");
+            log::error!("expired clipboard passwords not deleted: {error:#}");
         }
         let now = Instant::now();
         self.shared.finish_expired_hold(now);
@@ -1033,6 +1034,8 @@ impl Worker {
             let app = entry.source_app.clone();
             let taken = history.taken_new(entry);
             drop(history);
+            let what = if skipped { "skipped" } else { "held back" };
+            log::info!("clipboard: a likely password {what}");
             self.shared.hold(Pending {
                 taken,
                 app,
@@ -1081,7 +1084,7 @@ fn keep_out_of_backups(
         })
         .and_then(|()| exclude(dir));
     if let Some(note) = backup_note(&result) {
-        eprintln!("{note}");
+        log::warn!("{note}");
     }
 }
 
@@ -1090,7 +1093,7 @@ fn backup_note(result: &Result<(), BackupExclusionError>) -> Option<String> {
     match result {
         Ok(()) | Err(BackupExclusionError::Unsupported) => None,
         Err(BackupExclusionError::Failed(reason)) => Some(format!(
-            "toolcrab: the clipboard history is not excluded from backups: {reason}"
+            "the clipboard history is not excluded from backups: {reason}"
         )),
     }
 }
@@ -1108,7 +1111,7 @@ fn store_rich(store: &Store, kind: &EntryKind, rich: &RichText) -> Option<RichFi
         match store.write_rich(&name, bytes) {
             Ok(()) => Some(name),
             Err(error) => {
-                eprintln!("toolcrab: clipboard formatting not kept: {error:#}");
+                log::warn!("clipboard formatting not kept: {error:#}");
                 None
             }
         }
@@ -1318,8 +1321,9 @@ mod tests {
         );
         let note = backup_note(&Err(BackupExclusionError::Failed("disk says no".into())));
         assert!(
-            note.as_deref()
-                .is_some_and(|note| note.starts_with("toolcrab: ") && note.contains("disk says no")),
+            note.as_deref().is_some_and(|note| note
+                .starts_with("the clipboard history is not excluded from backups: ")
+                && note.contains("disk says no")),
             "{note:?}"
         );
     }

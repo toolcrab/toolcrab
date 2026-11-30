@@ -170,7 +170,7 @@ pub fn toggle(
     crate::island::collapse(cx);
     match open(icon, wanted, cx) {
         Ok(open) => *popover = Some(open),
-        Err(error) => eprintln!("toolcrab: cannot open popover: {error:#}"),
+        Err(error) => log::error!("cannot open popover: {error:#}"),
     }
 }
 
@@ -294,7 +294,7 @@ fn open(
         toolcrab_platform::finish_panel(window, frame)
     })?;
     if let Err(error) = finished {
-        eprintln!("toolcrab: the popover is not finished as a panel: {error:#}");
+        log::warn!("the popover is not finished as a panel: {error:#}");
     }
     Ok(OpenPopover {
         window,
@@ -388,7 +388,7 @@ impl Popover {
                         let _ = sender.unbounded_send((x, y));
                     }
                 }))
-                .map_err(|error| eprintln!("toolcrab: the popover cannot watch clicks: {error:#}"))
+                .map_err(|error| log::warn!("the popover cannot watch clicks: {error:#}"))
                 .ok()
             })
             .flatten();
@@ -567,15 +567,9 @@ fn debug_timing() -> bool {
 impl Render for Popover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(started) = self.switched_at.take() {
-            eprintln!(
-                "toolcrab: timing: tab switch → render {:?}",
-                started.elapsed()
-            );
+            log::debug!("timing: tab switch → render {:?}", started.elapsed());
             window.on_next_frame(move |_, _| {
-                eprintln!(
-                    "toolcrab: timing: tab switch → frame {:?}",
-                    started.elapsed()
-                );
+                log::debug!("timing: tab switch → frame {:?}", started.elapsed());
             });
         }
         let section = self.sections.get(self.active);

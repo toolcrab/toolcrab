@@ -1669,20 +1669,20 @@ impl Controller {
         // Left by a probe the app did not end.
         self.remove_probe_audio();
         self.remembered = self.store.load_state().unwrap_or_else(|error| {
-            eprintln!("toolcrab: dictation state starts empty: {error:#}");
+            log::warn!("dictation state starts empty: {error:#}");
             Remembered::default()
         });
         self.tags = self.store.load_tags().unwrap_or_else(|error| {
-            eprintln!("toolcrab: dictation tags start empty: {error:#}");
+            log::warn!("dictation tags start empty: {error:#}");
             Vec::new()
         });
         if tags::with_system(&mut self.tags)
             && let Err(error) = self.store.save_tags(&tags::stored(&self.tags))
         {
-            eprintln!("toolcrab: cannot save the dictation tags: {error:#}");
+            log::error!("cannot save the dictation tags: {error:#}");
         }
         let saved = self.store.load_replacements().unwrap_or_else(|error| {
-            eprintln!("toolcrab: dictation replacements start empty: {error:#}");
+            log::warn!("dictation replacements start empty: {error:#}");
             Default::default()
         });
         // A file edited by hand keeps only the pairs `add` takes.
@@ -1699,7 +1699,7 @@ impl Controller {
         }
         self.rematch();
         let phrases = self.store.load_voice_phrases().unwrap_or_else(|error| {
-            eprintln!("toolcrab: the voice phrases start empty: {error:#}");
+            log::warn!("the voice phrases start empty: {error:#}");
             Vec::new()
         });
         // A file edited by hand keeps only the phrases `add` takes.
@@ -1707,17 +1707,17 @@ impl Controller {
             let _ = voice::add(&mut self.voice_phrases, &[], p.command, &p.phrase);
         }
         let commands = self.store.load_voice_commands().unwrap_or_else(|error| {
-            eprintln!("toolcrab: the own voice commands start empty: {error:#}");
+            log::warn!("the own voice commands start empty: {error:#}");
             Vec::new()
         });
         self.voice_commands = voice::loaded(commands, &self.voice_phrases);
         let saved = self.store.load_actions().unwrap_or_else(|error| {
-            eprintln!("toolcrab: the text actions start with the built-in ones: {error:#}");
+            log::warn!("the text actions start with the built-in ones: {error:#}");
             SavedActions::default()
         });
         self.saved_actions = actions::checked(saved);
         let found = self.store.scan().unwrap_or_else(|error| {
-            eprintln!("toolcrab: cannot read the dictations: {error:#}");
+            log::error!("cannot read the dictations: {error:#}");
             Vec::new()
         });
         for found in found {
@@ -1730,7 +1730,7 @@ impl Controller {
                 }
                 Decision::Remove => {
                     if let Err(error) = self.store.delete(&id) {
-                        eprintln!("toolcrab: {error:#}");
+                        log::error!("{error:#}");
                     }
                 }
                 Decision::Skip => {}
@@ -1747,7 +1747,7 @@ impl Controller {
 
     fn save(&self, d: &Dictation) {
         if let Err(error) = self.store.save(d) {
-            eprintln!("toolcrab: cannot save dictation {}: {error:#}", d.id);
+            log::error!("cannot save dictation {}: {error:#}", d.id);
         }
     }
 
@@ -1878,9 +1878,7 @@ impl Controller {
                 if result.is_ok() {
                     // A close always closes: a text not saved (empty, still transcribing) is dropped.
                     if let Err(error) = self.review_edit(&id, text.as_deref()) {
-                        eprintln!(
-                            "toolcrab: dictation {id}: the edit in review is dropped: {error}"
-                        );
+                        log::warn!("dictation {id}: the edit in review is dropped: {error}");
                     }
                     self.end_review();
                     let done = self
@@ -2128,6 +2126,12 @@ impl Controller {
         let mut drafts = self.new_drafts();
         drafts.asked(from);
         self.resume.take_if(|r| r.id == id);
+        let what = if keep.is_some() {
+            "continued"
+        } else {
+            "started"
+        };
+        log::info!("dictation {id}: recording {what}");
         self.recording = Some(Recording {
             id: id.into(),
             recorder,
@@ -2154,7 +2158,7 @@ impl Controller {
         let samples = match recorder.stop() {
             Ok(recorded) => recorded.samples,
             Err(error) => {
-                eprintln!("toolcrab: the recording of {id} ended badly: {error}");
+                log::error!("the recording of {id} ended badly: {error}");
                 self.mic.get_or_insert(MicProblem::DiskFull);
                 self.store
                     .audio_path(&id)
@@ -2187,6 +2191,10 @@ impl Controller {
         let in_toolcrab = self.recording.as_ref().is_some_and(|r| r.in_toolcrab);
         let (id, samples) = self.end_recording().ok_or(Error::NotRecording)?;
         let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
+        let chunks = self.index(&id).map_or(0, |i| self.list[i].chunks.len());
+        log::info!(
+            "dictation {id}: recording stopped after {duration_ms} ms, {chunks} chunks decoded"
+        );
         let waiting = self.waiting();
         let model = self.settings.model().id;
         let current = self.current.as_ref().filter(|c| c.id == id);
@@ -2283,7 +2291,7 @@ impl Controller {
                 }
             });
         if let Err(error) = forward {
-            eprintln!("toolcrab: the recorder's events are lost: {error}");
+            log::error!("the recorder's events are lost: {error}");
         }
         Ok(recorder)
     }
@@ -2462,7 +2470,7 @@ impl Controller {
         if let Err(error) = fs::remove_file(self.store.probe_path())
             && error.kind() != ErrorKind::NotFound
         {
-            eprintln!("toolcrab: cannot delete the probe's audio: {error}");
+            log::warn!("cannot delete the probe's audio: {error}");
         }
     }
 
@@ -2538,7 +2546,7 @@ impl Controller {
             match self.remove(&id) {
                 Ok(()) => removed += 1,
                 Err(error) => {
-                    eprintln!("toolcrab: cannot delete dictation {id}: {error}");
+                    log::error!("cannot delete dictation {id}: {error}");
                     failed.get_or_insert(error);
                 }
             }
@@ -2750,7 +2758,7 @@ impl Controller {
             return Vec::new();
         }
         self.replacements_add(&new).unwrap_or_else(|error| {
-            eprintln!("toolcrab: cannot save the learned replacements: {error}");
+            log::error!("cannot save the learned replacements: {error}");
             Vec::new()
         })
     }
@@ -2970,7 +2978,7 @@ impl Controller {
                 let mut labels = self.list[i].labels.clone();
                 labels.retain(|label| *label != tag.id);
                 if let Err(error) = self.set_labels(i, labels) {
-                    eprintln!("toolcrab: dictation {}: {error}", self.list[i].id);
+                    log::error!("dictation {}: {error}", self.list[i].id);
                     self.list[i].labels.retain(|label| *label != tag.id);
                     self.stale.push(tag.id.clone());
                 }
@@ -2986,7 +2994,7 @@ impl Controller {
         match event {
             RecEvent::Gap { at, ms } => {
                 if let Err(error) = self.change(id, |d| d.gap(Gap { at, ms })) {
-                    eprintln!("toolcrab: dictation {id}: {error}");
+                    log::error!("dictation {id}: {error}");
                 }
             }
             RecEvent::Silent => self.mic = Some(MicProblem::Silent),
@@ -2997,7 +3005,7 @@ impl Controller {
                     _ => MicProblem::DiskFull,
                 });
                 if let Err(error) = self.stop(StopWith::default()) {
-                    eprintln!("toolcrab: dictation {id}: {error}");
+                    log::error!("dictation {id}: {error}");
                 }
             }
         }
@@ -3136,7 +3144,7 @@ impl Controller {
             match self.list[i].state {
                 State::Pending => {
                     if let Err(error) = self.change(&id, |d| d.take(model)) {
-                        eprintln!("toolcrab: dictation {id}: {error}");
+                        log::error!("dictation {id}: {error}");
                         continue;
                     }
                 }
@@ -3200,7 +3208,7 @@ impl Controller {
         let d = self.list[i].clone();
         let to = cut.unwrap_or(flushed);
         if let Err(error) = self.send_job(&d, to, cut.is_some(), finals, draft) {
-            eprintln!("toolcrab: dictation {}: {error}", d.id);
+            log::error!("dictation {}: {error}", d.id);
         }
     }
 
@@ -3220,7 +3228,7 @@ impl Controller {
             return;
         };
         if recording.drafts.took(to, took_ms, draft.is_none()) {
-            eprintln!("toolcrab: drafts are off for {model}: {took_ms} ms for a draft");
+            log::warn!("drafts are off for {model}: {took_ms} ms for a draft");
             if !self.slow_drafts.contains(&model) {
                 self.slow_drafts.push(model);
             }
@@ -3248,7 +3256,7 @@ impl Controller {
                 let phrase = said.map(|said| said.phrase.to_owned()).unwrap_or_default();
                 match self.stop(with) {
                     Ok(_) => self.draft_stop = Some((id.to_owned(), phrase)),
-                    Err(error) => eprintln!("toolcrab: dictation {id} cannot stop: {error}"),
+                    Err(error) => log::error!("dictation {id} cannot stop: {error}"),
                 }
                 return;
             }
@@ -3286,10 +3294,10 @@ impl Controller {
                     recording.drafts.cleared();
                 }
                 match self.final_chunk(&id, chunk) {
-                    Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
+                    Err(error) => log::error!("dictation {id}: {error}"),
                     Ok(Some(with)) if self.recording.as_ref().is_some_and(|r| r.id == id) => {
                         if let Err(error) = self.stop(with) {
-                            eprintln!("toolcrab: dictation {id} cannot stop: {error}");
+                            log::error!("dictation {id} cannot stop: {error}");
                         }
                     }
                     Ok(_) => {}
@@ -3297,7 +3305,7 @@ impl Controller {
             }
             Report::Consumed { id, to } => {
                 if let Err(error) = self.change(&id, |d| d.advance(to)) {
-                    eprintln!("toolcrab: dictation {id}: {error}");
+                    log::error!("dictation {id}: {error}");
                 }
             }
             Report::Done {
@@ -3317,11 +3325,17 @@ impl Controller {
                             .index(&id)
                             .is_some_and(|i| self.list[i].continued.is_some());
                         let at = self.clock.now_ms();
-                        match self.change(&id, |d| d.done(at)) {
+                        let done = self.change(&id, |d| d.done(at));
+                        if done.is_ok()
+                            && let Some(i) = self.index(&id)
+                        {
+                            log::info!("{}", dictation::decoded_line(&self.list[i]));
+                        }
+                        match done {
                             // The user is reviewing it already: nothing is delivered.
                             Ok(()) if continued => self.continued_done(&id),
                             Ok(()) => self.deliver(&id),
-                            Err(error) => eprintln!("toolcrab: dictation {id}: {error}"),
+                            Err(error) => log::error!("dictation {id}: {error}"),
                         }
                     } else {
                         self.resume = Some(Resume { id, base, carry });
@@ -3331,7 +3345,7 @@ impl Controller {
             Report::Failed { id, error } => match self.take_current(&id) {
                 Some(current) if current.last => self.failed(&id, error),
                 Some(_) => {
-                    eprintln!("toolcrab: dictation {id} waits for its stop: {error}");
+                    log::warn!("dictation {id} waits for its stop: {error}");
                     if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
                         recording.live_off = true;
                     }
@@ -3449,7 +3463,7 @@ impl Controller {
         if self.remembered.last_language.as_ref() != Some(&lang.0) {
             self.remembered.last_language = Some(lang.0);
             if let Err(error) = self.store.save_state(&self.remembered) {
-                eprintln!("toolcrab: cannot save the dictation state: {error:#}");
+                log::error!("cannot save the dictation state: {error:#}");
             }
         }
     }
@@ -3467,7 +3481,7 @@ impl Controller {
                     && self
                         .remove(id)
                         .inspect_err(|error| {
-                            eprintln!("toolcrab: dictation {id}: the empty one stays: {error}");
+                            log::warn!("dictation {id}: the empty one stays: {error}");
                         })
                         .is_ok();
                 self.note_decoded(id, removed);
@@ -3592,7 +3606,7 @@ impl Controller {
         let mut labels = self.list[i].labels.clone();
         labels.push(tags::PROMPT.into());
         if let Err(error) = self.set_labels(i, labels) {
-            eprintln!("toolcrab: dictation {id}: {error}");
+            log::error!("dictation {id}: {error}");
         }
     }
 
@@ -3608,7 +3622,7 @@ impl Controller {
                 .collect();
         for id in removing {
             if let Err(error) = self.remove(&id) {
-                eprintln!("toolcrab: cannot remove the prompt {id}: {error}");
+                log::warn!("cannot remove the prompt {id}: {error}");
             }
         }
         let expiring: Vec<String> =
@@ -3623,11 +3637,11 @@ impl Controller {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) if error.kind() == ErrorKind::NotFound => {}
                 Ok(Err(error)) => {
-                    eprintln!("toolcrab: cannot remove the audio of {id}: {error}");
+                    log::warn!("cannot remove the audio of {id}: {error}");
                     continue;
                 }
                 Err(error) => {
-                    eprintln!("toolcrab: {error:#}");
+                    log::error!("{error:#}");
                     continue;
                 }
             }

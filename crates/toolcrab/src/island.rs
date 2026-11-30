@@ -141,7 +141,7 @@ pub fn sync(cx: &mut App) {
                     }
                     cx.set_global(IslandUi(Some(island), follow));
                 }
-                Err(error) => eprintln!("toolcrab: cannot open the island: {error:#}"),
+                Err(error) => log::error!("cannot open the island: {error:#}"),
             }
         }
         (false, true) => {

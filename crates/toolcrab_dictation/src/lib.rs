@@ -432,7 +432,7 @@ impl Shared {
             let handle = running.handle.clone();
             running.calls.run(move || {
                 if let Err(error) = handle.apply_settings(settings) {
-                    eprintln!("toolcrab: the dictation settings: {error}");
+                    log::error!("the dictation settings: {error}");
                 }
             });
         }
@@ -518,7 +518,7 @@ impl KeepAwake for SystemAwake {
         if on && toolcrab_platform::capabilities().offers(Some(Capability::KeepAwake)) {
             match toolcrab_platform::keep_awake() {
                 Ok(held) => *guard = Some(held),
-                Err(error) => eprintln!("toolcrab: a dictation cannot keep awake: {error:#}"),
+                Err(error) => log::warn!("a dictation cannot keep awake: {error:#}"),
             }
         }
     }
@@ -530,7 +530,7 @@ fn keep_out_of_backups(dir: &Path) {
         .map_err(|error| BackupExclusionError::Failed(format!("{}: {error}", dir.display())))
         .and_then(|()| toolcrab_platform::exclude_from_backup(dir));
     if let Err(BackupExclusionError::Failed(why)) = result {
-        eprintln!("toolcrab: the speech models are not excluded from backups: {why}");
+        log::warn!("the speech models are not excluded from backups: {why}");
     }
 }
 

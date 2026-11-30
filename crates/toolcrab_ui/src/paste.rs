@@ -81,7 +81,7 @@ pub fn paste_after_close(
             match step {
                 PasteStep::Paste => {
                     if let Err(error) = toolcrab_platform::paste_into_frontmost() {
-                        eprintln!("toolcrab: cannot paste: {error:#}");
+                        log::error!("cannot paste: {error:#}");
                     }
                     return;
                 }

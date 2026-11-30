@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::AwakeGuard;
 
 /// Starts `command` without waiting; a small thread waits for it so no zombie process stays,
-/// and reports a failure on stderr, naming the program by its file name.
+/// and logs a failure, naming the program by its file name.
 pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
     let name = program_name(&command);
     let mut child = command.spawn()?;
@@ -18,8 +18,8 @@ pub fn spawn_and_reap(mut command: Command) -> anyhow::Result<()> {
         .name(format!("toolcrab-{name}"))
         .spawn(move || match child.wait() {
             Ok(status) if status.success() => {}
-            Ok(status) => eprintln!("toolcrab: `{name}` ended with {status}"),
-            Err(error) => eprintln!("toolcrab: cannot wait for `{name}`: {error}"),
+            Ok(status) => log::warn!("`{name}` ended with {status}"),
+            Err(error) => log::warn!("cannot wait for `{name}`: {error}"),
         })?;
     Ok(())
 }

@@ -164,13 +164,17 @@ impl Registry {
             let want = enabled(id) && entry.feature.available();
             if want && !entry.running {
                 match entry.feature.start() {
-                    Ok(()) => entry.running = true,
+                    Ok(()) => {
+                        log::info!("feature {id} started");
+                        entry.running = true;
+                    }
                     Err(error) => {
                         errors.push((id, error.context(format!("feature `{id}` failed to start"))))
                     }
                 }
             } else if !want && entry.running {
                 entry.feature.stop();
+                log::info!("feature {id} stopped");
                 entry.running = false;
             }
         }

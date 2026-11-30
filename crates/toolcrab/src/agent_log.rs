@@ -185,10 +185,10 @@ impl AgentLog {
         run
     }
 
-    /// Prints `error` unless one was printed before in this run of the app.
+    /// Logs `error` unless one was logged before in this run of the app.
     fn report(&mut self, error: anyhow::Error) {
         if !std::mem::replace(&mut self.reported, true) {
-            eprintln!("toolcrab: agent log: {error:#}");
+            log::warn!("agent log: {error:#}");
         }
     }
 }

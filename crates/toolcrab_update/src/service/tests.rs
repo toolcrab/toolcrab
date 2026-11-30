@@ -1888,3 +1888,38 @@ fn the_real_identity_changes_when_the_file_is_replaced() {
     assert_ne!(first, second);
     assert_eq!(system.updates_dir(), dir.0.join("updates"));
 }
+
+#[test]
+fn the_outcome_line_names_the_versions_install_and_failure() {
+    let running = v("0.1.2");
+    let checked = |offer: Option<Version>| Event::Checked {
+        offer,
+        automatic: false,
+    };
+    assert_eq!(
+        outcome_line(&checked(Some(v("0.1.3"))), &running, &Install::MacApp, None),
+        "update: checked, running 0.1.2, latest 0.1.3, mac app"
+    );
+    assert_eq!(
+        outcome_line(&checked(None), &running, &Install::Deb, None),
+        "update: checked, running 0.1.2, latest none newer, deb package"
+    );
+    let image = Install::AppImage("/home/alice/Toolcrab.AppImage".into());
+    let failed = outcome_line(
+        &Event::CheckFailed,
+        &running,
+        &image,
+        Some(Failure::Offline),
+    );
+    assert_eq!(failed, "update: check failed: Offline");
+    assert_eq!(
+        outcome_line(&Event::DownloadFailed, &running, &image, None),
+        "update: download failed: unknown"
+    );
+    assert_eq!(
+        outcome_line(&Event::Downloaded, &running, &image, None),
+        "update: downloaded"
+    );
+    let checked_image = outcome_line(&checked(None), &running, &image, None);
+    assert!(checked_image.ends_with(", appimage") && !checked_image.contains("alice"));
+}

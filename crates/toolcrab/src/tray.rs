@@ -131,8 +131,13 @@ pub fn retitle(cx: &App) {
     if let Some(tray) = cx.try_global::<TrayIcon>()
         && let Err(error) = tray.tray.retitle(&this_tray_menu(cx))
     {
-        eprintln!("toolcrab: {error:#}");
+        log::warn!("tray menu: {error:#}");
     }
+}
+
+/// Whether the tray icon was created.
+pub fn has_icon(cx: &App) -> bool {
+    cx.has_global::<TrayIcon>()
 }
 
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
@@ -164,7 +169,7 @@ pub fn start(cx: &mut App) {
                 });
                 follow_marks(cx);
             }
-            Err(error) => eprintln!("toolcrab: no tray icon: {error:#}"),
+            Err(error) => log::error!("no tray icon: {error:#}"),
         }
     }
 
@@ -251,7 +256,7 @@ fn bind_hotkeys(cx: &mut App) {
     for (id, text) in &texts {
         let duplicate = duplicates.contains(id);
         if duplicate {
-            eprintln!("toolcrab: no {id} hotkey `{text}`: another Toolcrab hotkey has it");
+            log::warn!("no {id} hotkey: another Toolcrab hotkey has it");
         }
         let problem = duplicate.then_some(toolcrab_ui::hotkeys::HotkeyProblem::Duplicate);
         toolcrab_ui::hotkeys::set_problem(cx, id, text, problem);
@@ -272,6 +277,7 @@ fn bind_hotkeys(cx: &mut App) {
         }),
     );
     let status = hotkeys.status();
+    log::info!("{}", hotkeys_summary(&texts, &duplicates, &status));
     report(previous.as_ref(), &status, &texts, cx);
     toolcrab_ui::hotkeys::set_registered(cx, hotkeys, status);
 }
@@ -282,6 +288,46 @@ fn requests(texts: &[(&'static str, String)], duplicates: &[&'static str]) -> Ve
         .iter()
         .map(|(id, text)| request(id, if duplicates.contains(id) { "" } else { text }))
         .collect()
+}
+
+/// The log line counting what became of `texts`: active always, then each other outcome that
+/// occurs. `unbound`: a key was asked for but the desktop gave none (yet). No key texts.
+fn hotkeys_summary(
+    texts: &[(&'static str, String)],
+    duplicates: &[&'static str],
+    status: &HotkeysStatus,
+) -> String {
+    const OUTCOMES: [&str; 6] = [
+        "active",
+        "not set",
+        "invalid",
+        "unbound",
+        "failed",
+        "duplicate",
+    ];
+    let mut counts = [0usize; OUTCOMES.len()];
+    for (id, text) in texts {
+        let outcome = if duplicates.contains(id) {
+            5
+        } else {
+            match (status.binding(id), Hotkey::parse(text)) {
+                (HotkeyBinding::Active { .. }, _) => 0,
+                (HotkeyBinding::Failed { .. }, _) => 4,
+                (HotkeyBinding::Unassigned, Ok(None)) => 1,
+                (HotkeyBinding::Unassigned, Err(_)) => 2,
+                (HotkeyBinding::Unassigned, Ok(Some(_))) => 3,
+            }
+        };
+        counts[outcome] += 1;
+    }
+    let parts: Vec<String> = OUTCOMES
+        .iter()
+        .zip(counts)
+        .enumerate()
+        .filter(|(i, (_, count))| *i == 0 || *count > 0)
+        .map(|(_, (name, count))| format!("{count} {name}"))
+        .collect();
+    format!("hotkeys: {}", parts.join(", "))
 }
 
 /// Where a popover opened by `click` goes under: the icon's frame, else the reported point
@@ -393,8 +439,9 @@ fn duplicates(texts: &[(&'static str, String)]) -> Vec<&'static str> {
 /// one is reported in one line and asks for none either (the desktop may still let the user
 /// pick one).
 fn request(id: &'static str, text: &str) -> HotkeyRequest {
-    let preferred = Hotkey::parse(text).unwrap_or_else(|problem| {
-        eprintln!("toolcrab: no {id} hotkey: {problem}");
+    // The parse problem quotes the setting's text, so it is not logged.
+    let preferred = Hotkey::parse(text).unwrap_or_else(|_| {
+        log::warn!("no {id} hotkey: its setting is not a key combination");
         None
     });
     HotkeyRequest {
@@ -422,7 +469,7 @@ fn report(
     cx: &mut App,
 ) {
     for line in new_problems(previous, status, texts) {
-        eprintln!("toolcrab: {line}");
+        log::warn!("{line}");
     }
     for (id, text) in texts {
         if let HotkeyBinding::Failed { taken: true, .. } = status.binding(id) {
@@ -445,12 +492,12 @@ fn new_problems(
     {
         lines.push(format!("no hotkeys: {problem}"));
     }
-    for (id, text) in texts {
+    for (id, _) in texts {
         let binding = status.binding(id);
         if let HotkeyBinding::Failed { message, .. } = binding
             && previous.map(|previous| previous.binding(id)) != Some(binding)
         {
-            lines.push(format!("no {id} hotkey `{text}`: {message}"));
+            lines.push(format!("no {id} hotkey: {message}"));
         }
     }
     lines
@@ -922,6 +969,75 @@ mod tests {
     }
 
     #[test]
+    fn the_hotkeys_line_counts_each_outcome_without_key_texts() {
+        let active = HotkeyBinding::Active { shown: None };
+        let ready = |bindings| HotkeysStatus {
+            state: HotkeysState::Ready,
+            bindings,
+        };
+        let text = |id, key: &str| (id, key.to_string());
+
+        let all = [text(OPEN, "cmd+t"), text(ISLAND, "cmd+i")];
+        let status = ready(vec![(OPEN, active.clone()), (ISLAND, active.clone())]);
+        assert_eq!(hotkeys_summary(&all, &[], &status), "hotkeys: 2 active");
+
+        let some_unset = [
+            text(OPEN, "cmd+t"),
+            text(ISLAND, ""),
+            text("timer", "  "),
+            text("color", "cmd+k"),
+        ];
+        let status = ready(vec![
+            (OPEN, active.clone()),
+            (ISLAND, HotkeyBinding::Unassigned),
+            ("timer", HotkeyBinding::Unassigned),
+            ("color", active.clone()),
+        ]);
+        assert_eq!(
+            hotkeys_summary(&some_unset, &[], &status),
+            "hotkeys: 2 active, 2 not set"
+        );
+
+        let mixed = [
+            text(OPEN, "cmd+t"),
+            text(ISLAND, "cmd+i"),
+            text("timer", "cmd+shift+t"),
+            text("color", "cmd+t"),
+            text("audio", "nonsense+"),
+            text("monitor", "cmd+m"),
+        ];
+        let status = ready(vec![
+            (OPEN, active.clone()),
+            (ISLAND, active.clone()),
+            ("timer", failed("held")),
+            ("color", HotkeyBinding::Unassigned),
+            ("audio", HotkeyBinding::Unassigned),
+            ("monitor", HotkeyBinding::Unassigned),
+        ]);
+        let line = hotkeys_summary(&mixed, &["color"], &status);
+        assert_eq!(
+            line,
+            "hotkeys: 2 active, 1 invalid, 1 unbound, 1 failed, 1 duplicate"
+        );
+        assert!(!line.contains("cmd"), "no key texts: {line}");
+
+        let pending = HotkeysStatus {
+            state: HotkeysState::Pending,
+            bindings: Vec::new(),
+        };
+        assert_eq!(
+            hotkeys_summary(&all, &[], &pending),
+            "hotkeys: 0 active, 2 unbound",
+            "a key asked for and not yet given is not 'not set'"
+        );
+        assert_eq!(
+            hotkeys_summary(&[], &[], &pending),
+            "hotkeys: 0 active",
+            "none at all"
+        );
+    }
+
+    #[test]
     fn a_problem_is_logged_once_however_often_it_is_reported() {
         let texts = [(OPEN, "cmd+t".to_string()), (ISLAND, "cmd+i".to_string())];
         let status = |state, open| HotkeysStatus {
@@ -951,15 +1067,12 @@ mod tests {
         assert_eq!(new_problems(Some(&pending), &cancelled, &texts).len(), 1);
 
         let taken = status(HotkeysState::Ready, failed("held"));
-        assert_eq!(
-            new_problems(None, &taken, &texts),
-            ["no open hotkey `cmd+t`: held"]
-        );
+        assert_eq!(new_problems(None, &taken, &texts), ["no open hotkey: held"]);
         assert!(new_problems(Some(&taken), &taken, &texts).is_empty());
         let retaken = status(HotkeysState::Ready, failed("held again"));
         assert_eq!(
             new_problems(Some(&taken), &retaken, &texts),
-            ["no open hotkey `cmd+t`: held again"]
+            ["no open hotkey: held again"]
         );
         let ready = status(HotkeysState::Ready, HotkeyBinding::Active { shown: None });
         assert!(new_problems(Some(&taken), &ready, &texts).is_empty());

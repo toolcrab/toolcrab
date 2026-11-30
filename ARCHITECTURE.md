@@ -442,7 +442,17 @@ well as colour.
 of the reports). The panic hook is the first line of `main` and writes `<state>/crashes/`. Every
 text goes through `scrub` (home as `~`, the user name as `<user>`, quoted data cut, 300
 characters). The app sends nothing: the About page and `toolcrab report` open a prefilled GitHub
-issue page the user reads and submits.
+issue page the user reads and submits; its last field ends with the log's last lines, cut first
+so the link stays within `URL_MAX`.
+
+**Log** (`app_log.rs`). The `log` crate's sink, installed in `main`: with the file for the app
+and `toolcrab mcp`, stderr only for other CLI commands. Each record goes to stderr as
+`toolcrab: …` and, each message line through `crash::scrub`, to `<state>/log/toolcrab.log`
+(opened, appended and closed per record; past 1 MB renamed to `toolcrab.log.1`). Toolcrab's
+targets log from `Info` (`TOOLCRAB_LOG`, a `TOOLCRAB_DEBUG_*=1` switch lower it), others from
+`Warn`. Diagnostics use `log::…!`; `eprintln!` stays for what a CLI command answers the person
+who typed it. A message never interpolates clipboard or dictation text, typed text, config
+values, window titles or secrets.
 
 **Row controls.** In a row, card or toolbar, controls every item has sit nearest the anchored
 edge; optional controls come after them. A fixed control one item lacks keeps its space, so
@@ -707,6 +717,7 @@ History and logs are data or state, never config.
 | `update.json` (state) | Last check, ETag, cached release, skipped and snoozed versions, pending install (`toolcrab_update::service::Saved`) |
 | `updates/` (cache) | The downloaded Windows installer and its `install.log` |
 | `crashes/` (state) | Error reports `<unix>-<pid>.txt`, the newest 10 kept |
+| `log/` (state) | `toolcrab.log` and, after it passed 1 MB, `toolcrab.log.1` |
 
 Invariants:
 

@@ -176,7 +176,7 @@ pub(crate) fn set_default_input(uid: &str) -> Result<()> {
 /// Writes the device `uid` to the system's default-device property `selector`.
 fn set_default(selector: AudioObjectPropertySelector, uid: &str, side: &str) -> Result<()> {
     let Some(device) = device_of(uid) else {
-        bail!("the {side} device `{uid}` is not connected");
+        bail!("the chosen {side} device is not connected");
     };
     let address = scoped(selector, kAudioObjectPropertyScopeGlobal);
     // SAFETY: `device` is a readable `AudioObjectID` of the size given; the address is valid.

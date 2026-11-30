@@ -68,7 +68,7 @@ pub(crate) fn watch_double_tap(
             event.modifierFlags(),
         );
         if fired && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&on_press)).is_err() {
-            eprintln!("toolcrab: hotkey handler panicked");
+            log::error!("hotkey handler panicked");
         }
     };
     let report = Rc::new(report);

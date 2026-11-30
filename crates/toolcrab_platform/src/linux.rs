@@ -220,7 +220,7 @@ pub(crate) fn bus_support() -> BusSupport {
                 Some(Err(error)) => error.to_string(),
                 _ => "it did not answer in time".into(),
             };
-            eprintln!("toolcrab: no tray icon, hotkeys or other bus services: session bus: {why}");
+            log::error!("no tray icon, hotkeys or other bus services: session bus: {why}");
             BusSupport {
                 tray: crate::Support::Absent,
                 hotkeys: crate::Support::Absent,

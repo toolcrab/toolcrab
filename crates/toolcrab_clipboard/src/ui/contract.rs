@@ -327,7 +327,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                         if let Some(path) = &path
                             && let Err(error) = toolcrab_platform::reveal_in_file_manager(path)
                         {
-                            eprintln!("toolcrab: {error:#}");
+                            log::error!("{error:#}");
                         }
                     }),
             )

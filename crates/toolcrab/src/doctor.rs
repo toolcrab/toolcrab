@@ -1,6 +1,6 @@
 //! `toolcrab doctor`: what this system can and cannot do, as text or JSON for a bug report. It
-//! runs in the CLI process, without the app, and prints no personal data: no paths, user, host,
-//! clipboard, app or process names.
+//! runs in the CLI process, without the app, and prints no personal data: no user, host,
+//! clipboard, app or process names, and no path but the log file's, home folder as `~`.
 
 use std::path::Path;
 
@@ -53,16 +53,24 @@ pub enum DirState {
     Unknown,
 }
 
-/// Prints the report and returns the exit code.
+/// Prints the report and the log file's path (home folder as `~`, "unknown" without one) and
+/// returns the exit code.
 pub fn run(as_json: bool) -> i32 {
     let facts = facts(app_state());
+    let home = std::env::home_dir().unwrap_or_default();
+    let log = crate::app_log::path().map_or_else(
+        || "unknown".to_string(),
+        |path| crate::crash::scrub(&path.to_string_lossy(), &home.to_string_lossy()),
+    );
     if as_json {
+        let mut report = json(&facts);
+        report["log"] = Value::String(log);
         println!(
             "{}",
-            serde_json::to_string_pretty(&json(&facts)).expect("plain JSON")
+            serde_json::to_string_pretty(&report).expect("plain JSON")
         );
     } else {
-        print!("{}", text(&facts));
+        print!("{}\nLog file: {log}\n", text(&facts));
     }
     crate::cli::EXIT_OK
 }
@@ -140,6 +148,15 @@ pub fn dir_states(dirs: &AppDirs, exists: impl Fn(&Path) -> bool) -> [(&'static 
 /// `macOS 15.1 (aarch64)`: the OS line of this report and of an error report.
 pub fn os_text(os: &str, os_version: Option<&str>, arch: &str) -> String {
     format!("{os} {} ({arch})", os_version.unwrap_or("unknown"))
+}
+
+/// `os_text` of this machine.
+pub fn this_os_text() -> String {
+    os_text(
+        toolcrab_platform::os_words().name,
+        toolcrab_platform::os_version().as_deref(),
+        std::env::consts::ARCH,
+    )
 }
 
 /// The head of `text`: version, OS, session, app and login entry, short enough for the link

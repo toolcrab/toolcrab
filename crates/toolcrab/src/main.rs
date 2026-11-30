@@ -9,6 +9,7 @@
 
 mod agent_log;
 mod agents;
+mod app_log;
 mod attention;
 mod capture;
 mod cli;
@@ -57,12 +58,17 @@ fn main() {
     crash::install_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "mcp") {
+        app_log::init_file();
+        app_log::log_start(true);
         std::process::exit(mcp::run(&args[1..]));
     }
     let Some(start) = cli::app_start(&args) else {
+        app_log::init_stderr();
         toolcrab_platform::join_parent_console();
         std::process::exit(cli::run(&args));
     };
+    app_log::init_file();
+    app_log::log_start(false);
     crash::prune();
     crash::load();
     toolcrab_platform::drop_console_handles();
@@ -105,7 +111,7 @@ fn main() {
                     cli::Start::Background => ipc::second_start_exit(&error, || Ok(())),
                 };
                 if let Some(message) = message {
-                    eprintln!("toolcrab: {message}");
+                    log::error!("{message}");
                 }
                 // Nothing is started yet, so a plain exit is clean and gives scripts a status.
                 std::process::exit(code);
@@ -120,6 +126,7 @@ fn main() {
             login_item::apply_at_start(cx);
             login_item::watch(cx);
             update::start(cx);
+            app_log::log_session(cx);
             if start != cli::Start::Background {
                 main_window::raise_or_open(cx);
             }
@@ -202,7 +209,7 @@ fn start_reopen(cx: &mut App) {
     });
     if let Err(error) = toolcrab_platform::on_reopen(handler) {
         if !toolcrab_platform::is_unsupported(&error) {
-            eprintln!("toolcrab: {error:#}");
+            log::warn!("reopening: {error:#}");
         }
         return;
     }

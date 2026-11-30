@@ -127,7 +127,7 @@ impl<H: Hold> Held<H> {
 impl<H: Hold> AwakeGuard for Held<H> {
     fn has_ended(&mut self) -> bool {
         if let Some(reason) = self.0.as_mut().and_then(Hold::ended) {
-            eprintln!("toolcrab: keep awake ended by itself: {reason}");
+            log::warn!("keep awake ended by itself: {reason}");
             self.0 = None;
         }
         self.0.is_none()
@@ -226,7 +226,7 @@ mod bus {
                 ),
             };
             if let Err(error) = released {
-                eprintln!("toolcrab: keep awake was not released, the connection ends it: {error}");
+                log::warn!("keep awake was not released, the connection ends it: {error}");
             }
         }
     }
@@ -241,9 +241,7 @@ mod bus {
         let held = match inhibitor(version, screensaver) {
             Some(Inhibitor::Portal) => match by_portal(connection.clone()) {
                 Err(error) if screensaver => {
-                    eprintln!(
-                        "toolcrab: the Inhibit portal failed, using the ScreenSaver: {error:#}"
-                    );
+                    log::warn!("the Inhibit portal failed, using the ScreenSaver: {error:#}");
                     by_screensaver(connection)
                 }
                 held => held,

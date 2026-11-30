@@ -301,7 +301,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("dictation", 25),
             ("processes", 1),
             ("homebrew", 2),
-            ("about", 5),
+            ("about", 7),
         ]
     );
 }

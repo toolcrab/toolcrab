@@ -24,6 +24,49 @@ brings no clipboard history back. Other backup tools may ignore the flag. It doe
 APFS local snapshots, and without FileVault anyone with the disk can read the folder.
 `config.toml` and the other data are backed up as usual. Linux and Windows exclude nothing.
 
+## Log
+
+Toolcrab writes what goes wrong while it runs to `toolcrab.log` in the state folder:
+
+| | Log file |
+| --- | --- |
+| macOS | `~/Library/Application Support/toolcrab/log/toolcrab.log` |
+| Linux | `$XDG_STATE_HOME/toolcrab/log/toolcrab.log` (usually `~/.local/state/toolcrab/log/`) |
+| Windows | `%LOCALAPPDATA%\toolcrab\state\log\toolcrab.log` |
+
+The app and `toolcrab mcp` write it; other CLI commands print to the terminal only. Past 1 MB
+the file becomes `toolcrab.log.1` (replacing the one before) and a new one starts, so the log
+never takes more than about 2 MB. Each line is
+`2026-11-30T12:34:56Z LEVEL [thread] target: message (file.rs:123)`, in UTC: `[thread]` only
+for a named thread other than `main` (such as `[dictation]`), `(file.rs:123)`, the place in the
+source that logged it, only on `WARN` and `ERROR` lines. A message line is cut at 2000
+characters, and a library's source path reads from its crate on
+(`gpui-0.3.12/src/window.rs:2136:22`). Each run starts with one line naming the version, OS and install kind, such as
+`Toolcrab 0.1.2 started (macOS 15.1 (aarch64), app bundle)`, followed by the running
+features, the tray icon, the language, the screen count, each permission (granted or missing)
+and the capabilities this session lacks. After that, one `INFO` line tells each step of what
+the app does: a feature started or stopped, the hotkeys registered, a dictation's recording
+started and stopped (its length) and decoded (model, language, length and character count), a
+text action run (model, time, characters in and out), a model download, the default sound
+device changing (its kind, such as `Bluetooth`), an update check, download or install, the
+clipboard history opened (entry count) or a likely password skipped, an MCP client connecting
+and each tool call (the command, ok / refused / failed, and its time). These lines hold counts,
+ids, times and names of apps and models, never the words. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
+Linux; Open log folder on Windows opens its folder) and Copy last lines copies the last 100 lines
+(at most 16 KB). About → Report a problem → Open GitHub opens a GitHub bug page with this system's details and
+the last log lines that fit in its link, which you read before you submit. When lines are
+left out of the link, the page ends by asking you to paste the copied lines.
+
+The log never holds clipboard contents, dictation text, typed text, settings values, window
+titles, tokens or passwords, device names or the computer's name. Your home folder is written as
+`~`, and your user name and each word of your full name (of three letters or more) as `<user>`
+wherever they stand as a whole word; quoted text in a message is blanked.
+
+By default Toolcrab logs from `INFO` and other libraries (GPUI and the rest) from `WARN`.
+`TOOLCRAB_LOG=debug` or `TOOLCRAB_LOG=trace` logs more of Toolcrab's own records; a
+`TOOLCRAB_DEBUG_…=1` switch (such as `TOOLCRAB_DEBUG_TIMING=1`) turns on `debug` for the output
+it gates. Every line also goes to stderr, so a start from a terminal shows it there.
+
 ## Example
 
 ```toml
