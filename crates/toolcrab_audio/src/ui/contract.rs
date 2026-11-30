@@ -365,7 +365,7 @@ fn audio_group(settings: &Settings) -> Group {
             .on_click(|_, window, cx| {
                 let handle = cx.global::<AudioUi>().0.read(cx).handle().clone();
                 if let Err(error) = handle.reset(None) {
-                    eprintln!("toolcrab: {error}");
+                    log::error!("{error}");
                 }
                 window.refresh();
             })

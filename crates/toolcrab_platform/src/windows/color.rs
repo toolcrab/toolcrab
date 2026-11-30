@@ -123,7 +123,7 @@ fn run() -> Result<Option<[f64; 3]>> {
                     }
                 });
                 if let Err(error) = window.follow(&screen) {
-                    eprintln!("toolcrab: the colour loupe could not draw: {error:#}");
+                    log::error!("the colour loupe could not draw: {error:#}");
                 }
             }
             WM_TIMER => poll(),

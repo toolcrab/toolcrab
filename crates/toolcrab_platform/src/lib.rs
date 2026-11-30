@@ -706,7 +706,7 @@ fn request_with(
     if answer == Answer::NoPrompt
         && let Err(error) = open(pane)
     {
-        eprintln!("toolcrab: cannot open the settings at {pane}: {error:#}");
+        log::error!("cannot open the settings at {pane}: {error:#}");
     }
     answer == Answer::Granted
 }
@@ -1583,7 +1583,7 @@ fn pick_outcome(
         Err(panic) => Err(panic_text(panic.as_ref())),
     };
     if let Err(reason) = &outcome {
-        eprintln!("toolcrab: the colour picker failed: {reason}");
+        log::error!("the colour picker failed: {reason}");
     }
     outcome
 }
@@ -1815,7 +1815,7 @@ pub fn request_launch_at_login(command: &LoginCommand) -> bool {
     }
     let item = rewrite();
     if let Err(error) = &item {
-        eprintln!("toolcrab: launch at login: {error:#}");
+        log::error!("launch at login: {error:#}");
     }
     on(item)
 }

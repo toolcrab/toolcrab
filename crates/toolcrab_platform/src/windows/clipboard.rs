@@ -64,9 +64,7 @@ impl Pasteboard for WindowsClipboard {
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
         let pixels = match content {
             PasteboardContent::Image(png) => imaging::bgra(png)
-                .inspect_err(|error| {
-                    eprintln!("toolcrab: the image is written as PNG only: {error:#}")
-                })
+                .inspect_err(|error| log::warn!("the image is written as PNG only: {error:#}"))
                 .ok(),
             _ => None,
         };

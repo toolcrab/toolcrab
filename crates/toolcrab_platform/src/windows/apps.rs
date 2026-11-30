@@ -348,7 +348,7 @@ fn icon_png(exe: &str, pixels: u32) -> Option<Vec<u8>> {
     let icon = unsafe { Owned::new(icon) };
     let pixels = icon_pixels(*icon)?;
     imaging::png_of_pixels(&pixels)
-        .inspect_err(|error| eprintln!("toolcrab: an app icon is not shown: {error:#}"))
+        .inspect_err(|error| log::warn!("an app icon is not shown: {error:#}"))
         .ok()
 }
 

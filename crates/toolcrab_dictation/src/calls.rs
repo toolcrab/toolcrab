@@ -88,7 +88,7 @@ impl Calls {
         if let Some(jobs) = &self.jobs
             && jobs.send(Box::new(work)).is_err()
         {
-            eprintln!("toolcrab: the dictation's call thread has ended");
+            log::error!("the dictation's call thread has ended");
         }
     }
 

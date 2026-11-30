@@ -167,7 +167,7 @@ impl Ledger {
             return;
         }
         if let Err(error) = self.file.write(&encode(server, &self.streams)) {
-            eprintln!("toolcrab: cannot keep the changed app volumes: {error:#}");
+            log::error!("cannot keep the changed app volumes: {error:#}");
         }
     }
 

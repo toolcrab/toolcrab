@@ -289,12 +289,12 @@ impl State {
     /// Adds the icon (again, after Explorer restarted).
     fn add(&self) {
         let Some(icon) = self.refreshed_icon() else {
-            eprintln!("toolcrab: cannot draw the tray icon");
+            log::error!("cannot draw the tray icon");
             return;
         };
         let mut data = self.data(icon);
         if !self.notify(NIM_ADD, &data) {
-            eprintln!("toolcrab: the shell did not take the tray icon (yet)");
+            log::warn!("the shell did not take the tray icon (yet)");
             return;
         }
         self.added.set(true);

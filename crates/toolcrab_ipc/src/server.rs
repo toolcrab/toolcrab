@@ -134,7 +134,7 @@ fn accept_loop(listener: Listener, handler: Handler, check: Check, stop: &Stop) 
                 thread::spawn(move || serve(stream, &handler, &check));
             }
             Err(error) => {
-                eprintln!("toolcrab: ipc accept failed: {error}");
+                log::warn!("ipc accept failed: {error}");
                 failures = failures.saturating_add(1);
                 if stop.sleep(backoff(failures)) {
                     return;

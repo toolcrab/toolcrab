@@ -644,9 +644,7 @@ impl IslandView {
                 toolcrab_platform::watch_pointer(Box::new(move |event| {
                     let _ = pointer_sender.unbounded_send(Signal::Pointer(event));
                 }))
-                .map_err(|error| {
-                    eprintln!("toolcrab: the island cannot follow the pointer: {error:#}")
-                })
+                .map_err(|error| log::warn!("the island cannot follow the pointer: {error:#}"))
                 .ok()
             })
             .flatten();
@@ -654,7 +652,7 @@ impl IslandView {
         let mut screens = toolcrab_platform::watch_screens(Box::new(move || {
             let _ = sender.unbounded_send(Signal::Screens);
         }))
-        .map_err(|error| eprintln!("toolcrab: the island cannot follow screen changes: {error:#}"))
+        .map_err(|error| log::warn!("the island cannot follow screen changes: {error:#}"))
         .ok();
         if let Some(watch) = screens.as_mut().filter(|_| !global_pointer) {
             let switched = watch.watch_window_switches(Box::new(move || {
@@ -663,7 +661,7 @@ impl IslandView {
             if let Err(error) = switched
                 && !is_unsupported(&error)
             {
-                eprintln!("toolcrab: the island cannot follow window switches: {error:#}");
+                log::warn!("the island cannot follow window switches: {error:#}");
             }
         }
         let signal_task = cx.spawn(async move |this, cx| {
@@ -738,12 +736,12 @@ impl IslandView {
             height: f64::from(self.frame.height),
         };
         if let Err(error) = toolcrab_platform::set_overlay_frame(window, frame) {
-            eprintln!("toolcrab: cannot place the island: {error:#}");
+            log::error!("cannot place the island: {error:#}");
         }
         self.set_input_zone(input_zone(self.zone(), false, self.global_pointer), window);
         if debug_island() {
-            eprintln!(
-                "toolcrab: island: placed; {}",
+            log::info!(
+                "island: placed; {}",
                 toolcrab_platform::overlay_debug(window)
                     .unwrap_or_else(|error| format!("{error:#}"))
             );
@@ -762,7 +760,7 @@ impl IslandView {
             height: f64::from(zone.height),
         });
         if let Err(error) = toolcrab_platform::set_input_zone(window, local) {
-            eprintln!("toolcrab: {error:#}");
+            log::error!("{error:#}");
         }
     }
 
@@ -780,7 +778,7 @@ impl IslandView {
         }
         self.hidden_from_capture = Some(hidden);
         if let Err(error) = toolcrab_platform::set_window_capture_hidden(window, hidden) {
-            eprintln!("toolcrab: {error:#}");
+            log::error!("{error:#}");
         }
     }
 
@@ -827,8 +825,8 @@ impl IslandView {
                 let kind = notice.kind;
                 let posted = self.board.post(notice, Instant::now(), self.is_open());
                 if debug_island() {
-                    eprintln!(
-                        "toolcrab: island: {:.3} s notice {kind}: {posted:?}",
+                    log::info!(
+                        "island: {:.3} s notice {kind}: {posted:?}",
                         self.epoch.elapsed().as_secs_f32()
                     );
                 }
@@ -885,8 +883,8 @@ impl IslandView {
         }
         self.ears_alpha.retarget(target.alpha, Motion::Fade, at);
         if debug_island() {
-            eprintln!(
-                "toolcrab: island: {:.3} s ears → side {:.1}, alpha {} ({})",
+            log::info!(
+                "island: {:.3} s ears → side {:.1}, alpha {} ({})",
                 self.epoch.elapsed().as_secs_f32(),
                 target.side,
                 target.alpha,
@@ -1063,8 +1061,8 @@ impl IslandView {
     ) {
         let phase = self.machine.phase();
         if phase != before && debug_island() {
-            eprintln!(
-                "toolcrab: island: {:.3} s {before:?} → {phase:?}",
+            log::info!(
+                "island: {:.3} s {before:?} → {phase:?}",
                 self.epoch.elapsed().as_secs_f32()
             );
         }
@@ -1088,7 +1086,7 @@ impl IslandView {
                 Err(error) if is_unsupported(&error) => self.takes_keys = false,
                 result => {
                     if let Err(error) = result {
-                        eprintln!("toolcrab: {error:#}");
+                        log::error!("{error:#}");
                     }
                     self.focus_section(window, cx);
                 }
@@ -1096,7 +1094,7 @@ impl IslandView {
             Effect::Unfocus => {
                 self.section_focus_pending = false;
                 match toolcrab_platform::unfocus_overlay(window) {
-                    Err(error) if !is_unsupported(&error) => eprintln!("toolcrab: {error:#}"),
+                    Err(error) if !is_unsupported(&error) => log::error!("{error:#}"),
                     _ => {}
                 }
             }
@@ -1121,10 +1119,7 @@ impl IslandView {
         let epoch = self.epoch;
         let debug: Option<DebugLog> = debug_island().then(|| {
             Rc::new(move |line: &str| {
-                eprintln!(
-                    "toolcrab: island: {:.3} s {line}",
-                    epoch.elapsed().as_secs_f32()
-                )
+                log::info!("island: {:.3} s {line}", epoch.elapsed().as_secs_f32())
             }) as DebugLog
         });
         self.sections = (self.build_sections)(close, debug, window, cx);
@@ -1503,8 +1498,8 @@ impl Render for IslandView {
         if debug_island() && self.dumped != Some(self.machine.phase()) && !animating {
             self.dumped = Some(self.machine.phase());
             let bounds = painted_bounds(&frame, width);
-            eprintln!(
-                "toolcrab: island: {:?} painted {bounds:?} in a window of {} × {}; {}",
+            log::info!(
+                "island: {:?} painted {bounds:?} in a window of {} × {}; {}",
                 self.machine.phase(),
                 self.frame.width,
                 self.frame.height,
