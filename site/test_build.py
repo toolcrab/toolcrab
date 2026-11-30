@@ -203,6 +203,32 @@ class BuiltSite(unittest.TestCase):
             self.assertEqual(delays, sorted(delays), f"{code}: words appear in order")
             self.assertLessEqual(delays[-1], 5.6, f"{code}: the last word comes before the stop")
 
+    def test_language_files_share_one_key_set_without_the_retired_keys(self):
+        keys = {code: set(build.load_language(code)) for code, _ in build.LANGUAGES}
+        for code, found in keys.items():
+            self.assertEqual(found, keys["en"], code)
+            self.assertFalse(found & {"down.mac_open", "down.unsigned", "down.unsigned_title"}, code)
+            self.assertLessEqual({"down.win_note_title", "down.win_note", "down.win_open", "down.mac_signed"}, found, code)
+
+    def test_the_first_start_note_is_for_windows_only(self):
+        # The macOS "Open Anyway" button as the old notes named it, in every language.
+        open_anyway = ["Open Anyway", "Dennoch öffnen", "Abrir de todos modos", "Abrir igualmente", "Ouvrir quand même",
+                       "Apri comunque", "このまま開く", "Abrir Mesmo Assim", "Всё равно открыть", "Yine de Aç",
+                       "Усе одно відкрити", "Privacy & Security"]
+        for code, text in self.pages.items():
+            texts = build.load_language(code)
+            esc = lambda key: build.html.escape(texts[key], quote=True)
+            for phrase in open_anyway:
+                self.assertFalse(build.html.escape(phrase) in text, f"{code}: {phrase}")
+            note = re.search(r'<div class="warn">(.*?)</div>', text, re.S).group(1)
+            self.assertEqual(re.findall(r"<p>(.*?)</p>", note), [esc("down.win_note"), esc("down.win_open")], code)
+            self.assertIn(esc("down.win_note_title"), note, code)
+            self.assertNotIn("macOS", note, code)
+            mac, windows = re.findall(r'<div class="os">(.*?)</div>', text, re.S)[:2]
+            self.assertIn("<h3>macOS</h3>", mac, code)
+            self.assertIn(f'<p class="ok">{esc("down.mac_signed")}</p>', mac, code)
+            self.assertNotIn('class="ok"', windows, code)
+
     def test_font_is_preloaded_except_in_japanese(self):
         for code, text in self.pages.items():
             preload = 'rel="preload" href="' in text and "onest-display.woff2" in text.split("<style>")[0]
