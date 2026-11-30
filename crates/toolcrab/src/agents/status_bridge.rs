@@ -1,0 +1,507 @@
+//! The bridge that shows Claude Code's usage and sessions in the Agents tab: Toolcrab's status
+//! line (`toolcrab claude-status-line`) and four hooks (`toolcrab claude-hook` on SessionStart,
+//! SessionEnd, SubagentStart, SubagentStop) in Claude Code's user settings, `settings.json` in
+//! `$CLAUDE_CONFIG_DIR`, else `~/.claude`. `status` reads it; `plan_install` and `plan_remove`
+//! give the whole text before and after, every other byte kept (`jsonc`). The user's own status
+//! line is kept in Toolcrab's data folder (`SAVED_FILE`): the bridge runs it and shows its text,
+//! and removal puts it back byte for byte. Pure but for `check`, `install` and `remove`, which go
+//! through `System` and block.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use super::config_file::{self, Change, FileError, checked_splice, lookup};
+use super::jsonc::{self, Json, Kind, Lookup, Value};
+use super::{AgentId, Os, System, env_dir, home};
+use crate::settings_window::agent_rows::shell_quoted;
+
+/// The `toolcrab` subcommand Claude Code runs as its status line.
+pub const STATUS_LINE_ARG: &str = "claude-status-line";
+/// The `toolcrab` subcommand Claude Code runs on each of `EVENTS`.
+pub const HOOK_ARG: &str = "claude-hook";
+/// The hook events the bridge listens to.
+pub const EVENTS: [&str; 4] = [
+    "SessionStart",
+    "SessionEnd",
+    "SubagentStart",
+    "SubagentStop",
+];
+/// The file in Toolcrab's data folder that keeps the user's status line while the bridge is on.
+pub const SAVED_FILE: &str = "claude-status-line.json";
+
+const STATUS_LINE: &str = "statusLine";
+const HOOKS: &str = "hooks";
+const COMMAND: &str = "command";
+
+/// Whether the bridge is in Claude Code's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bridge {
+    /// Nothing of it.
+    Off,
+    /// The status line and all four hooks, with this program's path.
+    On,
+    /// Part of it, or with another path (the app moved): installing again fixes it.
+    Stale,
+}
+
+/// What `status` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    pub bridge: Bridge,
+    /// A status line of the user's own is set; the bridge would keep and run it.
+    pub own_status_line: bool,
+}
+
+/// A planned install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Install {
+    pub change: Change,
+    /// The status line the bridge takes over, to keep in `SAVED_FILE` before the change is
+    /// written: `Some(None)` when there was none. `None` when the bridge already holds it.
+    pub keep: Option<Option<String>>,
+}
+
+/// Whether a command is this program's (`Current`) or Toolcrab's with another path (`Old`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    Current,
+    Old,
+}
+
+/// Claude Code's user settings file with `CLAUDE_CONFIG_DIR` applied; it may not exist yet.
+pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
+    let moved = AgentId::ClaudeCode
+        .agent()
+        .config_env
+        .and_then(|name| env_dir(system, os, name));
+    Some(
+        moved
+            .or_else(|| Some(home(system, os)?.join(".claude")))?
+            .join("settings.json"),
+    )
+}
+
+/// The shell command that runs `cli arg`. Claude Code runs it through `sh` (on Windows Git
+/// Bash), so the path is one POSIX word, with forward slashes on Windows as Git Bash needs.
+pub fn command(os: Os, cli: &str, arg: &str) -> String {
+    let path = if os == Os::Windows {
+        cli.replace('\\', "/")
+    } else {
+        cli.to_string()
+    };
+    format!("{} {arg}", shell_quoted(&path))
+}
+
+/// Whether `line` runs a Toolcrab program's `arg`, whatever its path.
+fn is_ours(line: &str, arg: &str) -> bool {
+    line.strip_suffix(arg)
+        .is_some_and(|head| head.ends_with(' ') && head.to_ascii_lowercase().contains("toolcrab"))
+}
+
+fn mark(line: &str, arg: &str, want: &str) -> Option<Mark> {
+    is_ours(line, arg).then_some(if line == want {
+        Mark::Current
+    } else {
+        Mark::Old
+    })
+}
+
+/// The `command` string of an object.
+fn command_of(value: &Value) -> Option<&str> {
+    match &jsonc::field(value, COMMAND)?.kind {
+        Kind::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// Whether a hook group (an item of `hooks.<event>`) is Toolcrab's: it has hooks and every one
+/// runs `claude-hook`. A group that mixes the user's hooks with Toolcrab's counts as the user's.
+fn group_mark(group: &Value, want: &str) -> Option<Mark> {
+    let Kind::Array(hooks) = &jsonc::field(group, HOOKS)?.kind else {
+        return None;
+    };
+    let marks: Option<Vec<Mark>> = hooks
+        .iter()
+        .map(|hook| mark(command_of(hook)?, HOOK_ARG, want))
+        .collect();
+    let marks = marks.filter(|marks| !marks.is_empty())?;
+    Some(if marks.iter().all(|mark| *mark == Mark::Current) {
+        Mark::Current
+    } else {
+        Mark::Old
+    })
+}
+
+/// The top-level object; `None` for a blank text.
+fn parse(path: &Path, text: &str) -> Result<Option<Value>, FileError> {
+    config_file::parse(AgentId::ClaudeCode, path, text)
+}
+
+/// The value at `keys`, when there.
+fn find<'a>(path: &Path, root: &'a Value, keys: &[&str]) -> Result<Option<&'a Value>, FileError> {
+    Ok(match lookup(path, root, keys)? {
+        Lookup::Found { object, index } => Some(&jsonc::members(object)[index].value),
+        Lookup::Missing { .. } => None,
+    })
+}
+
+/// The groups of `hooks.<event>`; none when it is missing.
+fn groups<'a>(path: &Path, root: &'a Value, event: &str) -> Result<&'a [Value], FileError> {
+    match find(path, root, &[HOOKS, event])? {
+        None => Ok(&[]),
+        Some(Value {
+            kind: Kind::Array(items),
+            ..
+        }) => Ok(items),
+        Some(_) => Err(FileError::NotArray {
+            path: path.into(),
+            key: format!("{HOOKS}.{event}"),
+        }),
+    }
+}
+
+/// Whether `text` (of the settings file at `path`; `None`: no file) holds the bridge for `cli`.
+pub fn status(path: &Path, text: Option<&str>, os: Os, cli: &str) -> Result<Found, FileError> {
+    let off = Found {
+        bridge: Bridge::Off,
+        own_status_line: false,
+    };
+    let Some(root) = text.map(|text| parse(path, text)).transpose()?.flatten() else {
+        return Ok(off);
+    };
+    let want_line = command(os, cli, STATUS_LINE_ARG);
+    let want_hook = command(os, cli, HOOK_ARG);
+    let line = find(path, &root, &[STATUS_LINE])?;
+    let line_mark = line.and_then(|value| mark(command_of(value)?, STATUS_LINE_ARG, &want_line));
+    let mut marks = vec![line_mark];
+    for event in EVENTS {
+        let ours: Vec<Mark> = groups(path, &root, event)?
+            .iter()
+            .filter_map(|group| group_mark(group, &want_hook))
+            .collect();
+        marks.push(match ours.as_slice() {
+            [] => None,
+            [Mark::Current] => Some(Mark::Current),
+            _ => Some(Mark::Old),
+        });
+    }
+    let bridge = if marks.iter().all(Option::is_none) {
+        Bridge::Off
+    } else if marks.iter().all(|mark| *mark == Some(Mark::Current)) {
+        Bridge::On
+    } else {
+        Bridge::Stale
+    };
+    Ok(Found {
+        bridge,
+        own_status_line: line.is_some() && line_mark.is_none(),
+    })
+}
+
+fn status_line_json(line: &str) -> Json<'_> {
+    Json::Object(vec![
+        ("type", Json::Str("command")),
+        (COMMAND, Json::Str(line)),
+    ])
+}
+
+fn group_json(hook: &str) -> Json<'_> {
+    Json::Object(vec![(
+        HOOKS,
+        Json::Array(vec![Json::Object(vec![
+            ("type", Json::Str("command")),
+            (COMMAND, Json::Str(hook)),
+        ])]),
+    )])
+}
+
+fn hooks_json(hook: &str) -> Json<'_> {
+    Json::Object(
+        EVENTS
+            .iter()
+            .map(|event| (*event, Json::Array(vec![group_json(hook)])))
+            .collect(),
+    )
+}
+
+/// What the bridge adds to Claude Code's settings, as a document: "Show what will change".
+pub fn preview(os: Os, cli: &str) -> String {
+    let (line, hook) = (
+        command(os, cli, STATUS_LINE_ARG),
+        command(os, cli, HOOK_ARG),
+    );
+    jsonc::document(&Json::Object(vec![
+        (STATUS_LINE, status_line_json(&line)),
+        (HOOKS, hooks_json(&hook)),
+    ]))
+}
+
+/// The settings at `path` (text `before`) with the bridge for `cli`: the status line set (only
+/// its `command` when it is an object that has one, so `padding` and the like stay), a group
+/// with the hook appended to each event's list, an older path of Toolcrab's replaced. `None`
+/// when it is all there.
+pub fn plan_install(
+    path: &Path,
+    before: Option<String>,
+    os: Os,
+    cli: &str,
+) -> Result<Option<Install>, FileError> {
+    let want_line = command(os, cli, STATUS_LINE_ARG);
+    let want_hook = command(os, cli, HOOK_ARG);
+    let blank = match before.as_deref() {
+        Some(text) => parse(path, text)?.is_none(),
+        None => true,
+    };
+    if blank {
+        let bom = if before
+            .as_deref()
+            .is_some_and(|text| text.starts_with('\u{FEFF}'))
+        {
+            "\u{FEFF}"
+        } else {
+            ""
+        };
+        let after = format!("{bom}{}", preview(os, cli));
+        return finish(path, before, after, os, cli, Some(None)).map(Some);
+    }
+    let mut after = before.clone().unwrap_or_default();
+    let reparse = |text: &str| parse(path, text)?.ok_or(FileError::Unsafe(path.into()));
+
+    let root = reparse(&after)?;
+    let mut keep = None;
+    let splices = match lookup(path, &root, &[STATUS_LINE])? {
+        Lookup::Missing { object, .. } => {
+            keep = Some(None);
+            jsonc::insert(
+                &after,
+                &root,
+                object,
+                STATUS_LINE,
+                &status_line_json(&want_line),
+            )
+        }
+        Lookup::Found { object, index } => {
+            let value = &jsonc::members(object)[index].value;
+            let ours = command_of(value).is_some_and(|line| is_ours(line, STATUS_LINE_ARG));
+            if !ours {
+                keep = Some(Some(jsonc::source(&after, value).to_string()));
+            }
+            match lookup(path, &root, &[STATUS_LINE, COMMAND]) {
+                _ if ours && command_of(value) == Some(want_line.as_str()) => Vec::new(),
+                Ok(Lookup::Found { object, index })
+                    if matches!(jsonc::members(object)[index].value.kind, Kind::String(_)) =>
+                {
+                    jsonc::replace(&after, &root, object, index, &Json::Str(&want_line))
+                }
+                _ => jsonc::replace(&after, &root, object, index, &status_line_json(&want_line)),
+            }
+        }
+    };
+    after = checked_splice(path, &after, &splices)?;
+
+    let root = reparse(&after)?;
+    match lookup(path, &root, &[HOOKS])? {
+        Lookup::Missing { object, .. } => {
+            let splices = jsonc::insert(&after, &root, object, HOOKS, &hooks_json(&want_hook));
+            after = checked_splice(path, &after, &splices)?;
+        }
+        Lookup::Found { .. } => {
+            for event in EVENTS {
+                let root = reparse(&after)?;
+                let items = groups(path, &root, event)?;
+                let marks: Vec<Option<Mark>> = items
+                    .iter()
+                    .map(|group| group_mark(group, &want_hook))
+                    .collect();
+                if marks.iter().flatten().copied().eq([Mark::Current]) {
+                    continue;
+                }
+                let mut kept: Vec<Json> = items
+                    .iter()
+                    .zip(&marks)
+                    .filter(|(_, mark)| mark.is_none())
+                    .map(|(group, _)| Json::Raw(jsonc::source(&after, group)))
+                    .collect();
+                kept.push(group_json(&want_hook));
+                let splices = match lookup(path, &root, &[HOOKS, event])? {
+                    Lookup::Found { object, index } => {
+                        jsonc::replace(&after, &root, object, index, &Json::Array(kept))
+                    }
+                    Lookup::Missing { object, .. } => {
+                        jsonc::insert(&after, &root, object, event, &Json::Array(kept))
+                    }
+                };
+                after = checked_splice(path, &after, &splices)?;
+            }
+        }
+    }
+    if before.as_deref() == Some(after.as_str()) {
+        return Ok(None);
+    }
+    finish(path, before, after, os, cli, keep).map(Some)
+}
+
+/// The install from `before` to `after`, offered only when `after` reads back as on.
+fn finish(
+    path: &Path,
+    before: Option<String>,
+    after: String,
+    os: Os,
+    cli: &str,
+    keep: Option<Option<String>>,
+) -> Result<Install, FileError> {
+    if status(path, Some(&after), os, cli)?.bridge != Bridge::On {
+        return Err(FileError::Unsafe(path.into()));
+    }
+    Ok(Install {
+        change: Change {
+            path: path.into(),
+            before,
+            after,
+        },
+        keep,
+    })
+}
+
+/// The settings at `path` (text `before`) without the bridge, whatever its path: Toolcrab's
+/// status line replaced by `kept` (the user's, byte for byte) or removed, Toolcrab's hook groups
+/// removed, an event list or the `hooks` object they leave empty removed too. A status line the
+/// user set after the install stays. `None` when nothing of the bridge is there.
+pub fn plan_remove(
+    path: &Path,
+    before: Option<String>,
+    kept: Option<&str>,
+) -> Result<Option<Change>, FileError> {
+    let Some(text) = before.as_deref() else {
+        return Ok(None);
+    };
+    let Some(root) = parse(path, text)? else {
+        return Ok(None);
+    };
+    let mut after = text.to_string();
+    let reparse = |text: &str| parse(path, text)?.ok_or(FileError::Unsafe(path.into()));
+
+    if let Lookup::Found { object, index } = lookup(path, &root, &[STATUS_LINE])? {
+        let value = &jsonc::members(object)[index].value;
+        if command_of(value).is_some_and(|line| is_ours(line, STATUS_LINE_ARG)) {
+            let splices = match kept.filter(|kept| jsonc::parse(kept).is_ok()) {
+                Some(kept) => jsonc::replace(&after, &root, object, index, &Json::Raw(kept)),
+                None => jsonc::remove(&after, object, index),
+            };
+            after = checked_splice(path, &after, &splices)?;
+        }
+    }
+
+    let mut emptied = false;
+    for event in EVENTS {
+        let root = reparse(&after)?;
+        let items = groups(path, &root, event)?;
+        let theirs: Vec<Json> = items
+            .iter()
+            .filter(|group| group_mark(group, "").is_none())
+            .map(|group| Json::Raw(jsonc::source(&after, group)))
+            .collect();
+        if theirs.len() == items.len() {
+            continue;
+        }
+        let Lookup::Found { object, index } = lookup(path, &root, &[HOOKS, event])? else {
+            return Err(FileError::Unsafe(path.into()));
+        };
+        let splices = if theirs.is_empty() {
+            emptied = true;
+            jsonc::remove(&after, object, index)
+        } else {
+            jsonc::replace(&after, &root, object, index, &Json::Array(theirs))
+        };
+        after = checked_splice(path, &after, &splices)?;
+    }
+    if emptied {
+        let root = reparse(&after)?;
+        if let Lookup::Found { object, index } = lookup(path, &root, &[HOOKS])?
+            && jsonc::members(&jsonc::members(object)[index].value).is_empty()
+            && matches!(jsonc::members(object)[index].value.kind, Kind::Object(_))
+        {
+            let splices = jsonc::remove(&after, object, index);
+            after = checked_splice(path, &after, &splices)?;
+        }
+    }
+    if after == text {
+        return Ok(None);
+    }
+    if status(path, Some(&after), Os::CURRENT, "")?.bridge != Bridge::Off {
+        return Err(FileError::Unsafe(path.into()));
+    }
+    Ok(Some(Change {
+        path: path.into(),
+        before,
+        after,
+    }))
+}
+
+/// The text of `SAVED_FILE` keeping `previous` (the status line's JSON text; `None`: none).
+pub fn saved_text(previous: Option<&str>) -> String {
+    serde_json::json!({ "previous": previous }).to_string()
+}
+
+/// The status line kept in `SAVED_FILE`'s `text`.
+pub fn saved_previous(text: &str) -> Option<String> {
+    let saved: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(saved.get("previous")?.as_str()?.to_string())
+}
+
+/// The command of the status line kept in `SAVED_FILE`'s `text`: what the bridge runs.
+pub fn saved_command(text: &str) -> Option<String> {
+    let previous = saved_previous(text)?;
+    let value = jsonc::parse(&previous).ok()?;
+    command_of(&value)
+        .filter(|line| !line.trim().is_empty() && !is_ours(line, STATUS_LINE_ARG))
+        .map(str::to_string)
+}
+
+/// The settings file and its text.
+fn read(os: Os, system: &dyn System) -> Result<(PathBuf, Option<String>), FileError> {
+    let path = settings_file(os, system).ok_or(FileError::NoPath)?;
+    let text = config_file::read(system, &path)?;
+    Ok((path, text))
+}
+
+/// Reads whether the bridge for `cli` is on. Blocking.
+pub fn check(os: Os, system: &dyn System, cli: &str) -> Result<Found, FileError> {
+    let (path, text) = read(os, system)?;
+    status(&path, text.as_deref(), os, cli)
+}
+
+/// Installs the bridge for `cli`, keeping the user's status line in `saved` first. Blocking.
+pub fn install(os: Os, system: &dyn System, cli: &str, saved: &Path) -> Result<(), FileError> {
+    let (path, before) = read(os, system)?;
+    let Some(plan) = plan_install(&path, before, os, cli)? else {
+        return Ok(());
+    };
+    if let Some(keep) = &plan.keep {
+        system
+            .write_backup(saved, saved_text(keep.as_deref()).as_bytes())
+            .map_err(|error: io::Error| FileError::Unwritable {
+                path: saved.into(),
+                reason: error.to_string(),
+            })?;
+    }
+    config_file::apply(system, &plan.change)
+}
+
+/// Removes the bridge, putting back the status line kept in `saved`. Blocking.
+pub fn remove(os: Os, system: &dyn System, saved: &Path) -> Result<(), FileError> {
+    let (path, before) = read(os, system)?;
+    let kept = system
+        .read_file(saved)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| saved_previous(&text));
+    match plan_remove(&path, before, kept.as_deref())? {
+        Some(change) => config_file::apply(system, &change),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

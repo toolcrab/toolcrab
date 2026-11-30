@@ -181,8 +181,10 @@ fn strip_ids(cx: &App) -> Vec<&'static str> {
 }
 
 /// Rebuilds the open island's quick strip when a feature's change may alter its items (its
-/// automatic items or their shapes, its attention items); other changes cost a comparison.
+/// automatic items or their shapes, its attention items); other changes cost a comparison. An
+/// attention change also redraws the tabs, whose warning marks follow it.
 fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
+    let marked = island.clone();
     let check = Rc::new(move |cx: &mut App| {
         let ids = strip_ids(cx);
         let shapes = quick::shapes(&ids, cx);
@@ -195,8 +197,14 @@ fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription>
     for ui in uis.iter() {
         let on_quick = check.clone();
         follow.extend(ui.observe_quick(Rc::new(move |cx| on_quick(cx)), cx));
-        let on_attention = check.clone();
-        follow.extend(ui.observe_attention(Rc::new(move |cx| on_attention(cx)), cx));
+        let (on_attention, marked) = (check.clone(), marked.clone());
+        follow.extend(ui.observe_attention(
+            Rc::new(move |cx| {
+                on_attention(cx);
+                marked.redraw(cx);
+            }),
+            cx,
+        ));
     }
     follow
 }

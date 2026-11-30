@@ -5,4 +5,5 @@
 {"section":"processes","title_key":"processes.section.title","title":"Processes","page":"processes","shows_clipboard":false}
 {"section":"homebrew","title_key":"homebrew.section.title","title":"Homebrew","page":"homebrew","shows_clipboard":false}
 {"section":"dictation","title_key":"dictation.section.title","title":"Dictation","page":"dictation","shows_clipboard":false}
+{"section":"agent_hub","title_key":"agent_hub.section.title","title":"Agents","page":"agents","shows_clipboard":false}
 {"section":"timer","title_key":"timer.section.title","title":"Timer","page":"timer","shows_clipboard":false}

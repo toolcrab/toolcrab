@@ -139,8 +139,8 @@ def slot_html(slot, prefix, texts):
 
 # Spoken words of the dictation demo: (key, first word's start, latest end) in seconds of its loop.
 DEMO_WORDS = [("dict.raw1", 0.35, 2.5), ("dict.raw2", 3.6, 5.6)]
-# Values the mixer demo shows.
-DEMO_PERCENTS = [100, 70, 61, 60, 35, 23]
+# Values the island, mixer and Agents demos show.
+DEMO_PERCENTS = [100, 70, 61, 60, 41, 35, 23]
 
 
 def demo_words(text, start, end):

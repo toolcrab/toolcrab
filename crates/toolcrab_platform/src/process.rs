@@ -86,6 +86,20 @@ pub fn app_label(
         .unwrap_or_else(|| format!("Process {pid}"))
 }
 
+/// Arguments stored one after another, each ended by a NUL (`/proc/<pid>/cmdline`, the
+/// argument area of macOS's `KERN_PROCARGS2`): empty when there are none. A last argument
+/// without its NUL still counts; bytes that are no UTF-8 are replaced.
+pub fn nul_separated(bytes: &[u8]) -> Vec<String> {
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    bytes
+        .split(|&byte| byte == 0)
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect()
+}
+
 /// A listening address as text: `*` for the unspecified IPv4 or IPv6 address, else the address.
 pub fn listen_address(ip: std::net::IpAddr) -> String {
     if ip.is_unspecified() {
@@ -98,6 +112,18 @@ pub fn listen_address(ip: std::net::IpAddr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nul_separated_arguments_keep_empty_ones_in_the_middle() {
+        let args = |bytes: &[u8]| nul_separated(bytes);
+        assert_eq!(args(b""), Vec::<String>::new());
+        assert_eq!(args(b"\0"), Vec::<String>::new(), "only the end mark");
+        assert_eq!(args(b"toolcrab\0mcp\0"), ["toolcrab", "mcp"]);
+        assert_eq!(args(b"toolcrab\0mcp"), ["toolcrab", "mcp"], "no last NUL");
+        assert_eq!(args(b"a\0\0b\0"), ["a", "", "b"]);
+        assert_eq!(args(b"/Apps/T b/x\0"), ["/Apps/T b/x"], "spaces stay");
+        assert_eq!(args(b"\xff\0"), ["\u{fffd}"]);
+    }
 
     #[test]
     fn a_pid_shows_as_the_bare_number() {

@@ -7,6 +7,39 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-11-30
+
+### Added
+
+- A fourth MCP tool, `run_change`, for commands that change something but delete nothing
+  (Awake on, a volume, a timer). In Claude Desktop choose Always allow for it and keep
+  `run_action` on ask: the agent stops asking for every change and still asks before it
+  deletes, clears or stops something. `run_action` still runs any command.
+- Claude Code's card in the Agents tab shows its usage and sessions, in the menu-bar panel,
+  the island and the main window alike: the 5-hour and weekly limits with when they reset, and
+  each running session with its project folder, model, context fill and subagents. Connect
+  adds a status line and four session hooks to Claude Code's `settings.json` in the same step
+  ("Show what will change" shows them); a Claude Code already connected gets them the first
+  time the tab is shown. Your own status line keeps working and comes back on Remove (in the
+  card or Settings → Agents) or on Disconnect; after Remove Toolcrab never adds them by itself
+  again, and "Show usage and sessions" in the card turns them back on. Kept in memory only.
+- An agent can offer to report a Toolcrab bug. When a command fails in a way that may be
+  Toolcrab's own fault, the error tells the agent to ask you; if you say yes, it runs
+  `report.open` and the prefilled GitHub bug page opens in your browser, with the agent's
+  description of what happened (your home folder and names hidden), this system's details and
+  the last log lines. Nothing is sent until you press Submit; one page per agent a minute.
+
+### Changed
+
+- A command that fails because a file or system call failed answers with the error code
+  `internal` instead of `failed`.
+
+### Fixed
+
+- The Agents tab no longer says that Toolcrab works in the ChatGPT app's Codex. It works in the
+  Codex CLI and the Codex IDE extension, which share `~/.codex/config.toml`; the ChatGPT app's
+  chat does not load local MCP servers.
+
 ## [0.1.4] - 2026-11-30
 
 ### Added
@@ -42,6 +75,14 @@ pre-release.
 
 ### Added
 
+- An Agents tab right after Dictation, in the menu-bar panel, the island and the main window:
+  every supported AI agent with one Connect each (disabled, with a note, for one not found on
+  this computer), and for a connected agent its
+  status, whether it may read the clipboard history and its last calls in Toolcrab. An orange
+  dot on the tab's icon means no agent is connected yet. On macOS Codex also covers Codex in
+  the ChatGPT desktop app (not its regular chat), after the app restarts. Claude Desktop's row
+  asks for a restart while it runs without Toolcrab's server, also after Toolcrab restarted.
+  Turn the tab off in Modules.
 - A log file, `toolcrab.log` in the state folder, with what went wrong while Toolcrab ran;
   past 1 MB it moves to `toolcrab.log.1`, so it stays near 2 MB. It never holds clipboard
   contents, dictations, typed text or settings values; the home folder reads as `~`.

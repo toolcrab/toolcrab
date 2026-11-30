@@ -33,6 +33,9 @@ ui:
     tooltip: "%{title}（%{ctrl}⇥で次へ。ドラッグ、または%{alt}%{shift}← / %{alt}%{shift}→で並べ替え）"
 
 features:
+  agent_hub:
+    name: "エージェント"
+    description: "AIエージェントをToolcrabに接続し、それぞれが行ったことを表示します。"
   audio:
     name: "アプリ別の音量"
     description: "サウンドを再生しているアプリを表示し、その音量を変更します。"
@@ -666,7 +669,7 @@ settings:
     intro: "AIエージェント（Claude Code、Claude Desktop、そのほかのMCPクライアント）は、MCPサーバを通じてToolcrabの情報を読み取り、操作できます。エージェントが変更した内容はすべて、アイランドと`toolcrab agents log`に表示されます。"
     connect:
       title: "エージェントを接続"
-      description: "ToolcrabはこのアプリをコマンドとしてMCPサーバを各エージェントに「toolcrab」として登録します。確認は読み取りのみで、接続と接続解除はToolcrabのエントリだけを変更します。"
+      description: "ToolcrabはこのアプリをコマンドとしてMCPサーバを各エージェントに「toolcrab」として登録します。確認は読み取りのみで、接続と接続解除はエージェントの設定にあるToolcrabのエントリだけを変更します。Claude Codeでは、使用状況のためのステータスラインとセッションのフックも含まれます。"
       refresh: "更新"
       checking: "確認中…"
       not_installed: "未インストール"
@@ -702,8 +705,13 @@ settings:
         top_not_object: "%{path}の最上位がオブジェクトではありません。修正するか、手動で接続してください。"
         not_object: "%{path}の%{key}がオブジェクトではありません。修正するか、手動で接続してください。"
         duplicate: "%{path}に%{key}が複数あります。余分なものを削除するか、手動で接続してください。"
+        not_array: "%{path} の %{key} がリストではありません。修正するか手動で接続してください。"
         unsafe: "Toolcrabは%{path}の安全な変更を計画できませんでした。何も変更していません。手動で接続してください。"
         changed: "Toolcrabの編集中に%{path}が変更されました。何も書き込んでいません。もう一度試してください。"
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Claude Codeの使用量とセッション"
+      description: "Claude Codeのステータスラインとセッションのフックがエージェントタブに報告します。削除するとこれらを外し、お使いのステータスラインを元に戻します。"
     permission:
       unnamed: "名前のないエージェント"
       unnamed_description: "Toolcrab が知らない名前で接続されたエージェント（手動、または古い Toolcrab で登録）は、この許可を共有します。"
@@ -732,6 +740,58 @@ settings:
     recent: "最近のエージェントによる変更"
     recent_description: "すべての変更：`toolcrab agents log`"
     copy: "コピー"
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "エージェント"
+  intro: "AIエージェントを接続すると、クリップボード履歴、サウンド、タイマーなどToolcrabの機能を使えるようになります。"
+  # The island's one line in place of the intro.
+  intro_short: "AIエージェントを接続してToolcrabを使えるようにします。"
+  checking: "エージェントを探しています…"
+  none_installed: "このコンピュータに対応するエージェントは見つかりませんでした。"
+  not_found: "このコンピュータに %{name} は見つかりませんでした。"
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Codex CLI と Codex の IDE 拡張機能で使えます。ChatGPT アプリのチャットはローカルの MCP サーバーを読み込みません。"
+  clipboard_reads:
+    on: "クリップボード履歴の読み取りを許可"
+    off: "クリップボード履歴の読み取りは不可"
+  no_calls: "まだ呼び出しはありません"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "エージェントが応答を待っています。"
+  # Opens Settings → Agents, where the question is answered.
+  answer: "応答"
+  show_more: "さらに表示"
+  show_less: "表示を減らす"
+  open_window: "ウインドウで開く"
+  settings: "設定"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "Claude Codeの使用量の上限と実行中のセッションをここに表示します。"
+    install: "使用量とセッションを表示"
+    preview_place: "Claude Codeのsettings.jsonに追加される内容:"
+    keeps_own: "お使いのステータスラインはそのまま残り、Toolcrabが実行してその表示を出します。"
+    waiting: "Claude Codeを待っています。次の応答の後に使用量が表示されます。"
+    five_hours: "5時間"
+    week: "週"
+    resets_in: "%{time}後にリセット"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "%{day} %{time}にリセット"
+    weekday:
+      sun: "日"
+      mon: "月"
+      tue: "火"
+      wed: "水"
+      thu: "木"
+      fri: "金"
+      sat: "土"
+    # A session whose project folder is unknown.
+    session: "セッション"
+    context: "コンテキスト %{percent}%"
+    subagents:
+      other: "サブエージェント%{count}個"
+    remove: "削除"
 
 agent_log:
   empty: "エージェントによる変更はまだありません。"

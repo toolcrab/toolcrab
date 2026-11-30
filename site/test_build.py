@@ -26,6 +26,10 @@ PACKAGE_FILES = {
     f"Toolcrab-{VERSION}-linux-x86_64.AppImage",
     f"Toolcrab-{VERSION}-linux-aarch64.AppImage",
 }
+AGENT_DEMO_KEYS = [
+    "ag.tab_dict", "ag.tab", "ag.connect", "ag.chatgpt", "ag.show_more", "ag.connected", "ag.five",
+    "ag.week", "ag.reset5", "ag.resetw", "ag.session", "ag.call", "ag.demo_alt", "ag.sample_note",
+]
 
 
 class Page(HTMLParser):
@@ -158,7 +162,7 @@ class BuiltSite(unittest.TestCase):
         self.assertLessEqual(fonts, 40 * 1024, "fonts")
         for code, path in build.LANGUAGES:
             text = self.pages[code]
-            self.assertLessEqual(len(text.encode("utf-8")), 60 * 1024, code)
+            self.assertLessEqual(len(text.encode("utf-8")), 68 * 1024, code)
             inline = sum(len(s.encode("utf-8")) for s in re.findall(r"<script>(.*?)</script>", text, re.S))
             self.assertLessEqual(inline + (assets / "shader.js").stat().st_size, 25 * 1024, code)
             # Images the page itself loads (the og image and the touch icon are fetched by others).
@@ -207,8 +211,95 @@ class BuiltSite(unittest.TestCase):
         keys = {code: set(build.load_language(code)) for code, _ in build.LANGUAGES}
         for code, found in keys.items():
             self.assertEqual(found, keys["en"], code)
-            self.assertFalse(found & {"down.mac_open", "down.unsigned", "down.unsigned_title"}, code)
+            self.assertFalse(found & {"down.mac_open", "down.unsigned", "down.unsigned_title", "ui.timer", "ag.intro"}, code)
             self.assertLessEqual({"down.win_note_title", "down.win_note", "down.win_open", "down.mac_signed"}, found, code)
+            self.assertLessEqual(set(AGENT_DEMO_KEYS) | {"mcp.g5_html"}, found, code)
+
+    def test_every_text_is_used(self):
+        template = (SITE / "template.html").read_text(encoding="utf-8")
+        used = {key for key in build.TEMPLATE_KEY_RE.findall(template) if not key.startswith("@")}
+        used |= {f"shot.{slot}_alt" for slot in build.SLOTS}
+        used |= {key for key, _, _ in build.DEMO_WORDS}
+        used |= {key for _, files in build.PACKAGES for _, key in files}
+        used |= {"lang.name", "lang.dir", "lang.hint", "lang.hint_close", "ui.percent"}
+        used.add("dict.cmd_stop")  # checked against dict.p1 by the voice command test
+        self.assertEqual(set(build.load_language("en")) - used, set(), "texts no page shows")
+
+    def mcp_section(self, text):
+        return text[text.index('id="mcp"'):text.index('id="tools"')]
+
+    def test_agents_demo_shows_the_tab_in_every_language(self):
+        for code, text in self.pages.items():
+            texts = build.load_language(code)
+            section = self.mcp_section(text)
+            demo = re.search(r'<figure class="ag-f rv">(.*?)</figure>', section, re.S).group(1)
+            self.assertIn('<div class="ag demo" aria-hidden="true">', demo, code)
+            for key in AGENT_DEMO_KEYS:
+                self.assertIn(build.html.escape(texts[key], quote=True), demo, f"{code} {key}")
+            connect = f'">{build.html.escape(texts["ag.connect"], quote=True)}</span>'
+            self.assertEqual(demo.count(connect), 3, f"{code}: one Connect per row")
+            for value in (23, 41):
+                self.assertIn(build.html.escape(texts["ui.percent"].replace("{value}", str(value))), demo, code)
+            self.assertIn(f'<span class="ag-t1">{build.html.escape(texts["ag.tab"])}<i class="ag-dot"></i></span>', demo, code)
+            # The Agents tab sits right after Dictation, as in the app.
+            tabs = re.findall(r"<span(?: class=\"ag-t1\")?>([^<]*)", re.search(r'<div class="ag-tb">(.*?)</div>', demo).group(1))
+            self.assertEqual(tabs, [build.html.escape(texts["ag.tab_dict"]), build.html.escape(texts["ag.tab"])], code)
+
+    def test_agents_texts_are_the_apps_own_words(self):
+        locales = SITE.parent / "crates" / "toolcrab_ui" / "locales"
+        for code, _ in build.LANGUAGES:
+            texts = build.load_language(code)
+            yml = (locales / f"{code}.yml").read_text(encoding="utf-8")
+            for key in ("ag.tab", "ag.tab_dict", "ag.connect", "ag.connected", "ag.chatgpt", "ag.show_more",
+                        "ag.five", "ag.week"):
+                self.assertIn(f': "{texts[key]}"', yml, f"{code} {key}")
+
+    def test_agents_copy_promises_usage_only_for_claude_code_with_connect(self):
+        for code, _ in build.LANGUAGES:
+            texts = build.load_language(code)
+            caption = texts["ag.demo_alt"]
+            self.assertIn(texts["ag.connect"], caption, code)
+            self.assertIn("Claude Code", caption, code)
+            self.assertTrue(texts["ag.sample_note"].strip(), code)
+            self.assertIn(texts["ag.tab"], texts["mcp.lede_html"], f"{code}: the lede names the Agents tab")
+            for agent in ("Claude Code", "Claude Desktop", "Codex", "OpenCode", "Hermes Agent"):
+                self.assertIn(agent, texts["mcp.lede_html"], f"{code} {agent}")
+
+    def test_example_call_is_run_change_and_run_action_stays_for_deleting(self):
+        for code, text in self.pages.items():
+            call = re.search(r"tools/call</span></p>\s*<pre>(.*?)</pre>", self.mcp_section(text), re.S).group(1)
+            self.assertIn('<span class="s">"run_change"</span>', call, code)
+            self.assertIn('"audio.set"', call, code)
+            self.assertNotIn("run_action", call, code)
+            guard = build.load_language(code)["mcp.g5_html"]
+            self.assertEqual(re.findall(r"<code>(\w+)</code>", guard), ["run_change", "run_action"], code)
+
+    def test_agents_demo_moves_only_without_reduced_motion(self):
+        css = re.search(r"<style>(.*?)</style>", self.pages["en"], re.S).group(1)
+        start = css.index("@media (prefers-reduced-motion:no-preference){")
+        depth, end = 0, start
+        for end in range(css.index("{", start), len(css)):
+            depth += {"{": 1, "}": -1}.get(css[end], 0)
+            if depth == 0:
+                break
+        motion, still = css[start:end], css[:start] + css[end:]
+        still_rules = re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"@keyframes [\w-]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", still))
+        for selector, body in still_rules:
+            if ".ag" in selector:
+                self.assertNotIn("animation", body, selector)
+        animated = re.findall(r"([^{}]*\.ag[^{}]*)\{animation:([\w-]+)", motion)
+        self.assertGreaterEqual(len(animated), 8)
+        for _, name in animated:
+            self.assertIn(f"@keyframes {name}{{", css, name)
+        # Without motion the still picture is the connected card: the list and the dot hidden.
+        rules = {selector.strip(): body for selector, body in still_rules}
+        for selector in (".ag-l", ".ag-dot"):
+            self.assertIn("opacity:0", rules[selector], selector)
+        for selector in (".ag-c", ".ag-bars", ".ag-s", ".ag-k"):
+            for group, body in still_rules:
+                if selector in [s.strip() for s in group.split(",")]:
+                    self.assertNotIn("opacity:0", body, f"{selector} shows in the still picture")
+        self.assertIn("transform:scaleX(var(--v))", rules[".ag-m>i i"])
 
     def test_the_first_start_note_is_for_windows_only(self):
         # The macOS "Open Anyway" button as the old notes named it, in every language.

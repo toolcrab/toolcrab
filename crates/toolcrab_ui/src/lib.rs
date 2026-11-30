@@ -45,7 +45,7 @@ use std::rc::Rc;
 
 use gpui::IntoElement;
 use gpui::prelude::*;
-use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window, px};
+use gpui::{AnyView, App, AssetSource, ElementId, SharedString, Styled, Window, div, px};
 use gpui_component::Icon;
 use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
@@ -93,6 +93,8 @@ pub mod tokens {
     pub const APP_ICON: f32 = 20.0;
     /// Square size of a tab button in the popover's section strip.
     pub const TAB_BUTTON: f32 = 26.0;
+    /// Diameter of the warning mark on a tab (`warning_mark`).
+    pub const TAB_MARK: f32 = 7.0;
     /// Height of an inline notice (for example a missing permission).
     pub const NOTICE_HEIGHT: f32 = 84.0;
 
@@ -502,8 +504,25 @@ pub fn tab_strip(
                     title = title
                 )))
                 .on_click(move |_, window, cx| on_select(index, window, cx));
+            let marked = cx
+                .try_global::<feature::UiRegistry>()
+                .and_then(|uis| uis.get(section.id))
+                .is_some_and(|ui| ui.tab_mark(cx));
+            let tab = div().relative().child(tab).when(marked, |this| {
+                this.child(warning_mark(cx).absolute().top(px(2.0)).right(px(2.0)))
+            });
             sortable.item(section.id, title, None, tab, cx)
         }))
+}
+
+/// The small warning dot on a tab or a sidebar row whose feature asks to be set up
+/// (`FeatureUi::tab_mark`).
+pub fn warning_mark(cx: &App) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(px(tokens::TAB_MARK))
+        .rounded_full()
+        .bg(cx.theme().warning)
 }
 
 const POWER_ICON: &str = "icons/toolcrab/power.svg";

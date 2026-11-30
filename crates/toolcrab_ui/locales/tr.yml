@@ -39,6 +39,9 @@ ui:
     tooltip: "%{title} (%{ctrl}⇥ sonraki; yeniden sıralamak için sürükleyin veya %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
+  agent_hub:
+    name: "Ajanlar"
+    description: "Yapay zekâ ajanlarınızı Toolcrab'a bağlar ve her birinin ne yaptığını gösterir."
   audio:
     name: "Uygulama başına ses"
     description: "Hangi uygulamaların ses çaldığını gösterir ve ses düzeylerini değiştirir."
@@ -677,7 +680,7 @@ settings:
     intro: "Yapay zekâ ajanları (Claude Code, Claude Desktop, diğer MCP istemcileri) Toolcrab'ı MCP sunucusu aracılığıyla okuyabilir ve denetleyebilir. Bir ajanın değiştirdiği her şey adada ve `toolcrab agents log` içinde görünür."
     connect:
       title: "Ajanları bağla"
-      description: "Toolcrab, MCP sunucusunu her ajana bu uygulamayı komut olarak kullanan “toolcrab” adıyla kaydeder. Denetim yalnızca okur; Bağla ve Bağlantıyı kes yalnızca Toolcrab'ın girdisini değiştirir."
+      description: "Toolcrab, MCP sunucusunu her ajana bu uygulamayı komut olarak kullanan “toolcrab” adıyla kaydeder. Denetim yalnızca okur; Bağla ve Bağlantıyı kes, ajanın yapılandırmasında yalnızca Toolcrab'ın girdilerini değiştirir. Claude Code'da buna kullanım için durum satırı ve oturum kancaları da dahildir."
       refresh: "Yenile"
       checking: "Denetleniyor…"
       not_installed: "Yüklü değil"
@@ -713,8 +716,13 @@ settings:
         top_not_object: "%{path} dosyasının üst düzeyi bir nesne değil; düzeltin ya da elle bağlayın."
         not_object: "%{path} dosyasında %{key} bir nesne değil; düzeltin ya da elle bağlayın."
         duplicate: "%{path} dosyasında %{key} birden çok kez geçiyor; fazlasını silin ya da elle bağlayın."
+        not_array: "%{path} içinde %{key} bir liste değil; düzeltin ya da elle bağlayın."
         unsafe: "Toolcrab, %{path} için güvenli bir değişiklik planlayamadı; hiçbir şey değişmedi. Elle bağlayın."
         changed: "Toolcrab düzenlerken %{path} değişti; hiçbir şey yazılmadı, yeniden deneyin."
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Claude Code kullanımı ve oturumları"
+      description: "Claude Code'un durum satırı ve oturum kancaları Ajanlar sekmesine bildirir. Kaldır bunları çıkarır ve kendi durum satırınızı geri koyar."
     permission:
       unnamed: "Adsız ajanlar"
       unnamed_description: "Toolcrab'in tanıdığı bir ad olmadan bağlanan ajanlar (elle ya da eski bir Toolcrab sürümüyle) bu izni paylaşır."
@@ -743,6 +751,59 @@ settings:
     recent: "Son ajan değişiklikleri"
     recent_description: "Tümü: `toolcrab agents log`."
     copy: "Kopyala"
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Ajanlar"
+  intro: "Yapay zekâ ajanınızı bağlayın; ajan Toolcrab'ı kullanabilir: pano geçmişi, ses, zamanlayıcılar ve daha fazlası."
+  # The island's one line in place of the intro.
+  intro_short: "Toolcrab'ı kullanabilmesi için bir yapay zekâ ajanı bağlayın."
+  checking: "Ajanlar aranıyor…"
+  none_installed: "Bu bilgisayarda desteklenen bir ajan bulunamadı."
+  not_found: "%{name} bu bilgisayarda bulunamadı."
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Codex CLI’da ve Codex IDE uzantısında çalışır; ChatGPT uygulamasının sohbeti yerel MCP sunucularını yüklemez."
+  clipboard_reads:
+    on: "Pano geçmişini okuyabilir"
+    off: "Pano geçmişini okuyamaz"
+  no_calls: "Henüz çağrı yok"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "Bir ajan yanıtınızı bekliyor."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Yanıtla"
+  show_more: "Daha fazla göster"
+  show_less: "Daha az göster"
+  open_window: "Pencerede aç"
+  settings: "Ayarlar"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "Claude Code'un kullanım sınırlarını ve çalışan oturumlarını burada görün."
+    install: "Kullanımı ve oturumları göster"
+    preview_place: "Claude Code'un settings.json dosyasına eklenir:"
+    keeps_own: "Kendi durum satırınız kalır: Toolcrab onu çalıştırır ve metnini gösterir."
+    waiting: "Claude Code bekleniyor: kullanım bir sonraki yanıttan sonra görünür."
+    five_hours: "5 saat"
+    week: "Hafta"
+    resets_in: "%{time} içinde sıfırlanır"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "%{day} %{time} sıfırlanır"
+    weekday:
+      sun: "Paz"
+      mon: "Pzt"
+      tue: "Sal"
+      wed: "Çar"
+      thu: "Per"
+      fri: "Cum"
+      sat: "Cmt"
+    # A session whose project folder is unknown.
+    session: "Oturum"
+    context: "bağlam %{percent}%"
+    subagents:
+      one: "%{count} alt ajan"
+      other: "%{count} alt ajan"
+    remove: "Kaldır"
 
 agent_log:
   empty: "Henüz ajan değişikliği yok."

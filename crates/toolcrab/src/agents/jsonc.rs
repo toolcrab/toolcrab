@@ -56,6 +56,9 @@ pub(super) enum Json<'a> {
     Str(&'a str),
     Strs(Vec<&'a str>),
     Object(Vec<(&'a str, Json<'a>)>),
+    Array(Vec<Json<'a>>),
+    /// A value's text as it is, such as one cut from the file with [`source`].
+    Raw(&'a str),
 }
 
 /// Where a key path leads.
@@ -109,6 +112,11 @@ pub(super) fn members(value: &Value) -> &[Member] {
         Kind::Object(members) => members,
         _ => &[],
     }
+}
+
+/// The bytes of `value` in `text`, the text it was parsed from.
+pub(super) fn source<'a>(text: &'a str, value: &Value) -> &'a str {
+    &text[value.span.clone()]
 }
 
 /// The value of `key` in `object` when it appears exactly once.
@@ -598,6 +606,23 @@ fn unit<'a>(text: &'a str, value: &Value) -> Option<&'a str> {
 fn render(value: &Json, indent: &str, style: &Style, multiline: bool) -> String {
     match value {
         Json::Str(text) => quote(text),
+        Json::Raw(text) => text.to_string(),
+        Json::Array(items) if items.is_empty() => "[]".into(),
+        Json::Array(items) if multiline => {
+            let inner = format!("{indent}{}", style.unit);
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| format!("{}{inner}{}", style.nl, render(item, &inner, style, true)))
+                .collect();
+            format!("[{}{}{indent}]", items.join(","), style.nl)
+        }
+        Json::Array(items) => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| render(item, "", style, false))
+                .collect();
+            format!("[{}]", items.join(&format!(",{}", style.sep)))
+        }
         Json::Strs(items) => {
             let items: Vec<String> = items.iter().map(|item| quote(item)).collect();
             format!("[{}]", items.join(&format!(",{}", style.sep)))

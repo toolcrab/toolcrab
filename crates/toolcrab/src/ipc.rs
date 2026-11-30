@@ -10,7 +10,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{App, Global};
 use serde_json::{Map, Value};
-use toolcrab_core::{CallerId, Command, CommandError, ErrorCode};
+use toolcrab_core::{Caller, CallerId, Command, CommandError, ErrorCode};
 use toolcrab_ipc::{Endpoint, Handler, Request, Server};
 
 /// How long a socket thread waits for the main thread to run a command.
@@ -109,7 +109,12 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                 cx.update(crate::features::close_panels);
                 cx.background_executor().timer(delay).await;
             }
-            let result = cx.update(|cx| crate::agent_log::dispatch(command, caller, cx));
+            let result =
+                if command.name == crate::agent_hub::claude::REPORT && caller.kind == Caller::Cli {
+                    cx.update(|cx| crate::agent_hub::receive(command.args, cx))
+                } else {
+                    cx.update(|cx| crate::agent_log::dispatch(command, caller, cx))
+                };
             let _ = reply.send(result);
         }
     })

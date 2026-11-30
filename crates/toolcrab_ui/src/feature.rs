@@ -205,6 +205,12 @@ pub trait FeatureUi {
         false
     }
 
+    /// Whether its tab and its tool's sidebar row carry the warning mark now (something to set
+    /// up there); `observe_attention` tells when it may have changed.
+    fn tab_mark(&self, _cx: &App) -> bool {
+        false
+    }
+
     /// Whether its tool's row in the main window's sidebar ends with a `badge`.
     fn has_badge(&self) -> bool {
         false

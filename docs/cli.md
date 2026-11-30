@@ -108,11 +108,80 @@ starts the app.
 
 ### Connecting an agent
 
+The Agents tab (menu-bar panel, island, main window) lists every supported agent with one
+Connect each, the installed ones first; an agent not found on this computer keeps its Connect
+disabled and says so. Once one is connected, the others wait under "Show more". A connected
+agent gets a card with its status (Update when it points at another path), whether it may read the
+clipboard history and its last three calls from the agent log. An orange dot on the tab's icon
+means an agent is installed and nothing is connected yet. Toolcrab works in the Codex CLI and
+the Codex IDE extension, which share `~/.codex/config.toml`; the ChatGPT app's chat does not
+load local MCP servers (with the ChatGPT desktop app installed, Codex's row says so). A
+question waiting for your answer is answered in Settings → Agents.
+
+### Claude Code usage and sessions
+
+Claude Code's card can show its 5-hour and weekly usage (percent used, when each resets;
+yellow from 75 %, red from 90 %) and the sessions running now: project folder, model, context
+fill and running subagents, the same in the menu-bar panel, the island and the main window.
+The usage comes from Claude Code itself (only for Pro, Max and Ultra subscribers, after the
+session's first reply); Toolcrab never reads Claude Code's credentials or calls Anthropic.
+
+In the same step, Connect for Claude Code adds a status line and four hooks to Claude Code's user
+settings, `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`); its "Show what
+will change" shows them too. A Claude Code connected without them gets them the first time the
+Agents tab is shown. Remove turns this off for good (`[agent_hub] claude_usage = false` in the
+config): Toolcrab never adds them by itself again, and the card offers "Show usage and
+sessions" to turn it back on. What is added:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-status-line"
+  },
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-hook" }] }],
+    "SessionEnd": [ … the same … ],
+    "SubagentStart": [ … the same … ],
+    "SubagentStop": [ … the same … ]
+  }
+}
+```
+
+Every other key and byte of the file stays (a copy is kept as `settings.json.toolcrab-backup`).
+Hooks you already have for those events stay; Toolcrab's group is added after them. A status
+line of your own is kept in Toolcrab's data folder (`claude-status-line.json`) and only its
+`command` is replaced, so `padding` and `refreshInterval` stay. `toolcrab claude-status-line`
+then runs your command with the same input and prints its output unchanged; without one it
+prints `Opus · 5h 23% · week 41%`. On Windows the path is written with forward slashes for Git
+Bash, which Claude Code uses there.
+
+`toolcrab claude-status-line` and `toolcrab claude-hook` read Claude Code's JSON on stdin, hand
+the running app the session id, the project folder's name (never the path), the model name, the
+context and usage percents and the subagents' ids and types, wait at most 150 ms for it, never
+start it, print nothing on errors and always exit 0. The hook prints nothing, as Claude Code
+adds a SessionStart hook's output to the conversation. No prompt, transcript or message is
+read.
+
+The app keeps this in memory only: nothing is written to disk or to its log. A session goes
+away on SessionEnd, or after 30 minutes without a status line or hook (3 hours while subagents
+run), since the status line runs only while a session is active. A usage window goes away when
+its reset time passes.
+
+Remove (in the card, or Settings → Agents under Claude Code) takes Toolcrab's status line and
+hooks out, puts your own status line back byte for byte and removes an event list or the
+`hooks` object it left empty. Disconnect of Claude Code removes them too. Update shows when they
+point at another path (the app moved) or only part of them is there. A `settings.json` that is
+not valid JSON is not touched; the card shows the error.
+
 Settings → Agents has a row per known agent. It shows whether the agent is installed and
 connected, with Connect, Update (the entry points at another path, for example after the app
 moved) and Disconnect. "Show what will change" shows the command or entry Connect uses, with
 Copy, without changing anything. Update writes Toolcrab's standard arguments, so a `--full`
-you added by hand is dropped. Restart Claude Desktop after connecting it.
+you added by hand is dropped. Claude Desktop loads the entry when it starts and then runs
+`<Toolcrab> mcp --agent claude_desktop` as its child: its row asks for a restart while Claude
+Desktop runs without that server (after Update, without one of the new path). The row reads
+the running processes again when the page or tab is shown and when Claude Desktop calls.
 
 `--agent <id>` names the agent in the agent log and in its permission. Without it the calls
 count as "Unnamed agents". A registration from before agent names (plain `mcp`) keeps working
@@ -196,16 +265,23 @@ is plain for agents too.
 
 ### Tools
 
-By default the server offers three tools, so the list stays small in the agent's context:
+By default the server offers four tools, so the list stays small in the agent's context:
 
 | Tool | What it does | MCP hints |
 | --- | --- | --- |
-| `list_commands` | The commands by group: name, first sentence of the description, the effect of each that is not read-only; or their input schemas | read-only |
+| `list_commands` | The commands by group: name, first sentence of the description, the class of each that is not read-only; or their input schemas | read-only |
 | `run_readonly` | Runs a read-only command, refuses others | read-only, open-world |
-| `run_action` | Runs any command | destructive, open-world |
+| `run_change` | Runs a read-only, idempotent or changes command, refuses destructive ones | not destructive, open-world |
+| `run_action` | Runs any command; meant for destructive ones | destructive, open-world |
 
-A command is named `clipboard.list` or `clipboard_list`. When the app rejects the arguments,
-the error carries that command's input schema.
+A command is named `clipboard.list` or `clipboard_list`. A refused command's error names the
+tool that runs it. When the app rejects the arguments, the error carries that command's input
+schema.
+
+In Claude Desktop, choose **Always allow** for `run_change` and leave `run_action` on ask: the
+agent then switches Awake on or starts a timer without asking you, and still asks before it
+deletes, clears or stops something. Which tool runs a command never changes what Toolcrab
+itself allows an agent.
 
 `toolcrab mcp --full` offers one tool per command instead, named with `_` for `.`
 (`clipboard_list`, `timer_start`). Each has a `title` and MCP `annotations` (`readOnlyHint`,
@@ -219,8 +295,33 @@ the error carries that command's input schema.
 | destructive | delete, clear, reset, cancel, stop a process |
 
 Open-world are the two Homebrew reads (`brew` downloads its package index when it has no copy
-yet), the dictation's model downloads and `update.check`. The hints are for the agent's client, not a guard. Both modes send the same request
+yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
 to the app.
+
+### Reporting a bug through an agent
+
+When a command fails in a way that may be Toolcrab's own fault (an internal error such as a
+file that cannot be written, no answer in time, a broken talk with the app), the error the
+agent gets ends with one line: "If this looks like a Toolcrab bug, ask the user whether to
+report it; if yes, run report.open with a title and details." A refusal, bad arguments, an
+unknown command or an app that is not running never carry it.
+
+If you say yes, the agent runs `report.open` (class changes, open-world; through `run_change`)
+with a short title, what it did, what it expected and the error text, and optionally the
+command that failed. Toolcrab opens the same GitHub bug page as Settings → About → Report a
+problem in your browser: your title, a section "Reported through an AI agent (agent name)"
+with the agent's text, this system's details and the last log lines.
+
+- **Nothing is sent** until you press Submit new issue on GitHub; read the page first.
+- The agent's text loses your home folder and your names, as the log does. Its description
+  tells it to leave out clipboard content, dictated text, file contents and secrets.
+- The title is kept to 240 bytes of the link (about 80 plain characters), the details to 1000
+  (about 600); longer text ends with "(cut: the agent's text was longer)". The link stays
+  under 2000 bytes.
+- **One page per agent a minute.** A second call within the minute opens no tab and returns
+  the same link. The agent log shows the call as `report.open`, without the text.
+- From a terminal: `toolcrab report.open "title" "details"`. `toolcrab report` stays as it
+  is.
 
 ### Protocol
 

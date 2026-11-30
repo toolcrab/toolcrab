@@ -262,7 +262,7 @@ pub fn readable_hover_modifier_choices() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The `[island] sections` default of the settings spec, on every OS.
-pub const DEFAULT_SECTIONS: &[&str] = &["dictation", "clipboard", "audio"];
+pub const DEFAULT_SECTIONS: &[&str] = &["dictation", "agent_hub", "clipboard", "audio"];
 
 /// The sections the island shows when `[island] sections` is absent: the `DEFAULT_SECTIONS`
 /// of `available` (the running sections) in that list's order, else the first of `available`.
@@ -566,11 +566,19 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_key_shows_dictation_clipboard_and_audio() {
-        assert_eq!(DEFAULT_SECTIONS, ["dictation", "clipboard", "audio"]);
+    fn an_absent_key_shows_dictation_agents_clipboard_and_audio() {
+        assert_eq!(
+            DEFAULT_SECTIONS,
+            ["dictation", "agent_hub", "clipboard", "audio"]
+        );
         assert_eq!(
             shown_sections(None, &["dictation", "clipboard", "audio"]),
             ["dictation", "clipboard", "audio"]
+        );
+        assert_eq!(
+            shown_sections(None, &["clipboard", "agent_hub", "audio", "dictation"]),
+            ["dictation", "agent_hub", "clipboard", "audio"],
+            "the Agents tab right after dictation"
         );
         assert_eq!(
             shown_sections(
@@ -638,7 +646,7 @@ mod tests {
         );
         assert_eq!(
             toggle_section(None, all, "dictation", false),
-            ids(&["clipboard", "audio"]),
+            ids(&["agent_hub", "clipboard", "audio"]),
             "a toggle on an absent key starts from the default"
         );
     }
@@ -664,12 +672,12 @@ mod tests {
     fn toggling_appends_or_removes_and_keeps_other_ids() {
         assert_eq!(
             toggle_section(None, RUNNING, "timer", true),
-            ids(&["dictation", "clipboard", "audio", "timer"]),
-            "a section added later goes after the three defaults"
+            ids(&["dictation", "agent_hub", "clipboard", "audio", "timer"]),
+            "a section added later goes after the defaults"
         );
         assert_eq!(
             toggle_section(None, RUNNING, "audio", false),
-            ids(&["dictation", "clipboard"])
+            ids(&["dictation", "agent_hub", "clipboard"])
         );
         let configured = ids(&["timer", "audio"]);
         assert_eq!(
@@ -701,7 +709,10 @@ mod tests {
     fn toggling_an_absent_key_keeps_the_defaults_whose_feature_is_off() {
         let running = &["clipboard", "timer"];
         let added = toggle_section(None, running, "timer", true);
-        assert_eq!(added, ids(&["dictation", "clipboard", "audio", "timer"]));
+        assert_eq!(
+            added,
+            ids(&["dictation", "agent_hub", "clipboard", "audio", "timer"])
+        );
         assert_eq!(
             shown_sections(Some(&added), running),
             ["clipboard", "timer"]
@@ -713,12 +724,19 @@ mod tests {
         );
         assert_eq!(
             toggle_section(None, running, "clipboard", false),
-            ids(&["dictation", "audio"])
+            ids(&["dictation", "agent_hub", "audio"])
         );
         let fallback = toggle_section(None, &["monitor", "timer"], "timer", true);
         assert_eq!(
             fallback,
-            ids(&["dictation", "clipboard", "audio", "monitor", "timer"]),
+            ids(&[
+                "dictation",
+                "agent_hub",
+                "clipboard",
+                "audio",
+                "monitor",
+                "timer"
+            ]),
             "the first running tab shown in place of the defaults stays"
         );
         assert_eq!(
@@ -729,14 +747,14 @@ mod tests {
 
     #[test]
     fn dragging_the_island_tabs_reorders_its_own_list() {
-        let all = &["dictation", "clipboard", "audio", "timer"];
+        let all = &["dictation", "agent_hub", "clipboard", "audio", "timer"];
         assert_eq!(
-            reordered_sections(None, all, &["clipboard", "dictation", "audio"]),
-            Some(ids(&["clipboard", "dictation", "audio"]))
+            reordered_sections(None, all, &["clipboard", "dictation", "agent_hub", "audio"]),
+            Some(ids(&["clipboard", "dictation", "agent_hub", "audio"]))
         );
         assert_eq!(
-            reordered_sections(None, all, &["dictation", "clipboard", "audio"]),
-            Some(ids(&["dictation", "clipboard", "audio"])),
+            reordered_sections(None, all, &["dictation", "agent_hub", "clipboard", "audio"]),
+            Some(ids(&["dictation", "agent_hub", "clipboard", "audio"])),
             "an absent key is written once the user drags"
         );
         let saved = ids(&["audio", "timer", "monitor", "clipboard"]);

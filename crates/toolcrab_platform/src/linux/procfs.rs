@@ -245,6 +245,13 @@ fn read(fs: &impl ProcFs, clock: Clock, me: u32, pid: Pid) -> Option<(ProcessSam
 }
 
 /// The working directory of `pid`.
+/// The arguments of `pid` from its `cmdline`; `None` when the file cannot be read. A kernel
+/// thread's is empty.
+pub fn process_args(fs: &impl ProcFs, pid: Pid) -> Option<Vec<String>> {
+    fs.read(&format!("{pid}/cmdline"))
+        .map(|bytes| crate::nul_separated(&bytes))
+}
+
 pub fn working_dir(fs: &impl ProcFs, pid: Pid) -> Option<String> {
     fs.link(&format!("{pid}/cwd"))
         .filter(|path| !path.is_empty())
@@ -912,6 +919,26 @@ mod tests {
             "no tcp6 table"
         );
         assert!(listening_ports(&fs, Pid(99)).is_empty(), "gone");
+    }
+
+    #[test]
+    fn the_arguments_come_from_cmdline() {
+        let fs = Fake::default()
+            .file(
+                "42/cmdline",
+                "/opt/T/toolcrab\0mcp\0--agent\0claude_desktop\0",
+            )
+            .file("43/cmdline", "");
+        assert_eq!(
+            process_args(&fs, Pid(42)).unwrap(),
+            ["/opt/T/toolcrab", "mcp", "--agent", "claude_desktop"]
+        );
+        assert_eq!(
+            process_args(&fs, Pid(43)),
+            Some(Vec::new()),
+            "kernel thread"
+        );
+        assert_eq!(process_args(&fs, Pid(44)), None, "gone");
     }
 
     #[test]

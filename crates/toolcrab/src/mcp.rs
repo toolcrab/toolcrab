@@ -69,6 +69,7 @@ pub const NOT_RUNNING: &str = "Toolcrab is not running, so this tool cannot reac
 /// The tools of [`Mode::Compact`].
 const LIST_COMMANDS: &str = "list_commands";
 const RUN_READONLY: &str = "run_readonly";
+const RUN_CHANGE: &str = "run_change";
 const RUN_ACTION: &str = "run_action";
 
 /// The keys of `list_commands`' arguments, of the run tools' arguments, and the values of
@@ -80,7 +81,7 @@ const LIST_DETAILS: [&str; 3] = ["names", "brief", "schema"];
 /// How `tools/list` offers the commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Three tools: `list_commands`, `run_readonly` and `run_action`.
+    /// Four tools: `list_commands`, `run_readonly`, `run_change` and `run_action`.
     Compact,
     /// One tool per command (`toolcrab mcp --full`).
     Full,
@@ -150,9 +151,15 @@ impl Backend for SocketBackend {
 fn unreachable_app(error: &anyhow::Error) -> String {
     format!(
         "Cannot talk to Toolcrab: {error:#}. Try again in a moment; if it keeps failing, ask \
-         the user to check that the Toolcrab app is running and responds."
+         the user to check that the Toolcrab app is running and responds.\n{BUG_HINT}"
     )
 }
+
+/// The last line of an error that may be Toolcrab's own bug (`internal`, `unavailable`, a broken
+/// talk with the app, no final answer); never of a refusal, bad arguments, an unknown command or
+/// an app that is not running.
+pub const BUG_HINT: &str = "If this looks like a Toolcrab bug, ask the user whether to report \
+                            it; if yes, run report.open with a title and details.";
 
 /// The text an agent gets for an error answer of the app (`code` as in the IPC protocol):
 /// the app's message, plus the next step where the message does not say it.
@@ -165,9 +172,10 @@ pub fn agent_error(code: &str, message: &str) -> String {
              version. Ask the user to update or restart Toolcrab."
         ),
         // The message says whether the command ran, so a retry could do it twice.
-        "unavailable" => {
-            format!("{message}. If it keeps happening, ask the user to check the Toolcrab app.")
-        }
+        "unavailable" => format!(
+            "{message}. If it keeps happening, ask the user to check the Toolcrab app.\n{BUG_HINT}"
+        ),
+        "internal" => format!("{message}.\n{BUG_HINT}"),
         _ => format!("{message}."),
     }
 }
@@ -318,8 +326,8 @@ pub fn instructions(modules: &[(&str, &str, bool)], mode: Mode) -> String {
     };
     let (start, discover) = match mode {
         Mode::Compact => (
-            "Start with list_commands to see the commands, then run one with run_readonly \
-             (read-only commands) or run_action (any command).",
+            "Start with list_commands, then run_readonly (reads), run_change (no deletes) or \
+             run_action (deletes).",
             "Run settings.list to see every option and its allowed values, or \
              toolcrab.capabilities for everything at once.",
         ),
@@ -682,7 +690,8 @@ fn compact_tools(version: &str) -> Vec<Value> {
              detail: names, brief (the default: each name with the \
              first sentence of its description, and its effect in brackets when it is not \
              read-only) or schema (the full description, the effect and the input schema). Run \
-             a command with run_readonly or run_action.",
+             a read-only command with run_readonly, an idempotent or changes one with \
+             run_change, a destructive one with run_action.",
             json!({
                 "type": "object",
                 "properties": {
@@ -700,14 +709,23 @@ fn compact_tools(version: &str) -> Vec<Value> {
         tool(
             RUN_READONLY,
             "Run a read-only Toolcrab command (effect read_only in list_commands). Others are \
-             refused; run them with run_action.",
+             refused.",
             run_schema("clipboard.list"),
             effect_annotations("Run a read-only command", Effect::ReadOnly, true),
             version,
         ),
         tool(
+            RUN_CHANGE,
+            "Run a Toolcrab command that changes something but destroys nothing (effect \
+             idempotent, changes or read_only). Destructive ones are refused.",
+            run_schema("awake.set"),
+            effect_annotations("Run a change", Effect::Changes, true),
+            version,
+        ),
+        tool(
             RUN_ACTION,
-            "Run any Toolcrab command, also one that changes or deletes something.",
+            "Run any Toolcrab command. Meant for those that delete, clear, reset, cancel or \
+             stop; other changes go through run_change.",
             run_schema("timer.start"),
             effect_annotations("Run a command", Effect::Destructive, true),
             version,
@@ -770,11 +788,12 @@ fn call_line(
             .any(|spec| spec.name == name || tool_name(&spec.name) == name)
     };
     let tool = params["name"].as_str().unwrap_or_default();
-    let tool = if known(tool) || [LIST_COMMANDS, RUN_READONLY, RUN_ACTION].contains(&tool) {
-        tool
-    } else {
-        "an unknown tool"
-    };
+    let tool =
+        if known(tool) || [LIST_COMMANDS, RUN_READONLY, RUN_CHANGE, RUN_ACTION].contains(&tool) {
+            tool
+        } else {
+            "an unknown tool"
+        };
     let what = match params["arguments"]["command"].as_str().filter(|c| known(c)) {
         Some(command) => format!("{tool} {command}"),
         None => tool.to_string(),
@@ -808,7 +827,9 @@ fn call(
             // JSON without whitespace: the list is long and read by a model, not a person.
             LIST_COMMANDS => Ok(list_commands(&arguments, specs)
                 .map_or_else(tool_error, |list| tool_success(list, false))),
-            RUN_READONLY | RUN_ACTION => Ok(run_compact(name, &arguments, specs, backend)),
+            RUN_READONLY | RUN_CHANGE | RUN_ACTION => {
+                Ok(run_compact(name, &arguments, specs, backend))
+            }
             _ => Err(format!("Unknown tool: {name}")),
         };
     }
@@ -835,10 +856,11 @@ fn run_command(
                 &mut |command| backend.run(command),
                 &mut |every| backend.wait(every),
                 || {
-                    "Toolcrab gave no final answer within 2 minutes; the action may still finish \
-                     in the app. Check its state with the matching list or status tool before \
-                     trying again."
-                        .to_string()
+                    format!(
+                        "Toolcrab gave no final answer within 2 minutes; the action may still \
+                         finish in the app. Check its state with the matching list or status \
+                         tool before trying again.\n{BUG_HINT}"
+                    )
                 },
             )
         })
@@ -943,8 +965,9 @@ fn unknown_keys(arguments: &Value, valid: &[&str]) -> String {
         .join(", ")
 }
 
-/// `run_readonly` and `run_action` (`run_tool`): run the command `arguments` name, as its own
-/// tool in [`Mode::Full`] would. An argument error, and a key beside `command` and `args`, get
+/// `run_readonly`, `run_change` and `run_action` (`run_tool`): run the command `arguments`
+/// name, as its own tool in [`Mode::Full`] would, when `run_tool` takes its effect (a refusal
+/// names [`run_tool_for`] it). Past that, every run tool sends the same request. An argument error, and a key beside `command` and `args`, get
 /// the command's input schema appended; for such a key nothing reaches the app.
 fn run_compact(
     run_tool: &str,
@@ -976,10 +999,17 @@ fn run_compact(
             spec.name
         )));
     }
-    if run_tool == RUN_READONLY && spec.effect != Effect::ReadOnly {
+    let refused = match run_tool {
+        RUN_READONLY => spec.effect != Effect::ReadOnly,
+        RUN_CHANGE => spec.effect == Effect::Destructive,
+        _ => false,
+    };
+    if refused {
         return tool_error(format!(
-            "`{}` is not read-only; run it with {RUN_ACTION}.",
-            spec.name
+            "`{}` has effect {}; run it with {}.",
+            spec.name,
+            spec.effect.as_str(),
+            run_tool_for(spec.effect)
         ));
     }
     let args = match &arguments["args"] {
@@ -993,6 +1023,15 @@ fn run_compact(
             Some(problem) => tool_error(with_schema(problem.trim_end())),
             None => tool_error(message),
         },
+    }
+}
+
+/// The narrowest compact run tool that takes a command of `effect`.
+fn run_tool_for(effect: Effect) -> &'static str {
+    match effect {
+        Effect::ReadOnly => RUN_READONLY,
+        Effect::Idempotent | Effect::Changes => RUN_CHANGE,
+        Effect::Destructive => RUN_ACTION,
     }
 }
 
@@ -1188,7 +1227,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            66,
+            67,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1206,6 +1245,7 @@ mod tests {
                     "agents.",
                     "events.",
                     "update.",
+                    "report.",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -1420,7 +1460,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (108, 109));
+        assert_eq!((off.len(), on.len()), (109, 110));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1513,7 +1553,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            108
+            109
         );
     }
 
@@ -1798,6 +1838,7 @@ mod tests {
                 "events_list",
                 "update_status",
                 "update_check",
+                "report_open",
             ]
         );
         assert!(
@@ -2288,7 +2329,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 109] = {
+    const EFFECTS: [(&str, Effect); 110] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2400,17 +2441,20 @@ mod tests {
             ("events_list", ReadOnly),
             ("update_status", ReadOnly),
             ("update_check", ReadOnly),
+            ("report_open", Changes),
         ]
     };
 
     /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
-    /// dictation downloads its speech and text models, the update check reads the release list.
-    const OPEN_WORLD: [&str; 5] = [
+    /// dictation downloads its speech and text models, the update check reads the release list,
+    /// the bug report opens a GitHub page.
+    const OPEN_WORLD: [&str; 6] = [
         "homebrew_outdated",
         "homebrew_refresh",
         "dictation_model_download",
         "dictation_text_model_download",
         "update_check",
+        "report_open",
     ];
 
     #[test]
@@ -2527,6 +2571,19 @@ mod tests {
         ] {
             assert!(text.contains(needed), "{needed}");
         }
+
+        let compact = instructions(&all, Mode::Compact);
+        assert!(compact.chars().count() < 1500);
+        let head: String = compact.chars().take(512).collect();
+        for needed in [
+            "desktop app",
+            "list_commands",
+            "run_readonly (reads)",
+            "run_change (no deletes)",
+            "run_action (deletes).",
+        ] {
+            assert!(head.contains(needed), "{needed} in the first 512: {head}");
+        }
     }
 
     #[test]
@@ -2582,6 +2639,60 @@ mod tests {
             message.starts_with("Cannot talk to Toolcrab: no answer from toolcrab. Try again"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn only_an_error_that_may_be_a_toolcrab_bug_ends_with_the_report_hint() {
+        assert!(BUG_HINT.starts_with("If this looks like a Toolcrab bug, ask the user"));
+        assert!(BUG_HINT.contains(crate::crash::agent_report::OPEN));
+        let ends_with_hint = |text: &str| text.ends_with(&format!("\n{BUG_HINT}"));
+        for code in ["internal", "unavailable"] {
+            let text = agent_error(code, "cannot write: disk gone");
+            assert!(ends_with_hint(&text), "{code}: {text}");
+            assert_eq!(text.matches(BUG_HINT).count(), 1);
+        }
+        let broken = unreachable_app(&anyhow::anyhow!("the app closed the connection"));
+        assert!(ends_with_hint(&broken), "{broken}");
+        let pending = json!({ "poll": { "command": "color.pick", "args": {} } });
+        let backend = FakeBackend::answering("color.pick", Ok(pending));
+        let spec = CommandSpec::without_params("color.pick", "Pick", Effect::Changes);
+        let timeout = run_command(&spec, json!({}), &backend).unwrap_err();
+        assert!(
+            timeout.starts_with("Toolcrab gave no final answer"),
+            "{timeout}"
+        );
+        assert!(ends_with_hint(&timeout), "{timeout}");
+
+        for code in [
+            "invalid_args",
+            "unknown_feature",
+            "unknown_command",
+            "failed",
+            "feature_not_running",
+            "unsupported",
+            "agent_not_allowed",
+            "agent_denied",
+            "confirmation_needed",
+        ] {
+            let text = agent_error(code, "Refused: ask the user");
+            assert!(!text.contains(BUG_HINT), "{code}: {text}");
+        }
+        assert!(!NOT_RUNNING.contains(BUG_HINT));
+        let specs = [CommandSpec::without_params(
+            "timer.clear",
+            "Clear",
+            Effect::Destructive,
+        )];
+        for arguments in [
+            json!({ "command": "nope.x" }),
+            json!({ "command": "timer.clear" }),
+            json!({ "command": "timer.clear", "args": 1 }),
+        ] {
+            let result = run_compact(RUN_CHANGE, &arguments, &specs, &FakeBackend::default());
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert_eq!(result["isError"], true);
+            assert!(!text.contains(BUG_HINT), "{arguments}: {text}");
+        }
     }
 
     #[test]
@@ -2683,7 +2794,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_mode_lists_three_tools_annotated_as_the_version_allows() {
+    fn compact_mode_lists_four_tools_annotated_as_the_version_allows() {
         for (version, annotated, titled) in [
             ("2024-11-05", false, false),
             ("2025-03-26", true, false),
@@ -2708,7 +2819,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 names,
-                [LIST_COMMANDS, RUN_READONLY, RUN_ACTION],
+                [LIST_COMMANDS, RUN_READONLY, RUN_CHANGE, RUN_ACTION],
                 "{version}"
             );
             for tool in tools {
@@ -2717,20 +2828,26 @@ mod tests {
                 assert_eq!(tool["inputSchema"]["type"], "object");
             }
             if annotated {
+                // (readOnly, destructive, idempotent, openWorld)
                 let hints = |at: usize| {
                     let a = &tools[at]["annotations"];
-                    (
-                        a["readOnlyHint"].clone(),
-                        a["destructiveHint"].clone(),
-                        a["openWorldHint"].clone(),
-                    )
+                    assert_eq!(a.as_object().unwrap().len(), 5, "{version} {at}");
+                    [
+                        &a["readOnlyHint"],
+                        &a["destructiveHint"],
+                        &a["idempotentHint"],
+                        &a["openWorldHint"],
+                    ]
+                    .map(|hint| hint.as_bool().unwrap())
                 };
-                assert_eq!(hints(0), (json!(true), json!(false), json!(false)));
-                assert_eq!(hints(1), (json!(true), json!(false), json!(true)));
-                assert_eq!(hints(2), (json!(false), json!(true), json!(true)));
+                assert_eq!(hints(0), [true, false, true, false]);
+                assert_eq!(hints(1), [true, false, true, true]);
+                assert_eq!(hints(2), [false, false, false, true]);
+                assert_eq!(hints(3), [false, true, false, true]);
             }
-            assert_eq!(tools[1]["inputSchema"]["required"], json!(["command"]));
-            assert_eq!(tools[2]["inputSchema"]["required"], json!(["command"]));
+            for run in &tools[1..] {
+                assert_eq!(run["inputSchema"]["required"], json!(["command"]));
+            }
         }
     }
 
@@ -2925,6 +3042,8 @@ mod tests {
         for (tool, command) in [
             (RUN_READONLY, "clipboard.list"),
             (RUN_READONLY, "clipboard_list"),
+            (RUN_CHANGE, "clipboard.list"),
+            (RUN_CHANGE, "clipboard_list"),
             (RUN_ACTION, "clipboard.list"),
             (RUN_ACTION, "clipboard_list"),
         ] {
@@ -2949,17 +3068,121 @@ mod tests {
     }
 
     #[test]
-    fn run_readonly_refuses_a_command_that_changes_something() {
-        for command in ["clipboard.delete", "timer_start", "settings.set"] {
-            let backend = FakeBackend::answering("clipboard.delete", Ok(json!({})));
-            let result = compact(
+    fn each_run_tool_takes_its_classes_and_a_refusal_names_the_right_tool() {
+        // (command as called, its name, class, the narrowest tool)
+        let cases = [
+            (
+                "clipboard.list",
+                "clipboard.list",
+                "read_only",
                 RUN_READONLY,
-                json!({ "command": command, "args": { "entry": "1" } }),
+            ),
+            ("audio_set", "audio.set", "idempotent", RUN_CHANGE),
+            ("settings.set", "settings.set", "idempotent", RUN_CHANGE),
+            ("awake.set", "awake.set", "changes", RUN_CHANGE),
+            ("timer_start", "timer.start", "changes", RUN_CHANGE),
+            (
+                "clipboard.delete",
+                "clipboard.delete",
+                "destructive",
+                RUN_ACTION,
+            ),
+            (
+                "processes_stop",
+                "processes.stop",
+                "destructive",
+                RUN_ACTION,
+            ),
+        ];
+        let rank = |tool: &str| {
+            [RUN_READONLY, RUN_CHANGE, RUN_ACTION]
+                .iter()
+                .position(|t| *t == tool)
+        };
+        let specs = tool_specs(&stop_switch(true));
+        for (called, name, class, narrowest) in cases {
+            let spec = specs.iter().find(|spec| spec.name == name).unwrap();
+            assert_eq!(spec.effect.as_str(), class, "{name}");
+            assert_eq!(run_tool_for(spec.effect), narrowest, "{name}");
+            for tool in [RUN_READONLY, RUN_CHANGE, RUN_ACTION] {
+                let backend = FakeBackend::answering(name, Ok(json!({ "done": true })));
+                let params =
+                    json!({ "name": tool, "arguments": { "command": called, "args": {} } });
+                let result = ask_compact(request(json!(1), "tools/call", params), &specs, &backend)
+                    ["result"]
+                    .clone();
+                if rank(tool) >= rank(narrowest) {
+                    assert_eq!(result["isError"], false, "{tool} {called}: {result}");
+                    assert_eq!(
+                        *backend.ran.borrow(),
+                        [Command::new(name, json!({}))],
+                        "{tool} {called}"
+                    );
+                } else {
+                    assert_eq!(result["isError"], true, "{tool} {called}");
+                    assert_eq!(
+                        text_of(&result),
+                        format!("`{name}` has effect {class}; run it with {narrowest}."),
+                        "{tool} {called}"
+                    );
+                    assert!(
+                        backend.ran.borrow().is_empty(),
+                        "{tool} {called}: nothing sent"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_run_tool_says_no_command_for_an_unknown_name_and_sends_nothing() {
+        for tool in [RUN_READONLY, RUN_CHANGE, RUN_ACTION] {
+            for called in ["clipboard.nope", "clipboard_nope"] {
+                let backend = FakeBackend::default();
+                let result = compact(tool, json!({ "command": called }), &backend);
+                assert_eq!(result["isError"], true, "{tool} {called}");
+                let text = text_of(&result);
+                assert!(
+                    text.starts_with(&format!("No command `{called}`.")),
+                    "{text}"
+                );
+                assert!(text.contains("clipboard.list, clipboard.get"), "{text}");
+                assert!(backend.ran.borrow().is_empty(), "{tool} {called}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_refusal_is_the_same_through_every_tool_that_sends_the_command() {
+        // The app guards (agent allowed, privacy switches, clipboard reads): the tool choice
+        // must not change what is sent nor what comes back.
+        let refusal = agent_error(
+            "failed",
+            "Refused: agents may not change privacy settings. Ask the user to allow it in Settings",
+        );
+        let args = json!({ "key": "clipboard.reveal_passwords", "value": true });
+        let label = AgentLabel::new("claude_desktop");
+        let sent = |backend: &FakeBackend| -> Vec<toolcrab_ipc::Request> {
+            backend
+                .ran
+                .borrow()
+                .iter()
+                .map(|command| agent_request(command.clone(), label.as_ref()))
+                .collect()
+        };
+        let full = FakeBackend::answering("settings.set", Err(refusal.clone()));
+        let by_own_tool = call_tool("settings_set", args.clone(), &full);
+        assert_eq!(text_of(&by_own_tool), refusal);
+        assert_eq!(full.ran.borrow().len(), 1);
+        for tool in [RUN_CHANGE, RUN_ACTION] {
+            let backend = FakeBackend::answering("settings.set", Err(refusal.clone()));
+            let result = compact(
+                tool,
+                json!({ "command": "settings.set", "args": args }),
                 &backend,
             );
-            assert_eq!(result["isError"], true, "{command}");
-            assert!(text_of(&result).contains(RUN_ACTION), "{command}");
-            assert!(backend.ran.borrow().is_empty(), "{command}");
+            assert_eq!(result, by_own_tool, "{tool}");
+            assert_eq!(sent(&backend), sent(&full), "{tool}");
         }
     }
 

@@ -20,10 +20,12 @@ use toolcrab_ui::settings_page::{setting_description, setting_label, setting_res
 use toolcrab_ui::{Lucide, t};
 
 use super::agent_rows::{self, Action, AgentState, Answer};
+use crate::agents::connect::Status;
 use crate::agents::detect::{self, Detection};
 use crate::agents::once;
 use crate::agents::permission::{self, UNNAMED};
-use crate::agents::{AGENTS, Os, RealSystem, connect};
+use crate::agents::status_bridge::{self, Bridge};
+use crate::agents::{AGENTS, AgentId, Os, RealSystem, connect};
 use crate::settings;
 use toolcrab_core::setting::AgentPermission;
 
@@ -69,6 +71,68 @@ impl AgentsModel {
         }
     }
 
+    /// The app's model when it was made.
+    pub(crate) fn existing(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<AgentsUi>().map(|ui| ui.0.clone())
+    }
+
+    /// What is known of each agent, in `AGENTS` order.
+    pub(crate) fn agents(&self) -> &[AgentState] {
+        &self.agents
+    }
+
+    /// Starts the first check unless one was started (by the Agents page or the Agents tab);
+    /// after it, reads again whether Claude Desktop still has to be restarted.
+    pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
+        if self.started {
+            self.recheck_restart(cx);
+        } else {
+            self.refresh(cx);
+        }
+    }
+
+    /// Reads Claude Desktop's processes again while it is connected, as the user may have
+    /// started, quit or restarted it since. For the page or tab being shown.
+    pub(crate) fn recheck_restart(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.agents.iter().position(|state| {
+            state.id == AgentId::ClaudeDesktop
+                && matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
+                && state.working.is_none()
+        }) else {
+            return;
+        };
+        let program = self.agents[index].server_program(&cli()).map(PathBuf::from);
+        cx.spawn(async move |model, cx| {
+            let seen = cx
+                .background_executor()
+                .spawn(async move {
+                    connect::desktop_seen(Os::CURRENT, &RealSystem, program.as_deref())
+                })
+                .await;
+            let _ = model.update(cx, |model, cx| {
+                model.agents[index].seen = seen;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Notes an MCP call of agent `id` now; while Claude Desktop's row asks for a restart, its
+    /// processes are read again, as the call may come from a server it just started.
+    pub(crate) fn heard(&mut self, id: AgentId, cx: &mut Context<Self>) {
+        let Some(state) = self.agents.iter_mut().find(|state| state.id == id) else {
+            return;
+        };
+        let before = state.asks_restart();
+        state.heard = Some(SystemTime::now());
+        if state.asks_restart() != before {
+            cx.notify();
+        }
+        if state.asks_restart() {
+            self.recheck_restart(cx);
+        }
+    }
+
     /// Whether Refresh may start: nothing is being checked or changed.
     fn idle(&self) -> bool {
         !self.agents.iter().any(AgentState::busy)
@@ -77,6 +141,7 @@ impl AgentsModel {
     /// Detects every agent, then reads each installed one's status independently.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.started = true;
+        crate::agent_hub::recheck_bridge(cx);
         for state in &mut self.agents {
             *state = AgentState::new(state.id);
         }
@@ -108,12 +173,22 @@ impl AgentsModel {
         self.agents[index].status = None;
         cx.notify();
         cx.spawn(async move |model, cx| {
-            let status = cx
+            let (status, seen) = cx
                 .background_executor()
-                .spawn(async move { connect::status(Os::CURRENT, &RealSystem, &detection, &cli()) })
+                .spawn(async move {
+                    let cli = cli();
+                    let status = connect::status(Os::CURRENT, &RealSystem, &detection, &cli);
+                    let program = (!matches!(status, Ok(Status::Stale))).then_some(cli.as_path());
+                    let seen = (detection.id == AgentId::ClaudeDesktop)
+                        .then(|| connect::desktop_seen(Os::CURRENT, &RealSystem, program))
+                        .flatten();
+                    (status, seen)
+                })
                 .await;
             let _ = model.update(cx, |model, cx| {
-                model.agents[index].status = Some(status);
+                let state = &mut model.agents[index];
+                state.status = Some(status);
+                state.seen = seen;
                 cx.notify();
             });
         })
@@ -122,7 +197,7 @@ impl AgentsModel {
 
     /// Runs `action` on agent `index` in the background, then reads its status again; ignored
     /// while that agent is busy.
-    fn run(&mut self, index: usize, action: Action, cx: &mut Context<Self>) {
+    pub(crate) fn run(&mut self, index: usize, action: Action, cx: &mut Context<Self>) {
         let state = &mut self.agents[index];
         let Some(detection) = state.detection.clone().filter(|_| !state.busy()) else {
             return;
@@ -146,9 +221,14 @@ impl AgentsModel {
                 if let Some(record) = agent_rows::after_run(action, done.is_ok(), press, now) {
                     permission::store(key, record, cx);
                 }
+                if model.agents[index].id == AgentId::ClaudeCode {
+                    let connected = action == Action::Connect && done.is_ok();
+                    crate::agent_hub::after_claude_connect(connected, cx);
+                }
                 let state = &mut model.agents[index];
                 state.working = None;
                 state.outcome = Some(done.map(|()| action));
+                state.ended = Some(SystemTime::now());
                 model.check(index, cx);
             });
         })
@@ -162,7 +242,17 @@ fn operate(action: Action, detection: &Detection) -> Result<(), connect::Error> 
         Action::Connect | Action::Update => {
             connect::connect(Os::CURRENT, &RealSystem, detection, &cli())
         }
-        Action::Disconnect => connect::disconnect(Os::CURRENT, &RealSystem, detection, &cli()),
+        Action::Disconnect => {
+            connect::disconnect(Os::CURRENT, &RealSystem, detection, &cli())?;
+            if detection.id == AgentId::ClaudeCode
+                && let Ok(dirs) = toolcrab_platform::app_dirs()
+            {
+                // Best effort: the agent is already disconnected; the tab shows what is left.
+                let saved = dirs.data.join(status_bridge::SAVED_FILE);
+                let _ = status_bridge::remove(Os::CURRENT, &RealSystem, &saved);
+            }
+            Ok(())
+        }
     }
 }
 
@@ -348,11 +438,17 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                 })
         });
         group = group.item(SettingItem::new(agent.id.agent().name, field).description(description));
+        if agent.id == AgentId::ClaudeCode {
+            group = bridge_item(group, cx);
+        }
         group = permission_items(group, agent.id.as_str(), None, cx);
         if let Some(preview) = row.preview.filter(|_| open) {
             let id = SharedString::from(format!("agent-copy-{index}"));
             let text = SharedString::from(preview.text);
             let place = preview.place;
+            let with_bridge = crate::agent_hub::bridge_with_connect(cx);
+            let bridge = agent_rows::connect_bridge(agent, Os::CURRENT, cli_path(), with_bridge)
+                .map(SharedString::from);
             group = group.item(SettingItem::render(move |_, _, cx| {
                 v_flex()
                     .w_full()
@@ -362,6 +458,14 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                         this.child(div().text_xs().child(place))
                     })
                     .child(copy_block(id.clone(), text.clone(), cx))
+                    .when_some(bridge.clone(), |this, bridge| {
+                        this.child(div().text_xs().child(t!("agent_hub.claude.preview_place")))
+                            .child(copy_block(
+                                SharedString::from(format!("agent-copy-bridge-{index}")),
+                                bridge,
+                                cx,
+                            ))
+                    })
             }));
         }
     }
@@ -375,12 +479,9 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
     let refresh = model.clone();
     group.footer(move |_, cx| {
         if !started {
-            refresh.update(cx, |model, cx| {
-                if !model.started {
-                    model.refresh(cx);
-                }
-            });
+            refresh.update(cx, |model, cx| model.start(cx));
         }
+        crate::agent_hub::live::link(cx).update(cx, |link, cx| link.start(cx));
         let refresh = refresh.clone();
         h_flex().justify_end().child(
             Button::new("agents-refresh")
@@ -396,6 +497,47 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                 }),
         )
     })
+}
+
+/// Under Claude Code's row while its usage bridge is installed (also in part or with an old
+/// path): what it does, Update when needed, and Remove.
+fn bridge_item(group: SettingGroup, cx: &App) -> SettingGroup {
+    let Some(link) = crate::agent_hub::live::existing_link(cx) else {
+        return group;
+    };
+    let state = link.read(cx);
+    let bridge = match &state.found {
+        Some(Ok(found)) if found.bridge != Bridge::Off => found.bridge,
+        _ => return group,
+    };
+    let busy = state.working;
+    let description = match &state.error {
+        Some(error) => format!("{}\n{error}", t!("settings.agents.bridge.description")),
+        None => t!("settings.agents.bridge.description"),
+    };
+    let field = SettingField::render(move |_, _, _| {
+        let (update, remove) = (link.clone(), link.clone());
+        h_flex()
+            .gap_2()
+            .when(bridge == Bridge::Stale, |this| {
+                this.child(
+                    Button::new("agents-bridge-update")
+                        .label(action_label(Action::Update))
+                        .small()
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| update.update(cx, |link, cx| link.run(true, cx))),
+                )
+            })
+            .child(
+                Button::new("agents-bridge-remove")
+                    .label(t!("agent_hub.claude.remove"))
+                    .small()
+                    .loading(busy)
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| remove.update(cx, |link, cx| link.run(false, cx))),
+            )
+    });
+    group.item(SettingItem::new(t!("settings.agents.bridge.title"), field).description(description))
 }
 
 /// The permission of agent `key` under its row (`agent_rows::permission_row`). `shared` is the
@@ -468,7 +610,7 @@ fn answer_label(answer: Answer) -> String {
     }
 }
 
-fn action_label(action: Action) -> String {
+pub(crate) fn action_label(action: Action) -> String {
     match action {
         Action::Connect => t!("settings.agents.connect.connect"),
         Action::Update => t!("settings.agents.connect.update"),
@@ -477,7 +619,7 @@ fn action_label(action: Action) -> String {
 }
 
 /// Read-only monospace `text` that wraps inside the page, and a copy button.
-pub(super) fn copy_block(
+pub(crate) fn copy_block(
     id: SharedString,
     text: SharedString,
     cx: &App,
@@ -567,7 +709,7 @@ pub(super) fn agent_switch_on(spec: &SettingSpec, settings: &toolcrab_core::Sett
 /// The `toolcrab` program, which is also the CLI and the MCP server (in a bundle
 /// `Toolcrab.app/Contents/MacOS/toolcrab`, on Linux the AppImage it runs from), by the path
 /// that starts it again (`lasting_program`); `toolcrab` (found through `PATH`) when unknown.
-pub(super) fn cli_path() -> &'static str {
+pub(crate) fn cli_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
         toolcrab_platform::lasting_program()

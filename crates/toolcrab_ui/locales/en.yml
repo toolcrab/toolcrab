@@ -45,6 +45,9 @@ ui:
 # Looked up by feature id on the Modules page; the English must equal the feature's own name
 # and description, which the commands print.
 features:
+  agent_hub:
+    name: "Agents"
+    description: "Connects your AI agents to Toolcrab and shows what each one did."
   audio:
     name: Per-app audio
     description: Shows which apps play sound and changes their volume.
@@ -687,7 +690,7 @@ settings:
     intro: AI agents (Claude Code, Claude Desktop, other MCP clients) can read and control Toolcrab through its MCP server. Everything an agent changes shows on the island and in `toolcrab agents log`.
     connect:
       title: "Connect agents"
-      description: "Toolcrab registers its MCP server in each agent as “toolcrab”, with this app as the command. Checking only reads; Connect and Disconnect change only Toolcrab’s entry."
+      description: "Toolcrab registers its MCP server in each agent as “toolcrab”, with this app as the command. Checking only reads; Connect and Disconnect change only Toolcrab’s entries in the agent’s config. For Claude Code that includes the status line and session hooks for usage."
       refresh: "Refresh"
       checking: "Checking…"
       not_installed: "Not installed"
@@ -723,8 +726,13 @@ settings:
         top_not_object: "The top level of %{path} is not an object; fix it or connect by hand."
         not_object: "In %{path}, %{key} is not an object; fix it or connect by hand."
         duplicate: "In %{path}, %{key} appears more than once; remove the extra one or connect by hand."
+        not_array: "In %{path}, %{key} is not a list; fix it or connect by hand."
         unsafe: "Toolcrab could not plan a safe edit of %{path}; nothing was changed. Connect by hand."
         changed: "%{path} changed while Toolcrab was editing it; nothing was written, try again."
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Claude Code usage and sessions"
+      description: "Claude Code's status line and session hooks report to the Agents tab. Remove takes them out and puts your own status line back."
     permission:
       unnamed: "Unnamed agents"
       unnamed_description: "Agents connected without a name Toolcrab knows (set up by hand, or by an older Toolcrab) share this permission."
@@ -754,6 +762,60 @@ settings:
     recent: Recent agent changes
     recent_description: "All of them: `toolcrab agents log`."
     copy: Copy
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Agents"
+  intro: "Connect your AI agent, and it can use Toolcrab: the clipboard history, sound, timers and more."
+  # The island's one line in place of the intro.
+  intro_short: "Connect an AI agent so it can use Toolcrab."
+  checking: "Looking for agents…"
+  none_installed: "No supported agent was found on this computer."
+  # Under an agent that is not installed, beside its disabled Connect.
+  not_found: "%{name} was not found on this computer."
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Works in the Codex CLI and the Codex IDE extension; the ChatGPT app's chat does not load local MCP servers."
+  clipboard_reads:
+    on: "May read the clipboard history"
+    off: "May not read the clipboard history"
+  no_calls: "No calls yet"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "An agent is waiting for your answer."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Answer"
+  show_more: "Show more"
+  show_less: "Show less"
+  open_window: "Open in window"
+  settings: "Settings"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "See Claude Code's usage limits and running sessions here."
+    install: "Show usage and sessions"
+    preview_place: "Added to Claude Code's settings.json:"
+    keeps_own: "Your own status line stays: Toolcrab runs it and shows its text."
+    waiting: "Waiting for Claude Code: usage shows after its next reply."
+    five_hours: "5 hours"
+    week: "Week"
+    resets_in: "resets in %{time}"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "resets %{day} %{time}"
+    weekday:
+      sun: "Sun"
+      mon: "Mon"
+      tue: "Tue"
+      wed: "Wed"
+      thu: "Thu"
+      fri: "Fri"
+      sat: "Sat"
+    # A session whose project folder is unknown.
+    session: "Session"
+    context: "context %{percent}%"
+    subagents:
+      one: "%{count} subagent"
+      other: "%{count} subagents"
+    remove: "Remove"
 
 # The agent log on the Agents page and its island notice; the agents.log command keeps its
 # own English text.

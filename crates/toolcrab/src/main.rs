@@ -7,11 +7,13 @@
 
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+mod agent_hub;
 mod agent_log;
 mod agents;
 mod app_log;
 mod attention;
 mod capture;
+mod claude_bridge;
 mod cli;
 mod crash;
 mod doctor;
@@ -67,6 +69,10 @@ pub fn app_runs() -> bool {
 fn main() {
     crash::install_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before any log or GUI set-up: Claude Code runs these on every status line and hook.
+    if let Some(arg) = args.first().filter(|arg| claude_bridge::handles(arg)) {
+        std::process::exit(claude_bridge::run(arg));
+    }
     if args.first().is_some_and(|arg| arg == "mcp") {
         app_log::init_file();
         app_log::log_start(true);

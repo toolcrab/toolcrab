@@ -262,7 +262,17 @@ impl Registry {
         entry
             .feature
             .handle(command)
-            .map_err(|error| CommandError::new(Failed, format!("{error:#}")))
+            .map_err(|error| CommandError::new(error_code(&error), format!("{error:#}")))
+    }
+}
+
+/// `Internal` for a feature error caused by an IO error (a file or system call failed), else
+/// `Failed`.
+fn error_code(error: &anyhow::Error) -> ErrorCode {
+    if error.chain().any(|cause| cause.is::<std::io::Error>()) {
+        ErrorCode::Internal
+    } else {
+        ErrorCode::Failed
     }
 }
 
@@ -338,6 +348,7 @@ mod tests {
                     rules: Default::default(),
                 },
                 CommandSpec::without_params(&format!("{}.fail", self.id), "Fail", Effect::Changes),
+                CommandSpec::without_params(&format!("{}.io", self.id), "IO", Effect::Changes),
             ]
         }
 
@@ -347,6 +358,10 @@ mod tests {
                 .push(format!("{}:handle", command.name));
             if command.name.ends_with(".fail") {
                 anyhow::bail!("it failed");
+            }
+            if command.name.ends_with(".io") {
+                let cause = std::io::Error::other("disk gone");
+                return Err(anyhow::Error::new(cause).context("cannot write"));
             }
             Ok(command.args["text"].clone())
         }
@@ -701,12 +716,14 @@ mod tests {
         registry.sync(&|id| id == "b");
         assert_eq!(
             names(&registry.commands()),
-            ["commands", "b.echo", "b.fail"]
+            ["commands", "b.echo", "b.fail", "b.io"]
         );
         registry.sync(&|_| true);
         assert_eq!(
             names(&registry.commands()),
-            ["commands", "a.echo", "a.fail", "b.echo", "b.fail"]
+            [
+                "commands", "a.echo", "a.fail", "a.io", "b.echo", "b.fail", "b.io"
+            ]
         );
     }
 
@@ -813,6 +830,17 @@ mod tests {
         registry.sync(&|_| true);
         let (code, message) = code(registry.dispatch(Command::new("a.fail", json!({}))));
         assert_eq!((code, message.as_str()), (ErrorCode::Failed, "it failed"));
+    }
+
+    #[test]
+    fn feature_error_from_an_io_error_is_internal() {
+        let (mut registry, _, _) = registry(&["a"]);
+        registry.sync(&|_| true);
+        let (code, message) = code(registry.dispatch(Command::new("a.io", json!({}))));
+        assert_eq!(
+            (code, message.as_str()),
+            (ErrorCode::Internal, "cannot write: disk gone")
+        );
     }
 
     #[test]

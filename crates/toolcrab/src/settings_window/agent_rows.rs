@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use toolcrab_clipboard::service::Entry;
 use toolcrab_clipboard::ui::apps_logic::kind_label;
@@ -17,10 +17,13 @@ use toolcrab_ui::settings_page::setting_label;
 use toolcrab_ui::{i18n, key, t};
 
 use crate::agents::config_file::{self, FileError};
-use crate::agents::connect::{self, Error, Problem, Reason, RunError, Status};
+use crate::agents::connect::{
+    self, Error, Problem, Reason, RunError, Running, Seen, Server, Status,
+};
 use crate::agents::detect::Detection;
 use crate::agents::once::{Request, Rule};
 use crate::agents::permission;
+use crate::agents::status_bridge;
 use crate::agents::{AgentId, Os, Route};
 
 /// What a row's button asks for.
@@ -44,6 +47,14 @@ pub struct AgentState {
     pub working: Option<Action>,
     /// How the last operation ended, until the next one or a refresh.
     pub outcome: Option<Result<Action, Error>>,
+    /// When the last operation ended: a Connect or Update had written the entry by then.
+    pub ended: Option<SystemTime>,
+    /// Whether Claude Desktop and its Toolcrab server run, read with its status, when the page
+    /// or tab is shown and when it calls; `None` for the other agents, before the first read and
+    /// when the process list cannot be read.
+    pub seen: Option<Seen>,
+    /// The newest MCP call of this agent in this run.
+    pub heard: Option<SystemTime>,
 }
 
 impl AgentState {
@@ -55,6 +66,9 @@ impl AgentState {
             status: None,
             working: None,
             outcome: None,
+            ended: None,
+            seen: None,
+            heard: None,
         }
     }
 
@@ -65,11 +79,55 @@ impl AgentState {
             .is_some_and(|detection| detection.installed)
     }
 
+    /// Whether the row asks to restart the agent to load its entry (only Claude Desktop, which
+    /// reads its config file at start), per `needs_restart`.
+    pub fn asks_restart(&self) -> bool {
+        self.id.agent().route == Route::ConfigMerge
+            && matches!(self.status, Some(Ok(Status::Connected | Status::Stale)))
+            && needs_restart(self.seen, self.written(), self.heard)
+    }
+
+    /// When this run's last Connect or Update wrote the entry.
+    fn written(&self) -> Option<SystemTime> {
+        self.ended
+            .filter(|_| matches!(self.outcome, Some(Ok(Action::Connect | Action::Update))))
+    }
+
+    /// The program whose server loads the entry: Toolcrab's own `cli` for a current entry,
+    /// any for one with an old path.
+    pub fn server_program<'a>(&self, cli: &'a Path) -> Option<&'a Path> {
+        (self.status != Some(Ok(Status::Stale))).then_some(cli)
+    }
+
     /// Detection, a status check or an operation is running for it.
     pub fn busy(&self) -> bool {
         self.detection.is_none()
             || self.working.is_some()
             || (self.installed() && self.status.is_none())
+    }
+}
+
+/// Whether Claude Desktop, as its processes were `seen`, has still to be restarted to load its
+/// entry: not when it does not run (it loads the entry at start) or its Toolcrab server runs;
+/// when it runs without one. When the server's arguments could not be read, when it started
+/// before this run's Connect or Update wrote the entry (at `written`). Without a process list
+/// only after this run's write and until a call since (`heard`, the newest call).
+pub fn needs_restart(
+    seen: Option<Seen>,
+    written: Option<SystemTime>,
+    heard: Option<SystemTime>,
+) -> bool {
+    let unheard = written.is_some_and(|written| !heard.is_some_and(|heard| heard > written));
+    let Some(seen) = seen else {
+        return unheard;
+    };
+    match (seen.app, seen.server) {
+        (Running::No, _) | (_, Server::Found) => false,
+        (_, Server::Missing) => true,
+        (Running::Since(start), Server::Unreadable) => {
+            written.is_some_and(|written| start <= written)
+        }
+        (Running::Unknown, Server::Unreadable) => unheard,
     }
 }
 
@@ -318,15 +376,10 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
     row.preview = Some(preview(detection, os, cli, stale));
     row.note = match &state.outcome {
         Some(Err(error)) => Some(error_text(error)),
-        Some(Ok(Action::Connect | Action::Update))
-            if state.id.agent().route == Route::ConfigMerge
-                && state.status == Some(Ok(Status::Connected)) =>
-        {
-            Some(t!(
-                "settings.agents.connect.restart",
-                name = state.id.agent().name
-            ))
-        }
+        _ if state.working.is_none() && state.asks_restart() => Some(t!(
+            "settings.agents.connect.restart",
+            name = state.id.agent().name
+        )),
         _ => None,
     };
     if let Some(action) = state.working {
@@ -360,6 +413,16 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
     row.status = status;
     row.button = action.map(|action| (action, true));
     row
+}
+
+/// What Connect also adds to Claude Code's `settings.json` for its usage (the status line and
+/// hooks, `status_bridge::preview`): for Claude Code while it offers Connect and Connect
+/// installs the bridge (`with_bridge`), else `None`.
+pub fn connect_bridge(state: &AgentState, os: Os, cli: &str, with_bridge: bool) -> Option<String> {
+    (with_bridge
+        && state.id == AgentId::ClaudeCode
+        && state.status == Some(Ok(Status::NotConnected)))
+    .then(|| status_bridge::preview(os, cli))
 }
 
 /// What Connect does for the detected agent: the CLI's command line, or Claude Desktop's entry.
@@ -553,6 +616,11 @@ pub fn file_text(error: &FileError) -> String {
             path = path.display(),
             key = key
         ),
+        FileError::NotArray { path, key } => t!(
+            "settings.agents.connect.file.not_array",
+            path = path.display(),
+            key = key
+        ),
         FileError::Duplicate { path, key } => t!(
             "settings.agents.connect.file.duplicate",
             path = path.display(),
@@ -572,5 +640,204 @@ pub fn file_text(error: &FileError) -> String {
             path = path.display(),
             reason = reason
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+
+    /// Seconds after an arbitrary start.
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_800_000_000 + seconds)
+    }
+
+    /// The entry was written at 100 s.
+    const WRITTEN: u64 = 100;
+
+    fn seen(app: Running, server: Server) -> Option<Seen> {
+        Some(Seen { app, server })
+    }
+
+    fn since(seconds: u64) -> Running {
+        Running::Since(at(seconds))
+    }
+
+    /// Every way the write and the calls may have gone: none in this run, before and after.
+    fn histories() -> Vec<(Option<SystemTime>, Option<SystemTime>)> {
+        let written = [None, Some(at(WRITTEN))];
+        let heard = [None, Some(at(WRITTEN - 1)), Some(at(WRITTEN + 1))];
+        written
+            .into_iter()
+            .flat_map(|written| heard.map(|heard| (written, heard)))
+            .collect()
+    }
+
+    #[test]
+    fn without_claude_desktop_nothing_asks_for_a_restart() {
+        for server in [Server::Found, Server::Missing, Server::Unreadable] {
+            for (written, heard) in histories() {
+                assert!(!needs_restart(seen(Running::No, server), written, heard));
+            }
+        }
+    }
+
+    #[test]
+    fn its_server_running_settles_it_whatever_else_is_known() {
+        for app in [since(WRITTEN - 60), since(WRITTEN + 60), Running::Unknown] {
+            for (written, heard) in histories() {
+                assert!(!needs_restart(seen(app, Server::Found), written, heard));
+            }
+        }
+    }
+
+    #[test]
+    fn claude_desktop_without_its_server_asks_also_after_toolcrab_restarted() {
+        for app in [since(WRITTEN - 60), since(WRITTEN + 60), Running::Unknown] {
+            for (written, heard) in histories() {
+                assert!(
+                    needs_restart(seen(app, Server::Missing), written, heard),
+                    "{app:?} {written:?} {heard:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unreadable_arguments_fall_back_to_the_start_time() {
+        let written = Some(at(WRITTEN));
+        let unreadable = |app| seen(app, Server::Unreadable);
+        assert!(needs_restart(unreadable(since(WRITTEN - 1)), written, None));
+        assert!(
+            needs_restart(unreadable(since(WRITTEN)), written, None),
+            "same instant"
+        );
+        assert!(!needs_restart(
+            unreadable(since(WRITTEN + 1)),
+            written,
+            None
+        ));
+        assert!(
+            !needs_restart(unreadable(since(0)), None, None),
+            "no write in this run: nothing to compare"
+        );
+        assert!(needs_restart(unreadable(Running::Unknown), written, None));
+        assert!(!needs_restart(
+            unreadable(Running::Unknown),
+            written,
+            Some(at(WRITTEN + 1))
+        ));
+    }
+
+    #[test]
+    fn without_a_process_list_only_this_run_s_write_asks_until_a_call() {
+        assert!(!needs_restart(None, None, None), "no Connect in this run");
+        assert!(!needs_restart(None, None, Some(at(1))));
+        let written = Some(at(WRITTEN));
+        assert!(needs_restart(None, written, None));
+        assert!(
+            needs_restart(None, written, Some(at(WRITTEN - 1))),
+            "a call before"
+        );
+        assert!(
+            needs_restart(None, written, Some(at(WRITTEN))),
+            "the same instant"
+        );
+        assert!(!needs_restart(None, written, Some(at(WRITTEN + 1))));
+    }
+
+    /// Claude Desktop with `status`, its processes `seen`, nothing done in this run.
+    fn desktop(status: Status, seen: Option<Seen>) -> AgentState {
+        AgentState {
+            detection: Some(Detection {
+                id: AgentId::ClaudeDesktop,
+                installed: true,
+                program: None,
+                config: Some("/home/u/claude_desktop_config.json".into()),
+                chatgpt_app: false,
+            }),
+            status: Some(Ok(status)),
+            seen,
+            ..AgentState::new(AgentId::ClaudeDesktop)
+        }
+    }
+
+    fn note(state: &AgentState) -> Option<String> {
+        row(state, Os::Mac, "/bin/toolcrab").note
+    }
+
+    #[test]
+    fn the_row_asks_for_a_restart_from_the_processes_alone() {
+        let restart = Some("Restart Claude Desktop to load it.".to_string());
+        let missing = seen(since(1), Server::Missing);
+        let found = seen(since(1), Server::Found);
+        for status in [Status::Connected, Status::Stale] {
+            assert_eq!(
+                note(&desktop(status.clone(), missing)),
+                restart,
+                "{status:?}"
+            );
+            assert_eq!(note(&desktop(status.clone(), found)), None, "{status:?}");
+            assert_eq!(note(&desktop(status.clone(), None)), None, "{status:?}");
+        }
+        assert_eq!(note(&desktop(Status::NotConnected, missing)), None);
+
+        let mut connected = desktop(Status::Connected, None);
+        connected.outcome = Some(Ok(Action::Connect));
+        connected.ended = Some(at(WRITTEN));
+        assert_eq!(note(&connected), restart, "no list after a Connect");
+        connected.heard = Some(at(WRITTEN + 5));
+        assert_eq!(note(&connected), None, "it called since");
+        connected.outcome = Some(Ok(Action::Disconnect));
+        connected.heard = None;
+        assert_eq!(note(&connected), None, "a Disconnect wrote no entry");
+
+        let mut failed = desktop(Status::Connected, missing);
+        failed.outcome = Some(Err(Error::CliUnknown));
+        assert_eq!(
+            note(&failed),
+            Some("Connecting needs the installed app.".into())
+        );
+        let mut working = desktop(Status::Connected, missing);
+        working.working = Some(Action::Disconnect);
+        assert_eq!(note(&working), None, "not while it changes");
+
+        let mut code = desktop(Status::Connected, missing);
+        code.id = AgentId::ClaudeCode;
+        assert!(!code.asks_restart(), "an agent with a CLI loads it itself");
+    }
+
+    #[test]
+    fn a_stale_entry_is_loaded_by_any_toolcrab_server() {
+        let cli = Path::new("/bin/toolcrab");
+        assert_eq!(
+            desktop(Status::Connected, None).server_program(cli),
+            Some(cli)
+        );
+        assert_eq!(desktop(Status::Stale, None).server_program(cli), None);
+        assert_eq!(
+            desktop(Status::NotConnected, None).server_program(cli),
+            Some(cli)
+        );
+    }
+
+    #[test]
+    fn an_agent_not_installed_shows_its_status_word() {
+        let mut state = AgentState::new(AgentId::Codex);
+        state.detection = Some(Detection {
+            id: AgentId::Codex,
+            installed: false,
+            program: None,
+            config: None,
+            chatgpt_app: false,
+        });
+        let shown = row(&state, Os::Mac, "/bin/toolcrab");
+        assert_eq!(shown.status, "Not installed");
+        assert_eq!(
+            (shown.button, shown.note, shown.preview),
+            (None, None, None)
+        );
     }
 }

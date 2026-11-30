@@ -1,0 +1,183 @@
+//! The app's side of the Claude Code bridge: whether it is in Claude Code's settings (read,
+//! installed and removed in the background: `ClaudeLink`) and the status it reports
+//! (`ClaudeLive`, in memory only, expired on a timer). Two entities, so a report redraws only
+//! what shows it.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{App, AppContext, Context, Entity, Global};
+
+use super::claude::{Event, Live};
+use crate::agent_log::unix_now;
+use crate::agents::config_file::FileError;
+use crate::agents::status_bridge::{self, Found, SAVED_FILE};
+use crate::agents::{Os, RealSystem};
+use crate::settings_window::agent_rows::file_text;
+use crate::settings_window::agents_page::cli_path;
+
+/// How often the live status drops what expired and redraws its "resets in".
+const TICK: Duration = Duration::from_secs(30);
+
+/// Whether the bridge is installed, and the operation on it.
+#[derive(Default)]
+pub(crate) struct ClaudeLink {
+    /// The last read: `None` before the first one finished.
+    pub found: Option<Result<Found, String>>,
+    /// An install or removal runs.
+    pub working: bool,
+    /// The last install's or removal's error.
+    pub error: Option<String>,
+    /// "Show what will change" is open.
+    pub preview_open: bool,
+    started: bool,
+}
+
+/// The status the bridge reported.
+#[derive(Default)]
+pub(crate) struct ClaudeLive {
+    pub live: Live,
+    ticking: bool,
+}
+
+struct Shared {
+    link: Entity<ClaudeLink>,
+    live: Entity<ClaudeLive>,
+}
+
+impl Global for Shared {}
+
+fn shared(cx: &mut App) -> &Shared {
+    if cx.try_global::<Shared>().is_none() {
+        let link = cx.new(|_| ClaudeLink::default());
+        let live = cx.new(|_| ClaudeLive::default());
+        cx.set_global(Shared { link, live });
+    }
+    cx.global::<Shared>()
+}
+
+/// The app's bridge state, made on first use.
+pub(crate) fn link(cx: &mut App) -> Entity<ClaudeLink> {
+    shared(cx).link.clone()
+}
+
+/// The bridge state when it was made.
+pub(crate) fn existing_link(cx: &App) -> Option<Entity<ClaudeLink>> {
+    cx.try_global::<Shared>().map(|shared| shared.link.clone())
+}
+
+/// The app's live status, made on first use.
+pub(crate) fn live(cx: &mut App) -> Entity<ClaudeLive> {
+    shared(cx).live.clone()
+}
+
+/// The live status when it was made.
+pub(crate) fn existing_live(cx: &App) -> Option<Entity<ClaudeLive>> {
+    cx.try_global::<Shared>().map(|shared| shared.live.clone())
+}
+
+/// Where the user's own status line is kept while the bridge is on.
+fn saved_path() -> Result<PathBuf, FileError> {
+    toolcrab_platform::app_dirs()
+        .map(|dirs| dirs.data.join(SAVED_FILE))
+        .map_err(|_| FileError::NoPath)
+}
+
+impl ClaudeLink {
+    /// Reads the settings unless that was started.
+    pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
+        if !self.started {
+            self.check(cx);
+        }
+    }
+
+    /// Reads the settings again for a tab just shown, unless an install or removal runs (it
+    /// reads them when done).
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.working {
+            self.check(cx);
+        }
+    }
+
+    /// Reads whether the bridge is installed, in the background.
+    pub(crate) fn check(&mut self, cx: &mut Context<Self>) {
+        self.started = true;
+        cx.spawn(async move |link, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async {
+                    status_bridge::check(Os::CURRENT, &RealSystem, cli_path())
+                        .map_err(|error| file_text(&error))
+                })
+                .await;
+            let _ = link.update(cx, |link, cx| {
+                link.found = Some(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Installs (`install`) or removes the bridge in the background, then reads it again;
+    /// ignored while one runs. Done, it remembers the choice (`store_usage_choice`).
+    pub(crate) fn run(&mut self, install: bool, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        self.working = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |link, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let saved = saved_path()?;
+                    if install {
+                        status_bridge::install(Os::CURRENT, &RealSystem, cli_path(), &saved)
+                    } else {
+                        status_bridge::remove(Os::CURRENT, &RealSystem, &saved)
+                    }
+                })
+                .await;
+            let _ = link.update(cx, |link, cx| {
+                link.working = false;
+                if done.is_ok() {
+                    super::store_usage_choice(install, cx);
+                }
+                link.error = done.err().map(|error| file_text(&error));
+                if install {
+                    link.preview_open = false;
+                }
+                link.check(cx);
+            });
+        })
+        .detach();
+    }
+}
+
+impl ClaudeLive {
+    /// Takes in a report and keeps the expiry timer running while anything is shown.
+    pub(crate) fn apply(&mut self, event: Event, cx: &mut Context<Self>) {
+        self.live.apply(event, unix_now());
+        cx.notify();
+        if self.ticking || self.live.is_empty() {
+            return;
+        }
+        self.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let more = this.update(cx, |this, cx| {
+                    this.live.expire(unix_now());
+                    cx.notify();
+                    this.ticking = !this.live.is_empty();
+                    this.ticking
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}

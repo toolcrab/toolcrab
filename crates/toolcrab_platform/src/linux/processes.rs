@@ -47,6 +47,10 @@ pub(crate) fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
     procfs::listening_ports(&proc(), pid)
 }
 
+pub(crate) fn process_args(pid: Pid) -> Option<Vec<String>> {
+    procfs::process_args(&proc(), pid)
+}
+
 pub(crate) fn working_dir(pid: Pid) -> Option<String> {
     procfs::working_dir(&proc(), pid)
 }
@@ -70,6 +74,8 @@ mod tests {
             .as_micros() as i64;
         assert!(ours.started_us > 0 && ours.started_us <= now_us + 1_000_000);
         assert!(working_dir(pid).is_some());
+        let args = process_args(pid).expect("own command line");
+        assert!(!args.is_empty() && !args[0].is_empty(), "{args:?}");
         assert!(
             listening_ports(pid)
                 .iter()

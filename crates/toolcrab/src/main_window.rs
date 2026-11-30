@@ -377,8 +377,15 @@ impl MainWindow {
         let mut subscriptions = vec![
             theme::follow_system(window),
             // The Accessibility state is read on every redraw; coming back from System Settings
-            // activates this window, which redraws it.
-            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
+            // activates this window, which redraws it. Coming back may also follow a restart of
+            // Claude Desktop that the Agents page and tab ask for.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.agents
+                        .update(cx, |agents, cx| agents.recheck_restart(cx));
+                }
+                cx.notify();
+            }),
             // Visibility decides `in_use`: the redraw pauses or resumes the tool.
             cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()),
             cx.observe_window_bounds(window, |this, window, _| {
@@ -399,6 +406,8 @@ impl MainWindow {
         subscriptions.extend(crate::attention::observe(cx));
         let agents = settings_window::AgentsModel::shared(cx);
         subscriptions.push(cx.observe(&agents, |_, _, cx| cx.notify()));
+        let bridge = crate::agent_hub::live::link(cx);
+        subscriptions.push(cx.observe(&bridge, |_, _, cx| cx.notify()));
         let mut view = Self {
             agents,
             nav,
@@ -522,8 +531,17 @@ impl MainWindow {
                     .active(Some(section.id) == shown)
                     .on_click(self.on_go(Request::Tools(Some(section.id)), cx));
                 let ui = cx.global::<UiRegistry>().get(section.id).cloned();
-                match ui.filter(|ui| ui.has_badge()) {
-                    Some(ui) => row.suffix(move |_, cx| updates_badge(ui.badge(cx))),
+                match ui {
+                    Some(ui) if ui.has_badge() => {
+                        row.suffix(move |_, cx| updates_badge(ui.badge(cx)))
+                    }
+                    Some(ui) => row.suffix(move |_, cx| {
+                        if ui.tab_mark(cx) {
+                            toolcrab_ui::warning_mark(cx).into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    }),
                     None => row,
                 }
             }))

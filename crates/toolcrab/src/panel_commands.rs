@@ -137,6 +137,7 @@ mod tests {
         "processes.list",
         "processes.ports",
         "processes.stop",
+        "report.open",
         "settings.get",
         "settings.list",
         "settings.reset",

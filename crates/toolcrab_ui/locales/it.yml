@@ -45,6 +45,9 @@ ui:
     tooltip: "%{title} (%{ctrl}⇥ successivo; trascina per riordinare, o %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
+  agent_hub:
+    name: "Agenti"
+    description: "Collega i tuoi agenti IA a Toolcrab e mostra che cosa ha fatto ciascuno."
   audio:
     name: Audio per app
     description: Mostra quali app riproducono suoni e ne cambia il volume.
@@ -688,7 +691,7 @@ settings:
     intro: Gli agenti IA (Claude Code, Claude Desktop, altri client MCP) possono leggere e controllare Toolcrab tramite il suo server MCP. Tutto ciò che un agente modifica appare sull'isola e in `toolcrab agents log`.
     connect:
       title: "Collega agenti"
-      description: "Toolcrab registra il suo server MCP in ogni agente come «toolcrab», con questa app come comando. Il controllo legge soltanto; Collega e Scollega cambiano solo la voce di Toolcrab."
+      description: "Toolcrab registra il suo server MCP in ogni agente come «toolcrab», con questa app come comando. Il controllo legge soltanto; Collega e Scollega cambiano solo le voci di Toolcrab nella configurazione dell’agente. Per Claude Code questo include la riga di stato e gli hook di sessione per l’utilizzo."
       refresh: "Aggiorna"
       checking: "Controllo…"
       not_installed: "Non installato"
@@ -724,8 +727,13 @@ settings:
         top_not_object: "Il livello superiore di %{path} non è un oggetto; correggilo o collega a mano."
         not_object: "In %{path}, %{key} non è un oggetto; correggilo o collega a mano."
         duplicate: "In %{path}, %{key} compare più di una volta; rimuovi quello in più o collega a mano."
+        not_array: "In %{path}, %{key} non è un elenco; correggilo o collega a mano."
         unsafe: "Toolcrab non è riuscito a pianificare una modifica sicura di %{path}; non è cambiato nulla. Collega a mano."
         changed: "%{path} è cambiato mentre Toolcrab lo modificava; non è stato scritto nulla, riprova."
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Utilizzo e sessioni di Claude Code"
+      description: "La riga di stato e gli hook di sessione di Claude Code inviano i dati alla scheda Agenti. Rimuovi li toglie e ripristina la tua riga di stato."
     permission:
       unnamed: "Agenti senza nome"
       unnamed_description: "Gli agenti collegati senza un nome noto a Toolcrab (a mano o da una versione precedente di Toolcrab) condividono questo permesso."
@@ -754,6 +762,60 @@ settings:
     recent: Modifiche recenti degli agenti
     recent_description: "Tutte: `toolcrab agents log`."
     copy: Copia
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Agenti"
+  intro: "Collega il tuo agente IA e potrà usare Toolcrab: la cronologia degli appunti, l’audio, i timer e altro."
+  # The island's one line in place of the intro.
+  intro_short: "Collega un agente IA perché possa usare Toolcrab."
+  checking: "Ricerca degli agenti…"
+  none_installed: "Su questo dispositivo non è stato trovato alcun agente supportato."
+  not_found: "%{name} non è stato trovato su questo dispositivo."
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Funziona nella CLI di Codex e nell’estensione Codex per IDE; la chat dell’app ChatGPT non carica server MCP locali."
+  clipboard_reads:
+    on: "Può leggere la cronologia degli appunti"
+    off: "Non può leggere la cronologia degli appunti"
+  no_calls: "Ancora nessuna chiamata"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "Un agente attende la tua risposta."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Rispondi"
+  show_more: "Mostra altro"
+  show_less: "Mostra meno"
+  open_window: "Apri in una finestra"
+  settings: "Impostazioni"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "Vedi qui i limiti di utilizzo e le sessioni in corso di Claude Code."
+    install: "Mostra utilizzo e sessioni"
+    preview_place: "Aggiunto al settings.json di Claude Code:"
+    keeps_own: "La tua riga di stato resta: Toolcrab la esegue e ne mostra il testo."
+    waiting: "In attesa di Claude Code: l’utilizzo appare dopo la sua prossima risposta."
+    five_hours: "5 ore"
+    week: "Settimana"
+    resets_in: "si azzera tra %{time}"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "si azzera %{day} alle %{time}"
+    weekday:
+      sun: "dom"
+      mon: "lun"
+      tue: "mar"
+      wed: "mer"
+      thu: "gio"
+      fri: "ven"
+      sat: "sab"
+    # A session whose project folder is unknown.
+    session: "Sessione"
+    context: "contesto %{percent}%"
+    subagents:
+      one: "%{count} subagente"
+      many: "%{count} subagenti"
+      other: "%{count} subagenti"
+    remove: "Rimuovi"
 
 agent_log:
   empty: Nessuna modifica degli agenti finora.

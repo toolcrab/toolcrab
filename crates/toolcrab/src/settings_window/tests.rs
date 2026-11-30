@@ -5,7 +5,9 @@ use super::app_pages::{
 };
 use super::*;
 use crate::agents::config_file::{self, FileError};
-use crate::agents::connect::{Error as ConnectError, Problem, Reason, RunError, Status};
+use crate::agents::connect::{
+    Error as ConnectError, Problem, Reason, RunError, Running, Seen, Server, Status,
+};
 use crate::agents::detect::{Detection, Found, Source};
 use crate::agents::{AGENTS, AgentId, Os};
 use gpui::{Axis, Styled, px};
@@ -290,11 +292,11 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         counts,
         [
             ("general", 19),
-            ("modules", 11),
+            ("modules", 12),
             ("agents", 3),
             ("clipboard", 9),
             ("audio", 6),
-            ("island", 29),
+            ("island", 30),
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
@@ -335,7 +337,7 @@ fn a_session_without_a_capability_lists_neither_the_page_nor_the_rows_that_need_
             .iter()
             .map(|(item, _)| item.as_str())
             .collect::<Vec<_>>(),
-        ["module dictation", "module timer"]
+        ["module dictation", "module agent_hub", "module timer"]
     );
     let agents = &none[2].items;
     assert_eq!(
@@ -396,6 +398,7 @@ fn each_feature_with_settings_reaches_its_page() {
         ("dictation", SettingsPage("dictation")),
         ("processes", SettingsPage("processes")),
         ("homebrew", SettingsPage("homebrew")),
+        ("agent_hub", SettingsPage::AGENTS),
     ];
     for (id, page) in pairs {
         assert_eq!(page_for_feature(id), Some(page), "{id}");
@@ -410,10 +413,9 @@ fn each_feature_with_settings_reaches_its_page() {
         [
             SettingsPage::GENERAL,
             SettingsPage::MODULES,
-            SettingsPage::AGENTS,
             SettingsPage::ABOUT
         ],
-        "only the app-wide pages belong to no feature"
+        "only the app-wide pages belong to no feature (the Agents tab opens Agents)"
     );
 }
 
@@ -567,6 +569,7 @@ fn found(id: AgentId, program: Option<&str>, config: Option<&str>) -> Detection 
             source: Source::Path,
         }),
         config: config.map(Into::into),
+        chatgpt_app: false,
     }
 }
 
@@ -670,11 +673,16 @@ fn a_running_operation_shows_it_works_and_disables_its_button() {
 }
 
 #[test]
-fn only_claude_desktop_asks_for_a_restart_after_a_connect() {
+fn only_claude_desktop_asks_for_a_restart_while_it_runs_without_its_server() {
+    let missing = Some(Seen {
+        app: Running::Unknown,
+        server: Server::Missing,
+    });
     for id in AGENTS.iter().map(|agent| agent.id) {
-        for action in [Action::Connect, Action::Update] {
+        for outcome in [None, Some(Ok(Action::Connect)), Some(Ok(Action::Update))] {
             let agent = AgentState {
-                outcome: Some(Ok(action)),
+                outcome,
+                seen: missing,
                 ..state(id, Some(Ok(Status::Connected)))
             };
             let note = agent_rows::row(&agent, Os::Mac, BUNDLE).note;
@@ -687,11 +695,13 @@ fn only_claude_desktop_asks_for_a_restart_after_a_connect() {
     }
     let disconnected = AgentState {
         outcome: Some(Ok(Action::Disconnect)),
+        seen: missing,
         ..state(AgentId::ClaudeDesktop, Some(Ok(Status::NotConnected)))
     };
     assert_eq!(agent_rows::row(&disconnected, Os::Mac, BUNDLE).note, None);
     let rechecking = AgentState {
         outcome: Some(Ok(Action::Connect)),
+        seen: missing,
         ..state(AgentId::ClaudeDesktop, None)
     };
     assert_eq!(
@@ -836,6 +846,57 @@ fn the_cli_routes_show_the_command_that_connect_runs_quoted_for_the_shell() {
                 place: None
             }),
             "{id:?}"
+        );
+    }
+}
+
+#[test]
+fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
+    let not_connected = state(AgentId::ClaudeCode, Some(Ok(Status::NotConnected)));
+    let bridge = agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, true)
+        .expect("Connect installs the bridge too");
+    assert_eq!(
+        bridge,
+        crate::agents::status_bridge::preview(Os::Mac, BUNDLE)
+    );
+    for part in [
+        "statusLine",
+        "claude-status-line",
+        "SessionStart",
+        "SubagentStop",
+        BUNDLE,
+    ] {
+        assert!(bridge.contains(part), "{part} in {bridge}");
+    }
+    assert_eq!(
+        agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, false),
+        None,
+        "usage turned off: Connect adds only the MCP server"
+    );
+    for status in [
+        None,
+        Some(Ok(Status::Connected)),
+        Some(Ok(Status::Stale)),
+        Some(Ok(Status::Unknown(Reason::File(FileError::NoPath)))),
+    ] {
+        let shown = format!("{status:?}");
+        assert_eq!(
+            agent_rows::connect_bridge(&state(AgentId::ClaudeCode, status), Os::Mac, BUNDLE, true),
+            None,
+            "no Connect to press: {shown}"
+        );
+    }
+    for id in [
+        AgentId::Codex,
+        AgentId::ClaudeDesktop,
+        AgentId::OpenCode,
+        AgentId::Hermes,
+    ] {
+        let other = state(id, Some(Ok(Status::NotConnected)));
+        assert_eq!(
+            agent_rows::connect_bridge(&other, Os::Mac, BUNDLE, true),
+            None,
+            "{id:?} has no bridge"
         );
     }
 }
@@ -1672,6 +1733,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     assert_eq!(
         offered(&linux_like),
         [
+            "agent_hub.claude_usage",
             "agents.permissions",
             "agents.privacy_write",
             "dictation.after_stop",
@@ -1690,6 +1752,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.text_model",
             "dictation.text_model_keep",
             "dictation.voice_commands",
+            "features.agent_hub",
             "features.dictation",
             "features.homebrew",
             "features.timer",

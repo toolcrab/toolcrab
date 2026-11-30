@@ -51,6 +51,9 @@ ui:
     tooltip: "%{title} (%{ctrl}⇥ — следующая; перетащите, чтобы изменить порядок, или %{alt}%{shift}← / %{alt}%{shift}→)"
 
 features:
+  agent_hub:
+    name: "Агенты"
+    description: "Подключает ИИ-агентов к Toolcrab и показывает, что сделал каждый из них."
   audio:
     name: "Звук приложений"
     description: "Показывает, какие приложения воспроизводят звук, и меняет их громкость."
@@ -699,7 +702,7 @@ settings:
     intro: "ИИ-агенты (Claude Code, Claude Desktop, другие клиенты MCP) могут получать данные из Toolcrab и управлять им через его сервер MCP. Всё, что меняет агент, видно на острове и в `toolcrab agents log`."
     connect:
       title: "Подключить агентов"
-      description: "Toolcrab регистрирует свой сервер MCP в каждом агенте как «toolcrab» с этим приложением в качестве команды. Проверка только читает; «Подключить» и «Отключить» меняют только запись Toolcrab."
+      description: "Toolcrab регистрирует свой сервер MCP в каждом агенте как «toolcrab» с этим приложением в качестве команды. Проверка только читает; «Подключить» и «Отключить» меняют только записи Toolcrab в конфигурации агента. У Claude Code к ним относятся строка состояния и хуки сессий для данных об использовании."
       refresh: "Обновить"
       checking: "Проверка…"
       not_installed: "Не установлен"
@@ -735,8 +738,13 @@ settings:
         top_not_object: "Верхний уровень %{path} не является объектом; исправьте это или подключите вручную."
         not_object: "В %{path} %{key} не является объектом; исправьте это или подключите вручную."
         duplicate: "В %{path} %{key} встречается больше одного раза; удалите лишнее или подключите вручную."
+        not_array: "В %{path} %{key} не список; исправьте это или подключите вручную."
         unsafe: "Toolcrab не смог спланировать безопасное изменение %{path}; ничего не изменено. Подключите вручную."
         changed: "%{path} изменился, пока Toolcrab его редактировал; ничего не записано, попробуйте ещё раз."
+    # Claude Code's status line and hooks bridge, with Remove.
+    bridge:
+      title: "Использование и сессии Claude Code"
+      description: "Строка состояния и хуки сессий Claude Code передают данные во вкладку «Агенты». «Убрать» удаляет их и возвращает вашу строку состояния."
     permission:
       unnamed: "Агенты без названия"
       unnamed_description: "Агенты, подключённые без названия, известного Toolcrab (вручную или более старой версией Toolcrab), имеют общее разрешение."
@@ -765,6 +773,61 @@ settings:
     recent: "Последние изменения агентов"
     recent_description: "Все изменения: `toolcrab agents log`."
     copy: "Скопировать"
+
+# The Agents tab (feature id agent_hub; `agents` is the settings page's).
+agent_hub:
+  section:
+    title: "Агенты"
+  intro: "Подключите своего ИИ-агента, и он сможет пользоваться Toolcrab: историей буфера обмена, звуком, таймерами и не только."
+  # The island's one line in place of the intro.
+  intro_short: "Подключите ИИ-агента, чтобы он мог пользоваться Toolcrab."
+  checking: "Ищем агентов…"
+  none_installed: "На этом компьютере не найден ни один поддерживаемый агент."
+  not_found: "%{name} не найден на этом компьютере."
+  # Under Codex when the ChatGPT desktop app is installed: where Toolcrab works with Codex.
+  chatgpt: "Работает в Codex CLI и расширении Codex для IDE; чат приложения ChatGPT не загружает локальные MCP-серверы."
+  clipboard_reads:
+    on: "Может читать историю буфера обмена"
+    off: "Не может читать историю буфера обмена"
+  no_calls: "Вызовов пока не было"
+  # One call of the agent: how long ago, what came of it, the call (command notation).
+  call: "%{when} · %{outcome} · %{summary}"
+  waiting: "Агент ждёт вашего ответа."
+  # Opens Settings → Agents, where the question is answered.
+  answer: "Ответить"
+  show_more: "Показать ещё"
+  show_less: "Свернуть"
+  open_window: "Открыть в окне"
+  settings: "Настройки"
+  # Claude Code's card: the status line and hooks bridge (usage limits, running sessions).
+  claude:
+    offer: "Здесь видны лимиты использования и запущенные сессии Claude Code."
+    install: "Показывать использование и сессии"
+    preview_place: "Добавляется в settings.json Claude Code:"
+    keeps_own: "Ваша строка состояния остаётся: Toolcrab запускает её и показывает её текст."
+    waiting: "Ждём Claude Code: использование появится после его следующего ответа."
+    five_hours: "5 часов"
+    week: "Неделя"
+    resets_in: "сброс через %{time}"
+    # A weekly reset more than a day away: the short weekday and the clock time.
+    resets_on: "сброс %{day} в %{time}"
+    weekday:
+      sun: "вс"
+      mon: "пн"
+      tue: "вт"
+      wed: "ср"
+      thu: "чт"
+      fri: "пт"
+      sat: "сб"
+    # A session whose project folder is unknown.
+    session: "Сессия"
+    context: "контекст %{percent}%"
+    subagents:
+      one: "%{count} субагент"
+      few: "%{count} субагента"
+      many: "%{count} субагентов"
+      other: "%{count} субагента"
+    remove: "Убрать"
 
 agent_log:
   empty: "Агенты пока ничего не меняли."

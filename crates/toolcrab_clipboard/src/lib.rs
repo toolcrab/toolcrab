@@ -1014,7 +1014,11 @@ mod tests {
         let id = id_at(&mut registry, 1);
         std::fs::remove_file(dir.join("images").join(format!("{id}.png"))).unwrap();
         let error = run(&mut registry, commands::COPY, json!({ "entry": "1" })).unwrap_err();
-        assert_eq!(error.code, ErrorCode::Failed);
+        assert_eq!(
+            error.code,
+            ErrorCode::Internal,
+            "its own file is gone: not the caller's fault"
+        );
         assert!(
             error.message.starts_with("cannot read"),
             "{}",
