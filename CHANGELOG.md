@@ -26,6 +26,11 @@ pre-release.
   Toolcrab to Applications. The image is signed and notarized like the app. The `.zip` stays
   in the release for the in-app update. The project page links the disk image.
 
+### Fixed
+
+- The project page is published again after a release (the run on the release tag was refused
+  by the page's deploy rules; it now restarts itself on main).
+
 ## [0.1.3] - 2026-11-30
 
 ### Added
