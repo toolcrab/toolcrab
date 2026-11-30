@@ -438,7 +438,8 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
         });
         group = group.item(SettingItem::new(agent.id.agent().name, field).description(description));
         if agent.id == AgentId::ClaudeCode {
-            group = bridge_item(group, button.map(|(action, _)| action), cx);
+            let failed = matches!(agent.outcome, Some(Err(_)));
+            group = bridge_item(group, button.map(|(action, _)| action), failed, cx);
         }
         group = permission_items(group, agent.id.as_str(), None, cx);
         if let Some(preview) = row.preview.filter(|_| open) {
@@ -506,8 +507,13 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
 
 /// Under Claude Code's row while its usage bridge is installed (also in part or with an old
 /// path): what it does, Update when needed (not while Claude Code's row `row` Update does it
-/// too), and Remove.
-fn bridge_item(group: SettingGroup, row: Option<Action>, cx: &App) -> SettingGroup {
+/// too, see `row_updates_bridge`; `row_failed`: its last operation failed), and Remove.
+fn bridge_item(
+    group: SettingGroup,
+    row: Option<Action>,
+    row_failed: bool,
+    cx: &App,
+) -> SettingGroup {
     let Some(link) = crate::agent_hub::live::existing_link(cx) else {
         return group;
     };
@@ -521,6 +527,7 @@ fn bridge_item(group: SettingGroup, row: Option<Action>, cx: &App) -> SettingGro
         row,
         bridge == Bridge::Stale,
         crate::agent_hub::bridge_with_connect(cx),
+        row_failed,
     );
     let description = match &state.error {
         Some(error) => format!("{}\n{error}", t!("settings.agents.bridge.description")),

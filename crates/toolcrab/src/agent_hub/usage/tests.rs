@@ -274,15 +274,22 @@ fn connect_installs_the_bridge_unless_the_user_turned_usage_off() {
 #[test]
 fn the_rows_update_covers_a_stale_bridge_only_while_usage_is_on() {
     let update = Some(Action::Update);
-    assert!(row_updates_bridge(update, true, true));
-    assert!(!row_updates_bridge(update, true, false), "usage turned off");
+    assert!(row_updates_bridge(update, true, true, false));
     assert!(
-        !row_updates_bridge(update, false, true),
+        !row_updates_bridge(update, true, false, false),
+        "usage turned off"
+    );
+    assert!(
+        !row_updates_bridge(update, false, true, false),
         "off or on: no bridge update"
     );
     for row in [None, Some(Action::Connect), Some(Action::Disconnect)] {
-        assert!(!row_updates_bridge(row, true, true), "{row:?}");
+        assert!(!row_updates_bridge(row, true, true, false), "{row:?}");
     }
+    assert!(
+        !row_updates_bridge(update, true, true, true),
+        "a failed row Update leaves the bridge's own"
+    );
 }
 
 #[test]
@@ -291,24 +298,32 @@ fn with_row_hides_the_bridges_update_only_for_a_stale_bridge_under_a_rows_update
     let by_row = |usage: &Usage| matches!(usage.show, Show::Offer { by_row: true, .. });
     let stale = block(Bridge::Stale);
     assert!(!by_row(&stale), "not set until the row is known");
-    assert!(by_row(&stale.clone().with_row(Some(Action::Update), true)));
+    assert!(by_row(&stale.clone().with_row(
+        Some(Action::Update),
+        true,
+        false
+    )));
     assert!(
-        !by_row(&stale.clone().with_row(Some(Action::Connect), true)),
+        !by_row(&stale.clone().with_row(Some(Action::Connect), true, false)),
         "the bridge's Update is the only one"
     );
-    assert!(!by_row(&stale.clone().with_row(None, true)));
+    assert!(!by_row(&stale.clone().with_row(None, true, false)));
     assert!(
-        !by_row(&stale.clone().with_row(Some(Action::Update), false)),
+        !by_row(&stale.clone().with_row(Some(Action::Update), false, false)),
         "usage off: both buttons stay"
     );
     let off = block(Bridge::Off);
     assert!(
-        !by_row(&off.with_row(Some(Action::Update), true)),
+        !by_row(&off.with_row(Some(Action::Update), true, false)),
         "the install offer stays next to the row's Update"
     );
+    assert!(
+        !by_row(&stale.clone().with_row(Some(Action::Update), true, true)),
+        "the row's Update failed: both buttons show"
+    );
     let on = block(Bridge::On);
-    assert_eq!(on.clone().with_row(Some(Action::Update), true), on);
-    let with = stale.clone().with_row(Some(Action::Update), true);
+    assert_eq!(on.clone().with_row(Some(Action::Update), true, false), on);
+    let with = stale.clone().with_row(Some(Action::Update), true, false);
     assert_eq!(with.height(), stale.height(), "the toggle keeps the row");
 }
 

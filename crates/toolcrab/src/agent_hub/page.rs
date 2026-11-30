@@ -188,12 +188,13 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
             let id = state.id;
             let entry = entry(index);
             let row = entry.button.map(|(action, _)| action);
+            let row_failed = entry.failed;
             let usage = inputs.usage.clone().filter(|_| id == AgentId::ClaudeCode);
             page.cards.push(card(
                 entry,
                 (inputs.permission)(id),
                 (inputs.calls)(id),
-                usage.map(|usage| usage.with_row(row, inputs.bridge_with_connect)),
+                usage.map(|usage| usage.with_row(row, inputs.bridge_with_connect, row_failed)),
             ));
         } else if page.intro {
             page.rows.push(entry(index));
@@ -672,7 +673,7 @@ mod tests {
     #[test]
     fn the_bridge_button_goes_only_where_the_rows_update_does_it() {
         use crate::agent_hub::usage::{Show, Usage};
-        let by_row = |status, bridge_update: bool, with_connect: bool| {
+        let by_row = |status, bridge_update: bool, with_connect: bool, failed: bool| {
             let usage = Usage {
                 show: Show::Offer {
                     update: bridge_update,
@@ -683,8 +684,16 @@ mod tests {
                 busy: false,
                 error: None,
             };
+            let mut agents = agents(&[(AgentId::ClaudeCode, Some(status))]);
+            if failed {
+                agents
+                    .iter_mut()
+                    .find(|state| state.id == AgentId::ClaudeCode)
+                    .unwrap()
+                    .outcome = Some(Err(Error::CliUnknown));
+            }
             let page = page(
-                &agents(&[(AgentId::ClaudeCode, Some(status))]),
+                &agents,
                 &Inputs {
                     os: Os::Mac,
                     cli: CLI,
@@ -702,20 +711,24 @@ mod tests {
             );
             (card.entry.button, hidden)
         };
-        let (button, hidden) = by_row(Status::Stale, true, true);
+        let (button, hidden) = by_row(Status::Stale, true, true, false);
         assert_eq!(button, Some((Action::Update, true)));
         assert!(hidden, "one Update does both");
         assert!(
-            !by_row(Status::Connected, true, true).1,
+            !by_row(Status::Connected, true, true, false).1,
             "the bridge's is the only one"
         );
         assert!(
-            !by_row(Status::Stale, false, true).1,
+            !by_row(Status::Stale, false, true, false).1,
             "bridge off: its install offer stays"
         );
         assert!(
-            !by_row(Status::Stale, true, false).1,
+            !by_row(Status::Stale, true, false, false).1,
             "usage off: both stay"
+        );
+        assert!(
+            !by_row(Status::Stale, true, true, true).1,
+            "the row's Update failed: both stay"
         );
     }
 }

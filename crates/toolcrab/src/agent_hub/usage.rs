@@ -148,9 +148,15 @@ pub(crate) fn auto_install(
 }
 
 /// Whether Claude Code's row, offering `row`, updates a `stale` bridge with it: Update on the
-/// row, and `with_connect` (the press then also installs the bridge).
-pub(crate) fn row_updates_bridge(row: Option<Action>, stale: bool, with_connect: bool) -> bool {
-    row == Some(Action::Update) && stale && with_connect
+/// row, `with_connect` (the press then also installs the bridge), and the row's last operation
+/// not `row_failed` (a failed Update leaves the bridge as it was).
+pub(crate) fn row_updates_bridge(
+    row: Option<Action>,
+    stale: bool,
+    with_connect: bool,
+    row_failed: bool,
+) -> bool {
+    row == Some(Action::Update) && stale && with_connect && !row_failed
 }
 
 /// What an ended operation on Claude Code leaves to do for the bridge.
@@ -260,10 +266,16 @@ fn session_line(session: &Session) -> String {
 }
 
 impl Usage {
-    /// The block with `by_row` set for Claude Code's `row` button.
-    pub(crate) fn with_row(mut self, row: Option<Action>, with_connect: bool) -> Self {
+    /// The block with `by_row` set for Claude Code's `row` button (`row_failed`: its last
+    /// operation failed).
+    pub(crate) fn with_row(
+        mut self,
+        row: Option<Action>,
+        with_connect: bool,
+        row_failed: bool,
+    ) -> Self {
         if let Show::Offer { update, by_row, .. } = &mut self.show {
-            *by_row = row_updates_bridge(row, *update, with_connect);
+            *by_row = row_updates_bridge(row, *update, with_connect, row_failed);
         }
         self
     }
