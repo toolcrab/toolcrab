@@ -389,6 +389,8 @@ pub enum ErrorCode {
     InvalidArgs,
     /// The command ran and failed (for example: no such entry).
     Failed,
+    /// The command broke inside Toolcrab (a file or system call failed); not the caller's fault.
+    Internal,
     /// The app could not answer in time.
     Unavailable,
     /// What was asked needs a capability this system does not offer (`CommandError::unsupported`).
@@ -410,6 +412,7 @@ impl ErrorCode {
             ErrorCode::UnknownCommand => "unknown_command",
             ErrorCode::InvalidArgs => "invalid_args",
             ErrorCode::Failed => "failed",
+            ErrorCode::Internal => "internal",
             ErrorCode::Unavailable => "unavailable",
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::AgentNotAllowed => "agent_not_allowed",
@@ -869,6 +872,7 @@ mod tests {
             ErrorCode::UnknownCommand,
             ErrorCode::InvalidArgs,
             ErrorCode::Failed,
+            ErrorCode::Internal,
             ErrorCode::Unavailable,
             ErrorCode::Unsupported,
             ErrorCode::ConfirmationNeeded,

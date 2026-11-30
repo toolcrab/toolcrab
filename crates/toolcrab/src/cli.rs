@@ -1422,6 +1422,7 @@ mod tests {
             ("invalid_args", EXIT_USAGE),
             ("feature_not_running", EXIT_COMMAND_ERROR),
             ("failed", EXIT_COMMAND_ERROR),
+            ("internal", EXIT_COMMAND_ERROR),
             ("unavailable", EXIT_COMMAND_ERROR),
             ("unsupported", EXIT_COMMAND_ERROR),
             ("version_mismatch", EXIT_COMMAND_ERROR),
