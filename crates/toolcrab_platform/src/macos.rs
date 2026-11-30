@@ -73,7 +73,7 @@ pub(crate) use paste::{
     this_app_is_active,
 };
 pub(crate) use pasteboard::MacPasteboard;
-pub(crate) use processes::{listening_ports, process, user_processes, working_dir};
+pub(crate) use processes::{listening_ports, process, process_args, user_processes, working_dir};
 pub(crate) use sound::play_system_sound;
 pub(crate) use thumbnail::file_thumbnail;
 

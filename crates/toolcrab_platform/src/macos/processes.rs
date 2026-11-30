@@ -241,6 +241,65 @@ pub(crate) fn user_processes() -> Vec<ProcessSample> {
         .collect()
 }
 
+/// The arguments of `pid` from `KERN_PROCARGS2`, which reads only this user's processes.
+pub(crate) fn process_args(pid: Pid) -> Option<Vec<String>> {
+    let pid = i32::try_from(pid).ok()?;
+    let mut max: c_int = 0;
+    let mut size = size_of::<c_int>();
+    let mut name = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `max` is a writable `c_int` of `size` bytes.
+    let asked = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            2,
+            (&raw mut max).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if asked != 0 || max <= 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; max as usize];
+    let mut size = buffer.len();
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `buffer` is writable for `size` bytes; the kernel sets `size` to what it wrote.
+    let asked = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if asked != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    procargs2(&buffer)
+}
+
+/// The arguments in a `KERN_PROCARGS2` record: the count, the executable's path and the NULs
+/// that pad it, then that many arguments (the environment follows). `None` when it is short.
+fn procargs2(bytes: &[u8]) -> Option<Vec<String>> {
+    let count = usize::try_from(i32::from_ne_bytes(bytes.get(..4)?.try_into().ok()?)).ok()?;
+    let rest = &bytes[4..];
+    let rest = &rest[rest.iter().position(|&byte| byte == 0)?..];
+    let rest = &rest[rest
+        .iter()
+        .position(|&byte| byte != 0)
+        .unwrap_or(rest.len())..];
+    let args: Vec<String> = rest
+        .split(|&byte| byte == 0)
+        .take(count)
+        .map(|arg| String::from_utf8_lossy(arg).into_owned())
+        .collect();
+    (args.len() == count && (count == 0 || !rest.is_empty())).then_some(args)
+}
+
 /// The working directory of `pid`.
 pub(crate) fn working_dir(pid: Pid) -> Option<String> {
     let info: libc::proc_vnodepathinfo = pid_info(pid, libc::PROC_PIDVNODEPATHINFO)?;
@@ -363,6 +422,41 @@ mod tests {
         assert!(process(Pid(u32::MAX)).is_none(), "no pid_t");
         assert!(listening_ports(Pid(u32::MAX)).is_empty());
         assert_eq!(working_dir(Pid(u32::MAX)), None);
+        let args = process_args(pid).expect("own arguments");
+        assert_eq!(args.len(), std::env::args().count());
+        assert_eq!(args[1..], std::env::args().skip(1).collect::<Vec<_>>()[..]);
+        assert_eq!(process_args(Pid(1)), None, "root's launchd");
+        assert_eq!(process_args(Pid(i32::MAX as u32)), None, "no such pid");
+    }
+
+    #[test]
+    fn a_procargs2_record_gives_its_arguments_without_the_environment() {
+        let record = |count: i32, tail: &[u8]| [&count.to_ne_bytes()[..], tail].concat();
+        let full = record(
+            4,
+            b"/A/toolcrab\0\0\0\0toolcrab\0mcp\0--agent\0claude_desktop\0HOME=/u\0",
+        );
+        assert_eq!(
+            procargs2(&full).unwrap(),
+            ["toolcrab", "mcp", "--agent", "claude_desktop"]
+        );
+        assert_eq!(
+            procargs2(&record(2, b"/A/x\0a b\0\0HOME=/u\0")).unwrap(),
+            ["a b", ""],
+            "an empty argument"
+        );
+        assert_eq!(
+            procargs2(&record(0, b"/A/x\0\0")).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            procargs2(&record(3, b"/A/x\0\0a\0")),
+            None,
+            "fewer than counted"
+        );
+        assert_eq!(procargs2(&record(1, b"/A/x")), None, "no end of the path");
+        assert_eq!(procargs2(&record(-1, b"/A/x\0a\0")), None);
+        assert_eq!(procargs2(&[1, 0]), None, "no count");
     }
 
     /// Prints the listening port numbers of this user (no paths), to compare with

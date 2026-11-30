@@ -7,8 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use ::windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use ::windows::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, HWND, LPARAM, NO_ERROR, STILL_ACTIVE, WPARAM,
+    ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, HWND, LPARAM, NO_ERROR, STILL_ACTIVE,
+    UNICODE_STRING, WPARAM,
 };
 use ::windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -283,6 +285,57 @@ pub(crate) fn process(pid: Pid) -> Option<ProcessSample> {
     sample(entry, process)
 }
 
+/// The command line of `pid` (`ProcessCommandLineInformation`, Windows 8.1 and later) split as
+/// `CommandLineToArgvW` splits it; only for this user's processes.
+pub(crate) fn process_args(pid: Pid) -> Option<Vec<String>> {
+    // SAFETY: plain values; `Owned` closes the handle.
+    let process =
+        unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid.0).ok()?) };
+    if !owned_by_us(pid.0, *process) {
+        return None;
+    }
+    let mut needed = 0u32;
+    // SAFETY: a null buffer of length 0 asks for the size only.
+    let _ = unsafe {
+        NtQueryInformationProcess(
+            *process,
+            ProcessCommandLineInformation,
+            std::ptr::null_mut(),
+            0,
+            &raw mut needed,
+        )
+    };
+    if (needed as usize) < size_of::<UNICODE_STRING>() {
+        return None;
+    }
+    // u64 words keep the `UNICODE_STRING` at its head aligned.
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
+    // SAFETY: `buffer` is writable for `needed` bytes.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            *process,
+            ProcessCommandLineInformation,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &raw mut needed,
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    // SAFETY: on success the buffer starts with a `UNICODE_STRING` whose text lies inside it.
+    let line = unsafe {
+        let text = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+        if text.Buffer.is_null() {
+            return Some(Vec::new());
+        }
+        std::slice::from_raw_parts(text.Buffer.0, usize::from(text.Length) / 2)
+    };
+    let command = super::run_key::parse_command_line(&String::from_utf16_lossy(line));
+    let program = command.program.to_string_lossy().into_owned();
+    Some(std::iter::once(program).chain(command.args).collect())
+}
+
 /// The first ask per pid after `user_processes` takes that pass's table; any other reads the
 /// system, so a re-check before a stop sees the sockets as they are now.
 pub(crate) fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
@@ -407,6 +460,14 @@ pub(crate) fn stop(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_command_line_reads_as_our_arguments() {
+        let args = process_args(Pid(std::process::id())).expect("own command line");
+        assert_eq!(args[1..], std::env::args().skip(1).collect::<Vec<_>>()[..]);
+        assert_eq!(process_args(Pid(4)), None, "the System process is not ours");
+        assert_eq!(process_args(Pid(u32::MAX)), None, "no such pid");
+    }
 
     #[test]
     fn our_process_its_ports_and_a_child_we_force_stop() {

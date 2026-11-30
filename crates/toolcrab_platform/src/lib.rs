@@ -78,7 +78,9 @@ pub use login_item::{
 };
 pub use os_words::{OsWords, os_words};
 pub use own_program::{appimage_program, lasting_program};
-pub use process::{ForceNeeded, Pid, StopMode, app_label, listen_address, walk_to_app};
+pub use process::{
+    ForceNeeded, Pid, StopMode, app_label, listen_address, nul_separated, walk_to_app,
+};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2019,6 +2021,25 @@ pub fn listening_ports(pid: Pid) -> Vec<ListeningPort> {
     {
         let _ = pid;
         Vec::new()
+    }
+}
+
+/// The command line of this user's process `pid` as its arguments, the program as started
+/// first; `None` when it cannot be read (another user's process, one that has exited).
+pub fn process_args(pid: Pid) -> Option<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    return macos::process_args(pid);
+
+    #[cfg(target_os = "linux")]
+    return linux::processes::process_args(pid);
+
+    #[cfg(target_os = "windows")]
+    return windows::processes::process_args(pid);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = pid;
+        None
     }
 }
 
