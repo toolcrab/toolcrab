@@ -108,11 +108,12 @@ starts the app.
 
 ### Connecting an agent
 
-The Agents tab (menu-bar panel, island, main window) lists the agents installed on this
-computer with one Connect each; the others wait under "Show more". A connected agent gets a
-card with its status (Update when it points at another path), whether it may read the
+The Agents tab (menu-bar panel, island, main window) lists every supported agent with one
+Connect each, the installed ones first; an agent not found on this computer keeps its Connect
+disabled and says so. Once one is connected, the others wait under "Show more". A connected
+agent gets a card with its status (Update when it points at another path), whether it may read the
 clipboard history and its last three calls from the agent log. An orange dot on the tab's icon
-means nothing is connected yet. Codex's row also covers the ChatGPT desktop app on macOS, which
+means an agent is installed and nothing is connected yet. Codex's row also covers the ChatGPT desktop app on macOS, which
 reads the same `~/.codex/config.toml`. A question waiting for your answer is answered in
 Settings → Agents.
 
@@ -172,7 +173,8 @@ Settings → Agents has a row per known agent. It shows whether the agent is ins
 connected, with Connect, Update (the entry points at another path, for example after the app
 moved) and Disconnect. "Show what will change" shows the command or entry Connect uses, with
 Copy, without changing anything. Update writes Toolcrab's standard arguments, so a `--full`
-you added by hand is dropped. Restart Claude Desktop after connecting it.
+you added by hand is dropped. Claude Desktop loads the entry when it starts: after Connect or
+Update its row asks for a restart while a Claude Desktop started before the change still runs.
 
 `--agent <id>` names the agent in the agent log and in its permission. Without it the calls
 count as "Unnamed agents". A registration from before agent names (plain `mcp`) keeps working
