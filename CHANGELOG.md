@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-30
+
 ### Added
 
 - A log file, `toolcrab.log` in the state folder, with what went wrong while Toolcrab ran;
