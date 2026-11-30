@@ -60,11 +60,8 @@ fn send(event: &Event) {
         return;
     };
     if let Ok(endpoint) = crate::ipc::endpoint() {
-        let _ = toolcrab_ipc::send_within(
-            &endpoint,
-            &Request::new(claude::REPORT, args),
-            SEND_TIMEOUT,
-        );
+        let _ =
+            toolcrab_ipc::send_within(&endpoint, &Request::new(claude::REPORT, args), SEND_TIMEOUT);
     }
 }
 

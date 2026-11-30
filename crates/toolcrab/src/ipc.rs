@@ -109,13 +109,12 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                 cx.update(crate::features::close_panels);
                 cx.background_executor().timer(delay).await;
             }
-            let result = if command.name == crate::agent_hub::claude::REPORT
-                && caller.kind == Caller::Cli
-            {
-                cx.update(|cx| crate::agent_hub::receive(command.args, cx))
-            } else {
-                cx.update(|cx| crate::agent_log::dispatch(command, caller, cx))
-            };
+            let result =
+                if command.name == crate::agent_hub::claude::REPORT && caller.kind == Caller::Cli {
+                    cx.update(|cx| crate::agent_hub::receive(command.args, cx))
+                } else {
+                    cx.update(|cx| crate::agent_log::dispatch(command, caller, cx))
+                };
             let _ = reply.send(result);
         }
     })

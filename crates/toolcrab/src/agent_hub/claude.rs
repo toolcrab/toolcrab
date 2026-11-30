@@ -95,8 +95,11 @@ fn limit(value: Option<&Value>) -> Option<Limit> {
     let value = value?;
     let used = percent(value.get("used_percentage")?.as_f64()?)?;
     let resets_at = value.get("resets_at").and_then(|at| {
-        at.as_u64()
-            .or_else(|| at.as_f64().filter(|at| at.is_finite() && *at >= 0.0).map(|at| at as u64))
+        at.as_u64().or_else(|| {
+            at.as_f64()
+                .filter(|at| at.is_finite() && *at >= 0.0)
+                .map(|at| at as u64)
+        })
     });
     Some(Limit { used, resets_at })
 }
@@ -162,11 +165,15 @@ pub fn status_line(event: &Event) -> String {
     let window = |name: &str, limit: &Option<Limit>| {
         limit.map(|limit| format!("{name} {}%", limit.used.round() as u8))
     };
-    [model.clone(), window("5h", five_hour), window("week", seven_day)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
+    [
+        model.clone(),
+        window("5h", five_hour),
+        window("week", seven_day),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// A running session as the app keeps it.
@@ -212,8 +219,8 @@ impl Live {
             Some(index) => index,
             None => {
                 if self.sessions.len() >= MAX_SESSIONS
-                    && let Some(oldest) = (0..self.sessions.len())
-                        .min_by_key(|&index| self.sessions[index].seen)
+                    && let Some(oldest) =
+                        (0..self.sessions.len()).min_by_key(|&index| self.sessions[index].seen)
                 {
                     self.sessions.remove(oldest);
                 }
@@ -305,9 +312,8 @@ impl Live {
     /// anything went.
     pub fn expire(&mut self, now: u64) -> bool {
         let before = self.clone();
-        let current = |limit: &Option<Limit>| {
-            limit.filter(|limit| limit.resets_at.is_none_or(|at| at > now))
-        };
+        let current =
+            |limit: &Option<Limit>| limit.filter(|limit| limit.resets_at.is_none_or(|at| at > now));
         self.five_hour = current(&self.five_hour);
         self.seven_day = current(&self.seven_day);
         self.sessions.retain(|session| {

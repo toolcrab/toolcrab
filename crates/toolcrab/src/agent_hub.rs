@@ -13,10 +13,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use anyhow::Result;
-use serde_json::{Value, json};
 use gpui::{AnyView, App, AppContext, Subscription, Window};
-use toolcrab_core::{CommandError, ErrorCode, Feature};
+use serde_json::{Value, json};
 use toolcrab_core::setting::{self, Kind, SettingSpec};
+use toolcrab_core::{CommandError, ErrorCode, Feature};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
 use toolcrab_ui::{Lucide, Presentation, Section, key};
 

@@ -66,7 +66,8 @@ fn not_installed_offers_it_and_a_stale_bridge_offers_an_update() {
         }
     );
     let stale = found(Bridge::Stale, false);
-    let Show::Offer { update, .. } = usage(inputs(Some(&stale), &Live::default())).unwrap().show else {
+    let Show::Offer { update, .. } = usage(inputs(Some(&stale), &Live::default())).unwrap().show
+    else {
         panic!("an offer");
     };
     assert!(update);
@@ -95,9 +96,11 @@ fn installed_without_a_report_waits_and_with_one_shows_bars_and_sessions() {
         usage(inputs(Some(&on), &Live::default())).unwrap().show,
         Show::Waiting
     );
-    let live = report(Some((23.4, NOW + 2 * HOUR + 600)), Some((41.6, NOW + 3 * 24 * HOUR + 6 * HOUR)));
-    let Show::Live { bars, sessions } = usage(inputs(Some(&on), &live)).unwrap().show
-    else {
+    let live = report(
+        Some((23.4, NOW + 2 * HOUR + 600)),
+        Some((41.6, NOW + 3 * 24 * HOUR + 6 * HOUR)),
+    );
+    let Show::Live { bars, sessions } = usage(inputs(Some(&on), &live)).unwrap().show else {
         panic!("live");
     };
     assert_eq!(
@@ -136,7 +139,11 @@ fn a_weekly_reset_within_a_day_is_relative_and_the_weekday_follows_the_offset() 
     let Show::Live { bars, .. } = usage(shifted).unwrap().show else {
         panic!("live");
     };
-    assert_eq!(bars[0].resets.as_deref(), Some("resets Sat 23:00"), "Sunday 08:00 UTC is Saturday 23:00 at UTC−9");
+    assert_eq!(
+        bars[0].resets.as_deref(),
+        Some("resets Sat 23:00"),
+        "Sunday 08:00 UTC is Saturday 23:00 at UTC−9"
+    );
 }
 
 #[test]
@@ -152,7 +159,11 @@ fn the_colour_changes_at_75_and_90_percent() {
     let Show::Live { bars, .. } = usage(inputs(Some(&on), &live)).unwrap().show else {
         panic!("live");
     };
-    assert_eq!((bars[0].percent, bars[0].level), (90, Level::Danger), "the shown number decides");
+    assert_eq!(
+        (bars[0].percent, bars[0].level),
+        (90, Level::Danger),
+        "the shown number decides"
+    );
     assert_eq!((bars[1].percent, bars[1].level), (74, Level::Normal));
 }
 
@@ -176,8 +187,7 @@ fn sessions_without_rate_limits_show_no_bar_and_name_subagents() {
         },
         NOW,
     );
-    let Show::Live { bars, sessions } = usage(inputs(Some(&on), &live)).unwrap().show
-    else {
+    let Show::Live { bars, sessions } = usage(inputs(Some(&on), &live)).unwrap().show else {
         panic!("live");
     };
     assert!(bars.is_empty());
@@ -198,15 +208,24 @@ fn the_height_follows_the_block() {
         ..inputs(Some(&off), &Live::default())
     })
     .unwrap();
-    assert_eq!(open.height(), closed.height() + PREVIEW_PADDING + 3.0 * PREVIEW_LINE);
+    assert_eq!(
+        open.height(),
+        closed.height() + PREVIEW_PADDING + 3.0 * PREVIEW_LINE
+    );
 }
 
 #[test]
 fn a_shown_tab_installs_the_bridge_once_for_a_connected_claude_code_never_after_remove() {
     let off = found(Bridge::Off, false);
     let own = found(Bridge::Off, true);
-    assert!(auto_install(None, true, Some(&off), false, false), "connected, never chosen");
-    assert!(auto_install(None, true, Some(&own), false, false), "its own status line stays");
+    assert!(
+        auto_install(None, true, Some(&off), false, false),
+        "connected, never chosen"
+    );
+    assert!(
+        auto_install(None, true, Some(&own), false, false),
+        "its own status line stays"
+    );
     assert!(
         !auto_install(Some(false), true, Some(&off), false, false),
         "the user pressed Remove: never again"
@@ -215,18 +234,33 @@ fn a_shown_tab_installs_the_bridge_once_for_a_connected_claude_code_never_after_
         !auto_install(Some(true), true, Some(&off), false, false),
         "installed once already: taken out by hand since, it stays out"
     );
-    assert!(!auto_install(None, false, Some(&off), false, false), "not connected");
+    assert!(
+        !auto_install(None, false, Some(&off), false, false),
+        "not connected"
+    );
     for bridge in [Bridge::On, Bridge::Stale] {
         assert!(
             !auto_install(None, true, Some(&found(bridge, false)), false, false),
             "already there ({bridge:?}): the card offers Update for a stale one"
         );
     }
-    assert!(!auto_install(None, true, None, false, false), "settings not read yet");
+    assert!(
+        !auto_install(None, true, None, false, false),
+        "settings not read yet"
+    );
     let broken = Err("settings.json has a syntax error".to_string());
-    assert!(!auto_install(None, true, Some(&broken), false, false), "a file it cannot edit");
-    assert!(!auto_install(None, true, Some(&off), true, false), "one runs already");
-    assert!(!auto_install(None, true, Some(&off), false, true), "it failed: no retry loop");
+    assert!(
+        !auto_install(None, true, Some(&broken), false, false),
+        "a file it cannot edit"
+    );
+    assert!(
+        !auto_install(None, true, Some(&off), true, false),
+        "one runs already"
+    );
+    assert!(
+        !auto_install(None, true, Some(&off), false, true),
+        "it failed: no retry loop"
+    );
 }
 
 #[test]

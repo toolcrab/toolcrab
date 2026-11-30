@@ -855,8 +855,17 @@ fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
     let not_connected = state(AgentId::ClaudeCode, Some(Ok(Status::NotConnected)));
     let bridge = agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, true)
         .expect("Connect installs the bridge too");
-    assert_eq!(bridge, crate::agents::status_bridge::preview(Os::Mac, BUNDLE));
-    for part in ["statusLine", "claude-status-line", "SessionStart", "SubagentStop", BUNDLE] {
+    assert_eq!(
+        bridge,
+        crate::agents::status_bridge::preview(Os::Mac, BUNDLE)
+    );
+    for part in [
+        "statusLine",
+        "claude-status-line",
+        "SessionStart",
+        "SubagentStop",
+        BUNDLE,
+    ] {
         assert!(bridge.contains(part), "{part} in {bridge}");
     }
     assert_eq!(
@@ -877,7 +886,12 @@ fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
             "no Connect to press: {shown}"
         );
     }
-    for id in [AgentId::Codex, AgentId::ClaudeDesktop, AgentId::OpenCode, AgentId::Hermes] {
+    for id in [
+        AgentId::Codex,
+        AgentId::ClaudeDesktop,
+        AgentId::OpenCode,
+        AgentId::Hermes,
+    ] {
         let other = state(id, Some(Ok(Status::NotConnected)));
         assert_eq!(
             agent_rows::connect_bridge(&other, Os::Mac, BUNDLE, true),

@@ -222,7 +222,10 @@ fn session_line(session: &Session) -> String {
             .map(|percent| t!("agent_hub.claude.context", percent = percent)),
     );
     if !session.subagents.is_empty() {
-        parts.push(tn!("agent_hub.claude.subagents", session.subagents.len() as u64));
+        parts.push(tn!(
+            "agent_hub.claude.subagents",
+            session.subagents.len() as u64
+        ));
     }
     parts.join(" · ")
 }
@@ -230,7 +233,11 @@ fn session_line(session: &Session) -> String {
 impl Usage {
     /// How tall the block is, the same in every surface.
     pub(crate) fn height(&self) -> f32 {
-        let note = if self.error.is_some() { SMALL_LINE } else { 0.0 };
+        let note = if self.error.is_some() {
+            SMALL_LINE
+        } else {
+            0.0
+        };
         match &self.show {
             Show::Offer {
                 keeps_own, preview, ..

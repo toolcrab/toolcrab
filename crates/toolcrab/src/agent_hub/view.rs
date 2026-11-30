@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div, px,
-    relative,
+    AnyElement, App, Context, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div,
+    px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
@@ -129,7 +129,12 @@ impl AgentHubView {
             .clone()
             .map(|text| small(text, muted, false))
             .into_iter()
-            .chain(entry.note.clone().map(|note| small(note, note_color, false)))
+            .chain(
+                entry
+                    .note
+                    .clone()
+                    .map(|note| small(note, note_color, false)),
+            )
             .collect();
         v_flex()
             .w_full()
@@ -149,7 +154,13 @@ impl AgentHubView {
                     .children(self.button(entry).map(|button| button.flex_none())),
             )
             .when(!notes.is_empty(), |this| {
-                this.child(v_flex().w_full().min_w_0().pl(px(NOTE_INDENT)).children(notes))
+                this.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(NOTE_INDENT))
+                        .children(notes),
+                )
             })
             .into_any_element()
     }
@@ -277,10 +288,7 @@ impl AgentHubView {
                 block
                     .child(with_controls(
                         small(t!("agent_hub.claude.offer"), muted, false),
-                        [
-                            preview_button.into_any_element(),
-                            button.into_any_element(),
-                        ],
+                        [preview_button.into_any_element(), button.into_any_element()],
                     ))
                     .when(*keeps_own, |this| {
                         this.child(small(t!("agent_hub.claude.keeps_own"), muted, false))
@@ -300,11 +308,7 @@ impl AgentHubView {
             )),
             Show::Live { bars, sessions, .. } => block
                 .children(bars.iter().map(|bar| usage_bar(bar, cx)))
-                .children(
-                    sessions
-                        .iter()
-                        .map(|line| small(line.clone(), muted, true)),
-                )
+                .children(sessions.iter().map(|line| small(line.clone(), muted, true)))
                 .child(h_flex().w_full().justify_end().child(remove)),
         };
         block

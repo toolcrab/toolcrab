@@ -20,7 +20,12 @@ pub const STATUS_LINE_ARG: &str = "claude-status-line";
 /// The `toolcrab` subcommand Claude Code runs on each of `EVENTS`.
 pub const HOOK_ARG: &str = "claude-hook";
 /// The hook events the bridge listens to.
-pub const EVENTS: [&str; 4] = ["SessionStart", "SessionEnd", "SubagentStart", "SubagentStop"];
+pub const EVENTS: [&str; 4] = [
+    "SessionStart",
+    "SessionEnd",
+    "SubagentStart",
+    "SubagentStop",
+];
 /// The file in Toolcrab's data folder that keeps the user's status line while the bridge is on.
 pub const SAVED_FILE: &str = "claude-status-line.json";
 
@@ -89,9 +94,8 @@ pub fn command(os: Os, cli: &str, arg: &str) -> String {
 
 /// Whether `line` runs a Toolcrab program's `arg`, whatever its path.
 fn is_ours(line: &str, arg: &str) -> bool {
-    line.strip_suffix(arg).is_some_and(|head| {
-        head.ends_with(' ') && head.to_ascii_lowercase().contains("toolcrab")
-    })
+    line.strip_suffix(arg)
+        .is_some_and(|head| head.ends_with(' ') && head.to_ascii_lowercase().contains("toolcrab"))
 }
 
 fn mark(line: &str, arg: &str, want: &str) -> Option<Mark> {
@@ -168,8 +172,7 @@ pub fn status(path: &Path, text: Option<&str>, os: Os, cli: &str) -> Result<Foun
     let want_line = command(os, cli, STATUS_LINE_ARG);
     let want_hook = command(os, cli, HOOK_ARG);
     let line = find(path, &root, &[STATUS_LINE])?;
-    let line_mark =
-        line.and_then(|value| mark(command_of(value)?, STATUS_LINE_ARG, &want_line));
+    let line_mark = line.and_then(|value| mark(command_of(value)?, STATUS_LINE_ARG, &want_line));
     let mut marks = vec![line_mark];
     for event in EVENTS {
         let ours: Vec<Mark> = groups(path, &root, event)?
@@ -196,7 +199,10 @@ pub fn status(path: &Path, text: Option<&str>, os: Os, cli: &str) -> Result<Foun
 }
 
 fn status_line_json(line: &str) -> Json<'_> {
-    Json::Object(vec![("type", Json::Str("command")), (COMMAND, Json::Str(line))])
+    Json::Object(vec![
+        ("type", Json::Str("command")),
+        (COMMAND, Json::Str(line)),
+    ])
 }
 
 fn group_json(hook: &str) -> Json<'_> {
@@ -220,7 +226,10 @@ fn hooks_json(hook: &str) -> Json<'_> {
 
 /// What the bridge adds to Claude Code's settings, as a document: "Show what will change".
 pub fn preview(os: Os, cli: &str) -> String {
-    let (line, hook) = (command(os, cli, STATUS_LINE_ARG), command(os, cli, HOOK_ARG));
+    let (line, hook) = (
+        command(os, cli, STATUS_LINE_ARG),
+        command(os, cli, HOOK_ARG),
+    );
     jsonc::document(&Json::Object(vec![
         (STATUS_LINE, status_line_json(&line)),
         (HOOKS, hooks_json(&hook)),
@@ -244,7 +253,10 @@ pub fn plan_install(
         None => true,
     };
     if blank {
-        let bom = if before.as_deref().is_some_and(|text| text.starts_with('\u{FEFF}')) {
+        let bom = if before
+            .as_deref()
+            .is_some_and(|text| text.starts_with('\u{FEFF}'))
+        {
             "\u{FEFF}"
         } else {
             ""
@@ -260,7 +272,13 @@ pub fn plan_install(
     let splices = match lookup(path, &root, &[STATUS_LINE])? {
         Lookup::Missing { object, .. } => {
             keep = Some(None);
-            jsonc::insert(&after, &root, object, STATUS_LINE, &status_line_json(&want_line))
+            jsonc::insert(
+                &after,
+                &root,
+                object,
+                STATUS_LINE,
+                &status_line_json(&want_line),
+            )
         }
         Lookup::Found { object, index } => {
             let value = &jsonc::members(object)[index].value;
