@@ -243,6 +243,22 @@ Changes per version: [CHANGELOG.md](CHANGELOG.md). Reporting a vulnerability:
 [SECURITY.md](SECURITY.md).
 Code signing policy and how to verify a download: [CODE_SIGNING.md](CODE_SIGNING.md).
 
+## Support Toolcrab
+
+Toolcrab is free and open source, with no paid features. If it is useful to you, a donation helps
+its development.
+
+[Monobank jar](https://send.monobank.ua/jar/5dT98qVKc)
+
+<details>
+<summary>QR code and card number</summary>
+
+<img src="site/assets/donate-qr.svg" width="180" alt="QR code of the Monobank jar link">
+
+Card number: `4874 1000 3596 0924`
+
+</details>
+
 ## License
 
 Licensed under either of

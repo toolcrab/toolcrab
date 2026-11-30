@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import build  # noqa: E402
 
 VERSION = "0.1.2"
 BASE = "https://toolcrab.github.io/toolcrab/"
+PAGE_BUDGET = 68 * 1024
 DOWNLOAD = f"https://github.com/toolcrab/toolcrab/releases/download/v{VERSION}/"
 PACKAGE_FILES = {
     f"Toolcrab-{VERSION}-macos-arm64.dmg",
@@ -156,13 +158,28 @@ class BuiltSite(unittest.TestCase):
                 if tag in ("script", "img", "iframe") or (tag == "link" and attrs.get("rel") in ("stylesheet", "preload", "icon")):
                     self.assertNotRegex(src, r"^(https?:)?//", f"{code}: external {tag} {src}")
 
+    def test_the_donation_link_and_card_are_on_every_page_without_bank_details(self):
+        self.assertTrue((self.out / "assets" / "donate-qr.svg").is_file())
+        for code, path in build.LANGUAGES:
+            text = self.pages[code]
+            texts = build.load_language(code)
+            self.assertEqual(text.count(f'href="{build.DONATE_URL}"'), 1, code)
+            self.assertIn('<details class="support">', text, code)
+            self.assertIn(build.DONATE_CARD, text, code)
+            for key in build.BANK_TEXT_KEYS:
+                self.assertNotIn(build.html.escape(texts[key], quote=True), text, f"{code}: {key}")
+            self.assertNotIn(build.DONATE_PURPOSE, text, code)
+            qr = [src for tag, attrs, src in Page(text).links if tag == "img" and src.endswith("donate-qr.svg")]
+            self.assertEqual(len(qr), 1, code)
+            self.assertTrue((self.out / path / qr[0]).resolve().is_file(), f"{code}: {qr[0]}")
+
     def test_weight_budget(self):
         assets = self.out / "assets"
         fonts = sum(f.stat().st_size for f in (assets / "fonts").glob("*.woff2"))
         self.assertLessEqual(fonts, 40 * 1024, "fonts")
         for code, path in build.LANGUAGES:
             text = self.pages[code]
-            self.assertLessEqual(len(text.encode("utf-8")), 68 * 1024, code)
+            self.assertLessEqual(len(text.encode("utf-8")), PAGE_BUDGET, code)
             inline = sum(len(s.encode("utf-8")) for s in re.findall(r"<script>(.*?)</script>", text, re.S))
             self.assertLessEqual(inline + (assets / "shader.js").stat().st_size, 25 * 1024, code)
             # Images the page itself loads (the og image and the touch icon are fetched by others).
@@ -219,6 +236,7 @@ class BuiltSite(unittest.TestCase):
         template = (SITE / "template.html").read_text(encoding="utf-8")
         used = {key for key in build.TEMPLATE_KEY_RE.findall(template) if not key.startswith("@")}
         used |= {f"shot.{slot}_alt" for slot in build.SLOTS}
+        used |= set(build.BANK_TEXT_KEYS)
         used |= {key for key, _, _ in build.DEMO_WORDS}
         used |= {key for _, files in build.PACKAGES for _, key in files}
         used |= {"lang.name", "lang.dir", "lang.hint", "lang.hint_close", "ui.percent"}
@@ -331,6 +349,58 @@ class BuiltSite(unittest.TestCase):
             self.skipTest("screenshots exist")
         for text in self.pages.values():
             self.assertNotIn('class="shot"', text)
+
+
+FAKE_BANK = {"iban": "UA000000000000000000000000000", "recipient": "Test Recipient", "tax_id": "0000000000"}
+
+
+class BankDetails(unittest.TestCase):
+    """The bank transfer block is built from the environment's values, all three or none."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_all_three_values_show_on_every_page(self):
+        build.build(VERSION, self.tmp / "out", BASE, bank=FAKE_BANK)
+        for code, path in build.LANGUAGES:
+            text = (self.tmp / "out" / path / "index.html").read_text(encoding="utf-8")
+            texts = build.load_language(code)
+            for value in [*FAKE_BANK.values(), build.DONATE_PURPOSE, build.DONATE_CARD]:
+                self.assertIn(value, text, f"{code}: {value}")
+            for key in build.BANK_TEXT_KEYS:
+                self.assertIn(build.html.escape(texts[key], quote=True), text, f"{code}: {key}")
+            self.assertEqual(text.count(f'href="{build.DONATE_URL}"'), 1, code)
+
+    def test_pages_with_the_block_stay_within_the_weight_budget(self):
+        bank = {"iban": "UA" + "1" * 27, "recipient": "Р" * 40, "tax_id": "1" * 10}
+        build.build(VERSION, self.tmp / "out", BASE, bank=bank)
+        for code, path in build.LANGUAGES:
+            size = len((self.tmp / "out" / path / "index.html").read_bytes())
+            self.assertLessEqual(size, PAGE_BUDGET, code)
+
+    def test_values_are_escaped(self):
+        build.build(VERSION, self.tmp / "out", BASE, bank={**FAKE_BANK, "recipient": "A <b> & Co"})
+        text = (self.tmp / "out" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("A &lt;b&gt; &amp; Co", text)
+
+    def test_environment_values_are_stripped_and_empty_means_unset(self):
+        env = {"DONATE_IBAN": " UA1 ", "DONATE_RECIPIENT": "R\n", "DONATE_TAX_ID": "1"}
+        self.assertEqual(build.bank_from_env(env), {"iban": "UA1", "recipient": "R", "tax_id": "1"})
+        self.assertIsNone(build.bank_from_env({}))
+        self.assertIsNone(build.bank_from_env({"DONATE_IBAN": "  ", "DONATE_RECIPIENT": "", "DONATE_TAX_ID": ""}))
+
+    def test_a_half_set_block_fails_naming_the_missing_variables(self):
+        with self.assertRaises(build.BuildError) as error:
+            build.bank_from_env({"DONATE_IBAN": "UA1"})
+        self.assertIn("DONATE_RECIPIENT, DONATE_TAX_ID", str(error.exception))
+        half = {"DONATE_IBAN": "UA1", "DONATE_RECIPIENT": "", "DONATE_TAX_ID": "1"}
+        with mock.patch.dict(build.os.environ, half):
+            code = build.main(["--version", VERSION, "--out", str(self.tmp / "out")])
+        self.assertEqual(code, 1)
+        self.assertFalse((self.tmp / "out").exists())
 
 
 class ReleaseAssets(unittest.TestCase):

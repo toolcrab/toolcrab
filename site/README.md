@@ -17,6 +17,12 @@ The texts are in `site/i18n/<code>.json`; `en.json` is the source, and every fil
 its keys. `{{key}}` in `template.html` is a text (escaped; keys ending in `_html` are inserted
 as written), `{{@name}}` a value the build computes. A missing or extra key fails the build.
 
+The support block's bank transfer (IBAN, recipient, tax id, payment purpose and a note) is
+built from the environment variables `DONATE_IBAN`, `DONATE_RECIPIENT` and `DONATE_TAX_ID`,
+which the workflow takes from repository variables, so the personal details stay out of the
+repository. Without all three the block shows only the QR code and the card number; with only
+some of them the build fails.
+
 Add a language: copy `en.json` to `<code>.json`, translate every value, and add
 `(code, path)` to `LANGUAGES` in `build.py`. Screenshots: drop `site/assets/screens/mcp.png`
 or `dictation.png` in and rebuild; without them the slots stay empty.
