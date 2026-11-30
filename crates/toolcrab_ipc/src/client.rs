@@ -27,6 +27,12 @@ impl std::error::Error for NotRunning {}
 /// Sends `request` to the server at `endpoint` and returns its response. When no app listens
 /// there, the error is a `NotRunning` (check with `error.is::<NotRunning>()`).
 pub fn send(endpoint: &Endpoint, request: &Request) -> Result<Response> {
+    send_within(endpoint, request, RESPONSE_TIMEOUT)
+}
+
+/// [`send`] that gives up when writing the request or waiting for the answer takes longer than
+/// `timeout`.
+pub fn send_within(endpoint: &Endpoint, request: &Request, timeout: Duration) -> Result<Response> {
     let mut stream = match transport::connect(endpoint) {
         Ok(stream) => stream,
         Err(error)
@@ -41,7 +47,8 @@ pub fn send(endpoint: &Endpoint, request: &Request) -> Result<Response> {
             return Err(error).with_context(|| format!("cannot connect to {endpoint}"));
         }
     };
-    stream.set_read_timeout(Some(RESPONSE_TIMEOUT))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
     let mut line = serde_json::to_vec(request)?;
     line.push(b'\n');
     stream.write_all(&line).context("cannot send the request")?;

@@ -8,7 +8,7 @@ pub mod protocol;
 mod server;
 mod transport;
 
-pub use client::{NotRunning, send};
+pub use client::{NotRunning, send, send_within};
 pub use protocol::{ErrorBody, Request, Response, VERSION};
 pub use server::{AlreadyRunning, Handler, Server};
 pub use transport::Endpoint;
