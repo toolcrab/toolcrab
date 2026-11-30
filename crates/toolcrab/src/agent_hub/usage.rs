@@ -119,6 +119,30 @@ pub(crate) fn usage(inputs: Inputs) -> Option<Usage> {
     })
 }
 
+/// Whether Connect for Claude Code also installs the bridge: unless the user turned usage off.
+/// `choice` is `[agent_hub] claude_usage`, `None` while never set.
+pub(crate) fn with_connect(choice: Option<bool>) -> bool {
+    choice != Some(false)
+}
+
+/// Whether a shown tab installs the bridge by itself: for a `connected` Claude Code whose
+/// settings were read without it, only while nothing was chosen yet (an install or Remove
+/// stores the choice, so this happens once and never after Remove), and not while an install
+/// or removal runs or after one `failed`.
+pub(crate) fn auto_install(
+    choice: Option<bool>,
+    connected: bool,
+    found: Option<&Result<Found, String>>,
+    working: bool,
+    failed: bool,
+) -> bool {
+    choice.is_none()
+        && connected
+        && !working
+        && !failed
+        && matches!(found, Some(Ok(found)) if found.bridge == Bridge::Off)
+}
+
 fn offer(update: bool, keeps_own: bool, preview: Option<String>) -> Show {
     Show::Offer {
         update,

@@ -119,7 +119,7 @@ impl ClaudeLink {
     }
 
     /// Installs (`install`) or removes the bridge in the background, then reads it again;
-    /// ignored while one runs.
+    /// ignored while one runs. Done, it remembers the choice (`store_usage_choice`).
     pub(crate) fn run(&mut self, install: bool, cx: &mut Context<Self>) {
         if self.working {
             return;
@@ -141,6 +141,9 @@ impl ClaudeLink {
                 .await;
             let _ = link.update(cx, |link, cx| {
                 link.working = false;
+                if done.is_ok() {
+                    super::store_usage_choice(install, cx);
+                }
                 link.error = done.err().map(|error| file_text(&error));
                 if install {
                     link.preview_open = false;

@@ -15,8 +15,9 @@ use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
 use super::live::{self, ClaudeLink};
-use super::page::{Card, Entry};
-use super::usage::{Bar, Level, Show, Usage};
+use super::page::{self, Card, Entry};
+use super::usage::{self, Bar, Level, Show, Usage};
+use crate::agents::AgentId;
 use crate::main_window;
 use crate::settings_window::agent_rows::Action;
 use crate::settings_window::agents_page::{action_label, copy_block};
@@ -62,17 +63,35 @@ impl AgentHubView {
     }
 
     /// Reads Claude Code's settings again when the tab is shown: drawn first, or again after
-    /// a while undrawn (another tab, a closed island or popover, a hidden window). A tab not
-    /// shown is not drawn, so it reads nothing.
+    /// a while undrawn (another tab, a closed island or popover, a hidden window), and installs
+    /// the usage bridge by itself when `usage::auto_install` says so. A tab not shown is not
+    /// drawn, so it does neither.
     fn on_draw(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let shown = self
             .drawn_at
             .is_none_or(|at| now.duration_since(at) >= SHOWN_AFTER);
         self.drawn_at = Some(now);
+        let link = self.link.clone();
         if shown {
-            let link = self.link.clone();
             cx.defer(move |cx| link.update(cx, |link, cx| link.refresh(cx)));
+            return;
+        }
+        let connected = self
+            .model
+            .read(cx)
+            .agents()
+            .iter()
+            .any(|state| state.id == AgentId::ClaudeCode && page::linked(state));
+        let state = link.read(cx);
+        if usage::auto_install(
+            super::usage_choice(cx),
+            connected,
+            state.found.as_ref(),
+            state.working,
+            state.error.is_some(),
+        ) {
+            cx.defer(move |cx| link.update(cx, |link, cx| link.run(true, cx)));
         }
     }
 

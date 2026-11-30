@@ -23,6 +23,7 @@ use crate::agents::connect::{
 use crate::agents::detect::Detection;
 use crate::agents::once::{Request, Rule};
 use crate::agents::permission;
+use crate::agents::status_bridge;
 use crate::agents::{AgentId, Os, Route};
 
 /// What a row's button asks for.
@@ -412,6 +413,16 @@ pub fn row(state: &AgentState, os: Os, cli: &str) -> Row {
     row.status = status;
     row.button = action.map(|action| (action, true));
     row
+}
+
+/// What Connect also adds to Claude Code's `settings.json` for its usage (the status line and
+/// hooks, `status_bridge::preview`): for Claude Code while it offers Connect and Connect
+/// installs the bridge (`with_bridge`), else `None`.
+pub fn connect_bridge(state: &AgentState, os: Os, cli: &str, with_bridge: bool) -> Option<String> {
+    (with_bridge
+        && state.id == AgentId::ClaudeCode
+        && state.status == Some(Ok(Status::NotConnected)))
+    .then(|| status_bridge::preview(os, cli))
 }
 
 /// What Connect does for the detected agent: the CLI's command line, or Claude Desktop's entry.

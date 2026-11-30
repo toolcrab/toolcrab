@@ -127,8 +127,12 @@ fill and running subagents, the same in the menu-bar panel, the island and the m
 The usage comes from Claude Code itself (only for Pro, Max and Ultra subscribers, after the
 session's first reply); Toolcrab never reads Claude Code's credentials or calls Anthropic.
 
-"Show usage and sessions" (in the card; "Show what will change" shows the exact JSON) adds to
-Claude Code's user settings, `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`):
+In the same step, Connect for Claude Code adds a status line and four hooks to Claude Code's user
+settings, `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`); its "Show what
+will change" shows them too. A Claude Code connected without them gets them the first time the
+Agents tab is shown. Remove turns this off for good (`[agent_hub] claude_usage = false` in the
+config): Toolcrab never adds them by itself again, and the card offers "Show usage and
+sessions" to turn it back on. What is added:
 
 ```json
 {

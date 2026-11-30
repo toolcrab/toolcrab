@@ -27,7 +27,7 @@ PACKAGE_FILES = {
     f"Toolcrab-{VERSION}-linux-aarch64.AppImage",
 }
 AGENT_DEMO_KEYS = [
-    "ag.tab_dict", "ag.tab", "ag.connect", "ag.chatgpt", "ag.show_more", "ag.connected", "ag.offer", "ag.five",
+    "ag.tab_dict", "ag.tab", "ag.connect", "ag.chatgpt", "ag.show_more", "ag.connected", "ag.five",
     "ag.week", "ag.reset5", "ag.resetw", "ag.session", "ag.call", "ag.demo_alt", "ag.sample_note",
 ]
 
@@ -250,15 +250,14 @@ class BuiltSite(unittest.TestCase):
             texts = build.load_language(code)
             yml = (locales / f"{code}.yml").read_text(encoding="utf-8")
             for key in ("ag.tab", "ag.tab_dict", "ag.connect", "ag.connected", "ag.chatgpt", "ag.show_more",
-                        "ag.offer", "ag.five", "ag.week"):
+                        "ag.five", "ag.week"):
                 self.assertIn(f': "{texts[key]}"', yml, f"{code} {key}")
 
-    def test_agents_copy_promises_usage_only_for_claude_code_after_opt_in(self):
+    def test_agents_copy_promises_usage_only_for_claude_code_with_connect(self):
         for code, _ in build.LANGUAGES:
             texts = build.load_language(code)
             caption = texts["ag.demo_alt"]
             self.assertIn(texts["ag.connect"], caption, code)
-            self.assertIn(texts["ag.offer"], caption, f"{code}: usage needs the opt-in button")
             self.assertIn("Claude Code", caption, code)
             self.assertTrue(texts["ag.sample_note"].strip(), code)
             self.assertIn(texts["ag.tab"], texts["mcp.lede_html"], f"{code}: the lede names the Agents tab")
@@ -291,9 +290,9 @@ class BuiltSite(unittest.TestCase):
         self.assertGreaterEqual(len(animated), 8)
         for _, name in animated:
             self.assertIn(f"@keyframes {name}{{", css, name)
-        # Without motion the still picture is the connected card: the list, the dot and the opt-in button hidden.
+        # Without motion the still picture is the connected card: the list and the dot hidden.
         rules = {selector.strip(): body for selector, body in still_rules}
-        for selector in (".ag-l", ".ag-dot", ".ag-off"):
+        for selector in (".ag-l", ".ag-dot"):
             self.assertIn("opacity:0", rules[selector], selector)
         for selector in (".ag-c", ".ag-bars", ".ag-s", ".ag-k"):
             for group, body in still_rules:

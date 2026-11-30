@@ -209,8 +209,8 @@ calls of each connected agent; an orange dot on its icon means no agent is conne
 Connect for Codex also covers Codex in the ChatGPT desktop app (not its regular chat), which
 shares its config. Settings →
 Agents has the same rows with Disconnect and the switches. Claude Code's card can also show
-its 5-hour and weekly usage and running sessions, through a status line and hooks it adds to
-Claude Code's settings on request. Each agent needs your
+its 5-hour and weekly usage and running sessions, through a status line and hooks that Connect
+adds to Claude Code's settings (Remove takes them out for good). Each agent needs your
 permission, reads the clipboard history only if you allow it, and cannot change privacy
 settings, reveal passwords or stop processes until you turn on a switch.
 

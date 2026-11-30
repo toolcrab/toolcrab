@@ -1070,7 +1070,7 @@ pub(crate) mod tests {
     }
 
     /// Keys the code reads by hand from `Settings::other`, not through a settings struct.
-    const HAND_READ: [&str; 13] = [
+    const HAND_READ: [&str; 14] = [
         "general.hide_from_capture",
         "general.tab_order",
         "general.language",
@@ -1084,6 +1084,7 @@ pub(crate) mod tests {
         "island.wide_widgets",
         "window.home_widgets",
         "window.home_wide_widgets",
+        "agent_hub.claude_usage",
     ];
 
     /// Read only as a fallback for an earlier dev build; never offered or written.
@@ -1099,6 +1100,7 @@ pub(crate) mod tests {
     /// only in config.toml).
     const NO_SETTINGS_CONTROL: [&str; 13] = [
         "agents.permissions",
+        "agent_hub.claude_usage",
         "general.tab_order",
         "popover.section",
         "island.widgets",
@@ -1177,6 +1179,7 @@ pub(crate) mod tests {
             used.push(key_name(place.section(), place.list_key()));
             used.push(key_name(place.section(), place.wide_key()));
         }
+        used.push(key_name(crate::agent_hub::ID, crate::agent_hub::USAGE));
         assert_eq!(used, HAND_READ);
     }
 

@@ -851,6 +851,43 @@ fn the_cli_routes_show_the_command_that_connect_runs_quoted_for_the_shell() {
 }
 
 #[test]
+fn claude_codes_connect_preview_lists_the_usage_bridge_it_also_installs() {
+    let not_connected = state(AgentId::ClaudeCode, Some(Ok(Status::NotConnected)));
+    let bridge = agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, true)
+        .expect("Connect installs the bridge too");
+    assert_eq!(bridge, crate::agents::status_bridge::preview(Os::Mac, BUNDLE));
+    for part in ["statusLine", "claude-status-line", "SessionStart", "SubagentStop", BUNDLE] {
+        assert!(bridge.contains(part), "{part} in {bridge}");
+    }
+    assert_eq!(
+        agent_rows::connect_bridge(&not_connected, Os::Mac, BUNDLE, false),
+        None,
+        "usage turned off: Connect adds only the MCP server"
+    );
+    for status in [
+        None,
+        Some(Ok(Status::Connected)),
+        Some(Ok(Status::Stale)),
+        Some(Ok(Status::Unknown(Reason::File(FileError::NoPath)))),
+    ] {
+        let shown = format!("{status:?}");
+        assert_eq!(
+            agent_rows::connect_bridge(&state(AgentId::ClaudeCode, status), Os::Mac, BUNDLE, true),
+            None,
+            "no Connect to press: {shown}"
+        );
+    }
+    for id in [AgentId::Codex, AgentId::ClaudeDesktop, AgentId::OpenCode, AgentId::Hermes] {
+        let other = state(id, Some(Ok(Status::NotConnected)));
+        assert_eq!(
+            agent_rows::connect_bridge(&other, Os::Mac, BUNDLE, true),
+            None,
+            "{id:?} has no bridge"
+        );
+    }
+}
+
+#[test]
 fn opencode_shows_its_command_and_the_file_it_writes() {
     let preview = agent_rows::row(&state(AgentId::OpenCode, None), Os::Linux, BUNDLE)
         .preview
@@ -1682,6 +1719,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     assert_eq!(
         offered(&linux_like),
         [
+            "agent_hub.claude_usage",
             "agents.permissions",
             "agents.privacy_write",
             "dictation.after_stop",

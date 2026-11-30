@@ -200,3 +200,38 @@ fn the_height_follows_the_block() {
     .unwrap();
     assert_eq!(open.height(), closed.height() + PREVIEW_PADDING + 3.0 * PREVIEW_LINE);
 }
+
+#[test]
+fn a_shown_tab_installs_the_bridge_once_for_a_connected_claude_code_never_after_remove() {
+    let off = found(Bridge::Off, false);
+    let own = found(Bridge::Off, true);
+    assert!(auto_install(None, true, Some(&off), false, false), "connected, never chosen");
+    assert!(auto_install(None, true, Some(&own), false, false), "its own status line stays");
+    assert!(
+        !auto_install(Some(false), true, Some(&off), false, false),
+        "the user pressed Remove: never again"
+    );
+    assert!(
+        !auto_install(Some(true), true, Some(&off), false, false),
+        "installed once already: taken out by hand since, it stays out"
+    );
+    assert!(!auto_install(None, false, Some(&off), false, false), "not connected");
+    for bridge in [Bridge::On, Bridge::Stale] {
+        assert!(
+            !auto_install(None, true, Some(&found(bridge, false)), false, false),
+            "already there ({bridge:?}): the card offers Update for a stale one"
+        );
+    }
+    assert!(!auto_install(None, true, None, false, false), "settings not read yet");
+    let broken = Err("settings.json has a syntax error".to_string());
+    assert!(!auto_install(None, true, Some(&broken), false, false), "a file it cannot edit");
+    assert!(!auto_install(None, true, Some(&off), true, false), "one runs already");
+    assert!(!auto_install(None, true, Some(&off), false, true), "it failed: no retry loop");
+}
+
+#[test]
+fn connect_installs_the_bridge_unless_the_user_turned_usage_off() {
+    assert!(with_connect(None), "never chosen");
+    assert!(with_connect(Some(true)));
+    assert!(!with_connect(Some(false)), "Remove was pressed");
+}

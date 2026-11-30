@@ -16,7 +16,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use gpui::{AnyView, App, AppContext, Subscription, Window};
 use toolcrab_core::{CommandError, ErrorCode, Feature};
-use toolcrab_core::setting;
+use toolcrab_core::setting::{self, Kind, SettingSpec};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
 use toolcrab_ui::{Lucide, Presentation, Section, key};
 
@@ -30,6 +30,36 @@ use crate::settings_window::agents_page::cli_path;
 use crate::{agent_log, settings};
 
 pub const ID: &str = "agent_hub";
+/// `[agent_hub] claude_usage`: whether Claude Code's usage bridge should be there; absent until
+/// the bridge is first installed or removed.
+pub(crate) const USAGE: &str = "claude_usage";
+
+/// The usage choice: `None` while never set.
+pub(crate) fn usage_choice(cx: &App) -> Option<bool> {
+    settings::get(cx).other.get(ID)?.get(USAGE)?.as_bool()
+}
+
+/// Remembers that the user turned usage `on` (an install) or off (Remove).
+pub(crate) fn store_usage_choice(on: bool, cx: &mut App) {
+    if usage_choice(cx) != Some(on) {
+        settings::update(cx, |settings| settings.set_key(ID, USAGE, on));
+    }
+}
+
+/// `[agent_hub] claude_usage` for the settings registry.
+fn usage_setting() -> SettingSpec {
+    SettingSpec::new(
+        ID,
+        USAGE,
+        "Claude Code usage",
+        Kind::Bool,
+        json!(true),
+        "Claude Code's usage limits and running sessions in the Agents tab, through a status line \
+         and hooks in Claude Code's settings. Connect adds them; Remove turns this off, and \
+         Toolcrab then never adds them by itself.",
+    )
+    .elsewhere("the Claude Code card in the Agents tab")
+}
 
 /// The feature: nothing runs while it is on; it only gives the tab.
 #[derive(Default)]
@@ -74,6 +104,15 @@ impl FeatureUi for AgentHubUi {
             let model = AgentsModel::shared(cx);
             model.update(cx, |model, cx| model.start(cx));
         }
+    }
+
+    fn settings(&self) -> Vec<SettingSpec> {
+        vec![usage_setting()]
+    }
+
+    /// The usage choice is read where it is used: at a Connect and when the tab is drawn.
+    fn live(&self, key: &str) -> Option<fn(&mut App)> {
+        (key == USAGE).then_some(|_| {})
     }
 
     fn section(&self) -> Option<SectionSpec> {
@@ -131,6 +170,21 @@ pub(crate) fn receive(args: Value, cx: &mut App) -> Result<Value, CommandError> 
 pub(crate) fn recheck_bridge(cx: &mut App) {
     if let Some(link) = live::existing_link(cx) {
         link.update(cx, |link, cx| link.check(cx));
+    }
+}
+
+/// Whether Connect for Claude Code installs the usage bridge too (`usage::with_connect`).
+pub(crate) fn bridge_with_connect(cx: &App) -> bool {
+    usage::with_connect(usage_choice(cx))
+}
+
+/// After an operation on Claude Code ended (`connected`: a Connect that worked): installs
+/// the usage bridge in the same step unless the user turned usage off, else reads it again.
+pub(crate) fn after_claude_connect(connected: bool, cx: &mut App) {
+    if connected && bridge_with_connect(cx) {
+        live::link(cx).update(cx, |link, cx| link.run(true, cx));
+    } else {
+        recheck_bridge(cx);
     }
 }
 

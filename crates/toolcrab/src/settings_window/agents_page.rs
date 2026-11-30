@@ -222,7 +222,8 @@ impl AgentsModel {
                     permission::store(key, record, cx);
                 }
                 if model.agents[index].id == AgentId::ClaudeCode {
-                    crate::agent_hub::recheck_bridge(cx);
+                    let connected = action == Action::Connect && done.is_ok();
+                    crate::agent_hub::after_claude_connect(connected, cx);
                 }
                 let state = &mut model.agents[index];
                 state.working = None;
@@ -445,6 +446,9 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
             let id = SharedString::from(format!("agent-copy-{index}"));
             let text = SharedString::from(preview.text);
             let place = preview.place;
+            let with_bridge = crate::agent_hub::bridge_with_connect(cx);
+            let bridge = agent_rows::connect_bridge(agent, Os::CURRENT, cli_path(), with_bridge)
+                .map(SharedString::from);
             group = group.item(SettingItem::render(move |_, _, cx| {
                 v_flex()
                     .w_full()
@@ -454,6 +458,14 @@ fn connect_group(model: &Entity<AgentsModel>, cx: &App) -> SettingGroup {
                         this.child(div().text_xs().child(place))
                     })
                     .child(copy_block(id.clone(), text.clone(), cx))
+                    .when_some(bridge.clone(), |this, bridge| {
+                        this.child(div().text_xs().child(t!("agent_hub.claude.preview_place")))
+                            .child(copy_block(
+                                SharedString::from(format!("agent-copy-bridge-{index}")),
+                                bridge,
+                                cx,
+                            ))
+                    })
             }));
         }
     }

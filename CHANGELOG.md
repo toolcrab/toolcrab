@@ -13,12 +13,14 @@ pre-release.
   (Awake on, a volume, a timer). In Claude Desktop choose Always allow for it and keep
   `run_action` on ask: the agent stops asking for every change and still asks before it
   deletes, clears or stops something. `run_action` still runs any command.
-- Claude Code's card in the Agents tab can show its usage and sessions: the 5-hour and weekly
-  limits with when they reset, and each running session with its project folder, model,
-  context fill and subagents. "Show usage and sessions" adds a status line and four session
-  hooks to Claude Code's `settings.json` ("Show what will change" shows them); your own status
-  line keeps working and comes back on Remove (in the card or Settings → Agents) or on
-  Disconnect. Kept in memory only.
+- Claude Code's card in the Agents tab shows its usage and sessions, in the menu-bar panel,
+  the island and the main window alike: the 5-hour and weekly limits with when they reset, and
+  each running session with its project folder, model, context fill and subagents. Connect
+  adds a status line and four session hooks to Claude Code's `settings.json` in the same step
+  ("Show what will change" shows them); a Claude Code already connected gets them the first
+  time the tab is shown. Your own status line keeps working and comes back on Remove (in the
+  card or Settings → Agents) or on Disconnect; after Remove Toolcrab never adds them by itself
+  again, and "Show usage and sessions" in the card turns them back on. Kept in memory only.
 - An agent can offer to report a Toolcrab bug. When a command fails in a way that may be
   Toolcrab's own fault, the error tells the agent to ask you; if you say yes, it runs
   `report.open` and the prefilled GitHub bug page opens in your browser, with the agent's
