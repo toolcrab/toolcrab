@@ -822,7 +822,7 @@ move_app:
   not_now: "Agora não"
   not_moved: "O Toolcrab não foi movido"
   running: "O Toolcrab em %{folder} está aberto. Feche-o e abra esta cópia de novo."
-  foreign: "%{folder} já tem um Toolcrab.app que não é este app assinado, então ele foi mantido. Substitua-o no Finder se quiser esta cópia lá."
+  foreign: "%{folder} já tem outro app chamado Toolcrab.app, então ele foi mantido. Renomeie-o ou remova-o no Finder e abra esta cópia de novo."
   no_folder: "O Toolcrab não pode gravar em Aplicativos. Arraste o Toolcrab.app para lá no Finder e abra-o de lá."
   hidden: "O macOS roda esta cópia de um lugar oculto, então o Toolcrab não pode movê-la. Arraste o Toolcrab.app para Aplicativos no Finder e abra-o de lá."
   unverified: "A cópia não é o app assinado do Toolcrab, então foi removida. Esta cópia continua aberta."

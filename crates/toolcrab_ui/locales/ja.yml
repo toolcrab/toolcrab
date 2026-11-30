@@ -788,7 +788,7 @@ move_app:
   not_now: "今はしない"
   not_moved: "Toolcrab は移動されませんでした"
   running: "%{folder} の Toolcrab が実行中です。終了してから、このコピーをもう一度開いてください。"
-  foreign: "%{folder} にはこの署名済みアプリではない Toolcrab.app がすでにあるため、そのままにしました。このコピーをそこに置く場合は Finder で置き換えてください。"
+  foreign: "%{folder} には Toolcrab.app という別のアプリがすでにあるため、そのままにしました。Finder で名前を変えるか取り除いてから、このコピーをもう一度開いてください。"
   no_folder: "Toolcrab は「アプリケーション」に書き込めません。Finder で Toolcrab.app をそこへドラッグし、そこから開いてください。"
   hidden: "macOS がこのコピーを隠れた場所から実行しているため、Toolcrab は移動できません。Finder で Toolcrab.app を「アプリケーション」へドラッグし、そこから開いてください。"
   unverified: "コピーが Toolcrab の署名済みアプリではないため、削除しました。このコピーは実行を続けます。"

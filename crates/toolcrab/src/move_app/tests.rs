@@ -256,6 +256,32 @@ fn only_a_move_has_no_instruction() {
 }
 
 #[test]
+fn a_toolcrab_at_the_target_is_ours_by_its_bundle_id_whatever_its_signature() {
+    let never = || panic!("only ours is asked whether it runs");
+    assert_eq!(at_target(false, None, never), AtTarget::Absent);
+    assert_eq!(at_target(false, Some(BUNDLE_ID), never), AtTarget::Absent);
+    for running in [false, true] {
+        assert_eq!(
+            at_target(true, Some(BUNDLE_ID), || running),
+            AtTarget::Ours { running },
+            "an ad-hoc signed 0.1.2 has our id too"
+        );
+    }
+    for other in [
+        Some("org.toolcrab.Toolcrab.dev"),
+        Some("com.other.Toolcrab"),
+        Some(""),
+        None,
+    ] {
+        assert_eq!(
+            at_target(true, other, never),
+            AtTarget::Foreign,
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
 fn the_setting_is_the_users_own_text() {
     let spec = setting();
     assert_eq!(spec.name(), "update.move_declined");

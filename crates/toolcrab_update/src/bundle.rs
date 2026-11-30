@@ -166,6 +166,11 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
+/// The bundle id in the `Info.plist` of the bundle at `app`; `None` when it cannot be read.
+pub fn bundle_id(tools: &dyn Tools, app: &Path) -> Option<String> {
+    info(tools, app, "CFBundleIdentifier")
+}
+
 /// The value of `key` in the bundle's `Info.plist`.
 fn info(tools: &dyn Tools, app: &Path, key: &str) -> Option<String> {
     let plist = app.join("Contents").join("Info.plist");

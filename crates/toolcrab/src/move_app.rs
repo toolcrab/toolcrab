@@ -52,9 +52,9 @@ pub fn setting() -> SettingSpec {
 pub enum AtTarget {
     /// No `Toolcrab.app`.
     Absent,
-    /// Our signed app; `running`: a process runs it.
+    /// A Toolcrab (our bundle id), whatever its signature; `running`: a process runs it.
     Ours { running: bool },
-    /// Something else named `Toolcrab.app`, or a copy without our signature.
+    /// Another app named `Toolcrab.app`, or a bundle whose `Info.plist` cannot be read.
     Foreign,
 }
 
@@ -281,16 +281,30 @@ fn folder(dir: &Path) -> Folder {
             .is_some_and(|parent| parent.is_dir() && toolcrab_update::service::writable(parent))
     };
     let app = dir.join(APP_NAME);
-    let app = if std::fs::symlink_metadata(&app).is_err() {
-        AtTarget::Absent
-    } else if bundle::signed_by_us(&RealTools, &app) {
-        AtTarget::Ours {
-            running: toolcrab_platform::bundle_running_at(BUNDLE_ID, &app),
-        }
-    } else {
-        AtTarget::Foreign
-    };
-    Folder { writable, app }
+    let exists = std::fs::symlink_metadata(&app).is_ok();
+    let id = exists
+        .then(|| bundle::bundle_id(&RealTools, &app))
+        .flatten();
+    let running = || toolcrab_platform::bundle_running_at(BUNDLE_ID, &app);
+    Folder {
+        writable,
+        app: at_target(exists, id.as_deref(), running),
+    }
+}
+
+/// What a `Toolcrab.app` at the target is: ours by its bundle id alone, so an older ad-hoc
+/// signed Toolcrab is replaced by the checked copy too; else foreign. `running` is asked only
+/// for ours.
+pub fn at_target(
+    exists: bool,
+    bundle_id: Option<&str>,
+    running: impl FnOnce() -> bool,
+) -> AtTarget {
+    match (exists, bundle_id) {
+        (false, _) => AtTarget::Absent,
+        (true, Some(BUNDLE_ID)) => AtTarget::Ours { running: running() },
+        (true, _) => AtTarget::Foreign,
+    }
 }
 
 /// Shows the question; "Move" carries out `plan`, "Not now" is remembered.

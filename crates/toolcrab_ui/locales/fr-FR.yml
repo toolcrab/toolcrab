@@ -822,7 +822,7 @@ move_app:
   not_now: "Pas maintenant"
   not_moved: "Toolcrab n’a pas été déplacé"
   running: "Toolcrab dans %{folder} est ouvert. Quittez-le, puis rouvrez cette copie."
-  foreign: "%{folder} contient déjà un Toolcrab.app qui n’est pas cette app signée ; il n’a pas été touché. Remplacez-le dans le Finder si vous voulez cette copie à cet endroit."
+  foreign: "%{folder} contient déjà une autre app nommée Toolcrab.app ; elle n’a pas été touchée. Renommez-la ou retirez-la dans le Finder, puis rouvrez cette copie."
   no_folder: "Toolcrab ne peut pas écrire dans Applications. Faites glisser Toolcrab.app à cet endroit dans le Finder, puis ouvrez-le de là."
   hidden: "macOS exécute cette copie depuis un emplacement caché ; Toolcrab ne peut donc pas la déplacer. Faites glisser Toolcrab.app dans Applications dans le Finder, puis ouvrez-le de là."
   unverified: "La copie n’est pas l’app signée de Toolcrab ; elle a été supprimée. Cette copie reste ouverte."

@@ -805,7 +805,7 @@ move_app:
   not_now: "Şimdi değil"
   not_moved: "Toolcrab taşınmadı"
   running: "%{folder} içindeki Toolcrab çalışıyor. Ondan çıkın, sonra bu kopyayı yeniden açın."
-  foreign: "%{folder} içinde bu imzalı uygulama olmayan bir Toolcrab.app zaten var; ona dokunulmadı. Bu kopyayı orada istiyorsanız Finder'da onu değiştirin."
+  foreign: "%{folder} içinde Toolcrab.app adlı başka bir uygulama zaten var; ona dokunulmadı. Finder'da onu yeniden adlandırın veya kaldırın, sonra bu kopyayı yeniden açın."
   no_folder: "Toolcrab, Uygulamalar'a yazamıyor. Toolcrab.app'i Finder'da oraya sürükleyin ve oradan açın."
   hidden: "macOS bu kopyayı gizli bir yerden çalıştırıyor, bu yüzden Toolcrab onu taşıyamıyor. Toolcrab.app'i Finder'da Uygulamalar'a sürükleyin ve oradan açın."
   unverified: "Kopya Toolcrab'in imzalı uygulaması değil, bu yüzden kaldırıldı. Bu kopya çalışmaya devam ediyor."
