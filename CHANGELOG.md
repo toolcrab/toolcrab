@@ -32,6 +32,9 @@ pre-release.
 
 - The project page is published again after a release (the run on the release tag was refused
   by the page's deploy rules; it now restarts itself on main).
+- macOS: `toolcrab mcp` no longer puts a bouncing Toolcrab icon in the Dock. Every MCP server
+  an agent started (Claude Desktop starts two) showed one for as long as it ran; it read the
+  screen when it listed the tools.
 
 ## [0.1.3] - 2026-11-30
 
