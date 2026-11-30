@@ -20,6 +20,7 @@ pre-release.
 - Agents: one Update now also updates Claude Code's usage link; the card no longer shows two
   Update buttons.
 - Dictation: Cancel no longer runs past the edge of the recording panel.
+- macOS: moving and resizing Toolcrab's own windows no longer logs an error at every start.
 
 ## [0.1.5] - 2026-11-30
 

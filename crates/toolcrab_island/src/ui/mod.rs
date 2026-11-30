@@ -140,7 +140,8 @@ impl Island {
             titlebar: None,
             kind: WindowKind::PopUp,
             focus: false,
-            show: true,
+            // macOS shows it when it is placed (`set_overlay_frame`), not at the first frame's spot.
+            show: !cfg!(target_os = "macos"),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
