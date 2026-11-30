@@ -36,6 +36,37 @@ pub struct ProgramFacts {
     pub appimage: Option<PathBuf>,
     /// The Windows installer's uninstaller (`unins000.exe`) is in the executable's folder.
     pub uninstaller_beside_exe: bool,
+    /// What a probe found about the running macOS app bundle; `None` where none was made.
+    pub bundle: Option<BundleFacts>,
+}
+
+/// What a probe found about the running macOS app bundle, once per run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BundleFacts {
+    /// macOS runs it from a hidden read-only copy (App Translocation).
+    pub translocated: bool,
+    /// Its volume is mounted read-only, as a disk image is.
+    pub read_only_volume: bool,
+    /// The user can create files in its folder without an administrator.
+    pub folder_writable: bool,
+    /// It carries our Developer ID signature (`bundle::REQUIREMENT`).
+    pub signed_by_us: bool,
+}
+
+impl BundleFacts {
+    /// Toolcrab may swap this bundle for a new one itself.
+    pub fn updates_in_place(&self) -> bool {
+        !self.translocated && !self.read_only_volume && self.folder_writable && self.signed_by_us
+    }
+}
+
+/// An app bundle on macOS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacApp {
+    /// The `….app` folder.
+    pub bundle: PathBuf,
+    /// Toolcrab swaps the bundle itself (`BundleFacts::updates_in_place`).
+    pub in_place: bool,
 }
 
 /// How this copy was installed.
@@ -48,7 +79,7 @@ pub enum Install {
     /// Our `.deb` package (`/usr/bin/toolcrab`).
     Deb,
     /// An app bundle on macOS (`….app/Contents/MacOS/`).
-    MacApp,
+    MacApp(MacApp),
     /// A development or source build, or a copy placed by hand: never offered an update.
     Unmanaged,
 }
@@ -68,7 +99,15 @@ pub fn kind(facts: &ProgramFacts) -> Install {
             None => Install::Unmanaged,
         },
         Os::MacOs if matches!(folders, [.., app, "Contents", "MacOS"] if app.ends_with(".app")) => {
-            Install::MacApp
+            Install::MacApp(MacApp {
+                bundle: facts
+                    .exe
+                    .ancestors()
+                    .nth(3)
+                    .unwrap_or(&facts.exe)
+                    .to_path_buf(),
+                in_place: facts.bundle.is_some_and(|bundle| bundle.updates_in_place()),
+            })
         }
         _ => Install::Unmanaged,
     }
@@ -90,8 +129,8 @@ pub fn asset_name(install: &Install, version: &Version, arch: Arch) -> Option<St
         (Install::AppImage(_), Arch::Arm64) => "linux-aarch64.AppImage",
         (Install::Deb, Arch::X64) => "linux-amd64.deb",
         (Install::Deb, Arch::Arm64) => "linux-arm64.deb",
-        (Install::MacApp, Arch::Arm64) => "macos-arm64.zip",
-        (Install::MacApp, Arch::X64) | (Install::Unmanaged, _) => return None,
+        (Install::MacApp(_), Arch::Arm64) => "macos-arm64.zip",
+        (Install::MacApp(_), Arch::X64) | (Install::Unmanaged, _) => return None,
     };
     Some(format!("Toolcrab-{version}-{name}"))
 }
@@ -103,6 +142,13 @@ pub enum Plan {
     RunInstaller { installer: Asset, sums: Asset },
     /// Download `file`, check it against `sums` and put it in place of `target`.
     ReplaceFile {
+        target: PathBuf,
+        file: Asset,
+        sums: Asset,
+    },
+    /// Download the zip `file`, check it against `sums`, unpack it beside the app bundle
+    /// `target`, check the new bundle's signature and swap it in.
+    ReplaceBundle {
         target: PathBuf,
         file: Asset,
         sums: Asset,
@@ -123,6 +169,9 @@ pub enum PageReason {
     NoSums,
     /// The AppImage's folder cannot be written.
     NotWritable,
+    /// The macOS app runs where Toolcrab cannot replace it: a read-only place, a folder the
+    /// user cannot write, or a copy without our signature.
+    AppLocation,
 }
 
 /// The plan for updating `install` on `arch` to `release`. `folder_writable`: the AppImage's
@@ -132,8 +181,11 @@ pub fn plan(install: &Install, release: &Release, arch: Arch, folder_writable: b
         url: release.page_url.clone(),
         reason,
     };
-    if !matches!(install, Install::WindowsInstaller | Install::AppImage(_)) {
-        return page(PageReason::Manual);
+    match install {
+        Install::WindowsInstaller | Install::AppImage(_) => {}
+        Install::MacApp(app) if app.in_place => {}
+        Install::MacApp(_) => return page(PageReason::AppLocation),
+        Install::Deb | Install::Unmanaged => return page(PageReason::Manual),
     }
     let Some(file) = asset_name(install, &release.version, arch).and_then(|n| release.asset(&n))
     else {
@@ -147,6 +199,11 @@ pub fn plan(install: &Install, release: &Release, arch: Arch, folder_writable: b
         Install::AppImage(_) if !folder_writable => page(PageReason::NotWritable),
         Install::AppImage(target) => Plan::ReplaceFile {
             target: target.clone(),
+            file,
+            sums,
+        },
+        Install::MacApp(app) => Plan::ReplaceBundle {
+            target: app.bundle.clone(),
             file,
             sums,
         },
@@ -171,6 +228,7 @@ mod tests {
             exe: PathBuf::from(exe),
             appimage: None,
             uninstaller_beside_exe: false,
+            bundle: None,
         }
     }
 
@@ -200,9 +258,15 @@ mod tests {
             Install::AppImage("/home/me/Apps/Toolcrab.AppImage".into())
         );
         assert_eq!(kind(&facts(Os::Linux, "/usr/bin/toolcrab")), Install::Deb);
-        assert_eq!(kind(&facts(Os::MacOs, MAC_EXE)), Install::MacApp);
+        assert_eq!(
+            kind(&facts(Os::MacOs, MAC_EXE)),
+            mac_app("/Applications/Toolcrab.app", false)
+        );
         let home_app = "/Users/me/Applications/Toolcrab Beta.app/Contents/MacOS/toolcrab";
-        assert_eq!(kind(&facts(Os::MacOs, home_app)), Install::MacApp);
+        assert_eq!(
+            kind(&facts(Os::MacOs, home_app)),
+            mac_app("/Users/me/Applications/Toolcrab Beta.app", false)
+        );
     }
 
     #[test]
@@ -252,7 +316,7 @@ mod tests {
         );
         assert_eq!(
             kind(&similar),
-            Install::MacApp,
+            mac_app("/Applications/targets/Toolcrab.app", false),
             "only a folder named exactly `target`"
         );
     }
@@ -375,11 +439,16 @@ mod tests {
                 Some("Toolcrab-0.2.0-beta.3-linux-arm64.deb"),
             ),
             (
-                Install::MacApp,
+                mac_app("/Applications/Toolcrab.app", true),
                 Arch::Arm64,
                 Some("Toolcrab-0.2.0-beta.3-macos-arm64.zip"),
             ),
-            (Install::MacApp, Arch::X64, None),
+            (
+                mac_app("/Applications/Toolcrab.app", false),
+                Arch::Arm64,
+                Some("Toolcrab-0.2.0-beta.3-macos-arm64.zip"),
+            ),
+            (mac_app("/Applications/Toolcrab.app", true), Arch::X64, None),
             (Install::Unmanaged, Arch::X64, None),
             (Install::Unmanaged, Arch::Arm64, None),
         ];
@@ -472,8 +541,8 @@ mod tests {
     }
 
     #[test]
-    fn packages_and_the_mac_app_open_the_page() {
-        for install in [Install::Deb, Install::MacApp, Install::Unmanaged] {
+    fn packages_open_the_page() {
+        for install in [Install::Deb, Install::Unmanaged] {
             for arch in [Arch::X64, Arch::Arm64] {
                 for writable in [false, true] {
                     assert_eq!(
@@ -483,6 +552,120 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_mac_app_that_updates_in_place_swaps_its_bundle() {
+        let app = mac_app("/Applications/Toolcrab.app", true);
+        for writable in [false, true] {
+            assert_eq!(
+                plan(&app, &release(&FULL), Arch::Arm64, writable),
+                Plan::ReplaceBundle {
+                    target: "/Applications/Toolcrab.app".into(),
+                    file: asset("Toolcrab-1.1.0-macos-arm64.zip"),
+                    sums: asset("SHA256SUMS"),
+                },
+                "the folder was probed with the bundle"
+            );
+        }
+        assert_eq!(
+            plan(&app, &release(&FULL), Arch::X64, true),
+            page(PageReason::NoAsset),
+            "no Intel build"
+        );
+        assert_eq!(
+            plan(&app, &release(&FULL[1..]), Arch::Arm64, true),
+            page(PageReason::NoSums)
+        );
+    }
+
+    #[test]
+    fn a_mac_app_that_cannot_be_replaced_opens_the_page() {
+        let app = mac_app("/Users/me/Downloads/Toolcrab.app", false);
+        for arch in [Arch::X64, Arch::Arm64] {
+            assert_eq!(
+                plan(&app, &release(&FULL), arch, true),
+                page(PageReason::AppLocation)
+            );
+        }
+    }
+
+    fn mac_app(bundle: &str, in_place: bool) -> Install {
+        Install::MacApp(MacApp {
+            bundle: bundle.into(),
+            in_place,
+        })
+    }
+
+    fn bundle(f: impl FnOnce(&mut BundleFacts)) -> Option<BundleFacts> {
+        let mut facts = BundleFacts {
+            translocated: false,
+            read_only_volume: false,
+            folder_writable: true,
+            signed_by_us: true,
+        };
+        f(&mut facts);
+        Some(facts)
+    }
+
+    #[test]
+    fn a_mac_app_updates_in_place_only_when_every_fact_allows_it() {
+        let in_applications = facts(Os::MacOs, MAC_EXE);
+        let with = |probe: Option<BundleFacts>| {
+            kind(&ProgramFacts {
+                bundle: probe,
+                ..in_applications.clone()
+            })
+        };
+        assert_eq!(
+            with(bundle(|_| {})),
+            mac_app("/Applications/Toolcrab.app", true),
+            "writable, signed, on a normal volume"
+        );
+        let refused: [(&str, Option<BundleFacts>); 6] = [
+            ("not probed", None),
+            ("translocated", bundle(|f| f.translocated = true)),
+            ("on a disk image", bundle(|f| f.read_only_volume = true)),
+            ("folder not writable", bundle(|f| f.folder_writable = false)),
+            ("not our signature", bundle(|f| f.signed_by_us = false)),
+            ("nothing allows it", Some(BundleFacts::default())),
+        ];
+        for (why, probe) in refused {
+            assert_eq!(
+                with(probe),
+                mac_app("/Applications/Toolcrab.app", false),
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dev_bundle_never_updates_in_place_whatever_the_probe() {
+        let dev = ProgramFacts {
+            debug_build: true,
+            bundle: bundle(|_| {}),
+            ..facts(Os::MacOs, MAC_EXE)
+        };
+        assert_eq!(kind(&dev), Install::Unmanaged);
+        let built_here = ProgramFacts {
+            bundle: bundle(|_| {}),
+            ..facts(
+                Os::MacOs,
+                "/Users/me/src/toolcrab/target/release/Toolcrab.app/Contents/MacOS/toolcrab",
+            )
+        };
+        assert_eq!(kind(&built_here), Install::Unmanaged);
+    }
+
+    #[test]
+    fn the_bundle_probe_counts_only_on_macos() {
+        for (os, exe) in [(Os::Linux, "/usr/bin/toolcrab"), (Os::Windows, WINDOWS_EXE)] {
+            let probed = ProgramFacts {
+                bundle: bundle(|_| {}),
+                ..facts(os, exe)
+            };
+            assert!(!matches!(kind(&probed), Install::MacApp(_)), "{os:?}");
         }
     }
 

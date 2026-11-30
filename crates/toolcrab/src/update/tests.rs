@@ -145,6 +145,7 @@ fn a_page_only_update_is_never_installed_and_names_its_page() {
         PageReason::NoAsset,
         PageReason::NoSums,
         PageReason::NotWritable,
+        PageReason::AppLocation,
     ] {
         let mut offered = status(State::Available { version: v2() });
         offered.page_only = Some(reason);
@@ -273,6 +274,8 @@ fn every_state_and_failure_has_its_own_word() {
         Failure::Disk,
         Failure::FileChanged,
         Failure::StartFailed,
+        Failure::Unverified,
+        Failure::NotReplaced,
     ];
     let codes: std::collections::BTreeSet<String> = failures
         .into_iter()

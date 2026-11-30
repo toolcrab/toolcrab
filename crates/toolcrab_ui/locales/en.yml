@@ -638,11 +638,14 @@ settings:
       disk: The download could not be saved. Check the free disk space.
       file_changed: The Toolcrab file changed after it started, so it was left as it is.
       start_failed: The new version could not be started.
+      unverified: "The new version is not Toolcrab's signed and notarised app, so it was removed and nothing changed."
+      not_replaced: "Toolcrab could not swap in the new version, so the installed one was left as it is."
     page:
       manual: This kind of install is updated from the download page.
       no_asset: This release has no download for this computer; get it from the download page.
       no_sums: "This release's download cannot be checked, so get it from the download page."
       not_writable: Toolcrab cannot replace its file in this folder; get the new version from the download page.
+      app_location: "Toolcrab cannot replace its app where it runs now; move it to Applications or get the new version from the download page."
     notes: "What's new in %{version}"
     update: Update
     open_page: Open the download page
@@ -814,6 +817,19 @@ main_window:
     ok: OK
     feature_start: Could not start the feature
 
+move_app:
+  title: "Move Toolcrab to Applications?"
+  body: "Updates and permissions work best when Toolcrab is in the Applications folder."
+  move: "Move to Applications"
+  not_now: "Not now"
+  not_moved: "Toolcrab was not moved"
+  running: "Toolcrab in %{folder} is running. Quit it, then open this copy again."
+  foreign: "%{folder} already has a Toolcrab.app that is not this signed app, so it was left alone. Replace it in Finder if you want this copy there."
+  no_folder: "Toolcrab cannot write to Applications. Drag Toolcrab.app there in Finder, then open it from there."
+  hidden: "macOS runs this copy from a hidden place, so Toolcrab cannot move it. Drag Toolcrab.app to Applications in Finder, then open it from there."
+  unverified: "The copy is not Toolcrab's signed app, so it was removed. This copy keeps running."
+  copy_failed: "Toolcrab could not be copied to %{folder}. This copy keeps running."
+  start_failed: "Toolcrab was copied to %{folder} but could not start there. Open it from there."
 home:
   title: Home
   version: Toolcrab %{version}

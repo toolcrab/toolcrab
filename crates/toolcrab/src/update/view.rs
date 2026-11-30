@@ -245,6 +245,8 @@ pub fn failure_key(failure: Failure) -> &'static str {
         Failure::Disk => key!("settings.about.failure.disk"),
         Failure::FileChanged => key!("settings.about.failure.file_changed"),
         Failure::StartFailed => key!("settings.about.failure.start_failed"),
+        Failure::Unverified => key!("settings.about.failure.unverified"),
+        Failure::NotReplaced => key!("settings.about.failure.not_replaced"),
     }
 }
 
@@ -254,6 +256,7 @@ pub fn page_key(reason: PageReason) -> &'static str {
         PageReason::NoAsset => key!("settings.about.page.no_asset"),
         PageReason::NoSums => key!("settings.about.page.no_sums"),
         PageReason::NotWritable => key!("settings.about.page.not_writable"),
+        PageReason::AppLocation => key!("settings.about.page.app_location"),
     }
 }
 

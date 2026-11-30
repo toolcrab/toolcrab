@@ -22,7 +22,8 @@ pub use system::{
     writable,
 };
 
-use crate::install::{self, Arch, Install, PageReason, Plan, ProgramFacts, SUMS_NAME};
+use crate::bundle::{self, Refusal, SwapError};
+use crate::install::{self, Arch, Install, MacApp, PageReason, Plan, ProgramFacts, SUMS_NAME};
 use crate::machine::{self, Event, Notice, Record, State};
 use crate::notes::{self, Line};
 use crate::release::{self, Release};
@@ -45,7 +46,9 @@ pub const AFTER_UPDATE_ARG: &str = "--after-update";
 /// The Windows installer's log, in `System::updates_dir`.
 pub const INSTALL_LOG: &str = "install.log";
 /// A new AppImage waits for the restart beside the running one as `<this><release file>`, its
-/// download as that plus `.part`; every other entry beside it is left alone.
+/// download as that plus `.part`; a new macOS app waits unpacked in the folder
+/// `<this><release file without .zip>` beside the installed one, which the swap renames to
+/// `<this>old`. Every other entry beside them is left alone.
 pub const PREPARED_PREFIX: &str = ".toolcrab-update-";
 
 /// Where the releases are listed.
@@ -124,7 +127,7 @@ pub fn outcome_line(
         Install::WindowsInstaller => "windows installer",
         Install::AppImage(_) => "appimage",
         Install::Deb => "deb package",
-        Install::MacApp => "mac app",
+        Install::MacApp(_) => "mac app",
         Install::Unmanaged => "unmanaged",
     };
     let why = error.map_or("unknown".to_string(), |failure| format!("{failure:?}"));
@@ -167,6 +170,11 @@ pub enum Failure {
     FileChanged,
     /// The new version or its installer could not be started.
     StartFailed,
+    /// The new macOS app is not our signed, notarised app of the offered version; it was
+    /// removed.
+    Unverified,
+    /// The installed macOS app could not be swapped for the new one; it was left as it is.
+    NotReplaced,
 }
 
 /// The release on offer.
@@ -353,9 +361,14 @@ impl Core {
         if !updated {
             keep.push(INSTALL_LOG.to_string());
             match self.chosen.as_ref().map(|release| self.plan(release)) {
-                Some(Plan::RunInstaller { installer, .. }) => {
-                    keep.push(part_name(&installer.name));
-                    keep.push(installer.name);
+                Some(
+                    Plan::RunInstaller {
+                        installer: file, ..
+                    }
+                    | Plan::ReplaceBundle { file, .. },
+                ) => {
+                    keep.push(part_name(&file.name));
+                    keep.push(file.name);
                 }
                 Some(Plan::ReplaceFile { file, .. }) => {
                     keep.push(part_name(&prepared_name(&file.name)));
@@ -365,7 +378,11 @@ impl Core {
         }
         let kept = |name: &OsStr| keep.iter().any(|keep| name == keep.as_str());
         clean(&updates, |name| !kept(name));
-        if let Install::AppImage(target) = &self.install
+        if let Install::AppImage(target)
+        | Install::MacApp(MacApp {
+            bundle: target,
+            in_place: true,
+        }) = &self.install
             && let Some(dir) = target.parent()
         {
             clean(dir, |name| is_prepared(name) && !kept(name));
@@ -620,15 +637,19 @@ impl Core {
         };
         let plan = self.plan(&release);
         let (file, sums, dir, name) = match &plan {
-            Plan::RunInstaller { installer, sums } => {
+            Plan::RunInstaller {
+                installer: file,
+                sums,
+            }
+            | Plan::ReplaceBundle { file, sums, .. } => {
                 let dir = self.system.updates_dir();
-                let part = part_name(&installer.name);
+                let part = part_name(&file.name);
                 clean(&dir, |entry| {
-                    ![INSTALL_LOG, installer.name.as_str(), part.as_str()]
+                    ![INSTALL_LOG, file.name.as_str(), part.as_str()]
                         .iter()
                         .any(|keep| entry == *keep)
                 });
-                (installer, sums, dir, installer.name.clone())
+                (file, sums, dir, file.name.clone())
             }
             Plan::ReplaceFile { target, file, sums } => {
                 let dir = target.parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -663,7 +684,7 @@ impl Core {
             &self.cancel,
             &|done, total| shared.progress(version, done, total),
         );
-        let path = match result {
+        let mut path = match result {
             Ok(path) => path,
             Err(DownloadError::Cancelled) => return Event::Cancel,
             Err(error) => {
@@ -683,6 +704,17 @@ impl Core {
             let _ = fs::remove_file(&path);
             self.error = Some(failure);
             return Event::DownloadFailed;
+        }
+        if let Plan::ReplaceBundle { target, file, .. } = &plan {
+            let staged = self.stage(&path, target, &file.name, version);
+            let _ = fs::remove_file(&path);
+            match staged {
+                Ok(app) => path = app,
+                Err(failure) => {
+                    self.error = Some(failure);
+                    return Event::DownloadFailed;
+                }
+            }
         }
         self.ready = Some(Prepared {
             path,
@@ -707,6 +739,58 @@ impl Core {
         Ok(hash.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
+    /// Unpacks the checked zip beside the app bundle `target` into a fresh folder and checks
+    /// the new bundle (`bundle::check`); the path of the new bundle. On a failure the folder
+    /// is removed.
+    fn stage(
+        &self,
+        zip: &Path,
+        target: &Path,
+        zip_name: &str,
+        version: &Version,
+    ) -> Result<PathBuf, Failure> {
+        let dir = staging_dir(target, zip_name).ok_or(Failure::Disk)?;
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).map_err(|_| Failure::Disk)?;
+        let tools = self.system.tools();
+        let checked = bundle::unpack(tools, zip, &dir)
+            .and_then(|app| bundle::check(tools, &app, version).map(|()| app));
+        checked.map_err(|refusal| {
+            log::warn!("update: the new app of {version} is refused: {refusal:?}");
+            let _ = fs::remove_dir_all(&dir);
+            match refusal {
+                Refusal::Unpack => Failure::Disk,
+                _ => Failure::Unverified,
+            }
+        })
+    }
+
+    /// Checks the unpacked bundle `new` again and swaps it in for `target`, then removes the
+    /// folder it was unpacked in; the old bundle stays beside `target` until the next start
+    /// removes it. When even the rollback failed, nothing more is removed.
+    fn replace_bundle(&self, new: &Path, target: &Path, version: &Version) -> Result<(), Failure> {
+        let swapped = match bundle::check(self.system.tools(), new, version) {
+            Err(refusal) => {
+                log::warn!("update: the new app of {version} is refused: {refusal:?}");
+                Err(Failure::Unverified)
+            }
+            Ok(()) => match old_bundle(target) {
+                Some(aside) => {
+                    let _ = fs::remove_dir_all(&aside);
+                    match bundle::swap(new, target, &aside, &mut |from, to| fs::rename(from, to)) {
+                        Err(SwapError::Stranded) => return Err(Failure::NotReplaced),
+                        swapped => swapped.map_err(|_| Failure::NotReplaced),
+                    }
+                }
+                None => Err(Failure::NotReplaced),
+            },
+        };
+        if let Some(stage) = new.parent() {
+            let _ = fs::remove_dir_all(stage);
+        }
+        swapped
+    }
+
     /// Puts the prepared AppImage in place of `target`, unless `target` changed since the start
     /// or the prepared file no longer has the checked size and hash.
     fn replace(&self, new: &Prepared, target: &Path) -> Result<(), Failure> {
@@ -728,7 +812,7 @@ impl Core {
             .filter(|release| release.version == *version)
             .map(|release| self.plan(&release));
         let result = match (&plan, &ready) {
-            (Some(plan), Some(ready)) => self.finish(plan, ready),
+            (Some(plan), Some(ready)) => self.finish(plan, ready, version),
             _ => Err(Failure::StartFailed),
         };
         match result {
@@ -741,13 +825,17 @@ impl Core {
         }
     }
 
-    /// Puts a prepared AppImage in place (removing it when that fails), then starts the result.
-    fn finish(&self, plan: &Plan, ready: &Prepared) -> Result<(), Failure> {
+    /// Puts a prepared AppImage or app bundle in place (removing it when that fails), then
+    /// starts the result.
+    fn finish(&self, plan: &Plan, ready: &Prepared, version: &Version) -> Result<(), Failure> {
         if let Plan::ReplaceFile { target, .. } = plan
             && let Err(failure) = self.replace(ready, target)
         {
             let _ = fs::remove_file(&ready.path);
             return Err(failure);
+        }
+        if let Plan::ReplaceBundle { target, .. } = plan {
+            self.replace_bundle(&ready.path, target, version)?;
         }
         let (program, args) =
             launch(plan, &ready.path, &self.system.updates_dir()).ok_or(Failure::StartFailed)?;
@@ -806,6 +894,18 @@ fn prepared_name(file: &str) -> String {
     format!("{PREPARED_PREFIX}{file}")
 }
 
+/// The folder the new app bundle of `zip_name` is unpacked into, beside the app `target`.
+fn staging_dir(target: &Path, zip_name: &str) -> Option<PathBuf> {
+    let stem = zip_name.strip_suffix(".zip").unwrap_or(zip_name);
+    Some(target.parent()?.join(prepared_name(stem)))
+}
+
+/// Where the swap puts the installed app bundle `target`: beside it, hidden, not named `.app`
+/// so that Finder and Launch Services pass it by.
+fn old_bundle(target: &Path) -> Option<PathBuf> {
+    Some(target.parent()?.join(prepared_name("old")))
+}
+
 fn is_prepared(name: &OsStr) -> bool {
     name.to_str()
         .is_some_and(|name| name.starts_with(PREPARED_PREFIX))
@@ -840,8 +940,9 @@ fn clean(dir: &Path, remove: impl Fn(&OsStr) -> bool) {
 }
 
 /// The program and arguments that finish `plan` once its file is at `downloaded`: the
-/// installer, silent, starting the new version after it; or the replaced AppImage. `None` for
-/// a plan that only opens the page.
+/// installer, silent, starting the new version after it; the replaced AppImage; or `open` for
+/// the swapped app bundle (Launch Services starts it as an app). `None` for a plan that only
+/// opens the page.
 pub fn launch(plan: &Plan, downloaded: &Path, updates: &Path) -> Option<(PathBuf, Vec<OsString>)> {
     match plan {
         Plan::RunInstaller { .. } => {
@@ -859,6 +960,15 @@ pub fn launch(plan: &Plan, downloaded: &Path, updates: &Path) -> Option<(PathBuf
         }
         Plan::ReplaceFile { target, .. } => {
             Some((target.clone(), vec![OsString::from(AFTER_UPDATE_ARG)]))
+        }
+        Plan::ReplaceBundle { target, .. } => {
+            let args = vec![
+                OsString::from("-n"),
+                target.as_os_str().to_owned(),
+                OsString::from("--args"),
+                OsString::from(AFTER_UPDATE_ARG),
+            ];
+            Some((PathBuf::from(bundle::OPEN), args))
         }
         Plan::OpenPage { .. } => None,
     }

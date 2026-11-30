@@ -636,11 +636,14 @@ settings:
       disk: "Impossibile salvare il download. Controlla lo spazio libero su disco."
       file_changed: "Il file di Toolcrab è cambiato dopo l'avvio, quindi è stato lasciato com'è."
       start_failed: "Impossibile avviare la nuova versione."
+      unverified: "La nuova versione non è l’app firmata e autenticata di Toolcrab, quindi è stata rimossa e non è cambiato nulla."
+      not_replaced: "Toolcrab non è riuscito a mettere al suo posto la nuova versione, quindi quella installata è rimasta com’era."
     page:
       manual: "Questo tipo di installazione si aggiorna dalla pagina di download."
       no_asset: "Questa release non ha un download per questo computer; scaricala dalla pagina di download."
       no_sums: "Il download di questa release non può essere verificato, quindi scaricala dalla pagina di download."
       not_writable: "Toolcrab non può sostituire il proprio file in questa cartella; scarica la nuova versione dalla pagina di download."
+      app_location: "Toolcrab non può sostituire la sua app dove è in esecuzione ora; spostala in Applicazioni o scarica la nuova versione dalla pagina di download."
     notes: "Novità della versione %{version}"
     update: "Aggiorna"
     open_page: "Apri la pagina di download"
@@ -812,6 +815,19 @@ main_window:
     ok: OK
     feature_start: Impossibile avviare la funzione
 
+move_app:
+  title: "Spostare Toolcrab in Applicazioni?"
+  body: "Aggiornamenti e permessi funzionano meglio quando Toolcrab è nella cartella Applicazioni."
+  move: "Sposta in Applicazioni"
+  not_now: "Non ora"
+  not_moved: "Toolcrab non è stato spostato"
+  running: "Toolcrab in %{folder} è aperto. Chiudilo, poi riapri questa copia."
+  foreign: "%{folder} contiene già un Toolcrab.app che non è questa app firmata, quindi è stato lasciato com’è. Sostituiscilo nel Finder se vuoi questa copia lì."
+  no_folder: "Toolcrab non può scrivere in Applicazioni. Trascina lì Toolcrab.app nel Finder, poi aprilo da lì."
+  hidden: "macOS esegue questa copia da una posizione nascosta, quindi Toolcrab non può spostarla. Trascina Toolcrab.app in Applicazioni nel Finder, poi aprilo da lì."
+  unverified: "La copia non è l’app firmata di Toolcrab, quindi è stata rimossa. Questa copia resta aperta."
+  copy_failed: "Non è stato possibile copiare Toolcrab in %{folder}. Questa copia resta aperta."
+  start_failed: "Toolcrab è stato copiato in %{folder} ma non si è aperto lì. Aprilo da lì."
 home:
   title: Home
   version: Toolcrab %{version}

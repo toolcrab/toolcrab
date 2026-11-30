@@ -15,7 +15,10 @@ use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{
     Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs, validate_args,
 };
-use toolcrab_update::install::{self, Arch, Install, Os, PageReason, ProgramFacts};
+use toolcrab_update::bundle::{self, RealTools};
+use toolcrab_update::install::{
+    self, Arch, BundleFacts, Install, MacApp, Os, PageReason, ProgramFacts,
+};
 use toolcrab_update::machine::State;
 use toolcrab_update::service::{
     self, Config, Failure, OnChange, RealSystem, Request, Source, Status, Worker,
@@ -142,7 +145,7 @@ pub fn settings() -> Vec<SettingSpec> {
 pub enum Reach {
     /// A development or source build: no update at all.
     Off,
-    /// The update opens the download page (a package, the macOS app).
+    /// The update opens the download page (a package, a macOS app Toolcrab cannot replace).
     Page,
     /// Toolcrab downloads and installs the update itself.
     InPlace,
@@ -153,8 +156,10 @@ pub fn reach() -> Reach {
     static REACH: std::sync::OnceLock<Reach> = std::sync::OnceLock::new();
     *REACH.get_or_init(|| match install::kind(&facts(TEST_BUILD)) {
         Install::Unmanaged => Reach::Off,
-        Install::Deb | Install::MacApp => Reach::Page,
-        Install::WindowsInstaller | Install::AppImage(_) => Reach::InPlace,
+        Install::MacApp(MacApp { in_place: true, .. })
+        | Install::WindowsInstaller
+        | Install::AppImage(_) => Reach::InPlace,
+        Install::Deb | Install::MacApp(_) => Reach::Page,
     })
 }
 
@@ -326,14 +331,34 @@ fn facts(test_build: bool) -> ProgramFacts {
     let uninstaller_beside_exe = exe
         .parent()
         .is_some_and(|folder| folder.join("unins000.exe").is_file());
+    let debug_build = cfg!(debug_assertions) && !test_build;
+    let cargo_run = std::env::var_os("CARGO").is_some() && !test_build;
     ProgramFacts {
         os: OS,
-        debug_build: cfg!(debug_assertions) && !test_build,
-        cargo_run: std::env::var_os("CARGO").is_some() && !test_build,
+        debug_build,
+        cargo_run,
         exe,
         appimage: std::env::var_os("APPIMAGE").map(PathBuf::from),
         uninstaller_beside_exe,
+        bundle: (!debug_build && !cargo_run).then(bundle_facts).flatten(),
     }
+}
+
+/// What the running macOS app bundle allows, probed once per run (it runs `codesign`); `None`
+/// outside an app bundle and on other systems.
+fn bundle_facts() -> Option<BundleFacts> {
+    static PROBE: std::sync::OnceLock<Option<BundleFacts>> = std::sync::OnceLock::new();
+    *PROBE.get_or_init(|| {
+        let running = toolcrab_platform::running_bundle()?;
+        let facts = BundleFacts {
+            translocated: running.translocated,
+            read_only_volume: running.read_only_volume,
+            folder_writable: running.path.parent().is_some_and(service::writable),
+            signed_by_us: bundle::signed_by_us(&RealTools, &running.path),
+        };
+        log::info!("update: app bundle {facts:?}");
+        Some(facts)
+    })
 }
 
 /// The release server an `update-test` build was pointed at with `TOOLCRAB_UPDATE_URL`, read
@@ -576,6 +601,7 @@ fn page_reason(reason: PageReason) -> &'static str {
         PageReason::NoAsset => "no_asset",
         PageReason::NoSums => "no_sums",
         PageReason::NotWritable => "not_writable",
+        PageReason::AppLocation => "app_location",
     }
 }
 
@@ -592,6 +618,8 @@ fn failure_json(failure: Failure) -> Value {
         Failure::Disk => code("disk"),
         Failure::FileChanged => code("file_changed"),
         Failure::StartFailed => code("start_failed"),
+        Failure::Unverified => code("unverified"),
+        Failure::NotReplaced => code("not_replaced"),
     }
 }
 

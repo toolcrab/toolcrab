@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use toolcrab_core::VersionedFile;
 
 use super::Message;
+use crate::bundle::{RealTools, Tools};
 use crate::release::{Asset, Release};
 use crate::version::Version;
 
@@ -40,6 +41,8 @@ pub trait System: Send {
     fn identity(&self, path: &Path) -> Option<FileId>;
     /// A file can be created in `dir`.
     fn writable(&self, dir: &Path) -> bool;
+    /// The macOS tools that unpack and check an app bundle.
+    fn tools(&self) -> &dyn Tools;
     /// Starts `program` with `args` so that it outlives this process.
     fn spawn_detached(&self, program: &Path, args: &[OsString]) -> Result<(), String>;
     /// The next message, waiting at most `secs` (`None`: until one comes).
@@ -224,6 +227,10 @@ impl System for RealSystem {
 
     fn writable(&self, dir: &Path) -> bool {
         writable(dir)
+    }
+
+    fn tools(&self) -> &dyn Tools {
+        &RealTools
     }
 
     fn spawn_detached(&self, program: &Path, args: &[OsString]) -> Result<(), String> {
