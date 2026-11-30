@@ -91,6 +91,14 @@ impl ClaudeLink {
         }
     }
 
+    /// Reads the settings again for a tab just shown, unless an install or removal runs (it
+    /// reads them when done).
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.working {
+            self.check(cx);
+        }
+    }
+
     /// Reads whether the bridge is installed, in the background.
     pub(crate) fn check(&mut self, cx: &mut Context<Self>) {
         self.started = true;

@@ -787,11 +787,6 @@ agent_hub:
       thu: "木"
       fri: "金"
       sat: "土"
-    # The island's one line: the two windows and the sessions.
-    short_five: "5時間 %{percent}%"
-    short_week: "週 %{percent}%"
-    sessions:
-      other: "%{count}セッション"
     # A session whose project folder is unknown.
     session: "セッション"
     context: "コンテキスト %{percent}%"

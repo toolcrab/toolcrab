@@ -96,11 +96,7 @@ fn installed_without_a_report_waits_and_with_one_shows_bars_and_sessions() {
         Show::Waiting
     );
     let live = report(Some((23.4, NOW + 2 * HOUR + 600)), Some((41.6, NOW + 3 * 24 * HOUR + 6 * HOUR)));
-    let Show::Live {
-        bars,
-        sessions,
-        summary,
-    } = usage(inputs(Some(&on), &live)).unwrap().show
+    let Show::Live { bars, sessions } = usage(inputs(Some(&on), &live)).unwrap().show
     else {
         panic!("live");
     };
@@ -122,7 +118,6 @@ fn installed_without_a_report_waits_and_with_one_shows_bars_and_sessions() {
         ]
     );
     assert_eq!(sessions, ["toolcrab · Opus · context 34%"]);
-    assert_eq!(summary, "5h 23% · week 42% · 1 session");
 }
 
 #[test]
@@ -181,28 +176,21 @@ fn sessions_without_rate_limits_show_no_bar_and_name_subagents() {
         },
         NOW,
     );
-    let Show::Live {
-        bars,
-        sessions,
-        summary,
-    } = usage(inputs(Some(&on), &live)).unwrap().show
+    let Show::Live { bars, sessions } = usage(inputs(Some(&on), &live)).unwrap().show
     else {
         panic!("live");
     };
     assert!(bars.is_empty());
     assert_eq!(sessions, ["Session · 2 subagents"]);
-    assert_eq!(summary, "1 session");
 }
 
 #[test]
-fn the_height_follows_the_block_and_the_island_shows_only_the_summary() {
+fn the_height_follows_the_block() {
     let on = found(Bridge::On, false);
     let live = report(Some((10.0, NOW + HOUR)), None);
     let shown = usage(inputs(Some(&on), &live)).unwrap();
     let waiting = usage(inputs(Some(&on), &Live::default())).unwrap();
-    assert!(shown.height(false) > waiting.height(false));
-    assert_eq!(shown.height(true), SMALL_LINE);
-    assert_eq!(waiting.height(true), 0.0);
+    assert!(shown.height() > waiting.height());
     let off = found(Bridge::Off, false);
     let closed = usage(inputs(Some(&off), &Live::default())).unwrap();
     let open = usage(Inputs {
@@ -210,5 +198,5 @@ fn the_height_follows_the_block_and_the_island_shows_only_the_summary() {
         ..inputs(Some(&off), &Live::default())
     })
     .unwrap();
-    assert_eq!(open.height(false), closed.height(false) + PREVIEW_PADDING + 3.0 * PREVIEW_LINE);
+    assert_eq!(open.height(), closed.height() + PREVIEW_PADDING + 3.0 * PREVIEW_LINE);
 }

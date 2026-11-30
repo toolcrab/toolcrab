@@ -809,13 +809,6 @@ agent_hub:
       thu: "jue"
       fri: "vie"
       sat: "sáb"
-    # The island's one line: the two windows and the sessions.
-    short_five: "5 h %{percent} %"
-    short_week: "semana %{percent} %"
-    sessions:
-      one: "%{count} sesión"
-      many: "%{count} sesiones"
-      other: "%{count} sesiones"
     # A session whose project folder is unknown.
     session: "Sesión"
     context: "contexto %{percent} %"

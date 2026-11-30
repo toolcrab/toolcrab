@@ -216,12 +216,9 @@ impl Entry {
 }
 
 impl Card {
-    /// In the island a card is its head only.
+    /// In the island a card is its head and Claude Code's usage block, without the calls.
     fn height(&self, compact: bool) -> f32 {
-        let usage = self
-            .usage
-            .as_ref()
-            .map_or(0.0, |usage| usage.height(compact));
+        let usage = self.usage.as_ref().map_or(0.0, Usage::height);
         if compact {
             return self.entry.height(true) + usage;
         }
@@ -660,14 +657,15 @@ mod tests {
                 usage: Some(usage.clone()),
             },
         );
-        assert_eq!(with.cards[0].usage, Some(usage));
+        assert_eq!(with.cards[0].usage.as_ref(), Some(&usage));
         assert_eq!(with.cards[1].usage, None, "no other agent gets it");
         let without = page_of(&all);
-        assert!(with.height(false, false) > without.height(false, false));
-        assert_eq!(
-            with.height(true, false),
-            without.height(true, false),
-            "the island shows no wait"
-        );
+        for compact in [false, true] {
+            assert_eq!(
+                with.height(compact, false),
+                without.height(compact, false) + usage.height(),
+                "every surface shows the same block"
+            );
+        }
     }
 }

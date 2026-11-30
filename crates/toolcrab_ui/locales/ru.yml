@@ -820,14 +820,6 @@ agent_hub:
       thu: "чт"
       fri: "пт"
       sat: "сб"
-    # The island's one line: the two windows and the sessions.
-    short_five: "5 ч %{percent}%"
-    short_week: "неделя %{percent}%"
-    sessions:
-      one: "%{count} сессия"
-      few: "%{count} сессии"
-      many: "%{count} сессий"
-      other: "%{count} сессии"
     # A session whose project folder is unknown.
     session: "Сессия"
     context: "контекст %{percent}%"

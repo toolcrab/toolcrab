@@ -798,12 +798,6 @@ agent_hub:
       thu: "Per"
       fri: "Cum"
       sat: "Cmt"
-    # The island's one line: the two windows and the sessions.
-    short_five: "5 sa %{percent}%"
-    short_week: "hafta %{percent}%"
-    sessions:
-      one: "%{count} oturum"
-      other: "%{count} oturum"
     # A session whose project folder is unknown.
     session: "Oturum"
     context: "bağlam %{percent}%"

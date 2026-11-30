@@ -67,8 +67,6 @@ pub(crate) enum Show {
     Live {
         bars: Vec<Bar>,
         sessions: Vec<String>,
-        /// The island's one line.
-        summary: String,
     },
 }
 
@@ -144,23 +142,15 @@ fn live(live: &Live, now: u64, offset: i32) -> Show {
             .map(|at| resets(at, now, offset, weekly)),
     };
     let mut bars = Vec::new();
-    let mut summary = Vec::new();
     if let Some(limit) = &live.five_hour {
         bars.push(bar(t!("agent_hub.claude.five_hours"), limit, false));
-        summary.push(t!("agent_hub.claude.short_five", percent = rounded(limit)));
     }
     if let Some(limit) = &live.seven_day {
         bars.push(bar(t!("agent_hub.claude.week"), limit, true));
-        summary.push(t!("agent_hub.claude.short_week", percent = rounded(limit)));
-    }
-    let sessions = live.sessions();
-    if !sessions.is_empty() {
-        summary.push(tn!("agent_hub.claude.sessions", sessions.len() as u64));
     }
     Show::Live {
         bars,
-        sessions: sessions.into_iter().map(session_line).collect(),
-        summary: summary.join(" · "),
+        sessions: live.sessions().into_iter().map(session_line).collect(),
     }
 }
 
@@ -214,14 +204,10 @@ fn session_line(session: &Session) -> String {
 }
 
 impl Usage {
-    /// How tall the block is; in the island (`compact`) only the live summary shows.
-    pub(crate) fn height(&self, compact: bool) -> f32 {
+    /// How tall the block is, the same in every surface.
+    pub(crate) fn height(&self) -> f32 {
         let note = if self.error.is_some() { SMALL_LINE } else { 0.0 };
         match &self.show {
-            Show::Live { summary, .. } if compact => {
-                if summary.is_empty() { 0.0 } else { SMALL_LINE }
-            }
-            _ if compact => 0.0,
             Show::Offer {
                 keeps_own, preview, ..
             } => {

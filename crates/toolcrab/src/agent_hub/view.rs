@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
@@ -29,6 +30,8 @@ pub(super) struct AgentHubView {
     compact: bool,
     /// "Show more" is open; shared with the section's height.
     more_open: Rc<Cell<bool>>,
+    /// When it was last drawn: a surface draws only its shown tab.
+    drawn_at: Option<Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -41,7 +44,6 @@ impl AgentHubView {
     ) -> Self {
         model.update(cx, |model, cx| model.start(cx));
         let link = live::link(cx);
-        link.update(cx, |link, cx| link.start(cx));
         let status = live::live(cx);
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -54,7 +56,23 @@ impl AgentHubView {
             link,
             compact: presentation == Presentation::Island,
             more_open,
+            drawn_at: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Reads Claude Code's settings again when the tab is shown: drawn first, or again after
+    /// a while undrawn (another tab, a closed island or popover, a hidden window). A tab not
+    /// shown is not drawn, so it reads nothing.
+    fn on_draw(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let shown = self
+            .drawn_at
+            .is_none_or(|at| now.duration_since(at) >= SHOWN_AFTER);
+        self.drawn_at = Some(now);
+        if shown {
+            let link = self.link.clone();
+            cx.defer(move |cx| link.update(cx, |link, cx| link.refresh(cx)));
         }
     }
 
@@ -135,19 +153,16 @@ impl AgentHubView {
         })
     }
 
-    /// A connected agent: its row, whether it may read the clipboard history and its newest
-    /// calls; in the island its row only.
+    /// A connected agent: its row, whether it may read the clipboard history, its newest calls
+    /// and Claude Code's usage block; in the island its row and the usage block.
     fn card(&self, card: &Card, cx: &App) -> AnyElement {
         if self.compact {
-            let summary = card.usage.as_ref().and_then(|usage| match &usage.show {
-                Show::Live { summary, .. } if !summary.is_empty() => Some(summary.clone()),
-                _ => None,
-            });
-            let muted = cx.theme().muted_foreground;
             return v_flex()
                 .w_full()
                 .child(self.entry_row(&card.entry, cx))
-                .when_some(summary, |this, summary| this.child(small(summary, muted, true)))
+                .when_some(card.usage.as_ref(), |this, usage| {
+                    this.child(self.usage_block(usage, cx))
+                })
                 .into_any_element();
         }
         let theme = cx.theme();
@@ -323,6 +338,9 @@ fn usage_bar(bar: &Bar, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// A gap in drawing this long counts as the tab having been out of sight.
+const SHOWN_AFTER: Duration = Duration::from_secs(2);
+
 /// Where an agent's notes start: below its name, past the icon.
 const NOTE_INDENT: f32 = 24.0;
 
@@ -365,6 +383,7 @@ fn waiting_line() -> AnyElement {
 
 impl Render for AgentHubView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.on_draw(cx);
         let page = super::current(cx);
         let compact = self.compact;
         let muted = cx.theme().muted_foreground;

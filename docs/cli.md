@@ -123,8 +123,8 @@ Settings → Agents.
 
 Claude Code's card can show its 5-hour and weekly usage (percent used, when each resets;
 yellow from 75 %, red from 90 %) and the sessions running now: project folder, model, context
-fill and running subagents. The island shows one line: `5h 23% · week 41% · 2 sessions`. The
-usage comes from Claude Code itself (only for Pro, Max and Ultra subscribers, after the
+fill and running subagents, the same in the menu-bar panel, the island and the main window.
+The usage comes from Claude Code itself (only for Pro, Max and Ultra subscribers, after the
 session's first reply); Toolcrab never reads Claude Code's credentials or calls Anthropic.
 
 "Show usage and sessions" (in the card; "Show what will change" shows the exact JSON) adds to

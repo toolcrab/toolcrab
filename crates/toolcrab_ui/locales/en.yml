@@ -810,12 +810,6 @@ agent_hub:
       thu: "Thu"
       fri: "Fri"
       sat: "Sat"
-    # The island's one line: the two windows and the sessions.
-    short_five: "5h %{percent}%"
-    short_week: "week %{percent}%"
-    sessions:
-      one: "%{count} session"
-      other: "%{count} sessions"
     # A session whose project folder is unknown.
     session: "Session"
     context: "context %{percent}%"
