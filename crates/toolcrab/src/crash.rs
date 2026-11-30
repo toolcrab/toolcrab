@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use toolcrab_update::install::Install;
 
+pub mod agent_report;
 pub mod view;
 
 use crate::cli::{EXIT_COMMAND_ERROR, EXIT_OK};
@@ -41,6 +42,8 @@ pub const CRASH_FIELDS: [&str; 4] = ["version", "environment", "error", "backtra
 /// `.github/ISSUE_TEMPLATE/bug.yml` and the field `bug_url` fills.
 pub const BUG_TEMPLATE: &str = "bug.yml";
 pub const BUG_FIELD: &str = "environment";
+/// `bug.yml`'s "What happened?" field, which an agent's report (`agent_report`) fills.
+pub const BUG_WHAT: &str = "what";
 /// Ends a field `page_url` had to cut.
 const TRUNCATED: &str = "\n(truncated — attach the file)";
 /// Starts the log's lines in an issue page's last field.
@@ -743,7 +746,19 @@ pub fn issue_url(report: &Report, log: &str, max_len: usize) -> String {
 /// The issue page on the `bug.yml` form with `environment` (`doctor::summary`) filled in and the
 /// newest lines of `log` that fit (`with_log`).
 pub fn bug_url(environment: &str, log: &str, max_len: usize) -> String {
-    with_log(BUG_TEMPLATE, &[(BUG_FIELD, environment)], log, max_len)
+    bug_url_with(&[], environment, log, max_len)
+}
+
+/// `bug_url` with `before` (query parameter and value, such as `title`) ahead of `environment`.
+pub fn bug_url_with(
+    before: &[(&str, &str)],
+    environment: &str,
+    log: &str,
+    max_len: usize,
+) -> String {
+    let mut fields = before.to_vec();
+    fields.push((BUG_FIELD, environment));
+    with_log(BUG_TEMPLATE, &fields, log, max_len)
 }
 
 /// The bug page with this system's details (`app` as given) and the log's last lines.

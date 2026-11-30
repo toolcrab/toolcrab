@@ -1900,6 +1900,8 @@ update.restart: changed | update.restart
 update.restart odd: update.restart x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 update.cancel: changed | update.cancel
 update.cancel odd: update.cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+report.open: changed | report.open
+report.open odd: report.open x_number=1.5
 settings.set: settings.set island.open_delay_ms = 800
 settings.reset: settings.reset island.open_delay_ms
 settings.set: settings.set theme = dark
@@ -2028,6 +2030,7 @@ refused: blocked"#;
                 "dictation.action_update Safe",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",
+                "report.open Safe",
             ],
             "every other logged command shows all its arguments, as reviewed"
         );

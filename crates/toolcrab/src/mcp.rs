@@ -151,9 +151,15 @@ impl Backend for SocketBackend {
 fn unreachable_app(error: &anyhow::Error) -> String {
     format!(
         "Cannot talk to Toolcrab: {error:#}. Try again in a moment; if it keeps failing, ask \
-         the user to check that the Toolcrab app is running and responds."
+         the user to check that the Toolcrab app is running and responds.\n{BUG_HINT}"
     )
 }
+
+/// The last line of an error that may be Toolcrab's own bug (`internal`, `unavailable`, a broken
+/// talk with the app, no final answer); never of a refusal, bad arguments, an unknown command or
+/// an app that is not running.
+pub const BUG_HINT: &str = "If this looks like a Toolcrab bug, ask the user whether to report \
+                            it; if yes, run report.open with a title and details.";
 
 /// The text an agent gets for an error answer of the app (`code` as in the IPC protocol):
 /// the app's message, plus the next step where the message does not say it.
@@ -166,9 +172,10 @@ pub fn agent_error(code: &str, message: &str) -> String {
              version. Ask the user to update or restart Toolcrab."
         ),
         // The message says whether the command ran, so a retry could do it twice.
-        "unavailable" => {
-            format!("{message}. If it keeps happening, ask the user to check the Toolcrab app.")
-        }
+        "unavailable" => format!(
+            "{message}. If it keeps happening, ask the user to check the Toolcrab app.\n{BUG_HINT}"
+        ),
+        "internal" => format!("{message}.\n{BUG_HINT}"),
         _ => format!("{message}."),
     }
 }
@@ -849,10 +856,11 @@ fn run_command(
                 &mut |command| backend.run(command),
                 &mut |every| backend.wait(every),
                 || {
-                    "Toolcrab gave no final answer within 2 minutes; the action may still finish \
-                     in the app. Check its state with the matching list or status tool before \
-                     trying again."
-                        .to_string()
+                    format!(
+                        "Toolcrab gave no final answer within 2 minutes; the action may still \
+                         finish in the app. Check its state with the matching list or status \
+                         tool before trying again.\n{BUG_HINT}"
+                    )
                 },
             )
         })
@@ -1219,7 +1227,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            66,
+            67,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1237,6 +1245,7 @@ mod tests {
                     "agents.",
                     "events.",
                     "update.",
+                    "report.",
                 ]
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
@@ -1451,7 +1460,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (108, 109));
+        assert_eq!((off.len(), on.len()), (109, 110));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1544,7 +1553,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            108
+            109
         );
     }
 
@@ -1829,6 +1838,7 @@ mod tests {
                 "events_list",
                 "update_status",
                 "update_check",
+                "report_open",
             ]
         );
         assert!(
@@ -2319,7 +2329,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 109] = {
+    const EFFECTS: [(&str, Effect); 110] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2431,17 +2441,20 @@ mod tests {
             ("events_list", ReadOnly),
             ("update_status", ReadOnly),
             ("update_check", ReadOnly),
+            ("report_open", Changes),
         ]
     };
 
     /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
-    /// dictation downloads its speech and text models, the update check reads the release list.
-    const OPEN_WORLD: [&str; 5] = [
+    /// dictation downloads its speech and text models, the update check reads the release list,
+    /// the bug report opens a GitHub page.
+    const OPEN_WORLD: [&str; 6] = [
         "homebrew_outdated",
         "homebrew_refresh",
         "dictation_model_download",
         "dictation_text_model_download",
         "update_check",
+        "report_open",
     ];
 
     #[test]
@@ -2626,6 +2639,60 @@ mod tests {
             message.starts_with("Cannot talk to Toolcrab: no answer from toolcrab. Try again"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn only_an_error_that_may_be_a_toolcrab_bug_ends_with_the_report_hint() {
+        assert!(BUG_HINT.starts_with("If this looks like a Toolcrab bug, ask the user"));
+        assert!(BUG_HINT.contains(crate::crash::agent_report::OPEN));
+        let ends_with_hint = |text: &str| text.ends_with(&format!("\n{BUG_HINT}"));
+        for code in ["internal", "unavailable"] {
+            let text = agent_error(code, "cannot write: disk gone");
+            assert!(ends_with_hint(&text), "{code}: {text}");
+            assert_eq!(text.matches(BUG_HINT).count(), 1);
+        }
+        let broken = unreachable_app(&anyhow::anyhow!("the app closed the connection"));
+        assert!(ends_with_hint(&broken), "{broken}");
+        let pending = json!({ "poll": { "command": "color.pick", "args": {} } });
+        let backend = FakeBackend::answering("color.pick", Ok(pending));
+        let spec = CommandSpec::without_params("color.pick", "Pick", Effect::Changes);
+        let timeout = run_command(&spec, json!({}), &backend).unwrap_err();
+        assert!(
+            timeout.starts_with("Toolcrab gave no final answer"),
+            "{timeout}"
+        );
+        assert!(ends_with_hint(&timeout), "{timeout}");
+
+        for code in [
+            "invalid_args",
+            "unknown_feature",
+            "unknown_command",
+            "failed",
+            "feature_not_running",
+            "unsupported",
+            "agent_not_allowed",
+            "agent_denied",
+            "confirmation_needed",
+        ] {
+            let text = agent_error(code, "Refused: ask the user");
+            assert!(!text.contains(BUG_HINT), "{code}: {text}");
+        }
+        assert!(!NOT_RUNNING.contains(BUG_HINT));
+        let specs = [CommandSpec::without_params(
+            "timer.clear",
+            "Clear",
+            Effect::Destructive,
+        )];
+        for arguments in [
+            json!({ "command": "nope.x" }),
+            json!({ "command": "timer.clear" }),
+            json!({ "command": "timer.clear", "args": 1 }),
+        ] {
+            let result = run_compact(RUN_CHANGE, &arguments, &specs, &FakeBackend::default());
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert_eq!(result["isError"], true);
+            assert!(!text.contains(BUG_HINT), "{arguments}: {text}");
+        }
     }
 
     #[test]

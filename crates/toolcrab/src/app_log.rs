@@ -177,14 +177,7 @@ fn install(folder: Option<PathBuf>) {
         std::env::var(ENV).ok().as_deref(),
         debug_switch_on(std::env::vars_os()),
     );
-    let home = std::env::home_dir()
-        .and_then(|home| home.to_str().map(str::to_string))
-        .unwrap_or_default();
-    let identity = identity_words(
-        &home,
-        toolcrab_platform::user_name().as_deref(),
-        toolcrab_platform::user_full_name().as_deref(),
-    );
+    let (home, identity) = user_identity();
     let sink = Sink {
         own,
         folder,
@@ -195,6 +188,19 @@ fn install(folder: Option<PathBuf>) {
     if log::set_boxed_logger(Box::new(sink)).is_ok() {
         log::set_max_level(own);
     }
+}
+
+/// The home folder ("" when unknown) and the user's names (`identity_words`) the log hides.
+pub fn user_identity() -> (String, Vec<String>) {
+    let home = std::env::home_dir()
+        .and_then(|home| home.to_str().map(str::to_string))
+        .unwrap_or_default();
+    let identity = identity_words(
+        &home,
+        toolcrab_platform::user_name().as_deref(),
+        toolcrab_platform::user_full_name().as_deref(),
+    );
+    (home, identity)
 }
 
 struct Sink {

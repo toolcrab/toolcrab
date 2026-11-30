@@ -165,8 +165,8 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// The commands the app itself runs, next to the features': the settings commands,
-/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`), `agents.log` and
-/// `events.list`, whatever this system offers.
+/// `toolcrab.capabilities`, the commands for its windows (`ui_commands`), `agents.log`,
+/// `events.list` and `report.open`, whatever this system offers.
 pub fn app_specs() -> Vec<CommandSpec> {
     app_specs_on(&toolcrab_platform::Capabilities::ALL)
 }
@@ -180,6 +180,7 @@ pub fn app_specs_on(capabilities: &toolcrab_platform::Capabilities) -> Vec<Comma
     all.push(crate::events::spec());
     all.push(crate::agents::permission::spec());
     all.extend(crate::update::specs());
+    all.push(crate::crash::agent_report::spec());
     all
 }
 
@@ -240,6 +241,9 @@ fn dispatch_as(
     }
     if command.name == setting::PERMIT {
         return crate::agents::permission::run(&command, caller, &all_now(cx), cx);
+    }
+    if command.name == crate::crash::agent_report::OPEN {
+        return crate::crash::agent_report::run(&command, call.map(|call| call.key), cx);
     }
     if crate::ui_commands::handles(&command.name) {
         return crate::ui_commands::run(command, caller, cx);
