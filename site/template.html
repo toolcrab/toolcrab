@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="{{@lang}}" dir="{{@dir}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{meta.title}}</title>
+<meta name="description" content="{{meta.description}}">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f3ee" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121824" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="{{@canonical}}">
+{{@hreflang}}
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Toolcrab">
+<meta property="og:title" content="{{meta.title}}">
+<meta property="og:description" content="{{meta.description}}">
+<meta property="og:url" content="{{@canonical}}">
+<meta property="og:image" content="{{@og_image}}">
+<meta property="og:image:width" content="256">
+<meta property="og:image:height" content="256">
+<meta name="twitter:card" content="summary">
+<link rel="icon" type="image/png" sizes="32x32" href="{{@prefix}}assets/favicon-32.png">
+<link rel="apple-touch-icon" href="{{@prefix}}assets/apple-touch-icon.png">
+<style>
+:root{
+  --bg:#f7f3ee;--surface:#fffdfa;--sunk:#efe8df;--text:#1d2434;--muted:#545c6b;--line:#ddd3c7;
+  --accent:#a8432a;--btn:#b4472c;--btn-text:#fff;--btn-hover:#9c3b23;--mark:#f6d2c0;
+  --hero-a:#fbf6f0;--hero-b:#f1e4d8;--hero-glow:rgba(219,108,73,.28);--sh-top:#fbf6f0;--sh-bottom:#f1e4d8;--sh-line:#db6c49;
+  --code-bg:#161c29;--code-edge:transparent;--code-text:#d9dee7;--code-muted:#8f98a8;--code-key:#f2a07a;--code-str:#e9d6bf;
+  --radius:18px;--wrap:1160px;--gut:clamp(16px,4vw,40px);
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono","Cascadia Code",Menlo,Consolas,"Liberation Mono",monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#121824;--surface:#192030;--sunk:#0f1520;--text:#eef1f6;--muted:#a3acbb;--line:#2a3346;
+  --accent:#f08a5d;--btn:#ee8a5e;--btn-text:#141a26;--btn-hover:#f6a07a;--mark:#5a2f22;
+  --hero-a:#1b2333;--hero-b:#111722;--hero-glow:rgba(219,108,73,.30);--sh-top:#1b2333;--sh-bottom:#111722;--sh-line:#e57f52;
+  --code-bg:#0c111b;--code-edge:#2a3346;
+}}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--text);font:400 1.0625rem/1.6 var(--sans);overflow-x:hidden}
+a{color:var(--accent);text-underline-offset:.18em;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:6px}
+code{font-family:var(--mono);font-size:.88em;background:var(--sunk);padding:.1em .38em;border-radius:6px;overflow-wrap:anywhere}
+h1,h2,h3{line-height:1.08;letter-spacing:-.025em;margin:0;overflow-wrap:break-word}
+@media (max-width:640px){h1,h2,h3{hyphens:auto}}
+:lang(ja) h1,:lang(ja) h2,:lang(ja) h3{letter-spacing:0;line-height:1.3;word-break:auto-phrase}
+p{margin:0}
+ul{margin:0;padding:0;list-style:none}
+.wrap{max-width:var(--wrap);margin:0 auto;padding:0 var(--gut)}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;left:12px;top:-60px;z-index:20;background:var(--surface);padding:10px 14px;border-radius:10px}
+.skip:focus{top:12px}
+
+.top{position:absolute;inset:0 0 auto;z-index:5}
+.top .wrap{display:flex;align-items:center;justify-content:space-between;gap:12px;height:76px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--text);text-decoration:none;font-weight:700;font-size:1.15rem;letter-spacing:-.01em}
+.brand img{border-radius:9px}
+.top nav{display:flex;align-items:center;gap:6px}
+.top nav>a,.langs summary{display:flex;align-items:center;gap:7px;min-height:40px;padding:0 12px;border-radius:999px;color:var(--text);text-decoration:none;font-size:.95rem;cursor:pointer}
+.top nav>a:hover,.langs summary:hover{background:color-mix(in srgb,var(--text) 8%,transparent)}
+.langs{position:relative}
+@media (max-width:480px){.top .nm{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.top nav>a,.langs summary{width:44px;justify-content:center;padding:0}}
+.langs summary{list-style:none}
+.langs summary::-webkit-details-marker{display:none}
+.langs ul{position:absolute;right:0;top:46px;min-width:220px;padding:6px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 18px 40px rgba(15,20,30,.18)}
+[dir=rtl] .langs ul{right:auto;left:0}
+.langs li a{display:block;padding:7px 12px;border-radius:8px;color:var(--text);text-decoration:none;font-size:.95rem}
+.langs li a:hover{background:var(--sunk)}
+.langs li a[aria-current]{font-weight:650;color:var(--accent)}
+svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+
+.hero{position:relative;overflow:hidden;isolation:isolate;padding:clamp(130px,18vh,190px) 0 clamp(80px,12vh,130px);
+  background:radial-gradient(ellipse 70% 80% at 85% 35%,var(--hero-glow),transparent 70%),linear-gradient(180deg,var(--hero-a),var(--hero-b))}
+.hero canvas{position:absolute;inset:0;width:100%;height:100%;z-index:-1;opacity:0;transition:opacity 1.4s ease}
+.hero canvas.on{opacity:1}
+@media (prefers-reduced-motion:reduce){.hero canvas{transition:none}}
+.hero h1{font-size:clamp(2.35rem,1.5rem + 4.4vw,5.1rem);font-weight:750;max-width:14ch;letter-spacing:-.035em;line-height:1.02}
+:lang(ja) .hero h1{max-width:16em;font-size:clamp(2rem,1.3rem + 3.4vw,3.9rem)}
+.hero .lede{margin-top:26px;max-width:58ch;font-size:clamp(1.06rem,1rem + .35vw,1.25rem);color:var(--muted)}
+.cta{display:flex;flex-wrap:wrap;align-items:center;gap:14px 18px;margin-top:38px}
+.btn{display:inline-flex;align-items:center;gap:14px;min-height:60px;padding:10px 24px 10px 20px;border-radius:16px;background:var(--btn);color:var(--btn-text);text-decoration:none;box-shadow:0 10px 26px -10px rgba(168,67,42,.7)}
+.btn:hover{background:var(--btn-hover)}
+.btn b{display:block;font-size:1.08rem;font-weight:650;line-height:1.25}
+.btn small{display:block;font-size:.84rem;opacity:.86;line-height:1.3}
+.btn svg.i{width:22px;height:22px;stroke-width:2}
+.btn.alt{background:var(--surface);color:var(--text);box-shadow:inset 0 0 0 1.5px var(--line)}
+.btn.alt:hover{background:var(--sunk)}
+.cta .more{font-weight:550}
+.fine{margin-top:26px;font-size:.92rem;color:var(--muted)}
+
+.hl{padding:clamp(88px,12vw,150px) 0;border-top:1px solid var(--line)}
+.hl.two{background:var(--surface)}
+.kick{display:flex;align-items:baseline;gap:14px;font-size:.95rem;font-weight:650;letter-spacing:.02em;color:var(--accent);margin-bottom:22px}
+.kick .n{font-family:var(--mono);font-weight:500;font-size:.85rem;padding:3px 9px;border:1.5px solid currentColor;border-radius:999px}
+.hl h2{font-size:clamp(2rem,1.3rem + 3.2vw,3.9rem);font-weight:750;max-width:18ch;letter-spacing:-.03em}
+:lang(ja) .hl h2{max-width:20em;font-size:clamp(1.7rem,1.2rem + 2.4vw,3rem)}
+.hl .lede{margin-top:24px;max-width:64ch;font-size:clamp(1.05rem,1rem + .3vw,1.22rem);color:var(--muted)}
+.split{display:grid;gap:clamp(36px,5vw,72px);margin-top:clamp(44px,6vw,72px);grid-template-columns:minmax(0,1fr)}
+@media (min-width:960px){.split{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}}
+h3{font-size:1.15rem;font-weight:650;letter-spacing:-.01em;margin-bottom:16px}
+.asks li{padding:16px 0;border-top:1px solid var(--line)}
+.asks li:last-child{border-bottom:1px solid var(--line)}
+.asks p{font-size:1.1rem;font-weight:550}
+.asks p::first-letter{text-transform:uppercase}
+.asks code{display:inline-block;margin-top:6px;background:none;padding:0;color:var(--muted)}
+.asks code::before{content:"$ ";opacity:.6}
+.note{margin-top:14px;font-size:.92rem;color:var(--muted)}
+.guard{margin-top:40px}
+.guard li{position:relative;padding-left:30px;margin-top:12px;color:var(--text)}
+[dir=rtl] .guard li{padding:0 30px 0 0}
+.guard li::before{content:"";position:absolute;left:2px;top:.42em;width:16px;height:9px;border:solid var(--accent);border-width:0 0 2.2px 2.2px;transform:rotate(-45deg) scale(.8)}
+[dir=rtl] .guard li::before{left:auto;right:2px}
+.guard .note a{white-space:nowrap}
+
+.term{background:var(--code-bg);color:var(--code-text);border-radius:var(--radius);padding:8px;box-shadow:0 30px 60px -30px rgba(10,14,22,.55),inset 0 0 0 1px var(--code-edge);align-self:start}
+.term section{padding:18px 20px 20px;border-radius:12px}
+.term section+section{border-top:1px solid rgba(255,255,255,.07)}
+.term .cap{display:flex;align-items:center;gap:10px;font-family:var(--sans);font-size:.82rem;color:var(--code-muted);margin-bottom:10px}
+.term .cap span{font-family:var(--mono);color:var(--code-text);opacity:.9}
+.term code{background:none;padding:0;font-size:1em}
+.term pre{margin:0;font:400 .88rem/1.65 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.term .k{color:var(--code-key)}.term .s{color:var(--code-str)}.term .p{color:var(--code-muted)}
+
+.say{display:grid;gap:18px;margin-top:clamp(44px,6vw,72px);grid-template-columns:minmax(0,1fr)}
+@media (min-width:860px){.say{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:stretch}}
+.say figure{margin:0;padding:clamp(24px,3vw,36px);border-radius:var(--radius)}
+.say .heard{background:var(--sunk)}
+.say .clean{background:var(--bg);box-shadow:inset 0 0 0 1.5px var(--line)}
+.say figcaption{font-size:.85rem;font-weight:650;letter-spacing:.02em;color:var(--muted);margin-bottom:14px}
+.say blockquote{margin:0;font-size:clamp(1.3rem,1.05rem + 1.1vw,1.9rem);line-height:1.35;letter-spacing:-.01em}
+.say .heard blockquote{color:var(--muted)}
+.say i{font-style:normal;text-decoration:line-through;text-decoration-thickness:2px;opacity:.65}
+.say mark{white-space:nowrap;background:var(--mark);color:var(--text);border-radius:6px;padding:0 .25em;font-family:var(--mono);font-size:.78em}
+.say .clean blockquote{font-weight:600}
+.say .arrow{display:flex;align-items:center;justify-content:center;color:var(--accent)}
+.say .arrow svg{width:34px;height:34px;transform:rotate(90deg)}
+@media (min-width:860px){.say .arrow svg{transform:none}}
+[dir=rtl] .say .arrow svg{transform:scaleX(-1)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chips span{font-size:.85rem;padding:4px 11px;border-radius:999px;background:var(--surface);box-shadow:inset 0 0 0 1px var(--line)}
+.chips span:last-child{background:none;border:1.5px dashed var(--line);box-shadow:none}
+.ex-note{margin-top:14px;font-size:.88rem;color:var(--muted)}
+
+.flow{margin-top:28px;padding:22px clamp(16px,3vw,28px) 24px;border:1.5px dashed color-mix(in srgb,var(--accent) 55%,transparent);border-radius:var(--radius);position:relative}
+.flow>p{position:absolute;top:-.8em;left:20px;padding:0 10px;background:var(--surface);color:var(--accent);font-size:.85rem;font-weight:650}
+[dir=rtl] .flow>p{left:auto;right:20px}
+.flow ol{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0;padding:0;list-style:none}
+.flow li{display:flex;align-items:center;gap:10px;font-weight:550}
+.flow li+li::before{content:"→";color:var(--muted);font-weight:400}
+[dir=rtl] .flow li+li::before{content:"←"}
+.flow b{font-family:var(--mono);font-weight:500;font-size:.9rem;padding:4px 10px;border-radius:8px;background:var(--sunk)}
+
+.points{display:grid;gap:30px 48px;margin-top:clamp(48px,6vw,72px);grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.points h3{font-size:1.08rem;margin-bottom:8px}
+.points p{color:var(--muted)}
+
+.shot{margin:clamp(48px,6vw,72px) 0 0}
+.shot img{display:block;width:100%;height:auto;border-radius:var(--radius);box-shadow:0 30px 60px -30px rgba(10,14,22,.45)}
+
+.more-sec{padding:clamp(80px,10vw,120px) 0;border-top:1px solid var(--line)}
+.more-sec h2,.down h2{font-size:clamp(1.7rem,1.3rem + 1.6vw,2.5rem);font-weight:700}
+.more-sec .lede,.down .lede{margin-top:14px;color:var(--muted);max-width:64ch}
+.grid{display:grid;gap:0 48px;margin-top:40px;grid-template-columns:minmax(0,1fr)}
+@media (min-width:760px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.grid li{padding:16px 0;border-top:1px solid var(--line)}
+.grid b{display:block;font-weight:650}
+.grid span{display:block;margin-top:2px;font-size:.95rem;color:var(--muted)}
+.more-sec .note{margin-top:24px;font-size:1rem}
+
+.down{padding:clamp(80px,10vw,120px) 0;background:var(--sunk);border-top:1px solid var(--line)}
+.oses{display:grid;gap:18px;margin-top:40px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.os{background:var(--surface);border-radius:var(--radius);padding:24px;box-shadow:inset 0 0 0 1px var(--line)}
+.os h3{font-size:1.3rem;margin-bottom:4px}
+.os>p{font-size:.92rem;color:var(--muted);margin-bottom:14px}
+.os li+li{margin-top:8px}
+.os a{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;background:var(--bg);color:var(--text);text-decoration:none;box-shadow:inset 0 0 0 1px var(--line)}
+.os a:hover{box-shadow:inset 0 0 0 1.5px var(--accent)}
+.os a>span{flex:1;min-width:0}
+.os a b{display:block;font-weight:600;font-size:.98rem}
+.os a b em{font-style:normal;font-family:var(--mono);font-size:.74rem;font-weight:500;padding:1px 7px;margin-inline-start:6px;border-radius:6px;background:var(--sunk);white-space:nowrap}
+.os a small{display:block;font-family:var(--mono);font-size:.75rem;color:var(--muted);overflow-wrap:anywhere}
+.os a svg{color:var(--accent)}
+.warn{margin-top:28px;padding:20px 24px;border-radius:var(--radius);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line);max-width:820px}
+.warn h3{font-size:1rem;margin-bottom:6px}
+.warn p{color:var(--muted);font-size:.96rem}
+.warn p+p{margin-top:4px}
+.links{display:flex;flex-wrap:wrap;gap:10px 26px;margin-top:26px;font-weight:550}
+
+footer{padding:40px 0 56px;font-size:.92rem;color:var(--muted)}
+footer .wrap{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px}
+footer ul{display:flex;flex-wrap:wrap;gap:8px 22px}
+footer a{color:var(--muted)}
+
+.lh{position:fixed;left:16px;right:16px;bottom:16px;z-index:30;display:flex;justify-content:center;pointer-events:none}
+.lh[hidden]{display:none}
+.lh div{display:flex;align-items:center;gap:4px;padding:4px 4px 4px 18px;border-radius:999px;background:var(--text);color:var(--bg);box-shadow:0 14px 40px rgba(10,14,22,.3);pointer-events:auto;max-width:100%}
+.lh a{color:inherit;font-weight:600;font-size:.95rem}
+.lh button{width:40px;height:40px;border:0;border-radius:50%;background:none;color:inherit;font-size:1.25rem;cursor:pointer;flex:none}
+.lh button:hover{background:color-mix(in srgb,var(--bg) 15%,transparent)}
+.lh :focus-visible{outline-color:var(--bg)}
+</style>
+</head>
+<body>
+<svg hidden><symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></symbol></svg>
+<a class="skip" href="#main">{{skip}}</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="{{@home}}"><img src="{{@prefix}}assets/icon-128.png" width="34" height="34" alt="">Toolcrab</a>
+    <nav aria-label="{{nav.label}}">
+      <details class="langs">
+        <summary><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg><span class="vh">{{nav.language}}: </span><span class="nm">{{lang.name}}</span></summary>
+        <ul>
+{{@langlist}}
+        </ul>
+      </details>
+      <a href="{{@repo}}"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4 1.3-4-2-6-2.5m12 4.5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg><span class="nm">{{nav.github}}</span></a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" aria-labelledby="hero-h">
+  <canvas id="hero-canvas" aria-hidden="true" data-src="{{@prefix}}assets/shader.js"></canvas>
+  <div class="wrap">
+    <h1 id="hero-h">{{hero.title}}</h1>
+    <p class="lede">{{hero.lede}}</p>
+    <div class="cta">
+      <a class="btn" id="dl" href="#download" data-mac="{{dl.mac}}" data-mac-n="{{dl.mac_note}}" data-win="{{dl.win}}" data-deb="{{dl.deb}}" data-appimage="{{dl.appimage}}"><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg><span><b>{{hero.cta}}</b><small>{{hero.cta_note}}</small></span></a>
+      <a class="btn alt" id="dl2" href="#download" hidden><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg><span><b></b><small></small></span></a>
+      <a class="more" href="#download">{{hero.other}}</a>
+    </div>
+    <p class="fine">{{hero.fine}}</p>
+  </div>
+</section>
+
+<section class="hl" id="mcp" aria-labelledby="mcp-h">
+  <div class="wrap">
+    <p class="kick"><span class="n">01</span>{{mcp.kicker}}</p>
+    <h2 id="mcp-h">{{mcp.title}}</h2>
+    <p class="lede">{{mcp.lede_html}}</p>
+    <div class="split">
+      <div>
+        <h3>{{mcp.can_title}}</h3>
+        <ul class="asks">
+          <li><p>{{mcp.ex1}}</p><code>toolcrab clipboard list --limit 5</code></li>
+          <li><p>{{mcp.ex2}}</p><code>toolcrab audio set Music 50</code></li>
+          <li><p>{{mcp.ex3}}</p><code>toolcrab timer start 10m Tea</code></li>
+          <li><p>{{mcp.ex4}}</p><code>toolcrab processes ports 3000</code></li>
+        </ul>
+        <p class="note">{{mcp.ex_note}}</p>
+        <div class="guard">
+          <h3>{{mcp.guard_title}}</h3>
+          <ul>
+            <li>{{mcp.g1}}</li>
+            <li>{{mcp.g2}}</li>
+            <li>{{mcp.g3}}</li>
+            <li>{{mcp.g4}}</li>
+          </ul>
+          <p class="note">{{mcp.note}} <a href="{{@repo}}/blob/main/docs/cli.md">{{mcp.docs}}</a></p>
+        </div>
+      </div>
+      <div class="term" role="group" aria-label="{{mcp.code_label}}">
+        <section>
+          <p class="cap">{{mcp.cap_config}}</p>
+<pre><code class="p">// claude_desktop_config.json</code>
+<span class="p">{</span>
+  <span class="k">"mcpServers"</span>: <span class="p">{</span>
+    <span class="k">"toolcrab"</span>: <span class="p">{</span>
+      <span class="k">"command"</span>: <span class="s">"/Applications/Toolcrab.app/Contents/MacOS/toolcrab"</span>,
+      <span class="k">"args"</span>: [<span class="s">"mcp"</span>, <span class="s">"--agent"</span>, <span class="s">"claude_desktop"</span>]
+    <span class="p">}</span>
+  <span class="p">}</span>
+<span class="p">}</span></pre>
+        </section>
+        <section>
+          <p class="cap">{{mcp.cap_call}} <span>tools/call</span></p>
+<pre><span class="p">{</span> <span class="k">"name"</span>: <span class="s">"run_action"</span>,
+  <span class="k">"arguments"</span>: <span class="p">{</span>
+    <span class="k">"command"</span>: <span class="s">"audio.set"</span>,
+    <span class="k">"args"</span>: <span class="p">{</span> <span class="k">"app"</span>: <span class="s">"Music"</span>, <span class="k">"volume"</span>: 50 <span class="p">}</span>
+  <span class="p">}</span>
+<span class="p">}</span></pre>
+        </section>
+        <section>
+          <p class="cap">{{mcp.cap_term}}</p>
+<pre><span class="p">$</span> toolcrab audio set Music 50</pre>
+        </section>
+      </div>
+    </div>
+    <!-- Screenshot slot: drop site/assets/screens/mcp.png in and rebuild. -->
+    {{@slot.mcp}}
+  </div>
+</section>
+
+<section class="hl two" id="dictation" aria-labelledby="dict-h">
+  <div class="wrap">
+    <p class="kick"><span class="n">02</span>{{dict.kicker}}</p>
+    <h2 id="dict-h">{{dict.title}}</h2>
+    <p class="lede">{{dict.lede}}</p>
+    <div class="say">
+      <figure class="heard">
+        <figcaption>{{dict.spoken_label}}</figcaption>
+        <blockquote>{{dict.spoken_html}}</blockquote>
+      </figure>
+      <div class="arrow" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></svg></div>
+      <figure class="clean">
+        <figcaption>{{dict.clean_label}}</figcaption>
+        <blockquote>{{dict.clean_html}}</blockquote>
+        <div class="chips"><span>{{act.clean_up}}</span><span>{{act.summarize}}</span><span>{{act.as_prompt}}</span><span>{{act.own}}</span></div>
+      </figure>
+    </div>
+    <p class="ex-note">{{dict.example_note}}</p>
+    <div class="flow">
+      <p>{{dict.flow_label}}</p>
+      <ol>
+        <li>{{dict.flow_speech}}</li>
+        <li><b>whisper.cpp</b></li>
+        <li>{{dict.flow_text}}</li>
+        <li><b>llama.cpp</b></li>
+        <li>{{act.clean_up}} · {{act.summarize}} · {{act.as_prompt}}</li>
+      </ol>
+    </div>
+    <div class="points">
+      <div><h3>{{dict.p1_title}}</h3><p>{{dict.p1}}</p></div>
+      <div><h3>{{dict.p2_title}}</h3><p>{{dict.p2}}</p></div>
+      <div><h3>{{dict.p3_title}}</h3><p>{{dict.p3}}</p></div>
+      <div><h3>{{dict.p4_title}}</h3><p>{{dict.p4}}</p></div>
+    </div>
+    <!-- Screenshot slot: drop site/assets/screens/dictation.png in and rebuild. -->
+    {{@slot.dictation}}
+  </div>
+</section>
+
+<section class="more-sec" aria-labelledby="more-h">
+  <div class="wrap">
+    <h2 id="more-h">{{more.title}}</h2>
+    <p class="lede">{{more.lede}}</p>
+    <ul class="grid">
+      <li><b>{{f.clipboard}}</b><span>{{f.clipboard_d}}</span></li>
+      <li><b>{{f.audio}}</b><span>{{f.audio_d}}</span></li>
+      <li><b>{{f.island}}</b><span>{{f.island_d}}</span></li>
+      <li><b>{{f.awake}}</b><span>{{f.awake_d}}</span></li>
+      <li><b>{{f.color}}</b><span>{{f.color_d}}</span></li>
+      <li><b>{{f.monitor}}</b><span>{{f.monitor_d}}</span></li>
+      <li><b>{{f.timer}}</b><span>{{f.timer_d}}</span></li>
+      <li><b>{{f.media}}</b><span>{{f.media_d}}</span></li>
+      <li><b>{{f.processes}}</b><span>{{f.processes_d}}</span></li>
+      <li><b>{{f.homebrew}}</b><span>{{f.homebrew_d}}</span></li>
+    </ul>
+    <p class="note"><a href="{{@repo}}#what-differs-per-os">{{more.os_link}}</a></p>
+  </div>
+</section>
+
+<section class="down" id="download" aria-labelledby="down-h">
+  <div class="wrap">
+    <h2 id="down-h">{{down.title}}</h2>
+    <p class="lede">{{down.lede}}</p>
+    <div class="oses">
+      <div class="os">
+        <h3>macOS</h3>
+        <p>{{down.mac_req}}</p>
+        <ul>
+          <li><a data-pkg="mac-arm64" href="{{@url.mac-arm64}}"><span><b>{{down.zip}}<em>Apple silicon</em></b><small>{{@file.mac-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+        </ul>
+      </div>
+      <div class="os">
+        <h3>Windows</h3>
+        <p>{{down.win_req}}</p>
+        <ul>
+          <li><a data-pkg="win-x64" href="{{@url.win-x64}}"><span><b>{{down.installer}}<em>x64</em></b><small>{{@file.win-x64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="win-arm64" href="{{@url.win-arm64}}"><span><b>{{down.installer}}<em>ARM64</em></b><small>{{@file.win-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+        </ul>
+      </div>
+      <div class="os">
+        <h3>Linux</h3>
+        <p>{{down.linux_req}}</p>
+        <ul>
+          <li><a data-pkg="deb-amd64" href="{{@url.deb-amd64}}"><span><b>{{down.deb}}<em>x86_64</em></b><small>{{@file.deb-amd64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="deb-arm64" href="{{@url.deb-arm64}}"><span><b>{{down.deb}}<em>aarch64</em></b><small>{{@file.deb-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="appimage-x86_64" href="{{@url.appimage-x86_64}}"><span><b>{{down.appimage}}<em>x86_64</em></b><small>{{@file.appimage-x86_64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+          <li><a data-pkg="appimage-aarch64" href="{{@url.appimage-aarch64}}"><span><b>{{down.appimage}}<em>aarch64</em></b><small>{{@file.appimage-aarch64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="warn">
+      <h3>{{down.unsigned_title}}</h3>
+      <p>{{down.unsigned}}</p>
+      <p>{{down.mac_open}}</p>
+      <p>{{down.win_open}}</p>
+    </div>
+    <p class="links">
+      <a href="{{@releases}}">{{down.releases}}</a>
+      <a href="{{@sha256sums}}">{{down.sums}}</a>
+      <a href="{{@repo}}/blob/main/CODE_SIGNING.md">{{down.verify}}</a>
+      <a href="{{@repo}}#build-and-run">{{down.source}}</a>
+    </p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Toolcrab · {{foot.license}} {{foot.built}}</p>
+    <ul>
+      <li><a href="{{@repo}}">{{foot.source}}</a></li>
+      <li><a href="{{@repo}}/blob/main/CHANGELOG.md">{{foot.changelog}}</a></li>
+      <li><a href="{{@repo}}/blob/main/SECURITY.md">{{foot.security}}</a></li>
+    </ul>
+  </div>
+</footer>
+
+<div class="lh" id="lh" hidden><div><a href="./"></a><button type="button">×</button></div></div>
+<script type="application/json" id="langs">{{@langs_json}}</script>
+<script>
+(function(){
+var d=document,n=navigator,b=d.getElementById('dl'),ua=n.userAgent,ud=n.userAgentData,
+  pf=(ud&&ud.platform)||n.platform||'';
+function pkg(id){return d.querySelector('[data-pkg="'+id+'"]').href}
+function set(a,id,t,s){a.href=pkg(id);a.querySelector('b').textContent=t;a.querySelector('small').textContent=s;a.hidden=false}
+function arch(f){if(ud&&ud.getHighEntropyValues)ud.getHighEntropyValues(['architecture']).then(function(v){f(v.architecture)},function(){})}
+function linux(arm){set(b,arm?'deb-arm64':'deb-amd64',b.dataset.deb,arm?'aarch64':'x86_64');set(d.getElementById('dl2'),arm?'appimage-aarch64':'appimage-x86_64',b.dataset.appimage,arm?'aarch64':'x86_64')}
+if(!/Android|iPhone|iPad|iPod|Mobile/i.test(ua)&&!(/Mac/i.test(pf)&&n.maxTouchPoints>1)){
+  if(/Mac/i.test(pf))set(b,'mac-arm64',b.dataset.mac,b.dataset.macN);
+  else if(/Win/i.test(pf)){set(b,'win-x64',b.dataset.win,'x64');arch(function(a){if(a=='arm')set(b,'win-arm64',b.dataset.win,'ARM64')})}
+  else if(/Linux/i.test(pf)){linux(/aarch64|arm64/i.test(ua+' '+pf));arch(function(a){if(a=='arm')linux(true)})}
+}
+
+var L=JSON.parse(d.getElementById('langs').textContent),cur=d.documentElement.lang,codes=Object.keys(L).concat(cur);
+function pick(t){
+  t=(t||'').toLowerCase();var p=t.split('-'),i;
+  for(i=0;i<codes.length;i++)if(codes[i].toLowerCase()==t)return codes[i];
+  if(p[0]=='es')return !p[1]||p[1]=='es'?'es-ES':'es-419';
+  if(p[0]=='fr')return p[1]=='ca'?'fr-CA':'fr-FR';
+  if(p[0]=='pt')return 'pt-BR';
+  for(i=0;i<codes.length;i++)if(codes[i].toLowerCase().split('-')[0]==p[0])return codes[i];
+}
+var seen=1;try{seen=localStorage.getItem('toolcrab-lang-hint')}catch(e){}
+if(!seen){
+  var want=n.languages&&n.languages.length?n.languages:[n.language];
+  for(var i=0;i<want.length;i++){var m=pick(want[i]);if(m){if(m!=cur){
+    var h=d.getElementById('lh'),a=h.querySelector('a'),x=h.querySelector('button');
+    a.href=L[m][0];a.textContent=L[m][1];a.lang=m;x.setAttribute('aria-label',L[m][2]);h.hidden=false;
+    x.onclick=function(){h.hidden=true;try{localStorage.setItem('toolcrab-lang-hint','1')}catch(e){}};
+  }break}}
+}
+
+var ls=d.querySelector('.langs');
+d.addEventListener('click',function(e){if(ls.open&&!ls.contains(e.target))ls.open=false});
+d.addEventListener('keydown',function(e){if(e.key=='Escape'&&ls.open){ls.open=false;ls.querySelector('summary').focus()}});
+
+if(!(n.connection&&n.connection.saveData))addEventListener('load',function(){
+  (window.requestIdleCallback||setTimeout)(function(){var s=d.createElement('script');s.src=d.getElementById('hero-canvas').dataset.src;d.body.appendChild(s)},{timeout:1500});
+});
+})();
+</script>
+</body>
+</html>

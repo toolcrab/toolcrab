@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Builds the Toolcrab project page: one static HTML page per language.
+
+Usage: python3 site/build.py --version 0.1.2 --out site/dist [--base-url URL]
+
+Inputs: site/template.html, site/i18n/<code>.json (en.json is the source; every file has the
+same keys), site/assets/ (copied as is), site/shader.js. In the template `{{key}}` is a text
+of the language file (HTML-escaped; keys ending in `_html` are inserted as written) and
+`{{@name}}` a value the build computes. A text may hold `{version}`. Any key that is missing,
+extra or left unfilled stops the build with exit code 1.
+"""
+
+import argparse
+import html
+import json
+import re
+import shutil
+import struct
+import sys
+from pathlib import Path
+
+SITE = Path(__file__).resolve().parent
+REPO_URL = "https://github.com/toolcrab/toolcrab"
+DEFAULT_BASE_URL = "https://toolcrab.github.io/toolcrab/"
+
+# (code = file name, hreflang and <html lang>; path under the site root, "" for the root page)
+LANGUAGES = [
+    ("en", ""),
+    ("uk", "uk/"),
+    ("ru", "ru/"),
+    ("de", "de/"),
+    ("es-ES", "es/"),
+    ("es-419", "es-419/"),
+    ("fr-FR", "fr/"),
+    ("fr-CA", "fr-ca/"),
+    ("it", "it/"),
+    ("ja", "ja/"),
+    ("pt-BR", "pt-br/"),
+    ("tr", "tr/"),
+]
+
+# (id, file name pattern); the ids are what the template and the page script use.
+PACKAGES = [
+    ("mac-arm64", "Toolcrab-{v}-macos-arm64.zip"),
+    ("win-x64", "Toolcrab-{v}-windows-x64-setup.exe"),
+    ("win-arm64", "Toolcrab-{v}-windows-arm64-setup.exe"),
+    ("deb-amd64", "Toolcrab-{v}-linux-amd64.deb"),
+    ("deb-arm64", "Toolcrab-{v}-linux-arm64.deb"),
+    ("appimage-x86_64", "Toolcrab-{v}-linux-x86_64.AppImage"),
+    ("appimage-aarch64", "Toolcrab-{v}-linux-aarch64.AppImage"),
+]
+
+# Screenshot slots: a figure appears only when site/assets/screens/<slot>.png exists.
+SLOTS = ["mcp", "dictation"]
+
+TEXT_PLACEHOLDERS = {"version"}
+VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
+TEMPLATE_KEY_RE = re.compile(r"\{\{\s*(@?[\w.\-]+)\s*\}\}")
+TEXT_PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
+
+
+class BuildError(Exception):
+    pass
+
+
+def load_language(code):
+    path = SITE / "i18n" / f"{code}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise BuildError(f"{path}: missing language file")
+    except json.JSONDecodeError as error:
+        raise BuildError(f"{path}: invalid JSON: {error}")
+    if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+        raise BuildError(f"{path}: must be one object of key → text")
+    return data
+
+
+def check_keys(texts):
+    """Every language has exactly the keys of English and only known `{placeholders}`."""
+    source = set(texts["en"])
+    problems = []
+    for code, data in texts.items():
+        missing = sorted(source - set(data))
+        extra = sorted(set(data) - source)
+        if missing:
+            problems.append(f"{code}.json misses keys: {', '.join(missing)}")
+        if extra:
+            problems.append(f"{code}.json has extra keys: {', '.join(extra)}")
+        for key, value in data.items():
+            unknown = set(TEXT_PLACEHOLDER_RE.findall(value)) - TEXT_PLACEHOLDERS
+            if unknown:
+                problems.append(f"{code}.json {key}: unknown placeholder {{{', '.join(sorted(unknown))}}}")
+    if problems:
+        raise BuildError("\n".join(problems))
+
+
+def png_size(path):
+    head = path.read_bytes()[:24]
+    if head[:8] != b"\x89PNG\r\n\x1a\n":
+        raise BuildError(f"{path}: not a PNG")
+    return struct.unpack(">II", head[16:24])
+
+
+def slot_html(slot, prefix, texts):
+    path = SITE / "assets" / "screens" / f"{slot}.png"
+    if not path.exists():
+        return ""
+    width, height = png_size(path)
+    alt = html.escape(texts[f"shot.{slot}_alt"])
+    return (
+        f'<figure class="shot"><img src="{prefix}assets/screens/{slot}.png" '
+        f'width="{width}" height="{height}" alt="{alt}" loading="lazy" decoding="async"></figure>'
+    )
+
+
+def render(template, code, path, texts, version, base_url):
+    data = texts[code]
+    prefix = "../" * path.count("/")
+    download = f"{REPO_URL}/releases/download/v{version}/"
+    values = {
+        "@lang": code,
+        "@dir": data["lang.dir"],
+        "@prefix": prefix,
+        "@home": prefix or "./",
+        "@version": version,
+        "@canonical": base_url + path,
+        "@og_image": base_url + "assets/icon-256.png",
+        "@repo": REPO_URL,
+        "@releases": f"{REPO_URL}/releases",
+        "@sha256sums": download + "SHA256SUMS",
+        "@hreflang": "\n".join(
+            [f'<link rel="alternate" hreflang="{c}" href="{base_url + p}">' for c, p in LANGUAGES]
+            + [f'<link rel="alternate" hreflang="x-default" href="{base_url}">']
+        ),
+        "@langlist": "\n".join(
+            f'<li><a href="{(prefix + p) or "./"}" hreflang="{c}" lang="{c}"'
+            + (' aria-current="page"' if c == code else "")
+            + f">{html.escape(texts[c]['lang.name'])}</a></li>"
+            for c, p in LANGUAGES
+        ),
+        # Read by the page script: the other languages' hint lines, by code.
+        "@langs_json": json.dumps(
+            {c: [prefix + p or "./", texts[c]["lang.hint"], texts[c]["lang.hint_close"]] for c, p in LANGUAGES if c != code},
+            ensure_ascii=False,
+        ).replace("</", "<\\/"),
+    }
+    for package_id, pattern in PACKAGES:
+        name = pattern.format(v=version)
+        values[f"@url.{package_id}"] = download + name
+        values[f"@file.{package_id}"] = name
+    for slot in SLOTS:
+        values[f"@slot.{slot}"] = slot_html(slot, prefix, data)
+
+    def fill_text(key):
+        if key not in data:
+            raise BuildError(f"template: unknown key {{{{{key}}}}}")
+        text = data[key].replace("{version}", version)
+        return text if key.endswith("_html") else html.escape(text, quote=True)
+
+    def substitute(match):
+        key = match.group(1)
+        if key.startswith("@"):
+            if key not in values:
+                raise BuildError(f"template: unknown value {{{{{key}}}}}")
+            return values[key]
+        return fill_text(key)
+
+    page = TEMPLATE_KEY_RE.sub(substitute, template)
+    left = re.findall(r"\{\{[^}]*\}\}|\{version\}", page)
+    if left:
+        raise BuildError(f"{code}: unfilled placeholders: {', '.join(sorted(set(left)))}")
+    return page
+
+
+def build(version, out, base_url):
+    if not VERSION_RE.match(version):
+        raise BuildError(f"--version {version!r}: expected a version such as 0.1.2 (no leading v)")
+    if not base_url.endswith("/"):
+        base_url += "/"
+    texts = {code: load_language(code) for code, _ in LANGUAGES}
+    check_keys(texts)
+    template = (SITE / "template.html").read_text(encoding="utf-8")
+    pages = {code: render(template, code, path, texts, version, base_url) for code, path in LANGUAGES}
+
+    if out.exists():
+        if any(out.iterdir()) and not (out / "index.html").exists():
+            raise BuildError(f"{out}: not empty and not an earlier build; choose another --out")
+        shutil.rmtree(out)
+    (out / "assets").mkdir(parents=True)
+    for item in (SITE / "assets").iterdir():
+        if item.is_dir():
+            shutil.copytree(item, out / "assets" / item.name)
+        else:
+            shutil.copy2(item, out / "assets" / item.name)
+    shutil.copy2(SITE / "shader.js", out / "assets" / "shader.js")
+    for code, path in LANGUAGES:
+        target = out / path / "index.html"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(pages[code], encoding="utf-8")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Build the Toolcrab project page.")
+    parser.add_argument("--version", required=True, help="release version without the v, e.g. 0.1.2")
+    parser.add_argument("--out", required=True, type=Path, help="output directory")
+    parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="public URL of the site root")
+    args = parser.parse_args(argv)
+    try:
+        build(args.version, args.out, args.base_url)
+    except BuildError as error:
+        print(f"site build failed:\n{error}", file=sys.stderr)
+        return 1
+    print(f"built {len(LANGUAGES)} pages for {args.version} in {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

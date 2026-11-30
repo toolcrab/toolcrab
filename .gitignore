@@ -1,2 +1,4 @@
 /target
 /dist
+/site/dist
+__pycache__/

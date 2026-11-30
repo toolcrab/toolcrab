@@ -22,6 +22,9 @@ jobs:
       - name: The release notes of this version are in CHANGELOG.md
         run: packaging/changelog.sh "$(packaging/version.sh)"
 
+      - name: The project page builds in every language
+        run: python3 -m unittest discover -s site
+
       - name: Install the system libraries GPUI, cpal (ALSA) and whisper.cpp (cmake, libclang) build against
         run: |
           sudo apt-get update
