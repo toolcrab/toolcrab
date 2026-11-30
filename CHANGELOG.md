@@ -42,6 +42,11 @@ pre-release.
 
 ### Added
 
+- An Agents tab right after Dictation, in the menu-bar panel, the island and the main window:
+  the AI agents installed on this computer with one Connect each, and for a connected agent its
+  status, whether it may read the clipboard history and its last calls in Toolcrab. An orange
+  dot on the tab's icon means no agent is connected yet. Codex also names the ChatGPT desktop
+  app on macOS, which one Connect covers too. Turn the tab off in Modules.
 - A log file, `toolcrab.log` in the state folder, with what went wrong while Toolcrab ran;
   past 1 MB it moves to `toolcrab.log.1`, so it stays near 2 MB. It never holds clipboard
   contents, dictations, typed text or settings values; the home folder reads as `~`.

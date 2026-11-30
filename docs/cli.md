@@ -108,6 +108,14 @@ starts the app.
 
 ### Connecting an agent
 
+The Agents tab (menu-bar panel, island, main window) lists the agents installed on this
+computer with one Connect each; the others wait under "Show more". A connected agent gets a
+card with its status (Update when it points at another path), whether it may read the
+clipboard history and its last three calls from the agent log. An orange dot on the tab's icon
+means nothing is connected yet. Codex's row also covers the ChatGPT desktop app on macOS, which
+reads the same `~/.codex/config.toml`. A question waiting for your answer is answered in
+Settings → Agents.
+
 Settings → Agents has a row per known agent. It shows whether the agent is installed and
 connected, with Connect, Update (the entry points at another path, for example after the app
 moved) and Disconnect. "Show what will change" shows the command or entry Connect uses, with
