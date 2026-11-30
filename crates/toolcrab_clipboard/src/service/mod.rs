@@ -893,6 +893,7 @@ impl Worker {
             let mut history = lock(&self.shared.history);
             let can_save = match loaded {
                 Ok(entries) => {
+                    log::info!("clipboard history opened: {} entries", entries.len());
                     *history = History::from_entries(entries);
                     true
                 }
@@ -1033,6 +1034,8 @@ impl Worker {
             let app = entry.source_app.clone();
             let taken = history.taken_new(entry);
             drop(history);
+            let what = if skipped { "skipped" } else { "held back" };
+            log::info!("clipboard: a likely password {what}");
             self.shared.hold(Pending {
                 taken,
                 app,

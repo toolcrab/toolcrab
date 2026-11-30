@@ -126,6 +126,7 @@ fn main() {
             login_item::apply_at_start(cx);
             login_item::watch(cx);
             update::start(cx);
+            app_log::log_session(cx);
             if start != cli::Start::Background {
                 main_window::raise_or_open(cx);
             }

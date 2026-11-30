@@ -157,14 +157,18 @@ impl Downloads {
                 let _ = tx.send(Msg::Downloaded(slot, Ok(())));
             });
         self.failure = match spawned {
-            Err(error) => Some((
-                id,
-                DownloadFailure {
-                    cause: FailureCause::Unexpected,
-                    detail: format!("cannot start the download: {error}"),
-                },
-            )),
+            Err(error) => {
+                log::error!("model {id}: cannot start the download: {error}");
+                Some((
+                    id,
+                    DownloadFailure {
+                        cause: FailureCause::Unexpected,
+                        detail: format!("cannot start the download: {error}"),
+                    },
+                ))
+            }
             Ok(_) => {
+                log::info!("model {id}: download started, {total} bytes");
                 self.current = Some(Download {
                     id,
                     cancel,
@@ -202,6 +206,11 @@ impl Downloads {
     /// The end of the download's thread; the model to download next, if any.
     pub fn finished(&mut self, result: Result<(), DownloadError>) -> Option<&'static str> {
         let ended = self.current.take()?;
+        match &result {
+            Ok(()) => log::info!("model {}: downloaded, {} bytes", ended.id, ended.total),
+            Err(DownloadError::Cancelled) => log::info!("model {}: download stopped", ended.id),
+            Err(error) => log::warn!("model {}: download failed: {error}", ended.id),
+        }
         self.failure = result
             .err()
             .as_ref()

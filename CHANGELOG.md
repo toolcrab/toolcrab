@@ -15,6 +15,10 @@ pre-release.
   `TOOLCRAB_LOG=debug` logs more. `toolcrab doctor` prints its path. A line names the thread
   and, on warnings and errors, the source file and line; it is cut at 2000 characters, and a
   library's source path starts at its crate. Your user name and full name read as `<user>`.
+  The log also tells what the app did before a problem: what it started with (features, tray,
+  language, screens, permissions), features starting and stopping, dictation and text action
+  steps with times and character counts, model downloads, default sound device changes, update
+  steps, the clipboard history, MCP clients and tool calls; never their words.
 - About → Log: Show log shows the file (macOS and Linux; on Windows, Open log folder opens its
   folder) and Copy last lines copies the last 100 log lines (at most 16 KB). About → Report a
   problem → Open GitHub opens a GitHub bug page with this system's details and the last log lines, without an error

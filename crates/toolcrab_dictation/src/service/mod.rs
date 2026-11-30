@@ -2126,6 +2126,12 @@ impl Controller {
         let mut drafts = self.new_drafts();
         drafts.asked(from);
         self.resume.take_if(|r| r.id == id);
+        let what = if keep.is_some() {
+            "continued"
+        } else {
+            "started"
+        };
+        log::info!("dictation {id}: recording {what}");
         self.recording = Some(Recording {
             id: id.into(),
             recorder,
@@ -2185,6 +2191,10 @@ impl Controller {
         let in_toolcrab = self.recording.as_ref().is_some_and(|r| r.in_toolcrab);
         let (id, samples) = self.end_recording().ok_or(Error::NotRecording)?;
         let duration_ms = u64::from(samples) * 1000 / u64::from(SAMPLE_RATE);
+        let chunks = self.index(&id).map_or(0, |i| self.list[i].chunks.len());
+        log::info!(
+            "dictation {id}: recording stopped after {duration_ms} ms, {chunks} chunks decoded"
+        );
         let waiting = self.waiting();
         let model = self.settings.model().id;
         let current = self.current.as_ref().filter(|c| c.id == id);
@@ -3315,7 +3325,13 @@ impl Controller {
                             .index(&id)
                             .is_some_and(|i| self.list[i].continued.is_some());
                         let at = self.clock.now_ms();
-                        match self.change(&id, |d| d.done(at)) {
+                        let done = self.change(&id, |d| d.done(at));
+                        if done.is_ok()
+                            && let Some(i) = self.index(&id)
+                        {
+                            log::info!("{}", dictation::decoded_line(&self.list[i]));
+                        }
+                        match done {
                             // The user is reviewing it already: nothing is delivered.
                             Ok(()) if continued => self.continued_done(&id),
                             Ok(()) => self.deliver(&id),

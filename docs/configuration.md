@@ -42,7 +42,16 @@ for a named thread other than `main` (such as `[dictation]`), `(file.rs:123)`, t
 source that logged it, only on `WARN` and `ERROR` lines. A message line is cut at 2000
 characters, and a library's source path reads from its crate on
 (`gpui-0.3.12/src/window.rs:2136:22`). Each run starts with one line naming the version, OS and install kind, such as
-`Toolcrab 0.1.2 started (macOS 15.1 (aarch64), app bundle)`. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
+`Toolcrab 0.1.2 started (macOS 15.1 (aarch64), app bundle)`, followed by the running
+features, the tray icon, the language, the screen count, each permission (granted or missing)
+and the capabilities this session lacks. After that, one `INFO` line tells each step of what
+the app does: a feature started or stopped, the hotkeys registered, a dictation's recording
+started and stopped (its length) and decoded (model, language, length and character count), a
+text action run (model, time, characters in and out), a model download, the default sound
+device changing (its kind, such as `Bluetooth`), an update check, download or install, the
+clipboard history opened (entry count) or a likely password skipped, an MCP client connecting
+and each tool call (the command, ok / refused / failed, and its time). These lines hold counts,
+ids, times and names of apps and models, never the words. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
 Linux; Open log folder on Windows opens its folder) and Copy last lines copies the last 100 lines
 (at most 16 KB). About → Report a problem → Open GitHub opens a GitHub bug page with this system's details and
 the last log lines that fit in its link, which you read before you submit. When lines are

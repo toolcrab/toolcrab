@@ -73,6 +73,100 @@ pub fn start_line(mcp: bool, version: &str, os: &str, install: &str) -> String {
     format!("Toolcrab {version} {what} ({os}, {install})")
 }
 
+/// Logs what the app started with: running features, tray, language, screens and permissions.
+pub fn log_session(cx: &gpui::App) {
+    let features: Vec<&str> = cx
+        .global::<crate::features::Features>()
+        .0
+        .features()
+        .into_iter()
+        .filter(|feature| feature.running)
+        .map(|feature| feature.id)
+        .collect();
+    log::info!(
+        "{}",
+        session_line(
+            &features,
+            crate::tray::has_icon(cx),
+            &toolcrab_ui::i18n::locale(),
+            cx.displays().len(),
+        )
+    );
+    let permissions: Vec<(&str, toolcrab_platform::Permission)> = crate::permissions::entries(cx)
+        .into_iter()
+        .map(|entry| (entry.need.id(), entry.state))
+        .collect();
+    log::info!("{}", permissions_line(&permissions));
+    log::info!(
+        "{}",
+        capabilities_line(&toolcrab_platform::capabilities().entries())
+    );
+}
+
+/// `capabilities: absent color_pick, per_app_volume; limited tray (platform.limited.x)`: what
+/// this session lacks.
+pub fn capabilities_line(entries: &[(&str, toolcrab_platform::Support)]) -> String {
+    use toolcrab_platform::Support;
+    let absent: Vec<&str> = entries
+        .iter()
+        .filter(|(_, support)| *support == Support::Absent)
+        .map(|(name, _)| *name)
+        .collect();
+    let limited: Vec<String> = entries
+        .iter()
+        .filter_map(|(name, support)| match support {
+            Support::Limited(why) => Some(format!("{name} ({why})")),
+            _ => None,
+        })
+        .collect();
+    let mut parts = Vec::new();
+    if !absent.is_empty() {
+        parts.push(format!("absent {}", absent.join(", ")));
+    }
+    if !limited.is_empty() {
+        parts.push(format!("limited {}", limited.join(", ")));
+    }
+    if parts.is_empty() {
+        "capabilities: all available".to_string()
+    } else {
+        format!("capabilities: {}", parts.join("; "))
+    }
+}
+
+/// `features clipboard, audio; tray icon; language uk; 2 screens`.
+pub fn session_line(features: &[&str], tray: bool, language: &str, screens: usize) -> String {
+    let features = if features.is_empty() {
+        "none".to_string()
+    } else {
+        features.join(", ")
+    };
+    let tray = if tray { "tray icon" } else { "no tray icon" };
+    let screens = match screens {
+        1 => "1 screen".to_string(),
+        count => format!("{count} screens"),
+    };
+    format!("features {features}; {tray}; language {language}; {screens}")
+}
+
+/// `permissions: accessibility granted, microphone missing`; one this OS does not ask for is
+/// left out.
+pub fn permissions_line(permissions: &[(&str, toolcrab_platform::Permission)]) -> String {
+    use toolcrab_platform::Permission;
+    let states: Vec<String> = permissions
+        .iter()
+        .filter_map(|(name, state)| match state {
+            Permission::NotNeeded => None,
+            Permission::Granted => Some(format!("{name} granted")),
+            Permission::Missing { .. } => Some(format!("{name} missing")),
+        })
+        .collect();
+    if states.is_empty() {
+        "permissions: none asked on this OS".to_string()
+    } else {
+        format!("permissions: {}", states.join(", "))
+    }
+}
+
 /// Installs the sink without the file, for one-shot commands.
 pub fn init_stderr() {
     install(None);
@@ -502,6 +596,59 @@ mod tests {
         assert_eq!(
             start_line(true, "0.1.2", "Linux unknown (x86_64)", "deb package"),
             "Toolcrab 0.1.2 MCP server started (Linux unknown (x86_64), deb package)"
+        );
+    }
+
+    #[test]
+    fn the_session_line_lists_features_tray_language_and_screens() {
+        assert_eq!(
+            session_line(&["clipboard", "audio"], true, "uk", 2),
+            "features clipboard, audio; tray icon; language uk; 2 screens"
+        );
+        assert_eq!(
+            session_line(&[], false, "en", 1),
+            "features none; no tray icon; language en; 1 screen"
+        );
+        assert!(session_line(&[], false, "en", 0).ends_with("; 0 screens"));
+    }
+
+    #[test]
+    fn the_permissions_line_leaves_out_what_this_os_does_not_ask() {
+        use toolcrab_platform::Permission;
+        let missing = Permission::Missing { can_request: true };
+        assert_eq!(
+            permissions_line(&[
+                ("accessibility", Permission::Granted),
+                ("microphone", missing),
+                ("launch_at_login", Permission::NotNeeded),
+            ]),
+            "permissions: accessibility granted, microphone missing"
+        );
+        assert_eq!(
+            permissions_line(&[("microphone", Permission::NotNeeded)]),
+            "permissions: none asked on this OS"
+        );
+    }
+
+    #[test]
+    fn the_capabilities_line_names_what_is_absent_or_limited() {
+        use toolcrab_platform::Support;
+        assert_eq!(
+            capabilities_line(&[("tray", Support::Available)]),
+            "capabilities: all available"
+        );
+        assert_eq!(
+            capabilities_line(&[
+                ("tray", Support::Limited("platform.limited.x")),
+                ("color_pick", Support::Absent),
+                ("keep_awake", Support::Available),
+                ("per_app_volume", Support::Absent),
+            ]),
+            "capabilities: absent color_pick, per_app_volume; limited tray (platform.limited.x)"
+        );
+        assert_eq!(
+            capabilities_line(&[("tray", Support::Limited("k"))]),
+            "capabilities: limited tray (k)"
         );
     }
 

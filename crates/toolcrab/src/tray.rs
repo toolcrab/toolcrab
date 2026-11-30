@@ -135,6 +135,11 @@ pub fn retitle(cx: &App) {
     }
 }
 
+/// Whether the tray icon was created.
+pub fn has_icon(cx: &App) -> bool {
+    cx.has_global::<TrayIcon>()
+}
+
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
 /// starts a foreground task that toggles the popover on a left click or the "open" hotkey
 /// (last section shown) or a feature's hotkey press (its section, unless the feature handles
@@ -272,6 +277,11 @@ fn bind_hotkeys(cx: &mut App) {
         }),
     );
     let status = hotkeys.status();
+    let active = texts
+        .iter()
+        .filter(|(id, _)| matches!(status.binding(id), HotkeyBinding::Active { .. }))
+        .count();
+    log::info!("hotkeys: {active} of {} registered", texts.len());
     report(previous.as_ref(), &status, &texts, cx);
     toolcrab_ui::hotkeys::set_registered(cx, hotkeys, status);
 }

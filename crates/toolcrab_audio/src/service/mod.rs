@@ -143,6 +143,73 @@ pub fn output_notice(device: &OutputDevice) -> toolcrab_core::notice::Notice {
     Notice::new(OUTPUT_NOTICE, glyph, device.name.clone()).island_switch(NOTIFY_SWITCH)
 }
 
+/// The log line for a change of `side`'s default device from `previous` to `now` (uids), by
+/// the new device's kind only (a device's name often names its owner); `None` without a change
+/// or before the first read.
+pub fn default_change_line(
+    side: AudioSide,
+    previous: Option<&str>,
+    now: Option<&str>,
+    devices: &[OutputDevice],
+) -> Option<String> {
+    if previous.is_none() || previous == now {
+        return None;
+    }
+    let side = match side {
+        AudioSide::Output => "output",
+        AudioSide::Input => "input",
+    };
+    let kind = match now {
+        None => "none".to_string(),
+        Some(uid) => devices
+            .iter()
+            .find(|device| device.uid == uid)
+            .map_or("unknown".to_string(), |device| {
+                format!("{:?}", device.transport)
+            }),
+    };
+    Some(format!("default {side} device changed ({kind})"))
+}
+
+#[cfg(test)]
+mod default_change_tests {
+    use super::*;
+
+    fn device(uid: &str, transport: Transport) -> OutputDevice {
+        OutputDevice {
+            uid: uid.into(),
+            name: "Alice's AirPods".into(),
+            transport,
+        }
+    }
+
+    #[test]
+    fn a_default_change_names_the_kind_never_the_device() {
+        let devices = [
+            device("a", Transport::BuiltInSpeakers),
+            device("b", Transport::Bluetooth),
+        ];
+        let line = |previous, now| default_change_line(AudioSide::Output, previous, now, &devices);
+        assert_eq!(
+            line(Some("a"), Some("b")).as_deref(),
+            Some("default output device changed (Bluetooth)")
+        );
+        assert_eq!(line(Some("a"), Some("a")), None, "no change");
+        assert_eq!(line(None, Some("b")), None, "the first read");
+        assert_eq!(
+            line(Some("a"), None).as_deref(),
+            Some("default output device changed (none)")
+        );
+        assert_eq!(
+            line(Some("a"), Some("gone")).as_deref(),
+            Some("default output device changed (unknown)")
+        );
+        let input = default_change_line(AudioSide::Input, Some("b"), Some("a"), &devices).unwrap();
+        assert_eq!(input, "default input device changed (BuiltInSpeakers)");
+        assert!(!input.contains("Alice"));
+    }
+}
+
 /// The `[island]` switch that gates the volume and output notices.
 pub const NOTIFY_SWITCH: &str = "notify_volume";
 
@@ -1455,6 +1522,23 @@ impl Controller {
                             .find(|device| Some(&device.uid) == snapshot.default_output.as_ref())
                     {
                         lock(&self.shared.notifier).notice(output_notice(device));
+                    }
+                    if let Some(line) = default_change_line(
+                        AudioSide::Output,
+                        previous.as_deref(),
+                        snapshot.default_output.as_deref(),
+                        &snapshot.outputs,
+                    ) {
+                        log::info!("{line}");
+                    }
+                    let previous_input = lock(&self.shared.default_input).clone();
+                    if let Some(line) = default_change_line(
+                        AudioSide::Input,
+                        previous_input.as_deref(),
+                        snapshot.default_input.as_deref(),
+                        &snapshot.inputs,
+                    ) {
+                        log::info!("{line}");
                     }
                     *lock(&self.shared.devices) = snapshot.outputs;
                     *lock(&self.shared.default_output) = snapshot.default_output.clone();

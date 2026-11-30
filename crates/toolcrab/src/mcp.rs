@@ -458,7 +458,7 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
             id,
             json!({ "tools": listed_tools(session, session.version) }),
         ),
-        "tools/call" => match call(&params, session.specs, session.mode, backend) {
+        "tools/call" => match logged_call(&params, session.specs, session.mode, backend) {
             Ok(mut result) => {
                 if let Some(fields) = result.as_object_mut()
                     && session.version < STRUCTURED_SINCE
@@ -505,6 +505,10 @@ fn respond_modern(
     {
         return error(id, INVALID_PARAMS, malformed(CLIENT_INFO_KEY));
     }
+    if method == "server/discover" {
+        let info = meta.get(CLIENT_INFO_KEY).unwrap_or(&Value::Null);
+        log::info!("{}", client_line(info, MODERN_VERSION));
+    }
     let mut result = match method {
         "server/discover" => json!({
             "supportedVersions": [MODERN_VERSION],
@@ -525,7 +529,7 @@ fn respond_modern(
             "ttlMs": CACHE_TTL_MS,
             "cacheScope": "private",
         }),
-        "tools/call" => match call(params, session.specs, session.mode, backend) {
+        "tools/call" => match logged_call(params, session.specs, session.mode, backend) {
             Ok(result) => result,
             Err(message) => return error(id, INVALID_PARAMS, message),
         },
@@ -564,6 +568,7 @@ fn initialize(params: &Value, session: &mut Session) -> Value {
         .into_iter()
         .find(|version| Some(*version) == asked)
         .unwrap_or(SUPPORTED_VERSIONS[0]);
+    log::info!("{}", client_line(&params["clientInfo"], session.version));
     json!({
         "protocolVersion": session.version,
         "capabilities": { "tools": {} },
@@ -708,6 +713,78 @@ fn compact_tools(version: &str) -> Vec<Value> {
             version,
         ),
     ]
+}
+
+/// The most characters of a client's name or version in the log.
+const CLIENT_TEXT_MAX: usize = 40;
+
+/// `mcp: client claude-code 1.2.0 connected (protocol 2025-06-18)` from `initialize`'s
+/// `clientInfo`; a missing part reads `?`.
+fn client_line(info: &Value, version: &str) -> String {
+    let part = |key: &str| {
+        info[key]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .map_or("?".to_string(), |text| {
+                text.chars()
+                    .filter(|c| !c.is_control())
+                    .take(CLIENT_TEXT_MAX)
+                    .collect()
+            })
+    };
+    format!(
+        "mcp: client {} {} connected (protocol {version})",
+        part("name"),
+        part("version")
+    )
+}
+
+/// `call`, logged by `call_line`.
+fn logged_call(
+    params: &Value,
+    specs: &[CommandSpec],
+    mode: Mode,
+    backend: &dyn Backend,
+) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let result = call(params, specs, mode, backend);
+    log::info!(
+        "{}",
+        call_line(params, specs, &result, started.elapsed().as_millis())
+    );
+    result
+}
+
+/// `mcp: run_action timer.start ok in 12 ms`: the tool and, for the compact tools, the command,
+/// each only when known (never the arguments or the result). `refused`: the call itself was
+/// wrong (`Err`); `failed`: the command answered an error.
+fn call_line(
+    params: &Value,
+    specs: &[CommandSpec],
+    result: &Result<Value, String>,
+    ms: u128,
+) -> String {
+    let known = |name: &str| {
+        specs
+            .iter()
+            .any(|spec| spec.name == name || tool_name(&spec.name) == name)
+    };
+    let tool = params["name"].as_str().unwrap_or_default();
+    let tool = if known(tool) || [LIST_COMMANDS, RUN_READONLY, RUN_ACTION].contains(&tool) {
+        tool
+    } else {
+        "an unknown tool"
+    };
+    let what = match params["arguments"]["command"].as_str().filter(|c| known(c)) {
+        Some(command) => format!("{tool} {command}"),
+        None => tool.to_string(),
+    };
+    let outcome = match result {
+        Err(_) => "refused",
+        Ok(value) if value["isError"] == true => "failed",
+        Ok(_) => "ok",
+    };
+    format!("mcp: {what} {outcome} in {ms} ms")
 }
 
 /// A `tools/call` of a tool of `mode`. `Err` is a protocol-level problem with the params
@@ -3445,6 +3522,52 @@ mod tests {
         assert_eq!(
             response,
             Some(success(json!("server-discover-probe-1"), discover_result()))
+        );
+    }
+
+    #[test]
+    fn the_client_line_has_the_name_and_version_cut_and_without_control_characters() {
+        let info = json!({ "name": "claude-code", "version": "1.2.0" });
+        assert_eq!(
+            client_line(&info, "2025-06-18"),
+            "mcp: client claude-code 1.2.0 connected (protocol 2025-06-18)"
+        );
+        assert_eq!(
+            client_line(&Value::Null, "v"),
+            "mcp: client ? ? connected (protocol v)"
+        );
+        let long = json!({ "name": "x".repeat(CLIENT_TEXT_MAX + 1), "version": "a\nb" });
+        let line = client_line(&long, "v");
+        assert!(
+            line.contains(&format!(" {} ab ", "x".repeat(CLIENT_TEXT_MAX))),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_call_line_names_known_tools_and_commands_never_the_arguments() {
+        let specs = specs();
+        let ok = Ok(json!({ "content": [] }));
+        let failed = Ok(json!({ "isError": true }));
+        let refused: Result<Value, String> = Err("bad".into());
+        let full = json!({ "name": "clipboard_list", "arguments": { "query": "my secret" } });
+        let line = call_line(&full, &specs, &ok, 7);
+        assert_eq!(line, "mcp: clipboard_list ok in 7 ms");
+        let compact = json!({ "name": RUN_ACTION, "arguments": { "command": "clipboard.list" } });
+        assert_eq!(
+            call_line(&compact, &specs, &failed, 0),
+            "mcp: run_action clipboard.list failed in 0 ms"
+        );
+        let typed = json!({ "name": RUN_ACTION, "arguments": { "command": "my secret" } });
+        assert_eq!(
+            call_line(&typed, &specs, &failed, 1),
+            "mcp: run_action failed in 1 ms",
+            "an unknown command is not written"
+        );
+        let unknown = json!({ "name": "my secret tool" });
+        assert_eq!(
+            call_line(&unknown, &specs, &refused, 2),
+            "mcp: an unknown tool refused in 2 ms"
         );
     }
 }

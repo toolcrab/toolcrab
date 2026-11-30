@@ -771,10 +771,57 @@ impl Dictation {
     }
 }
 
+/// The log line of a decoded dictation, without its words: `dictation <id> decoded: model
+/// turbo, language en+uk, 5000 ms audio, 120 ms decoding, 42 characters`. Each language once,
+/// in the order heard; `-` for none or no model.
+pub fn decoded_line(d: &Dictation) -> String {
+    let mut langs: Vec<&str> = Vec::new();
+    for chunk in &d.chunks {
+        if !langs.contains(&chunk.lang.as_str()) {
+            langs.push(&chunk.lang);
+        }
+    }
+    let langs = if langs.is_empty() {
+        "-".to_string()
+    } else {
+        langs.join("+")
+    };
+    let decode_ms: u64 = d.chunks.iter().map(|c| u64::from(c.decode_ms)).sum();
+    format!(
+        "dictation {} decoded: model {}, language {langs}, {} ms audio, {decode_ms} ms decoding, \
+         {} characters",
+        d.id,
+        d.model.as_deref().unwrap_or("-"),
+        d.duration_ms,
+        d.text.chars().count(),
+    )
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use toolcrab_speech::{LangCode, Span};
+
+    #[test]
+    fn the_decoded_line_counts_characters_and_names_each_language_once() {
+        let mut d = in_state(State::Done);
+        assert_eq!(
+            decoded_line(&d),
+            "dictation 20261125T142233-7f3a decoded: model turbo-q5_0, language -, 5000 ms audio, \
+             0 ms decoding, 0 characters"
+        );
+        let mut uk = chunk(10, 20, "б");
+        uk.lang = "uk".into();
+        d.chunks = vec![chunk(0, 10, "a"), uk, chunk(20, 30, "c")];
+        d.text = "secret пароль".into();
+        d.model = None;
+        let line = decoded_line(&d);
+        assert!(
+            line.ends_with("model -, language en+uk, 5000 ms audio, 30 ms decoding, 13 characters"),
+            "{line}"
+        );
+        assert!(!line.contains("secret") && !line.contains("пароль"));
+    }
 
     pub(crate) fn chunk(start: u32, end: u32, text: &str) -> Chunk {
         Chunk {
