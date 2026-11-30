@@ -50,6 +50,25 @@ pub fn init_file() {
     install(folder());
 }
 
+/// Logs where a run starts: version, OS and install kind, `mcp` for `toolcrab mcp`.
+pub fn log_start(mcp: bool) {
+    log::info!(
+        "{}",
+        start_line(
+            mcp,
+            env!("CARGO_PKG_VERSION"),
+            &crate::doctor::this_os_text(),
+            crash::install_word(&crate::update::this_install()),
+        )
+    );
+}
+
+/// `Toolcrab 0.1.2 started (macOS 15.1 (aarch64), app bundle)`; `MCP server started` for `mcp`.
+pub fn start_line(mcp: bool, version: &str, os: &str, install: &str) -> String {
+    let what = if mcp { "MCP server started" } else { "started" };
+    format!("Toolcrab {version} {what} ({os}, {install})")
+}
+
 /// Installs the sink without the file, for one-shot commands.
 pub fn init_stderr() {
     install(None);
@@ -267,6 +286,18 @@ mod tests {
     use super::*;
 
     const HOME: &str = "/Users/alice";
+
+    #[test]
+    fn the_start_line_names_the_version_os_and_install_of_the_app_and_the_mcp_server() {
+        assert_eq!(
+            start_line(false, "0.1.2", "macOS 15.1 (aarch64)", "app bundle"),
+            "Toolcrab 0.1.2 started (macOS 15.1 (aarch64), app bundle)"
+        );
+        assert_eq!(
+            start_line(true, "0.1.2", "Linux unknown (x86_64)", "deb package"),
+            "Toolcrab 0.1.2 MCP server started (Linux unknown (x86_64), deb package)"
+        );
+    }
 
     #[test]
     fn a_line_has_the_utc_time_level_and_target_and_keeps_its_lines_indented() {

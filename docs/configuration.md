@@ -37,7 +37,8 @@ Toolcrab writes what goes wrong while it runs to `toolcrab.log` in the state fol
 The app and `toolcrab mcp` write it; other CLI commands print to the terminal only. Past 1 MB
 the file becomes `toolcrab.log.1` (replacing the one before) and a new one starts, so the log
 never takes more than about 2 MB. Each line is `2026-11-30T12:34:56Z WARN target: message`, in
-UTC. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
+UTC. Each run starts with one line naming the version, OS and install kind, such as
+`Toolcrab 0.1.2 started (macOS 15.1 (aarch64), app bundle)`. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
 Linux; Open log folder on Windows opens its folder), Copy last lines copies the last 100 lines
 (at most 16 KB), and Report a problem opens a GitHub bug page with this system's details and
 the last log lines that fit in its link, which you read before you submit. When lines are

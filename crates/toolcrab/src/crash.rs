@@ -263,11 +263,7 @@ fn build(facts: PanicFacts) -> Report {
         path: PathBuf::new(),
         time: facts.time,
         version: env!("CARGO_PKG_VERSION").into(),
-        os: doctor::os_text(
-            toolcrab_platform::os_words().name,
-            toolcrab_platform::os_version().as_deref(),
-            std::env::consts::ARCH,
-        ),
+        os: doctor::this_os_text(),
         install: facts.install.into(),
         thread: one_line(&scrub_paths(facts.thread.unwrap_or("<unnamed>"), home)),
         location: facts.location.map_or_else(
@@ -284,7 +280,7 @@ fn build(facts: PanicFacts) -> Report {
     }
 }
 
-fn install_word(install: &Install) -> &'static str {
+pub(crate) fn install_word(install: &Install) -> &'static str {
     match install {
         Install::WindowsInstaller => "Windows installer",
         Install::AppImage(_) => "AppImage",

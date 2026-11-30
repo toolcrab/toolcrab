@@ -150,6 +150,15 @@ pub fn os_text(os: &str, os_version: Option<&str>, arch: &str) -> String {
     format!("{os} {} ({arch})", os_version.unwrap_or("unknown"))
 }
 
+/// `os_text` of this machine.
+pub fn this_os_text() -> String {
+    os_text(
+        toolcrab_platform::os_words().name,
+        toolcrab_platform::os_version().as_deref(),
+        std::env::consts::ARCH,
+    )
+}
+
 /// The head of `text`: version, OS, session, app and login entry, short enough for the link
 /// of an issue page.
 pub fn summary(facts: &Facts) -> String {
