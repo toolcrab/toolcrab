@@ -13,7 +13,7 @@ main window with the tools and the settings. Closing the window keeps the app ru
 
 **Status:** early. Builds for macOS (Apple silicon, 14.4 or later), Windows (x64, ARM64) and
 Linux (x86_64, aarch64; .deb and AppImage) are on the
-[releases page](https://github.com/toolcrab/toolcrab/releases). From the release after 0.1.2,
+[releases page](https://github.com/toolcrab/toolcrab/releases). From 0.1.3,
 the macOS app is signed with a Developer ID and notarized by Apple, so it opens with a normal
 double click. The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
 for how to open them. You can also build from source (below).
