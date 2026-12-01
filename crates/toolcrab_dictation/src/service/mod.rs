@@ -489,8 +489,8 @@ pub struct Snapshot {
     pub preview: String,
     /// A language heard in a dictation that is not among the chosen ones
     /// (`toolcrab_speech::language::hint`), to suggest adding. It stays until that language is
-    /// chosen, `language_hint` is turned off or `DictationHandle::dismiss_language_hint`; not
-    /// kept across restarts of the service.
+    /// chosen, `language_hint` is turned off, `DictationHandle::dismiss_language_hint` or a new
+    /// dictation starts (a continuation does not); not kept across restarts of the service.
     pub language_hint: Option<LangCode>,
     /// The id of the chosen model.
     pub model_id: &'static str,
@@ -2111,6 +2111,7 @@ impl Controller {
         }
         let id = d.id.clone();
         self.list.push(d);
+        self.language_hint = None;
         self.end_review();
         self.cancel_auto_actions();
         Ok(id)

@@ -41,7 +41,9 @@ use super::logic::{
     Status, Step, blocker_text, day_text, main_button, mic_problem_text, row_view, section_height,
     setup, status_text,
 };
-use super::panel::{self, BARS, GroupClick, Measured, Phase, action_group, bars, elapsed_text};
+use super::panel::{
+    self, GroupClick, Levels, Measured, Phase, TICK, action_group, elapsed_text, level_meter,
+};
 use super::panel_actions::{
     self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
     run_command, undo_command,
@@ -55,8 +57,6 @@ use crate::commands::{
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
 
-/// How often the level and the time are redrawn while recording.
-const TICK: Duration = Duration::from_millis(60);
 /// How often the player's bar and time are redrawn while its row plays in sight.
 const PLAY_TICK: Duration = Duration::from_millis(100);
 /// The editor grows with its text up to this many lines, then scrolls; it stays within
@@ -350,9 +350,18 @@ pub struct DictationSection {
     model: Entity<DictationModel>,
     shared: Arc<Shared>,
     presentation: Presentation,
-    /// Redraws the level and the time once; set again by each draw while recording, so nothing
-    /// ticks while the section is not drawn.
+    /// Redraws the player's bar and time once; set again by each draw while a row plays in sight,
+    /// so nothing ticks while the section is not drawn.
     tick: Option<Task<()>>,
+    /// While recording: pushes a level to `levels` and redraws every `TICK`. Ends by itself
+    /// once the service stops recording, drawn or not, and clears `recording` so a new
+    /// recording starts it again.
+    meter: Option<Task<()>>,
+    /// The meter's history, one value per tick of a recording.
+    levels: Levels,
+    /// The last draw saw a recording, until `meter` ends by itself: the edge that starts and
+    /// stops `meter`.
+    recording: bool,
     fields: Option<Fields>,
     narrow: Narrow,
     /// The row whose tag popover is open; its "+" stays shown.
@@ -392,6 +401,9 @@ impl DictationSection {
             shared,
             presentation,
             tick: None,
+            meter: None,
+            levels: Levels::default(),
+            recording: false,
             fields: None,
             narrow: Narrow::default(),
             tagging: None,
@@ -712,20 +724,7 @@ impl DictationSection {
     }
 
     fn meter(&self, cx: &App) -> gpui::Div {
-        let theme = cx.theme();
-        let (lit, unlit) = (theme.foreground, theme.border);
-        let meter = h_flex().h(px(14.0)).gap(px(2.0)).items_end().children(
-            bars(self.shared.level().unwrap_or(0.0), BARS)
-                .into_iter()
-                .enumerate()
-                .map(|(i, on)| {
-                    div()
-                        .w(px(3.0))
-                        .h(px(6.0 + 2.0 * i as f32))
-                        .rounded(px(1.0))
-                        .bg(if on { lit } else { unlit })
-                }),
-        );
+        let meter = level_meter(&self.levels, cx);
         let time = div()
             .min_w(px(44.0))
             .text_size(px(tokens::TEXT_BODY))
@@ -2159,11 +2158,34 @@ impl Render for DictationSection {
         }
         self.shown_open = shown_open;
         let recording = self.model.read(cx).phase == Phase::Recording;
+        if recording != self.recording {
+            self.recording = recording;
+            self.meter = recording.then(|| {
+                self.levels.clear();
+                cx.spawn(async move |view, cx| {
+                    loop {
+                        cx.background_executor().timer(TICK).await;
+                        let recording = view.update(cx, |view, cx| {
+                            let recording = view.shared.elapsed().is_some();
+                            if recording {
+                                view.levels.push(view.shared.level());
+                            } else {
+                                view.recording = false;
+                            }
+                            cx.notify();
+                            recording
+                        });
+                        if !recording.unwrap_or(false) {
+                            return;
+                        }
+                    }
+                })
+            });
+        }
         let playing_here = playing.is_some() && playing == self.shown_open;
-        self.tick = (recording || playing_here).then(|| {
-            let gap = if recording { TICK } else { PLAY_TICK };
+        self.tick = (!recording && playing_here).then(|| {
             cx.spawn(async move |view, cx| {
-                cx.background_executor().timer(gap).await;
+                cx.background_executor().timer(PLAY_TICK).await;
                 let _ = view.update(cx, |_, cx| cx.notify());
             })
         });
