@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-01
+
 ### Changed
 
 - Dictation: the level meter while recording is a row of thin bars, one per frequency band of the
