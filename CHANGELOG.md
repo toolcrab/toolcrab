@@ -7,6 +7,10 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Homebrew tap for macOS: `brew install --cask toolcrab/tap/toolcrab`.
+
 ## [0.1.7] - 2026-11-30
 
 ### Added
