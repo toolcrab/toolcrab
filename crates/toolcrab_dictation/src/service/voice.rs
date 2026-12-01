@@ -5,6 +5,8 @@
 //! model was seen to write it (compared in `normalize` form); a language's first phrase of a
 //! command is its main one. The user's own phrases (`UserPhrase`) and own commands
 //! (`OwnCommand`) take part like these; one phrase says one thing across all of them.
+//! A line with the key `and_paste` or `and_send` is an ending: said right after any built-in `stop`
+//! phrase of its language, never alone, it makes that stop a `StopAndPaste` or `StopAndSend`.
 
 use std::sync::OnceLock;
 
@@ -222,10 +224,13 @@ struct Line {
     lang: &'static str,
     command: Command,
     phrase: &'static str,
+    /// An ending (`and_paste`, `and_send`): said right after a `stop` phrase of the language,
+    /// never alone; `command` is what the stop then does.
+    ending: bool,
 }
 
 /// The lines of `text`, empty ones skipped; the number of the first line that is not
-/// `lang<TAB>command<TAB>phrase` with a known command and a non-empty phrase.
+/// `lang<TAB>command<TAB>phrase` with a known command or ending key and a non-empty phrase.
 fn parse(text: &'static str) -> Result<Vec<Line>, usize> {
     text.lines()
         .enumerate()
@@ -237,11 +242,17 @@ fn parse(text: &'static str) -> Result<Vec<Line>, usize> {
             else {
                 return Err(i + 1);
             };
-            match Command::from_key(key) {
+            let (command, ending) = match key {
+                "and_paste" => (Some(Command::StopAndPaste), true),
+                "and_send" => (Some(Command::StopAndSend), true),
+                _ => (Command::from_key(key), false),
+            };
+            match command {
                 Some(command) if !lang.is_empty() && !phrase.is_empty() => Ok(Line {
                     lang,
                     command,
                     phrase,
+                    ending,
                 }),
                 _ => Err(i + 1),
             }
@@ -252,9 +263,13 @@ fn parse(text: &'static str) -> Result<Vec<Line>, usize> {
 type ByCommand = Vec<(Command, Vec<&'static str>)>;
 
 struct Table {
+    /// The lines that are a phrase on their own; the endings are only in `joined`.
     lines: Vec<Line>,
     /// Each line's phrase in `normalize` form.
     keys: Vec<String>,
+    /// Each stop phrase of a language followed by each of its endings, in `normalize` form,
+    /// with the command the ending says; none that is in `keys` or twice.
+    joined: Vec<(Command, String)>,
     /// Each language in the file's order with its commands in `Command` order.
     by_lang: Vec<(&'static str, ByCommand)>,
 }
@@ -262,7 +277,8 @@ struct Table {
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let lines = parse(PHRASES).expect("the built-in voice phrases parse");
+        let all = parse(PHRASES).expect("the built-in voice phrases parse");
+        let (endings, lines): (Vec<Line>, Vec<Line>) = all.into_iter().partition(|l| l.ending);
         let mut langs: Vec<&'static str> = Vec::new();
         for line in &lines {
             if !langs.contains(&line.lang) {
@@ -287,10 +303,24 @@ fn table() -> &'static Table {
                 (lang, by_command)
             })
             .collect();
-        let keys = lines.iter().map(|l| normalize(l.phrase)).collect();
+        let keys: Vec<String> = lines.iter().map(|l| normalize(l.phrase)).collect();
+        let mut joined: Vec<(Command, String)> = Vec::new();
+        for ending in &endings {
+            for stop in lines
+                .iter()
+                .filter(|l| l.lang == ending.lang && l.command == Command::Stop)
+            {
+                let key = normalize(&format!("{} {}", stop.phrase, ending.phrase));
+                let known = |(_, k): &(Command, String)| *k == key;
+                if !keys.contains(&key) && !joined.iter().any(known) {
+                    joined.push((ending.command, key));
+                }
+            }
+        }
         Table {
             lines,
             keys,
+            joined,
             by_lang,
         }
     })
@@ -364,7 +394,11 @@ pub fn command<'a>(
     }
     let theirs = theirs.iter().map(|(does, key)| (*does, key.as_str()));
     let builtin = table.lines.iter().map(|l| Does::Command(l.command));
-    said(text, builtin.zip(keys).chain(theirs))
+    let joined = table
+        .joined
+        .iter()
+        .map(|(command, key)| (Does::Command(*command), key.as_str()));
+    said(text, builtin.zip(keys).chain(joined).chain(theirs))
 }
 
 /// A phrase of one word is safe only when long: at least 8 letters, or 2 in a script with
@@ -392,12 +426,16 @@ fn meaning<'a>(key: &str, own: &[UserPhrase], commands: &'a [OwnCommand]) -> Opt
         .zip(&table.lines)
         .find(|(k, _)| *k == key)
         .map(|(_, l)| l.command);
+    let joined = || {
+        let said = table.joined.iter().find(|(_, k)| k == key);
+        said.map(|(command, _)| *command)
+    };
     let theirs = || {
         own.iter()
             .find(|p| normalize(&p.phrase) == key)
             .map(|p| p.command)
     };
-    if let Some(command) = builtin.or_else(theirs) {
+    if let Some(command) = builtin.or_else(joined).or_else(theirs) {
         return Some(Sayer::Command(command));
     }
     commands
@@ -939,7 +977,8 @@ mod tests {
     fn the_shipped_phrases_are_clean() {
         let lines =
             parse(PHRASES).unwrap_or_else(|line| panic!("line {line} is not a phrase line"));
-        assert_eq!(table().lines, lines);
+        let whole_lines: Vec<Line> = lines.iter().filter(|l| !l.ending).copied().collect();
+        assert_eq!(table().lines, whole_lines);
         let mut meaning: HashMap<String, Command> = HashMap::new();
         let mut seen = HashSet::new();
         let mut langs: Vec<&str> = Vec::new();
@@ -958,14 +997,22 @@ mod tests {
                 "spaced once, trimmed"
             );
             assert!(
-                seen.insert((l.lang, key.clone())),
+                seen.insert((l.lang, l.ending, key.clone())),
                 "twice: {} {key}",
                 l.lang
             );
-            let first = *meaning.entry(key.clone()).or_insert(l.command);
-            assert_eq!(first, l.command, "two commands: {key}");
-            assert!(long_enough(&key), "a single short word: {key}");
-            let index = Command::ALL.iter().position(|&c| c == l.command).unwrap();
+            if !l.ending {
+                let first = *meaning.entry(key.clone()).or_insert(l.command);
+                assert_eq!(first, l.command, "two commands: {key}");
+                assert!(long_enough(&key), "a single short word: {key}");
+            }
+            // Endings follow a language's commands: and_paste, then and_send.
+            let index = if l.ending {
+                let paste = l.command == Command::StopAndPaste;
+                Command::ALL.len() + usize::from(!paste)
+            } else {
+                Command::ALL.iter().position(|&c| c == l.command).unwrap()
+            };
             match last {
                 Some((lang, at)) if lang == l.lang => {
                     assert!(index >= at, "{}: commands out of order", l.lang);
@@ -993,8 +1040,19 @@ mod tests {
             Ok(vec![Line {
                 lang: "de",
                 command: Command::NewLine,
-                phrase: "neue zeile"
+                phrase: "neue zeile",
+                ending: false,
             }])
+        );
+        assert_eq!(
+            parse("de\tand_send\tund senden"),
+            Ok(vec![Line {
+                lang: "de",
+                command: Command::StopAndSend,
+                phrase: "und senden",
+                ending: true,
+            }]),
+            "an ending line"
         );
     }
 
@@ -1009,7 +1067,7 @@ mod tests {
 
     #[test]
     fn the_first_phrase_of_a_language_is_its_main_one() {
-        assert_eq!(phrases("en")[1].1, ["new line"]);
+        assert_eq!(phrases("en")[1].1[0], "new line");
         assert_eq!(phrases("en")[0].1[0], "stop recording");
         assert_eq!(phrases("ru")[0].1[0], "закончить запись");
         assert_eq!(phrases("de")[1].1[0], "neue Zeile");
@@ -1075,6 +1133,92 @@ mod tests {
             let text = format!("{}, then more.", l.phrase);
             assert_eq!(command(&text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn every_joined_key_alone_or_ending_a_sentence_is_its_command() {
+        assert!(!table().joined.is_empty());
+        for (command, key) in &table().joined {
+            assert_eq!(whole(key), Some(*command), "{key}");
+            let text = format!("Okay, this came first. {key}!");
+            assert_eq!(
+                ends(&text),
+                Some(("Okay, this came first.", *command)),
+                "{text}"
+            );
+            let text = format!("{key} and then more");
+            assert_eq!(command_of(&text), None, "{text}");
+            let text = format!("{key}, then more.");
+            assert_eq!(command_of(&text), None, "{text}");
+        }
+    }
+
+    /// The command `text` says, whatever came before.
+    fn command_of(text: &str) -> Option<Command> {
+        command(text).map(|said| cmd(said.does))
+    }
+
+    #[test]
+    fn a_joined_key_never_says_two_things() {
+        let lines = parse(PHRASES).unwrap();
+        let whole_keys: HashMap<String, Command> = lines
+            .iter()
+            .filter(|l| !l.ending)
+            .map(|l| (normalize(l.phrase), l.command))
+            .collect();
+        let mut made: HashMap<String, Command> = HashMap::new();
+        for ending in lines.iter().filter(|l| l.ending) {
+            for stop in lines
+                .iter()
+                .filter(|l| !l.ending && l.lang == ending.lang && l.command == Command::Stop)
+            {
+                let key = normalize(&format!("{} {}", stop.phrase, ending.phrase));
+                if let Some(other) = whole_keys.get(&key) {
+                    assert_eq!(*other, ending.command, "a whole phrase too: {key}");
+                }
+                let first = *made.entry(key.clone()).or_insert(ending.command);
+                assert_eq!(first, ending.command, "two commands: {key}");
+            }
+        }
+        for (command, key) in &table().joined {
+            assert_eq!(made.get(key), Some(command), "{key}");
+            assert!(!whole_keys.contains_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn an_ending_alone_is_no_command() {
+        for text in [
+            "и отправь",
+            "и отправить",
+            "and send it",
+            "і надіслати",
+            "отправить",
+            "вставь",
+        ] {
+            assert_eq!(command(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_stop_phrase_with_any_ending_says_stop_and_paste_or_send() {
+        use Command::{Stop, StopAndPaste as Paste, StopAndSend as Send};
+        for (text, before, want) in [
+            ("Остановить запись и отправить.", "", Send),
+            ("Готово, остановить запись и вставить", "Готово", Paste),
+            ("стоп запись и отправь", "", Send),
+            ("закончи запись и отправить", "", Send),
+            ("зупинити запис і надіслати", "", Send),
+            ("закінчити диктування і вставити", "", Paste),
+            ("stop the recording and send it", "", Send),
+            ("録音を終了して送信", "", Send),
+            ("остановить записи и отправить", "", Send),
+            ("Закінчити диктовання і вставити.", "", Paste),
+        ] {
+            assert_eq!(ends(text), Some((before, want)), "{text}");
+        }
+        assert_eq!(whole("остановить запись"), Some(Stop));
+        assert_eq!(whole("зупинити запис"), Some(Stop));
     }
 
     #[test]
@@ -1202,7 +1346,7 @@ mod tests {
         for (lang, by_command) in &table().by_lang {
             for command in [Command::StopAndPaste, Command::StopAndSend] {
                 let said = &by_command.iter().find(|(c, _)| *c == command).unwrap().1;
-                assert!((2..=4).contains(&said.len()), "{lang} {command:?}");
+                assert!(said.len() >= 2, "{lang} {command:?}");
             }
         }
     }

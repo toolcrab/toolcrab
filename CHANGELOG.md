@@ -10,6 +10,10 @@ pre-release.
 ### Added
 
 - Homebrew tap for macOS: `brew install --cask toolcrab/tap/toolcrab`.
+- Dictation: more ways to say the built-in voice commands in 43 of the 44 dictation languages. A
+  built-in phrase that stops the recording now also works with "and paste" / "and send" in any verb
+  form, for example "остановить запись и отправить" or "stop the recording and send it" (Korean and
+  Tamil keep their fixed phrases).
 
 ## [0.1.7] - 2026-11-30
 

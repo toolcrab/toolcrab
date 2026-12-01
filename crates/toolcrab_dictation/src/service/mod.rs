@@ -1704,13 +1704,39 @@ impl Controller {
         });
         // A file edited by hand keeps only the phrases `add` takes.
         for p in phrases {
-            let _ = voice::add(&mut self.voice_phrases, &[], p.command, &p.phrase);
+            match voice::add(&mut self.voice_phrases, &[], p.command, &p.phrase) {
+                // Already says this command (built in meanwhile, or saved twice): nothing is lost.
+                Ok(_) | Err(PhraseError::Twice) => {}
+                Err(error) => log::warn!(
+                    "the saved voice phrase \"{}\" of {} is skipped: {error:?}",
+                    p.phrase,
+                    p.command.key()
+                ),
+            }
         }
         let commands = self.store.load_voice_commands().unwrap_or_else(|error| {
             log::warn!("the own voice commands start empty: {error:#}");
             Vec::new()
         });
+        let mut saved_counts: Vec<(String, String, usize)> = Vec::new();
+        for c in &commands {
+            if !c.id.is_empty() && !saved_counts.iter().any(|(id, ..)| *id == c.id) {
+                saved_counts.push((c.id.clone(), c.name.clone(), c.phrases.len()));
+            }
+        }
         self.voice_commands = voice::loaded(commands, &self.voice_phrases);
+        for (id, name, saved) in saved_counts {
+            let kept = self
+                .voice_commands
+                .iter()
+                .find(|c| c.id == id)
+                .map_or(saved, |c| c.phrases.len());
+            if kept < saved {
+                log::warn!(
+                    "the own voice command \"{name}\" keeps {kept} of its {saved} saved phrases"
+                );
+            }
+        }
         let saved = self.store.load_actions().unwrap_or_else(|error| {
             log::warn!("the text actions start with the built-in ones: {error:#}");
             SavedActions::default()
