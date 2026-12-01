@@ -1,8 +1,16 @@
 en	stop	stop recording
 en	stop	stop dictation
 en	stop	end recording
+en	stop	stop the recording
+en	stop	finish recording
+en	stop	end dictation
+en	stop	finish dictation
+en	stop	end the recording
 en	new_line	new line
+en	new_line	next line
+en	new_line	line break
 en	new_paragraph	new paragraph
+en	new_paragraph	next paragraph
 en	delete_last	delete last
 en	delete_last	delete that
 en	delete_last	scratch that
@@ -12,16 +20,41 @@ en	stop_and_paste	end recording and paste
 en	stop_and_send	stop recording and send
 en	stop_and_send	stop and send
 en	stop_and_send	end recording and send
+en	and_paste	and paste
+en	and_paste	and paste it
+en	and_send	and send
+en	and_send	and send it
 ru	stop	закончить запись
 ru	stop	закончи запись
 ru	stop	стоп запись
 ru	stop	останови запись
+ru	stop	остановить запись
+ru	stop	завершить запись
+ru	stop	заверши запись
+ru	stop	прекратить запись
+ru	stop	прекрати запись
+ru	stop	закончить диктовку
+ru	stop	закончи диктовку
+ru	stop	остановить диктовку
+ru	stop	останови диктовку
+ru	stop	завершить диктовку
+ru	stop	заверши диктовку
+ru	stop	стоп диктовка
 ru	new_line	новая строка
 ru	new_line	с новой строки
+ru	new_line	следующая строка
+ru	new_line	перенос строки
+ru	new_line	новая строчка
 ru	new_paragraph	новый абзац
 ru	new_paragraph	с нового абзаца
+ru	new_paragraph	следующий абзац
+ru	new_paragraph	новый параграф
 ru	delete_last	удали последнее
 ru	delete_last	удалить последнее
+ru	delete_last	сотри последнее
+ru	delete_last	стереть последнее
+ru	delete_last	удали последнюю фразу
+ru	delete_last	удалить последнюю фразу
 ru	stop_and_paste	закончить запись и вставить
 ru	stop_and_paste	закончи запись и вставь
 ru	stop_and_paste	стоп запись и вставить
@@ -30,17 +63,49 @@ ru	stop_and_send	закончить запись и отправить
 ru	stop_and_send	закончи запись и отправь
 ru	stop_and_send	стоп запись и отправить
 ru	stop_and_send	останови запись и отправь
+ru	and_paste	и вставить
+ru	and_paste	и вставь
+ru	and_send	и отправить
+ru	and_send	и отправь
 uk	stop	закінчити запис
 uk	stop	закінчи запис
 uk	stop	стоп запис
 uk	stop	зупини запис
+uk	stop	зупинити запис
+uk	stop	завершити запис
+uk	stop	заверши запис
+uk	stop	припинити запис
+uk	stop	припини запис
+uk	stop	закінчити диктування
+uk	stop	закінчи диктування
+uk	stop	зупинити диктування
+uk	stop	зупини диктування
+uk	stop	завершити диктування
+uk	stop	закінчити диктовку
+uk	stop	закінчи диктовку
+uk	stop	зупинити диктовку
+uk	stop	зупини диктовку
+uk	stop	стоп диктовка
+uk	stop	закінчити диктовання
+uk	stop	закінчи диктовання
+uk	stop	зупинити диктовання
+uk	stop	зупини диктовання
+uk	stop	завершити диктовання
 uk	new_line	новий рядок
 uk	new_line	з нового рядка
+uk	new_line	наступний рядок
+uk	new_line	з нової строки
 uk	new_paragraph	новий абзац
 uk	new_paragraph	з нового абзацу
+uk	new_paragraph	наступний абзац
+uk	new_paragraph	новий параграф
 uk	delete_last	видали останнє
 uk	delete_last	видалити останнє
 uk	delete_last	видалити остання
+uk	delete_last	зітри останнє
+uk	delete_last	стерти останнє
+uk	delete_last	видали останню фразу
+uk	delete_last	видалити останню фразу
 uk	stop_and_paste	закінчити запис і вставити
 uk	stop_and_paste	закінчи запис і встав
 uk	stop_and_paste	стоп запис і вставити
@@ -49,10 +114,24 @@ uk	stop_and_send	закінчити запис і відправити
 uk	stop_and_send	закінчи запис і відправ
 uk	stop_and_send	закінчити запис і надіслати
 uk	stop_and_send	зупини запис і надішли
+uk	and_paste	і вставити
+uk	and_paste	і встав
+uk	and_send	і відправити
+uk	and_send	і відправ
+uk	and_send	і надіслати
+uk	and_send	і надішли
 es	stop	detener grabación
 es	stop	de tener grabación
 es	stop	parar grabación
 es	stop	terminar dictado
+es	stop	detener la grabación
+es	stop	parar la grabación
+es	stop	terminar la grabación
+es	stop	terminar grabación
+es	stop	finalizar la grabación
+es	stop	detén la grabación
+es	stop	termina la grabación
+es	stop	terminar el dictado
 es	new_line	nueva línea
 es	new_line	nueva linea
 es	new_line	salto de línea
@@ -63,16 +142,29 @@ es	new_paragraph	párrafo nuevo
 es	delete_last	borrar lo último
 es	delete_last	borra lo último
 es	delete_last	eliminar lo último
+es	delete_last	elimina lo último
 es	stop_and_paste	detener grabación y pegar
 es	stop_and_paste	parar grabación y pegar
 es	stop_and_paste	terminar dictado y pegar
 es	stop_and_send	detener grabación y enviar
 es	stop_and_send	parar grabación y enviar
 es	stop_and_send	terminar dictado y enviar
+es	and_paste	y pegar
+es	and_paste	y pega
+es	and_send	y enviar
+es	and_send	y envía
 it	stop	ferma registrazione
 it	stop	fermaregistrazione
 it	stop	interrompi registrazione
 it	stop	termina dettatura
+it	stop	ferma la registrazione
+it	stop	interrompi la registrazione
+it	stop	termina la registrazione
+it	stop	fermare la registrazione
+it	stop	interrompere la registrazione
+it	stop	terminare la registrazione
+it	stop	termina la dettatura
+it	stop	stop registrazione
 it	new_line	nuova riga
 it	new_line	vai a capo
 it	new_line	vai a cappo
@@ -82,15 +174,28 @@ it	new_paragraph	nuovo capoverso
 it	delete_last	cancella l'ultimo
 it	delete_last	cancella ultimo
 it	delete_last	elimina l'ultimo
+it	delete_last	cancellare l'ultimo
 it	stop_and_paste	ferma registrazione e incolla
 it	stop_and_paste	interrompi registrazione e incolla
 it	stop_and_paste	termina dettatura e incolla
 it	stop_and_send	ferma registrazione e invia
 it	stop_and_send	interrompi registrazione e invia
 it	stop_and_send	termina dettatura e invia
+it	and_paste	e incolla
+it	and_paste	e incollare
+it	and_paste	in colla
+it	and_send	e invia
+it	and_send	e inviare
 pt	stop	parar gravação
 pt	stop	terminar gravação
 pt	stop	encerrar gravação
+pt	stop	parar a gravação
+pt	stop	terminar a gravação
+pt	stop	encerrar a gravação
+pt	stop	finalizar a gravação
+pt	stop	pare a gravação
+pt	stop	termine a gravação
+pt	stop	encerre a gravação
 pt	new_line	nova linha
 pt	new_line	próxima linha
 pt	new_line	linha nova
@@ -100,15 +205,29 @@ pt	new_paragraph	parágrafo novo
 pt	delete_last	apagar o último
 pt	delete_last	apaga o último
 pt	delete_last	excluir o último
+pt	delete_last	apague o último
 pt	stop_and_paste	parar gravação e colar
 pt	stop_and_paste	terminar gravação e colar
 pt	stop_and_paste	encerrar gravação e colar
 pt	stop_and_send	parar gravação e enviar
 pt	stop_and_send	terminar gravação e enviar
 pt	stop_and_send	encerrar gravação e enviar
+pt	and_paste	e colar
+pt	and_paste	e cole
+pt	and_paste	e cola
+pt	and_send	e enviar
+pt	and_send	e envie
+pt	and_send	e envia
 de	stop	Aufnahme beenden
 de	stop	Aufnahme stoppen
 de	stop	Diktat beenden
+de	stop	die Aufnahme beenden
+de	stop	die Aufnahme stoppen
+de	stop	beende die Aufnahme
+de	stop	stoppe die Aufnahme
+de	stop	Diktat stoppen
+de	stop	Aufzeichnung beenden
+de	stop	Aufzeichnung stoppen
 de	new_line	neue Zeile
 de	new_line	nächste Zeile
 de	new_line	Zeilenumbruch
@@ -117,15 +236,24 @@ de	new_paragraph	nächster Absatz
 de	delete_last	letztes löschen
 de	delete_last	das Letzte löschen
 de	delete_last	lösch das Letzte
+de	delete_last	lösche das Letzte
 de	stop_and_paste	Aufnahme beenden und einfügen
 de	stop_and_paste	Aufnahme stoppen und einfügen
 de	stop_and_paste	Diktat beenden und einfügen
 de	stop_and_send	Aufnahme beenden und senden
 de	stop_and_send	Aufnahme stoppen und senden
 de	stop_and_send	Diktat beenden und senden
+de	and_paste	und einfügen
+de	and_paste	und füge ein
+de	and_send	und senden
+de	and_send	und sende
+de	and_send	und abschicken
 ja	stop	録音停止
 ja	stop	録音を停止
 ja	stop	録音終了
+ja	stop	録音を終了
+ja	stop	録音を止めて
+ja	stop	録音ストップ
 ja	new_line	次の行
 ja	new_line	新しい行
 ja	new_line	行を変えて
@@ -141,24 +269,46 @@ ja	stop_and_paste	録音終了して貼り付け
 ja	stop_and_send	録音停止して送信
 ja	stop_and_send	録音を停止して送信
 ja	stop_and_send	録音終了して送信
+ja	and_paste	して貼り付け
+ja	and_paste	貼り付け
+ja	and_send	して送信
+ja	and_send	送信
 zh	stop	停止录音
 zh	stop	结束录音
+zh	stop	停止錄音
+zh	stop	結束錄音
 zh	new_line	换行
 zh	new_line	下一行
+zh	new_line	換行
 zh	new_paragraph	新段落
 zh	new_paragraph	另起一段
 zh	new_paragraph	新的段落
 zh	delete_last	删除上一句
 zh	delete_last	删掉上一句
+zh	delete_last	刪除上一句
+zh	delete_last	刪掉上一句
 zh	stop_and_paste	停止录音并粘贴
 zh	stop_and_paste	结束录音并粘贴
 zh	stop_and_paste	停止录音然后粘贴
 zh	stop_and_send	停止录音并发送
 zh	stop_and_send	结束录音并发送
 zh	stop_and_send	停止录音然后发送
+zh	and_paste	并粘贴
+zh	and_paste	然后粘贴
+zh	and_paste	粘贴
+zh	and_paste	並貼上
+zh	and_paste	然後貼上
+zh	and_send	并发送
+zh	and_send	然后发送
+zh	and_send	发送
+zh	and_send	並發送
+zh	and_send	並傳送
+zh	and_send	然後發送
 th	stop	หยุดบันทึก
 th	stop	หยุดอัดเสียง
 th	stop	จบการบันทึก
+th	stop	หยุดการบันทึก
+th	stop	หยุดบันทึกเสียง
 th	new_line	ขึ้นบรรทัดใหม่
 th	new_line	ขึ้นบันทัดใหม่
 th	new_line	บรรทัดใหม่
@@ -173,9 +323,15 @@ th	stop_and_paste	จบการบันทึกแล้ววาง
 th	stop_and_send	หยุดบันทึกและส่ง
 th	stop_and_send	หยุดอัดเสียงแล้วส่ง
 th	stop_and_send	จบการบันทึกแล้วส่ง
+th	and_paste	และวาง
+th	and_paste	แล้ววาง
+th	and_send	และส่ง
+th	and_send	แล้วส่ง
 ko	stop	녹음 중지
 ko	stop	녹음 종료
 ko	stop	받아쓰기 종료
+ko	stop	녹음 정지
+ko	stop	녹음 멈춰
 ko	new_line	줄 바꿈
 ko	new_line	줄바꿈
 ko	new_line	다음 줄
@@ -187,12 +343,21 @@ ko	delete_last	방금 거 삭제
 ko	stop_and_paste	녹음 중지하고 붙여넣기
 ko	stop_and_paste	녹음 종료하고 붙여넣기
 ko	stop_and_paste	받아쓰기 종료하고 붙여넣기
+ko	stop_and_paste	녹음 정지하고 붙여넣기
 ko	stop_and_send	녹음 중지하고 보내기
 ko	stop_and_send	녹음 종료하고 전송
 ko	stop_and_send	받아쓰기 종료하고 보내기
+ko	stop_and_send	녹음 중지하고 전송
+ko	stop_and_send	녹음 종료하고 보내기
+ko	stop_and_send	녹음 정지하고 보내기
 pl	stop	zatrzymaj nagrywanie
 pl	stop	zakończ nagrywanie
 pl	stop	koniec nagrywania
+pl	stop	zatrzymać nagrywanie
+pl	stop	zakończyć nagrywanie
+pl	stop	przerwij nagrywanie
+pl	stop	stop nagrywanie
+pl	stop	zakończ dyktowanie
 pl	new_line	nowa linia
 pl	new_line	nowy wiersz
 pl	new_line	następna linia
@@ -201,16 +366,27 @@ pl	new_paragraph	następny akapit
 pl	delete_last	usuń ostatnie
 pl	delete_last	skasuj ostatnie
 pl	delete_last	usuń ostatni
+pl	delete_last	usunąć ostatnie
 pl	stop_and_paste	zatrzymaj nagrywanie i wklej
 pl	stop_and_paste	zakończ nagrywanie i wklej
 pl	stop_and_paste	koniec nagrywania i wklej
 pl	stop_and_send	zatrzymaj nagrywanie i wyślij
 pl	stop_and_send	zakończ nagrywanie i wyślij
 pl	stop_and_send	koniec nagrywania i wyślij
+pl	and_paste	i wklej
+pl	and_paste	i wkleić
+pl	and_send	i wyślij
+pl	and_send	i wysłać
 fr	stop	arrêter l'enregistrement
 fr	stop	arrêtez l'enregistrement
 fr	stop	arrête l'enregistrement
 fr	stop	fin de la dictée
+fr	stop	terminer l'enregistrement
+fr	stop	termine l'enregistrement
+fr	stop	arrêter la dictée
+fr	stop	arrête la dictée
+fr	stop	terminez l'enregistrement
+fr	stop	arrêtez la dictée
 fr	new_line	nouvelle ligne
 fr	new_line	à la ligne
 fr	new_line	retour à la ligne
@@ -219,18 +395,30 @@ fr	new_paragraph	paragraphe suivant
 fr	delete_last	efface le dernier
 fr	delete_last	supprime le dernier
 fr	delete_last	efface ça
+fr	delete_last	effacer le dernier
+fr	delete_last	supprimer le dernier
 fr	stop_and_paste	arrêter l'enregistrement et coller
 fr	stop_and_paste	arrête l'enregistrement et colle
 fr	stop_and_paste	arrêtez l'enregistrement et collez
 fr	stop_and_send	arrêter l'enregistrement et envoyer
 fr	stop_and_send	arrête l'enregistrement et envoie
 fr	stop_and_send	arrêtez l'enregistrement et envoyez
+fr	and_paste	et coller
+fr	and_paste	et colle
+fr	and_paste	et collez
+fr	and_send	et envoyer
+fr	and_send	et envoie
+fr	and_send	et envoyez
 ca	stop	atura la gravació
 ca	stop	aturar la gravació
 ca	stop	finalitza la gravació
+ca	stop	finalitzar la gravació
+ca	stop	acaba la gravació
+ca	stop	acabar la gravació
 ca	new_line	línia nova
 ca	new_line	nova línia
 ca	new_paragraph	nou paràgraf
+ca	new_paragraph	paràgraf nou
 ca	delete_last	esborra l'últim
 ca	delete_last	esborrar l'últim
 ca	delete_last	esborra això
@@ -240,10 +428,17 @@ ca	stop_and_paste	finalitza la gravació i enganxa
 ca	stop_and_send	atura la gravació i envia
 ca	stop_and_send	aturar la gravació i enviar
 ca	stop_and_send	finalitza la gravació i envia
+ca	and_paste	i enganxa
+ca	and_paste	i enganxar
+ca	and_send	i envia
+ca	and_send	i enviar
 nl	stop	opname stoppen
 nl	stop	stop opname
 nl	stop	stopopname
 nl	stop	opname beëindigen
+nl	stop	stop de opname
+nl	stop	de opname stoppen
+nl	stop	beëindig de opname
 nl	new_line	nieuwe regel
 nl	new_line	nieuwe lijn
 nl	new_line	volgende regel
@@ -258,9 +453,18 @@ nl	stop_and_paste	opname beëindigen en plakken
 nl	stop_and_send	opname stoppen en versturen
 nl	stop_and_send	stop opname en verstuur
 nl	stop_and_send	opname beëindigen en versturen
+nl	and_paste	en plakken
+nl	and_paste	en plak
+nl	and_send	en versturen
+nl	and_send	en verstuur
+nl	and_send	en verzenden
+nl	and_send	en verzend
 id	stop	hentikan rekaman
 id	stop	berhenti merekam
 id	stop	akhiri rekaman
+id	stop	stop rekaman
+id	stop	selesai merekam
+id	stop	hentikan perekaman
 id	new_line	baris baru
 id	new_line	garis baru
 id	new_paragraph	paragraf baru
@@ -273,9 +477,15 @@ id	stop_and_paste	akhiri rekaman dan tempel
 id	stop_and_send	hentikan rekaman dan kirim
 id	stop_and_send	berhenti merekam dan kirim
 id	stop_and_send	akhiri rekaman dan kirim
+id	and_paste	dan tempel
+id	and_paste	dan tempelkan
+id	and_send	dan kirim
+id	and_send	dan kirimkan
 ms	stop	hentikan rakaman
 ms	stop	berhenti merakam
 ms	stop	tamatkan rakaman
+ms	stop	berhenti rakaman
+ms	stop	stop rakaman
 ms	new_line	baris baharu
 ms	new_line	baris baru
 ms	new_paragraph	perenggan baharu
@@ -289,9 +499,15 @@ ms	stop_and_paste	tamatkan rakaman dan tampal
 ms	stop_and_send	hentikan rakaman dan hantar
 ms	stop_and_send	berhenti merakam dan hantar
 ms	stop_and_send	tamatkan rakaman dan hantar
+ms	and_paste	dan tampal
+ms	and_send	dan hantar
+ms	and_send	dan hantarkan
 tr	stop	kaydı durdur
 tr	stop	kaydı bitir
 tr	stop	dikteyi durdur
+tr	stop	kaydı sonlandır
+tr	stop	kayıt durdur
+tr	stop	dikteyi bitir
 tr	new_line	yeni satır
 tr	new_paragraph	yeni paragraf
 tr	new_paragraph	paragraf başı
@@ -304,9 +520,14 @@ tr	stop_and_paste	dikteyi durdur ve yapıştır
 tr	stop_and_send	kaydı durdur ve gönder
 tr	stop_and_send	kaydı bitir ve gönder
 tr	stop_and_send	dikteyi durdur ve gönder
+tr	and_paste	ve yapıştır
+tr	and_send	ve gönder
 sv	stop	stoppa inspelningen
 sv	stop	avsluta inspelningen
 sv	stop	sluta spela in
+sv	stop	stoppa inspelning
+sv	stop	avsluta inspelning
+sv	stop	avsluta dikteringen
 sv	new_line	ny rad
 sv	new_line	nästa rad
 sv	new_paragraph	nytt stycke
@@ -322,8 +543,13 @@ sv	stop_and_paste	sluta spela in och klistra in
 sv	stop_and_send	stoppa inspelningen och skicka
 sv	stop_and_send	avsluta inspelningen och skicka
 sv	stop_and_send	sluta spela in och skicka
+sv	and_paste	och klistra in
+sv	and_send	och skicka
 vi	stop	dừng ghi âm
 vi	stop	ngừng ghi âm
+vi	stop	kết thúc ghi âm
+vi	stop	dừng thu âm
+vi	stop	ngừng thu âm
 vi	new_line	xuống dòng
 vi	new_line	dòng mới
 vi	new_paragraph	đoạn mới
@@ -336,12 +562,22 @@ vi	stop_and_paste	dừng ghi âm và dán
 vi	stop_and_paste	ngừng ghi âm và dán
 vi	stop_and_send	dừng ghi âm và gửi
 vi	stop_and_send	ngừng ghi âm và gửi
+vi	and_paste	và dán
+vi	and_paste	rồi dán
+vi	and_paste	và rán
+vi	and_paste	rồi rán
+vi	and_send	và gửi
+vi	and_send	rồi gửi
 no	stop	stopp opptaket
 no	stop	stopp opptak
 no	stop	avslutt opptaket
+no	stop	avslutt opptak
+no	stop	stoppe opptaket
+no	stop	avslutte opptaket
 no	new_line	ny linje
 no	new_line	neste linje
 no	new_paragraph	neste avsnitt
+no	new_paragraph	nytt avsnitt
 no	delete_last	slett det siste
 no	delete_last	fjern det siste
 no	stop_and_paste	stopp opptaket og lim inn
@@ -350,9 +586,14 @@ no	stop_and_paste	avslutt opptaket og lim inn
 no	stop_and_send	stopp opptaket og send
 no	stop_and_send	stopp opptak og send
 no	stop_and_send	avslutt opptaket og send
+no	and_paste	og lim inn
+no	and_send	og send
 fi	stop	lopeta nauhoitus
 fi	stop	lopeta tallennus
 fi	stop	lopeta sanelu
+fi	stop	pysäytä nauhoitus
+fi	stop	pysäytä tallennus
+fi	stop	lopeta äänitys
 fi	new_line	uusi rivi
 fi	new_line	rivinvaihto
 fi	new_paragraph	uusi kappale
@@ -367,8 +608,13 @@ fi	stop_and_paste	lopeta sanelu ja liitä
 fi	stop_and_send	lopeta nauhoitus ja lähetä
 fi	stop_and_send	lopeta tallennus ja lähetä
 fi	stop_and_send	lopeta sanelu ja lähetä
+fi	and_paste	ja liitä
+fi	and_send	ja lähetä
 ro	stop	oprește înregistrarea
 ro	stop	termină înregistrarea
+ro	stop	încheie înregistrarea
+ro	stop	oprire înregistrare
+ro	stop	oprește dictarea
 ro	new_line	rând nou
 ro	new_line	linie nouă
 ro	new_paragraph	paragraf nou
@@ -378,9 +624,15 @@ ro	stop_and_paste	oprește înregistrarea și lipește
 ro	stop_and_paste	termină înregistrarea și lipește
 ro	stop_and_send	oprește înregistrarea și trimite
 ro	stop_and_send	termină înregistrarea și trimite
+ro	and_paste	și lipește
+ro	and_send	și trimite
 sk	stop	koniec nahrávania
 sk	stop	ukonči nahrávanie
 sk	stop	ukončí nahrávanie
+sk	stop	zastav nahrávanie
+sk	stop	ukončiť nahrávanie
+sk	stop	zastaviť nahrávanie
+sk	stop	stop nahrávanie
 sk	new_line	nový riadok
 sk	new_line	ďalší riadok
 sk	new_paragraph	nový odsek
@@ -391,9 +643,16 @@ sk	stop_and_paste	ukonči nahrávanie a vlož
 sk	stop_and_paste	koniec nahrávania a vložiť
 sk	stop_and_send	ukonči nahrávanie a odošli
 sk	stop_and_send	koniec nahrávania a odoslať
+sk	and_paste	a vlož
+sk	and_paste	a vložiť
+sk	and_send	a odošli
+sk	and_send	a odoslať
 tl	stop	itigil ang pagre-record
 tl	stop	ihinto ang pagre-record
 tl	stop	tapusin ang pagre-record
+tl	stop	itigil ang recording
+tl	stop	ihinto ang recording
+tl	stop	tapusin ang recording
 tl	new_line	bagong linya
 tl	new_line	susunod na linya
 tl	new_paragraph	bagong talata
@@ -406,9 +665,15 @@ tl	stop_and_paste	tapusin ang pagre-record at i-paste
 tl	stop_and_send	itigil ang pagre-record at ipadala
 tl	stop_and_send	ihinto ang pagre-record at ipadala
 tl	stop_and_send	tapusin ang pagre-record at ipadala
+tl	and_paste	at i-paste
+tl	and_send	at ipadala
+tl	and_send	at i-send
 hr	stop	zaustavi snimanje
 hr	stop	prekini snimanje
 hr	stop	završi snimanje
+hr	stop	zaustaviti snimanje
+hr	stop	prekinuti snimanje
+hr	stop	završiti snimanje
 hr	new_line	novi red
 hr	new_line	nova linija
 hr	new_paragraph	novi odlomak
@@ -422,9 +687,18 @@ hr	stop_and_paste	završi snimanje i zalijepi
 hr	stop_and_send	zaustavi snimanje i pošalji
 hr	stop_and_send	prekini snimanje i pošalji
 hr	stop_and_send	završi snimanje i pošalji
+hr	and_paste	i zalijepi
+hr	and_paste	i zalijepiti
+hr	and_send	i pošalji
+hr	and_send	i poslati
 da	stop	stop optagelsen
 da	stop	afslut optagelsen
 da	stop	stop optagelse
+da	stop	afslut optagelse
+da	stop	stands optagelsen
+da	stop	stop dikteringen
+da	stop	stans optagelsen
+da	stop	stop digteringen
 da	new_line	ny linje
 da	new_line	næste linje
 da	new_paragraph	nyt afsnit
@@ -437,9 +711,14 @@ da	stop_and_paste	stop optagelse og indsæt
 da	stop_and_send	stop optagelsen og send
 da	stop_and_send	afslut optagelsen og send
 da	stop_and_send	stop optagelse og send
+da	and_paste	og indsæt
+da	and_send	og send
 cs	stop	zastav nahrávání
 cs	stop	ukonči nahrávání
 cs	stop	konec nahrávání
+cs	stop	zastavit nahrávání
+cs	stop	ukončit nahrávání
+cs	stop	stop nahrávání
 cs	new_line	nový řádek
 cs	new_line	další řádek
 cs	new_paragraph	nový odstavec
@@ -455,9 +734,16 @@ cs	stop_and_paste	konec nahrávání a vložit
 cs	stop_and_send	zastav nahrávání a odešli
 cs	stop_and_send	ukonči nahrávání a odešli
 cs	stop_and_send	konec nahrávání a odeslat
+cs	and_paste	a vlož
+cs	and_paste	a vložit
+cs	and_send	a odešli
+cs	and_send	a odeslat
 ar	stop	أوقف التسجيل
 ar	stop	إيقاف التسجيل
 ar	stop	إنهاء التسجيل
+ar	stop	وقف التسجيل
+ar	stop	أنهِ التسجيل
+ar	stop	أنهي التسجيل
 ar	new_line	سطر جديد
 ar	new_line	السطر التالي
 ar	new_paragraph	فقرة جديدة
@@ -471,9 +757,17 @@ ar	stop_and_paste	إنهاء التسجيل واللصق
 ar	stop_and_send	أوقف التسجيل وأرسل
 ar	stop_and_send	إيقاف التسجيل والإرسال
 ar	stop_and_send	إنهاء التسجيل والإرسال
+ar	and_paste	والصق
+ar	and_paste	واللصق
+ar	and_send	وأرسل
+ar	and_send	والإرسال
 bg	stop	край на записа
 bg	stop	крайна записа
+bg	stop	спри записа
+bg	stop	спри записването
+bg	stop	прекрати записа
 bg	new_line	нова линия
+bg	new_line	нов ред
 bg	new_paragraph	нов абзац
 bg	new_paragraph	нов параграф
 bg	delete_last	изтрий последното
@@ -484,9 +778,17 @@ bg	stop_and_paste	край на записа и постави
 bg	stop_and_paste	край на записа и поставяне
 bg	stop_and_send	край на записа и изпрати
 bg	stop_and_send	край на записа и изпращане
+bg	and_paste	и постави
+bg	and_paste	и поставяне
+bg	and_send	и изпрати
+bg	and_send	и изпращане
 el	stop	διακοπή εγγραφής
 el	stop	σταμάτα την εγγραφή
 el	stop	τέλος εγγραφής
+el	stop	σταμάτησε την εγγραφή
+el	stop	τερμάτισε την εγγραφή
+el	stop	διακοπή ηχογράφησης
+el	stop	σταμάτα την ηχογράφηση
 el	new_line	νέα γραμμή
 el	new_line	αλλαγή γραμμής
 el	new_paragraph	νέα παράγραφος
@@ -500,9 +802,18 @@ el	stop_and_paste	τέλος εγγραφής και επικόλληση
 el	stop_and_send	διακοπή εγγραφής και αποστολή
 el	stop_and_send	σταμάτα την εγγραφή και στείλε
 el	stop_and_send	τέλος εγγραφής και αποστολή
+el	and_paste	και επικόλληση
+el	and_paste	και επικόλλησε
+el	and_paste	και επικόλυση
+el	and_paste	και επικόλυσε
+el	and_send	και αποστολή
+el	and_send	και στείλε
 gl	stop	deter a gravación
 gl	stop	parar a gravación
 gl	stop	rematar a gravación
+gl	stop	detén a gravación
+gl	stop	remata a gravación
+gl	stop	finalizar a gravación
 gl	new_line	nova liña
 gl	new_line	liña nova
 gl	new_paragraph	novo parágrafo
@@ -515,9 +826,15 @@ gl	stop_and_paste	rematar a gravación e pegar
 gl	stop_and_send	deter a gravación e enviar
 gl	stop_and_send	parar a gravación e enviar
 gl	stop_and_send	rematar a gravación e enviar
+gl	and_paste	e pegar
+gl	and_paste	e pega
+gl	and_send	e enviar
+gl	and_send	e envía
 mk	stop	запри снимање
 mk	stop	прекини снимање
 mk	stop	стопирај снимање
+mk	stop	сопри снимање
+mk	stop	заврши снимање
 mk	new_line	нов ред
 mk	new_line	нова линија
 mk	new_paragraph	нов пасус
@@ -530,6 +847,8 @@ mk	stop_and_paste	стопирај снимање и залепи
 mk	stop_and_send	запри снимање и испрати
 mk	stop_and_send	прекини снимање и испрати
 mk	stop_and_send	стопирај снимање и испрати
+mk	and_paste	и залепи
+mk	and_send	и испрати
 ta	stop	பதிவை நிறுத்து
 ta	stop	பதிவு நிறுத்து
 ta	new_line	புதிய வரி
@@ -544,6 +863,9 @@ ta	stop_and_send	பதிவு நிறுத்தி அனுப்பு
 bs	stop	zaustavi snimanje
 bs	stop	prekini snimanje
 bs	stop	završi snimanje
+bs	stop	zaustaviti snimanje
+bs	stop	prekinuti snimanje
+bs	stop	završiti snimanje
 bs	new_line	novi red
 bs	new_line	nova linija
 bs	new_paragraph	novi pasus
@@ -557,10 +879,16 @@ bs	stop_and_paste	završi snimanje i zalijepi
 bs	stop_and_send	zaustavi snimanje i pošalji
 bs	stop_and_send	prekini snimanje i pošalji
 bs	stop_and_send	završi snimanje i pošalji
+bs	and_paste	i zalijepi
+bs	and_paste	i zalijepiti
+bs	and_send	i pošalji
+bs	and_send	i poslati
 hu	stop	felvétel leállítása
 hu	stop	felvételleállítása
 hu	stop	állítsd le a felvételt
 hu	stop	felvétel vége
+hu	stop	fejezd be a felvételt
+hu	stop	felvétel befejezése
 hu	new_line	új sor
 hu	new_line	következő sor
 hu	new_paragraph	új bekezdés
@@ -573,9 +901,17 @@ hu	stop_and_paste	felvétel vége és beillesztés
 hu	stop_and_send	felvétel leállítása és küldés
 hu	stop_and_send	állítsd le a felvételt és küldd el
 hu	stop_and_send	felvétel vége és küldés
+hu	and_paste	és beillesztés
+hu	and_paste	és illeszd be
+hu	and_paste	és beélesztés
+hu	and_send	és küldés
+hu	and_send	és küldd el
 ur	stop	ریکارڈنگ بند کرو
 ur	stop	ریکارڈنگ روکو
 ur	stop	ریکارڈنگ ختم کرو
+ur	stop	ریکارڈنگ بند کریں
+ur	stop	ریکارڈنگ روکیں
+ur	stop	ریکارڈنگ ختم کریں
 ur	new_line	نئی لائن
 ur	new_line	نئی سطر
 ur	new_paragraph	نیا پیراگراف
@@ -588,9 +924,18 @@ ur	stop_and_paste	ریکارڈنگ ختم کرو اور پیسٹ کرو
 ur	stop_and_send	ریکارڈنگ بند کرو اور بھیجو
 ur	stop_and_send	ریکارڈنگ روکو اور بھیجو
 ur	stop_and_send	ریکارڈنگ ختم کرو اور بھیج دو
+ur	and_paste	اور پیسٹ کرو
+ur	and_paste	اور پیسٹ کریں
+ur	and_send	اور بھیجو
+ur	and_send	اور بھیج دو
+ur	and_send	اور بھیجیں
+ur	and_send	اور بھیج دیں
 et	stop	lõpeta salvestamine
 et	stop	peata salvestamine
 et	stop	salvestamine stopp
+et	stop	lõpeta salvestus
+et	stop	peata salvestus
+et	stop	lõpeta dikteerimine
 et	new_line	uus rida
 et	new_line	järgmine rida
 et	new_paragraph	uus lõik
@@ -603,9 +948,15 @@ et	stop_and_paste	salvestamine stopp ja kleebi
 et	stop_and_send	lõpeta salvestamine ja saada
 et	stop_and_send	peata salvestamine ja saada
 et	stop_and_send	salvestamine stopp ja saada
+et	and_paste	ja kleebi
+et	and_send	ja saada
 hi	stop	रिकॉर्डिंग बंद करो
 hi	stop	रिकॉर्डिंग रोको
 hi	stop	रिकॉर्डिंग बंद करें
+hi	stop	रिकॉर्डिंग रोकें
+hi	stop	रिकॉर्डिंग खत्म करो
+hi	stop	रिकॉर्डिंग बंद कर दो
+hi	stop	रिकॉर्डिंग रोके
 hi	new_line	नई लाइन
 hi	new_line	नई पंक्ति
 hi	new_line	अगली लाइन
@@ -621,12 +972,21 @@ hi	stop_and_paste	रिकॉर्डिंग बंद करें और �
 hi	stop_and_send	रिकॉर्डिंग बंद करो और भेजो
 hi	stop_and_send	रिकॉर्डिंग रोको और भेजो
 hi	stop_and_send	रिकॉर्डिंग बंद करें और भेजें
+hi	and_paste	और पेस्ट करो
+hi	and_paste	और पेस्ट करें
+hi	and_send	और भेजो
+hi	and_send	और भेजें
+hi	and_send	और भेज दो
 sl	stop	ustavi snemanje
 sl	stop	ustavi snimanje
 sl	stop	končaj snemanje
 sl	stop	končaj snimanje
 sl	stop	prekini snemanje
 sl	stop	prekini snimanje
+sl	stop	ustaviti snemanje
+sl	stop	končati snemanje
+sl	stop	ustaviti snimanje
+sl	stop	končati snimanje
 sl	new_line	nova vrstica
 sl	new_line	nova vrsta
 sl	new_paragraph	nov odstavek
@@ -639,24 +999,37 @@ sl	stop_and_paste	prekini snemanje in prilepi
 sl	stop_and_send	ustavi snemanje in pošlji
 sl	stop_and_send	končaj snemanje in pošlji
 sl	stop_and_send	prekini snemanje in pošlji
+sl	and_paste	in prilepi
+sl	and_paste	in prilepiti
+sl	and_send	in pošlji
+sl	and_send	in poslati
 lv	stop	apturēt ierakstu
 lv	stop	beigt ierakstu
 lv	stop	pārtraukt ierakstu
+lv	stop	apturi ierakstu
+lv	stop	beidz ierakstu
+lv	stop	pārtrauc ierakstu
 lv	new_line	jauna rinda
 lv	new_line	jauna rindiņa
 lv	new_paragraph	jauna rindkopa
 lv	new_paragraph	nākamā rindkopa
 lv	delete_last	dzēst pēdējo
 lv	delete_last	izdzēs pēdējo
+lv	delete_last	dzēs pēdējo
 lv	stop_and_paste	apturēt ierakstu un ielīmēt
 lv	stop_and_paste	beigt ierakstu un ielīmēt
 lv	stop_and_paste	pārtraukt ierakstu un ielīmēt
 lv	stop_and_send	apturēt ierakstu un nosūtīt
 lv	stop_and_send	beigt ierakstu un nosūtīt
 lv	stop_and_send	pārtraukt ierakstu un nosūtīt
+lv	and_paste	un ielīmēt
+lv	and_paste	un ielīmē
+lv	and_send	un nosūtīt
+lv	and_send	un nosūti
 az	stop	yazını dayandır
 az	stop	qeydi dayandır
 az	stop	yazını bitir
+az	stop	qeydi bitir
 az	new_line	yeni sətir
 az	new_line	növbəti sətir
 az	new_paragraph	yeni abzas
@@ -669,9 +1042,16 @@ az	stop_and_paste	yazını bitir və yapışdır
 az	stop_and_send	yazını dayandır və göndər
 az	stop_and_send	qeydi dayandır və göndər
 az	stop_and_send	yazını bitir və göndər
+az	and_paste	və yapışdır
+az	and_send	və göndər
 sr	stop	заустави снимање
 sr	stop	прекини снимање
 sr	stop	zaustavi snimanje
+sr	stop	заврши снимање
+sr	stop	зауставити снимање
+sr	stop	prekini snimanje
+sr	stop	završi snimanje
+sr	stop	zaustaviti snimanje
 sr	new_line	нови ред
 sr	new_line	novi red
 sr	new_paragraph	нови пасус
@@ -685,18 +1065,36 @@ sr	stop_and_paste	zaustavi snimanje i nalepi
 sr	stop_and_send	заустави снимање и пошаљи
 sr	stop_and_send	прекини снимање и пошаљи
 sr	stop_and_send	zaustavi snimanje i pošalji
+sr	and_paste	и налепи
+sr	and_paste	i nalepi
+sr	and_send	и пошаљи
+sr	and_send	i pošalji
+sr	and_send	и послати
+sr	and_send	i poslati
 he	stop	עצור הקלטה
 he	stop	הפסק הקלטה
 he	stop	סיים הקלטה
+he	stop	עצרי הקלטה
+he	stop	הפסיקי הקלטה
+he	stop	סיימי הקלטה
+he	stop	עצור את ההקלטה
+he	stop	הפסק את ההקלטה
+he	stop	סיים את ההקלטה
 he	new_line	שורה חדשה
 he	new_line	ירידת שורה
 he	new_paragraph	פסקה חדשה
 he	new_paragraph	פסקה הבאה
 he	delete_last	מחק את האחרון
 he	delete_last	מחק אחרון
+he	delete_last	מחקי את האחרון
 he	stop_and_paste	עצור הקלטה והדבק
 he	stop_and_paste	הפסק הקלטה והדבק
 he	stop_and_paste	סיים הקלטה והדבק
 he	stop_and_send	עצור הקלטה ושלח
 he	stop_and_send	הפסק הקלטה ושלח
 he	stop_and_send	סיים הקלטה ושלח
+he	and_paste	והדבק
+he	and_paste	והדביקי
+he	and_paste	והדווק
+he	and_send	ושלח
+he	and_send	ושלחי
