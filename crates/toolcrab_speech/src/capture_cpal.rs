@@ -76,17 +76,14 @@ impl CpalCapture {
         let stream = self.device.build_input_stream(
             self.config,
             move |data: &[T], _: &_| {
-                let mut peak = 0.0f32;
                 let mut dropped = 0u64;
                 for frame in data.chunks_exact(channels) {
                     let sum: f32 = frame.iter().map(|s| f32::from_sample(*s)).sum();
                     let v = sum / channels as f32;
-                    peak = peak.max(v.abs());
                     if ring.push(v).is_err() {
                         dropped += 1;
                     }
                 }
-                signals.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
                 if dropped > 0 {
                     signals.dropped.fetch_add(dropped, Ordering::Relaxed);
                 }
@@ -161,15 +158,16 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let recorder = Recorder::start(&path, Box::new(capture), tx).unwrap();
         let started = Instant::now();
-        let mut peak = 0.0f32;
+        let mut loudest = f32::NEG_INFINITY;
         while started.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(100));
-            peak = peak.max(recorder.level());
+            let bands = recorder.bands();
+            loudest = bands.into_iter().fold(loudest, f32::max);
         }
         let summary = recorder.stop().unwrap();
         let events: Vec<_> = rx.try_iter().collect();
         let samples = wav::sample_count(&path).unwrap();
-        eprintln!("recorded: {summary:?}, peak {peak:.4}, events {events:?}");
+        eprintln!("recorded: {summary:?}, loudest band {loudest:.1} dB, events {events:?}");
         let seconds = f64::from(samples) / f64::from(SAMPLE_RATE);
         assert_eq!(samples, summary.samples);
         assert!((seconds - 3.0).abs() <= 0.3, "{seconds} s");

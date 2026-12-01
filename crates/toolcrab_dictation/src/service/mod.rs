@@ -73,7 +73,7 @@ use toolcrab_speech::models::{self, Model, SMALL_Q5, VAD};
 use toolcrab_speech::pipeline::{Carry, ChunkText, Draft, Policy};
 use toolcrab_speech::playback::{Output, PlayEnd, Player, Position};
 use toolcrab_speech::playback_cpal::{CpalOutput, OutputError};
-use toolcrab_speech::recorder::{Meter, RecEvent, Recorder};
+use toolcrab_speech::recorder::{BANDS, Meter, RecEvent, Recorder};
 use toolcrab_speech::whisper::{Whisper, WhisperVad};
 use toolcrab_speech::{LangCode, SAMPLE_RATE, Span, wav};
 
@@ -866,7 +866,7 @@ impl Shared {
 }
 
 /// Cheap-to-clone access to the running service. The changing calls wait for the controller
-/// and return what it made of them; `snapshot`, `level`, `elapsed` and `play_position` do not
+/// and return what it made of them; `snapshot`, `bands`, `elapsed` and `play_position` do not
 /// wait.
 #[derive(Clone)]
 pub struct DictationHandle {
@@ -1389,9 +1389,12 @@ impl DictationHandle {
         *lock(&self.shared.on_change) = Some(Arc::new(callback));
     }
 
-    /// The microphone's level, 0..1; 0 while nothing records.
-    pub fn level(&self) -> f32 {
-        lock(&self.shared.meter).as_ref().map_or(0.0, Meter::level)
+    /// The microphone's level per frequency band, lowest first, in dB relative to a full-scale
+    /// sine; `f32::NEG_INFINITY` while nothing records.
+    pub fn bands(&self) -> [f32; BANDS] {
+        lock(&self.shared.meter)
+            .as_ref()
+            .map_or([f32::NEG_INFINITY; BANDS], Meter::bands)
     }
 
     /// How long the recording runs; `None` while nothing records.

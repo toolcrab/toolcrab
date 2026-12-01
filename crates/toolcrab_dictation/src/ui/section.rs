@@ -353,11 +353,11 @@ pub struct DictationSection {
     /// Redraws the player's bar and time once; set again by each draw while a row plays in sight,
     /// so nothing ticks while the section is not drawn.
     tick: Option<Task<()>>,
-    /// While recording: pushes a level to `levels` and redraws every `TICK`. Ends by itself
+    /// While recording: pushes the bands to `levels` and redraws every `TICK`. Ends by itself
     /// once the service stops recording, drawn or not, and clears `recording` so a new
     /// recording starts it again.
     meter: Option<Task<()>>,
-    /// The meter's history, one value per tick of a recording.
+    /// The meter's bars.
     levels: Levels,
     /// The last draw saw a recording, until `meter` ends by itself: the edge that starts and
     /// stops `meter`.
@@ -2168,7 +2168,7 @@ impl Render for DictationSection {
                         let recording = view.update(cx, |view, cx| {
                             let recording = view.shared.elapsed().is_some();
                             if recording {
-                                view.levels.push(view.shared.level());
+                                view.levels.push(view.shared.bands());
                             } else {
                                 view.recording = false;
                             }

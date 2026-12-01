@@ -24,6 +24,7 @@ use toolcrab_speech::LangCode;
 use toolcrab_speech::download::UreqHttp;
 use toolcrab_speech::languages::{self, LANGUAGES};
 use toolcrab_speech::models::{MODELS, Model, TURBO_Q5};
+use toolcrab_speech::recorder::BANDS;
 
 use calls::{Answer, Calls};
 use commands::*;
@@ -487,12 +488,13 @@ impl Shared {
             })
     }
 
-    /// The microphone's peak, `0.0..=1.0`; `None` while nothing records or the service does
+    /// The microphone's level per frequency band, lowest first, in dB relative to a full-scale
+    /// sine (`f32::NEG_INFINITY` is silence); `None` while nothing records or the service does
     /// not run.
-    pub fn level(&self) -> Option<f32> {
+    pub fn bands(&self) -> Option<[f32; BANDS]> {
         let running = lock(&self.running);
         let handle = &running.as_ref()?.handle;
-        handle.elapsed().map(|_| handle.level())
+        handle.elapsed().map(|_| handle.bands())
     }
 
     /// `read` of the service's latest snapshot; `None` while it does not run. Never waits for

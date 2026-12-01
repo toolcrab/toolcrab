@@ -9,12 +9,20 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, RingBuffer};
+use toolcrab_platform::spectrum::Analyzer;
 
 use crate::SAMPLE_RATE;
 use crate::capture::{Capture, Format, Signals};
 use crate::engine::Result;
 use crate::resample::Resampler;
 use crate::wav::WavSink;
+
+/// Frequency bands of the meter, lowest first.
+pub const BANDS: usize = 16;
+/// Samples a spectrum is taken from: 32 ms at `SAMPLE_RATE`, 31.25 Hz between bins.
+const WINDOW: usize = 512;
+/// The spectrum's lowest and highest band edges in Hz.
+pub const BAND_RANGE_HZ: (f32, f32) = (100.0, 7_000.0);
 
 /// How often the writer drains the ring. Ours.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -58,11 +66,21 @@ pub struct Recorded {
     pub dropped: u64,
 }
 
-#[derive(Default)]
 struct Shared {
-    level: AtomicU32,
+    /// `f32` bits, dB relative to a full-scale sine; `NEG_INFINITY` is silence.
+    bands: [AtomicU32; BANDS],
     flushed: AtomicU32,
     stop: AtomicBool,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            bands: std::array::from_fn(|_| AtomicU32::new(f32::NEG_INFINITY.to_bits())),
+            flushed: AtomicU32::default(),
+            stop: AtomicBool::default(),
+        }
+    }
 }
 
 /// A recording in progress. Dropping it stops it like `stop`, without the summary.
@@ -126,9 +144,10 @@ impl Recorder {
         }
     }
 
-    /// The peak of the last `TICK`, 0..1.
-    pub fn level(&self) -> f32 {
-        self.meter().level()
+    /// The strongest frequency's level in each band of the last 32 ms, lowest band first, in dB
+    /// relative to a full-scale sine (`f32::NEG_INFINITY` is silence).
+    pub fn bands(&self) -> [f32; BANDS] {
+        self.meter().bands()
     }
 
     /// Samples the file holds for sure; reading up to here never meets a partial write.
@@ -136,7 +155,7 @@ impl Recorder {
         self.meter().flushed()
     }
 
-    /// `level` and `flushed` for another thread; they stay at their last values after the stop.
+    /// `bands` and `flushed` for another thread; they stay at their last values after the stop.
     pub fn meter(&self) -> Meter {
         Meter(self.shared.clone())
     }
@@ -166,9 +185,10 @@ impl Recorder {
 pub struct Meter(Arc<Shared>);
 
 impl Meter {
-    /// The peak of the last `TICK`, 0..1.
-    pub fn level(&self) -> f32 {
-        f32::from_bits(self.0.level.load(Ordering::Relaxed)).min(1.0)
+    /// The strongest frequency's level in each band of the last 32 ms, lowest band first, in dB
+    /// relative to a full-scale sine (`f32::NEG_INFINITY` is silence).
+    pub fn bands(&self) -> [f32; BANDS] {
+        std::array::from_fn(|band| f32::from_bits(self.0.bands[band].load(Ordering::Relaxed)))
     }
 
     /// Samples the file holds for sure; reading up to here never meets a partial write.
@@ -204,6 +224,8 @@ impl<W: Write + Seek> Writer<W> {
         let mut stalled = false;
         let mut checked = 0u32;
         let mut loudest = 0.0f32;
+        let mut window: Vec<f32> = Vec::with_capacity(2 * WINDOW);
+        let mut analyzer = Analyzer::<BANDS>::new(WINDOW, BAND_RANGE_HZ.0, BAND_RANGE_HZ.1);
         let mut dropped_seen = 0u64;
         let mut glitches_seen = 0u64;
         loop {
@@ -222,8 +244,16 @@ impl<W: Write + Seek> Writer<W> {
             if stopping {
                 self.resampler.finish(&mut out);
             }
-            let peak = self.signals.peak.swap(0, Ordering::Relaxed);
-            self.shared.level.store(peak, Ordering::Relaxed);
+            let bands = if out.is_empty() {
+                [f32::NEG_INFINITY; BANDS]
+            } else {
+                window.extend_from_slice(&out[out.len().saturating_sub(WINDOW)..]);
+                window.drain(..window.len().saturating_sub(WINDOW));
+                analyzer.band_peak_db(&window, SAMPLE_RATE as f32)
+            };
+            for (slot, value) in self.shared.bands.iter().zip(bands) {
+                slot.store(value.to_bits(), Ordering::Relaxed);
+            }
 
             if checked < SILENT_AFTER {
                 let take = out.len().min((SILENT_AFTER - checked) as usize);
@@ -349,8 +379,6 @@ mod tests {
         }
 
         fn start(&mut self, mut ring: Producer<f32>, signals: Arc<Signals>) -> Result<()> {
-            let peak = self.samples.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            signals.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
             signals.dropped.fetch_add(self.dropped, Ordering::Relaxed);
             if let Some(e) = self.error.take() {
                 signals.fail(e);
@@ -724,16 +752,20 @@ mod tests {
     }
 
     #[test]
-    fn level_follows_the_peak() {
-        let dir = TempDir::new("rec-level");
-        let (recorder, _rx, _path) = record(&dir, Fake::new(16_000, 1, vec![0.5, -0.75, 0.25]));
+    fn bands_follow_the_tone() {
+        let dir = TempDir::new("rec-bands");
+        let samples: Vec<f32> = (0..16_000)
+            .map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let (recorder, _rx, _path) = record(&dir, Fake::new(16_000, 1, samples));
         let started = Instant::now();
-        let mut level = 0.0;
-        while level == 0.0 && started.elapsed() < Duration::from_secs(1) {
+        let mut bands = recorder.bands();
+        while bands.iter().all(|b| *b < -6.0) && started.elapsed() < Duration::from_secs(1) {
             thread::sleep(Duration::from_millis(5));
-            level = recorder.level();
+            bands = recorder.bands();
         }
-        assert_eq!(level, 0.75);
+        let loudest = bands.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(loudest > -6.0, "{bands:?}");
         recorder.stop().unwrap();
     }
 
