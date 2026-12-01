@@ -16,6 +16,7 @@
 //! and gives it back before a paste. After Escape stopped a recording it says for a few seconds
 //! that the recording is kept in the list, with Open and ✕ (`note_line`).
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,9 +80,9 @@ pub enum Phase {
     },
 }
 
-/// The panel's size in points without a draft; wide enough for the time beside the question
-/// before a discard.
-pub const SIZE: (f64, f64) = (440.0, 40.0);
+/// The panel's size in points without a draft; wide enough for the level meter and the time
+/// beside it, and for the time beside the question before a discard.
+pub const SIZE: (f64, f64) = (464.0, 40.0);
 /// The panel's least width in review, in points; wider when the labels need it
 /// (`panel_actions::review_width`), up to `MAX_REVIEW_WIDTH`.
 pub const REVIEW_WIDTH: f64 = 560.0;
@@ -120,14 +121,17 @@ pub const TAIL_CHARS: usize = 400;
 pub const MARGIN: f64 = 24.0;
 /// Space between the panel and the caret's line.
 pub const CARET_GAP: f64 = 8.0;
-/// How often the level and the time are redrawn while recording.
-const TICK: Duration = Duration::from_millis(60);
+/// How often the level and the time are redrawn while recording, and one bar of the level meter
+/// (`BARS` ticks ≈ 1 s).
+pub(super) const TICK: Duration = Duration::from_millis(60);
 /// How often the countdown of a paste-and-send is redrawn.
 const COUNTDOWN_TICK: Duration = Duration::from_millis(200);
-/// Bars of the level meter.
-pub(super) const BARS: usize = 5;
-/// Peaks this far below full scale (dB) show no bar.
-const FLOOR_DB: f32 = -60.0;
+/// Bars of the level meter: the ticks of history it shows.
+const BARS: usize = 16;
+/// Peaks this far below full scale (dB) show as silence.
+const FLOOR_DB: f32 = -50.0;
+/// What a bar keeps of the one before it when the level drops, so a fall reads smoothly.
+const FALL: f32 = 0.6;
 /// A recording longer than this is discarded only after a second click.
 const ASK_AFTER: Duration = Duration::from_secs(10);
 /// How often the app in front is read while a dictation is busy.
@@ -1026,15 +1030,54 @@ pub fn elapsed_text(elapsed: Duration) -> String {
     }
 }
 
-/// Which of `n` bars a `level` (linear peak, `0.0..=1.0`) lights, on a dB scale from
-/// `FLOOR_DB` to full scale; past full scale lights all, a missing or broken level none.
-pub fn bars(level: f32, n: usize) -> Vec<bool> {
-    let shown = if level.is_finite() && level > 0.0 {
-        ((20.0 * level.log10() - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (0..n).map(|i| shown > i as f32 / n as f32).collect()
+/// The level of the last `BARS` ticks for the meter, oldest first, each `0.0..=1.0`.
+#[derive(Debug, Clone, Default)]
+pub struct Levels(VecDeque<f32>);
+
+impl Levels {
+    /// Adds the newest tick from `level`, a linear peak: on a dB scale from `FLOOR_DB` to full
+    /// scale, rising at once and falling to `FALL` times the bar before; a missing, non-finite or
+    /// non-positive level is silence.
+    pub fn push(&mut self, level: Option<f32>) {
+        let scaled = if let Some(level) = level.filter(|l| l.is_finite() && *l > 0.0) {
+            ((20.0 * level.log10() - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let kept = scaled.max(self.0.back().copied().unwrap_or(0.0) * FALL);
+        if self.0.len() == BARS {
+            self.0.pop_front();
+        }
+        self.0.push_back(kept);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Exactly `BARS` values, oldest first; the ticks not yet seen are `0.0`.
+    pub fn shown(&self) -> impl Iterator<Item = f32> + '_ {
+        std::iter::repeat_n(0.0, BARS - self.0.len()).chain(self.0.iter().copied())
+    }
+}
+
+/// The level meter: a thin bar per tick of `levels`, growing up from a common baseline, the
+/// oldest ones paler.
+pub(super) fn level_meter(levels: &Levels, cx: &App) -> gpui::Div {
+    const PALE: [f32; 4] = [0.3, 0.45, 0.6, 0.8];
+    let color = cx.theme().foreground;
+    h_flex()
+        .flex_none()
+        .h(px(14.0))
+        .gap(px(1.0))
+        .items_end()
+        .children(levels.shown().enumerate().map(|(i, value)| {
+            div()
+                .w(px(2.0))
+                .h(px(2.0 + value * 12.0))
+                .rounded(px(1.0))
+                .bg(color.opacity(PALE.get(i).copied().unwrap_or(1.0)))
+        }))
 }
 
 /// The panel while a dictation is busy; its window only while it is up.
@@ -1093,11 +1136,21 @@ pub fn install(model: Entity<DictationModel>, shared: Arc<Shared>, cx: &mut App)
         .detach();
 }
 
+/// Whether closing the panel dismisses the language suggestion: only one its view drew
+/// (`view_shown_hint`: `None` without a view), and only while one is raised (`hint`).
+fn dismisses_hint(view_shown_hint: Option<bool>, hint: bool) -> bool {
+    view_shown_hint == Some(true) && hint
+}
+
 fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
     let phase = model.read(cx).phase;
     let usable = toolcrab_platform::capabilities().overlay_windows.usable();
     if !shown(phase, usable, true) {
         let panel = std::mem::take(cx.global_mut::<Panel>());
+        let drawn = panel.view.as_ref().map(|view| view.read(cx).hint_shown);
+        if dismisses_hint(drawn, language_hint(cx).is_some()) {
+            host::dispatch(super::logic::dismiss_hint(), cx);
+        }
         let kept = cx.global_mut::<Panel>();
         (kept.logged, kept.review_width) = (panel.logged, panel.review_width);
         (kept.escape_presses, kept.escape_logged) = (panel.escape_presses, panel.escape_logged);
@@ -1636,6 +1689,8 @@ struct PanelView {
     tick: Option<(Duration, Task<()>)>,
     /// The phase last followed, to drop `confirming` when it changes.
     phase: Phase,
+    /// The meter's history, one value per tick of a recording.
+    levels: Levels,
     /// Cancel was clicked on a long recording: the panel asks before discarding it.
     confirming: bool,
     /// The review field, once its text has come.
@@ -1648,6 +1703,9 @@ struct PanelView {
     continuing: bool,
     /// When (`now_ms`) the panel last came back from a continuation's recording (`guards`).
     returned_at_ms: Option<u64>,
+    /// The last render outside review drew the language suggestion (review does not draw it,
+    /// so the value from before review is kept).
+    hint_shown: bool,
     _model: Subscription,
 }
 
@@ -1681,6 +1739,7 @@ impl PanelView {
             model,
             shared,
             tick: None,
+            levels: Levels::default(),
             phase,
             confirming: false,
             field: None,
@@ -1688,6 +1747,7 @@ impl PanelView {
             continued: None,
             continuing: false,
             returned_at_ms: None,
+            hint_shown: false,
             _model: observed,
         };
         view.follow(cx);
@@ -1712,6 +1772,9 @@ impl PanelView {
             if continued && matches!(phase, Phase::Review { .. }) {
                 self.returned_at_ms = Some(now_ms());
             }
+            if phase == Phase::Recording {
+                self.levels.clear();
+            }
             self.phase = phase;
             self.confirming = false;
             cx.global_mut::<Panel>().auto_open = false;
@@ -1725,7 +1788,13 @@ impl PanelView {
             let task = cx.spawn(async move |view, cx| {
                 loop {
                     cx.background_executor().timer(every).await;
-                    if view.update(cx, |_, cx| cx.notify()).is_err() {
+                    let ticked = view.update(cx, |view, cx| {
+                        if view.phase == Phase::Recording {
+                            view.levels.push(view.shared.level());
+                        }
+                        cx.notify();
+                    });
+                    if ticked.is_err() {
                         return;
                     }
                 }
@@ -1736,20 +1805,7 @@ impl PanelView {
 
     /// The control row of a recording in a panel box `box_height` tall.
     fn recording(&self, box_height: f64, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme();
-        let (lit, unlit) = (theme.foreground, theme.border);
-        let meter = h_flex().h(px(14.0)).gap(px(2.0)).items_end().children(
-            bars(self.shared.level().unwrap_or(0.0), BARS)
-                .into_iter()
-                .enumerate()
-                .map(|(i, on)| {
-                    div()
-                        .w(px(3.0))
-                        .h(px(6.0 + 2.0 * i as f32))
-                        .rounded(px(1.0))
-                        .bg(if on { lit } else { unlit })
-                }),
-        );
+        let meter = level_meter(&self.levels, cx);
         let time = div()
             .w(px(52.0))
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
@@ -2695,6 +2751,7 @@ impl Render for PanelView {
             Phase::Transcribing | Phase::Idle => self.transcribing(cx),
             Phase::Note { state, .. } => self.note(state, cx),
         };
+        self.hint_shown = hint.is_some();
         let theme = cx.theme();
         // Anchored to the bottom of a box that clips: the newest words stay in view.
         let text = draft.map(|(draft, muted_from)| {
@@ -3435,30 +3492,98 @@ mod tests {
         assert_eq!(text(36_000_000 + 59_000), "10:00:59");
     }
 
-    #[test]
-    fn the_meter_lights_bars_on_a_decibel_scale() {
-        let lit = |level: f32| bars(level, 5).iter().filter(|on| **on).count();
-        assert_eq!(bars(0.0, 5), [false; 5], "silence");
-        assert_eq!(lit(1e-4), 0, "below the floor");
-        assert_eq!(lit(0.001), 0, "at the floor");
-        assert_eq!(lit(0.0012), 1, "just above the floor");
-        assert_eq!(lit(0.1), 4, "-20 dB");
-        assert_eq!(lit(0.5), 5, "-6 dB");
-        assert_eq!(bars(1.0, 5), [true; 5], "full scale");
-        assert_eq!(bars(3.0, 5), [true; 5], "past full scale");
-        assert_eq!(lit(f32::NAN), 0);
-        assert_eq!(lit(f32::INFINITY), 0);
-        assert_eq!(lit(-0.5), 0);
-        assert!(bars(0.5, 0).is_empty(), "no bars");
+    fn pushed(levels: &[f32]) -> Levels {
+        let mut meter = Levels::default();
+        levels.iter().for_each(|level| meter.push(Some(*level)));
+        meter
+    }
+
+    fn last(meter: &Levels) -> f32 {
+        meter.shown().last().unwrap()
     }
 
     #[test]
-    fn the_lit_bars_are_always_the_lowest_ones() {
-        for step in 0..=100 {
-            let shown = bars(step as f32 / 100.0, BARS);
-            let lit = shown.iter().take_while(|on| **on).count();
-            assert!(shown[lit..].iter().all(|on| !on), "{step}: {shown:?}");
+    fn silence_shows_only_empty_bars() {
+        assert_eq!(Levels::default().shown().collect::<Vec<_>>(), [0.0; BARS]);
+        assert_eq!(pushed(&[0.0, 0.0]).shown().collect::<Vec<_>>(), [0.0; BARS]);
+    }
+
+    #[test]
+    fn full_scale_and_more_show_a_full_bar() {
+        assert_eq!(last(&pushed(&[1.0])), 1.0);
+        assert_eq!(last(&pushed(&[3.0])), 1.0);
+    }
+
+    #[test]
+    fn the_newest_level_is_the_last_bar() {
+        let shown: Vec<f32> = pushed(&[1.0]).shown().collect();
+        assert_eq!(shown.len(), BARS);
+        assert_eq!(shown[BARS - 1], 1.0);
+        assert!(shown[..BARS - 1].iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn a_quieter_level_falls_by_the_fall_per_push() {
+        let meter = pushed(&[1.0, 0.0]);
+        assert_eq!(last(&meter), FALL);
+        assert_eq!(last(&pushed(&[1.0, 0.0, 0.0])), FALL * FALL);
+    }
+
+    #[test]
+    fn a_louder_level_rises_at_once() {
+        let meter = pushed(&[0.001, 1.0]);
+        assert_eq!(last(&meter), 1.0);
+    }
+
+    #[test]
+    fn only_the_last_bars_are_kept() {
+        let mut meter = pushed(&[1.0]);
+        for _ in 1..BARS {
+            meter.push(Some(0.0));
         }
+        assert_eq!(meter.shown().next(), Some(1.0), "still the oldest");
+        meter.push(Some(0.0));
+        let shown: Vec<f32> = meter.shown().collect();
+        assert_eq!(shown.len(), BARS);
+        assert_eq!(shown[0], FALL, "the full scale tick left");
+    }
+
+    #[test]
+    fn a_broken_level_counts_as_silence() {
+        for level in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
+            assert_eq!(last(&pushed(&[level])), 0.0, "{level}");
+        }
+    }
+
+    #[test]
+    fn a_missing_level_counts_as_silence() {
+        let mut meter = pushed(&[1.0]);
+        meter.push(None);
+        assert_eq!(last(&meter), FALL);
+        assert_eq!(last(&pushed(&[])), 0.0);
+    }
+
+    #[test]
+    fn only_a_hint_the_view_drew_is_dismissed() {
+        assert!(dismisses_hint(Some(true), true));
+        assert!(!dismisses_hint(Some(false), true), "raised, never drawn");
+        assert!(!dismisses_hint(None, true));
+        assert!(!dismisses_hint(Some(true), false));
+    }
+
+    #[test]
+    fn clear_empties_the_history() {
+        let mut meter = pushed(&[1.0, 1.0]);
+        meter.clear();
+        assert_eq!(meter.shown().collect::<Vec<_>>(), [0.0; BARS]);
+        meter.push(Some(0.0));
+        assert_eq!(last(&meter), 0.0, "nothing falls from before the clear");
+    }
+
+    #[test]
+    fn the_meter_scales_on_decibels() {
+        assert!((last(&pushed(&[0.0562])) - 0.5).abs() < 0.01, "-25 dB");
+        assert_eq!(last(&pushed(&[0.001])), 0.0, "below the floor");
     }
 
     #[test]

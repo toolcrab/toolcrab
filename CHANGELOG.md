@@ -7,6 +7,16 @@ pre-release.
 
 ## [Unreleased]
 
+### Changed
+
+- Dictation: the level meter while recording is a moving strip of thin bars that shows the last
+  second of sound, instead of five steps. The recording panel is a little wider for it.
+
+### Fixed
+
+- Dictation: the suggestion to add a language you spoke no longer stays for the next recording; it
+  goes away when the recording panel that showed it closes, or when a new recording starts.
+
 ## [0.1.8] - 2026-12-01
 
 ### Added

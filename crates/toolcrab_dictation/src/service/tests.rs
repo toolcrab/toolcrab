@@ -1923,14 +1923,6 @@ fn a_sure_language_outside_the_chosen_is_suggested_until_chosen() {
         ("uk", ChunkSource::Remembered, "w3."),
         "decoded as without the hint: in the remembered chosen language"
     );
-    *lock(&rig.engines.detect) = Some(("en", 0.9));
-    let id = rig.dictate(&handle, &one(4));
-    wait_state(&handle, &id, State::Done);
-    assert_eq!(
-        handle.snapshot().language_hint,
-        Some(LangCode("de".into())),
-        "kept after its dictation"
-    );
     handle
         .apply_settings(DictationSettings {
             languages: vec!["de".into(), "en".into()],
@@ -1938,6 +1930,21 @@ fn a_sure_language_outside_the_chosen_is_suggested_until_chosen() {
         })
         .unwrap();
     assert_eq!(handle.snapshot().language_hint, None, "de is chosen now");
+    handle.shutdown();
+}
+
+#[test]
+fn a_hint_is_gone_when_the_next_recording_starts() {
+    let rig = rig("hint-next");
+    rig.install();
+    *lock(&rig.engines.detect) = Some(("de", 0.9));
+    let handle = rig.start();
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(handle.snapshot().language_hint, Some(LangCode("de".into())));
+    *lock(&rig.engines.detect) = Some(("en", 0.9));
+    handle.start_recording().unwrap();
+    assert_eq!(handle.snapshot().language_hint, None, "a new recording");
     handle.shutdown();
 }
 
