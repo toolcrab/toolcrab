@@ -13,11 +13,15 @@ of the language file (HTML-escaped; keys ending in `_html` are inserted as writt
 `{{@name}}` a value the build computes. A text may hold `{version}`; `ui.percent` holds
 `{value}`. Any key that is missing,
 extra or left unfilled stops the build with exit code 1.
+
+The bank transfer block comes from the environment variables DONATE_IBAN, DONATE_RECIPIENT and
+DONATE_TAX_ID: all three or none (a partial set fails the build).
 """
 
 import argparse
 import html
 import json
+import os
 import re
 import shutil
 import struct
@@ -26,6 +30,14 @@ from pathlib import Path
 
 SITE = Path(__file__).resolve().parent
 REPO_URL = "https://github.com/toolcrab/toolcrab"
+DONATE_URL = "https://send.monobank.ua/jar/5dT98qVKc"
+DONATE_CARD = "4874 1000 3596 0924"
+DONATE_PURPOSE = "Поповнення рахунку банки"
+# Personal bank details come from the build environment, not the repository.
+BANK_ENV = {"iban": "DONATE_IBAN", "recipient": "DONATE_RECIPIENT", "tax_id": "DONATE_TAX_ID"}
+# Texts of the bank transfer block, which only a build with all of BANK_ENV shows.
+BANK_ROW_KEYS = ["support.iban", "support.recipient", "support.tax_id", "support.purpose"]
+BANK_TEXT_KEYS = [*BANK_ROW_KEYS, "support.note"]
 DEFAULT_BASE_URL = "https://toolcrab.github.io/toolcrab/"
 
 # (code = file name, hreflang and <html lang>; path under the site root, "" for the root page)
@@ -125,6 +137,32 @@ def png_size(path):
     return struct.unpack(">II", head[16:24])
 
 
+def bank_from_env(env):
+    """The bank transfer values from `env`, or None when none is set; a partial set fails."""
+    values = {name: env.get(var, "").strip() for name, var in BANK_ENV.items()}
+    missing = [BANK_ENV[name] for name, value in values.items() if not value]
+    if len(missing) == len(values):
+        return None
+    if missing:
+        raise BuildError(f"bank transfer details are half set, missing: {', '.join(missing)}")
+    return values
+
+
+def bank_html(bank, data):
+    """The bank transfer rows and the note of the support block, empty without `bank`."""
+    if not bank:
+        return "", ""
+    esc = html.escape
+    values = [
+        f"<code>{esc(bank['iban'])}</code>",
+        esc(bank["recipient"]),
+        f"<code>{esc(bank['tax_id'])}</code>",
+        esc(DONATE_PURPOSE),
+    ]
+    rows_html = "\n        ".join(f"<dt>{esc(data[key])}</dt><dd>{value}</dd>" for key, value in zip(BANK_ROW_KEYS, values))
+    return rows_html, f'<p class="note">{esc(data["support.note"])}</p>'
+
+
 def slot_html(slot, prefix, texts):
     path = SITE / "assets" / "screens" / f"{slot}.png"
     if not path.exists():
@@ -152,7 +190,7 @@ def demo_words(text, start, end):
     )
 
 
-def render(template, code, path, texts, version, base_url, packages):
+def render(template, code, path, texts, version, base_url, packages, bank=None):
     data = texts[code]
     prefix = "../" * path.count("/")
     download = f"{REPO_URL}/releases/download/v{version}/"
@@ -165,6 +203,8 @@ def render(template, code, path, texts, version, base_url, packages):
         "@canonical": base_url + path,
         "@og_image": base_url + "assets/icon-256.png",
         "@repo": REPO_URL,
+        "@donate": DONATE_URL,
+        "@card": DONATE_CARD,
         "@releases": f"{REPO_URL}/releases",
         "@sha256sums": download + "SHA256SUMS",
         "@hreflang": "\n".join(
@@ -195,6 +235,7 @@ def render(template, code, path, texts, version, base_url, packages):
     values["@font_preload"] = "" if code == "ja" else (
         f'<link rel="preload" href="{prefix}assets/fonts/onest-display.woff2" as="font" type="font/woff2" crossorigin>'
     )
+    values["@bank_rows"], values["@bank_note"] = bank_html(bank, data)
     for slot in SLOTS:
         values[f"@slot.{slot}"] = slot_html(slot, prefix, data)
 
@@ -219,8 +260,9 @@ def render(template, code, path, texts, version, base_url, packages):
     return page
 
 
-def build(version, out, base_url, assets=None):
-    """`assets`: the release's file names, or None to link each package's first format."""
+def build(version, out, base_url, assets=None, bank=None):
+    """`assets`: the release's file names, or None to link each package's first format.
+    `bank`: the values of BANK_ENV by name, or None to leave the bank transfer out."""
     if not VERSION_RE.match(version):
         raise BuildError(f"--version {version!r}: expected a version such as 0.1.2 (no leading v)")
     packages = choose_packages(version, assets)
@@ -229,7 +271,7 @@ def build(version, out, base_url, assets=None):
     texts = {code: load_language(code) for code, _ in LANGUAGES}
     check_keys(texts)
     template = (SITE / "template.html").read_text(encoding="utf-8")
-    pages = {code: render(template, code, path, texts, version, base_url, packages) for code, path in LANGUAGES}
+    pages = {code: render(template, code, path, texts, version, base_url, packages, bank) for code, path in LANGUAGES}
 
     if out.exists():
         if any(out.iterdir()) and not (out / "index.html").exists():
@@ -263,7 +305,7 @@ def main(argv=None):
             except OSError as error:
                 raise BuildError(f"--assets: {error}")
             assets = {line.strip() for line in lines if line.strip()}
-        build(args.version, args.out, args.base_url, assets)
+        build(args.version, args.out, args.base_url, assets, bank_from_env(os.environ))
     except BuildError as error:
         print(f"site build failed:\n{error}", file=sys.stderr)
         return 1

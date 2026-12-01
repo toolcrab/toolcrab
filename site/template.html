@@ -316,6 +316,14 @@ footer{padding:40px 0 56px;font-size:.92rem;color:var(--muted)}
 footer .wrap{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px}
 footer ul{display:flex;flex-wrap:wrap;gap:8px 22px}
 footer a{color:var(--muted)}
+footer .support{flex:0 0 100%}
+footer .support summary{width:fit-content;cursor:pointer}
+footer .support img{display:block;margin-top:14px;padding:8px;background:#fff;border-radius:8px}
+footer .support dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;margin:14px 0 0}
+footer .support dd{margin:0;color:var(--text);overflow-wrap:anywhere}
+footer .support code{padding:0;background:none}
+footer .support .note{margin-top:10px}
+@media (max-width:520px){footer .support dl{grid-template-columns:minmax(0,1fr);gap:0}footer .support dd{margin-bottom:8px}}
 
 .lh{position:fixed;left:16px;right:16px;bottom:16px;z-index:30;display:flex;justify-content:center;pointer-events:none}
 .lh div{display:flex;align-items:center;gap:4px;padding:4px 4px 4px 18px;border-radius:999px;background:var(--text);color:var(--bg);box-shadow:0 14px 40px rgba(10,14,22,.3);pointer-events:auto;max-width:100%}
@@ -665,7 +673,17 @@ footer a{color:var(--muted)}
       <li><a href="{{@repo}}">{{foot.source}}</a></li>
       <li><a href="{{@repo}}/blob/main/CHANGELOG.md">{{foot.changelog}}</a></li>
       <li><a href="{{@repo}}/blob/main/SECURITY.md">{{foot.security}}</a></li>
+      <li><a href="{{@donate}}">{{foot.support}}</a></li>
     </ul>
+    <details class="support">
+      <summary>{{foot.support_more}}</summary>
+      <img src="{{@prefix}}assets/donate-qr.svg" width="148" height="148" loading="lazy" alt="{{support.qr_alt}}">
+      <dl>
+        <dt>{{support.card}}</dt><dd><code>{{@card}}</code></dd>
+        {{@bank_rows}}
+      </dl>
+      {{@bank_note}}
+    </details>
   </div>
 </footer>
 

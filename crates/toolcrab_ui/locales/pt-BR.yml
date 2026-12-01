@@ -685,6 +685,10 @@ settings:
       title: "Relatar um problema"
       description: "Abre uma página do GitHub com os dados deste sistema. Você a lê antes de enviar."
       open: "Abrir GitHub"
+    support:
+      title: "Apoie o Toolcrab"
+      description: "O Toolcrab é gratuito e não tem recursos pagos. Uma doação ajuda no desenvolvimento."
+      open: "Doar"
   agents:
     intro: "Agentes de IA (Claude Code, Claude Desktop, outros clientes MCP) podem ler e controlar o Toolcrab pelo servidor MCP dele. Tudo o que um agente altera aparece na ilha e em `toolcrab agents log`."
     connect:

@@ -66,6 +66,10 @@ jobs:
       - name: Build the page
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          # Repository variables keep the personal bank details out of the repo; unset = no bank block.
+          DONATE_IBAN: ${{ vars.DONATE_IBAN }}
+          DONATE_RECIPIENT: ${{ vars.DONATE_RECIPIENT }}
+          DONATE_TAX_ID: ${{ vars.DONATE_TAX_ID }}
         run: python3 site/build.py --version "$VERSION" --assets "$RUNNER_TEMP/assets.txt" --out site/dist
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

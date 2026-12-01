@@ -220,8 +220,9 @@ from the current settings; each `Control` is bound to its registry setting and w
 `host::store`. One renderer draws every declared page. Hand-written: Modules and Agents
 (`settings_window/modules_page.rs`, `agents_page.rs`); General and Island are declared by the
 app (`settings_window/app_pages.rs`), About last (`about_page.rs`: version, release notes, the
-update panel drawn from `update::view::panel`, the `[update]` settings; a development build shows
-only its version).
+update panel drawn from `update::view::panel`, the `[update]` settings, the log, Report a problem
+and Support Toolcrab; a development build shows only its version, the log, the report and
+support).
 
 ## 5. Command flow
 
