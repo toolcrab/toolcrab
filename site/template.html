@@ -305,7 +305,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .os a b em{font-style:normal;font-family:var(--mono);font-size:.74rem;font-weight:500;padding:1px 7px;margin-inline-start:6px;border-radius:6px;background:var(--sunk);white-space:nowrap}
 .os a small{display:block;font-family:var(--mono);font-size:.75rem;color:var(--muted);overflow-wrap:anywhere}
 .os a svg{color:var(--accent)}
-.os>p.ok{margin:12px 0 0}
+.os>p.ok,.os>p.brew{margin:12px 0 0}
 .warn{margin-top:28px;padding:20px 24px;border-radius:var(--r2);border-left:3px solid var(--accent);background:var(--surface);max-width:820px}
 .warn h3{font-size:1rem;margin-bottom:6px}
 .warn p{color:var(--muted);font-size:.96rem}
@@ -631,6 +631,7 @@ footer .support .note{margin-top:10px}
           <li><a data-pkg="mac-arm64" href="{{@url.mac-arm64}}"><span><b>{{@label.mac-arm64}}<em>Apple silicon</em></b><small>{{@file.mac-arm64}}</small></span><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg></a></li>
         </ul>
         <p class="ok">{{down.mac_signed}}</p>
+        <p class="brew">{{down.mac_brew}} <code>brew install --cask toolcrab/tap/toolcrab</code></p>
       </div>
       <div class="os">
         <h3>Windows</h3>

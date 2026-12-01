@@ -229,7 +229,7 @@ class BuiltSite(unittest.TestCase):
         for code, found in keys.items():
             self.assertEqual(found, keys["en"], code)
             self.assertFalse(found & {"down.mac_open", "down.unsigned", "down.unsigned_title", "ui.timer", "ag.intro"}, code)
-            self.assertLessEqual({"down.win_note_title", "down.win_note", "down.win_open", "down.mac_signed"}, found, code)
+            self.assertLessEqual({"down.win_note_title", "down.win_note", "down.win_open", "down.mac_signed", "down.mac_brew"}, found, code)
             self.assertLessEqual(set(AGENT_DEMO_KEYS) | {"mcp.g5_html"}, found, code)
 
     def test_every_text_is_used(self):
@@ -336,7 +336,9 @@ class BuiltSite(unittest.TestCase):
             mac, windows = re.findall(r'<div class="os">(.*?)</div>', text, re.S)[:2]
             self.assertIn("<h3>macOS</h3>", mac, code)
             self.assertIn(f'<p class="ok">{esc("down.mac_signed")}</p>', mac, code)
+            self.assertIn(f'<p class="brew">{esc("down.mac_brew")} <code>brew install --cask toolcrab/tap/toolcrab</code></p>', mac, code)
             self.assertNotIn('class="ok"', windows, code)
+            self.assertNotIn('class="brew"', windows, code)
 
     def test_font_is_preloaded_except_in_japanese(self):
         for code, text in self.pages.items():

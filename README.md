@@ -16,7 +16,7 @@ Linux (x86_64, aarch64; .deb and AppImage) are on the
 [releases page](https://github.com/toolcrab/toolcrab/releases). From 0.1.3,
 the macOS app is signed with a Developer ID and notarized by Apple, so it opens with a normal
 double click. On macOS, open the `.dmg` and drag Toolcrab to Applications in its window
-(0.1.3 and earlier come as a `.zip`: unzip it and move the app there). The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
+(0.1.3 and earlier come as a `.zip`: unzip it and move the app there). With Homebrew: `brew install --cask toolcrab/tap/toolcrab` (the [tap](https://github.com/toolcrab/homebrew-tap) follows the latest release; the app still updates itself). The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
 for how to open them. You can also build from source (below).
 
 ## Features

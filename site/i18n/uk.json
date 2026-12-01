@@ -125,6 +125,7 @@
   "down.lede": "Версія {version}. Безкоштовно, для macOS, Windows і Linux.",
   "down.mac_req": "Apple silicon · macOS 14.4 або новіша",
   "down.mac_signed": "Підписано й перевірено Apple, відкривається подвійним клацанням.",
+  "down.mac_brew": "Або встановіть через Homebrew:",
   "down.win_req": "Інсталятор · оновлюється сам після вашого підтвердження",
   "down.linux_req": "X11 або XWayland",
   "down.zip": "Програма в ZIP",

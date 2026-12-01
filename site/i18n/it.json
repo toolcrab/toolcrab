@@ -125,6 +125,7 @@
   "down.lede": "Versione {version}. Gratuito, per macOS, Windows e Linux.",
   "down.mac_req": "Apple silicon · macOS 14.4 o successivo",
   "down.mac_signed": "Firmato con un Developer ID e verificato da Apple, si apre con un doppio clic.",
+  "down.mac_brew": "Oppure installa con Homebrew:",
   "down.win_req": "Programma di installazione · si aggiorna da solo dopo la tua conferma",
   "down.linux_req": "X11 o XWayland",
   "down.zip": "App in ZIP",
