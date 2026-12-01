@@ -35,6 +35,7 @@ pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
 pub mod sizes;
+pub mod spectrum;
 pub mod tray_mark;
 #[cfg(unix)]
 mod unix;

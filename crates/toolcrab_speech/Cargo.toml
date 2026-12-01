@@ -9,6 +9,7 @@ publish.workspace = true
 cpal.workspace = true
 rtrb.workspace = true
 toolcrab_fetch.workspace = true
+toolcrab_platform.workspace = true
 whisper-rs.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

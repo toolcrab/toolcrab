@@ -16,7 +16,6 @@
 //! and gives it back before a paste. After Escape stopped a recording it says for a few seconds
 //! that the recording is kept in the list, with Open and ✕ (`note_line`).
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +40,7 @@ use gpui_component::{
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability, Caret, CaretSide, Display, ScreenRect};
+use toolcrab_speech::recorder::BANDS;
 use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, t};
 
 use super::DictationModel;
@@ -121,17 +121,21 @@ pub const TAIL_CHARS: usize = 400;
 pub const MARGIN: f64 = 24.0;
 /// Space between the panel and the caret's line.
 pub const CARET_GAP: f64 = 8.0;
-/// How often the level and the time are redrawn while recording, and one bar of the level meter
-/// (`BARS` ticks ≈ 1 s).
+/// How often the level meter and the time are redrawn while recording.
 pub(super) const TICK: Duration = Duration::from_millis(60);
 /// How often the countdown of a paste-and-send is redrawn.
 const COUNTDOWN_TICK: Duration = Duration::from_millis(200);
-/// Bars of the level meter: the ticks of history it shows.
-const BARS: usize = 16;
-/// Peaks this far below full scale (dB) show as silence.
-const FLOOR_DB: f32 = -50.0;
-/// What a bar keeps of the one before it when the level drops, so a fall reads smoothly.
+/// Bars of the level meter: one per frequency band of the microphone.
+const BARS: usize = BANDS;
+/// A band this quiet (dB below full scale) or quieter shows as an empty bar.
+const FLOOR_DB: f32 = -60.0;
+/// A band this loud (dB below full scale) or louder fills its bar.
+const TOP_DB: f32 = -10.0;
+/// What a bar keeps of the one before it when its band drops, so a fall reads smoothly.
 const FALL: f32 = 0.6;
+/// How much louder (dB) each bar's band is taken than the one on its left: about 3 dB per octave
+/// over the 100 Hz to 7 kHz the bands span, since speech is weaker in the high bands.
+const TILT_DB_PER_BAR: f32 = 1.15;
 /// A recording longer than this is discarded only after a second click.
 const ASK_AFTER: Duration = Duration::from_secs(10);
 /// How often the app in front is read while a dictation is busy.
@@ -1030,53 +1034,50 @@ pub fn elapsed_text(elapsed: Duration) -> String {
     }
 }
 
-/// The level of the last `BARS` ticks for the meter, oldest first, each `0.0..=1.0`.
+/// The height of each bar of the meter, lowest frequency first, each `0.0..=1.0`.
 #[derive(Debug, Clone, Default)]
-pub struct Levels(VecDeque<f32>);
+pub struct Levels([f32; BARS]);
 
 impl Levels {
-    /// Adds the newest tick from `level`, a linear peak: on a dB scale from `FLOOR_DB` to full
-    /// scale, rising at once and falling to `FALL` times the bar before; a missing, non-finite or
-    /// non-positive level is silence.
-    pub fn push(&mut self, level: Option<f32>) {
-        let scaled = if let Some(level) = level.filter(|l| l.is_finite() && *l > 0.0) {
-            ((20.0 * level.log10() - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let kept = scaled.max(self.0.back().copied().unwrap_or(0.0) * FALL);
-        if self.0.len() == BARS {
-            self.0.pop_front();
+    /// Moves each bar to its band of `bands`, in dB: on a scale from `FLOOR_DB` (empty) to
+    /// `TOP_DB` (full) with the high bands raised by `TILT_DB_PER_BAR` each, rising at once and falling
+    /// to `FALL` times the bar before; a missing or NaN band is silence, like `NEG_INFINITY`.
+    pub fn push(&mut self, bands: Option<[f32; BARS]>) {
+        let bands = bands.unwrap_or([f32::NEG_INFINITY; BARS]);
+        for (i, (bar, db)) in self.0.iter_mut().zip(bands).enumerate() {
+            let db = db + TILT_DB_PER_BAR * i as f32;
+            let scaled = if db.is_nan() {
+                0.0
+            } else {
+                ((db - FLOOR_DB) / (TOP_DB - FLOOR_DB)).clamp(0.0, 1.0)
+            };
+            *bar = scaled.max(*bar * FALL);
         }
-        self.0.push_back(kept);
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.0 = [0.0; BARS];
     }
 
-    /// Exactly `BARS` values, oldest first; the ticks not yet seen are `0.0`.
     pub fn shown(&self) -> impl Iterator<Item = f32> + '_ {
-        std::iter::repeat_n(0.0, BARS - self.0.len()).chain(self.0.iter().copied())
+        self.0.iter().copied()
     }
 }
 
-/// The level meter: a thin bar per tick of `levels`, growing up from a common baseline, the
-/// oldest ones paler.
+/// The level meter: a thin bar per frequency band of `levels`, growing up from a common baseline.
 pub(super) fn level_meter(levels: &Levels, cx: &App) -> gpui::Div {
-    const PALE: [f32; 4] = [0.3, 0.45, 0.6, 0.8];
     let color = cx.theme().foreground;
     h_flex()
         .flex_none()
-        .h(px(14.0))
+        .h(px(20.0))
         .gap(px(1.0))
         .items_end()
-        .children(levels.shown().enumerate().map(|(i, value)| {
+        .children(levels.shown().map(|value| {
             div()
                 .w(px(2.0))
-                .h(px(2.0 + value * 12.0))
+                .h(px(2.0 + value * 18.0))
                 .rounded(px(1.0))
-                .bg(color.opacity(PALE.get(i).copied().unwrap_or(1.0)))
+                .bg(color)
         }))
 }
 
@@ -1689,7 +1690,7 @@ struct PanelView {
     tick: Option<(Duration, Task<()>)>,
     /// The phase last followed, to drop `confirming` when it changes.
     phase: Phase,
-    /// The meter's history, one value per tick of a recording.
+    /// The meter's bars.
     levels: Levels,
     /// Cancel was clicked on a long recording: the panel asks before discarding it.
     confirming: bool,
@@ -1790,7 +1791,7 @@ impl PanelView {
                     cx.background_executor().timer(every).await;
                     let ticked = view.update(cx, |view, cx| {
                         if view.phase == Phase::Recording {
-                            view.levels.push(view.shared.level());
+                            view.levels.push(view.shared.bands());
                         }
                         cx.notify();
                     });
@@ -2821,6 +2822,7 @@ impl Render for PanelView {
 mod tests {
     use super::*;
     use crate::service::{RewriteError, Running, Waiting, dictation};
+    use toolcrab_speech::recorder::BAND_RANGE_HZ;
 
     fn with(state: State, waiting: Option<Waiting>, recovered: bool) -> Snapshot {
         let mut one = dictation::start(&[], "a".into(), 0, None).unwrap();
@@ -3492,75 +3494,113 @@ mod tests {
         assert_eq!(text(36_000_000 + 59_000), "10:00:59");
     }
 
-    fn pushed(levels: &[f32]) -> Levels {
-        let mut meter = Levels::default();
-        levels.iter().for_each(|level| meter.push(Some(*level)));
-        meter
+    /// Every band at the same `db`.
+    fn flat(db: f32) -> Option<[f32; BARS]> {
+        Some([db; BARS])
     }
 
-    fn last(meter: &Levels) -> f32 {
-        meter.shown().last().unwrap()
+    fn only(band: usize, db: f32) -> Option<[f32; BARS]> {
+        let mut bands = [f32::NEG_INFINITY; BARS];
+        bands[band] = db;
+        Some(bands)
+    }
+
+    fn bars_of(meter: &Levels) -> Vec<f32> {
+        meter.shown().collect()
     }
 
     #[test]
     fn silence_shows_only_empty_bars() {
-        assert_eq!(Levels::default().shown().collect::<Vec<_>>(), [0.0; BARS]);
-        assert_eq!(pushed(&[0.0, 0.0]).shown().collect::<Vec<_>>(), [0.0; BARS]);
+        assert_eq!(bars_of(&Levels::default()), [0.0; BARS]);
+        let mut meter = Levels::default();
+        meter.push(flat(f32::NEG_INFINITY));
+        assert_eq!(bars_of(&meter), [0.0; BARS]);
     }
 
     #[test]
-    fn full_scale_and_more_show_a_full_bar() {
-        assert_eq!(last(&pushed(&[1.0])), 1.0);
-        assert_eq!(last(&pushed(&[3.0])), 1.0);
+    fn one_loud_band_shows_only_its_bar() {
+        let mut meter = Levels::default();
+        meter.push(only(5, 0.0));
+        let bars = bars_of(&meter);
+        assert_eq!(bars[5], 1.0);
+        assert!(bars.iter().enumerate().all(|(i, v)| i == 5 || *v == 0.0));
+        meter.push(only(0, 10.0));
+        assert_eq!(
+            bars_of(&meter)[0],
+            1.0,
+            "more than full scale is a full bar"
+        );
     }
 
     #[test]
-    fn the_newest_level_is_the_last_bar() {
-        let shown: Vec<f32> = pushed(&[1.0]).shown().collect();
-        assert_eq!(shown.len(), BARS);
-        assert_eq!(shown[BARS - 1], 1.0);
-        assert!(shown[..BARS - 1].iter().all(|v| *v == 0.0));
-    }
-
-    #[test]
-    fn a_quieter_level_falls_by_the_fall_per_push() {
-        let meter = pushed(&[1.0, 0.0]);
-        assert_eq!(last(&meter), FALL);
-        assert_eq!(last(&pushed(&[1.0, 0.0, 0.0])), FALL * FALL);
-    }
-
-    #[test]
-    fn a_louder_level_rises_at_once() {
-        let meter = pushed(&[0.001, 1.0]);
-        assert_eq!(last(&meter), 1.0);
-    }
-
-    #[test]
-    fn only_the_last_bars_are_kept() {
-        let mut meter = pushed(&[1.0]);
-        for _ in 1..BARS {
-            meter.push(Some(0.0));
-        }
-        assert_eq!(meter.shown().next(), Some(1.0), "still the oldest");
-        meter.push(Some(0.0));
-        let shown: Vec<f32> = meter.shown().collect();
-        assert_eq!(shown.len(), BARS);
-        assert_eq!(shown[0], FALL, "the full scale tick left");
-    }
-
-    #[test]
-    fn a_broken_level_counts_as_silence() {
-        for level in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.5] {
-            assert_eq!(last(&pushed(&[level])), 0.0, "{level}");
-        }
-    }
-
-    #[test]
-    fn a_missing_level_counts_as_silence() {
-        let mut meter = pushed(&[1.0]);
+    fn a_quieter_band_falls_by_the_fall_per_push() {
+        let mut meter = Levels::default();
+        meter.push(only(5, 0.0));
         meter.push(None);
-        assert_eq!(last(&meter), FALL);
-        assert_eq!(last(&pushed(&[])), 0.0);
+        assert_eq!(bars_of(&meter)[5], FALL);
+        meter.push(only(5, f32::NEG_INFINITY));
+        assert_eq!(bars_of(&meter)[5], FALL * FALL);
+        assert_eq!(bars_of(&meter)[4], 0.0);
+    }
+
+    #[test]
+    fn a_louder_band_rises_at_once() {
+        let mut meter = Levels::default();
+        meter.push(only(2, -60.0));
+        meter.push(only(2, 0.0));
+        assert_eq!(bars_of(&meter)[2], 1.0);
+    }
+
+    #[test]
+    fn a_broken_band_counts_as_silence() {
+        for level in [f32::NAN, f32::NEG_INFINITY] {
+            let mut meter = Levels::default();
+            meter.push(flat(level));
+            assert_eq!(bars_of(&meter), [0.0; BARS], "{level}");
+        }
+    }
+
+    #[test]
+    fn missing_bands_count_as_silence() {
+        let mut meter = Levels::default();
+        meter.push(flat(0.0));
+        meter.push(None);
+        assert_eq!(bars_of(&meter), [FALL; BARS]);
+    }
+
+    #[test]
+    fn the_high_bands_are_raised_over_the_low_ones() {
+        let mut meter = Levels::default();
+        meter.push(flat((FLOOR_DB + TOP_DB) / 2.0));
+        let bars = bars_of(&meter);
+        assert!(
+            (bars[0] - 0.5).abs() < 1e-4,
+            "the midpoint of the floor and the top"
+        );
+        assert!(bars.windows(2).all(|pair| pair[0] < pair[1]));
+        let gain_db = (bars[BARS - 1] - bars[0]) * (TOP_DB - FLOOR_DB);
+        assert!((gain_db - TILT_DB_PER_BAR * (BARS - 1) as f32).abs() < 1e-3);
+        assert!(
+            (TILT_DB_PER_BAR * BARS as f32 - 3.0 * (BAND_RANGE_HZ.1 / BAND_RANGE_HZ.0).log2())
+                .abs()
+                < 1.0,
+            "about 3 dB an octave"
+        );
+    }
+
+    #[test]
+    fn the_scale_runs_from_the_floor_to_the_top() {
+        for (db, shown) in [
+            ((FLOOR_DB + TOP_DB) / 2.0, 0.5),
+            (TOP_DB, 1.0),
+            (TOP_DB + 10.0, 1.0),
+            (FLOOR_DB, 0.0),
+            (FLOOR_DB - 20.0, 0.0),
+        ] {
+            let mut meter = Levels::default();
+            meter.push(only(0, db));
+            assert!((bars_of(&meter)[0] - shown).abs() < 1e-4, "{db} dB");
+        }
     }
 
     #[test]
@@ -3572,18 +3612,17 @@ mod tests {
     }
 
     #[test]
-    fn clear_empties_the_history() {
-        let mut meter = pushed(&[1.0, 1.0]);
+    fn clear_zeroes_the_bars() {
+        let mut meter = Levels::default();
+        meter.push(flat(0.0));
         meter.clear();
-        assert_eq!(meter.shown().collect::<Vec<_>>(), [0.0; BARS]);
-        meter.push(Some(0.0));
-        assert_eq!(last(&meter), 0.0, "nothing falls from before the clear");
-    }
-
-    #[test]
-    fn the_meter_scales_on_decibels() {
-        assert!((last(&pushed(&[0.0562])) - 0.5).abs() < 0.01, "-25 dB");
-        assert_eq!(last(&pushed(&[0.001])), 0.0, "below the floor");
+        assert_eq!(bars_of(&meter), [0.0; BARS]);
+        meter.push(flat(f32::NEG_INFINITY));
+        assert_eq!(
+            bars_of(&meter),
+            [0.0; BARS],
+            "nothing falls from before the clear"
+        );
     }
 
     #[test]

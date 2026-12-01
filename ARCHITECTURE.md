@@ -71,6 +71,7 @@ flowchart TD
     dictation --> speech
     dictation --> llm
     speech --> fetch
+    speech --> platform
     update --> fetch
     update --> core
     update --> platform
@@ -94,7 +95,7 @@ Rules the diagram encodes:
 | --- | --- |
 | `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel |
-| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/` |
+| `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
 | `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`) |
@@ -698,8 +699,8 @@ activity. Agents never record and never run text actions (section 5, step 3).
   lease runs out; a visibility change redraws at once.
 - **Real-time audio.** A tap's IO block runs on the audio server's real-time thread. It reads
   gain and balance and writes levels through atomics only, and never allocates or locks. The
-  channel mapping (`Mixdown`) is pure and tested without hardware. The spectrum FFT runs on the
-  UI thread.
+  channel mapping (`Mixdown`) is pure and tested without hardware. The mixer's spectrum FFT runs on
+  the UI thread; the dictation meter's runs on the recorder's writer thread.
 
 ## 10. Configuration and data
 

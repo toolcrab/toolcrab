@@ -7218,6 +7218,7 @@ dependencies = [
  "cpal",
  "rtrb",
  "toolcrab_fetch",
+ "toolcrab_platform",
  "whisper-rs",
 ]
 

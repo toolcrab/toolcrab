@@ -70,17 +70,12 @@ impl Clock for FakeClock {
 #[derive(Clone, Default)]
 pub(crate) struct FakeMic {
     ring: Arc<Mutex<Option<Producer<f32>>>>,
-    signals: Arc<Mutex<Option<Arc<Signals>>>>,
     no_device: Arc<AtomicBool>,
 }
 
 impl FakeMic {
     /// Pushes `samples`, waiting for the writer to make room.
     pub(crate) fn push(&self, samples: &[f32]) {
-        if let Some(signals) = lock(&self.signals).as_ref() {
-            let peak = samples.iter().fold(0f32, |m, v| m.max(v.abs()));
-            signals.peak.store(peak.to_bits(), Ordering::Relaxed);
-        }
         let mut at = 0;
         let deadline = Instant::now() + Duration::from_secs(5);
         while at < samples.len() {
@@ -112,9 +107,8 @@ impl Capture for MicCapture {
         }
     }
 
-    fn start(&mut self, ring: Producer<f32>, signals: Arc<Signals>) -> engine::Result<()> {
+    fn start(&mut self, ring: Producer<f32>, _: Arc<Signals>) -> engine::Result<()> {
         *lock(&self.0.ring) = Some(ring);
-        *lock(&self.0.signals) = Some(signals);
         Ok(())
     }
 
@@ -765,15 +759,21 @@ fn the_revision_changes_with_the_dictations_only_and_never_repeats_after_a_resta
 fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
     let rig = rig("span");
     let handle = rig.start();
-    assert_eq!((handle.level(), handle.elapsed()), (0.0, None));
+    assert_eq!(
+        (handle.bands(), handle.elapsed()),
+        ([f32::NEG_INFINITY; BANDS], None)
+    );
     let Ok(Toggled::Started(id)) = handle.toggle() else {
         panic!("toggle starts")
     };
     assert_eq!(handle.elapsed(), Some(Duration::ZERO));
     rig.clock.advance(1_500);
     assert_eq!(handle.elapsed(), Some(Duration::from_millis(1_500)));
-    rig.mic.push(&audio(&[(200, Some(16))]));
-    wait_for("the level", || handle.level() == 0.5);
+    let tone: Vec<f32> = (0..200 * S / 1000)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 1_000.0 * i as f32 / S as f32).sin())
+        .collect();
+    rig.mic.push(&tone);
+    wait_for("the bands", || handle.bands().iter().any(|b| *b > -60.0));
     assert_eq!(*lock(&rig.awake.0), [true]);
     let glances = lock(&rig.glances.0).clone();
     assert_eq!(
@@ -787,7 +787,10 @@ fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
         })]
     );
     handle.stop().unwrap();
-    assert_eq!((handle.level(), handle.elapsed()), (0.0, None));
+    assert_eq!(
+        (handle.bands(), handle.elapsed()),
+        ([f32::NEG_INFINITY; BANDS], None)
+    );
     assert_eq!(*lock(&rig.awake.0), [true, false]);
     assert_eq!(
         lock(&rig.glances.0).last(),

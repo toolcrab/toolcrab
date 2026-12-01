@@ -1,6 +1,6 @@
 //! The audio input source the recorder reads from.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rtrb::Producer;
@@ -18,8 +18,6 @@ pub struct Format {
 /// State a capture shares with the recorder. The audio callback only touches the atomics.
 #[derive(Debug, Default)]
 pub struct Signals {
-    /// The highest absolute sample since the recorder last took it, as `f32` bits.
-    pub peak: AtomicU32,
     /// Samples lost because the ring was full, counted in ring samples.
     pub dropped: AtomicU64,
     /// Device glitches (`Severity::Glitch`) so far; the stream kept running through each.

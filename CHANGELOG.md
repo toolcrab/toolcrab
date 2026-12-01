@@ -9,8 +9,9 @@ pre-release.
 
 ### Changed
 
-- Dictation: the level meter while recording is a moving strip of thin bars that shows the last
-  second of sound, instead of five steps. The recording panel is a little wider for it.
+- Dictation: the level meter while recording is a row of thin bars, one per frequency band of the
+  microphone with the lows on the left, instead of five steps. The recording panel is a little
+  wider for it.
 
 ### Fixed
 
