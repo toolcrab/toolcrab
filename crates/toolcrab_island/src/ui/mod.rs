@@ -315,12 +315,13 @@ impl Island {
         });
     }
 
-    /// Applies `[island] show_activities` at once.
-    pub fn set_show_activities(&self, on: bool, cx: &mut App) {
+    /// Applies `[island] show_activities` and `activities_in` (`in_ears`: not the tray) at once.
+    pub fn set_show_activities(&self, on: bool, in_ears: bool, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| {
                 view.board.set_show_activities(on);
+                view.board.set_activities_in_ears(in_ears);
                 view.refresh_ears(window, cx);
             });
         });

@@ -1,6 +1,7 @@
 //! The timer section (popover and island) and its quick-strip item (gpui + gpui-component).
 //! Every change goes through a command; the views redraw once a second only while drawn and a
-//! timer runs. The model keeps the island activity's time current while a timer runs.
+//! timer runs. The model keeps the island activity's time current while a timer runs, and wakes
+//! its observers (the tray icon) when the quantised time left changes.
 
 pub mod contract;
 pub mod logic;
@@ -90,10 +91,16 @@ impl TimerModel {
         }
         let handle = self.handle.clone();
         self.ticker = Some(cx.spawn(async move |this, cx| {
+            let mut mark = handle.shared().tray_mark();
             loop {
                 cx.background_executor().timer(TICK).await;
                 if !handle.shared().show_activity() {
                     break;
+                }
+                let now = handle.shared().tray_mark();
+                if now != mark {
+                    mark = now;
+                    let _ = this.update(cx, |_, cx| cx.notify());
                 }
             }
             let _ = this.update(cx, |model, _| model.ticker = None);

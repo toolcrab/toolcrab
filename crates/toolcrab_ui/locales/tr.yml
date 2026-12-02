@@ -153,6 +153,8 @@ settings:
         label: "Ses düzeyi"
       show_activities:
         label: "Etkinlikler"
+      activities_in:
+        label: "Çalışan etkinlikleri şurada göster"
       strip_thickness:
         label: "Şerit kalınlığı"
       quick:
@@ -437,6 +439,14 @@ settings:
     notify_copy_description: "Başka bir uygulama kopyaladığında “Kopyalandı” yazısını ve türünü (Metin, Görüntü, dosyalar) gösterir; içeriği asla göstermez."
     notify_volume_description: "Sistem ses düzeyi veya sessiz durumu değiştiğinde ses düzeyini gösterir. %{os} ses göstergesi yine görünür."
     show_activities_description: "Bir şey çalışırken duran küçük simgeler; örneğin uyanık tutma."
+    activities_in_description:
+      macos: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve menü çubuğu simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
+      others: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve %{tray} simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
+    activities_in:
+      tray:
+        macos: "Menü çubuğunda simge"
+        others: "%{tray} alanında simge"
+      island: "Ada"
     strip_thickness_description: "Ada kapalıyken ekranın üstündeki ince çizginin kalınlığı. Dışına ince, koyu bir kenar eklenir."
     hotkey_none: "Yok"
     hotkey_description: "Adayı herhangi bir uygulamadan açar."

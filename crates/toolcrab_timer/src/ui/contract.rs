@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui::{AnyView, App, Entity, Global, SharedString, Subscription, Window};
 use serde_json::json;
 use toolcrab_core::setting::Kind;
+use toolcrab_platform::TrayMark;
 use toolcrab_ui::feature::{
     Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec, WidgetSpec,
 };
@@ -229,6 +230,15 @@ impl FeatureUi for TimerFeatureUi {
             show_section.clone(),
             cx,
         ))
+    }
+
+    fn tray_mark(&self, cx: &App) -> Option<TrayMark> {
+        cx.try_global::<TimerUi>()?
+            .0
+            .read(cx)
+            .handle()
+            .shared()
+            .tray_mark()
     }
 
     fn observe_quick(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {

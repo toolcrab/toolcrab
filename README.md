@@ -62,7 +62,8 @@ Face, when you ask for them; after that nothing leaves the computer.
 - **The island:** a black shape on the notch, a thin strip at the top centre on screens
   without one (a Mac without a notch, Windows, Linux). It opens like the iPhone's
   Dynamic Island, with its own quick strip, widgets and the tabs you choose. Closed, it shows
-  short notices ("Copied", the volume) and activities (keep awake).
+  short notices ("Copied", the volume). A running timer and keep awake show in the tray icon
+  (the menu bar on a Mac) instead; `[island] activities_in = "island"` moves them to the island.
 - **Main window:** laid out like System Settings. Tools has Home (your name, read from the
   system and never saved; system info, attention items and widgets) and one page per running feature; Settings has General, Modules (one switch per
   feature) and a page per feature. While nobody can see the window it reads nothing from the

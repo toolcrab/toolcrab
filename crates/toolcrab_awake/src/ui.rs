@@ -15,7 +15,7 @@ use crate::AwakeHandle;
 pub const QUICK_ID: &str = "awake.keep";
 
 /// How often the button looks again whether the process still runs (it may end by itself).
-const RECHECK: Duration = Duration::from_secs(2);
+pub(crate) const RECHECK: Duration = Duration::from_secs(2);
 
 /// Runs a command in the app; true when it succeeded.
 pub type Dispatch = Rc<dyn Fn(Command, &mut App) -> bool>;

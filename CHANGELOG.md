@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-02
+
 ### Added
 
 - Dictation: a Translate action. The review panel and the open row of the dictation list have a
@@ -29,12 +31,17 @@ pre-release.
 
 - Island: on a Mac with a notch, a notice or an activity widens the island only on the side that
   has something to show, so it no longer covers the menu-bar icons on the other side.
-- Island: a running timer shows as a ring that empties as the time runs out, instead of digits,
-  and keep awake stays visible beside it. With several activities they all show together, the
-  most important next to the notch.
+- Island: when `activities_in = "island"`, a running timer shows as a ring that empties as the
+  time runs out, instead of digits, and keep awake stays visible beside it. With several
+  activities they all show together, the most important next to the notch.
 - Island: on a Mac screen without a notch the closed island is the thin strip at the top edge, as
   on Windows and Linux, instead of a capsule that covered the menus and status icons in the menu
   bar. "Strip thickness" in Settings → Island now applies there too.
+- A running timer and keep awake now show in the menu bar (tray) icon instead of beside the notch,
+  where they could cover an app's menus. They show beside Toolcrab's own icon: a microphone, a
+  timer ring and a cup in a row on macOS, a dot on Windows and Linux. `[island] activities_in =
+  "island"` (Settings → Island → "Show running activities in") puts them back; a thin strip still
+  shows them.
 
 ## [0.1.9] - 2026-12-01
 

@@ -43,6 +43,9 @@ pub struct IslandSettings {
     pub notify_volume: bool,
     /// The closed island shows compact activities (keep awake).
     pub show_activities: bool,
+    /// Where the activities show: one of `ACTIVITIES_IN_CHOICES`; `"tray"` (or anything unknown)
+    /// for the tray icon, `"island"` for the closed island's ears.
+    pub activities_in: String,
     /// Points; the closed strip's thickness where the closed island is a strip; kept between
     /// 2 and 5 (see `strip_thickness`).
     pub strip_thickness: i64,
@@ -61,6 +64,7 @@ impl Default for IslandSettings {
             notify_copy: true,
             notify_volume: true,
             show_activities: true,
+            activities_in: "tray".into(),
             strip_thickness: service::tuning::DEFAULT_STRIP_THICKNESS,
         }
     }
@@ -90,6 +94,11 @@ impl IslandSettings {
     /// The key hover needs; `None` for none (also for an unknown value).
     pub fn hover_modifier(&self) -> Option<ModifierKey> {
         modifier_of(&self.hover_modifier)
+    }
+
+    /// Whether the activities show in the island's ears (else in the tray icon).
+    pub fn activities_in_island(&self) -> bool {
+        self.activities_in == "island"
     }
 
     /// The close delay, clamped to the allowed range.
@@ -219,6 +228,13 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             "The closed island shows small icons while something runs, like keep awake.",
         ),
         spec(
+            "activities_in",
+            "Show running activities in",
+            Kind::Enum(ACTIVITIES_IN_CHOICES.to_vec()),
+            json!(defaults.activities_in),
+            "Where a running timer and keep awake show: \"tray\" (the tray icon) or \"island\" (beside the notch, where they can cover menus). Short notices always show in the island.",
+        ),
+        spec(
             "strip_thickness",
             "Strip thickness",
             Kind::Integer {
@@ -230,6 +246,9 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
         ),
     ]
 }
+
+/// The `[island] activities_in` values.
+pub const ACTIVITIES_IN_CHOICES: [&str; 2] = ["tray", "island"];
 
 /// The `[island] hover_modifier` values with their labels.
 pub const HOVER_MODIFIER_CHOICES: [(&str, &str); 6] = [
@@ -991,6 +1010,25 @@ mod tests {
         }
         assert_eq!(words.contains(&"fn"), !cfg!(target_os = "windows"));
         assert_eq!(words.len(), if cfg!(target_os = "windows") { 5 } else { 6 });
+    }
+
+    #[test]
+    fn activities_show_in_the_tray_unless_the_setting_says_island() {
+        let read = |value: Option<&str>| {
+            let mut settings = toolcrab_core::Settings::default();
+            if let Some(value) = value {
+                settings.set_key(ID, "activities_in", value);
+            }
+            settings.section::<IslandSettings>(ID).unwrap()
+        };
+        assert_eq!(IslandSettings::default().activities_in, "tray");
+        assert!(!read(None).activities_in_island());
+        assert!(read(Some("island")).activities_in_island());
+        assert!(!read(Some("tray")).activities_in_island());
+        assert!(!read(Some("elsewhere")).activities_in_island());
+        for word in ACTIVITIES_IN_CHOICES {
+            assert_eq!(read(Some(word)).activities_in, word);
+        }
     }
 
     #[test]

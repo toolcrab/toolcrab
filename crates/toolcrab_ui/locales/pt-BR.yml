@@ -159,6 +159,8 @@ settings:
         label: "Volume"
       show_activities:
         label: "Atividades"
+      activities_in:
+        label: "Mostrar atividades em andamento em"
       strip_thickness:
         label: "Espessura da faixa"
       quick:
@@ -444,6 +446,14 @@ settings:
     notify_copy_description: "Mostra “Copiado” e o tipo (Texto, Imagem, arquivos) quando outro app copia, nunca o conteúdo."
     notify_volume_description: "Mostra o volume do sistema quando ele muda ou o som é silenciado. O indicador de volume do %{os} continua aparecendo."
     show_activities_description: "Pequenos ícones que ficam enquanto algo está em andamento, como Manter ativo."
+    activities_in_description:
+      macos: "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da barra de menus. Avisos curtos sempre aparecem na ilha."
+      others: "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da %{tray}. Avisos curtos sempre aparecem na ilha."
+    activities_in:
+      tray:
+        macos: "Ícone na barra de menus"
+        others: "Ícone na %{tray}"
+      island: "Ilha"
     strip_thickness_description: "Qual a espessura da linha fina no alto da tela enquanto a ilha está fechada. Uma borda escura e fina é acrescentada por fora."
     hotkey_none: "Nenhum"
     hotkey_description: "Abre a ilha em qualquer app."

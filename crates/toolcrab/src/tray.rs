@@ -3,8 +3,9 @@
 //! hotkey (`FeatureUi::hotkey`) on its section, the island's hotkey opens the island. All
 //! hotkeys are registered at once (`register_hotkeys`): those of what this session can run,
 //! then "open"; again after a change of one (`rebind_hotkeys`). Their handle, texts and latest
-//! status live in `toolcrab_ui::hotkeys`. The icon shows the first feature's mark
-//! (`FeatureUi::tray_mark`).
+//! status live in `toolcrab_ui::hotkeys`. The icon shows the features' marks
+//! (`FeatureUi::tray_mark`): a recording always, a running timer and keep awake where
+//! `[island] activities_in` puts them (`shown_marks`).
 
 use std::rc::Rc;
 
@@ -164,7 +165,7 @@ pub fn start(cx: &mut App) {
             Ok(tray) => {
                 cx.set_global(TrayIcon {
                     tray,
-                    mark: None,
+                    marks: Vec::new(),
                     _follow: Vec::new(),
                 });
                 follow_marks(cx);
@@ -347,32 +348,39 @@ fn feature_hotkey(id: &str, cx: &mut App) -> bool {
     ui.is_some_and(|ui| ui.hotkey_action(cx))
 }
 
-/// The tray icon, for placing the popover under it without a click, with the mark it shows.
+/// The tray icon, for placing the popover under it without a click, with the marks it shows.
 struct TrayIcon {
     tray: Box<dyn toolcrab_platform::Tray>,
-    mark: Option<TrayMark>,
-    /// Re-reads the mark when a feature's may have changed (`follow_marks`).
+    marks: Vec<TrayMark>,
+    /// Re-reads the marks when a feature's may have changed (`follow_marks`).
     _follow: Vec<Subscription>,
 }
 
 impl Global for TrayIcon {}
 
-/// Shows the features' mark now (`shown_mark`) on the tray icon, when it changed; nothing
+/// Shows the features' marks now (`shown_marks`) on the tray icon, when they changed; nothing
 /// without a tray.
-fn update_mark(cx: &mut App) {
-    let Some(shown) = cx.try_global::<TrayIcon>().map(|tray| tray.mark) else {
+pub(crate) fn update_mark(cx: &mut App) {
+    if !cx.has_global::<TrayIcon>() {
         return;
-    };
+    }
+    let settings = island::island_settings(cx);
+    let activities = activities_on_tray(&settings, toolcrab_ui::host::is_running(cx, ISLAND));
     let uis = cx.global::<UiRegistry>().clone();
-    let mark = shown_mark(uis.iter().map(|ui| ui.tray_mark(cx)));
-    if mark != shown {
-        let tray = cx.global_mut::<TrayIcon>();
-        tray.mark = mark;
-        tray.tray.set_mark(mark);
+    let marks = shown_marks(
+        uis.iter()
+            .filter(|ui| toolcrab_ui::host::is_running(cx, ui.id()))
+            .filter_map(|ui| ui.tray_mark(cx)),
+        activities,
+    );
+    let tray = cx.global_mut::<TrayIcon>();
+    if marks != tray.marks {
+        tray.tray.set_marks(&marks);
+        tray.marks = marks;
     }
 }
 
-/// Updates the tray mark now and on every feature's `observe_quick` change.
+/// Updates the tray marks now and on every feature's `observe_quick` change.
 fn follow_marks(cx: &mut App) {
     let uis = cx.global::<UiRegistry>().clone();
     let follow = uis
@@ -385,9 +393,26 @@ fn follow_marks(cx: &mut App) {
     update_mark(cx);
 }
 
-/// The mark the tray icon shows: the first of `marks`, the features' in registration order.
-fn shown_mark<T>(marks: impl IntoIterator<Item = Option<T>>) -> Option<T> {
-    marks.into_iter().flatten().next()
+/// Whether the tray icon shows the activities (timer, keep awake): they are on, and either the
+/// settings put them in the tray or there is no island to show them.
+fn activities_on_tray(settings: &toolcrab_island::IslandSettings, island_running: bool) -> bool {
+    settings.show_activities && (!settings.activities_in_island() || !island_running)
+}
+
+/// The marks the tray icon shows out of the features' `marks`: the recording, then the timer,
+/// then keep awake; the last two only with `activities`.
+fn shown_marks(marks: impl IntoIterator<Item = TrayMark>, activities: bool) -> Vec<TrayMark> {
+    let rank = |mark: &TrayMark| match mark {
+        TrayMark::Recording => 0,
+        TrayMark::Timer(_) => 1,
+        TrayMark::Awake => 2,
+    };
+    let mut shown: Vec<TrayMark> = marks
+        .into_iter()
+        .filter(|mark| activities || *mark == TrayMark::Recording)
+        .collect();
+    shown.sort_by_key(rank);
+    shown
 }
 
 /// The tray icon's frame, for placing a popover opened without a click under it; `None` with
@@ -1079,34 +1104,51 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_shows_the_first_mark_in_registration_order() {
+    fn the_tray_shows_the_marks_in_a_fixed_order() {
+        use TrayMark::{Awake, Recording, Timer};
+        assert!(shown_marks([], true).is_empty(), "no features");
         assert_eq!(
-            shown_mark(Vec::<Option<TrayMark>>::new()),
-            None,
-            "no features"
+            shown_marks([Awake, Timer(5), Recording], true),
+            [Recording, Timer(5), Awake],
+            "whatever the registration order"
         );
+        assert_eq!(shown_marks([Awake], true), [Awake]);
         assert_eq!(
-            shown_mark([None::<TrayMark>, None, None]),
-            None,
-            "none wants one"
+            shown_marks([Awake, Timer(5), Recording], false),
+            [Recording],
+            "a recording shows whatever the setting says"
         );
-        assert_eq!(
-            shown_mark([None, Some(TrayMark::Recording)]),
-            Some(TrayMark::Recording),
-            "the last one alone"
+        assert!(shown_marks([Awake, Timer(0)], false).is_empty());
+    }
+
+    #[test]
+    fn the_activities_go_to_the_tray_unless_the_island_shows_them() {
+        use toolcrab_island::IslandSettings;
+        let settings = |show_activities: bool, activities_in: &str| IslandSettings {
+            show_activities,
+            activities_in: activities_in.into(),
+            ..Default::default()
+        };
+        assert!(IslandSettings::default().show_activities);
+        assert!(
+            activities_on_tray(&IslandSettings::default(), true),
+            "tray by default"
         );
-        assert_eq!(
-            shown_mark([Some(TrayMark::Recording), None]),
-            Some(TrayMark::Recording),
-            "the first one alone"
+        assert!(activities_on_tray(&settings(true, "tray"), false));
+        assert!(!activities_on_tray(&settings(true, "island"), true));
+        assert!(
+            activities_on_tray(&settings(true, "island"), false),
+            "no island, no ears: the tray"
         );
-        assert_eq!(
-            shown_mark([None, Some(2), None, Some(1)]),
-            Some(2),
-            "the earlier wins"
+        assert!(
+            !activities_on_tray(&settings(false, "tray"), true),
+            "off is off"
         );
-        assert_eq!(shown_mark([Some(1), Some(2)]), Some(1));
-        assert_eq!(shown_mark([Some(2), Some(1)]), Some(2), "order, not value");
+        assert!(!activities_on_tray(&settings(false, "island"), false));
+        assert!(
+            activities_on_tray(&settings(true, "nonsense"), true),
+            "unknown means the tray"
+        );
     }
 
     #[test]

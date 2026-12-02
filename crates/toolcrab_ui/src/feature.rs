@@ -97,8 +97,8 @@ pub trait FeatureUi {
         false
     }
 
-    /// The mark the feature wants on the tray icon now (`None`: none). The icon shows the first
-    /// mark in registration order; `observe_quick` tells when it may have changed.
+    /// The mark the feature wants on the tray icon now (`None`: none); `observe_quick` tells
+    /// when it may have changed. Which marks show, and in what order, is the app's call.
     fn tray_mark(&self, _cx: &App) -> Option<toolcrab_platform::TrayMark> {
         None
     }
