@@ -71,7 +71,7 @@ features:
   island:
     name: Isola
     description:
-      macos: Apre gli appunti e il mixer dal notch (o da una capsula nella barra dei menu).
+      macos: Apre gli appunti e il mixer dal notch (o da una sottile striscia sul bordo superiore dello schermo).
       others: "Apre gli appunti e il mixer dal bordo superiore dello schermo (o da una capsula nella %{tray})."
   media:
     name: Controlli multimediali

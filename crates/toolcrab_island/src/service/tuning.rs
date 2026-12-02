@@ -14,9 +14,10 @@ pub const CAPSULE_INSET: f32 = 6.0;
 /// Over a desktop panel that takes no room at the screen's top (a taskbar at the bottom): the
 /// height of the band the capsule and the open island's top strip take, in place of the panel's.
 pub const STRIP_BAND: f32 = 30.0;
-/// Over a desktop panel: the thin strip at the top edge (its pointer zone reaches
-/// `HOVER_MARGIN` further down), and the marks of the activities on it. Its width follows the
-/// screen's: `STRIP_WIDTH_SHARE` of it, between `MIN_STRIP_WIDTH` and `MAX_STRIP_WIDTH`.
+/// Over other programs' content (a desktop panel, a Mac's menu bar): the thin strip at the top
+/// edge (its pointer zone reaches `HOVER_MARGIN` further down), and the marks of the activities
+/// on it. Its width follows the screen's: `STRIP_WIDTH_SHARE` of it, between `MIN_STRIP_WIDTH`
+/// and `MAX_STRIP_WIDTH`.
 pub const MIN_STRIP_WIDTH: f32 = CAPSULE_WIDTH;
 pub const MAX_STRIP_WIDTH: f32 = 320.0;
 pub const STRIP_WIDTH_SHARE: f32 = 0.12;
@@ -34,8 +35,12 @@ pub const STRIP_MARK_GAP: f32 = 4.0;
 // Closed-island notices and activities: they widen the closed shape into "ears" beside the
 // notch (icon and text left, detail or meter right), or show inline in the capsule.
 pub const GLYPH_SIZE: f32 = 14.0;
-/// Between the icon and the text, and between the text and the detail in a capsule.
+/// Between the icons, between the icon and the text, and between the text and the detail in a
+/// capsule.
 pub const GLYPH_GAP: f32 = 6.0;
+/// A timer's ring in the ears: its line width, and the segments of a full circle.
+pub const RING_STROKE: f32 = 2.0;
+pub const RING_STEPS: f32 = 48.0;
 pub const NOTICE_TEXT_SIZE: f32 = 12.0;
 pub const METER_WIDTH: f32 = 36.0;
 pub const METER_HEIGHT: f32 = 5.0;

@@ -71,7 +71,7 @@ features:
   island:
     name: "Ilha"
     description:
-      macos: "Abre a Área de Transferência e o mixer a partir do entalhe (ou de uma cápsula na barra de menus)."
+      macos: "Abre a Área de Transferência e o mixer a partir do entalhe (ou de uma faixa fina na borda superior da tela)."
       others: "Abre a Área de Transferência e o mixer a partir do topo da tela (ou de uma cápsula na %{tray})."
   media:
     name: "Controles de mídia"

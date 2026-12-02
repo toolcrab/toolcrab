@@ -1,5 +1,5 @@
-//! The island: a black shape on the notch (a capsule in the menu bar on screens without one,
-//! a thin strip at the top edge over a desktop panel) that opens like the iPhone's Dynamic
+//! The island: a black shape on the notch (a thin strip at the top edge on screens without
+//! one, over a desktop panel or a Mac's menu bar) that opens like the iPhone's Dynamic
 //! Island and shows the sections of the running features. `service` is the pure part (state
 //! machine, spring, geometry); `ui` is the window. It knows nothing about other features: the
 //! app hands it their sections, and features post closed-island notices and activities through
@@ -434,7 +434,7 @@ impl Feature for IslandFeature {
     fn description(&self) -> &'static str {
         // The per-OS text of the UI's locale (`features.island.description`).
         toolcrab_ui::i18n::english(
-            "Opens the clipboard and the mixer from the notch (or a capsule in the menu bar).",
+            "Opens the clipboard and the mixer from the notch (or a thin strip at the top edge).",
             "Opens the clipboard and the mixer from the top of the screen (or a capsule in the \
              %{tray}).",
         )

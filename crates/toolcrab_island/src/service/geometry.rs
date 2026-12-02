@@ -44,7 +44,8 @@ pub struct Screen {
     pub notch: Option<(f32, f32)>,
     /// The x (global) every shape centres on; `None`: the frame's centre.
     pub centre_x: Option<f32>,
-    /// The closed island's place lies over other programs' content (a desktop panel's clock).
+    /// The closed island's place lies over other programs' content (a desktop panel's clock, the
+    /// menus of a Mac screen without a notch).
     pub over_foreign_content: bool,
     /// The strip's thickness in points (`clamp_strip_thickness`).
     pub strip_thickness: f32,
@@ -87,6 +88,9 @@ pub struct Shape {
     pub height: f32,
     pub bottom_radius: f32,
     pub ear: f32,
+    /// How far the body's centre lies right of the window's centre (negative: left); 0 except
+    /// for a notch item that grows on one side only.
+    pub shift: f32,
 }
 
 impl Shape {
@@ -100,6 +104,7 @@ impl Shape {
                 height,
                 bottom_radius: CLOSED_RADIUS.min(height / 2.0),
                 ear: CLOSED_EAR,
+                shift: 0.0,
             },
             None if screen.strip() => Shape {
                 top: 0.0,
@@ -107,6 +112,7 @@ impl Shape {
                 height: screen.strip_thickness,
                 bottom_radius: screen.strip_thickness / 2.0,
                 ear: 0.0,
+                shift: 0.0,
             },
             None => Shape::capsule(screen),
         }
@@ -122,6 +128,7 @@ impl Shape {
             height,
             bottom_radius: height / 2.0,
             ear: 0.0,
+            shift: 0.0,
         }
     }
 
@@ -136,24 +143,27 @@ impl Shape {
     }
 
     /// The shape of a closed-island item: the closed shape (a capsule on a strip) with `peek`,
-    /// widened by `side` on each side.
-    pub fn eared(screen: &Screen, peek: f32, side: f32) -> Shape {
+    /// widened by `sides`; the notch (or capsule) keeps its place, so a one-sided item shifts
+    /// the body.
+    pub fn eared(screen: &Screen, peek: f32, sides: Sides) -> Shape {
         let base = if screen.strip() {
             Shape::capsule(screen)
         } else {
             Shape::closed(screen)
         };
+        let (left, right) = (sides.left.max(0.0), sides.right.max(0.0));
         Shape {
-            width: base.width + PEEK_EXTRA_WIDTH * peek + 2.0 * side.max(0.0),
+            width: base.width + PEEK_EXTRA_WIDTH * peek + left + right,
             height: base.height + PEEK_EXTRA_HEIGHT * peek,
+            shift: (right - left) / 2.0,
             ..base
         }
     }
 
     /// The closed island with an item `out` of the way (0 … 1) from the strip into its eared
     /// shape; elsewhere the item lives in the closed shape and this is `eared`.
-    pub fn with_item(screen: &Screen, peek: f32, side: f32, out: f32) -> Shape {
-        let eared = Shape::eared(screen, peek, side);
+    pub fn with_item(screen: &Screen, peek: f32, sides: Sides, out: f32) -> Shape {
+        let eared = Shape::eared(screen, peek, sides);
         if screen.strip() {
             Shape::between(Shape::peeked(screen, peek), eared, out)
         } else {
@@ -170,6 +180,7 @@ impl Shape {
             height: expanded_height(screen, content_height),
             bottom_radius: expanded_radius(screen.strip(), cfg!(windows)),
             ear: if screen.strip() { 0.0 } else { EXPANDED_EAR },
+            shift: 0.0,
         }
     }
 
@@ -184,6 +195,7 @@ impl Shape {
             height: lerp(from.height, to.height).max(0.0),
             bottom_radius: lerp(from.bottom_radius, to.bottom_radius).max(0.0),
             ear: lerp(from.ear, to.ear).max(0.0),
+            shift: lerp(from.shift, to.shift),
         }
     }
 
@@ -194,10 +206,11 @@ impl Shape {
             .min(self.height / 2.0)
     }
 
-    /// The body's rectangle in a window `window_width` wide, centred (ears not included).
+    /// The body's rectangle in a window `window_width` wide, centred and moved by `shift` (ears
+    /// not included).
     pub fn body(&self, window_width: f32) -> Rect {
         Rect {
-            x: (window_width - self.width) / 2.0,
+            x: (window_width - self.width) / 2.0 + self.shift,
             y: self.top,
             width: self.width,
             height: self.height,
@@ -420,17 +433,41 @@ pub struct EarContent {
     pub right: f32,
 }
 
-/// How much an item with `content` widens the closed shape on each side. On a notch both ears
-/// get the wider part's width (the shape stays centred); a capsule holds the item inline and
-/// grows only when it does not fit. Clamped: longer text is truncated.
-pub fn ear_side(screen: &Screen, content: EarContent) -> f32 {
+/// How much the closed shape grows on each side for an item.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Sides {
+    pub left: f32,
+    pub right: f32,
+}
+
+/// How much an item with `content` widens the closed shape. On a notch each side is as wide as
+/// its own content and a side without content does not grow; a capsule holds the item inline,
+/// grows only when it does not fit and stays symmetric. Clamped: longer text is truncated.
+pub fn ear_side(screen: &Screen, content: EarContent) -> Sides {
     let (left, right) = (content.left.max(0.0), content.right.max(0.0));
     match screen.notch {
-        Some(_) => (left.max(right) + EAR_PADDING + EAR_NOTCH_GAP).min(MAX_EAR_WIDTH),
+        Some(_) => {
+            let side = |part: f32| {
+                if part > 0.0 {
+                    (part + EAR_PADDING + EAR_NOTCH_GAP).min(MAX_EAR_WIDTH)
+                } else {
+                    0.0
+                }
+            };
+            Sides {
+                left: side(left),
+                right: side(right),
+            }
+        }
         None => {
             let inline = left + if right > 0.0 { GLYPH_GAP + right } else { 0.0 };
             let wanted = inline + 2.0 * CAPSULE_PADDING;
-            ((wanted - CAPSULE_WIDTH) / 2.0).clamp(0.0, (MAX_CAPSULE_WIDTH - CAPSULE_WIDTH) / 2.0)
+            let side = ((wanted - CAPSULE_WIDTH) / 2.0)
+                .clamp(0.0, (MAX_CAPSULE_WIDTH - CAPSULE_WIDTH) / 2.0);
+            Sides {
+                left: side,
+                right: side,
+            }
         }
     }
 }
@@ -444,26 +481,25 @@ pub enum EarLayout {
     Inline(Rect),
 }
 
-/// The layout of an item when the closed shape (with `peek`) is widened by `side`.
-pub fn ear_layout(screen: &Screen, peek: f32, side: f32, window_width: f32) -> EarLayout {
-    let side = side.max(0.0);
+/// The layout of an item when the closed shape (with `peek`) is widened by `sides`.
+pub fn ear_layout(screen: &Screen, peek: f32, sides: Sides, window_width: f32) -> EarLayout {
     match screen.notch {
         Some(_) => {
             let body = Shape::peeked(screen, peek).body(window_width);
-            let width = (side - EAR_PADDING - EAR_NOTCH_GAP).max(0.0);
-            let rect = |x: f32| Rect {
+            let rect = |x: f32, side: f32| Rect {
                 x,
                 y: body.y,
-                width,
+                width: (side - EAR_PADDING - EAR_NOTCH_GAP).max(0.0),
                 height: body.height,
             };
+            let (left, right) = (sides.left.max(0.0), sides.right.max(0.0));
             EarLayout::Split {
-                left: rect(body.x - side + EAR_PADDING),
-                right: rect(body.x + body.width + EAR_NOTCH_GAP),
+                left: rect(body.x - left + EAR_PADDING, left),
+                right: rect(body.x + body.width + EAR_NOTCH_GAP, right),
             }
         }
         None => {
-            let body = Shape::eared(screen, peek, side).body(window_width);
+            let body = Shape::eared(screen, peek, sides).body(window_width);
             EarLayout::Inline(Rect {
                 x: body.x + CAPSULE_PADDING,
                 y: body.y,
@@ -477,7 +513,7 @@ pub fn ear_layout(screen: &Screen, peek: f32, side: f32, window_width: f32) -> E
 /// Where the ear motion heads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EarsTarget {
-    pub side: f32,
+    pub sides: Sides,
     /// 1 while an item shows, 0 when it goes (its content fades).
     pub alpha: f32,
     /// How far the item's shape is out of a strip (see `Shape::with_item`).
@@ -487,30 +523,30 @@ pub struct EarsTarget {
     pub jump: bool,
 }
 
-/// The ear motion for `wanted` (the side of the item to show, `None` for nothing), given the
-/// side and `out` the ears head for now. With Reduce Motion the ears do not change size while
+/// The ear motion for `wanted` (the sides of the item to show, `None` for nothing), given the
+/// sides and `out` the ears head for now. With Reduce Motion the ears do not change size while
 /// they fade out, and take a new size at once.
 pub fn ears_target(
-    wanted: Option<f32>,
+    wanted: Option<Sides>,
     reduce_motion: bool,
-    side_now: f32,
+    sides_now: Sides,
     out_now: f32,
 ) -> EarsTarget {
     match (wanted, reduce_motion) {
-        (Some(side), jump) => EarsTarget {
-            side,
+        (Some(sides), jump) => EarsTarget {
+            sides,
             alpha: 1.0,
             out: 1.0,
             jump,
         },
         (None, false) => EarsTarget {
-            side: 0.0,
+            sides: Sides::default(),
             alpha: 0.0,
             out: 0.0,
             jump: false,
         },
         (None, true) => EarsTarget {
-            side: side_now,
+            sides: sides_now,
             alpha: 0.0,
             out: out_now,
             jump: true,
@@ -518,18 +554,18 @@ pub fn ears_target(
     }
 }
 
-/// The closed island's pointer zone (window-local) with `peek`, and with an item of `side`
+/// The closed island's pointer zone (window-local) with `peek`, and with an item of `sides`
 /// and `out` (see `EarsTarget`) while one shows. On a strip it reaches from the top edge to
 /// `HOVER_MARGIN` below the strip, so the pointer pressed against the edge is on it.
 pub fn closed_zone(
     screen: &Screen,
     peek: f32,
-    item: Option<(f32, f32)>,
+    item: Option<(Sides, f32)>,
     window_width: f32,
 ) -> Rect {
-    let (side, out) = item.unwrap_or((0.0, 0.0));
+    let (sides, out) = item.unwrap_or_default();
     pointer_zone(
-        &Shape::with_item(screen, peek, side, out),
+        &Shape::with_item(screen, peek, sides, out),
         window_width,
         HOVER_MARGIN,
     )
@@ -570,7 +606,7 @@ pub struct FrameState {
     /// This opening has content (sections or the empty-state text).
     pub has_content: bool,
     /// How much the ears widen the closed shape on each side now (see `ear_side`).
-    pub ears: f32,
+    pub ears: Sides,
     /// How far the item's shape is out of a strip now (see `Shape::with_item`).
     pub ears_out: f32,
     /// The item's opacity now: it fades in and out; with Reduce Motion the ears' shape too.
@@ -615,7 +651,7 @@ pub fn paint(screen: &Screen, window_width: f32, state: FrameState) -> Paint {
         // A shape barely out is the strip's size and would paint black over it.
         state.ears_out > SETTLE_DISTANCE
     } else {
-        state.ears > 0.0
+        state.ears.left > 0.0 || state.ears.right > 0.0
     };
     let ears_shape_alpha = match (state.reduce_motion, grown) {
         (true, _) => ears_alpha,
@@ -715,6 +751,29 @@ pub fn strip_marks(line: Rect, held: usize, left: Option<f32>) -> StripMarks {
         })
         .filter(|bar| bar.width > 0.0);
     StripMarks { held, left }
+}
+
+/// The points of a ring's arc: clockwise from 12 o'clock over `fraction` (0–1; NaN counts as 0)
+/// of the circle of `radius` around `centre`. Empty when nothing is left.
+pub fn ring_arc(centre: (f32, f32), radius: f32, fraction: f32) -> Vec<(f32, f32)> {
+    let fraction = if fraction.is_nan() {
+        0.0
+    } else {
+        fraction.clamp(0.0, 1.0)
+    };
+    let steps = (RING_STEPS * fraction).ceil() as usize;
+    if steps == 0 {
+        return Vec::new();
+    }
+    (0..=steps)
+        .map(|step| {
+            let angle = std::f32::consts::TAU * fraction * step as f32 / steps as f32;
+            (
+                centre.0 + radius * angle.sin(),
+                centre.1 - radius * angle.cos(),
+            )
+        })
+        .collect()
 }
 
 /// One step of an outline.
@@ -937,7 +996,7 @@ mod tests {
         let expanded = Shape::expanded(screen, MAX_EXPANDED_WIDTH, 200.0);
         let shapes = [
             Shape::closed(screen),
-            Shape::eared(screen, 1.0, 0.0),
+            Shape::eared(screen, 1.0, Sides::default()),
             expanded,
         ];
         let mut centres: Vec<f32> = shapes
@@ -1143,7 +1202,7 @@ mod tests {
                 width,
                 FrameState {
                     ears_out: out,
-                    ..ears(state(0.0, 0.0, false), side, alpha)
+                    ..ears(state(0.0, 0.0, false), both(side), alpha)
                 },
             )
         };
@@ -1152,7 +1211,7 @@ mod tests {
         let half = at(0.5, 1.0);
         let (shape, alpha) = half.ears.expect("coming out");
         assert_eq!(alpha, 1.0);
-        let capsule = Shape::eared(&screen, 0.0, side);
+        let capsule = Shape::eared(&screen, 0.0, both(side));
         assert_eq!(shape, Shape::between(Shape::closed(&screen), capsule, 0.5));
         assert_eq!(half.ear_content.map(|(_, opacity)| opacity), Some(0.5));
         let out = at(1.0, 1.0);
@@ -1169,7 +1228,7 @@ mod tests {
             Some(1.0),
             "the strip stays"
         );
-        let zone = closed_zone(&screen, 0.0, Some((side, 1.0)), width);
+        let zone = closed_zone(&screen, 0.0, Some((both(side), 1.0)), width);
         assert_eq!(zone, pointer_zone(&capsule, width, HOVER_MARGIN));
         let gone = closed_zone(&screen, 0.0, None, width);
         assert_eq!(
@@ -1192,7 +1251,7 @@ mod tests {
         );
         let fading = FrameState {
             ears_out: 1.0,
-            ..ears(state(0.0, 0.0, true), side, 0.5)
+            ..ears(state(0.0, 0.0, true), both(side), 0.5)
         };
         let reduced = paint(&screen, width, fading);
         assert_eq!(
@@ -1208,20 +1267,24 @@ mod tests {
             let width = window_frame(&screen).width;
             for out in [0.0, 0.5, 1.0] {
                 assert_eq!(
-                    Shape::with_item(&screen, 0.0, 20.0, out),
-                    Shape::eared(&screen, 0.0, 20.0)
+                    Shape::with_item(&screen, 0.0, both(20.0), out),
+                    Shape::eared(&screen, 0.0, both(20.0))
                 );
             }
             assert_eq!(
                 closed_zone(&screen, 1.0, None, width),
-                pointer_zone(&Shape::eared(&screen, 1.0, 0.0), width, HOVER_MARGIN)
+                pointer_zone(
+                    &Shape::eared(&screen, 1.0, Sides::default()),
+                    width,
+                    HOVER_MARGIN
+                )
             );
             let frame = paint(
                 &screen,
                 width,
                 FrameState {
                     ears_out: 0.0,
-                    ..ears(state(0.0, 0.0, false), 20.0, 1.0)
+                    ..ears(state(0.0, 0.0, false), both(20.0), 1.0)
                 },
             );
             assert!(frame.strip.is_none());
@@ -1730,7 +1793,7 @@ mod tests {
             content_height: 300.0,
             reduce_motion,
             has_content: true,
-            ears: 0.0,
+            ears: Sides::default(),
             ears_out: 0.0,
             ears_alpha: 0.0,
         }
@@ -1851,9 +1914,16 @@ mod tests {
         assert_eq!(half.content.map(|(_, opacity)| opacity), Some(0.5));
     }
 
-    fn ears(state: FrameState, side: f32, alpha: f32) -> FrameState {
+    fn both(side: f32) -> Sides {
+        Sides {
+            left: side,
+            right: side,
+        }
+    }
+
+    fn ears(state: FrameState, sides: Sides, alpha: f32) -> FrameState {
         FrameState {
-            ears: side,
+            ears: sides,
             ears_out: alpha,
             ears_alpha: alpha,
             ..state
@@ -1866,58 +1936,107 @@ mod tests {
     };
 
     #[test]
-    fn ears_on_a_notch_take_the_wider_part_and_stop_at_the_maximum() {
+    fn ears_on_a_notch_are_as_wide_as_their_own_content_and_stop_at_the_maximum() {
         let screen = notched();
         let extra = EAR_PADDING + EAR_NOTCH_GAP;
-        assert_eq!(ear_side(&screen, ICON_ONLY), GLYPH_SIZE + extra);
-        let wide_right = EarContent {
-            left: 30.0,
-            right: 50.0,
-        };
-        assert_eq!(ear_side(&screen, wide_right), 50.0 + extra, "symmetric");
-        let at_most = MAX_EAR_WIDTH - extra;
-        let fits = EarContent {
-            left: at_most,
-            right: 0.0,
-        };
+        let sides = |left: f32, right: f32| ear_side(&screen, EarContent { left, right });
         assert_eq!(
-            ear_side(&screen, fits),
-            MAX_EAR_WIDTH,
-            "exactly the maximum"
+            ear_side(&screen, ICON_ONLY),
+            Sides {
+                left: GLYPH_SIZE + extra,
+                right: 0.0
+            },
+            "nothing on the right: no ear there"
         );
-        let over = EarContent {
-            left: at_most + 1.0,
-            right: 0.0,
+        assert_eq!(
+            sides(30.0, 50.0),
+            Sides {
+                left: 30.0 + extra,
+                right: 50.0 + extra
+            }
+        );
+        assert_eq!(
+            sides(0.0, 50.0),
+            Sides {
+                left: 0.0,
+                right: 50.0 + extra
+            }
+        );
+        let at_most = MAX_EAR_WIDTH - extra;
+        assert_eq!(sides(at_most, 0.0).left, MAX_EAR_WIDTH, "the maximum");
+        assert_eq!(sides(at_most + 1.0, 0.0).left, MAX_EAR_WIDTH, "clamped");
+        assert_eq!(sides(-5.0, -5.0), Sides::default());
+    }
+
+    #[test]
+    fn a_one_sided_item_shifts_the_body_and_keeps_the_notch_edge_on_its_side() {
+        let screen = notched();
+        let width = window_frame(&screen).width;
+        let notch = Shape::closed(&screen).body(width);
+        let sides = ear_side(&screen, ICON_ONLY);
+        let shape = Shape::eared(&screen, 0.0, sides);
+        assert_eq!(shape.shift, -sides.left / 2.0);
+        let body = shape.body(width);
+        assert_eq!(body.width, notch.width + sides.left);
+        assert_eq!(
+            body.x + body.width,
+            notch.x + notch.width,
+            "right edges meet"
+        );
+        assert_eq!(body.x, notch.x - sides.left);
+        let zone = pointer_zone(&shape, width, 0.0);
+        assert_eq!(zone.x, body.x - shape.ear, "the concave corner stays");
+        assert_eq!(zone.x + zone.width, body.x + body.width + shape.ear);
+        let EarLayout::Split { left, right } = ear_layout(&screen, 0.0, sides, width) else {
+            panic!("a notch splits");
         };
-        assert_eq!(ear_side(&screen, over), MAX_EAR_WIDTH, "clamped");
-        let negative = EarContent {
-            left: -5.0,
-            right: -5.0,
-        };
-        assert_eq!(ear_side(&screen, negative), extra);
+        assert_eq!(left.x, body.x + EAR_PADDING);
+        assert_eq!(right.width, 0.0);
+        let half = Shape::between(Shape::closed(&screen), shape, 0.5);
+        assert_eq!(half.shift, shape.shift / 2.0);
+        let frame = paint(&screen, width, ears(state(0.0, 0.0, false), sides, 1.0));
+        assert_eq!(frame.ears.map(|(shape, _)| shape), Some(shape));
+    }
+
+    #[test]
+    fn a_capsule_stays_centred_with_a_wide_item() {
+        let screen = plain();
+        let sides = ear_side(
+            &screen,
+            EarContent {
+                left: 100.0,
+                right: 40.0,
+            },
+        );
+        assert_eq!(sides.left, sides.right);
+        assert_eq!(Shape::eared(&screen, 0.0, sides).shift, 0.0);
     }
 
     #[test]
     fn a_capsule_grows_only_when_the_inline_item_does_not_fit() {
         let screen = plain();
-        assert_eq!(ear_side(&screen, ICON_ONLY), 0.0, "an icon fits inside");
+        assert_eq!(
+            ear_side(&screen, ICON_ONLY),
+            both(0.0),
+            "an icon fits inside"
+        );
         let room = CAPSULE_WIDTH - 2.0 * CAPSULE_PADDING;
         let exactly = EarContent {
             left: room - GLYPH_GAP - METER_WIDTH,
             right: METER_WIDTH,
         };
-        assert_eq!(ear_side(&screen, exactly), 0.0, "exactly fits");
+        assert_eq!(ear_side(&screen, exactly), both(0.0), "exactly fits");
         let one_more = EarContent {
             left: exactly.left + 2.0,
             right: METER_WIDTH,
         };
-        assert_eq!(ear_side(&screen, one_more), 1.0);
+        assert_eq!(ear_side(&screen, one_more), both(1.0));
         let huge = EarContent {
             left: 10_000.0,
             right: 0.0,
         };
         assert_eq!(
-            CAPSULE_WIDTH + 2.0 * ear_side(&screen, huge),
+            CAPSULE_WIDTH + 2.0 * ear_side(&screen, huge).left,
             MAX_CAPSULE_WIDTH
         );
     }
@@ -1949,7 +2068,7 @@ mod tests {
     fn split_ears_sit_beside_the_notch_inside_the_shape() {
         let screen = notched();
         let width = window_frame(&screen).width;
-        let side = 60.0;
+        let side = both(60.0);
         let EarLayout::Split { left, right } = ear_layout(&screen, 0.0, side, width) else {
             panic!("a notch splits");
         };
@@ -1961,7 +2080,7 @@ mod tests {
         assert_eq!(right.x + right.width, shape.x + shape.width - EAR_PADDING);
         assert_eq!(left.width, right.width);
         assert_eq!((left.y, left.height), (0.0, 32.0));
-        let EarLayout::Split { left, .. } = ear_layout(&screen, 0.0, 3.0, width) else {
+        let EarLayout::Split { left, .. } = ear_layout(&screen, 0.0, both(3.0), width) else {
             panic!("a notch splits");
         };
         assert_eq!(
@@ -1974,10 +2093,10 @@ mod tests {
     fn an_inline_item_fills_the_capsule_inside_its_padding() {
         let screen = plain();
         let width = window_frame(&screen).width;
-        let EarLayout::Inline(rect) = ear_layout(&screen, 0.0, 10.0, width) else {
+        let EarLayout::Inline(rect) = ear_layout(&screen, 0.0, both(10.0), width) else {
             panic!("a capsule is inline");
         };
-        let body = Shape::eared(&screen, 0.0, 10.0).body(width);
+        let body = Shape::eared(&screen, 0.0, both(10.0)).body(width);
         assert_eq!(rect.x, body.x + CAPSULE_PADDING);
         assert_eq!(rect.width, CAPSULE_WIDTH + 20.0 - 2.0 * CAPSULE_PADDING);
         assert_eq!((rect.y, rect.height), (body.y, body.height));
@@ -2012,7 +2131,11 @@ mod tests {
     fn a_fading_item_keeps_its_shape_until_the_spring_has_shrunk_it() {
         let screen = notched();
         let width = window_frame(&screen).width;
-        let frame = paint(&screen, width, ears(state(0.0, 0.0, false), 20.0, 0.0));
+        let frame = paint(
+            &screen,
+            width,
+            ears(state(0.0, 0.0, false), both(20.0), 0.0),
+        );
         assert_eq!(frame.ears.map(|(_, alpha)| alpha), Some(1.0), "solid black");
         assert!(frame.ear_content.is_none(), "the content is gone");
     }
@@ -2021,11 +2144,23 @@ mod tests {
     fn the_item_gives_way_while_the_island_opens() {
         let screen = notched();
         let width = window_frame(&screen).width;
-        let half = paint(&screen, width, ears(state(0.5, 1.0, false), 40.0, 1.0));
+        let half = paint(
+            &screen,
+            width,
+            ears(state(0.5, 1.0, false), both(40.0), 1.0),
+        );
         assert_eq!(half.ear_content.map(|(_, opacity)| opacity), Some(0.5));
-        let open = paint(&screen, width, ears(state(1.0, 1.0, false), 40.0, 1.0));
+        let open = paint(
+            &screen,
+            width,
+            ears(state(1.0, 1.0, false), both(40.0), 1.0),
+        );
         assert!(open.ear_content.is_none());
-        let over = paint(&screen, width, ears(state(1.04, 1.0, false), 40.0, 1.0));
+        let over = paint(
+            &screen,
+            width,
+            ears(state(1.04, 1.0, false), both(40.0), 1.0),
+        );
         assert!(
             over.ear_content.is_none(),
             "an overshoot never gives a negative opacity"
@@ -2036,53 +2171,66 @@ mod tests {
     fn reduce_motion_fades_the_ears_shape_with_the_item() {
         let screen = notched();
         let width = window_frame(&screen).width;
-        let half = paint(&screen, width, ears(state(0.0, 0.0, true), 40.0, 0.5));
+        let half = paint(&screen, width, ears(state(0.0, 0.0, true), both(40.0), 0.5));
         assert_eq!(half.ears.map(|(_, alpha)| alpha), Some(0.5));
         assert_eq!(half.ear_content.map(|(_, opacity)| opacity), Some(0.5));
-        let gone = paint(&screen, width, ears(state(0.0, 0.0, true), 40.0, 0.0));
+        let gone = paint(&screen, width, ears(state(0.0, 0.0, true), both(40.0), 0.0));
         assert!(gone.ears.is_none() && gone.ear_content.is_none());
     }
 
     #[test]
     fn ear_motion_springs_normally_and_only_cross_fades_with_reduce_motion() {
+        let (none, forty) = (Sides::default(), both(40.0));
+        let target = |sides, alpha, out, jump| EarsTarget {
+            sides,
+            alpha,
+            out,
+            jump,
+        };
         assert_eq!(
-            ears_target(Some(40.0), false, 0.0, 0.0),
-            EarsTarget {
-                side: 40.0,
-                alpha: 1.0,
-                out: 1.0,
-                jump: false
-            }
+            ears_target(Some(forty), false, none, 0.0),
+            target(forty, 1.0, 1.0, false)
         );
         assert_eq!(
-            ears_target(None, false, 40.0, 1.0),
-            EarsTarget {
-                side: 0.0,
-                alpha: 0.0,
-                out: 0.0,
-                jump: false
-            },
+            ears_target(None, false, forty, 1.0),
+            target(none, 0.0, 0.0, false),
             "springs back into the notch"
         );
         assert_eq!(
-            ears_target(Some(40.0), true, 0.0, 0.0),
-            EarsTarget {
-                side: 40.0,
-                alpha: 1.0,
-                out: 1.0,
-                jump: true
-            }
+            ears_target(Some(forty), true, none, 0.0),
+            target(forty, 1.0, 1.0, true)
         );
         assert_eq!(
-            ears_target(None, true, 40.0, 1.0),
-            EarsTarget {
-                side: 40.0,
-                alpha: 0.0,
-                out: 1.0,
-                jump: true
-            },
+            ears_target(None, true, forty, 1.0),
+            target(forty, 0.0, 1.0, true),
             "keeps its size while it fades out"
         );
+    }
+
+    #[test]
+    fn a_ring_arc_runs_clockwise_from_twelve_over_its_fraction() {
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        let (centre, radius) = ((10.0, 20.0), 5.0);
+        for none in [0.0, -1.0, f32::NAN] {
+            assert!(ring_arc(centre, radius, none).is_empty(), "{none}");
+        }
+        let half = ring_arc(centre, radius, 0.5);
+        assert!(near(half[0], (10.0, 15.0)), "twelve o'clock");
+        assert!(near(*half.last().unwrap(), (10.0, 25.0)), "six o'clock");
+        assert!(
+            half.iter().all(|point| point.0 >= 10.0 - 1e-4),
+            "the right half"
+        );
+        let full = ring_arc(centre, radius, 1.0);
+        assert!(near(full[0], *full.last().unwrap()), "a closed circle");
+        assert_eq!(full, ring_arc(centre, radius, 7.0), "clamped to a circle");
+        for point in &full {
+            let distance = ((point.0 - 10.0).powi(2) + (point.1 - 20.0).powi(2)).sqrt();
+            assert!((distance - radius).abs() < 1e-4);
+        }
+        let tiny = ring_arc(centre, radius, 0.001);
+        assert_eq!(tiny.len(), 2, "a sliver is still a stroke");
     }
 
     #[test]
@@ -2093,6 +2241,7 @@ mod tests {
             height: 6.0,
             bottom_radius: 24.0,
             ear: 12.0,
+            shift: 0.0,
         };
         let steps = outline(&tiny, 100.0);
         let body = tiny.body(100.0);

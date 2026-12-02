@@ -71,7 +71,7 @@ features:
   island:
     name: Island
     description:
-      macos: Opens the clipboard and the mixer from the notch (or a capsule in the menu bar).
+      macos: Opens the clipboard and the mixer from the notch (or a thin strip at the top edge).
       others: "Opens the clipboard and the mixer from the top of the screen (or a capsule in the %{tray})."
   media:
     name: Media controls

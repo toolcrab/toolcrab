@@ -65,7 +65,7 @@ features:
   island:
     name: "Island"
     description:
-      macos: "Öffnet die Zwischenablage und den Mixer aus der Notch (oder aus einer Kapsel in der Menüleiste)."
+      macos: "Öffnet die Zwischenablage und den Mixer aus der Notch (oder aus einem schmalen Streifen am oberen Bildschirmrand)."
       others: "Öffnet die Zwischenablage und den Mixer am oberen Bildschirmrand (oder aus einer Kapsel in der %{tray})."
   media:
     name: "Mediensteuerung"

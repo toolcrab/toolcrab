@@ -19,6 +19,17 @@ pre-release.
   every text model, the small one included. For agents and the CLI, `dictation.action_run` takes
   the language as `to`.
 
+### Changed
+
+- Island: on a Mac with a notch, a notice or an activity widens the island only on the side that
+  has something to show, so it no longer covers the menu-bar icons on the other side.
+- Island: a running timer shows as a ring that empties as the time runs out, instead of digits,
+  and keep awake stays visible beside it. With several activities they all show together, the
+  most important next to the notch.
+- Island: on a Mac screen without a notch the closed island is the thin strip at the top edge, as
+  on Windows and Linux, instead of a capsule that covered the menus and status icons in the menu
+  bar. "Strip thickness" in Settings → Island now applies there too.
+
 ## [0.1.9] - 2026-12-01
 
 ### Changed
