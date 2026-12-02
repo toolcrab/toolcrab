@@ -1,4 +1,4 @@
-//! What the closed island shows: at most one timed notice, else the top compact activity.
+//! What the closed island shows: at most one timed notice, else all compact activities.
 //! Pure; the caller passes the clock.
 //!
 //! Rules:
@@ -8,8 +8,9 @@
 //! - A notice shows until exactly `posted + duration`.
 //! - A notice that comes while the island is open is dropped; opening the island drops the
 //!   notice that shows.
-//! - Activities stay until their feature clears them. The shown one has the highest priority;
-//!   among equals, the one set first. A notice covers the activity; it returns afterwards.
+//! - Activities stay until their feature clears them. All show, the highest priority nearest
+//!   the notch (last); among equals, the one set first is nearest. A notice covers them; they
+//!   return afterwards.
 
 use std::time::Instant;
 
@@ -27,18 +28,20 @@ pub enum Posted {
 }
 
 /// The item the closed island shows.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Item<'a> {
     Notice(&'a Notice),
-    Activity(&'a Activity),
+    /// Left to right, the highest priority last (see `Board::shown_activities`).
+    Activities(Vec<&'a Activity>),
 }
 
 impl Item<'_> {
-    /// Stays the same while one notice kind or one activity shows (for in-place updates).
+    /// Stays the same while one notice kind or the activities show, whatever their number or
+    /// state (for in-place updates).
     pub fn key(&self) -> &'static str {
         match self {
             Item::Notice(notice) => notice.kind,
-            Item::Activity(activity) => activity.id,
+            Item::Activities(_) => "activities",
         }
     }
 }
@@ -117,23 +120,25 @@ impl Board {
             .map(|(notice, _)| notice)
     }
 
-    /// The activity that shows when no notice covers it.
-    pub fn activity(&self) -> Option<&Activity> {
+    /// The activities that show when no notice covers them, from the one furthest from the
+    /// notch to the nearest: ascending priority, and among equals the one set first last.
+    /// Empty when they are hidden.
+    pub fn shown_activities(&self) -> Vec<&Activity> {
         if !self.show_activities {
-            return None;
+            return Vec::new();
         }
-        // `max_by_key` keeps the last of equals; scanning in reverse keeps the first set.
-        self.activities
-            .iter()
-            .rev()
-            .max_by_key(|activity| activity.priority)
+        let mut row: Vec<&Activity> = self.activities.iter().rev().collect();
+        row.sort_by_key(|activity| activity.priority);
+        row
     }
 
     /// What the closed island shows at `now`.
     pub fn current(&self, now: Instant) -> Option<Item<'_>> {
-        self.notice(now)
-            .map(Item::Notice)
-            .or_else(|| self.activity().map(Item::Activity))
+        self.notice(now).map(Item::Notice).or_else(|| {
+            Some(self.shown_activities())
+                .filter(|row| !row.is_empty())
+                .map(Item::Activities)
+        })
     }
 
     /// What the closed island's item shows at `now`: `current`, or on a `strip`, which shows the
@@ -200,6 +205,14 @@ mod tests {
 
     fn key(board: &Board, now: Instant) -> Option<&'static str> {
         board.current(now).map(|item| item.key())
+    }
+
+    /// The ids of the activities shown at `now`, in the order of the row.
+    fn row(board: &Board, now: Instant) -> Vec<&'static str> {
+        match board.current(now) {
+            Some(Item::Activities(row)) => row.iter().map(|activity| activity.id).collect(),
+            _ => Vec::new(),
+        }
     }
 
     #[test]
@@ -331,7 +344,7 @@ mod tests {
         let start = Instant::now();
         let mut board = Board::default();
         board.set_activity(activity("awake.keep", Priority::Normal));
-        assert_eq!(key(&board, start), Some("awake.keep"));
+        assert_eq!(row(&board, start), ["awake.keep"]);
         assert_eq!(board.deadline(), None, "an activity has no timer");
         let copy = notice("copy", Priority::Low);
         let end = start + copy.duration;
@@ -342,30 +355,35 @@ mod tests {
             "even a low notice covers it"
         );
         assert_eq!(key(&board, end - MS), Some("copy"));
-        assert_eq!(key(&board, end), Some("awake.keep"));
+        assert_eq!(row(&board, end), ["awake.keep"]);
     }
 
     #[test]
-    fn the_highest_activity_shows_and_equals_keep_the_first_set() {
+    fn all_activities_show_the_highest_last_and_equals_the_first_set_last() {
         let mut board = Board::default();
         let now = Instant::now();
         board.set_activity(activity("a", Priority::Normal));
         board.set_activity(activity("b", Priority::Normal));
-        assert_eq!(key(&board, now), Some("a"), "first set wins a tie");
+        assert_eq!(row(&board, now), ["b", "a"], "first set nearest the notch");
         board.set_activity(activity("c", Priority::High));
-        assert_eq!(key(&board, now), Some("c"));
         board.set_activity(activity("d", Priority::Low));
-        assert_eq!(key(&board, now), Some("c"));
+        assert_eq!(row(&board, now), ["d", "b", "a", "c"]);
+        assert_eq!(key(&board, now), Some("activities"), "one key for the row");
         board.clear_activity("c");
-        assert_eq!(key(&board, now), Some("a"));
+        assert_eq!(row(&board, now), ["d", "b", "a"]);
         board.set_activity(activity("a", Priority::Normal));
-        assert_eq!(key(&board, now), Some("a"), "replacing keeps the place");
+        assert_eq!(
+            row(&board, now),
+            ["d", "b", "a"],
+            "replacing keeps the place"
+        );
         board.clear_activity("a");
         board.clear_activity("b");
-        assert_eq!(key(&board, now), Some("d"));
-        board.clear_activity("d");
         board.clear_activity("unknown");
+        assert_eq!(row(&board, now), ["d"]);
+        board.clear_activity("d");
         assert_eq!(key(&board, now), None);
+        assert_eq!(board.current(now), None);
     }
 
     #[test]
@@ -374,12 +392,13 @@ mod tests {
         let now = Instant::now();
         board.set_activity(activity("awake.keep", Priority::Normal));
         board.set_show_activities(false);
+        assert!(board.shown_activities().is_empty());
         assert_eq!(key(&board, now), None);
         board.post(notice("copy", Priority::Normal), now, false);
         assert_eq!(key(&board, now), Some("copy"), "notices still show");
         board.dismiss();
         board.set_show_activities(true);
-        assert_eq!(key(&board, now), Some("awake.keep"));
+        assert_eq!(row(&board, now), ["awake.keep"]);
     }
 
     fn timer(id: &'static str, priority: Priority, left: f32) -> Activity {
@@ -407,8 +426,13 @@ mod tests {
         assert_eq!(board.ears(start, true), None, "both live on the strip");
         assert_eq!(
             board.ears(start, false).map(|item| item.key()),
-            Some("timer.running"),
-            "elsewhere the top activity shows"
+            Some("activities"),
+            "elsewhere they show together"
+        );
+        assert_eq!(
+            row(&board, start),
+            ["awake.keep", "timer.running"],
+            "the timer, the higher one, nearest the notch"
         );
         let copy = notice("copy", Priority::Low);
         let end = start + copy.duration;
@@ -464,7 +488,7 @@ mod tests {
         board.post(notice("copy", Priority::Normal), start, false);
         board.set_activity(activity("awake.keep", Priority::Normal));
         board.dismiss();
-        assert_eq!(key(&board, start + MS), Some("awake.keep"));
+        assert_eq!(row(&board, start + MS), ["awake.keep"]);
         assert_eq!(board.deadline(), None);
     }
 }

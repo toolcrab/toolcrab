@@ -59,8 +59,8 @@ Face, when you ask for them; after that nothing leaves the computer.
 - **Tray popover:** a left click on the tray icon opens a quick strip of buttons, one tab per
   feature, and Settings, Quit and "Open in window". Without a tray (a Linux desktop with no
   status icons) the app runs with its main window and its hotkeys.
-- **The island:** a black shape on the notch, a capsule in the menu bar on screens without
-  one, or a thin strip at the top centre on Windows and Linux. It opens like the iPhone's
+- **The island:** a black shape on the notch, a thin strip at the top centre on screens
+  without one (a Mac without a notch, Windows, Linux). It opens like the iPhone's
   Dynamic Island, with its own quick strip, widgets and the tabs you choose. Closed, it shows
   short notices ("Copied", the volume) and activities (keep awake).
 - **Main window:** laid out like System Settings. Tools has Home (your name, read from the

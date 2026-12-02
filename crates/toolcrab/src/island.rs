@@ -458,11 +458,14 @@ mod tests {
                 right,
             };
             assert!(
-                ear_side(&screen(Some((185.0, 32.0))), content) < MAX_EAR_WIDTH,
+                {
+                    let sides = ear_side(&screen(Some((185.0, 32.0))), content);
+                    sides.left.max(sides.right) < MAX_EAR_WIDTH
+                },
                 "{notice:?} is cut on a notch"
             );
             assert!(
-                ear_side(&screen(None), content) < (MAX_CAPSULE_WIDTH - CAPSULE_WIDTH) / 2.0,
+                ear_side(&screen(None), content).left < (MAX_CAPSULE_WIDTH - CAPSULE_WIDTH) / 2.0,
                 "{notice:?} is cut in a capsule"
             );
         }

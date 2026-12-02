@@ -34,9 +34,9 @@ use toolcrab_ui::{
 
 use crate::service::board::{Board, Item};
 use crate::service::geometry::{
-    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, card_edge,
+    EarContent, EarLayout, FrameState, PathStep, Place, Rect, Screen, Shape, Sides, card_edge,
     card_outline, closed_zone, ear_side, ears_target, expanded_width, outline, paint,
-    painted_bounds, pointer_zone, press_place, strip_edge, strip_marks, top_clearance,
+    painted_bounds, pointer_zone, press_place, ring_arc, strip_edge, strip_marks, top_clearance,
     window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
@@ -527,11 +527,20 @@ enum Signal {
 
 /// What the ears show, kept while they fade out after the item went.
 struct EarItem {
+    /// In one row, left to right.
+    glyphs: Vec<EarGlyph>,
+    text: Option<gpui::SharedString>,
+    detail: Option<EarDetail>,
+}
+
+/// One icon of an ear item.
+struct EarGlyph {
     glyph: Glyph,
     /// The glyph is drawn in the danger colour: a dictation records.
     recording: bool,
-    text: Option<gpui::SharedString>,
-    detail: Option<EarDetail>,
+    /// The part still to go (0–1) of an activity that runs out: it shows as a ring, not as its
+    /// icon.
+    left: Option<f32>,
 }
 
 /// A notice's detail with its text looked up.
@@ -618,7 +627,8 @@ pub struct IslandView {
     board: Board,
     /// How much the ears widen the closed shape on each side, how far they are out of a strip,
     /// and their item's opacity.
-    ears_side: Animated,
+    ears_left: Animated,
+    ears_right: Animated,
     ears_out: Animated,
     ears_alpha: Animated,
     ear_item: Option<EarItem>,
@@ -718,7 +728,8 @@ impl IslandView {
             section_focus_pending: false,
             window: window.window_handle(),
             board: Board::default(),
-            ears_side: Animated::at(0.0),
+            ears_left: Animated::at(0.0),
+            ears_right: Animated::at(0.0),
             ears_out: Animated::at(0.0),
             ears_alpha: Animated::at(0.0),
             ear_item: None,
@@ -860,7 +871,9 @@ impl IslandView {
         };
         let wanted = shown.as_ref().map(|item| {
             let measure = |text: &gpui::SharedString| measure_text(text, window);
-            let left = GLYPH_SIZE
+            let glyphs = item.glyphs.len() as f32;
+            let left = glyphs * GLYPH_SIZE
+                + (glyphs - 1.0) * GLYPH_GAP
                 + item
                     .text
                     .as_ref()
@@ -875,27 +888,30 @@ impl IslandView {
         let target = ears_target(
             wanted,
             self.reduce_motion,
-            self.ears_side.target(),
+            self.ears_sides_target(),
             self.ears_out.target(),
         );
         let at = self.now();
         if target.jump {
-            self.ears_side = Animated::at(target.side);
+            self.ears_left = Animated::at(target.sides.left);
+            self.ears_right = Animated::at(target.sides.right);
             self.ears_out = Animated::at(target.out);
         } else {
             let spring = Motion::Spring(Spring {
                 response: EARS_RESPONSE,
                 damping: EARS_DAMPING,
             });
-            self.ears_side.retarget(target.side, spring, at);
+            self.ears_left.retarget(target.sides.left, spring, at);
+            self.ears_right.retarget(target.sides.right, spring, at);
             self.ears_out.retarget(target.out, spring, at);
         }
         self.ears_alpha.retarget(target.alpha, Motion::Fade, at);
         if debug_island() {
             log::info!(
-                "island: {:.3} s ears → side {:.1}, alpha {} ({})",
+                "island: {:.3} s ears → left {:.1}, right {:.1}, alpha {} ({})",
                 self.epoch.elapsed().as_secs_f32(),
-                target.side,
+                target.sides.left,
+                target.sides.right,
                 target.alpha,
                 if target.jump { "at once" } else { "spring" }
             );
@@ -935,9 +951,17 @@ impl IslandView {
         }
     }
 
-    /// The side and `out` the ears head for while an item shows.
-    fn ears_zone_item(&self) -> Option<(f32, f32)> {
-        (self.ears_alpha.target() > 0.0).then(|| (self.ears_side.target(), self.ears_out.target()))
+    /// The sides the ears head for.
+    fn ears_sides_target(&self) -> Sides {
+        Sides {
+            left: self.ears_left.target(),
+            right: self.ears_right.target(),
+        }
+    }
+
+    /// The sides and `out` the ears head for while an item shows.
+    fn ears_zone_item(&self) -> Option<(Sides, f32)> {
+        (self.ears_alpha.target() > 0.0).then(|| (self.ears_sides_target(), self.ears_out.target()))
     }
 
     /// The pointer is on the island's zone.
@@ -1051,6 +1075,7 @@ impl IslandView {
         self.screen = screen;
         self.frame = window_frame(&screen);
         self.place(window, cx);
+        self.refresh_ears(window, cx);
         cx.notify();
     }
 
@@ -1464,7 +1489,8 @@ impl Render for IslandView {
             || !self.peek.settled(now)
             || !self.content_width.settled(now)
             || !self.content_height.settled(now)
-            || !self.ears_side.settled(now)
+            || !self.ears_left.settled(now)
+            || !self.ears_right.settled(now)
             || !self.ears_out.settled(now)
             || !self.ears_alpha.settled(now);
         if animating {
@@ -1495,7 +1521,10 @@ impl Render for IslandView {
                 content_height: self.content_height.value(now),
                 reduce_motion: self.reduce_motion,
                 has_content: self.built,
-                ears: self.ears_side.value(now).max(0.0),
+                ears: Sides {
+                    left: self.ears_left.value(now).max(0.0),
+                    right: self.ears_right.value(now).max(0.0),
+                },
                 ears_out: self.ears_out.value(now),
                 ears_alpha: if self.ear_item.is_some() {
                     self.ears_alpha.value(now)
@@ -1768,18 +1797,31 @@ fn ear_item(item: &Item<'_>) -> EarItem {
     };
     match item {
         Item::Notice(notice) => EarItem {
-            glyph: notice.glyph,
-            recording: false,
+            glyphs: vec![EarGlyph {
+                glyph: notice.glyph,
+                recording: false,
+                left: None,
+            }],
             text: clean(&notice.text),
             detail: notice.detail.as_ref().map(|detail| match detail {
                 Detail::Text(text) => EarDetail::Text(clean(text).unwrap_or_default()),
                 Detail::Meter(level) => EarDetail::Meter(*level),
             }),
         },
-        Item::Activity(activity) => EarItem {
-            glyph: activity.glyph,
-            recording: activity.glyph == Glyph::Dictation,
-            text: activity.text.as_ref().and_then(clean),
+        Item::Activities(row) => EarItem {
+            glyphs: row
+                .iter()
+                .map(|activity| EarGlyph {
+                    glyph: activity.glyph,
+                    recording: activity.glyph == Glyph::Dictation,
+                    left: activity.left,
+                })
+                .collect(),
+            text: row
+                .last()
+                .filter(|activity| activity.left.is_none())
+                .and_then(|activity| activity.text.as_ref())
+                .and_then(clean),
             detail: None,
         },
     }
@@ -1841,7 +1883,43 @@ fn glyph_element(glyph: Glyph, foreground: gpui::Hsla) -> gpui::AnyElement {
     }
 }
 
-/// The icon and text (left part) and the detail or meter (right part) of an ear item; a
+/// A ring of `GLYPH_SIZE` for an activity with `left` (0–1) still to go: a dim full circle and
+/// over it a bright arc from 12 o'clock.
+fn ring_element(left: f32, foreground: gpui::Hsla) -> gpui::AnyElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let centre = bounds.center();
+            let centre = (f32::from(centre.x), f32::from(centre.y));
+            let radius = (GLYPH_SIZE - RING_STROKE) / 2.0;
+            let stroke = |points: Vec<(f32, f32)>, colour: gpui::Hsla, window: &mut Window| {
+                let mut path = gpui::PathBuilder::stroke(px(RING_STROKE));
+                for (index, (x, y)) in points.into_iter().enumerate() {
+                    let at = point(px(x), px(y));
+                    if index == 0 {
+                        path.move_to(at);
+                    } else {
+                        path.line_to(at);
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, colour);
+                }
+            };
+            stroke(
+                ring_arc(centre, radius, 1.0),
+                foreground.opacity(0.25),
+                window,
+            );
+            stroke(ring_arc(centre, radius, left), foreground, window);
+        },
+    )
+    .size(px(GLYPH_SIZE))
+    .flex_none()
+    .into_any_element()
+}
+
+/// The icons and text (left part) and the detail or meter (right part) of an ear item; a
 /// recording's glyph in `danger`.
 fn render_ears(
     item: &EarItem,
@@ -1850,7 +1928,17 @@ fn render_ears(
     danger: gpui::Hsla,
 ) -> gpui::AnyElement {
     let foreground = gpui::white();
-    let icon = glyph_element(item.glyph, if item.recording { danger } else { foreground });
+    let icons: Vec<_> = item
+        .glyphs
+        .iter()
+        .map(|glyph| match glyph.left {
+            Some(left) => ring_element(left, foreground),
+            None => glyph_element(
+                glyph.glyph,
+                if glyph.recording { danger } else { foreground },
+            ),
+        })
+        .collect();
     let text = item.text.clone().map(|text| {
         div()
             .min_w_0()
@@ -1899,12 +1987,12 @@ fn render_ears(
         EarLayout::Split { left, right } => div()
             .absolute()
             .size_full()
-            .child(place(left).child(icon).children(text))
+            .child(place(left).children(icons).children(text))
             .child(place(right).justify_end().children(detail))
             .into_any_element(),
         EarLayout::Inline(rect) => place(rect)
             .justify_center()
-            .child(icon)
+            .children(icons)
             .children(text)
             .children(detail)
             .into_any_element(),
@@ -1926,12 +2014,14 @@ mod tests {
             left: None,
         };
         let recording = activity(Glyph::Dictation);
-        assert!(ear_item(&Item::Activity(&recording)).recording);
+        let recording_of =
+            |activity| ear_item(&Item::Activities(vec![activity])).glyphs[0].recording;
+        assert!(recording_of(&recording));
         let awake = activity(Glyph::Coffee);
-        assert!(!ear_item(&Item::Activity(&awake)).recording);
+        assert!(!recording_of(&awake));
         let copied = Notice::new("dictation.done", Glyph::Dictation, "Copied");
         assert!(
-            !ear_item(&Item::Notice(&copied)).recording,
+            !ear_item(&Item::Notice(&copied)).glyphs[0].recording,
             "what became of a dictation is no recording"
         );
         let danger = gpui::red();
@@ -2315,7 +2405,11 @@ mod tests {
         let local = (x as f32 - frame.x, y as f32 - frame.y);
         let zones = [
             pointer_zone(&Shape::closed(&screen), frame.width, HOVER_MARGIN),
-            pointer_zone(&Shape::eared(&screen, 1.0, 0.0), frame.width, HOVER_MARGIN),
+            pointer_zone(
+                &Shape::eared(&screen, 1.0, Sides::default()),
+                frame.width,
+                HOVER_MARGIN,
+            ),
             pointer_zone(
                 &Shape::expanded(&screen, frame.width, frame.height),
                 frame.width,

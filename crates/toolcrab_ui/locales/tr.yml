@@ -65,7 +65,7 @@ features:
   island:
     name: "Ada"
     description:
-      macos: "Panoyu ve mikseri çentikten (veya menü çubuğundaki bir kapsülden) açar."
+      macos: "Panoyu ve mikseri çentikten (veya ekranın üst kenarındaki ince bir şeritten) açar."
       others: "Panoyu ve mikseri ekranın üst kenarından (veya %{tray} alanındaki bir kapsülden) açar."
   media:
     name: "Medya denetimleri"

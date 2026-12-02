@@ -71,7 +71,7 @@ features:
   island:
     name: "Isla"
     description:
-      macos: "Abre el portapapeles y el mezclador desde la muesca (o una cápsula en la barra de menús)."
+      macos: "Abre el portapapeles y el mezclador desde la muesca (o una franja delgada en el borde superior de la pantalla)."
       others: "Abre el portapapeles y el mezclador desde la parte superior de la pantalla (o una cápsula en la %{tray})."
   media:
     name: "Controles multimedia"

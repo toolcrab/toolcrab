@@ -950,7 +950,8 @@ pub struct TopOfScreen {
     /// the middle of the work area's span, which a dock at a side moves. `None`: the screen's.
     pub centre_x: Option<f64>,
     /// The island's closed place lies over what other programs draw there (a desktop panel's
-    /// clock, windows), so a closed shape would hide it; false over the system's own menu bar.
+    /// clock, windows, the menu and status icons of a Mac screen without a notch), so a closed
+    /// shape would hide it; false over a notch.
     pub over_foreign_content: bool,
 }
 

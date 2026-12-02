@@ -46,12 +46,13 @@ pub(crate) fn top_of_screen() -> Option<TopOfScreen> {
             height: notch_height,
         }
     });
+    let notch = notch.filter(|notch| notch.width > 0.0);
     Some(TopOfScreen {
         screen: to_top_left(frame, primary_height(mtm)),
         menu_bar_height: menu_bar_height.max(0.0),
-        notch: notch.filter(|notch| notch.width > 0.0),
+        notch,
         centre_x: None,
-        over_foreign_content: false,
+        over_foreign_content: notch.is_none(),
     })
 }
 

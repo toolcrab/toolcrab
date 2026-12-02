@@ -71,7 +71,7 @@ features:
   island:
     name: "Îlot"
     description:
-      macos: "Ouvre le presse-papiers et le mélangeur depuis l’encoche (ou une capsule dans la barre des menus)."
+      macos: "Ouvre le presse-papiers et le mélangeur depuis l’encoche (ou une fine bande en haut de l’écran)."
       others: "Ouvre le presse-papiers et le mélangeur depuis le haut de l’écran (ou une capsule dans la %{tray})."
   media:
     name: "Commandes multimédias"
