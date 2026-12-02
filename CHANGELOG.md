@@ -21,9 +21,9 @@ pre-release.
 - Agents tab: a connected agent's card shows "Try asking" with example requests (what Toolcrab
   can do, your shortcuts, a timer). A click copies one to paste into the agent. The header opens
   and closes the block on every card at once (`[agent_hub] try_asking`). Claude Code's card also
-  names `/toolcrab:tour`.
+  names `/mcp__toolcrab__tour`.
 - The MCP server offers two prompts, `tour` and `shortcuts`; Claude Code lists them as
-  `/toolcrab:tour` and `/toolcrab:shortcuts`.
+  `/mcp__toolcrab__tour` and `/mcp__toolcrab__shortcuts`.
 
 ### Changed
 

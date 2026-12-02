@@ -13,6 +13,8 @@ use crate::settings_window::agent_rows::{self, Action, AgentState};
 
 /// Calls a card lists at most.
 pub(crate) const CALLS: usize = 3;
+/// The slash command Claude Code gives the MCP prompt `tour`.
+pub(crate) const TOUR_COMMAND: &str = "/mcp__toolcrab__tour";
 
 /// A text line of the tab, and a smaller one (status, notes, calls).
 const LINE: f32 = 18.0;
@@ -177,8 +179,7 @@ fn card(entry: Entry, id: AgentId, inputs: &Inputs, usage: Option<Usage>) -> Car
         calls,
         usage,
         examples: examples.into_iter().flatten().collect(),
-        tour: (id == AgentId::ClaudeCode)
-            .then(|| t!("agent_hub.try.tour", command = "/toolcrab:tour")),
+        tour: (id == AgentId::ClaudeCode).then(|| t!("agent_hub.try.tour", command = TOUR_COMMAND)),
         try_open: inputs.try_open,
     }
 }
@@ -235,16 +236,15 @@ impl Entry {
 }
 
 impl Card {
-    /// The "Try asking" block: its title, open also the examples, and in the popover and window
-    /// the tour line too.
-    fn tries(&self, compact: bool) -> f32 {
+    /// The "Try asking" block: its title, open also the examples and the tour line.
+    fn tries(&self) -> f32 {
         if self.examples.is_empty() {
             return 0.0;
         }
         if !self.try_open {
             return 2.0 * TRY_GAP + SMALL_LINE;
         }
-        let tour = usize::from(!compact && self.tour.is_some());
+        let tour = usize::from(self.tour.is_some());
         2.0 * TRY_GAP + SMALL_LINE * (1 + self.examples.len() + tour) as f32
     }
 
@@ -252,7 +252,7 @@ impl Card {
     /// the calls.
     fn height(&self, compact: bool) -> f32 {
         let usage = self.usage.as_ref().map_or(0.0, Usage::height);
-        let tries = self.tries(compact);
+        let tries = self.tries();
         if compact {
             return self.entry.height(true) + usage + tries;
         }
@@ -815,7 +815,7 @@ mod tests {
         );
         assert_eq!(
             claude.tour.as_deref(),
-            Some("In Claude Code, type /toolcrab:tour for a guided tour.")
+            Some("In Claude Code, type /mcp__toolcrab__tour for a guided tour.")
         );
         assert_eq!(codex.tour, None);
         assert_eq!(with(false, true, true).cards[0].examples.len(), 2);
@@ -823,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn the_try_block_is_its_title_alone_when_closed_and_the_tour_is_not_in_the_island() {
+    fn the_try_block_is_its_title_alone_when_closed_and_the_tour_shows_in_the_island_too() {
         let all = agents(&[(AgentId::ClaudeCode, Some(Status::Connected))]);
         let open = |try_open| {
             page(
@@ -851,8 +851,8 @@ mod tests {
         );
         assert_eq!(
             open.cards[0].height(true) - closed.cards[0].height(true),
-            SMALL_LINE * 3.0,
-            "the island: no tour line"
+            SMALL_LINE * 4.0,
+            "the island: the tour line too"
         );
         let mut none = closed.cards[0].clone();
         none.examples.clear();

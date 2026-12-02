@@ -232,7 +232,7 @@ impl AgentHubView {
     }
 
     /// "Try asking": a header that opens and closes the block on every card, and when open
-    /// requests a click copies (the island shows no tour line).
+    /// example requests and the tour line, each copied by a click.
     fn try_block(&self, card: &Card, cx: &App) -> AnyElement {
         if card.examples.is_empty() {
             return div().into_any_element();
@@ -264,10 +264,11 @@ impl AgentHubView {
                 .xsmall(),
             )
             .child(t!("agent_hub.try.title"));
-        let examples = card.examples.iter().enumerate().map(|(n, text)| {
-            let copied = text.clone();
+        let row = |suffix: String, shown: String, copied: String| {
             line()
-                .id(SharedString::from(format!("agent-hub-try-{index}-{n}")))
+                .id(SharedString::from(format!(
+                    "agent-hub-try-{index}-{suffix}"
+                )))
                 .gap_1()
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
@@ -284,19 +285,24 @@ impl AgentHubView {
                         .text_color(muted)
                         .flex_none(),
                 )
-                .child(div().truncate().child(text.clone()))
-        });
+                .child(div().truncate().child(shown))
+        };
+        let examples = card
+            .examples
+            .iter()
+            .enumerate()
+            .map(|(n, text)| row(n.to_string(), text.clone(), text.clone()));
         v_flex()
             .w_full()
             .pt(px(4.0))
             .pb(px(4.0))
             .child(header)
             .when(open, |this| this.children(examples))
-            .when(open && !self.compact, |this| {
+            .when(open, |this| {
                 this.children(
                     card.tour
                         .clone()
-                        .map(|text| line().pl_4().child(div().truncate().child(text))),
+                        .map(|text| row("tour".into(), text, page::TOUR_COMMAND.into())),
                 )
             })
             .into_any_element()
