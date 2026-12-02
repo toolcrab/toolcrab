@@ -785,6 +785,12 @@ agent_hub:
     on: "Peut lire l’historique du presse-papiers"
     off: "Ne peut pas lire l’historique du presse-papiers"
   no_calls: "Aucun appel pour l’instant"
+  try:
+    title: "Essayez de demander"
+    capabilities: "Que peux-tu faire avec Toolcrab?"
+    shortcuts: "Montre-moi mes raccourcis Toolcrab et aide-moi à changer celui de la dictée."
+    timer: "Mets une minuterie de 25 minutes dans Toolcrab."
+    tour: "Dans Claude Code, tapez %{command} pour une visite guidée."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "Un agent attend votre réponse."

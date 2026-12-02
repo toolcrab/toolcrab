@@ -785,6 +785,12 @@ agent_hub:
     on: "Pode ler o histórico da área de transferência"
     off: "Não pode ler o histórico da área de transferência"
   no_calls: "Nenhuma chamada ainda"
+  try:
+    title: "Experimente perguntar"
+    capabilities: "O que você consegue fazer com o Toolcrab?"
+    shortcuts: "Mostre meus atalhos do Toolcrab e me ajude a mudar o do ditado."
+    timer: "Defina um timer de 25 minutos no Toolcrab."
+    tour: "No Claude Code, digite %{command} para um tour guiado."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "Um agente está esperando sua resposta."

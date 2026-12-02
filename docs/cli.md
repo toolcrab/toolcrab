@@ -326,8 +326,8 @@ with the agent's text, this system's details and the last log lines.
 ### Protocol
 
 - **Versions.** Chosen per request: the `initialize` handshake (2024-11-05 to 2025-11-25) or
-  the stateless 2026-07-28 revision (`server/discover`, then `tools/list` and `tools/call`
-  with the protocol version in each request's `_meta`).
+  the stateless 2026-07-28 revision (`server/discover`, then `tools/list`, `tools/call`,
+  `prompts/list` and `prompts/get` with the protocol version in each request's `_meta`).
 - **Discovery.** `initialize` and `server/discover` return short `instructions`: what Toolcrab
   is, what it can do with the modules that are on and how to start (all in the first 512
   characters), then the modules that are on and what agents cannot do by default.

@@ -785,6 +785,12 @@ agent_hub:
     on: "Può leggere la cronologia degli appunti"
     off: "Non può leggere la cronologia degli appunti"
   no_calls: "Ancora nessuna chiamata"
+  try:
+    title: "Prova a chiedere"
+    capabilities: "Cosa puoi fare con Toolcrab?"
+    shortcuts: "Mostrami le mie scorciatoie di Toolcrab e aiutami a cambiare quella della dettatura."
+    timer: "Imposta un timer di 25 minuti in Toolcrab."
+    tour: "In Claude Code, digita %{command} per un tour guidato."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "Un agente attende la tua risposta."

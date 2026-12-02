@@ -356,7 +356,8 @@ burst kept). No event carries content. An agent without `clipboard_reads` gets n
   Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 - **MCP** (`mcp.rs`) speaks JSON-RPC 2.0 over stdio. It answers the `initialize` handshake
   (2024-11-05 to 2025-11-25) and the stateless 2026-07-28 revision, chosen per request by
-  `params._meta`. It builds the tool list from `all_features()` without the app, so an agent
+  `params._meta`. It also serves two ready-made prompts (`prompts/list`, `prompts/get`: `tour`,
+  `shortcuts`). It builds the tool list from `all_features()` without the app, so an agent
   not yet allowed still sees the tools; calls go through the socket.
   - `Mode::Compact` (default): `list_commands`, `run_readonly` (only `ReadOnly` commands),
     `run_change` (all but `Destructive`), `run_action` (any). The run tools differ only in what

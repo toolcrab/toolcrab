@@ -786,6 +786,13 @@ agent_hub:
     on: "May read the clipboard history"
     off: "May not read the clipboard history"
   no_calls: "No calls yet"
+  # Under a connected agent: example requests a click copies; the tour line is Claude Code's.
+  try:
+    title: "Try asking"
+    capabilities: "What can you do with Toolcrab?"
+    shortcuts: "Show my Toolcrab shortcuts and help me change the dictation one."
+    timer: "Set a 25-minute timer in Toolcrab."
+    tour: "In Claude Code, type %{command} for a guided tour."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "An agent is waiting for your answer."

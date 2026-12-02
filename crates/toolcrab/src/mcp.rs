@@ -8,7 +8,7 @@
 //! Choices:
 //! - Two protocol eras, chosen per request: one whose `params._meta` names
 //!   `io.modelcontextprotocol/protocolVersion` is served statelessly as MCP 2026-07-28
-//!   (`server/discover`, `tools/list`, `tools/call`); every other one as the `initialize`
+//!   (`server/discover`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`); every other one as the `initialize`
 //!   handshake era ([`SUPPORTED_VERSIONS`]), which is unchanged.
 //! - Legacy requests are served before `initialize` too (lenient: some clients probe
 //!   `tools/list`), as for the newest legacy protocol version.
@@ -472,6 +472,11 @@ pub fn respond(line: &str, session: &mut Session, backend: &dyn Backend) -> Opti
             id,
             json!({ "tools": listed_tools(session, session.version) }),
         ),
+        "prompts/list" => success(id, list_prompts()),
+        "prompts/get" => match get_prompt(&params, session.mode) {
+            Ok(prompt) => success(id, prompt),
+            Err(message) => error(id, INVALID_PARAMS, message),
+        },
         "tools/call" => match logged_call(&params, session.specs, session.mode, backend) {
             Ok(mut result) => {
                 if let Some(fields) = result.as_object_mut()
@@ -526,7 +531,7 @@ fn respond_modern(
     let mut result = match method {
         "server/discover" => json!({
             "supportedVersions": [MODERN_VERSION],
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "prompts": {} },
             "instructions": session.instructions,
             "ttlMs": CACHE_TTL_MS,
             "cacheScope": "private",
@@ -543,6 +548,11 @@ fn respond_modern(
             "ttlMs": CACHE_TTL_MS,
             "cacheScope": "private",
         }),
+        "prompts/list" => list_prompts(),
+        "prompts/get" => match get_prompt(params, session.mode) {
+            Ok(prompt) => prompt,
+            Err(message) => return error(id, INVALID_PARAMS, message),
+        },
         "tools/call" => match logged_call(params, session.specs, session.mode, backend) {
             Ok(result) => result,
             Err(message) => return error(id, INVALID_PARAMS, message),
@@ -552,6 +562,67 @@ fn respond_modern(
     result["resultType"] = json!("complete");
     result["_meta"][SERVER_INFO_KEY] = server_info();
     success(id, result)
+}
+
+/// The ready-made requests of `prompts/list`: name, title, description and the text `prompts/get`
+/// sends as a user message; `{discover}` and `{settings}` in a text are the calls that list the commands and the settings in the session's mode.
+const PROMPTS: [(&str, &str, &str, &str); 2] = [
+    (
+        "tour",
+        "What Toolcrab can do",
+        "A short tour of what Toolcrab can do on this computer, with example requests to try.",
+        "Show me what you can do with Toolcrab on this computer. First find out which modules \
+         are on and which tools you have: use the instructions you already got and {discover}. \
+         Then give a short overview grouped by module, one line each, only for the modules that \
+         are on. Then suggest 5 example requests I could type next: at least one that changes a \
+         setting (for example the dictation shortcut) and one that does something visible at \
+         once (for example a timer). Answer in my language. During this tour change nothing and \
+         read no clipboard content.",
+    ),
+    (
+        "shortcuts",
+        "Show and change Toolcrab's shortcuts",
+        "List Toolcrab's keyboard shortcuts and change one after asking which keys to use.",
+        "List Toolcrab's current keyboard shortcuts, the hotkey settings ({settings}), and say \
+         what each one does. Then ask me which shortcut I want to change and to which keys, and \
+         change it only after I answer. If Toolcrab refuses a key combination or it is already \
+         taken, tell me and ask for another one.",
+    ),
+];
+
+fn list_prompts() -> Value {
+    let prompts: Vec<Value> = PROMPTS
+        .iter()
+        .map(|(name, title, description, _)| {
+            json!({ "name": name, "title": title, "description": description })
+        })
+        .collect();
+    json!({ "prompts": prompts })
+}
+
+/// The `prompts/get` result for `params.name`; an unknown or missing name is an error message.
+fn get_prompt(params: &Value, mode: Mode) -> Result<Value, String> {
+    let name = params["name"]
+        .as_str()
+        .ok_or("`name` must be the name of a prompt")?;
+    let (_, _, description, text) = PROMPTS
+        .iter()
+        .find(|prompt| prompt.0 == name)
+        .ok_or_else(|| format!("unknown prompt `{name}`"))?;
+    let (discover, settings) = match mode {
+        Mode::Compact => (
+            "list_commands, or run_readonly with toolcrab.capabilities",
+            "run_readonly with settings.list",
+        ),
+        Mode::Full => ("toolcrab_capabilities", "settings_list"),
+    };
+    Ok(json!({
+        "description": description,
+        "messages": [{
+            "role": "user",
+            "content": { "type": "text", "text": text.replace("{discover}", discover).replace("{settings}", settings) },
+        }],
+    }))
 }
 
 /// The tools of the session's mode, shaped for protocol `version`.
@@ -585,7 +656,7 @@ fn initialize(params: &Value, session: &mut Session) -> Value {
     log::info!("{}", client_line(&params["clientInfo"], session.version));
     json!({
         "protocolVersion": session.version,
-        "capabilities": { "tools": {} },
+        "capabilities": { "tools": {}, "prompts": {} },
         "serverInfo": server_info(),
         "instructions": session.instructions,
     })
@@ -1378,7 +1449,7 @@ mod tests {
     }
 
     #[test]
-    fn initialize_reports_tools_capability_and_server_info() {
+    fn initialize_reports_tools_and_prompts_capabilities_and_server_info() {
         let response = ask(
             request(
                 json!(7),
@@ -1394,12 +1465,77 @@ mod tests {
                 "id": 7,
                 "result": {
                     "protocolVersion": "2025-06-18",
-                    "capabilities": { "tools": {} },
+                    "capabilities": { "tools": {}, "prompts": {} },
                     "serverInfo": { "name": "toolcrab", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": "Test instructions.",
                 },
             })
         );
+    }
+
+    fn prompt_text(mode: Mode, name: &str) -> Value {
+        let specs = specs();
+        let mut session = Session::new(&specs, mode, String::new());
+        let message = request(json!(1), "prompts/get", json!({ "name": name }));
+        let response = respond(&message.to_string(), &mut session, &FakeBackend::default());
+        response.unwrap()["result"].clone()
+    }
+
+    #[test]
+    fn prompts_list_offers_tour_and_shortcuts() {
+        let response = ask(
+            request(json!(1), "prompts/list", json!({ "cursor": "x" })),
+            &FakeBackend::default(),
+        );
+        let result = response.unwrap()["result"].clone();
+        let prompts = result["prompts"].as_array().unwrap();
+        let names: Vec<_> = prompts.iter().map(|prompt| &prompt["name"]).collect();
+        assert_eq!(names, ["tour", "shortcuts"]);
+        for prompt in prompts {
+            for key in ["title", "description"] {
+                assert!(!prompt[key].as_str().unwrap().is_empty(), "{prompt}");
+            }
+        }
+    }
+
+    #[test]
+    fn prompts_get_returns_one_user_text_message() {
+        for (name, tools) in [
+            ("tour", ["toolcrab_capabilities", "list_commands"]),
+            (
+                "shortcuts",
+                ["settings_list", "run_readonly with settings.list"],
+            ),
+        ] {
+            for (mode, tool) in [(Mode::Full, tools[0]), (Mode::Compact, tools[1])] {
+                let result = prompt_text(mode, name);
+                let messages = result["messages"].as_array().unwrap();
+                assert_eq!(messages.len(), 1);
+                assert_eq!(messages[0]["role"], "user");
+                assert_eq!(messages[0]["content"]["type"], "text");
+                let text = messages[0]["content"]["text"].as_str().unwrap();
+                assert!(text.contains(tool), "{name} {mode:?}: {text}");
+                assert!(!text.contains('{'), "{text}");
+                assert!(!result["description"].as_str().unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_missing_prompt_is_invalid_params() {
+        let ask_for = |params: Value| {
+            ask(
+                request(json!(3), "prompts/get", params),
+                &FakeBackend::default(),
+            )
+        };
+        let unknown = ask_for(json!({ "name": "nope" }));
+        assert_eq!(
+            unknown.clone().unwrap()["error"]["message"],
+            "unknown prompt `nope`"
+        );
+        assert_eq!(error_of(unknown), (json!(3), INVALID_PARAMS));
+        assert_eq!(error_of(ask_for(json!({}))), (json!(3), INVALID_PARAMS));
     }
 
     #[test]
@@ -3510,7 +3646,7 @@ mod tests {
         json!({
             "resultType": "complete",
             "supportedVersions": ["2026-07-28"],
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "prompts": {} },
             "instructions": "Test instructions.",
             "ttlMs": 300000,
             "cacheScope": "private",
@@ -3529,6 +3665,13 @@ mod tests {
         assert_eq!(
             answer(modern(json!(1), "server/discover", json!({}))),
             success(json!(1), discover_result())
+        );
+        let prompts = answer(modern(json!(8), "prompts/list", json!({})));
+        assert_eq!(prompts["result"]["resultType"], "complete");
+        assert_eq!(prompts["result"]["prompts"], list_prompts()["prompts"]);
+        assert_eq!(
+            answer(modern(json!(9), "resources/list", json!({})))["error"]["code"],
+            METHOD_NOT_FOUND
         );
         assert_eq!(
             answer(modern(json!(2), "tools/list", json!({}))),

@@ -774,6 +774,12 @@ agent_hub:
     on: "Darf den Zwischenablageverlauf lesen"
     off: "Darf den Zwischenablageverlauf nicht lesen"
   no_calls: "Noch keine Aufrufe"
+  try:
+    title: "Frag doch mal"
+    capabilities: "Was kannst du mit Toolcrab alles machen?"
+    shortcuts: "Zeig mir meine Toolcrab-Tastenkürzel und hilf mir, das fürs Diktieren zu ändern."
+    timer: "Stell in Toolcrab einen Timer auf 25 Minuten."
+    tour: "Gib in Claude Code %{command} ein für eine kurze Tour."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "Ein Agent wartet auf deine Antwort."

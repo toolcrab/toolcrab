@@ -13,16 +13,20 @@ use crate::settings_window::agent_rows::{self, Action, AgentState};
 
 /// Calls a card lists at most.
 pub(crate) const CALLS: usize = 3;
+/// The slash command Claude Code gives the MCP prompt `tour`.
+pub(crate) const TOUR_COMMAND: &str = "/mcp__toolcrab__tour";
 
 /// A text line of the tab, and a smaller one (status, notes, calls).
 const LINE: f32 = 18.0;
-const SMALL_LINE: f32 = 16.0;
+pub(super) const SMALL_LINE: f32 = 16.0;
 /// Lines the intro takes at the popover's width.
 const INTRO_LINES: f32 = 3.0;
 /// "An agent is waiting" over its Answer button.
 const WAITING: f32 = LINE + 4.0 + tokens::ROW_HEIGHT;
 /// Padding inside a card.
 const CARD_PADDING: f32 = 8.0;
+/// Space above a card's "Try asking" block.
+const TRY_GAP: f32 = 4.0;
 
 /// One agent as a row or a card's head.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +61,12 @@ pub(crate) struct Card {
     pub calls: Vec<String>,
     /// Claude Code's usage and sessions block (`usage::usage`); no other agent has one.
     pub usage: Option<Usage>,
+    /// Requests to try with this agent, each copied by a click; empty when none fits.
+    pub examples: Vec<String>,
+    /// Claude Code's hint to its guided tour; no other agent has one.
+    pub tour: Option<String>,
+    /// The block shows its examples and tour line, not only its title.
+    pub try_open: bool,
 }
 
 /// The tab's content.
@@ -91,6 +101,11 @@ pub(crate) struct Inputs<'a> {
     pub usage: Option<Usage>,
     /// Whether Connect and Update of Claude Code also act on the bridge (`usage::with_connect`).
     pub bridge_with_connect: bool,
+    /// Whether the Dictation and Timer modules are on: an example about one needs it.
+    pub dictation: bool,
+    pub timer: bool,
+    /// The "Try asking" block is open (`[agent_hub] try_asking`), one state for every card.
+    pub try_open: bool,
 }
 
 /// Connected for the tab: registered, also with an old path (its row offers Update).
@@ -140,16 +155,18 @@ pub(crate) fn entry(index: usize, state: &AgentState, os: Os, cli: &str) -> Entr
     }
 }
 
-/// The card of connected `entry` with its stored `permission` and newest `calls`.
-fn card(
-    entry: Entry,
-    permission: AgentPermission,
-    mut calls: Vec<String>,
-    usage: Option<Usage>,
-) -> Card {
+/// The card of connected `entry` (agent `id`) with its stored permission, newest calls and
+/// the requests to try.
+fn card(entry: Entry, id: AgentId, inputs: &Inputs, usage: Option<Usage>) -> Card {
+    let mut calls = (inputs.calls)(id);
     calls.truncate(CALLS);
-    let reads =
-        agent_rows::permission_row(permission, false, false).and_then(|row| row.clipboard_reads);
+    let reads = agent_rows::permission_row((inputs.permission)(id), false, false)
+        .and_then(|row| row.clipboard_reads);
+    let examples = [
+        Some(t!("agent_hub.try.capabilities")),
+        inputs.dictation.then(|| t!("agent_hub.try.shortcuts")),
+        inputs.timer.then(|| t!("agent_hub.try.timer")),
+    ];
     Card {
         entry,
         clipboard_reads: reads.map(|on| {
@@ -161,6 +178,9 @@ fn card(
         }),
         calls,
         usage,
+        examples: examples.into_iter().flatten().collect(),
+        tour: (id == AgentId::ClaudeCode).then(|| t!("agent_hub.try.tour", command = TOUR_COMMAND)),
+        try_open: inputs.try_open,
     }
 }
 
@@ -192,8 +212,8 @@ pub(crate) fn page(agents: &[AgentState], inputs: &Inputs) -> Page {
             let usage = inputs.usage.clone().filter(|_| id == AgentId::ClaudeCode);
             page.cards.push(card(
                 entry,
-                (inputs.permission)(id),
-                (inputs.calls)(id),
+                id,
+                inputs,
                 usage.map(|usage| usage.with_row(row, inputs.bridge_with_connect, row_failed)),
             ));
         } else if page.intro {
@@ -216,14 +236,28 @@ impl Entry {
 }
 
 impl Card {
-    /// In the island a card is its head and Claude Code's usage block, without the calls.
+    /// The "Try asking" block: its title, open also the examples and the tour line.
+    fn tries(&self) -> f32 {
+        if self.examples.is_empty() {
+            return 0.0;
+        }
+        if !self.try_open {
+            return 2.0 * TRY_GAP + SMALL_LINE;
+        }
+        let tour = usize::from(self.tour.is_some());
+        2.0 * TRY_GAP + SMALL_LINE * (1 + self.examples.len() + tour) as f32
+    }
+
+    /// In the island a card is its head, Claude Code's usage block and the examples, without
+    /// the calls.
     fn height(&self, compact: bool) -> f32 {
         let usage = self.usage.as_ref().map_or(0.0, Usage::height);
+        let tries = self.tries();
         if compact {
-            return self.entry.height(true) + usage;
+            return self.entry.height(true) + usage + tries;
         }
         let lines = usize::from(self.clipboard_reads.is_some()) + self.calls.len().max(1);
-        2.0 * CARD_PADDING + self.entry.height(false) + SMALL_LINE * lines as f32 + usage
+        2.0 * CARD_PADDING + self.entry.height(false) + SMALL_LINE * lines as f32 + usage + tries
     }
 }
 
@@ -299,6 +333,9 @@ mod tests {
                 calls: &|_| Vec::new(),
                 usage: None,
                 bridge_with_connect: true,
+                dictation: true,
+                timer: true,
+                try_open: true,
             },
         )
     }
@@ -566,6 +603,9 @@ mod tests {
                 },
                 usage: None,
                 bridge_with_connect: true,
+                dictation: true,
+                timer: true,
+                try_open: true,
             },
         );
         assert!(page.waiting);
@@ -657,6 +697,9 @@ mod tests {
                 calls: &|_| Vec::new(),
                 usage: Some(usage.clone()),
                 bridge_with_connect: true,
+                dictation: true,
+                timer: true,
+                try_open: true,
             },
         );
         assert_eq!(with.cards[0].usage.as_ref(), Some(&usage));
@@ -702,6 +745,9 @@ mod tests {
                     calls: &|_| Vec::new(),
                     usage: Some(usage),
                     bridge_with_connect: with_connect,
+                    dictation: true,
+                    timer: true,
+                    try_open: true,
                 },
             );
             let card = &page.cards[0];
@@ -729,6 +775,90 @@ mod tests {
         assert!(
             !by_row(Status::Stale, true, true, true).1,
             "the row's Update failed: both stay"
+        );
+    }
+
+    #[test]
+    fn a_card_offers_examples_by_module_and_the_tour_only_on_claude_code() {
+        let all = agents(&[
+            (AgentId::ClaudeCode, Some(Status::Connected)),
+            (AgentId::Codex, Some(Status::Connected)),
+        ]);
+        let with = |dictation, timer, try_open| {
+            page(
+                &all,
+                &Inputs {
+                    os: Os::Mac,
+                    cli: CLI,
+                    waiting: false,
+                    permission: &|_| AgentPermission::default(),
+                    calls: &|_| Vec::new(),
+                    usage: None,
+                    bridge_with_connect: true,
+                    dictation,
+                    timer,
+                    try_open,
+                },
+            )
+        };
+        let page = with(true, true, true);
+        let [claude, codex] = &page.cards[..] else {
+            panic!("two cards");
+        };
+        assert_eq!(
+            claude.examples,
+            [
+                "What can you do with Toolcrab?",
+                "Show my Toolcrab shortcuts and help me change the dictation one.",
+                "Set a 25-minute timer in Toolcrab.",
+            ]
+        );
+        assert_eq!(
+            claude.tour.as_deref(),
+            Some("In Claude Code, type /mcp__toolcrab__tour for a guided tour.")
+        );
+        assert_eq!(codex.tour, None);
+        assert_eq!(with(false, true, true).cards[0].examples.len(), 2);
+        assert_eq!(with(false, false, true).cards[0].examples.len(), 1);
+    }
+
+    #[test]
+    fn the_try_block_is_its_title_alone_when_closed_and_the_tour_shows_in_the_island_too() {
+        let all = agents(&[(AgentId::ClaudeCode, Some(Status::Connected))]);
+        let open = |try_open| {
+            page(
+                &all,
+                &Inputs {
+                    os: Os::Mac,
+                    cli: CLI,
+                    waiting: false,
+                    permission: &|_| AgentPermission::default(),
+                    calls: &|_| Vec::new(),
+                    usage: None,
+                    bridge_with_connect: true,
+                    dictation: true,
+                    timer: true,
+                    try_open,
+                },
+            )
+        };
+        let (open, closed) = (open(true), open(false));
+        assert!(open.cards[0].try_open && !closed.cards[0].try_open);
+        assert_eq!(
+            open.cards[0].height(false) - closed.cards[0].height(false),
+            SMALL_LINE * 4.0,
+            "three examples and the tour line"
+        );
+        assert_eq!(
+            open.cards[0].height(true) - closed.cards[0].height(true),
+            SMALL_LINE * 4.0,
+            "the island: the tour line too"
+        );
+        let mut none = closed.cards[0].clone();
+        none.examples.clear();
+        assert_eq!(
+            closed.cards[0].height(false) - none.height(false),
+            2.0 * TRY_GAP + SMALL_LINE
         );
     }
 }
