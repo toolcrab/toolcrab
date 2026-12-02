@@ -52,6 +52,8 @@ pub struct Board {
     /// In the order first set.
     activities: Vec<Activity>,
     show_activities: bool,
+    /// Whether the ears show the activities (`[island] activities_in`); a strip always does.
+    in_ears: bool,
 }
 
 impl Default for Board {
@@ -60,6 +62,7 @@ impl Default for Board {
             notice: None,
             activities: Vec::new(),
             show_activities: true,
+            in_ears: true,
         }
     }
 }
@@ -98,6 +101,11 @@ impl Board {
         self.show_activities = on;
     }
 
+    /// `[island] activities_in`: false keeps the activities off the ears; the strip still has them.
+    pub fn set_activities_in_ears(&mut self, on: bool) {
+        self.in_ears = on;
+    }
+
     /// Drops the notice that shows (the island opened).
     pub fn dismiss(&mut self) {
         self.notice = None;
@@ -122,9 +130,9 @@ impl Board {
 
     /// The activities that show when no notice covers them, from the one furthest from the
     /// notch to the nearest: ascending priority, and among equals the one set first last.
-    /// Empty when they are hidden.
+    /// Empty when they are hidden or shown elsewhere.
     pub fn shown_activities(&self) -> Vec<&Activity> {
-        if !self.show_activities {
+        if !self.show_activities || !self.in_ears {
             return Vec::new();
         }
         let mut row: Vec<&Activity> = self.activities.iter().rev().collect();
@@ -399,6 +407,35 @@ mod tests {
         board.dismiss();
         board.set_show_activities(true);
         assert_eq!(row(&board, now), ["awake.keep"]);
+    }
+
+    #[test]
+    fn activities_in_the_tray_leave_the_ears_but_not_the_strip_or_the_notices() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        board.set_activity(activity("awake.keep", Priority::Normal));
+        board.set_activity(timer("timer.running", Priority::High, 0.5));
+        board.set_activities_in_ears(false);
+        assert_eq!(board.ears(start, false), None, "nothing beside the notch");
+        assert!(board.shown_activities().is_empty());
+        assert_eq!(
+            held_ids(&board),
+            ["awake.keep"],
+            "the strip still holds them"
+        );
+        assert_eq!(board.strip_activities().1, Some(0.5));
+        board.post(notice("copy", Priority::Normal), start, false);
+        assert_eq!(
+            board.ears(start, false).map(|item| item.key()),
+            Some("copy"),
+            "notices still show"
+        );
+        board.dismiss();
+        board.set_activities_in_ears(true);
+        assert_eq!(
+            board.ears(start, false).map(|item| item.key()),
+            Some("activities")
+        );
     }
 
     fn timer(id: &'static str, priority: Priority, left: f32) -> Activity {

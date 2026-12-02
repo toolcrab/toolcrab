@@ -2,11 +2,12 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Global};
-use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec};
+use gpui::{App, Global, Subscription};
+use toolcrab_platform::TrayMark;
+use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec};
 use toolcrab_ui::{QuickItem, ShowSection, host, key};
 
-use crate::ui::QUICK_ID;
+use crate::ui::{QUICK_ID, RECHECK};
 use crate::{AwakeFeature, AwakeHandle};
 
 /// The keep-awake state, for its quick-strip button.
@@ -34,6 +35,35 @@ impl FeatureUi for AwakeFeatureUi {
 
     fn install(&self, cx: &mut App) {
         cx.set_global(AwakeUi(self.handle.clone()));
+    }
+
+    fn tray_mark(&self, cx: &App) -> Option<TrayMark> {
+        let on = cx.try_global::<AwakeUi>()?.0.is_on();
+        on.then_some(TrayMark::Awake)
+    }
+
+    /// Waits for the handle's change signal; while keep awake is on it also looks again every
+    /// `RECHECK`, since the process may end by itself. Off, nothing wakes it.
+    fn observe_quick(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+        let handle = self.handle.clone();
+        let mut changes = handle.changes();
+        let task = cx.spawn(async move |cx| {
+            let mut shown = handle.is_on();
+            loop {
+                if shown {
+                    let timer = cx.background_executor().timer(RECHECK);
+                    futures::future::select(Box::pin(changes.next()), timer).await;
+                } else if changes.next().await.is_none() {
+                    break;
+                }
+                let on = handle.is_on();
+                if on != shown {
+                    shown = on;
+                    cx.update(|cx| on_change(cx));
+                }
+            }
+        });
+        Some(Subscription::new(move || drop(task)))
     }
 
     fn quick_items(&self) -> Vec<QuickSpec> {

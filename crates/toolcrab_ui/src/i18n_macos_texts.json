@@ -49,7 +49,9 @@
     "settings.hotkeys.needs_modifier": "Add ⌘, ⌥ or ⌃: without them a letter, digit or Space would take over typing.",
     "settings.permissions.accessibility": "Accessibility",
     "settings.permissions.accessibility_why": "Pastes for you and finds the caret in the active app.",
-    "settings.permissions.open_settings": "Open System Settings"
+    "settings.permissions.open_settings": "Open System Settings",
+    "settings.island.activities_in_description": "Where a running timer and keep awake show. In the island they can cover an app's menus and menu bar icons. Short notices always show in the island.",
+    "settings.island.activities_in.tray": "Menu bar icon"
   },
   "uk": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — наступна; перетягніть, щоб змінити порядок, або ⌥⇧← / ⌥⇧→)",
@@ -101,7 +103,9 @@
     "settings.hotkeys.needs_modifier": "Додайте ⌘, ⌥ або ⌃: без них літера, цифра чи пробіл заважали б звичайному введенню.",
     "settings.permissions.accessibility": "Доступність",
     "settings.permissions.accessibility_why": "Вставляє за вас і знаходить курсор в активній програмі.",
-    "settings.permissions.open_settings": "Відкрити Системні параметри"
+    "settings.permissions.open_settings": "Відкрити Системні параметри",
+    "settings.island.activities_in_description": "Де показуються працюючий таймер і «Не засинати». На острові вони можуть закривати меню застосунків і значки в смузі меню. Короткі сповіщення завжди показуються на острові.",
+    "settings.island.activities_in.tray": "Значок у смузі меню"
   },
   "ru": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — следующая; перетащите, чтобы изменить порядок, или ⌥⇧← / ⌥⇧→)",
@@ -153,7 +157,9 @@
     "settings.hotkeys.needs_modifier": "Добавьте ⌘, ⌥ или ⌃: без них буква, цифра или пробел мешали бы обычному вводу.",
     "settings.permissions.accessibility": "Универсальный доступ",
     "settings.permissions.accessibility_why": "Вставляет за вас и находит курсор в активном приложении.",
-    "settings.permissions.open_settings": "Открыть Системные настройки"
+    "settings.permissions.open_settings": "Открыть Системные настройки",
+    "settings.island.activities_in_description": "Где показываются работающий таймер и «Не засыпать». На острове они могут закрывать меню приложений и значки в строке меню. Короткие уведомления всегда показываются на острове.",
+    "settings.island.activities_in.tray": "Значок в строке меню"
   },
   "de": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ nächster; zum Sortieren ziehen oder ⌥⇧← / ⌥⇧→)",
@@ -205,7 +211,9 @@
     "settings.hotkeys.needs_modifier": "Mit ⌘, ⌥ oder ⌃ kombinieren: sonst würden ein Buchstabe, eine Ziffer oder die Leertaste das Tippen blockieren.",
     "settings.permissions.accessibility": "Bedienungshilfen",
     "settings.permissions.accessibility_why": "Setzt für dich ein und findet die Einfügemarke in der aktiven App.",
-    "settings.permissions.open_settings": "Systemeinstellungen öffnen"
+    "settings.permissions.open_settings": "Systemeinstellungen öffnen",
+    "settings.island.activities_in_description": "Wo ein laufender Timer und „Wach halten“ angezeigt werden. In der Island können sie die Menüs einer App und die Symbole in der Menüleiste verdecken. Kurze Hinweise erscheinen immer in der Island.",
+    "settings.island.activities_in.tray": "Symbol in der Menüleiste"
   },
   "es-419": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -257,7 +265,9 @@
     "settings.hotkeys.needs_modifier": "Agrega ⌘, ⌥ o ⌃: sin ellas, una letra, un dígito o Espacio interferiría con la escritura.",
     "settings.permissions.accessibility": "Accesibilidad",
     "settings.permissions.accessibility_why": "Pega por ti y encuentra el cursor en la app activa.",
-    "settings.permissions.open_settings": "Abrir Configuración del Sistema"
+    "settings.permissions.open_settings": "Abrir Configuración del Sistema",
+    "settings.island.activities_in_description": "Dónde se muestran un temporizador en marcha y Mantener activa. En la isla pueden tapar los menús de una app y los íconos de la barra de menús. Los avisos breves siempre se muestran en la isla.",
+    "settings.island.activities_in.tray": "Ícono en la barra de menús"
   },
   "es-ES": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -309,7 +319,9 @@
     "settings.hotkeys.needs_modifier": "Añade ⌘, ⌥ o ⌃: sin ellas, una letra, un dígito o Espacio interferiría con la escritura.",
     "settings.permissions.accessibility": "Accesibilidad",
     "settings.permissions.accessibility_why": "Pega por ti y encuentra el cursor en la app activa.",
-    "settings.permissions.open_settings": "Abrir Ajustes del Sistema"
+    "settings.permissions.open_settings": "Abrir Ajustes del Sistema",
+    "settings.island.activities_in_description": "Dónde se muestran un temporizador en marcha y Mantener activo. En la isla pueden tapar los menús de una app y los iconos de la barra de menús. Los avisos breves siempre se muestran en la isla.",
+    "settings.island.activities_in.tray": "Icono en la barra de menús"
   },
   "fr-CA": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -361,7 +373,9 @@
     "settings.hotkeys.needs_modifier": "Ajoutez ⌘, ⌥ ou ⌃ : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie.",
     "settings.permissions.accessibility": "Accessibilité",
     "settings.permissions.accessibility_why": "Colle pour vous et trouve le curseur dans l’app active.",
-    "settings.permissions.open_settings": "Ouvrir Réglages Système"
+    "settings.permissions.open_settings": "Ouvrir Réglages Système",
+    "settings.island.activities_in_description": "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la barre des menus. Les notifications brèves s’affichent toujours dans l’îlot.",
+    "settings.island.activities_in.tray": "Icône dans la barre des menus"
   },
   "fr-FR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant ; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -413,7 +427,9 @@
     "settings.hotkeys.needs_modifier": "Ajoutez ⌘, ⌥ ou ⌃ : sans elles, une lettre, un chiffre ou Espace bloquerait la saisie.",
     "settings.permissions.accessibility": "Accessibilité",
     "settings.permissions.accessibility_why": "Colle pour vous et trouve le curseur dans l’app active.",
-    "settings.permissions.open_settings": "Ouvrir Réglages Système"
+    "settings.permissions.open_settings": "Ouvrir Réglages Système",
+    "settings.island.activities_in_description": "Où s’affichent un minuteur en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la barre des menus. Les notifications brèves s’affichent toujours dans l’îlot.",
+    "settings.island.activities_in.tray": "Icône dans la barre des menus"
   },
   "it": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ successivo; trascina per riordinare, o ⌥⇧← / ⌥⇧→)",
@@ -465,7 +481,9 @@
     "settings.hotkeys.needs_modifier": "Aggiungi ⌘, ⌥ o ⌃: senza, una lettera, una cifra o Spazio bloccherebbe la digitazione.",
     "settings.permissions.accessibility": "Accessibilità",
     "settings.permissions.accessibility_why": "Incolla per te e trova il cursore nell’app attiva.",
-    "settings.permissions.open_settings": "Apri Impostazioni di Sistema"
+    "settings.permissions.open_settings": "Apri Impostazioni di Sistema",
+    "settings.island.activities_in_description": "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone della barra dei menu. Gli avvisi brevi compaiono sempre nell'isola.",
+    "settings.island.activities_in.tray": "Icona nella barra dei menu"
   },
   "ja": {
     "ui.tabs.tooltip": "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）",
@@ -517,7 +535,9 @@
     "settings.hotkeys.needs_modifier": "⌘、⌥、⌃のいずれかを加えてください。ないと文字・数字・スペースが通常の入力を妨げます。",
     "settings.permissions.accessibility": "アクセシビリティ",
     "settings.permissions.accessibility_why": "代わりにペーストし、アクティブなアプリでカーソル位置を見つけます。",
-    "settings.permissions.open_settings": "システム設定を開く"
+    "settings.permissions.open_settings": "システム設定を開く",
+    "settings.island.activities_in_description": "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューやメニューバーのアイコンに重なることがあります。短い通知は常にアイランドに表示されます。",
+    "settings.island.activities_in.tray": "メニューバーのアイコン"
   },
   "pt-BR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ próxima; arraste para reordenar ou ⌥⇧← / ⌥⇧→)",
@@ -569,7 +589,9 @@
     "settings.hotkeys.needs_modifier": "Adicione ⌘, ⌥ ou ⌃: sem elas, uma letra, um dígito ou Espaço atrapalharia a digitação.",
     "settings.permissions.accessibility": "Acessibilidade",
     "settings.permissions.accessibility_why": "Cola para você e encontra o cursor no app ativo.",
-    "settings.permissions.open_settings": "Abrir Ajustes do Sistema"
+    "settings.permissions.open_settings": "Abrir Ajustes do Sistema",
+    "settings.island.activities_in_description": "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da barra de menus. Avisos curtos sempre aparecem na ilha.",
+    "settings.island.activities_in.tray": "Ícone na barra de menus"
   },
   "tr": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)",
@@ -621,6 +643,8 @@
     "settings.hotkeys.needs_modifier": "⌘, ⌥ veya ⌃ ekleyin: bunlar olmadan bir harf, rakam veya Boşluk normal yazmayı engeller.",
     "settings.permissions.accessibility": "Erişilebilirlik",
     "settings.permissions.accessibility_why": "Sizin için yapıştırır ve etkin uygulamada imleci bulur.",
-    "settings.permissions.open_settings": "Sistem Ayarları’nı aç"
+    "settings.permissions.open_settings": "Sistem Ayarları’nı aç",
+    "settings.island.activities_in_description": "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve menü çubuğu simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür.",
+    "settings.island.activities_in.tray": "Menü çubuğunda simge"
   }
 }

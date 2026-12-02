@@ -110,13 +110,13 @@ impl Tray for WindowsTray {
         Ok(())
     }
 
-    fn set_mark(&self, mark: Option<TrayMark>) {
+    fn set_marks(&self, marks: &[TrayMark]) {
         // SAFETY: posting to a window that may already be gone only fails.
         let _ = unsafe {
             PostMessageW(
                 Some(self.window.hwnd()),
                 SET_MARK,
-                WPARAM(mark_word(mark)),
+                WPARAM(mark_word(marks.first().copied())),
                 LPARAM(0),
             )
         };
@@ -127,12 +127,16 @@ fn mark_word(mark: Option<TrayMark>) -> usize {
     match mark {
         None => 0,
         Some(TrayMark::Recording) => 1,
+        Some(TrayMark::Awake) => 2,
+        Some(TrayMark::Timer(step)) => 3 + usize::from(step),
     }
 }
 
 fn mark_of_word(word: usize) -> Option<TrayMark> {
     match word {
         1 => Some(TrayMark::Recording),
+        2 => Some(TrayMark::Awake),
+        3..=258 => Some(TrayMark::Timer((word - 3) as u8)),
         _ => None,
     }
 }
@@ -581,10 +585,18 @@ mod tests {
 
     #[test]
     fn a_mark_survives_the_trip_through_the_message_word() {
-        for mark in [None, Some(TrayMark::Recording)] {
+        let marks = [
+            None,
+            Some(TrayMark::Recording),
+            Some(TrayMark::Awake),
+            Some(TrayMark::Timer(0)),
+            Some(TrayMark::Timer(24)),
+            Some(TrayMark::Timer(u8::MAX)),
+        ];
+        for mark in marks {
             assert_eq!(mark_of_word(mark_word(mark)), mark);
         }
-        assert_eq!(mark_of_word(2), None, "an unknown word shows no mark");
+        assert_eq!(mark_of_word(259), None, "an unknown word shows no mark");
         assert_eq!(mark_of_word(usize::MAX), None);
     }
 }

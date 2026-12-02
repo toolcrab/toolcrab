@@ -223,8 +223,9 @@ impl Tray for LinuxTray {
         applied.context("the tray icon is gone")?
     }
 
-    fn set_mark(&self, mark: Option<TrayMark>) {
+    fn set_marks(&self, marks: &[TrayMark]) {
         // ksni sends `NewIcon` when the pixmap differs after the update.
+        let mark = marks.first().copied();
         let _ = self.handle.update(|item| item.mark = mark);
     }
 }

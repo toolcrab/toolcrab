@@ -166,15 +166,31 @@ pub trait Tray {
     /// `menu` must have the layout the tray was created with (`same_menu_layout`). Main thread.
     fn retitle(&self, menu: &[TrayMenuItem]) -> Result<()>;
 
-    /// Shows `mark` on the icon, or the plain icon for `None`. Main thread.
-    fn set_mark(&self, mark: Option<TrayMark>);
+    /// Shows `marks` on the icon, in the order given, or the plain icon for none. Where the
+    /// icon has room for one mark only, the first shows. Main thread.
+    fn set_marks(&self, marks: &[TrayMark]);
 }
 
-/// A state the tray icon shows on top of the app's glyph.
+/// A state the tray icon shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayMark {
     /// The microphone is recording.
     Recording,
+    /// A timer runs, with this many of `TIMER_STEPS` still left (`TrayMark::timer`).
+    Timer(u8),
+    /// The machine is kept awake.
+    Awake,
+}
+
+/// How many steps a timer's remaining part is quantised to, so the icon redraws at most this
+/// often per timer.
+pub const TIMER_STEPS: u8 = 24;
+
+impl TrayMark {
+    /// The mark of a timer with `left` (0–1; NaN counts as 0) of its time still to go.
+    pub fn timer(left: f32) -> Self {
+        TrayMark::Timer((left.clamp(0.0, 1.0) * f32::from(TIMER_STEPS)).round() as u8)
+    }
 }
 
 /// Whether a click on the tray icon reaches the app as `TrayEvent::Click`. Where it does not
@@ -2082,6 +2098,27 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timer_mark_is_quantised_to_the_steps() {
+        assert_eq!(TrayMark::timer(1.0), TrayMark::Timer(TIMER_STEPS));
+        assert_eq!(TrayMark::timer(0.0), TrayMark::Timer(0));
+        assert_eq!(TrayMark::timer(0.5), TrayMark::Timer(12));
+        assert_eq!(TrayMark::timer(f32::NAN), TrayMark::Timer(0));
+        assert_eq!(TrayMark::timer(7.0), TrayMark::Timer(TIMER_STEPS));
+        assert_eq!(TrayMark::timer(-1.0), TrayMark::Timer(0));
+        let distinct: std::collections::BTreeSet<u8> = (0..=3600)
+            .map(|second| match TrayMark::timer(second as f32 / 3600.0) {
+                TrayMark::Timer(step) => step,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            distinct.len(),
+            usize::from(TIMER_STEPS) + 1,
+            "at most so many redraws"
+        );
+    }
 
     #[test]
     fn a_panic_is_logged_with_its_message() {

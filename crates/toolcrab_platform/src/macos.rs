@@ -4,19 +4,21 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSEventMask, NSEventType, NSImage, NSMenu, NSMenuItem, NSScreen, NSStatusBar,
-    NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength, NSView,
+    NSApplication, NSBezierPath, NSColor, NSEventMask, NSEventType, NSImage, NSLineCapStyle,
+    NSMenu, NSMenuItem, NSScreen, NSStatusBar, NSStatusBarButton, NSStatusItem,
+    NSVariableStatusItemLength, NSView,
 };
-use objc2_foundation::{NSRect, NSString, ns_string};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{
-    RevealTarget, ScreenRect, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
-    menu_choice,
+    RevealTarget, ScreenRect, TIMER_STEPS, Tray, TrayButton, TrayClick, TrayEvent, TrayMark,
+    TrayMenuItem, menu_choice,
 };
 
 mod about;
@@ -179,37 +181,145 @@ impl Tray for MacTray {
         Ok(())
     }
 
-    fn set_mark(&self, mark: Option<TrayMark>) {
+    fn set_marks(&self, marks: &[TrayMark]) {
         if let Some(mtm) = MainThreadMarker::new()
             && let Some(button) = self.item.button(mtm)
         {
-            show_icon(&button, mark);
+            show_icon(&button, marks);
         }
     }
 }
 
-/// The SF Symbol the status item shows for `mark`, and the title shown where it is missing.
-fn tray_symbol(mark: Option<TrayMark>) -> (&'static NSString, &'static NSString) {
+/// Height of the marks image, about that of the plain icon's symbol.
+const MARKS_HEIGHT: f64 = 18.0;
+/// Space between two marks.
+const MARKS_GAP: f64 = 4.0;
+/// A timer ring's outer diameter and stroke.
+const RING_SIDE: f64 = 14.0;
+const RING_STROKE: f64 = 2.0;
+
+/// The app's own glyph, always kept in the status item.
+fn wrench() -> Option<Retained<NSImage>> {
+    symbol(ns_string!("wrench.and.screwdriver"))
+}
+
+/// One mark as drawn into the marks image.
+enum Cell {
+    Symbol(Retained<NSImage>),
+    Ring(f64),
+}
+
+fn symbol(name: &NSString) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(name, Some(ns_string!("Toolcrab")))
+}
+
+/// The SF Symbol of a mark, and the title shown where it is missing; `None` for a ring.
+fn mark_symbol(mark: TrayMark) -> Option<(&'static NSString, &'static str)> {
     match mark {
-        None => (ns_string!("wrench.and.screwdriver"), ns_string!("TC")),
-        Some(TrayMark::Recording) => (ns_string!("mic.fill"), ns_string!("REC")),
+        TrayMark::Recording => Some((ns_string!("mic.fill"), "REC")),
+        TrayMark::Awake => Some((ns_string!("cup.and.saucer.fill"), "AWAKE")),
+        TrayMark::Timer(_) => None,
     }
 }
 
-fn show_icon(button: &NSStatusBarButton, mark: Option<TrayMark>) {
-    let (name, fallback) = tray_symbol(mark);
-    match NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        name,
-        Some(ns_string!("Toolcrab")),
-    ) {
+/// One template image: the wrench, then the `marks` in a row; `None` when a symbol is missing.
+fn marks_image(marks: &[TrayMark]) -> Option<Retained<NSImage>> {
+    let cells = std::iter::once(wrench().map(Cell::Symbol))
+        .chain(marks.iter().map(|&mark| {
+            match mark {
+                TrayMark::Timer(step) => Some(Cell::Ring(f64::from(step) / f64::from(TIMER_STEPS))),
+                _ => mark_symbol(mark)
+                    .and_then(|(name, _)| symbol(name))
+                    .map(Cell::Symbol),
+            }
+        }))
+        .collect::<Option<Vec<_>>>()?;
+    let width_of = |cell: &Cell| match cell {
+        Cell::Symbol(image) => image.size().width,
+        Cell::Ring(_) => RING_SIDE,
+    };
+    let width = cells.iter().map(width_of).sum::<f64>() + MARKS_GAP * (cells.len() - 1) as f64;
+    let handler = RcBlock::new(move |_: NSRect| {
+        let mut x = 0.0;
+        for cell in &cells {
+            match cell {
+                Cell::Symbol(image) => {
+                    let size = image.size();
+                    let scale = (MARKS_HEIGHT / size.height).min(1.0);
+                    let (w, h) = (size.width * scale, size.height * scale);
+                    image.drawInRect(NSRect::new(
+                        NSPoint::new(x, (MARKS_HEIGHT - h) / 2.0),
+                        NSSize::new(w, h),
+                    ));
+                }
+                Cell::Ring(left) => draw_ring(x, *left),
+            }
+            x += width_of(cell) + MARKS_GAP;
+        }
+        Bool::YES
+    });
+    let image = NSImage::imageWithSize_flipped_drawingHandler(
+        NSSize::new(width, MARKS_HEIGHT),
+        false,
+        &handler,
+    );
+    image.setTemplate(true);
+    Some(image)
+}
+
+/// A ring at `x`: a dim full track and over it the part `left` (0–1), from 12 o'clock clockwise
+/// as the island's ring is; straight caps so it ends where the time does.
+fn draw_ring(x: f64, left: f64) {
+    let radius = (RING_SIDE - RING_STROKE) / 2.0;
+    let centre = NSPoint::new(x + RING_SIDE / 2.0, MARKS_HEIGHT / 2.0);
+    let stroke = |path: &NSBezierPath, alpha: f64| {
+        NSColor::colorWithWhite_alpha(0.0, alpha).setStroke();
+        path.setLineWidth(RING_STROKE);
+        path.setLineCapStyle(NSLineCapStyle::Butt);
+        path.stroke();
+    };
+    let track = NSBezierPath::bezierPath();
+    track.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
+        centre, radius, 0.0, 360.0, false,
+    );
+    stroke(&track, 0.3);
+    if left > 0.0 {
+        let arc = NSBezierPath::bezierPath();
+        arc.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(
+            centre,
+            radius,
+            90.0,
+            90.0 - 360.0 * left,
+            true,
+        );
+        stroke(&arc, 1.0);
+    }
+}
+
+/// The status item's glyph: the wrench, with the marks beside it; a title where a symbol is missing.
+fn show_icon(button: &NSStatusBarButton, marks: &[TrayMark]) {
+    let image = if marks.is_empty() {
+        wrench()
+    } else {
+        marks_image(marks)
+    };
+    match image {
         Some(image) => {
             image.setTemplate(true);
             button.setTitle(ns_string!(""));
             button.setImage(Some(&image));
         }
         None => {
+            let words = marks
+                .iter()
+                .map(|&mark| mark_symbol(mark).map_or("TIMER", |(_, word)| word));
             button.setImage(None);
-            button.setTitle(fallback);
+            button.setTitle(&NSString::from_str(
+                &std::iter::once("TC")
+                    .chain(words)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ));
         }
     }
 }
@@ -262,7 +372,7 @@ pub(crate) fn create_tray(
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     let button = item.button(mtm).context("status item has no button")?;
 
-    show_icon(&button, None);
+    show_icon(&button, &[]);
 
     let menu = build_menu(&menu_items, mtm);
     let target = ClickTarget::new(

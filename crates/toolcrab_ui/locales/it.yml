@@ -159,6 +159,8 @@ settings:
         label: "Volume"
       show_activities:
         label: "Attività"
+      activities_in:
+        label: "Mostra le attività in corso in"
       strip_thickness:
         label: "Spessore della striscia"
       quick:
@@ -444,6 +446,14 @@ settings:
     notify_copy_description: Mostra “Copiato” e il tipo (Testo, Immagine, file) quando un'altra app copia, mai il contenuto.
     notify_volume_description: "Mostra il volume di sistema quando cambia o cambia il muto. L'indicatore del volume di %{os} appare comunque."
     show_activities_description: Piccole icone che restano finché qualcosa è in corso, come Mantieni attivo.
+    activities_in_description:
+      macos: "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone della barra dei menu. Gli avvisi brevi compaiono sempre nell'isola."
+      others: "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone nella %{tray}. Gli avvisi brevi compaiono sempre nell'isola."
+    activities_in:
+      tray:
+        macos: "Icona nella barra dei menu"
+        others: "Icona nella %{tray}"
+      island: "Isola"
     strip_thickness_description: "Quanto è spessa la linea sottile in alto sullo schermo finché l'isola è chiusa. Un sottile bordo scuro si aggiunge all'esterno."
     hotkey_none: Nessuna
     hotkey_description: "Apre l'isola da qualsiasi app."

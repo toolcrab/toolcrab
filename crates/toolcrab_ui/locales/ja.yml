@@ -147,6 +147,8 @@ settings:
         label: "音量"
       show_activities:
         label: "アクティビティ"
+      activities_in:
+        label: "実行中のアクティビティの表示先"
       strip_thickness:
         label: "ストリップの太さ"
       quick:
@@ -430,6 +432,14 @@ settings:
     notify_copy_description: "ほかのアプリがコピーしたときに、「コピー済み」と種類（テキスト、画像、ファイル）を表示します。内容は表示しません。"
     notify_volume_description: "システムの音量や消音が変わったときに、その音量を表示します。%{os}の音量表示も引き続き表示されます。"
     show_activities_description: "何かが動作している間表示される小さなアイコンです（「スリープさせない」など）。"
+    activities_in_description:
+      macos: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューやメニューバーのアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
+      others: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューや%{tray}のアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
+    activities_in:
+      tray:
+        macos: "メニューバーのアイコン"
+        others: "%{tray}のアイコン"
+      island: "アイランド"
     strip_thickness_description: "アイランドが閉じている間、画面の上端に表示される細い線の太さです。外側に細い暗い縁が加わります。"
     hotkey_none: "なし"
     hotkey_description: "どのアプリからでもアイランドを開きます。"

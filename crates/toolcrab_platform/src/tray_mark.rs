@@ -1,6 +1,7 @@
 //! The tray glyph with a `TrayMark` drawn in: a filled dot in the bottom-right corner, cut out
-//! of the glyph with a clear ring so it reads apart from it. Plain Rust, used by the Windows and
-//! Linux trays (macOS shows an SF Symbol instead) and tested on every OS.
+//! of the glyph with a clear ring so it reads apart from it (the Windows and Linux trays show
+//! the first mark only). Plain Rust, used by the Windows and
+//! Linux trays (macOS draws SF Symbols beside the glyph instead) and tested on every OS.
 
 use crate::TrayMark;
 
@@ -10,6 +11,8 @@ const DOT_RADIUS: f64 = 0.22;
 const SAMPLES: u32 = 4;
 /// The recording dot's colour as red, green, blue.
 const RECORDING_RED: [u8; 3] = [255, 59, 48];
+/// The dot's colour for a running timer or keep awake.
+const ACTIVITY_BLUE: [u8; 3] = [0, 122, 255];
 
 /// The order of a pixel's four bytes (straight alpha).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +45,7 @@ pub fn marked(pixels: &[u8], side: u32, order: PixelOrder, mark: Option<TrayMark
     }
     let colour = match mark {
         TrayMark::Recording => RECORDING_RED,
+        TrayMark::Timer(_) | TrayMark::Awake => ACTIVITY_BLUE,
     };
     let side_f = f64::from(side);
     let radius = side_f * DOT_RADIUS;
@@ -180,6 +184,21 @@ mod tests {
             assert_eq!(pixel(&out, side, 0, 0), [255; 4], "side {side}");
             assert_eq!(pixel(&out, side, side - 1, 0), [255; 4], "side {side}");
             assert_eq!(pixel(&out, side, 0, side - 1), [255; 4], "side {side}");
+        }
+    }
+
+    #[test]
+    fn timer_and_awake_draw_a_blue_dot_and_recording_a_red_one() {
+        let side = 32;
+        let at = side - (f64::from(side) * DOT_RADIUS) as u32 - 1;
+        for (mark, colour) in [
+            (TrayMark::Recording, RECORDING_RED),
+            (TrayMark::Timer(7), ACTIVITY_BLUE),
+            (TrayMark::Awake, ACTIVITY_BLUE),
+        ] {
+            let out = marked(&filled(side, [0; 4]), side, PixelOrder::Argb, Some(mark));
+            let [alpha, red, green, blue] = pixel(&out, side, at, at);
+            assert_eq!((alpha, [red, green, blue]), (255, colour), "{mark:?}");
         }
     }
 

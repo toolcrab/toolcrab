@@ -1021,7 +1021,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("island", "open_on_hover" | "open_delay_ms") => island::apply_open_on_hover,
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
         ("island", "hover_modifier") => island::apply_hover_modifier,
-        ("island", "show_activities") => island::apply_show_activities,
+        ("island", "show_activities" | "activities_in") => island::apply_show_activities,
         ("island", "strip_thickness") => island::apply_strip_thickness,
         ("island", "sections" | "quick") => island::reload,
         ("island", "widgets" | "wide_widgets") => {
@@ -1443,6 +1443,20 @@ pub(crate) mod tests {
                         // Only "none" means no key; every other word must name one.
                         (settings.hover_modifier().is_some() != (*word == "none"))
                             .then(|| word.to_string())
+                    }
+                    "island.activities_in" => {
+                        let settings = toolcrab_island::IslandSettings {
+                            activities_in: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(
+                            if settings.activities_in_island() {
+                                "island"
+                            } else {
+                                "tray"
+                            }
+                            .into(),
+                        )
                     }
                     "clipboard.passwords" => {
                         PasswordMode::parse(word).map(|mode| mode.as_config().into())

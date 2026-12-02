@@ -257,6 +257,7 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
         None => Ok(()),
     };
     island::sync(cx);
+    crate::tray::update_mark(cx);
     cx.refresh_windows();
     result
 }

@@ -460,7 +460,24 @@ pub(super) fn island_groups(
             |settings| settings.show_activities,
             key!("settings.island.show_activities_description"),
             None,
-        ));
+        ))
+        .row(
+            Row::new(
+                Text::SettingLabel("island.activities_in"),
+                Control::words(
+                    "island.activities_in",
+                    toolcrab_island::ACTIVITIES_IN_CHOICES
+                        .into_iter()
+                        .map(|word| (SharedString::from(word), activities_in_label(word).into()))
+                        .collect(),
+                    |cx| {
+                        let island = crate::island::island_settings(cx).activities_in_island();
+                        SharedString::from(if island { "island" } else { "tray" })
+                    },
+                ),
+            )
+            .description(Text::Key(key!("settings.island.activities_in_description"))),
+        );
     if strip {
         let thicknesses = toolcrab_island::service::tuning::STRIP_THICKNESS_CHOICES
             .into_iter()
@@ -541,6 +558,14 @@ pub(super) fn hover_modifier_label(word: &str) -> String {
         "shift" => t!("settings.island.hover_modifier.shift"),
         "fn" => t!("settings.island.hover_modifier.fn"),
         _ => t!("settings.island.hover_modifier.none"),
+    }
+}
+
+/// The label of `[island] activities_in` word `word` (one of `ACTIVITIES_IN_CHOICES`).
+fn activities_in_label(word: &str) -> String {
+    match word {
+        "island" => t!("settings.island.activities_in.island"),
+        _ => t!("settings.island.activities_in.tray"),
     }
 }
 

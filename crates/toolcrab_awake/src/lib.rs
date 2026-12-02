@@ -5,9 +5,11 @@ pub mod service;
 pub mod ui;
 pub mod ui_contract;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, bail};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use serde_json::{Value, json};
 use toolcrab_core::notice::{Activity, Glyph, Notifier, Priority};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
@@ -38,6 +40,7 @@ impl AwakeFeature {
             handle: AwakeHandle {
                 awake: Arc::new(Mutex::new(Awake::new(spawner))),
                 notifier: Notifier::default(),
+                observers: Arc::default(),
             },
             running: false,
         }
@@ -61,6 +64,40 @@ impl AwakeFeature {
 pub struct AwakeHandle {
     awake: Arc<Mutex<Awake>>,
     notifier: Notifier,
+    observers: Arc<Observers>,
+}
+
+/// The senders of everyone waiting for a change, by id; `set` may run on any thread.
+#[derive(Default)]
+struct Observers {
+    next_id: AtomicU64,
+    senders: Mutex<Vec<(u64, UnboundedSender<()>)>>,
+}
+
+/// A change signal from [`AwakeHandle::changes`]; dropping it unregisters the observer.
+pub struct Changes {
+    id: u64,
+    receiver: UnboundedReceiver<()>,
+    observers: Arc<Observers>,
+}
+
+impl Changes {
+    /// Waits for the next change made through `set`; `None` once the signal is closed.
+    pub async fn next(&mut self) -> Option<()> {
+        use futures::StreamExt;
+        self.receiver.next().await
+    }
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        let mut senders = self
+            .observers
+            .senders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        senders.retain(|(id, _)| *id != self.id);
+    }
 }
 
 impl AwakeHandle {
@@ -70,8 +107,26 @@ impl AwakeHandle {
         on
     }
 
+    /// A signal that fires once per `set` that flipped keep awake, from any thread. A process
+    /// that ends by itself sends none: the observer looks again by itself while it is on.
+    pub fn changes(&self) -> Changes {
+        let (sender, receiver) = unbounded();
+        let id = self.observers.next_id.fetch_add(1, Ordering::Relaxed);
+        self.observers
+            .senders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((id, sender));
+        Changes {
+            id,
+            receiver,
+            observers: self.observers.clone(),
+        }
+    }
+
     fn set(&self, on: Option<bool>) -> std::io::Result<bool> {
         let mut awake = lock(&self.awake);
+        let was = awake.is_on();
         let result = awake.set(on);
         let now = match &result {
             Ok(on) => *on,
@@ -79,6 +134,16 @@ impl AwakeHandle {
         };
         drop(awake);
         self.show_activity(now);
+        if now != was {
+            let senders = self
+                .observers
+                .senders
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (_, sender) in senders.iter() {
+                let _ = sender.unbounded_send(());
+            }
+        }
         result
     }
 
@@ -396,6 +461,29 @@ mod tests {
             assert!(!handle.is_on());
         }
         assert_eq!(*glances.lock().unwrap(), ["set", "clear"]);
+    }
+
+    #[test]
+    fn a_flip_fires_each_observer_once_and_a_dropped_observer_is_removed() {
+        let (mut feature, _) = feature();
+        feature.start().unwrap();
+        let handle = feature.awake_handle();
+        let (mut first, mut second) = (handle.changes(), handle.changes());
+        let fired = |changes: &mut Changes| changes.receiver.try_recv().is_ok();
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        assert!(fired(&mut first) && fired(&mut second), "both told");
+        assert!(!fired(&mut first), "once");
+        run(&mut feature, SET, json!({ "on": true })).unwrap();
+        assert!(
+            !fired(&mut first) && !fired(&mut second),
+            "same value: silent"
+        );
+        drop(second);
+        assert_eq!(handle.observers.senders.lock().unwrap().len(), 1);
+        run(&mut feature, SET, json!({})).unwrap();
+        assert!(fired(&mut first), "the toggle off");
+        drop(first);
+        assert!(handle.observers.senders.lock().unwrap().is_empty());
     }
 
     #[test]

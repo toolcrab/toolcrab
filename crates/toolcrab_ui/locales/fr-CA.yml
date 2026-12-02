@@ -159,6 +159,8 @@ settings:
         label: "Volume"
       show_activities:
         label: "Activités"
+      activities_in:
+        label: "Afficher les activités en cours dans"
       strip_thickness:
         label: "Épaisseur de la bande"
       quick:
@@ -444,6 +446,14 @@ settings:
     notify_copy_description: "Affiche « Copié » et le type (Texte, Image, fichiers) quand une autre app copie, jamais le contenu."
     notify_volume_description: "Affiche le volume du système quand il change ou que le son est coupé ou rétabli. L’affichage du volume de %{os} apparaît quand même."
     show_activities_description: "De petites icônes qui restent tant qu’une activité est en cours, comme Garder éveillé."
+    activities_in_description:
+      macos: "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la barre des menus. Les notifications brèves s’affichent toujours dans l’îlot."
+      others: "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la %{tray}. Les notifications brèves s’affichent toujours dans l’îlot."
+    activities_in:
+      tray:
+        macos: "Icône dans la barre des menus"
+        others: "Icône dans la %{tray}"
+      island: "Îlot"
     strip_thickness_description: "Épaisseur de la fine ligne en haut de l’écran tant que l’îlot est fermé. Un mince bord sombre s’ajoute à l’extérieur."
     hotkey_none: "Aucun"
     hotkey_description: "Ouvre l’îlot depuis n’importe quelle app."

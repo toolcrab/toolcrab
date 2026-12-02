@@ -134,7 +134,11 @@ pub fn sync(cx: &mut App) {
                         Rc::new(|cx| cx.defer(popover::close)),
                         cx,
                     );
-                    island.set_show_activities(settings.show_activities, cx);
+                    island.set_show_activities(
+                        settings.show_activities,
+                        settings.activities_in_island(),
+                        cx,
+                    );
                     island.set_order_savers(
                         Rc::new(|order, cx| save_section_order(&order, cx)),
                         Rc::new(|order, cx| quick::set_order(quick::Place::Island, &order, cx)),
@@ -307,13 +311,19 @@ pub fn apply_strip_thickness(cx: &mut App) {
     }
 }
 
-/// Gives an open island the saved `show_activities`.
+/// Gives an open island the saved `show_activities` and `activities_in`, and the tray icon
+/// what it shows of them.
 pub fn apply_show_activities(cx: &mut App) {
-    let on = island_settings(cx).show_activities;
+    let settings = island_settings(cx);
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
-        island.set_show_activities(on, cx);
+        island.set_show_activities(
+            settings.show_activities,
+            settings.activities_in_island(),
+            cx,
+        );
     }
+    crate::tray::update_mark(cx);
 }
 
 /// Gives an open island the saved `open_on_hover` and `open_delay_ms`.

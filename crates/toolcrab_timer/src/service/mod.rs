@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use toolcrab_core::notice::{Activity, Glyph, Label, Notice, Notifier, Priority};
+use toolcrab_platform::TrayMark;
 
 use store::Store;
 use timers::{Timer, Timers};
@@ -152,6 +153,14 @@ impl Shared {
                 false
             }
         }
+    }
+
+    /// The tray mark of the timer shown first (`timers`): the running one that ends first,
+    /// else the paused one with the least time left; `None` with no such timer.
+    pub fn tray_mark(&self) -> Option<TrayMark> {
+        let now = self.now();
+        let timer = self.timers().into_iter().find(|timer| !timer.is_done())?;
+        Some(TrayMark::timer(timer.left(now)))
     }
 
     pub fn is_running(&self) -> bool {
@@ -495,6 +504,41 @@ pub(crate) mod tests {
             "a paused timer shows no activity"
         );
         assert!(notifier.activities().is_empty());
+    }
+
+    #[test]
+    fn the_tray_mark_is_the_timer_shown_first_and_none_without_one() {
+        let rig = rig();
+        let dir = TempDir::new("timer-tray-mark");
+        let _waiter =
+            Waiter::start(rig.shared.clone(), Store::new(dir.path().to_path_buf())).unwrap();
+        assert_eq!(rig.shared.tray_mark(), None);
+        let far = rig
+            .shared
+            .change(|timers, now| timers.start(Duration::from_secs(1200), None, now))
+            .unwrap();
+        rig.shared
+            .change(|timers, now| timers.start(Duration::from_secs(100), None, now))
+            .unwrap();
+        assert_eq!(
+            rig.shared.tray_mark(),
+            Some(TrayMark::Timer(toolcrab_platform::TIMER_STEPS)),
+            "just started"
+        );
+        rig.clock.set(at(50));
+        assert_eq!(
+            rig.shared.tray_mark(),
+            Some(TrayMark::Timer(toolcrab_platform::TIMER_STEPS / 2)),
+            "the nearest one, half gone"
+        );
+        rig.shared
+            .change(|timers, now| timers.pause(far, now))
+            .unwrap();
+        assert_eq!(
+            rig.shared.tray_mark(),
+            Some(TrayMark::Timer(toolcrab_platform::TIMER_STEPS / 2)),
+            "a running timer comes before a paused one"
+        );
     }
 
     #[test]

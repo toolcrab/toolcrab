@@ -6986,6 +6986,7 @@ name = "toolcrab_awake"
 version = "0.1.9"
 dependencies = [
  "anyhow",
+ "futures",
  "gpui-component",
  "gpui-pre",
  "serde_json",

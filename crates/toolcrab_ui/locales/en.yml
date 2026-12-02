@@ -161,6 +161,8 @@ settings:
         label: "Volume"
       show_activities:
         label: "Activities"
+      activities_in:
+        label: "Show running activities in"
       strip_thickness:
         label: "Strip thickness"
       quick:
@@ -445,6 +447,14 @@ settings:
     notify_copy_description: Shows "Copied" and the kind (Text, Image, files) when another app copies, never the content.
     notify_volume_description: "Shows the system volume when it or the mute changes. The %{os} volume display still shows."
     show_activities_description: Small icons that stay while something runs, like keep awake.
+    activities_in_description:
+      macos: Where a running timer and keep awake show. In the island they can cover an app's menus and menu bar icons. Short notices always show in the island.
+      others: "Where a running timer and keep awake show. In the island they can cover an app's menus and %{tray} icons. Short notices always show in the island."
+    activities_in:
+      tray:
+        macos: Menu bar icon
+        others: "Icon in the %{tray}"
+      island: Island
     strip_thickness_description: "How thick the thin line at the top of the screen is while the island is closed. A thin dark edge is added around it, outside this size."
     hotkey_none: None
     hotkey_description: "Opens the island from any app."
