@@ -240,6 +240,8 @@ settings:
         label: "Tieni il modello di testo in memoria"
       auto_actions:
         label: "Azioni sul testo dopo l'arresto"
+      translate_to:
+        label: "Traduci in"
       send_preview:
         label: "Mostra il testo prima dell'invio"
       saved_note_seconds:
@@ -575,6 +577,8 @@ settings:
     text_actions_group: "Azioni sul testo"
     text_actions_absent: "Il modello di testo non è ancora scaricato: scaricalo qui sopra, in “Modello di testo”. Puoi già preparare le azioni qui."
     auto_actions_description: "Le azioni attivate partono da sole dopo l’arresto, in quest’ordine, prima che il testo venga incollato o mostrato."
+    translate_to_description: "La lingua in cui scrive l’azione Traduci. Automatico: la prima delle tue lingue di dettatura che non è la lingua del testo, altrimenti l’inglese."
+    translate_auto: "Automatico"
     send_preview_description: "Se un’azione ha cambiato il testo, viene mostrato per due secondi prima dell’invio, così puoi fermarlo."
     saved_note_description: "Dopo che hai fermato una registrazione con Esc, il pannello indica per questo tempo che è salvata in Dettatura."
     saved_note_off: "No"
@@ -1435,6 +1439,10 @@ dictation:
     clean_up: "Ripulisci"
     as_prompt: "Come prompt"
     summarize: "Riassumi"
+    translate: "Traduci"
+    translate_tooltip: "Traduci: %{language}"
+    translate_choose_tooltip: "Scegli la lingua di traduzione"
+    translate_other: "Altra lingua"
     more: "Altro"
     undo: "Annulla %{action}"
     undo_edit: "Annulla la modifica"

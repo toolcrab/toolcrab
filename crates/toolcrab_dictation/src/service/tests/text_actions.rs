@@ -2,7 +2,7 @@
 //! answer, the actions file.
 
 use super::*;
-use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE};
+use crate::service::actions::{AS_PROMPT, CLEAN_UP, SUMMARIZE, TRANSLATE};
 use crate::service::rewrite::fake::{Answer, Step};
 use crate::service::rewrite::message;
 
@@ -51,7 +51,7 @@ fn waiting(rig: &Rig) {
 fn a_run_replaces_the_text_keeps_the_one_before_and_fills_in_the_language() {
     let (rig, handle) = started("action-run");
     answer(&rig, blocked(Ok("  Kept, cleaned. ".into())));
-    assert_eq!(handle.action_run(ID, &ids(&[CLEAN_UP]), None), Ok(()));
+    assert_eq!(handle.action_run(ID, &ids(&[CLEAN_UP]), None, None), Ok(()));
     let running = handle.snapshot().action.expect("running at once");
     assert_eq!(
         (running.id.as_str(), running.action.as_str()),
@@ -88,7 +88,7 @@ fn a_chain_runs_each_on_the_result_before_and_undo_steps_back_to_the_original() 
     answer(&rig, Answer::text("Step one."));
     answer(&rig, Answer::text("Step two."));
     handle
-        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None)
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None, None)
         .unwrap();
     let d = finished(&handle);
     assert_eq!(d.text, "Step two.");
@@ -114,7 +114,7 @@ fn the_text_given_is_saved_first_and_is_what_the_action_works_on() {
     let (rig, handle) = started("action-text");
     answer(&rig, Answer::text("Theirs."));
     handle
-        .action_run(ID, &ids(&[CLEAN_UP]), Some("  Typed by me. "))
+        .action_run(ID, &ids(&[CLEAN_UP]), Some("  Typed by me. "), None)
         .unwrap();
     let d = finished(&handle);
     assert_eq!(calls(&rig)[0].1, message("Typed by me."));
@@ -127,7 +127,7 @@ fn the_text_given_is_saved_first_and_is_what_the_action_works_on() {
     handle.undo(ID).unwrap();
     assert_eq!(find(&handle, ID).text, "Typed by me.");
     assert_eq!(
-        handle.action_run(ID, &ids(&[CLEAN_UP]), Some(" \n ")),
+        handle.action_run(ID, &ids(&[CLEAN_UP]), Some(" \n "), None),
         Err(Error::Refused(Refusal::EmptyText))
     );
     assert_eq!(calls(&rig).len(), 1, "a refused text runs nothing");
@@ -145,7 +145,7 @@ fn a_failure_in_a_chain_stops_it_and_keeps_the_steps_before() {
         },
     );
     handle
-        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE, AS_PROMPT]), None)
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE, AS_PROMPT]), None, None)
         .unwrap();
     let d = finished(&handle);
     assert_eq!(d.text, "Step one.");
@@ -158,7 +158,9 @@ fn a_failure_in_a_chain_stops_it_and_keeps_the_steps_before() {
     );
     assert_eq!(failure.error, RewriteError::Failed("out of memory".into()));
     answer(&rig, blocked(Ok("   ".into())));
-    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), None, None)
+        .unwrap();
     assert_eq!(
         handle.snapshot().action_failure,
         None,
@@ -179,7 +181,7 @@ fn a_cancel_drops_the_step_at_work_and_keeps_the_steps_before() {
     answer(&rig, Answer::text("Step one."));
     answer(&rig, blocked(Ok("Never.".into())));
     handle
-        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None)
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), None, None)
         .unwrap();
     waiting(&rig);
     let running = handle.snapshot().action.unwrap();
@@ -197,7 +199,9 @@ fn a_cancel_drops_the_step_at_work_and_keeps_the_steps_before() {
         "a cancel is no failure"
     );
     answer(&rig, blocked(Ok("Never.".into())));
-    handle.action_run(ID, &ids(&[AS_PROMPT]), None).unwrap();
+    handle
+        .action_run(ID, &ids(&[AS_PROMPT]), None, None)
+        .unwrap();
     waiting(&rig);
     handle.action_cancel().unwrap();
     assert_eq!(
@@ -216,9 +220,11 @@ fn one_action_at_a_time_and_its_text_is_not_changed_meanwhile() {
     *lock(&rig.rewrite.state) = RewriterState::Ready;
     let handle = rig.start();
     answer(&rig, blocked(Ok("Done.".into())));
-    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), None, None)
+        .unwrap();
     assert_eq!(
-        handle.action_run(other, &ids(&[CLEAN_UP]), None),
+        handle.action_run(other, &ids(&[CLEAN_UP]), None, None),
         Err(Error::ActionRunning)
     );
     assert_eq!(handle.edit(ID, "Mine."), Err(Error::ActionRunning));
@@ -234,7 +240,9 @@ fn one_action_at_a_time_and_its_text_is_not_changed_meanwhile() {
 fn deleting_the_dictation_cancels_its_action() {
     let (rig, handle) = started("action-delete");
     answer(&rig, blocked(Ok("Never.".into())));
-    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), None, None)
+        .unwrap();
     waiting(&rig);
     handle.delete(ID).unwrap();
     wait_for("the action to end", || handle.snapshot().action.is_none());
@@ -254,24 +262,30 @@ fn runs_that_cannot_start_are_refused_and_start_nothing() {
     let handle = rig.start();
     let snapshot = handle.snapshot();
     assert_eq!(snapshot.rewriter, RewriterState::Absent);
-    assert_eq!(snapshot.actions.len(), 3, "the built-in ones are listed");
+    assert_eq!(snapshot.actions.len(), 4, "the built-in ones are listed");
     let clean = ids(&[CLEAN_UP]);
-    assert_eq!(handle.action_run(ID, &clean, None), Err(Error::NoRewriter));
+    assert_eq!(
+        handle.action_run(ID, &clean, None, None),
+        Err(Error::NoRewriter)
+    );
     *lock(&rig.rewrite.state) = RewriterState::Ready;
     assert_eq!(
-        handle.action_run(failed, &clean, None),
+        handle.action_run(failed, &clean, None, None),
         Err(Error::Refused(Refusal::Wrong {
             action: dictation::Action::Rewrite,
             state: State::Failed,
         }))
     );
     assert_eq!(
-        handle.action_run("20261120T000000-0009", &clean, None),
+        handle.action_run("20261120T000000-0009", &clean, None, None),
         Err(Error::Unknown("20261120T000000-0009".into()))
     );
-    assert_eq!(handle.action_run(ID, &[], None), Err(Error::NoActionGiven));
     assert_eq!(
-        handle.action_run(ID, &ids(&[CLEAN_UP, "nope"]), None),
+        handle.action_run(ID, &[], None, None),
+        Err(Error::NoActionGiven)
+    );
+    assert_eq!(
+        handle.action_run(ID, &ids(&[CLEAN_UP, "nope"]), None, None),
         Err(Error::Action(ActionError::Unknown("nope".into())))
     );
     assert_eq!(handle.undo(ID), Err(Error::Refused(Refusal::NothingToUndo)));
@@ -296,7 +310,9 @@ fn the_partial_answer_reaches_the_snapshot_at_most_every_hundred_ms() {
             end: Ok("Hello, world.".into()),
         },
     );
-    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), None, None)
+        .unwrap();
     let partial = || handle.snapshot().action.map(|r| r.partial);
     let pieces = |n: usize| {
         wait_for("the pieces", || {
@@ -323,7 +339,9 @@ fn the_partial_answer_reaches_the_snapshot_at_most_every_hundred_ms() {
 fn versions_outlive_a_restart_and_an_old_file_without_them_loads() {
     let (rig, handle) = started("action-restart");
     assert!(find(&handle, ID).versions.is_empty(), "a file from before");
-    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), None, None)
+        .unwrap();
     assert_eq!(finished(&handle).text, "KEPT.");
     handle.shutdown();
     let handle = rig.start();
@@ -354,20 +372,20 @@ fn actions_are_added_changed_reset_removed_and_kept_across_a_restart() {
     handle.shutdown();
     let handle = rig.start();
     let actions = handle.actions();
-    assert_eq!(actions.len(), 4);
+    assert_eq!(actions.len(), 5);
     assert_eq!(actions[2].instruction, "One line.");
     assert_eq!(
-        (actions[3].name.as_str(), actions[3].instruction.as_str()),
+        (actions[4].name.as_str(), actions[4].instruction.as_str()),
         ("Polite", "Make it formal.")
     );
     handle
-        .action_run(ID, std::slice::from_ref(&own.id), None)
+        .action_run(ID, std::slice::from_ref(&own.id), None, None)
         .unwrap();
     finished(&handle);
     assert_eq!(calls(&rig)[0].0, "Make it formal.", "used as it is");
     assert!(!handle.action_reset(SUMMARIZE).unwrap().edited);
     assert_eq!(handle.action_remove(&own.id).unwrap().name, "Polite");
-    assert_eq!(handle.actions().len(), 3);
+    assert_eq!(handle.actions().len(), 4);
     let saved = rig.store().load_actions().unwrap();
     assert_eq!(saved, SavedActions::default(), "written each time");
 }
@@ -379,7 +397,7 @@ fn a_broken_actions_file_leaves_the_built_in_actions() {
     fs::write(rig.root().join("actions.json"), b"{").unwrap();
     let handle = rig.start();
     let actions = handle.actions();
-    assert_eq!(actions.len(), 3);
+    assert_eq!(actions.len(), 4);
     assert!(actions.iter().all(|a| a.builtin && !a.edited));
     assert!(rig.root().join("actions.json.broken").exists());
 }
@@ -407,7 +425,7 @@ fn learned(d: &Dictation) -> Vec<(String, String)> {
 fn fixed(rig: &Rig, handle: &DictationHandle, said: &str, result: &str) -> Dictation {
     answer(rig, Answer::text(result));
     handle
-        .action_run(ID, &ids(&[CLEAN_UP]), Some(said))
+        .action_run(ID, &ids(&[CLEAN_UP]), Some(said), None)
         .unwrap();
     finished(handle)
 }
@@ -444,7 +462,7 @@ fn each_step_of_a_chain_is_compared_with_the_text_just_before_it() {
         Answer::text("Вчера мне Toolcrab помог с кодом на ГитХабе."),
     );
     handle
-        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), Some(SAID))
+        .action_run(ID, &ids(&[CLEAN_UP, SUMMARIZE]), Some(SAID), None)
         .unwrap();
     let d = finished(&handle);
     assert_eq!(
@@ -492,11 +510,13 @@ fn a_failed_or_cancelled_action_and_an_edit_teach_nothing() {
         },
     );
     handle
-        .action_run(ID, &ids(&[CLEAN_UP]), Some(SAID))
+        .action_run(ID, &ids(&[CLEAN_UP]), Some(SAID), None)
         .unwrap();
     assert!(finished(&handle).learned.is_empty());
     answer(&rig, blocked(Ok(FIXED.into())));
-    handle.action_run(ID, &ids(&[CLEAN_UP]), None).unwrap();
+    handle
+        .action_run(ID, &ids(&[CLEAN_UP]), None, None)
+        .unwrap();
     waiting(&rig);
     handle.action_cancel().unwrap();
     let d = finished(&handle);
@@ -505,5 +525,167 @@ fn a_failed_or_cancelled_action_and_an_edit_teach_nothing() {
     assert_eq!(handle.edit(ID, FIXED), Ok(true));
     assert!(find(&handle, ID).learned.is_empty());
     assert!(pairs(&handle).is_empty());
+    handle.shutdown();
+}
+
+/// As `started`, with the dictation `ID` said in `lang` as `text`.
+fn started_in(name: &str, lang: &str, text: &str) -> (Rig, DictationHandle) {
+    let rig = rig(name);
+    let mut d = saved(&rig.store(), ID, State::Done, None);
+    d.chunks[0].lang = lang.into();
+    d.chunks[0].text = text.into();
+    d.text = text.into();
+    rig.store().save(&d).unwrap();
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    let handle = rig.start();
+    (rig, handle)
+}
+
+const RUSSIAN: &str = "Привет, как дела?";
+const GERMAN: &str = "Hallo, wie geht es dir?";
+
+#[test]
+fn a_translation_names_both_languages_sets_the_language_of_the_text_and_undo_gives_it_back() {
+    let (rig, handle) = started_in("translate-run", "ru", RUSSIAN);
+    answer(&rig, Answer::text(GERMAN));
+    handle
+        .action_run(ID, &ids(&[TRANSLATE]), None, Some("de"))
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, GERMAN);
+    assert_eq!(d.text_lang.as_deref(), Some("de"));
+    assert_eq!(d.versions.len(), 1);
+    assert_eq!(d.versions[0].lang, None);
+    assert_eq!(d.versions[0].action.as_deref(), Some(TRANSLATE));
+    let (system, user) = calls(&rig).remove(0);
+    assert!(
+        system.contains("The text is in Russian. Translate it into German."),
+        "{system}"
+    );
+    assert!(!system.contains("{TARGET}") && !system.contains("{LANG}"));
+    assert_eq!(user, message(RUSSIAN));
+    assert_eq!(
+        rig.store().load(ID).unwrap().unwrap().text_lang,
+        d.text_lang
+    );
+    assert_eq!(handle.undo(ID), Ok(()));
+    let back = find(&handle, ID);
+    assert_eq!(
+        (back.text.as_str(), back.text_lang.clone()),
+        (RUSSIAN, None)
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_text_that_is_not_surely_in_its_tagged_language_still_leaves_that_language_by_default() {
+    let rig = rig("translate-unsure-source");
+    let mut d = saved(&rig.store(), ID, State::Done, None);
+    d.chunks[0].lang = "ru".into();
+    d.text = "Deploy the staging build and run the smoke tests, потом ok".into();
+    rig.store().save(&d).unwrap();
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    let handle = rig.start_with(DictationSettings {
+        languages: vec!["ru".into(), "en".into()],
+        translate_to: crate::AUTO.into(),
+        ..settings()
+    });
+    answer(&rig, Answer::text("Развернуть."));
+    handle
+        .action_run(ID, &ids(&[TRANSLATE]), None, None)
+        .unwrap();
+    finished(&handle);
+    let (system, _) = calls(&rig).remove(0);
+    assert!(
+        system
+            .contains("The text is in the language of the transcript. Translate it into English."),
+        "{system}"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn the_step_after_a_translation_works_in_the_language_it_wrote() {
+    let (rig, handle) = started_in("translate-then-summarize", "ru", RUSSIAN);
+    answer(&rig, Answer::text(GERMAN));
+    answer(&rig, Answer::text("Kurz."));
+    handle
+        .action_run(ID, &ids(&[TRANSLATE, SUMMARIZE]), None, Some("de"))
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, "Kurz.");
+    let (system, _) = calls(&rig).remove(1);
+    assert!(
+        system.contains("German") && !system.contains("Russian"),
+        "{system}"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_translation_into_the_language_the_text_is_in_is_skipped_and_the_chain_goes_on() {
+    let (rig, handle) = started("translate-skipped");
+    answer(&rig, Answer::text("Clean."));
+    handle
+        .action_run(ID, &ids(&[TRANSLATE, CLEAN_UP]), None, Some("en"))
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, "Clean.");
+    assert_eq!(calls(&rig).len(), 1, "only clean up ran");
+    assert_eq!(d.versions.len(), 1);
+    assert_eq!(d.versions[0].action.as_deref(), Some(CLEAN_UP));
+    assert_eq!(d.text_lang, None);
+    handle
+        .action_run(ID, &ids(&[TRANSLATE]), None, Some("en"))
+        .unwrap();
+    let again = finished(&handle);
+    assert_eq!(again, d, "nothing ran, nothing was made");
+    assert_eq!(handle.snapshot().action_failure, None);
+    handle.shutdown();
+}
+
+#[test]
+fn a_translation_with_no_language_to_write_is_refused_before_anything_runs() {
+    let rig = rig("translate-no-target");
+    saved(&rig.store(), ID, State::Done, None);
+    *lock(&rig.rewrite.state) = RewriterState::Ready;
+    let handle = rig.start_with(DictationSettings {
+        languages: vec!["en".into()],
+        ..settings()
+    });
+    assert_eq!(
+        handle.action_run(ID, &ids(&[CLEAN_UP, TRANSLATE]), None, None),
+        Err(Error::NoTargetLanguage)
+    );
+    assert!(calls(&rig).is_empty());
+    assert_eq!(handle.snapshot().action, None);
+    answer(&rig, Answer::text("Kept, in German."));
+    assert_eq!(
+        handle.action_run(ID, &ids(&[TRANSLATE]), None, Some("de")),
+        Ok(())
+    );
+    finished(&handle);
+    handle.shutdown();
+}
+
+#[test]
+fn a_translation_teaches_no_names_where_another_action_would() {
+    let (rig, handle) = started_with_speech("translate-learns-nothing");
+    answer(&rig, Answer::text(FIXED));
+    handle
+        .action_run(ID, &ids(&[TRANSLATE]), Some(SAID), Some("en"))
+        .unwrap();
+    let d = finished(&handle);
+    assert_eq!(d.text, FIXED);
+    assert!(d.learned.is_empty());
+    assert!(pairs(&handle).is_empty());
+    handle.shutdown();
+    let (rig, handle) = started_with_speech("translate-control");
+    let d = fixed(&rig, &handle, SAID, FIXED);
+    assert_eq!(
+        learned(&d).len(),
+        1,
+        "the same result from clean up teaches"
+    );
     handle.shutdown();
 }

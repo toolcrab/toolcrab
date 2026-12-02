@@ -404,7 +404,7 @@ pub fn does_line(locale: &str, row: &OwnCommandRow, offered: &[Action]) -> DoesL
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::actions::{CLEAN_UP, SUMMARIZE};
+    use crate::service::actions::{CLEAN_UP, SUMMARIZE, TRANSLATE};
     use voice::Command as C;
 
     fn action(id: &str, name: &str, builtin: bool) -> Action {
@@ -421,6 +421,7 @@ mod tests {
         vec![
             action(CLEAN_UP, "Clean up", true),
             action(SUMMARIZE, "Summarize", true),
+            action(TRANSLATE, "Translate", true),
             action("a0001", "Tidy", false),
         ]
     }
@@ -639,6 +640,7 @@ mod tests {
             [
                 (CLEAN_UP.to_string(), "Clean up".to_string()),
                 (SUMMARIZE.to_string(), "Summarize".to_string()),
+                (TRANSLATE.to_string(), "Translate".to_string()),
                 ("a0001".to_string(), "Tidy".to_string()),
             ]
         );

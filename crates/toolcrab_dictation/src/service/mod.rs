@@ -614,6 +614,8 @@ pub enum Error {
     Action(ActionError),
     /// A text action run without an action.
     NoActionGiven,
+    /// A translation with no language to translate into (`DictationSettings::translate_target`).
+    NoTargetLanguage,
     /// A text action while another runs, or a change of the text it works on.
     ActionRunning,
     /// A text action without the language model (`RewriterState::Absent`).
@@ -711,6 +713,7 @@ impl fmt::Display for Error {
             Self::Sending => f.write_str("the text is about to be sent"),
             Self::Action(error) => write!(f, "text action: {error:?}"),
             Self::NoActionGiven => f.write_str("no text action given"),
+            Self::NoTargetLanguage => f.write_str("no language to translate into"),
             Self::ActionRunning => f.write_str("a text action is running"),
             Self::NoRewriter => f.write_str("the text model is not there"),
             Self::Stopped => f.write_str("dictation is not running"),
@@ -786,7 +789,13 @@ enum Call {
     ProbeStop(Reply<()>),
     ProbeCancel(Reply<()>),
     /// Id, the chain of action ids, the edited text.
-    ActionRun(String, Vec<String>, Option<String>, Reply<()>),
+    ActionRun(
+        String,
+        Vec<String>,
+        Option<String>,
+        Option<String>,
+        Reply<()>,
+    ),
     ActionCancel(Reply<bool>),
     Undo(String, Reply<()>),
     ActionAdd(String, String, Reply<Action>),
@@ -1330,10 +1339,27 @@ impl DictationHandle {
     /// and is the text the first works on. Each result replaces the text and keeps the one
     /// before for `undo`; a failure (`Snapshot::action_failure`) or a cancel stops the chain
     /// and keeps the results so far. Refused while another runs, without the language model,
-    /// for an unknown action and for a dictation without text.
-    pub fn action_run(&self, id: &str, chain: &[String], text: Option<&str>) -> Result<(), Error> {
+    /// for an unknown action and for a dictation without text. `to` is the language code
+    /// `translate` writes in this run; without it `[dictation] translate_to` decides, and a
+    /// chain with `translate` and no language to write is refused with
+    /// `Error::NoTargetLanguage`.
+    pub fn action_run(
+        &self,
+        id: &str,
+        chain: &[String],
+        text: Option<&str>,
+        to: Option<&str>,
+    ) -> Result<(), Error> {
         let chain = chain.to_vec();
-        self.call(|reply| Call::ActionRun(id.into(), chain, text.map(Into::into), reply))
+        self.call(|reply| {
+            Call::ActionRun(
+                id.into(),
+                chain,
+                text.map(Into::into),
+                to.map(Into::into),
+                reply,
+            )
+        })
     }
 
     /// Cancels the text action at work and the rest of its chain: its text is dropped, the
@@ -2034,8 +2060,8 @@ impl Controller {
                 self.probe_cancel();
                 answer(reply, Ok(()))
             }
-            Call::ActionRun(id, chain, text, reply) => {
-                answer(reply, self.action_run(&id, chain, text.as_deref()))
+            Call::ActionRun(id, chain, text, to, reply) => {
+                answer(reply, self.action_run(&id, chain, text.as_deref(), to))
             }
             Call::ActionCancel(reply) => answer(reply, Ok(self.action_cancel())),
             Call::Undo(id, reply) => answer(reply, self.undo(&id)),

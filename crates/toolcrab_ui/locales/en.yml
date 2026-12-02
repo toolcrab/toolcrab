@@ -242,6 +242,8 @@ settings:
         label: "Keep the text model in memory"
       auto_actions:
         label: "Text actions after stopping"
+      translate_to:
+        label: "Translate into"
       send_preview:
         label: "Show the text before sending"
       saved_note_seconds:
@@ -577,6 +579,8 @@ settings:
     text_actions_group: "Text actions"
     text_actions_absent: "The text model is not downloaded yet: download it above, under “Text model”. You can already set up the actions here."
     auto_actions_description: "The switched-on actions run by themselves after Stop, in this order, before the text is pasted or shown."
+    translate_to_description: "The language the Translate action writes. Automatic: the first of your dictation languages that is not the language of the text, otherwise English."
+    translate_auto: "Automatic"
     send_preview_description: "When an action has changed the text, it is shown for two seconds before it is sent, so you can stop it."
     saved_note_description: "After you stop a recording with Escape, the panel says for this long that it is kept in Dictation."
     saved_note_off: "Off"
@@ -1422,6 +1426,10 @@ dictation:
     clean_up: "Clean up"
     as_prompt: "As a prompt"
     summarize: "Summarize"
+    translate: "Translate"
+    translate_tooltip: "Translate into %{language}"
+    translate_choose_tooltip: "Choose the language to translate into"
+    translate_other: "Other language"
     more: "More"
     undo: "Undo %{action}"
     undo_edit: "Undo the edit"

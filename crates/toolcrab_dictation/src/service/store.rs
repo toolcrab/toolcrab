@@ -1113,7 +1113,7 @@ mod tests {
         store.save(&d).unwrap();
         let path = store.session_dir(&d.id).unwrap().join(JSON);
         assert!(!fs::read_to_string(&path).unwrap().contains("versions"));
-        d.rewrite("Second.", "clean_up", 9).unwrap();
+        d.rewrite("Second.", "clean_up", None, 9).unwrap();
         store.save(&d).unwrap();
         assert!(
             fs::read_to_string(&path)

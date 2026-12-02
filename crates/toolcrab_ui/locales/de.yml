@@ -234,6 +234,8 @@ settings:
         label: "Textmodell im Speicher behalten"
       auto_actions:
         label: "Textaktionen nach dem Stoppen"
+      translate_to:
+        label: "Übersetzen nach"
       send_preview:
         label: "Text vor dem Senden zeigen"
       saved_note_seconds:
@@ -568,6 +570,8 @@ settings:
     text_actions_group: "Textaktionen"
     text_actions_absent: "Das Textmodell ist noch nicht heruntergeladen: Lade es oben unter „Textmodell“ herunter. Die Aktionen kannst du hier schon einrichten."
     auto_actions_description: "Die eingeschalteten Aktionen laufen nach dem Stoppen von selbst, in dieser Reihenfolge, bevor der Text eingefügt oder gezeigt wird."
+    translate_to_description: "Die Sprache, in die die Aktion „Übersetzen“ schreibt. Automatisch: die erste Ihrer Diktatsprachen, die nicht die Sprache des Textes ist, sonst Englisch."
+    translate_auto: "Automatisch"
     send_preview_description: "Hat eine Aktion den Text geändert, wird er zwei Sekunden lang gezeigt, bevor er gesendet wird – so kannst du es noch stoppen."
     saved_note_description: "Nachdem du eine Aufnahme mit Escape beendet hast, zeigt das Panel so lange, dass sie in „Diktat“ gespeichert ist."
     saved_note_off: "Aus"
@@ -1397,6 +1401,10 @@ dictation:
     clean_up: "Aufräumen"
     as_prompt: "Als Prompt"
     summarize: "Zusammenfassen"
+    translate: "Übersetzen"
+    translate_tooltip: "Übersetzen: %{language}"
+    translate_choose_tooltip: "Sprache der Übersetzung wählen"
+    translate_other: "Andere Sprache"
     more: "Mehr"
     undo: "%{action} rückgängig"
     undo_edit: "Bearbeitung rückgängig"

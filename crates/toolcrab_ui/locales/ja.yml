@@ -228,6 +228,8 @@ settings:
         label: "テキストモデルをメモリに保持"
       auto_actions:
         label: "停止後のテキスト操作"
+      translate_to:
+        label: "翻訳先の言語"
       send_preview:
         label: "送信前にテキストを表示"
       saved_note_seconds:
@@ -561,6 +563,8 @@ settings:
     text_actions_group: "テキスト操作"
     text_actions_absent: "テキストモデルはまだダウンロードされていません。上の「テキストモデル」でダウンロードしてください。操作はここで先に準備できます。"
     auto_actions_description: "オンにした操作は、停止後にこの順番で自動的に実行され、そのあとテキストがペーストまたは表示されます。"
+    translate_to_description: "「翻訳」操作が書き出す言語です。自動：口述に使う言語のうち、テキストの言語と異なる最初の言語、なければ英語。"
+    translate_auto: "自動"
     send_preview_description: "操作でテキストが変わったときは、送信の前に 2 秒間表示されるので、そこで止められます。"
     saved_note_description: "Esc で録音を止めたあと、音声入力に保存されたことをこの時間だけパネルに表示します。"
     saved_note_off: "オフ"
@@ -1362,6 +1366,10 @@ dictation:
     clean_up: "整える"
     as_prompt: "プロンプトにする"
     summarize: "要約"
+    translate: "翻訳"
+    translate_tooltip: "翻訳：%{language}"
+    translate_choose_tooltip: "翻訳先の言語を選択"
+    translate_other: "その他の言語"
     more: "その他"
     undo: "%{action}を元に戻す"
     undo_edit: "編集を元に戻す"

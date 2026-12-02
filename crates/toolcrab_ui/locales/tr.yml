@@ -234,6 +234,8 @@ settings:
         label: "Metin modelini bellekte tut"
       auto_actions:
         label: "Durdurduktan sonra metin eylemleri"
+      translate_to:
+        label: "Çeviri dili"
       send_preview:
         label: "Göndermeden önce metni göster"
       saved_note_seconds:
@@ -568,6 +570,8 @@ settings:
     text_actions_group: "Metin eylemleri"
     text_actions_absent: "Metin modeli henüz indirilmedi: yukarıda, “Metin modeli” altında indirin. Eylemleri burada şimdiden hazırlayabilirsiniz."
     auto_actions_description: "Açık eylemler, durdurduktan sonra bu sırayla kendiliğinden çalışır; metin ondan sonra yapıştırılır veya gösterilir."
+    translate_to_description: "Çevir eyleminin yazdığı dil. Otomatik: dikte dillerinizden metnin dilinden farklı olan ilki, yoksa İngilizce."
+    translate_auto: "Otomatik"
     send_preview_description: "Bir eylem metni değiştirdiyse, metin gönderilmeden önce iki saniye gösterilir; böylece durdurabilirsiniz."
     saved_note_description: "Bir kaydı Escape ile durdurduktan sonra panel, kaydın Dikte'de saklandığını bu süre boyunca gösterir."
     saved_note_off: "Kapalı"
@@ -1397,6 +1401,10 @@ dictation:
     clean_up: "Temizle"
     as_prompt: "İstem olarak"
     summarize: "Özetle"
+    translate: "Çevir"
+    translate_tooltip: "Çevir: %{language}"
+    translate_choose_tooltip: "Çeviri dilini seç"
+    translate_other: "Diğer dil"
     more: "Diğer"
     undo: "%{action} işlemini geri al"
     undo_edit: "Düzenlemeyi geri al"

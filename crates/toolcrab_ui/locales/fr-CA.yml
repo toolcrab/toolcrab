@@ -240,6 +240,8 @@ settings:
         label: "Garder le modèle de texte en mémoire"
       auto_actions:
         label: "Actions de texte après l’arrêt"
+      translate_to:
+        label: "Traduire en"
       send_preview:
         label: "Afficher le texte avant l’envoi"
       saved_note_seconds:
@@ -575,6 +577,8 @@ settings:
     text_actions_group: "Actions de texte"
     text_actions_absent: "Le modèle de texte n’est pas encore téléchargé : téléchargez-le plus haut, sous « Modèle de texte ». Vous pouvez déjà préparer les actions ici."
     auto_actions_description: "Les actions activées s’exécutent d’elles-mêmes après l’arrêt, dans cet ordre, avant que le texte soit collé ou affiché."
+    translate_to_description: "La langue dans laquelle l’action Traduire écrit. Automatique : la première de vos langues de dictée qui n’est pas celle du texte, sinon l’anglais."
+    translate_auto: "Automatique"
     send_preview_description: "Quand une action a modifié le texte, il est affiché deux secondes avant l’envoi, pour que vous puissiez l’arrêter."
     saved_note_description: "Après l’arrêt d’un enregistrement avec Échap, le panneau indique pendant cette durée qu’il est conservé dans Dictée."
     saved_note_off: "Désactivé"
@@ -1432,6 +1436,10 @@ dictation:
     clean_up: "Nettoyer"
     as_prompt: "En prompt"
     summarize: "Résumer"
+    translate: "Traduire"
+    translate_tooltip: "Traduire : %{language}"
+    translate_choose_tooltip: "Choisir la langue de traduction"
+    translate_other: "Autre langue"
     more: "Plus"
     undo: "Annuler %{action}"
     undo_edit: "Annuler la modification"

@@ -1830,7 +1830,7 @@ dictation.review_hold: changed | dictation.review_hold id=<id>
 dictation.review_hold odd: dictation.review_hold id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.review_continue: changed | dictation.review_continue at=0
 dictation.review_continue odd: dictation.review_continue x_number=1.5
-dictation.action_run: changed | dictation.action_run
+dictation.action_run: changed | dictation.action_run to=es
 dictation.action_run odd: dictation.action_run x_number=1.5
 dictation.action_cancel: changed | dictation.action_cancel
 dictation.action_cancel odd: dictation.action_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5

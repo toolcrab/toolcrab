@@ -527,6 +527,7 @@ pub fn warning_mark(cx: &App) -> gpui::Div {
 
 const POWER_ICON: &str = "icons/toolcrab/power.svg";
 const BALANCE_ICON: &str = "icons/toolcrab/balance.svg";
+const LANGUAGES_ICON: &str = "icons/toolcrab/languages.svg";
 
 /// The app icon (`bundle/icon/toolcrab.png`) as a PNG made by `scripts/make-icon.sh` at 2x of
 /// `tokens::WINDOW_APP_ICON`; its tile, inside the art's transparent margin, is
@@ -540,6 +541,10 @@ pub const APP_ICON_TILE: f32 = 824.0 / 1024.0;
 const OWN_ICONS: &[(&str, &[u8])] = &[
     (POWER_ICON, include_bytes!("../assets/icons/power.svg")),
     (BALANCE_ICON, include_bytes!("../assets/icons/balance.svg")),
+    (
+        LANGUAGES_ICON,
+        include_bytes!("../assets/icons/languages.svg"),
+    ),
     (APP_ICON_IMAGE, include_bytes!("../assets/app-icon.png")),
 ];
 
@@ -551,6 +556,11 @@ pub fn power_icon() -> Icon {
 /// A pan slider with its knob off centre (for left/right balance).
 pub fn balance_icon() -> Icon {
     Icon::empty().path(BALANCE_ICON)
+}
+
+/// Two letters side by side, for translating.
+pub fn languages_icon() -> Icon {
+    Icon::empty().path(LANGUAGES_ICON)
 }
 
 // Lucide icons outside gpui-component's default bundle; only these are embedded.
@@ -653,7 +663,7 @@ mod tests {
 
     #[test]
     fn own_icons_are_served_and_other_icons_fall_through() {
-        for own in [POWER_ICON, BALANCE_ICON] {
+        for own in [POWER_ICON, BALANCE_ICON, LANGUAGES_ICON] {
             let svg = Assets.load(own).unwrap().unwrap();
             let svg = std::str::from_utf8(&svg).unwrap();
             assert!(svg.starts_with("<svg"), "{own}");

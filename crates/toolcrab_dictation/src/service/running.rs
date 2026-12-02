@@ -2,7 +2,8 @@
 //! thread of its own beside the speech worker, so neither waits for the other. A chain runs its
 //! actions in order, each on the result before; each result is a version of its own
 //! (`Dictation::versions`), so Undo steps back one action at a time. A result that corrects a
-//! name adds it to the user's replacements (`Dictation::learned`).
+//! name adds it to the user's replacements (`Dictation::learned`); a translation corrects none
+//! and sets the language of the text (`Dictation::text_lang`).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -70,6 +71,10 @@ pub(super) struct Rewriting {
     action: String,
     /// The actions after this one.
     chain: VecDeque<String>,
+    /// The language `TRANSLATE` writes in this chain, when the run named one.
+    to: Option<String>,
+    /// The language this step writes, for `TRANSLATE`.
+    target: Option<String>,
     /// Set for a chain run by itself after Stop.
     then: Option<Then>,
     cancel: Arc<AtomicBool>,
@@ -128,12 +133,14 @@ impl Controller {
         }
     }
 
-    /// Runs `chain` on dictation `id`; `text`, when given, is saved first as an edit.
+    /// Runs `chain` on dictation `id`; `text`, when given, is saved first as an edit. `to` is
+    /// the language `TRANSLATE` writes; a chain with `TRANSLATE` that has none is refused.
     pub(super) fn action_run(
         &mut self,
         id: &str,
         chain: Vec<String>,
         text: Option<&str>,
+        to: Option<String>,
     ) -> Result<(), Error> {
         if self.rewriting.is_some() {
             return Err(Error::ActionRunning);
@@ -162,10 +169,22 @@ impl Controller {
         if self.list[i].text.trim().is_empty() {
             return Err(Error::NoText);
         }
+        if to.is_none()
+            && chain.iter().any(|action| action == actions::TRANSLATE)
+            && self
+                .settings
+                .translate_target(
+                    rewrite::source_language(&self.list[i])
+                        .or_else(|| rewrite::tagged_language(&self.list[i])),
+                )
+                .is_none()
+        {
+            return Err(Error::NoTargetLanguage);
+        }
         self.action_failure = None;
         let mut chain = VecDeque::from(chain);
         let first = chain.pop_front().expect("checked above");
-        self.rewrite_step(id.into(), first, chain, None);
+        self.rewrite_step(id.into(), first, chain, None, to);
         Ok(())
     }
 
@@ -195,7 +214,7 @@ impl Controller {
         if then != Then::Stay {
             self.open_review(id, ReviewState::Open, false);
         }
-        self.rewrite_step(id.into(), first, chain, Some(then));
+        self.rewrite_step(id.into(), first, chain, Some(then), None);
         true
     }
 
@@ -230,13 +249,30 @@ impl Controller {
         }
     }
 
-    /// Starts `action` on the text of `id` as it is now.
+    /// Starts the next action of `chain` on `id`, or ends the chain as done.
+    fn chain_on(
+        &mut self,
+        id: String,
+        mut chain: VecDeque<String>,
+        then: Option<Then>,
+        to: Option<String>,
+    ) {
+        match chain.pop_front() {
+            Some(next) => self.rewrite_step(id, next, chain, then, to),
+            None => self.auto_ended(&id, then, true),
+        }
+    }
+
+    /// Starts `action` on the text of `id` as it is now. `TRANSLATE` writes `to`, else the
+    /// setting's language for the text; where there is none, or the text is in it, the step
+    /// is skipped and the chain goes on.
     fn rewrite_step(
         &mut self,
         id: String,
         action: String,
         chain: VecDeque<String>,
         then: Option<Then>,
+        to: Option<String>,
     ) {
         self.dirty = true;
         let (Some(i), Ok(found)) = (self.index(&id), actions::find(&self.saved_actions, &action))
@@ -247,7 +283,18 @@ impl Controller {
             return;
         };
         let d = &self.list[i];
-        let system = rewrite::fill(&found.instruction, d);
+        let mut target = None;
+        if action == actions::TRANSLATE {
+            let source = rewrite::source_language(d).map(str::to_string);
+            let tagged = rewrite::tagged_language(d);
+            target = to
+                .clone()
+                .or_else(|| self.settings.translate_target(source.as_deref().or(tagged)));
+            if target.is_none() || target == source {
+                return self.chain_on(id, chain, then, to);
+            }
+        }
+        let system = rewrite::fill(&found.instruction, d, target.as_deref());
         let user = rewrite::message(&d.text);
         let input_chars = d.text.chars().count();
         self.rewrite_seq += 1;
@@ -269,6 +316,8 @@ impl Controller {
                     id,
                     action,
                     chain,
+                    to,
+                    target,
                     then,
                     cancel,
                     thread: Some(thread),
@@ -342,9 +391,9 @@ impl Controller {
             Ok(text) => {
                 let at = self.clock.now_ms();
                 let before = self.list[i].text.clone();
-                match self.list[i].rewrite(&text, &r.action, at) {
+                match self.list[i].rewrite(&text, &r.action, r.target.as_deref(), at) {
                     Ok(changed) => {
-                        if changed {
+                        if changed && r.target.is_none() {
                             let after = self.list[i].text.clone();
                             let taught = self.learn_names(&before, &after);
                             let d = &mut self.list[i];
@@ -378,10 +427,7 @@ impl Controller {
         match result {
             Ok(()) => {
                 self.save(&self.list[i]);
-                match r.chain.pop_front() {
-                    Some(next) => self.rewrite_step(r.id, next, r.chain, r.then),
-                    None => self.auto_ended(&r.id, r.then, true),
-                }
+                self.chain_on(r.id, r.chain, r.then, r.to);
             }
             Err(error) => {
                 self.auto_ended(&r.id, r.then, false);

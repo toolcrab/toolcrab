@@ -19,6 +19,7 @@ use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
+use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{Item, Severity, Target};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
@@ -333,6 +334,7 @@ impl FeatureUi for DictationFeatureUi {
             | "text_model"
             | "text_model_keep"
             | "auto_actions"
+            | "translate_to"
             | "send_preview"
             | "saved_note_seconds" => apply,
             _ => return None,
@@ -727,6 +729,20 @@ fn keep_label(keep: Keep) -> String {
 /// through `dictation.stop` with that ending), and the list of the actions.
 /// With the text model `Absent`, a line on top says to download it in the group above.
 fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> Group {
+    let translate_options = std::iter::once((
+        SharedString::from(AUTO),
+        SharedString::from(t!("settings.dictation.translate_auto")),
+    ))
+    .chain(LANGUAGES.iter().map(|language| {
+        let name = SharedString::from(language_name(language.code).to_string());
+        (SharedString::from(language.code), name)
+    }))
+    .collect();
+    let translate_field = Control::words("dictation.translate_to", translate_options, |cx| {
+        let to = dictation_settings(cx).translate_to;
+        let offered = LANGUAGES.iter().any(|language| language.code == to);
+        SharedString::from(if offered { to } else { AUTO.to_string() })
+    });
     let mut group = Group::new()
         .title(Text::Key(key!("settings.dictation.text_actions_group")))
         .row(
@@ -738,6 +754,15 @@ fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> G
                 "settings.dictation.auto_actions_description"
             )))
             .vertical(),
+        )
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.translate_to"),
+                translate_field,
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.translate_to_description"
+            ))),
         );
     if rewriter == RewriterState::Absent {
         group.description = Some(Text::Key(key!("settings.dictation.text_actions_absent")));
@@ -2077,8 +2102,9 @@ mod tests {
 
     #[test]
     fn the_text_actions_show_the_send_preview_only_where_it_can_matter() {
-        let (auto, preview, list) = (
+        let (auto, translate, preview, list) = (
             "dictation.auto_actions".to_string(),
+            "dictation.translate_to".to_string(),
             "dictation.send_preview".to_string(),
             "dictation_text_actions".to_string(),
         );
@@ -2093,22 +2119,35 @@ mod tests {
                 let at = (after, voice);
                 assert_eq!(
                     text_action_rows(at, &["clean_up"], ready, all),
-                    (None, vec![auto.clone(), preview.clone(), list.clone()]),
+                    (
+                        None,
+                        vec![
+                            auto.clone(),
+                            translate.clone(),
+                            preview.clone(),
+                            list.clone()
+                        ]
+                    ),
                     "{at:?}: a stop with the ending paste_and_send sends after the action"
                 );
                 assert_eq!(
                     text_action_rows(at, &["clean_up", "summarize"], ready, all).1,
-                    [auto.clone(), preview.clone(), list.clone()],
+                    [
+                        auto.clone(),
+                        translate.clone(),
+                        preview.clone(),
+                        list.clone()
+                    ],
                     "{at:?}: two actions"
                 );
                 assert_eq!(
                     text_action_rows(at, &[], ready, all).1,
-                    [auto.clone(), list.clone()],
+                    [auto.clone(), translate.clone(), list.clone()],
                     "{at:?}: no action, no preview to stop"
                 );
                 assert_eq!(
                     text_action_rows(at, &["clean_up"], ready, &without).1,
-                    [auto.clone(), list.clone()],
+                    [auto.clone(), translate.clone(), list.clone()],
                     "{at:?}: nothing is sent without the paste keys"
                 );
             }
@@ -2170,6 +2209,7 @@ mod tests {
                 Some("dictation.auto_paste"),
                 None,
                 Some("dictation.auto_actions"),
+                Some("dictation.translate_to"),
                 None,
                 Some("dictation.live_draft"),
                 Some("dictation.panel_place"),

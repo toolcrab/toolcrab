@@ -3496,6 +3496,7 @@ mod tests {
             Version {
                 text: text.into(),
                 edited_at: None,
+                lang: None,
                 action: action.map(Into::into),
                 at,
             }
@@ -3540,6 +3541,7 @@ mod tests {
                     left: Left::Actions {
                         shown: 2,
                         more: false,
+                        translate: false,
                         enabled: true,
                         undo: None
                     },
