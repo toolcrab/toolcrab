@@ -240,6 +240,8 @@ settings:
         label: "Mantener el modelo de texto en memoria"
       auto_actions:
         label: "Acciones de texto al detener"
+      translate_to:
+        label: "Traducir a"
       send_preview:
         label: "Mostrar el texto antes de enviar"
       saved_note_seconds:
@@ -575,6 +577,8 @@ settings:
     text_actions_group: "Acciones de texto"
     text_actions_absent: "El modelo de texto aún no está descargado: descárgalo arriba, en “Modelo de texto”. Ya puedes preparar las acciones aquí."
     auto_actions_description: "Las acciones activadas se ejecutan solas al detener, en este orden, antes de pegar o mostrar el texto."
+    translate_to_description: "El idioma en el que escribe la acción Traducir. Automático: el primero de tus idiomas de dictado que no sea el idioma del texto; si no, inglés."
+    translate_auto: "Automático"
     send_preview_description: "Si una acción cambió el texto, se muestra dos segundos antes de enviarlo, para que puedas detenerlo."
     saved_note_description: "Después de detener una grabación con Escape, el panel indica durante este tiempo que está guardada en Dictado."
     saved_note_off: "Desactivado"
@@ -1432,6 +1436,10 @@ dictation:
     clean_up: "Limpiar"
     as_prompt: "Como prompt"
     summarize: "Resumir"
+    translate: "Traducir"
+    translate_tooltip: "Traducir al %{language}"
+    translate_choose_tooltip: "Elegir el idioma de la traducción"
+    translate_other: "Otro idioma"
     more: "Más"
     undo: "Deshacer %{action}"
     undo_edit: "Deshacer la edición"

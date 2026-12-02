@@ -43,10 +43,11 @@ use super::logic::{
 };
 use super::panel::{
     self, GroupClick, Levels, Measured, Phase, TICK, action_group, elapsed_text, level_meter,
+    translate_to,
 };
 use super::panel_actions::{
     self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
-    run_command, undo_command,
+    Translate, run_command, translate_command, undo_command,
 };
 use crate::commands::{
     AUDIO_GONE, COPY, DELETE, DELETE_PROMPTS, EDIT, EDIT_EMPTY, MIC_ASKED, MIC_BLOCKED, MicAccess,
@@ -577,8 +578,14 @@ impl DictationSection {
     }
 
     /// A click in the text actions of the open row `id`: an action runs on the editor's text
-    /// while it is open, else on the saved one.
-    fn action_click(&mut self, id: &str, click: GroupClick, cx: &mut Context<Self>) {
+    /// while it is open, else on the saved one; `translate` is the Translate button painted.
+    fn action_click(
+        &mut self,
+        id: &str,
+        translate: &Translate,
+        click: GroupClick,
+        cx: &mut Context<Self>,
+    ) {
         let editor = self
             .editor
             .as_ref()
@@ -586,6 +593,11 @@ impl DictationSection {
             .map(|editor| editor.field.read(cx).value().to_string());
         let command = match click {
             GroupClick::Run(action) => run_command(id, &action, editor.as_deref()),
+            GroupClick::Translate(code) => translate_command(id, &code, editor.as_deref()),
+            GroupClick::TranslateTo(code) => {
+                translate_to(translate, &code, cx);
+                translate_command(id, &code, editor.as_deref())
+            }
             GroupClick::Undo => undo_command(id),
         };
         host::dispatch(command, cx);
@@ -1199,10 +1211,16 @@ impl DictationSection {
         let element = |name: &str| SharedString::from(format!("dictation-{name}-{}", d.id));
         let actions = self.actions_of(d, cx);
         let typed = editor.map(|editor| editor.field.read(cx).value().to_string());
-        let measured = Measured::of(&actions, window);
-        let fit = measured.fit(panel_actions::beside_undo(f64::from(
-            self.actions_width.get(),
-        )));
+        let translate = panel_actions::translate(
+            actions.source.as_deref(),
+            actions.tagged.as_deref(),
+            &dictation_settings(cx),
+        );
+        let measured = Measured::of(&actions, &translate, window);
+        let fit = measured.fit(
+            panel_actions::beside_undo(f64::from(self.actions_width.get()))
+                - panel_actions::translate_room(measured.translate()),
+        );
         let row_actions = logic::row_actions(d, &actions, typed.as_deref(), fit);
         let locked = row_actions.as_ref().is_some_and(|r| r.locked);
         let small = |text: String, color| {
@@ -1348,8 +1366,14 @@ impl DictationSection {
         );
         let mut answer = None;
         if let Some(row_actions) = row_actions {
-            controls =
-                controls.children(self.actions_line(d, &row_actions.left, &actions, measured, cx));
+            controls = controls.children(self.actions_line(
+                d,
+                &row_actions.left,
+                &actions,
+                measured,
+                &translate,
+                cx,
+            ));
             controls = controls.children(row_actions.line.map(|line| {
                 match line {
                     ActionLine::GetModel => h_flex()
@@ -1512,6 +1536,7 @@ impl DictationSection {
         left: &Left,
         actions: &ReviewActions,
         measured: Measured,
+        translate: &Translate,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         if *left == Left::Empty {
@@ -1519,14 +1544,16 @@ impl DictationSection {
         }
         let view = cx.entity().downgrade();
         let id = d.id.clone();
+        let painted = translate.clone();
         let on_click = Rc::new(move |click: GroupClick, _: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |view, cx| view.action_click(&id, click, cx));
+            let _ = view.update(cx, |view, cx| view.action_click(&id, &painted, click, cx));
         });
         let prefix = format!("dictation-row-action-{}", d.id);
         let group = action_group(
             left,
             actions,
             measured,
+            translate,
             &prefix,
             (Anchor::TopLeft, LIST_MAX_HEIGHT),
             on_click,

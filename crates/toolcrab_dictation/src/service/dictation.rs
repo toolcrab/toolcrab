@@ -194,6 +194,10 @@ pub struct Dictation {
     /// the recognition, so joining them gives the original back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<u64>,
+    /// The language code a translation wrote `text` in; `None`: the chunks tell, as after a
+    /// continuation put its words into `text`. An edit keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_lang: Option<String>,
     /// The id of the model that decoded it, from its first `take`.
     pub model: Option<String>,
     /// The app in front at the start; `None` when unknown or when it was Toolcrab itself.
@@ -247,6 +251,9 @@ pub struct Version {
     /// `Dictation::edited_at` with that text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<u64>,
+    /// `Dictation::text_lang` with that text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
     /// The id of the text action (`actions::Action::id`) whose result replaced it; `None` when
     /// an edit did.
     pub action: Option<String>,
@@ -343,6 +350,7 @@ pub fn start(
         chunks: Vec::new(),
         text: String::new(),
         edited_at: None,
+        text_lang: None,
         model: None,
         app,
         labels: Vec::new(),
@@ -634,6 +642,7 @@ impl Dictation {
             let merged = insert(&c.text, c.at, &words);
             if merged != c.text {
                 self.replace(&merged, None, at, true)?;
+                self.text_lang = None;
             }
         }
         Ok(())
@@ -715,10 +724,21 @@ impl Dictation {
 
     /// Replaces the text with the result `text` (trimmed) of text action `action` at unix ms
     /// `at`, as an edit; the text before goes onto `versions`. Whether it changed: the same
-    /// text changes nothing.
-    pub fn rewrite(&mut self, text: &str, action: &str, at: u64) -> Result<bool, Refusal> {
+    /// text changes nothing. With `lang` and a changed text, the text is in that language
+    /// afterwards (`text_lang`).
+    pub fn rewrite(
+        &mut self,
+        text: &str,
+        action: &str,
+        lang: Option<&str>,
+        at: u64,
+    ) -> Result<bool, Refusal> {
         self.can_rewrite()?;
-        self.replace(text, Some(action), at, true)
+        let changed = self.replace(text, Some(action), at, true)?;
+        if let (true, Some(lang)) = (changed, lang) {
+            self.text_lang = Some(lang.to_string());
+        }
+        Ok(changed)
     }
 
     fn replace(
@@ -742,6 +762,7 @@ impl Dictation {
             self.versions.push(Version {
                 text: std::mem::take(&mut self.text),
                 edited_at: self.edited_at,
+                lang: self.text_lang.clone(),
                 action: action.map(str::to_string),
                 at,
             });
@@ -757,6 +778,7 @@ impl Dictation {
         let last = self.versions.pop().ok_or(Refusal::NothingToUndo)?;
         self.text = last.text;
         self.edited_at = last.edited_at;
+        self.text_lang = last.lang;
         Ok(())
     }
 
@@ -916,7 +938,7 @@ pub(crate) mod tests {
         only_in(Action::Recover, &[Recording, Transcribing], |d| d.recover());
         only_in(Action::Edit, &[Done], |d| d.edit("New.", 5).map(drop));
         only_in(Action::Rewrite, &[Done], |d| {
-            d.rewrite("New.", "clean_up", 5).map(drop)
+            d.rewrite("New.", "clean_up", None, 5).map(drop)
         });
         only_in(Action::Continue, &[Done], |d| d.resume("Kept.", 0, 80));
     }
@@ -1305,16 +1327,19 @@ pub(crate) mod tests {
     fn an_action_result_keeps_the_text_before_and_undo_steps_back_to_the_recognition() {
         let mut d = recognized();
         assert_eq!(d.undo(), Err(Refusal::NothingToUndo));
-        assert_eq!(d.rewrite("  Clean. ", "clean_up", 5), Ok(true));
+        assert_eq!(d.rewrite("  Clean. ", "clean_up", None, 5), Ok(true));
         assert_eq!((d.text.as_str(), d.edited_at), ("Clean.", Some(5)));
         assert_eq!(texts_of(&d), ["Recognized."], "the recognition stays");
         assert_eq!(
-            d.rewrite("Clean.", "summarize", 6),
+            d.rewrite("Clean.", "summarize", None, 6),
             Ok(false),
             "the same text"
         );
-        assert_eq!(d.rewrite(" ", "summarize", 6), Err(Refusal::EmptyText));
-        assert_eq!(d.rewrite("Short.", "summarize", 7), Ok(true));
+        assert_eq!(
+            d.rewrite(" ", "summarize", None, 6),
+            Err(Refusal::EmptyText)
+        );
+        assert_eq!(d.rewrite("Short.", "summarize", None, 7), Ok(true));
         let actions: Vec<_> = d.versions.iter().map(|v| v.action.as_deref()).collect();
         assert_eq!(actions, [Some("clean_up"), Some("summarize")]);
         assert_eq!(d.undo(), Ok(()));
@@ -1337,10 +1362,26 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_translation_sets_the_language_of_the_text_only_when_the_text_changed() {
+        let mut d = recognized();
+        assert_eq!(d.rewrite("Hallo.", "translate", Some("de"), 5), Ok(true));
+        assert_eq!(d.text_lang.as_deref(), Some("de"));
+        assert_eq!(d.rewrite("Hallo.", "translate", Some("fr"), 6), Ok(false));
+        assert_eq!(d.text_lang.as_deref(), Some("de"), "an identical answer");
+        let mut same = recognized();
+        assert_eq!(
+            same.rewrite("Recognized.", "translate", Some("de"), 5),
+            Ok(false)
+        );
+        assert_eq!(same.text_lang, None);
+    }
+
     fn recognized_versions() -> Vec<Version> {
         vec![Version {
             text: "Old.".into(),
             edited_at: None,
+            lang: None,
             action: None,
             at: 1,
         }]
@@ -1351,7 +1392,7 @@ pub(crate) mod tests {
         let mut d = recognized();
         assert_eq!(d.edit("Typed.", 3), Ok(true));
         assert!(d.versions.is_empty(), "an edit alone keeps no versions");
-        d.rewrite("Cleaned.", "clean_up", 4).unwrap();
+        d.rewrite("Cleaned.", "clean_up", None, 4).unwrap();
         d.edit("Cleaned, then typed.", 5).unwrap();
         assert_eq!(d.versions.last().unwrap().action, None);
         d.undo().unwrap();
@@ -1364,12 +1405,12 @@ pub(crate) mod tests {
     fn the_stack_holds_twenty_and_drops_the_oldest_but_never_the_first() {
         let mut d = recognized();
         for i in 0..MAX_VERSIONS {
-            d.rewrite(&format!("Step {i}."), "clean_up", i as u64)
+            d.rewrite(&format!("Step {i}."), "clean_up", None, i as u64)
                 .unwrap();
         }
         assert_eq!(d.versions.len(), MAX_VERSIONS);
         assert_eq!(d.versions[1].text, "Step 0.", "nothing dropped at 20");
-        d.rewrite("One more.", "clean_up", 99).unwrap();
+        d.rewrite("One more.", "clean_up", None, 99).unwrap();
         assert_eq!(d.versions.len(), MAX_VERSIONS);
         assert_eq!(d.versions[0].text, "Recognized.", "the first stays");
         assert_eq!(d.versions[1].text, "Step 1.", "the oldest after it went");
@@ -1713,6 +1754,31 @@ pub(crate) mod tests {
         assert_eq!(d.versions.len(), 1);
         d.undo().unwrap();
         assert_eq!((d.text.as_str(), d.edited_at), ("One. Two.", None));
+    }
+
+    #[test]
+    fn a_continuation_with_words_forgets_the_language_of_the_text_and_an_edit_keeps_it() {
+        let mut d = continued("Eins. Zwei.", 11);
+        d.text_lang = Some("de".into());
+        d.append(chunk(20, 30, " Drei.")).unwrap();
+        d.stop(3_000, None).unwrap();
+        d.take("turbo").unwrap();
+        d.done(8).unwrap();
+        assert_eq!(d.text_lang, None);
+        d.undo().unwrap();
+        assert_eq!(d.text_lang.as_deref(), Some("de"), "undo gives it back");
+        d.edit("Eins. Zwei!", 9).unwrap();
+        assert_eq!(d.text_lang.as_deref(), Some("de"), "an edit keeps it");
+        let mut quiet = continued("Eins.", 5);
+        quiet.text_lang = Some("de".into());
+        quiet.stop(3_000, None).unwrap();
+        quiet.take("turbo").unwrap();
+        quiet.done(8).unwrap();
+        assert_eq!(
+            quiet.text_lang.as_deref(),
+            Some("de"),
+            "no words, no change"
+        );
     }
 
     #[test]

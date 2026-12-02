@@ -89,6 +89,9 @@ pub struct DictationSettings {
     /// Text action ids (`service::actions`) run in this order on each dictation once it is
     /// transcribed, before it is delivered; unknown ids are skipped. Empty: none.
     pub auto_actions: Vec<String>,
+    /// `AUTO` or one language code: the language the Translate action writes
+    /// (`translate_target`).
+    pub translate_to: String,
     /// With `after_stop = paste_and_send` and automatic actions, the result is shown for
     /// `service::review::SEND_PREVIEW_MS` before it is sent; off: sent at once. A value that is
     /// not a bool reads as on.
@@ -136,6 +139,7 @@ impl Default for DictationSettings {
             text_model: DEFAULT_TEXT_MODEL.id().into(),
             text_model_keep: Keep::default().as_config().into(),
             auto_actions: Vec::new(),
+            translate_to: AUTO.into(),
             send_preview: false,
             saved_note_seconds: DEFAULT_SAVED_NOTE_SECONDS,
         }
@@ -167,6 +171,21 @@ impl DictationSettings {
     pub fn fallback(&self) -> Option<LangCode> {
         let code = LangCode(self.fallback_language.clone());
         self.languages().contains(&code).then_some(code)
+    }
+
+    /// The language the Translate action writes for a text in `source`: `translate_to` when it
+    /// is an offered language; otherwise the first of `languages()` other than `source`, else
+    /// English unless that is `source`; `None` when there is none.
+    pub fn translate_target(&self, source: Option<&str>) -> Option<String> {
+        if languages::tier(&LangCode(self.translate_to.clone())).is_some() {
+            return Some(self.translate_to.clone());
+        }
+        let own = self
+            .languages()
+            .into_iter()
+            .find(|code| Some(code.0.as_str()) != source);
+        own.map(|code| code.0)
+            .or_else(|| (source != Some("en")).then(|| "en".into()))
     }
 
     /// The catalog model of `model`; the default model for an unknown id.
@@ -250,7 +269,7 @@ pub fn settings() -> Vec<SettingSpec> {
         spec(
             "fallback_language",
             "When the language is unclear",
-            Kind::Enum([AUTO].into_iter().chain(codes).collect()),
+            Kind::Enum([AUTO].into_iter().chain(codes.clone()).collect()),
             json!(defaults.fallback_language),
             "The language of speech whose language cannot be told: auto (the speech model picks) \
              or one of the chosen languages; any other code counts as auto.",
@@ -395,6 +414,14 @@ pub fn settings() -> Vec<SettingSpec> {
              is transcribed, before it is pasted or shown; unknown ids are skipped. Runs only \
              while the text model is there. A failure or a cancel shows the text in the panel \
              instead of pasting it.",
+        ),
+        spec(
+            "translate_to",
+            "Translate into",
+            Kind::Enum([AUTO].into_iter().chain(codes).collect()),
+            json!(defaults.translate_to),
+            "The language the Translate action writes: auto (the first of the chosen languages \
+             that is not the text's own, else English) or one language code.",
         ),
         spec(
             "send_preview",
@@ -1041,10 +1068,11 @@ impl Feature for DictationFeature {
                     _ => Vec::new(),
                 };
                 let text = command.args["text"].as_str().map(str::to_string);
+                let to = command.args["to"].as_str().map(str::to_string);
                 calls.submit(move || {
                     answer(
                         handle
-                            .action_run(&id, &chain, text.as_deref())
+                            .action_run(&id, &chain, text.as_deref(), to.as_deref())
                             .map(|()| json!({ "id": id, "running": chain })),
                     )
                 })
@@ -1432,7 +1460,7 @@ mod feature_tests {
         until(&mut registry, &|registry| text(registry).is_ok());
         let listed = run(&mut registry, ACTIONS, json!({})).unwrap();
         assert_eq!(listed["rewriter"], "absent");
-        assert_eq!(listed["actions"].as_array().unwrap().len(), 3);
+        assert_eq!(listed["actions"].as_array().unwrap().len(), 4);
         let clean = json!({ "id": id, "actions": ["clean_up"] });
         let refused = call(&mut registry, ACTION_RUN, clean.clone()).unwrap_err();
         assert_eq!(
@@ -1481,6 +1509,45 @@ mod feature_tests {
         let empty = json!({ "id": id, "actions": [] });
         let refused = call(&mut registry, ACTION_RUN, empty).unwrap_err();
         assert!(refused.message.contains(ACTIONS), "{}", refused.message);
+        registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn the_translate_run_takes_its_language_through_the_command_and_refuses_an_unknown_one() {
+        let rig = Rc::new(rig("feature-translate"));
+        let id = "20261120T000000-0001";
+        saved(&rig.store(), id, service::State::Done, None);
+        *rig.rewrite.state.lock().unwrap() = service::RewriterState::Ready;
+        let mut registry = feature(&rig, granted, || false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, GET, json!({ "id": id })).is_err() {
+            assert!(std::time::Instant::now() < deadline, "not loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let unknown = json!({ "id": id, "actions": "translate", "to": "klingon" });
+        let refused = call(&mut registry, ACTION_RUN, unknown).unwrap_err();
+        assert_eq!(refused.code, toolcrab_core::ErrorCode::InvalidArgs);
+        assert!(
+            refused.message.contains("`to` must be one of"),
+            "{}",
+            refused.message
+        );
+        assert!(rig.rewrite.calls.lock().unwrap().is_empty());
+        let german = json!({ "id": id, "actions": "translate", "to": "de" });
+        let started = call(&mut registry, ACTION_RUN, german).unwrap();
+        assert_eq!(started, json!({ "id": id, "running": ["translate"] }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while run(&mut registry, ACTIONS, json!({})).unwrap()["running"].is_object() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let calls = rig.rewrite.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].0.contains("Translate it into German."),
+            "{}",
+            calls[0].0
+        );
         registry.sync(&|_| false);
     }
 
@@ -2203,9 +2270,41 @@ mod tests {
     }
 
     #[test]
+    fn the_translation_target_is_the_set_language_else_the_first_chosen_other_than_the_text_else_english()
+     {
+        let with = |to: &str, chosen: &[&str]| DictationSettings {
+            translate_to: to.into(),
+            languages: chosen.iter().map(|code| code.to_string()).collect(),
+            ..DictationSettings::default()
+        };
+        let cases = [
+            (with("de", &["en", "ru"]), Some("ru"), Some("de")),
+            (with("ru", &["en"]), Some("ru"), Some("ru")),
+            (with(AUTO, &["en", "ru"]), Some("ru"), Some("en")),
+            (with(AUTO, &["en", "ru"]), Some("en"), Some("ru")),
+            (with(AUTO, &["en"]), Some("ru"), Some("en")),
+            (with(AUTO, &["en"]), Some("en"), None),
+            (with(AUTO, &["ru", "uk"]), Some("en"), Some("ru")),
+            (with(AUTO, &["uk", "ru"]), None, Some("uk")),
+            (with(AUTO, &[]), None, Some("en")),
+            (with("klingon", &["en", "ru"]), Some("ru"), Some("en")),
+            (with("", &["en"]), Some("en"), None),
+        ];
+        for (settings, source, want) in cases {
+            assert_eq!(
+                settings.translate_target(source).as_deref(),
+                want,
+                "{} {:?} from {source:?}",
+                settings.translate_to,
+                settings.languages
+            );
+        }
+    }
+
+    #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 20);
+        assert_eq!(specs.len(), 21);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -2226,6 +2325,11 @@ mod tests {
         assert!(ok("fallback_language", json!("auto")));
         assert!(ok("fallback_language", json!("mk")));
         assert!(!ok("fallback_language", json!("cy")));
+        assert!(ok("translate_to", json!("auto")));
+        assert!(ok("translate_to", json!("de")));
+        assert!(!ok("translate_to", json!("cy")));
+        assert!(!ok("translate_to", json!("")));
+        assert!(!ok("translate_to", json!(true)), "not a switch");
         for model in MODELS {
             assert!(ok("model", json!(model.id)));
         }

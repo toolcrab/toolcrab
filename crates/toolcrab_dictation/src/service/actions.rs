@@ -1,5 +1,5 @@
 //! Text actions: an instruction a language model (`rewrite::Rewriter`) follows to rewrite a
-//! dictation's text. Three are built in (`CLEAN_UP`, `AS_PROMPT`, `SUMMARIZE`), the user adds
+//! dictation's text. Four are built in (`CLEAN_UP`, `AS_PROMPT`, `SUMMARIZE`, `TRANSLATE`), the user adds
 //! their own and may change a built-in one's instruction. Pure: names and instructions are
 //! checked here, the controller writes `actions.json`.
 
@@ -9,6 +9,7 @@ use toolcrab_llm::ModelKind;
 pub const CLEAN_UP: &str = "clean_up";
 pub const AS_PROMPT: &str = "as_prompt";
 pub const SUMMARIZE: &str = "summarize";
+pub const TRANSLATE: &str = "translate";
 
 /// The longest name, in characters after `clean_name`.
 pub const MAX_NAME_CHARS: usize = 40;
@@ -24,7 +25,7 @@ struct Builtin {
 }
 
 /// In the order offered.
-const BUILTINS: [Builtin; 3] = [
+const BUILTINS: [Builtin; 4] = [
     Builtin {
         id: CLEAN_UP,
         name: "Clean up",
@@ -39,6 +40,11 @@ const BUILTINS: [Builtin; 3] = [
         id: SUMMARIZE,
         name: "Summarize",
         instruction: include_str!("summarize.txt"),
+    },
+    Builtin {
+        id: TRANSLATE,
+        name: "Translate",
+        instruction: include_str!("translate.txt"),
     },
 ];
 
@@ -107,8 +113,8 @@ pub enum ActionError {
     TooSmallModel(String),
 }
 
-/// An id for an action of the user's from a random part, such as `a7f3a`. Built-in ids hold an
-/// underscore, so it never takes one.
+/// An id for an action of the user's from a random part, such as `a7f3a`. Built-in ids are
+/// words, never `a` and four hex digits, so it never takes one.
 pub fn new_id(random: u16) -> String {
     format!("a{random:04x}")
 }
@@ -295,12 +301,27 @@ pub fn remove(saved: &mut SavedActions, id: &str) -> Result<Action, ActionError>
 }
 
 /// What a file edited by hand may keep: the own actions `add` takes (ids once) and the
-/// overrides of known built-in actions with an instruction `update` takes, in order.
+/// overrides of known built-in actions with an instruction `update` takes, in order; an own
+/// action whose name is taken stays under the first free `"{name} 2"`, `"{name} 3"`, ….
 pub fn checked(file: SavedActions) -> SavedActions {
     let mut saved = SavedActions::default();
     for a in file.own {
-        if !is_builtin(&a.id) && !saved.own.iter().any(|o| o.id == a.id) {
-            let _ = add(&mut saved, a.id, &a.name, &a.instruction);
+        if is_builtin(&a.id) || saved.own.iter().any(|o| o.id == a.id) {
+            continue;
+        }
+        let Ok(base) = clean_name(&a.name) else {
+            continue;
+        };
+        let mut name = base.clone();
+        let mut n = 1;
+        while let Err(ActionError::NameTaken(_)) =
+            add(&mut saved, a.id.clone(), &name, &a.instruction)
+        {
+            n += 1;
+            let suffix = format!(" {n}");
+            let keep = MAX_NAME_CHARS - suffix.chars().count();
+            let cut: String = base.chars().take(keep).collect();
+            name = format!("{}{suffix}", cut.trim_end());
         }
     }
     for o in file.overrides {
@@ -331,9 +352,17 @@ mod tests {
         let all: Vec<String> = list(&saved).into_iter().map(|a| a.id).collect();
         assert_eq!(ids(ModelKind::Gemma4E4b), all);
         assert_eq!(ids(ModelKind::Gemma4_12b), all);
-        assert_eq!(ids(ModelKind::Gemma4E2b), [CLEAN_UP, SUMMARIZE, "a0000"]);
+        assert_eq!(
+            ids(ModelKind::Gemma4E2b),
+            [CLEAN_UP, SUMMARIZE, TRANSLATE, "a0000"]
+        );
         for kind in ModelKind::ALL {
-            assert!(runs_on(CLEAN_UP, kind) && runs_on(SUMMARIZE, kind) && runs_on("a0000", kind));
+            assert!(
+                runs_on(CLEAN_UP, kind)
+                    && runs_on(SUMMARIZE, kind)
+                    && runs_on(TRANSLATE, kind)
+                    && runs_on("a0000", kind)
+            );
             assert_eq!(
                 runs_on(AS_PROMPT, kind),
                 kind != ModelKind::Gemma4E2b,
@@ -347,10 +376,10 @@ mod tests {
         let saved = with_own(1);
         let all = list(&saved);
         let ids: Vec<&str> = all.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, [CLEAN_UP, AS_PROMPT, SUMMARIZE, "a0000"]);
-        assert!(all[..3].iter().all(|a| a.builtin && !a.edited));
-        assert!(!all[3].builtin);
-        for a in &all[..3] {
+        assert_eq!(ids, [CLEAN_UP, AS_PROMPT, SUMMARIZE, TRANSLATE, "a0000"]);
+        assert!(all[..4].iter().all(|a| a.builtin && !a.edited));
+        assert!(!all[4].builtin);
+        for a in &all[..4] {
             assert!(
                 a.instruction.contains(crate::service::rewrite::LANG),
                 "{}",
@@ -429,7 +458,7 @@ mod tests {
         );
         remove(&mut saved, &new_id(100)).unwrap();
         add(&mut saved, new_id(101), "Twenty-first", "x").unwrap();
-        assert_eq!(list(&saved).len(), 3 + MAX_OWN);
+        assert_eq!(list(&saved).len(), 4 + MAX_OWN);
     }
 
     #[test]
@@ -523,13 +552,46 @@ mod tests {
             ],
         };
         let saved = checked(file);
-        assert_eq!(saved.own, [own("a0001", "Good", "x")]);
+        assert_eq!(
+            saved.own,
+            [own("a0001", "Good", "x"), own("a0002", "good 2", "x")]
+        );
         assert_eq!(
             saved.overrides,
             [Override {
                 id: AS_PROMPT.into(),
                 instruction: "Mine.".into()
             }]
+        );
+    }
+
+    #[test]
+    fn an_own_action_with_a_taken_name_loads_under_the_first_free_numbered_name() {
+        let own = |id: &str, name: &str, instruction: &str| OwnAction {
+            id: id.into(),
+            name: name.into(),
+            instruction: instruction.into(),
+        };
+        let forty = "я".repeat(MAX_NAME_CHARS);
+        let file = SavedActions {
+            own: vec![
+                own("a0001", "Translate", "One."),
+                own("a0002", "translate", "Two."),
+                own("a0003", &forty, "Three."),
+                own("a0004", &forty, "Four."),
+            ],
+            overrides: vec![],
+        };
+        let saved = checked(file);
+        let cut = "я".repeat(MAX_NAME_CHARS - 2);
+        assert_eq!(
+            saved.own,
+            [
+                own("a0001", "Translate 2", "One."),
+                own("a0002", "translate 3", "Two."),
+                own("a0003", &forty, "Three."),
+                own("a0004", &format!("{cut} 2"), "Four."),
+            ]
         );
     }
 }

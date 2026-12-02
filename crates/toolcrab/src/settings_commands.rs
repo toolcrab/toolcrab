@@ -1464,6 +1464,15 @@ pub(crate) mod tests {
                                 .map_or(toolcrab_dictation::AUTO.into(), |code| code.0),
                         )
                     }
+                    "dictation.translate_to" => {
+                        let settings = toolcrab_dictation::DictationSettings {
+                            translate_to: word.to_string(),
+                            ..Default::default()
+                        };
+                        (*word == toolcrab_dictation::AUTO)
+                            .then(|| toolcrab_dictation::AUTO.to_string())
+                            .or_else(|| settings.translate_target(None))
+                    }
                     "dictation.model" => {
                         let settings = toolcrab_dictation::DictationSettings {
                             model: word.to_string(),

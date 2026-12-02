@@ -24,11 +24,11 @@ use toolcrab_ui::{host, key, t};
 use super::contract::{DictationUi, dictation_settings};
 use super::panel_actions::{Label, Named, label};
 use crate::commands::{ACTION_ADD, ACTION_REMOVE, ACTION_RESET, ACTION_UPDATE, action_refusal};
-use crate::service::actions::{self, AS_PROMPT, CLEAN_UP, MAX_OWN, SUMMARIZE};
+use crate::service::actions::{self, AS_PROMPT, CLEAN_UP, MAX_OWN, SUMMARIZE, TRANSLATE};
 use crate::service::{Action, ActionError, RewriterState};
 
 /// In the order the service lists them.
-const BUILTIN_IDS: [&str; 3] = [CLEAN_UP, AS_PROMPT, SUMMARIZE];
+const BUILTIN_IDS: [&str; 4] = [CLEAN_UP, AS_PROMPT, SUMMARIZE, TRANSLATE];
 /// Up to this many lines show without the scrolling box.
 const UNBOXED: usize = 8;
 /// Room for several lines and one open form.
@@ -724,6 +724,7 @@ mod tests {
             list.push(builtin(AS_PROMPT, "As a prompt", false));
         }
         list.push(builtin(SUMMARIZE, "Summarize", true));
+        list.push(builtin(TRANSLATE, "Translate", false));
         list.extend((0..count).map(|n| own(&format!("a{n:04x}"), &format!("Mine {n}"))));
         list
     }
@@ -754,7 +755,7 @@ mod tests {
         );
         assert_eq!(
             auto_switches(&offered(true, 0), &ids(&["as_prompt"])).len(),
-            2
+            3
         );
         assert!(
             auto_switches(&offered(true, 0), &ids(&["as_prompt"]))
@@ -764,7 +765,7 @@ mod tests {
         );
         assert_eq!(
             auto_switches(&offered(false, MAX_OWN), &[]).len(),
-            3 + MAX_OWN
+            4 + MAX_OWN
         );
         assert!(
             auto_switches(&[], &ids(&["clean_up"])).is_empty(),
@@ -797,6 +798,20 @@ mod tests {
             auto_actions_after(&list, &ids(&["clean_up"]), "clean_up", true),
             ["clean_up"],
             "once"
+        );
+        assert_eq!(
+            auto_actions_after(
+                &list,
+                &ids(&["a0001", "translate", "summarize"]),
+                "clean_up",
+                true
+            ),
+            ["clean_up", "summarize", "translate", "a0001"],
+            "Translate after Summarize, before the user's own"
+        );
+        assert_eq!(
+            auto_actions_after(&list, &[], "translate", true),
+            ["translate"]
         );
     }
 
@@ -1083,7 +1098,7 @@ mod tests {
     #[test]
     fn an_edit_sends_only_what_changed_and_may_keep_or_recase_its_own_name() {
         let list = offered(false, 2);
-        let mine = &list[3];
+        let mine = &list[4];
         assert_eq!(mine.name, "Mine 0");
         assert_eq!(
             to_save("en", &list, Some(mine), "Mine 0", "do Mine 0"),
@@ -1108,6 +1123,10 @@ mod tests {
         );
         assert!(to_save("en", &list, Some(mine), "mine 1", "x").is_err());
         assert!(to_save("en", &list, Some(mine), "Summarize", "x").is_err());
+        assert!(
+            to_save("en", &list, Some(mine), "translate", "x").is_err(),
+            "Translate's name is taken"
+        );
     }
 
     #[test]
@@ -1167,6 +1186,13 @@ mod tests {
         assert_eq!(shown_name("uk", &clean), "Почистити");
         assert_eq!(shown_name("en", &clean), "Clean up");
         assert_eq!(shown_name("uk", &own("a0000", "Моя")), "Моя");
+        let translate = builtin(TRANSLATE, "Translate", false);
+        assert_eq!(shown_name("en", &translate), "Translate");
+        assert_eq!(shown_name("uk", &translate), "Перекласти");
+        assert_eq!(builtin_label("ru", TRANSLATE), "Перевести");
+        for id in BUILTIN_IDS {
+            assert_ne!(builtin_label("en", id), id, "{id} has a label, not its id");
+        }
     }
 
     #[test]

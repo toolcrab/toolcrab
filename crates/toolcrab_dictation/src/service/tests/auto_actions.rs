@@ -497,12 +497,13 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
     );
     assert!(snapshot.actions.iter().any(|a| a.id == CLEAN_UP));
     assert_eq!(
-        case.handle.action_run(&case.id, &[AS_PROMPT.into()], None),
+        case.handle
+            .action_run(&case.id, &[AS_PROMPT.into()], None, None),
         Err(Error::Action(ActionError::TooSmallModel(AS_PROMPT.into())))
     );
     assert_eq!(
         case.handle
-            .action_run(&case.id, &[CLEAN_UP.into(), AS_PROMPT.into()], None),
+            .action_run(&case.id, &[CLEAN_UP.into(), AS_PROMPT.into()], None, None),
         Err(Error::Action(ActionError::TooSmallModel(AS_PROMPT.into()))),
         "anywhere in a chain"
     );
@@ -535,6 +536,27 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
         case.rig.outlet.calls(),
         [Out::Copy("w1.".into()), Out::Paste],
         "as today"
+    );
+    case.handle.shutdown();
+}
+
+#[test]
+fn an_automatic_translation_into_the_language_of_the_text_is_skipped_and_the_text_is_delivered() {
+    let settings = DictationSettings {
+        translate_to: "en".into(),
+        ..with(
+            AfterStop::Paste,
+            &[CLEAN_UP, crate::service::actions::TRANSLATE],
+        )
+    };
+    let case = run("auto-translate-skipped", settings, Outcome::Done);
+    assert_eq!(case.text(), "Step one.");
+    assert_eq!(lock(&case.rig.rewrite.calls).len(), 1, "only clean up ran");
+    assert_eq!(case.state(), None, "no review");
+    case.tick(PASTE_DELAY_MS);
+    assert_eq!(
+        case.rig.outlet.calls(),
+        [Out::Copy("Step one.".into()), Out::Paste]
     );
     case.handle.shutdown();
 }

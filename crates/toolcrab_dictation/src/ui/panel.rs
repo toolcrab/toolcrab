@@ -29,7 +29,7 @@ use gpui::{
     Task, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, div, point, px, size,
 };
-use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants, DropdownButton};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
@@ -41,13 +41,14 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability, Caret, CaretSide, Display, ScreenRect};
 use toolcrab_speech::recorder::BANDS;
-use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, t};
+use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, languages_icon, t};
 
 use super::DictationModel;
 use super::contract::dictation_settings;
 use super::panel_actions::{
     self, ActionLine, FieldShows, GET_MODEL, GET_MODEL_SETTINGS, Left, ReviewActions, Stamp,
-    cancel_command, label, run_command, undo_command,
+    Translate, cancel_command, label, run_command, translate_command, translate_label,
+    translate_width, undo_command,
 };
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
@@ -620,11 +621,11 @@ pub fn caret_after(text: &str, at: usize, merged: &str) -> usize {
 }
 
 /// Whether the button "Continue recording" `labelled` wide (with its icon) keeps its label
-/// beside the right group `right`: the widest row still has room for "More" `more` wide and
-/// Undo's slot; else it is an icon alone.
-pub fn continue_labelled(labelled: f64, right: &[f64], more: f64) -> bool {
+/// beside the right group `right`: the widest row still has room for "More" `more` wide, the
+/// Translate button `translate` wide (0: none) and Undo's slot; else it is an icon alone.
+pub fn continue_labelled(labelled: f64, right: &[f64], more: f64, translate: f64) -> bool {
     let fixed: Vec<f64> = right.iter().copied().chain([labelled]).collect();
-    panel_actions::left_room(MAX_REVIEW_WIDTH, &fixed) >= more
+    panel_actions::left_room(MAX_REVIEW_WIDTH, &fixed, translate) >= more
 }
 
 /// Whether the field, filled for the review `filled_for` (`None`: not yet), takes the text of
@@ -1522,7 +1523,20 @@ fn dispatch(name: &'static str, cx: &mut App) {
 pub(super) enum GroupClick {
     /// The action with this id.
     Run(String),
+    /// Translate into this language.
+    Translate(String),
+    /// Translate into this language of the menu; it becomes the one Translate targets
+    /// (`translate_to`) unless it is the button's target (`panel_actions::stores_target`).
+    TranslateTo(String),
     Undo,
+}
+
+/// Stores `code` as the language Translate targets, unless `translate` has it as its target.
+pub(super) fn translate_to(translate: &Translate, code: &str, cx: &mut App) {
+    if !panel_actions::stores_target(translate, code) {
+        return;
+    }
+    host::store("dictation.translate_to", json!(code), cx);
 }
 
 /// Takes the clicks of `action_group`.
@@ -1541,10 +1555,12 @@ pub(super) struct Measured {
     cut: Vec<bool>,
     more_label: String,
     more_width: f64,
+    /// The Translate button's width; 0 without one (`panel_actions::translate_width`).
+    translate_width: f64,
 }
 
 impl Measured {
-    pub(super) fn of(actions: &ReviewActions, window: &Window) -> Self {
+    pub(super) fn of(actions: &ReviewActions, translate: &Translate, window: &Window) -> Self {
         let labels: Vec<String> = actions.actions.iter().map(|a| label(a).text()).collect();
         let texts: Vec<f64> = labels.iter().map(|l| label_width(l, window)).collect();
         let widths = texts
@@ -1554,13 +1570,28 @@ impl Measured {
         let cut = texts.iter().map(|&w| panel_actions::is_cut(w)).collect();
         let more_label = t!("dictation.panel.more");
         let more_width = more_width(&more_label, window);
+        let translate_width = match actions.translate {
+            true => translate_width(
+                translate
+                    .target
+                    .as_deref()
+                    .map(|code| label_width(&translate_label(code), window)),
+            ),
+            false => 0.0,
+        };
         Self {
             labels,
             widths,
             cut,
             more_label,
             more_width,
+            translate_width,
         }
+    }
+
+    /// The Translate button's width, in points; 0 without one.
+    pub(super) fn translate(&self) -> f64 {
+        self.translate_width
     }
 
     /// How many action buttons show in `room` (`panel_actions::fitting`).
@@ -1571,18 +1602,25 @@ impl Measured {
     /// The review's width for these buttons, the first `builtins` built in, beside the widest
     /// right group `right` (`panel_actions::review_width`).
     pub(super) fn review_width(&self, builtins: usize, right: &[f64]) -> f64 {
-        panel_actions::review_width(&self.widths, builtins, self.more_width, right)
+        panel_actions::review_width(
+            &self.widths,
+            builtins,
+            self.more_width,
+            right,
+            self.translate_width,
+        )
     }
 }
 
 /// The buttons of `left` for `actions` labelled by `measured`: the action buttons, "More" with
-/// the rest in a menu opening at `menu` (its anchor and the most height it takes), Undo; or
-/// Cancel while one runs. `prefix` makes the element ids; a click goes to `on_click`, Cancel
+/// the rest in a menu opening at `menu` (its anchor and the most height it takes), the Translate
+/// button for `translate` with its menu opening there too, Undo; or Cancel while one runs. `prefix` makes the element ids; a click goes to `on_click`, Cancel
 /// cancels the action at work.
 pub(super) fn action_group(
     left: &Left,
     actions: &ReviewActions,
     measured: Measured,
+    translate: &Translate,
     prefix: &str,
     menu: (gpui::Anchor, f32),
     on_click: OnGroupClick,
@@ -1608,10 +1646,12 @@ pub(super) fn action_group(
         Left::Actions {
             shown,
             more,
+            translate: has_translate,
             enabled,
             undo,
         } => {
             let (shown, enabled) = (*shown, *enabled);
+            let translate_width = measured.translate();
             let Measured {
                 labels,
                 cut,
@@ -1668,6 +1708,15 @@ pub(super) fn action_group(
                     button.into_any_element()
                 });
             }
+            if *has_translate {
+                group.push(translate_button(
+                    translate,
+                    enabled.then_some(menu),
+                    translate_width,
+                    id("translate"),
+                    &on_click,
+                ));
+            }
             group.extend(undo.as_ref().map(|undo| {
                 let tooltip = match &undo.action {
                     Some(action) => t!("dictation.panel.undo", action = action.text()),
@@ -1680,6 +1729,105 @@ pub(super) fn action_group(
             }));
             group
         }
+    }
+}
+
+/// The Translate menu's items for `codes`, the `target` checked; a click translates into it.
+fn language_items(
+    menu: PopupMenu,
+    codes: &[String],
+    target: Option<&String>,
+    on_click: &OnGroupClick,
+) -> PopupMenu {
+    codes.iter().fold(menu, |menu, code| {
+        let (to, on_click) = (code.clone(), on_click.clone());
+        menu.item(
+            PopupMenuItem::new(super::language_name(code).to_string())
+                .checked(target == Some(code))
+                .on_click(move |_, window, cx| {
+                    on_click(GroupClick::TranslateTo(to.clone()), window, cx)
+                }),
+        )
+    })
+}
+
+/// The Translate button: a split button translating into the target with a menu of the other
+/// languages, or without a target one button that opens the menu. The menu opens at `menu`, as
+/// the "More" menu does; without one the button is a disabled plain one `width` wide.
+fn translate_button(
+    translate: &Translate,
+    menu: Option<(gpui::Anchor, f32)>,
+    width: f64,
+    id: SharedString,
+    on_click: &OnGroupClick,
+) -> gpui::AnyElement {
+    let Some((anchor, room)) = menu else {
+        return Button::new(id)
+            .small()
+            .w(px(width as f32))
+            .icon(languages_icon())
+            .when_some(translate.target.as_ref(), |button, code| {
+                button.label(translate_label(code))
+            })
+            .dropdown_caret(true)
+            .disabled(true)
+            .into_any_element();
+    };
+    let items = {
+        let Translate { target, own, other } = translate.clone();
+        let on_click = on_click.clone();
+        move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+            let menu = menu.max_h(px(room)).scrollable(true);
+            if own.is_empty() {
+                return language_items(menu, &other, target.as_ref(), &on_click);
+            }
+            let menu = language_items(menu, &own, target.as_ref(), &on_click);
+            if other.is_empty() {
+                return menu;
+            }
+            let (other, target, on_click) = (other.clone(), target.clone(), on_click.clone());
+            menu.separator().submenu(
+                t!(panel_actions::TRANSLATE_OTHER),
+                window,
+                cx,
+                move |submenu, _, _| {
+                    let submenu = submenu.max_h(px(room)).scrollable(true);
+                    language_items(submenu, &other, target.as_ref(), &on_click)
+                },
+            )
+        }
+    };
+    match &translate.target {
+        Some(code) => {
+            let (to, on_click) = (code.clone(), on_click.clone());
+            DropdownButton::new(id.clone())
+                .button(
+                    Button::new(SharedString::from(format!("{id}-main")))
+                        .small()
+                        .icon(languages_icon())
+                        .label(translate_label(code))
+                        .tooltip(toolcrab_ui::tooltip::text(t!(
+                            panel_actions::TRANSLATE_TOOLTIP,
+                            language = super::language_name(code)
+                        )))
+                        .on_click(move |_, window, cx| {
+                            on_click(GroupClick::Translate(to.clone()), window, cx)
+                        }),
+                )
+                .menu_accessibility_label(t!(panel_actions::TRANSLATE_CHOOSE_TOOLTIP))
+                .dropdown_menu_with_anchor(anchor, items)
+                .into_any_element()
+        }
+        None => Button::new(id)
+            .small()
+            .w(px(panel_actions::TRANSLATE_CHOOSE_WIDTH as f32))
+            .icon(languages_icon())
+            .dropdown_caret(true)
+            .tooltip(toolcrab_ui::tooltip::text(t!(
+                panel_actions::TRANSLATE_CHOOSE_TOOLTIP
+            )))
+            .dropdown_menu_with_anchor(anchor, items)
+            .into_any_element(),
     }
 }
 
@@ -2463,7 +2611,15 @@ impl PanelView {
         let more = more_width(&t!("dictation.panel.more"), window);
         let continue_label = t!("dictation.panel.continue");
         let labelled = label_width(&continue_label, window) + panel_actions::BUTTON_PAD + ICON_GAP;
-        let labelled = continue_labelled(labelled, &right, more).then_some(labelled);
+        // The widest the Translate button gets (two letters), so the label does not flip as the target changes.
+        let translate = match reviewed
+            .as_ref()
+            .is_some_and(|r| r.actions.translate && r.actions.rewriter == RewriterState::Ready)
+        {
+            true => translate_width(Some(label_width("MM", window))),
+            false => 0.0,
+        };
+        let labelled = continue_labelled(labelled, &right, more, translate).then_some(labelled);
         // Its room stays while it hides for a moment, so the actions do not move.
         let mut fixed = right.clone();
         if reviewed.as_ref().is_some_and(|r| r.audio) {
@@ -2636,9 +2792,15 @@ impl PanelView {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let actions = &reviewed.actions;
-        let measured = Measured::of(actions, window);
+        let settings = dictation_settings(cx);
+        let translate = panel_actions::translate(
+            actions.source.as_deref(),
+            actions.tagged.as_deref(),
+            &settings,
+        );
+        let measured = Measured::of(actions, &translate, window);
         let width = match actions.rewriter {
-            RewriterState::Absent => panel_actions::review_width(&[], 0, 0.0, right),
+            RewriterState::Absent => panel_actions::review_width(&[], 0, 0.0, right, 0.0),
             RewriterState::Ready => {
                 measured.review_width(actions.actions.iter().filter(|a| a.builtin).count(), right)
             }
@@ -2648,7 +2810,7 @@ impl PanelView {
             let model = self.model.clone();
             cx.defer(move |cx| place(&model, cx));
         }
-        let fit = measured.fit(panel_actions::left_room(width, right));
+        let fit = measured.fit(panel_actions::left_room(width, right, measured.translate()));
         // A continuation takes no action either, until its words are in.
         let busy = matches!(
             reviewed.review.state,
@@ -2656,9 +2818,17 @@ impl PanelView {
         );
         let left = panel_actions::left(actions, field, busy, fit);
         let view = cx.entity().downgrade();
+        let painted = translate.clone();
         let on_click = Rc::new(move |click: GroupClick, _: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |view, cx| match click {
                 GroupClick::Run(id) => view.action_command(|d, text| run_command(d, &id, text), cx),
+                GroupClick::Translate(code) => {
+                    view.action_command(|d, text| translate_command(d, &code, text), cx)
+                }
+                GroupClick::TranslateTo(code) => {
+                    translate_to(&painted, &code, cx);
+                    view.action_command(|d, text| translate_command(d, &code, text), cx)
+                }
                 GroupClick::Undo => view.action_command(|d, _| undo_command(d), cx),
             });
         });
@@ -2668,6 +2838,7 @@ impl PanelView {
             &left,
             actions,
             measured,
+            &translate,
             "dictation-action",
             (gpui::Anchor::BottomLeft, room),
             on_click,
@@ -5119,11 +5290,16 @@ mod tests {
         let right = [120.0, 60.0, 60.0];
         let more = 70.0;
         // 760 - 24 - (256 + 8 + w) - 8 - 32 >= 70: w <= 362.
-        assert!(continue_labelled(160.0, &right, more));
-        assert!(continue_labelled(362.0, &right, more), "the boundary");
-        assert!(!continue_labelled(363.0, &right, more));
-        assert!(!continue_labelled(600.0, &right, more));
-        assert!(continue_labelled(160.0, &[], more), "no right group");
+        assert!(continue_labelled(160.0, &right, more, 0.0));
+        assert!(continue_labelled(362.0, &right, more, 0.0), "the boundary");
+        assert!(!continue_labelled(363.0, &right, more, 0.0));
+        assert!(!continue_labelled(600.0, &right, more, 0.0));
+        assert!(continue_labelled(160.0, &[], more, 0.0), "no right group");
+        assert!(
+            continue_labelled(362.0 - 70.0 - 8.0, &right, more, 70.0),
+            "the Translate button and its gap take their room"
+        );
+        assert!(!continue_labelled(362.0 - 70.0 - 7.0, &right, more, 70.0));
     }
 
     #[test]

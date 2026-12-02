@@ -146,6 +146,8 @@ pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
 
 /// The placeholder in an instruction for the dictation's language (`fill`).
 pub const LANG: &str = "{LANG}";
+/// The placeholder in an instruction for the language a translation is written in.
+pub const TARGET: &str = "{TARGET}";
 /// What `LANG` becomes when the dictation's language is not known for sure (`language_name`).
 pub const UNKNOWN_LANGUAGE: &str = "the language of the transcript";
 
@@ -261,11 +263,30 @@ pub fn main_language(chunks: &[Chunk]) -> Option<&str> {
         .map(|(lang, _)| lang)
 }
 
-/// `instruction` with every `LANG` replaced by the `language_name` of `d`'s main language for
-/// its text.
-pub fn fill(instruction: &str, d: &Dictation) -> String {
-    let name = language_name(main_language(&d.chunks), &d.text);
-    instruction.trim().replace(LANG, name)
+/// The code the language of `d`'s text is tagged with: `text_lang`, else the main language of
+/// its chunks; not checked against the text.
+pub fn tagged_language(d: &Dictation) -> Option<&str> {
+    d.text_lang.as_deref().or_else(|| main_language(&d.chunks))
+}
+
+/// `tagged_language(d)` when it is an offered language and more than half of the letters of
+/// the text are in its scripts, else `None`.
+pub fn source_language(d: &Dictation) -> Option<&str> {
+    let code = tagged_language(d)?;
+    let (known, _, scripts) = ENGLISH_NAMES.iter().find(|(known, ..)| *known == code)?;
+    mostly_in(&d.text, scripts).then_some(known)
+}
+
+/// `instruction` with every `LANG` replaced by the English name of `source_language(d)`
+/// (`UNKNOWN_LANGUAGE` without one) and, with a `target` code, every `TARGET` by its English
+/// name.
+pub fn fill(instruction: &str, d: &Dictation, target: Option<&str>) -> String {
+    let name = source_language(d).map_or(UNKNOWN_LANGUAGE, english_name);
+    let filled = instruction.trim().replace(LANG, name);
+    match target {
+        Some(code) => filled.replace(TARGET, english_name(code)),
+        None => filled,
+    }
 }
 
 /// The user message of a rewrite of `text`.
@@ -566,18 +587,60 @@ mod tests {
     fn the_placeholder_takes_the_main_language_and_an_instruction_without_it_stays() {
         let mut d = in_state(State::Done);
         assert_eq!(
-            fill("In {LANG}. Write {LANG}.", &d),
+            fill("In {LANG}. Write {LANG}.", &d, None),
             format!("In {UNKNOWN_LANGUAGE}. Write {UNKNOWN_LANGUAGE}.")
         );
         d.chunks = vec![spoken(0, 10, "en"), spoken(10, 100, "uk")];
         d.text = "Привіт, як справи?".into();
         assert_eq!(
-            fill("  In {LANG}. Write {LANG}.\n", &d),
+            fill("  In {LANG}. Write {LANG}.\n", &d, None),
             "In Ukrainian. Write Ukrainian."
         );
-        assert_eq!(fill("Make it short.", &d), "Make it short.");
-        assert_eq!(fill("{lang} {LANG", &d), "{lang} {LANG", "exact only");
+        assert_eq!(fill("Make it short.", &d, None), "Make it short.");
+        assert_eq!(fill("{lang} {LANG", &d, None), "{lang} {LANG", "exact only");
         assert_eq!(message("Hi."), "<text>\nHi.\n</text>");
+    }
+
+    #[test]
+    fn the_target_placeholder_takes_the_english_name_of_the_target_and_stays_without_one() {
+        let mut d = in_state(State::Done);
+        d.chunks = vec![spoken(0, 100, "ru")];
+        d.text = "Привет, как дела?".into();
+        let instruction = "From {LANG} into {TARGET}.";
+        assert_eq!(
+            fill(instruction, &d, Some("de")),
+            "From Russian into German."
+        );
+        assert_eq!(fill(instruction, &d, None), "From Russian into {TARGET}.");
+        d.text_lang = Some("de".into());
+        d.text = "Hallo, wie geht es dir?".into();
+        assert_eq!(
+            fill(instruction, &d, Some("uk")),
+            "From German into Ukrainian.",
+            "the language of the text, not of the chunks"
+        );
+    }
+
+    #[test]
+    fn the_source_language_is_the_text_langs_else_the_chunks_and_only_for_a_matching_script() {
+        let mut d = in_state(State::Done);
+        assert_eq!(source_language(&d), None, "no chunks");
+        d.chunks = vec![spoken(0, 10, "en"), spoken(10, 100, "ru")];
+        d.text = "Привет, как дела?".into();
+        assert_eq!(source_language(&d), Some("ru"));
+        d.text_lang = Some("de".into());
+        assert_eq!(
+            source_language(&d),
+            None,
+            "the text is not in German script"
+        );
+        d.text = "Hallo, wie geht es dir?".into();
+        assert_eq!(source_language(&d), Some("de"), "text_lang wins");
+        d.text_lang = Some("xx".into());
+        assert_eq!(source_language(&d), None, "not an offered language");
+        d.text_lang = None;
+        d.text = "Hello there, how are you?".into();
+        assert_eq!(source_language(&d), None, "the chunks say Russian");
     }
 
     /// `fill` of `{LANG}` on a dictation whose speech is tagged `lang` and whose text is `text`.
@@ -585,7 +648,7 @@ mod tests {
         let mut d = in_state(State::Done);
         d.chunks = vec![spoken(0, 100, lang)];
         d.text = text.into();
-        assert_eq!(fill("{LANG}", &d), want, "{lang}: {text}");
+        assert_eq!(fill("{LANG}", &d, None), want, "{lang}: {text}");
     }
 
     #[test]

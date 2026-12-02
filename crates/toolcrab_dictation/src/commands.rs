@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use toolcrab_core::{CommandSpec, Effect, LogArgs};
 use toolcrab_platform::Permission;
+use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::MODELS;
 use toolcrab_ui::key;
 
@@ -533,6 +534,13 @@ fn action_run_spec() -> CommandSpec {
                     "type": "string",
                     "description": "The text as edited in the window; saved as the dictation's \
                                     edit first when it differs.",
+                },
+                "to": {
+                    "type": "string",
+                    "enum": LANGUAGES.iter().map(|language| language.code).collect::<Vec<_>>(),
+                    "description": "The language code the translate action writes in this run; \
+                                    without it the setting dictation.translate_to decides, and \
+                                    a translation with no language to write is refused.",
                 },
             },
             "required": ["id", "actions"],
@@ -1596,6 +1604,9 @@ pub fn reason(error: &Error) -> String {
         Error::Sending => "The text is about to be sent; hold it first.".into(),
         Error::Action(error) => action_refusal("en", error),
         Error::NoActionGiven => format!("Give the id of at least one action; see {ACTIONS}."),
+        Error::NoTargetLanguage => "No language to translate into: pass `to`, or set a language \
+                                    in Settings → Dictation → Translate into."
+            .into(),
         Error::ActionRunning => text_en(ACTION_RUNNING),
         Error::NoRewriter => text_en(ACTION_NO_MODEL),
         Error::Stopped => "Dictation is not running; turn the module on in Settings.".into(),
@@ -1831,7 +1842,7 @@ mod tests {
         let answer = actions(&snapshot);
         assert_eq!(answer["rewriter"], "absent");
         assert_eq!(answer["running"], Value::Null);
-        assert_eq!(answer["actions"].as_array().unwrap().len(), 3);
+        assert_eq!(answer["actions"].as_array().unwrap().len(), 4);
         assert_eq!(answer["actions"][0]["id"], actions::CLEAN_UP);
         assert_eq!(answer["actions"][0]["builtin"], true);
         assert!(
@@ -1906,6 +1917,11 @@ mod tests {
             "There is nothing to undo."
         );
         assert_eq!(
+            reason(&Error::NoTargetLanguage),
+            "No language to translate into: pass `to`, or set a language in Settings → \
+             Dictation → Translate into."
+        );
+        assert_eq!(
             reason(&Error::ActionRunning),
             "A text action is running; wait for it or cancel it."
         );
@@ -1962,6 +1978,7 @@ mod tests {
             chunks: Vec::new(),
             text: "the secret words".into(),
             edited_at: None,
+            text_lang: None,
             model: Some("small-q5_1".into()),
             app: None,
             labels: Vec::new(),
