@@ -7,6 +7,18 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Dictation: a Translate action. The review panel and the open row of the dictation list have a
+  button that translates the text with the local text model into the language shown on it. Its
+  menu offers your other dictation languages and, under "Other language", every dictation
+  language. The language you pick is remembered ("Translate into" in Settings → Dictation;
+  Automatic picks the first of your dictation languages that is not the language of the text,
+  otherwise English). Translate can also run by itself after Stop, like the other text actions,
+  and skips a text that is already in that language; Undo takes a translation back. It works with
+  every text model, the small one included. For agents and the CLI, `dictation.action_run` takes
+  the language as `to`.
+
 ## [0.1.9] - 2026-12-01
 
 ### Changed
