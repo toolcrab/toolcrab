@@ -774,6 +774,12 @@ agent_hub:
     on: "Pano geçmişini okuyabilir"
     off: "Pano geçmişini okuyamaz"
   no_calls: "Henüz çağrı yok"
+  try:
+    title: "Şunu sormayı deneyin"
+    capabilities: "Toolcrab ile neler yapabilirsin?"
+    shortcuts: "Toolcrab kısayollarımı göster ve dikte kısayolunu değiştirmeme yardım et."
+    timer: "Toolcrab'da 25 dakikalık bir zamanlayıcı kur."
+    tour: "Claude Code'da rehberli tur için %{command} yazın."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "Bir ajan yanıtınızı bekliyor."

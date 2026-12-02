@@ -796,6 +796,12 @@ agent_hub:
     on: "Може читати історію буфера обміну"
     off: "Не може читати історію буфера обміну"
   no_calls: "Викликів ще не було"
+  try:
+    title: "Спробуйте запитати"
+    capabilities: "Що ти вмієш робити з Toolcrab?"
+    shortcuts: "Покажи гарячі клавіші Toolcrab і допоможи змінити клавішу диктування."
+    timer: "Постав таймер на 25 хвилин у Toolcrab."
+    tour: "У Claude Code наберіть %{command} — це короткий огляд можливостей."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "Агент чекає на вашу відповідь."

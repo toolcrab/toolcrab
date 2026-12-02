@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, SharedString, Subscription, Window, div,
-    px, relative,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, SharedString, Subscription,
+    Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
@@ -193,6 +194,7 @@ impl AgentHubView {
                 .when_some(card.usage.as_ref(), |this, usage| {
                     this.child(self.usage_block(usage, cx))
                 })
+                .child(self.try_block(card, cx))
                 .into_any_element();
         }
         let theme = cx.theme();
@@ -224,6 +226,78 @@ impl AgentHubView {
             .child(calls)
             .when_some(card.usage.as_ref(), |this, usage| {
                 this.child(self.usage_block(usage, cx))
+            })
+            .child(self.try_block(card, cx))
+            .into_any_element()
+    }
+
+    /// "Try asking": a header that opens and closes the block on every card, and when open
+    /// requests a click copies (the island shows no tour line).
+    fn try_block(&self, card: &Card, cx: &App) -> AnyElement {
+        if card.examples.is_empty() {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let line = || {
+            h_flex()
+                .h(px(page::SMALL_LINE))
+                .min_w_0()
+                .items_center()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(muted)
+        };
+        let index = card.entry.index;
+        let open = card.try_open;
+        let header = line()
+            .id(SharedString::from(format!("agent-hub-try-{index}")))
+            .gap_1()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .on_click(move |_, _, cx| super::set_try_open(!open, cx))
+            .child(
+                Icon::from(if open {
+                    Lucide::ChevronUp
+                } else {
+                    Lucide::ChevronDown
+                })
+                .xsmall(),
+            )
+            .child(t!("agent_hub.try.title"));
+        let examples = card.examples.iter().enumerate().map(|(n, text)| {
+            let copied = text.clone();
+            line()
+                .id(SharedString::from(format!("agent-hub-try-{index}-{n}")))
+                .gap_1()
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .tooltip(|window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(t!("settings.agents.copy")))
+                        .build(window, cx)
+                })
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                })
+                .child(
+                    Icon::from(Lucide::Copy)
+                        .xsmall()
+                        .text_color(muted)
+                        .flex_none(),
+                )
+                .child(div().truncate().child(text.clone()))
+        });
+        v_flex()
+            .w_full()
+            .pt(px(4.0))
+            .pb(px(4.0))
+            .child(header)
+            .when(open, |this| this.children(examples))
+            .when(open && !self.compact, |this| {
+                this.children(
+                    card.tour
+                        .clone()
+                        .map(|text| line().pl_4().child(div().truncate().child(text))),
+                )
             })
             .into_any_element()
     }

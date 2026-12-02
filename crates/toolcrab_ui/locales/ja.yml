@@ -763,6 +763,12 @@ agent_hub:
     on: "クリップボード履歴の読み取りを許可"
     off: "クリップボード履歴の読み取りは不可"
   no_calls: "まだ呼び出しはありません"
+  try:
+    title: "こんなふうに頼めます"
+    capabilities: "Toolcrab で何ができますか？"
+    shortcuts: "Toolcrab のショートカットを見せて、音声入力のショートカットを変更するのを手伝ってください。"
+    timer: "Toolcrab で 25 分のタイマーをセットしてください。"
+    tour: "Claude Code では %{command} と入力すると、ガイド付きツアーが始まります。"
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "エージェントが応答を待っています。"

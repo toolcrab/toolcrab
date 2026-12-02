@@ -18,6 +18,12 @@ pre-release.
   and skips a text that is already in that language; Undo takes a translation back. It works with
   every text model, the small one included. For agents and the CLI, `dictation.action_run` takes
   the language as `to`.
+- Agents tab: a connected agent's card shows "Try asking" with example requests (what Toolcrab
+  can do, your shortcuts, a timer). A click copies one to paste into the agent. The header opens
+  and closes the block on every card at once (`[agent_hub] try_asking`). Claude Code's card also
+  names `/toolcrab:tour`.
+- The MCP server offers two prompts, `tour` and `shortcuts`; Claude Code lists them as
+  `/toolcrab:tour` and `/toolcrab:shortcuts`.
 
 ### Changed
 

@@ -785,6 +785,12 @@ agent_hub:
     on: "Puede leer el historial del portapapeles"
     off: "No puede leer el historial del portapapeles"
   no_calls: "Todavía no hay llamadas"
+  try:
+    title: "Prueba preguntar"
+    capabilities: "¿Qué puedes hacer con Toolcrab?"
+    shortcuts: "Muéstrame mis atajos de Toolcrab y ayúdame a cambiar el del dictado."
+    timer: "Pon un temporizador de 25 minutos en Toolcrab."
+    tour: "En Claude Code, escribe %{command} para un recorrido guiado."
   # One call of the agent: how long ago, what came of it, the call (command notation).
   call: "%{when} · %{outcome} · %{summary}"
   waiting: "Un agente espera tu respuesta."
