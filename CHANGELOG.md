@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-02
+
 ### Added
 
 - Dictation: a Translate action. The review panel and the open row of the dictation list have a
