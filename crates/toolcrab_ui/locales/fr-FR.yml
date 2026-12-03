@@ -1014,7 +1014,7 @@ attention:
     language_hint: "Dictée : la langue « %{language} » ne fait pas partie de vos langues"
   accessibility:
     missing:
-      macos: "L’autorisation d’Accessibilité manque (collage et touches multimédias)"
+      macos: "L’autorisation d’Accessibilité manque"
       others: "Toolcrab ne peut pas appuyer sur %{cmd}V pour coller"
   crash:
     found: "Toolcrab a rencontré une erreur — voir le rapport dans « À propos »"

@@ -1014,7 +1014,7 @@ attention:
     language_hint: "Ditado: %{language} não está entre seus idiomas"
   accessibility:
     missing:
-      macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
+      macos: "Falta a permissão de Acessibilidade"
       others: "O Toolcrab não pode pressionar %{cmd}V para colar"
   crash:
     found: "O Toolcrab teve um erro — veja o relatório em “Sobre”"

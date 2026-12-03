@@ -1009,7 +1009,7 @@ attention:
     language_hint: "Dictation: %{language} is not among your languages"
   accessibility:
     missing:
-      macos: Accessibility permission is missing (paste and media keys)
+      macos: Accessibility permission is missing
       others: "Toolcrab may not press %{cmd}V to paste"
   crash:
     found: "Toolcrab hit an error — see the report on the About page"

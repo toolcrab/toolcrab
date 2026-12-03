@@ -866,10 +866,7 @@ mod tests {
             (items[0].tone, items[0].target),
             (Tone::Warning, Target::RequestAccessibility)
         );
-        assert_eq!(
-            items[0].text,
-            "Accessibility permission is missing (paste and media keys)"
-        );
+        assert_eq!(items[0].text, "Accessibility permission is missing");
     }
 
     #[test]

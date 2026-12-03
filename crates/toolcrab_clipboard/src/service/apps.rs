@@ -134,12 +134,19 @@ fn is_protected_bundle(bundle_id: &str) -> bool {
         })
 }
 
-/// Toolcrab's own bundle ids (the release and the dev build): never offered a rule.
+/// Toolcrab's own ids (the release and the dev build), as each OS names it.
+const OWN_APPS: [(AppIdKind, &str); 4] = [
+    (AppIdKind::Bundle, "org.toolcrab.Toolcrab"),
+    (AppIdKind::Bundle, "org.toolcrab.Toolcrab.dev"),
+    (AppIdKind::Desktop, "org.toolcrab.Toolcrab"),
+    (AppIdKind::Desktop, "org.toolcrab.Toolcrab.dev"),
+];
+
+/// Whether `app` is Toolcrab itself (`OWN_APPS`): never offered a rule.
 pub fn is_own_app(app: &AppId) -> bool {
-    matches!(
-        app.as_bundle(),
-        Some("org.toolcrab.Toolcrab" | "org.toolcrab.Toolcrab.dev")
-    )
+    OWN_APPS
+        .iter()
+        .any(|(kind, id)| app.kind == *kind && app.value == *id)
 }
 
 /// The name shown for an app that is not installed: the last part of its id (of an exe path,
@@ -383,16 +390,25 @@ mod tests {
 
     #[test]
     fn only_toolcrabs_own_ids_are_its_own() {
-        assert!(is_own_app(&id("org.toolcrab.Toolcrab")));
-        assert!(is_own_app(&id("org.toolcrab.Toolcrab.dev")));
-        assert!(
-            !is_own_app(&id("desktop:org.toolcrab.Toolcrab")),
-            "a bundle id only"
-        );
+        for own in [
+            "org.toolcrab.Toolcrab",
+            "org.toolcrab.Toolcrab.dev",
+            "desktop:org.toolcrab.Toolcrab",
+            "desktop:org.toolcrab.Toolcrab.dev",
+        ] {
+            assert!(is_own_app(&id(own)), "{own:?}");
+        }
         for other in [
             "org.toolcrab",
             "org.toolcrab.Toolcrab.other",
             "org.toolcrab.toolcrab",
+            "desktop:org.toolcrab.toolcrab",
+            "desktop:org.toolcrab.Toolcrab.desktop",
+            "desktop:",
+            "aumid:org.toolcrab.Toolcrab",
+            "exe:org.toolcrab.Toolcrab",
+            "exe:/usr/bin/org.toolcrab.Toolcrab",
+            " org.toolcrab.Toolcrab",
             "",
         ] {
             assert!(!is_own_app(&id(other)), "{other:?}");

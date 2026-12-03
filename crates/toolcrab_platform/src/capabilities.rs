@@ -296,6 +296,7 @@ fn probe() -> Capabilities {
             color_pick: bus.color,
             pasteboard_watch: pasteboard,
             source_app: crate::linux::source_app_support(pasteboard),
+            selection_copy: crate::linux::selection_copy_support(pasteboard),
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             gpu_sample: crate::linux::gpu::support(),

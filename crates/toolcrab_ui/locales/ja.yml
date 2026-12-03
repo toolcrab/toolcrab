@@ -962,7 +962,7 @@ attention:
     language_hint: "音声入力: %{language} は選択した言語に含まれていません"
   accessibility:
     missing:
-      macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
+      macos: "アクセシビリティの許可がありません"
       others: "Toolcrabは%{cmd}Vを押してペーストできません"
   crash:
     found: "Toolcrabでエラーが発生しました。「情報」でレポートを確認してください"

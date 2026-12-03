@@ -988,7 +988,7 @@ attention:
     language_hint: "Dikte: %{language} dilleriniz arasında değil"
   accessibility:
     missing:
-      macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
+      macos: "Erişilebilirlik izni eksik"
       others: "Toolcrab yapıştırmak için %{cmd}V tuşlarına basamıyor"
   crash:
     found: "Toolcrab bir hatayla karşılaştı — raporu “Hakkında” sayfasında görün"

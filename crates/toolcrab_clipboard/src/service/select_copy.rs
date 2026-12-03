@@ -177,7 +177,8 @@ pub fn decide(
 }
 
 /// The terminals `select_apps` holds as `Everywhere` while it is absent, by OS
-/// (`OsWords::name`), as `AppId` text.
+/// (`OsWords::name`), as `AppId` text; on Linux the desktop file name, case kept, as the app
+/// lookup names a running app.
 const PRESETS: &[(&str, &[&str])] = &[
     (
         "macOS",
@@ -197,6 +198,7 @@ const PRESETS: &[(&str, &[&str])] = &[
         "Linux",
         &[
             "desktop:org.gnome.Terminal",
+            "desktop:org.gnome.Ptyxis",
             "desktop:org.kde.konsole",
             "desktop:xterm",
             "desktop:debian-xterm",
@@ -841,6 +843,7 @@ mod tests {
         assert_eq!(kinds(&MACOS), [AppIdKind::Bundle].into());
         let linux = presets(&LINUX);
         assert!(linux.contains_key("desktop:org.gnome.Terminal"));
+        assert!(linux.contains_key("desktop:org.gnome.Ptyxis"));
         assert!(linux.contains_key("desktop:org.kde.konsole"));
         assert_eq!(kinds(&LINUX), [AppIdKind::Desktop].into());
         let windows = presets(&WINDOWS);

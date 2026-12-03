@@ -2,8 +2,9 @@
 //! startup-notification message, the portal's shortcut and paste rules and the clipboard's
 //! selection rules are plain Rust, so they build and are tested on every OS. The tray is a
 //! StatusNotifierItem; X11 gives the displays, the popover's panel window, the clipboard, the
-//! focused window and the keyboard layout; the portal gives the hotkeys, the paste keys, keep
-//! awake (else the ScreenSaver service) and the colour picker; MPRIS gives the media keys;
+//! selection for copy on select, the focused window and the keyboard layout; the portal gives
+//! the hotkeys, the paste keys, keep awake (else the ScreenSaver service) and the colour picker;
+//! MPRIS gives the media keys;
 //! procfs gives the machine load, sysfs or `nvidia-smi` the GPU's;
 //! `xdg-open` and the file manager open and show files; file previews come from the shared
 //! thumbnail cache; processes come from procfs (its reader is plain Rust too); apps come from
@@ -40,6 +41,8 @@ pub mod os_release;
 pub(crate) mod paste;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal;
+#[cfg(target_os = "linux")]
+pub(crate) mod primary;
 #[cfg(target_os = "linux")]
 pub(crate) mod processes;
 pub mod procfs;
@@ -255,6 +258,26 @@ pub(crate) fn pasteboard_support() -> crate::Support {
     }
 }
 
+/// Copy on select where the clipboard watch has `pasteboard`: only in an X11 session, where
+/// every app's selection is the PRIMARY; XWayland sees only X11 apps' selections.
+pub fn selection_copy_for(
+    session: &session::Session,
+    pasteboard: crate::Support,
+) -> crate::Support {
+    if session.protocol == Protocol::X11 && pasteboard.usable() {
+        crate::Support::Available
+    } else {
+        crate::Support::Absent
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn selection_copy_support(pasteboard: crate::Support) -> crate::Support {
+    session::current().map_or(crate::Support::Absent, |session| {
+        selection_copy_for(&session, pasteboard)
+    })
+}
+
 /// How far this session tells a copy's app, where the clipboard watch has `pasteboard`.
 #[cfg(target_os = "linux")]
 pub(crate) fn source_app_support(pasteboard: crate::Support) -> crate::Support {
@@ -387,6 +410,32 @@ mod tests {
             "said to be X11; the probe still has to reach the server"
         );
         assert!(!x11_reachable(&session(&[])));
+    }
+
+    #[test]
+    fn copy_on_select_is_offered_only_in_an_x11_session_with_the_clipboard_watch() {
+        use crate::Support::{Absent, Available};
+        let session = |vars: &[(&str, &str)]| {
+            session::detect(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            })
+        };
+        let x11 = session(&[("DISPLAY", ":0")]);
+        assert_eq!(selection_copy_for(&x11, Available), Available);
+        assert_eq!(
+            selection_copy_for(&x11, Absent),
+            Absent,
+            "no XFIXES or no server"
+        );
+        for other in [
+            session(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")]),
+            session(&[("WAYLAND_DISPLAY", "wayland-0")]),
+            session(&[]),
+        ] {
+            assert_eq!(selection_copy_for(&other, Available), Absent, "{other:?}");
+        }
     }
 
     #[test]

@@ -988,7 +988,7 @@ attention:
     language_hint: "Diktat: %{language} gehört nicht zu Ihren Sprachen"
   accessibility:
     missing:
-      macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
+      macos: "Berechtigung für Bedienungshilfen fehlt"
       others: "Toolcrab darf zum Einsetzen nicht %{cmd}V drücken"
   crash:
     found: "In Toolcrab ist ein Fehler aufgetreten – der Bericht steht unter „Über“"

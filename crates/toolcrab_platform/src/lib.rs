@@ -1195,6 +1195,11 @@ pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::MacSelection::default()));
 
+    #[cfg(target_os = "linux")]
+    if capabilities().selection_copy.usable() {
+        return Ok(Box::new(linux::primary::X11Selection));
+    }
+
     #[cfg(not(target_os = "macos"))]
     Err(Unsupported("reading the selection in other apps").into())
 }

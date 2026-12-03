@@ -1014,7 +1014,7 @@ attention:
     language_hint: "Dictado: %{language} no está entre tus idiomas"
   accessibility:
     missing:
-      macos: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
+      macos: "Falta el permiso de Accesibilidad"
       others: "Toolcrab no puede pulsar %{cmd}V para pegar"
   crash:
     found: "Toolcrab ha tenido un error: consulta el informe en “Acerca de”"

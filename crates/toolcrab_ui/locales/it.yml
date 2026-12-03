@@ -1014,7 +1014,7 @@ attention:
     language_hint: "Dettatura: %{language} non è tra le tue lingue"
   accessibility:
     missing:
-      macos: Manca il permesso di Accessibilità (incolla e tasti multimediali)
+      macos: Manca il permesso di Accessibilità
       others: "Toolcrab non può premere %{cmd}V per incollare"
   crash:
     found: "Toolcrab ha avuto un errore: vedi la segnalazione in “Informazioni”"

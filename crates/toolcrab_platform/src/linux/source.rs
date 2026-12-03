@@ -1,4 +1,5 @@
-//! Which app made the copy that owns the X11 CLIPBOARD, and how far this session can tell. The
+//! Which app made the copy that owns the X11 CLIPBOARD (or the selection that owns PRIMARY), and
+//! how far this session can tell. The
 //! owner window names its process (`_NET_WM_PID` up to its top-level, else the X-Resource
 //! client pid); where the compositor's bridge owns it (a Wayland app's copy under XWayland),
 //! only an active X window with a pid of its own names one. Plain Rust, so it builds and is
@@ -15,7 +16,7 @@ pub const MAX_WINDOW_DEPTH: usize = 8;
 
 /// What [`source_app`] asks the X server and the system. Windows are X ids, never 0.
 pub trait SourceLookups {
-    /// The CLIPBOARD's owner window now; `None` while no one owns it or the ask failed.
+    /// The selection's owner window now; `None` while no one owns it or the ask failed.
     fn owner(&self) -> Option<u32>;
     /// The `_NET_WM_PID` set on `window` itself.
     fn wm_pid(&self, window: u32) -> Option<Pid>;
@@ -32,25 +33,30 @@ pub trait SourceLookups {
     fn app(&self, pid: Pid) -> Option<AppId>;
 }
 
-/// Toolcrab itself, whose copies name no source.
+/// Toolcrab itself.
 #[derive(Debug, Clone, Copy)]
-pub struct Own {
+pub struct Own<'a> {
     /// The clipboard owner thread's window, 0 while there is none.
     pub window: u32,
     pub pid: Pid,
+    /// The app Toolcrab's own copies are named; `None` names no source (its clipboard copies).
+    pub named: Option<&'a AppId>,
 }
 
-/// The app that made the copy `owner` (the owner when the read began) holds. `None` when the
-/// owner is Toolcrab, names no app, or changed before the answer was found. `resource_mask` is
-/// the setup's `resource_id_mask`: ids outside it name the X client.
+/// The app that made the copy `owner` (the owner when the read began) holds. `own.named` when
+/// the owner is Toolcrab; `None` when it names no app or changed before the answer was found.
+/// `resource_mask` is the setup's `resource_id_mask`: ids outside it name the X client.
 pub fn source_app(
     x: &impl SourceLookups,
     owner: u32,
     own: Own,
     resource_mask: u32,
 ) -> Option<AppId> {
-    if owner == 0 || is_own_owner(owner, own.window) {
+    if owner == 0 {
         return None;
+    }
+    if is_own_owner(owner, own.window) {
+        return own.named.cloned();
     }
     let compositor = x.compositor_pid();
     let pid = window_pid(x, owner, resource_mask).or_else(|| x.client_pid(owner));
@@ -64,7 +70,7 @@ pub fn source_app(
         pid?
     };
     if pid == own.pid {
-        return None;
+        return own.named.cloned();
     }
     let app = x.app(pid)?;
     (x.owner() == Some(owner)).then_some(app)
@@ -110,6 +116,7 @@ mod tests {
     const OWN: Own = Own {
         window: 0x0260_0001,
         pid: Pid(500),
+        named: None,
     };
     const SHELL: Pid = Pid(900);
     const EDITOR: Pid = Pid(1200);
@@ -238,6 +245,39 @@ mod tests {
             None,
             "a copy from Toolcrab's own window"
         );
+    }
+
+    #[test]
+    fn toolcrabs_own_selection_is_named_as_asked() {
+        let toolcrab = AppId::parse("desktop:org.toolcrab.Toolcrab");
+        let own = Own {
+            named: Some(&toolcrab),
+            ..OWN
+        };
+        let gpui = 0x0280_0003;
+        let mut fake = Fake::owned_by(gpui);
+        fake.wm_pids.insert(gpui, OWN.pid);
+        assert_eq!(source_app(&fake, gpui, own, MASK), Some(toolcrab.clone()));
+        let mut fake = Fake::owned_by(gpui);
+        fake.clients.insert(gpui, OWN.pid);
+        assert_eq!(
+            source_app(&fake, gpui, own, MASK),
+            Some(toolcrab.clone()),
+            "by its X client"
+        );
+        let fake = Fake::owned_by(OWN.window);
+        assert_eq!(
+            source_app(&fake, OWN.window, own, MASK),
+            Some(toolcrab.clone())
+        );
+        let mut fake = Fake::owned_by(0x0340_0007);
+        fake.wm_pids.insert(0x0340_0007, EDITOR);
+        assert_eq!(
+            source_app(&fake, 0x0340_0007, own, MASK),
+            app("org.gnome.TextEditor"),
+            "another app's selection"
+        );
+        assert_eq!(source_app(&fake, 0, own, MASK), None, "no owner");
     }
 
     #[test]
