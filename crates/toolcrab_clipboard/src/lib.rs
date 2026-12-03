@@ -19,11 +19,15 @@ use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::{AppId, Pasteboard};
 
-use service::{AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, Shared};
+use service::select_copy::{self, SelectSwitches};
+use service::{
+    AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, SelectAppRule,
+    SelectAppRules, Shared,
+};
 
 pub use commands::{
-    APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, UNPIN, lasting_name, named_entry,
-    names_likely_password,
+    APP_RULE, APPS, CLEAR, COPY, DELETE, GET, LIST, PIN, SELECT_APP, UNPIN, lasting_name,
+    named_entry, names_likely_password,
 };
 pub use service::is_stored_image;
 
@@ -70,6 +74,17 @@ pub struct ClipboardSettings {
     /// word this version does not know is kept here and ignored (see `app_rules`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub apps: BTreeMap<String, String>,
+    /// Copy on select: a selection goes to the clipboard by itself. Default off.
+    pub copy_on_select: bool,
+    /// With `copy_on_select`, text that cannot be edited is copied in every app. Default on.
+    pub select_read_only: bool,
+    /// With `copy_on_select`, text in text fields is copied in every app. Default off.
+    pub select_fields: bool,
+    /// `[clipboard.select_apps]`: app → copy-on-select word (`"everywhere"`, `"off"`), keyed
+    /// like `apps`. Absent: the terminals of this OS as `everywhere`
+    /// (`select_copy::presets`). A word this version does not know is kept and ignored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_apps: Option<BTreeMap<String, String>>,
 }
 
 impl Default for ClipboardSettings {
@@ -83,6 +98,10 @@ impl Default for ClipboardSettings {
             password_signal: true,
             privacy: false,
             apps: BTreeMap::new(),
+            copy_on_select: false,
+            select_read_only: true,
+            select_fields: false,
+            select_apps: None,
         }
     }
 }
@@ -129,12 +148,30 @@ impl ClipboardSettings {
             signal: self.password_signal,
         }
     }
+
+    /// The copy-on-select switches.
+    pub fn select_switches(&self) -> SelectSwitches {
+        SelectSwitches {
+            on: self.copy_on_select,
+            read_only: self.select_read_only,
+            fields_everywhere: self.select_fields,
+        }
+    }
+
+    /// The copy-on-select rules this version knows; the presets of this OS while
+    /// `select_apps` is absent.
+    pub fn select_app_rules(&self) -> SelectAppRules {
+        select_copy::rules_from_config(self.select_apps.as_ref(), &toolcrab_ui::i18n::words())
+    }
 }
 
 /// The `[clipboard]` settings for the settings registry. The earlier dev build's keys
 /// (`detect_passwords`, `password_auto_delete`) are only read, so they are not offered.
 pub fn settings() -> Vec<SettingSpec> {
     let defaults = ClipboardSettings::default();
+    let config_only = |key, label, kind, default, description| {
+        SettingSpec::new("clipboard", key, label, kind, default, description).privacy()
+    };
     let spec = |key, label, kind, default, description| {
         SettingSpec::new("clipboard", key, label, kind, default, description).page("Clipboard")
     };
@@ -191,6 +228,38 @@ pub fn settings() -> Vec<SettingSpec> {
              (never save what looks like a password).",
         )
         .privacy(),
+        config_only(
+            "copy_on_select",
+            "Copy on select",
+            Kind::Bool,
+            json!(defaults.copy_on_select),
+            "Selected text goes to the clipboard by itself.",
+        ),
+        config_only(
+            "select_read_only",
+            "Text that cannot be edited",
+            Kind::Bool,
+            json!(defaults.select_read_only),
+            "With copy on select: selected text that cannot be edited (web pages, messages) is \
+             copied in every app.",
+        ),
+        config_only(
+            "select_fields",
+            "Text in text fields",
+            Kind::Bool,
+            json!(defaults.select_fields),
+            "With copy on select: text selected in text fields and editors is copied in every app.",
+        ),
+        config_only(
+            "select_apps",
+            "Copy on select per app",
+            Kind::Table {
+                command: SELECT_APP,
+            },
+            json!(select_copy::presets(&toolcrab_ui::i18n::words())),
+            "Per-app copy on select, by bundle id: everywhere (every selection, in text fields \
+             too) or off (none). Terminals start as everywhere.",
+        ),
     ]
 }
 
@@ -202,6 +271,26 @@ fn check_hotkey(text: &str) -> Result<(), String> {
 pub fn save_app_rule(settings: &mut toolcrab_core::Settings, app: &AppId, rule: Option<AppRule>) {
     let key = app.to_string();
     settings.set_table_entry("clipboard", "apps", &key, rule.map(AppRule::as_config));
+}
+
+/// Writes one app's copy-on-select rule (`None`: removes it) to `[clipboard.select_apps]`,
+/// keeping the others. While that table is absent it reads as the presets, so they are written
+/// first and a removed preset stays removed.
+pub fn save_select_app(
+    settings: &mut toolcrab_core::Settings,
+    app: &AppId,
+    rule: Option<SelectAppRule>,
+) {
+    let (section, _) = settings.section_by_key::<ClipboardSettings>("clipboard");
+    if section.select_apps.is_none() {
+        let presets = select_copy::presets(&toolcrab_ui::i18n::words());
+        for (preset, word) in &presets {
+            settings.set_table_entry("clipboard", "select_apps", preset, Some(word));
+        }
+    }
+    let key = app.to_string();
+    let word = rule.map(SelectAppRule::as_config);
+    settings.set_table_entry("clipboard", "select_apps", &key, word);
 }
 
 /// How often the pasteboard is checked for a new copy.
@@ -291,6 +380,36 @@ impl ClipboardHandle {
         callback: impl Fn(&AppId, Option<AppRule>) + Send + Sync + 'static,
     ) {
         self.shared.set_on_rule_change(Arc::new(callback));
+    }
+
+    /// Applies the copy-on-select switches.
+    pub fn set_select_switches(&self, switches: SelectSwitches) {
+        self.shared.set_select_switches(switches);
+    }
+
+    /// The copy-on-select switches applied now.
+    pub fn select_switches(&self) -> SelectSwitches {
+        self.shared.select_switches()
+    }
+
+    /// The per-app copy-on-select rules, also while the feature is stopped.
+    pub fn select_app_rules(&self) -> SelectAppRules {
+        self.shared.select_rules()
+    }
+
+    /// Replaces every copy-on-select rule with the ones read from the config (reports no
+    /// change).
+    pub fn set_select_app_rules(&self, rules: SelectAppRules) {
+        self.shared.set_select_rules(rules);
+    }
+
+    /// Calls `callback` after a copy-on-select rule changed (from the UI or a command), so it
+    /// can be saved.
+    pub fn on_select_app_change(
+        &self,
+        callback: impl Fn(&AppId, Option<SelectAppRule>) + Send + Sync + 'static,
+    ) {
+        self.shared.set_on_select_rule_change(Arc::new(callback));
     }
 
     /// "Never save from this entry's app": see `Shared::never_save`.
@@ -577,6 +696,7 @@ mod tests {
                 "clipboard.clear",
                 "clipboard.apps",
                 "clipboard.app_rule",
+                "clipboard.select_app",
             ]
         );
     }
@@ -1630,6 +1750,10 @@ mod tests {
                 password_signal: true,
                 privacy: false,
                 apps: BTreeMap::new(),
+                copy_on_select: false,
+                select_read_only: true,
+                select_fields: false,
+                select_apps: None,
             }
         );
     }
@@ -1953,6 +2077,255 @@ mod tests {
         assert_eq!(rules(&section), [never("com.b.\"quoted\" id")]);
         assert!(saved.contains("future = 1"), "{saved}");
         assert!(!saved.contains("com.a"), "{saved}");
+    }
+
+    fn this_os_presets() -> BTreeMap<String, String> {
+        select_copy::presets(&toolcrab_ui::i18n::words())
+    }
+
+    /// The `select_apps` rules of `section` as config text.
+    fn select_words(section: &ClipboardSettings) -> BTreeMap<String, String> {
+        section
+            .select_app_rules()
+            .into_iter()
+            .map(|(app, rule)| (app.to_string(), rule.as_config().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn copy_on_select_switches_default_read_explicit_values_and_reject_other_types() {
+        let section = |text: &str| settings_from(text).section::<ClipboardSettings>("clipboard");
+        let defaults = section("").unwrap().select_switches();
+        assert_eq!(
+            defaults,
+            SelectSwitches {
+                on: false,
+                read_only: true,
+                fields_everywhere: false
+            }
+        );
+        let set = section(
+            "[clipboard]\ncopy_on_select = true\nselect_read_only = false\nselect_fields = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            set.select_switches(),
+            SelectSwitches {
+                on: true,
+                read_only: false,
+                fields_everywhere: true
+            }
+        );
+        assert!(set.paste_on_select, "other keys keep their defaults");
+        for key in ["copy_on_select", "select_read_only", "select_fields"] {
+            for wrong in ["\"true\"", "1", "[true]"] {
+                assert!(
+                    section(&format!("[clipboard]\n{key} = {wrong}\n")).is_err(),
+                    "{key} = {wrong}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn copy_on_select_switches_round_trip_through_the_file() {
+        let tmp = test_dir("rt-select-switches");
+        let path = tmp.join("config.toml");
+        std::fs::write(&path, "[clipboard]\nhotkey = \"cmd+shift+v\"\nfuture = 1\n").unwrap();
+        for (on, read_only, fields) in [(true, false, true), (false, true, false)] {
+            let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+            settings.set_key("clipboard", "copy_on_select", on);
+            settings.set_key("clipboard", "select_read_only", read_only);
+            settings.set_key("clipboard", "select_fields", fields);
+            settings.save(&path).unwrap();
+            let section = toolcrab_core::Settings::load(&path)
+                .unwrap()
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap();
+            assert_eq!(
+                section.select_switches(),
+                SelectSwitches {
+                    on,
+                    read_only,
+                    fields_everywhere: fields
+                }
+            );
+            assert_eq!(section.hotkey, "cmd+shift+v");
+        }
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("future = 1"), "{saved}");
+    }
+
+    #[test]
+    fn an_absent_select_apps_table_reads_as_this_os_presets_and_a_present_one_as_itself() {
+        let section = |text: &str| {
+            settings_from(text)
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap()
+        };
+        let absent = section("[clipboard]\nhotkey = \"\"\n");
+        assert_eq!(absent.select_apps, None);
+        assert_eq!(select_words(&absent), this_os_presets());
+        assert!(!this_os_presets().is_empty());
+        let empty = section("[clipboard.select_apps]\n");
+        assert_eq!(empty.select_apps, Some(BTreeMap::new()));
+        assert!(empty.select_app_rules().is_empty(), "no presets added");
+        let text = "[clipboard.select_apps]\n\"com.a\" = \"off\"\n\"com.b\" = \"everywhere\"\n\
+                    \"com.c\" = \"sometimes\"\n\"com.d\" = \"Off\"\n";
+        let mixed = section(text);
+        assert_eq!(
+            select_words(&mixed),
+            BTreeMap::from([
+                ("com.a".to_string(), "off".to_string()),
+                ("com.b".to_string(), "everywhere".to_string()),
+            ])
+        );
+        assert_eq!(
+            mixed.select_apps.as_ref().unwrap()["com.c"],
+            "sometimes",
+            "kept for a newer version"
+        );
+        assert!(
+            settings_from("[clipboard.select_apps]\n\"com.a\" = 1\n")
+                .section::<ClipboardSettings>("clipboard")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_first_change_writes_the_presets_and_a_removed_preset_stays_removed() {
+        let tmp = test_dir("rt-select-apps");
+        let path = tmp.join("config.toml");
+        std::fs::write(&path, "[clipboard]\nfuture = 1\n").unwrap();
+        let reload = || {
+            toolcrab_core::Settings::load(&path)
+                .unwrap()
+                .section::<ClipboardSettings>("clipboard")
+                .unwrap()
+        };
+        let presets = this_os_presets();
+        let (first, _) = presets.first_key_value().unwrap();
+        let first = AppId::parse(first);
+
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        save_select_app(&mut settings, &first, None);
+        settings.save(&path).unwrap();
+        let mut want = presets.clone();
+        want.remove(&first.to_string());
+        let section = reload();
+        assert_eq!(section.select_apps.as_ref(), Some(&want), "written out");
+        assert_eq!(select_words(&section), want, "the preset stays removed");
+
+        let editor = AppId::bundle("com.example.Editor");
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        save_select_app(&mut settings, &editor, Some(SelectAppRule::Off));
+        save_select_app(&mut settings, &first, Some(SelectAppRule::Off));
+        settings.save(&path).unwrap();
+        want.insert(editor.to_string(), "off".into());
+        want.insert(first.to_string(), "off".into());
+        assert_eq!(
+            select_words(&reload()),
+            want,
+            "later changes touch one entry"
+        );
+
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        for app in want.keys() {
+            save_select_app(&mut settings, &AppId::parse(app), None);
+        }
+        settings.save(&path).unwrap();
+        let section = reload();
+        assert_eq!(section.select_apps, Some(BTreeMap::new()), "an empty table");
+        assert!(
+            section.select_app_rules().is_empty(),
+            "the presets do not come back"
+        );
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("future = 1"), "{saved}");
+    }
+
+    #[test]
+    fn a_first_change_to_a_new_app_keeps_every_preset_and_unknown_words_survive() {
+        let tmp = test_dir("rt-select-new");
+        let path = tmp.join("config.toml");
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        let editor = AppId::bundle("com.example.Editor");
+        save_select_app(&mut settings, &editor, Some(SelectAppRule::Everywhere));
+        settings.save(&path).unwrap();
+        let mut want = this_os_presets();
+        want.insert(editor.to_string(), "everywhere".into());
+        let section = toolcrab_core::Settings::load(&path)
+            .unwrap()
+            .section::<ClipboardSettings>("clipboard")
+            .unwrap();
+        assert_eq!(section.select_apps, Some(want));
+
+        let path = tmp.join("present.toml");
+        std::fs::write(&path, "[clipboard.select_apps]\n\"com.new\" = \"later\"\n").unwrap();
+        let mut settings = toolcrab_core::Settings::load(&path).unwrap();
+        save_select_app(&mut settings, &editor, Some(SelectAppRule::Off));
+        settings.save(&path).unwrap();
+        let section = toolcrab_core::Settings::load(&path)
+            .unwrap()
+            .section::<ClipboardSettings>("clipboard")
+            .unwrap();
+        assert_eq!(
+            section.select_apps,
+            Some(BTreeMap::from([
+                ("com.example.Editor".to_string(), "off".to_string()),
+                ("com.new".to_string(), "later".to_string()),
+            ])),
+            "a present table gets no presets"
+        );
+    }
+
+    #[test]
+    fn select_app_commands_change_the_rules_and_report_them() {
+        let (mut registry, _pasteboard, _dir, handle) = setup("feat-select-app", true);
+        type Changes = Vec<(String, Option<SelectAppRule>)>;
+        let seen: Arc<std::sync::Mutex<Changes>> = Arc::default();
+        let sink = seen.clone();
+        handle.on_select_app_change(move |app, rule| {
+            sink.lock().unwrap().push((app.to_string(), rule))
+        });
+        let terminal = AppId::bundle("com.example.Term");
+        handle.set_select_app_rules(SelectAppRules::from([(
+            terminal.clone(),
+            SelectAppRule::Everywhere,
+        )]));
+        let select = |registry: &mut Registry, app: &str, rule: &str| {
+            run(registry, SELECT_APP, json!({ "app": app, "rule": rule }))
+        };
+        assert_eq!(
+            select(&mut registry, " com.example.Editor ", "off").unwrap(),
+            json!({ "app": "com.example.Editor", "rule": "off" })
+        );
+        assert_eq!(
+            select(&mut registry, "com.example.Term", "remove").unwrap(),
+            json!({ "app": "com.example.Term", "rule": "remove" })
+        );
+        assert_eq!(
+            select(&mut registry, "com.example.Term", "remove").unwrap(),
+            json!({ "app": "com.example.Term", "rule": "remove" }),
+            "removing again answers the same"
+        );
+        select(&mut registry, "com.example.Editor", "off").unwrap();
+        assert_eq!(
+            handle.select_app_rules(),
+            SelectAppRules::from([(AppId::bundle("com.example.Editor"), SelectAppRule::Off)])
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                ("com.example.Editor".to_string(), Some(SelectAppRule::Off)),
+                ("com.example.Term".to_string(), None),
+            ],
+            "only real changes are reported"
+        );
+        let error = select(&mut registry, " ", "off").unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        let error = select(&mut registry, "x", "never").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgs);
     }
 
     #[test]

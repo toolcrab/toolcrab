@@ -1100,7 +1100,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 15] = [
+    const NO_SETTINGS_CONTROL: [&str; 19] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1116,6 +1116,10 @@ pub(crate) mod tests {
         "processes.sort",
         "audio.device_controls_open",
         "update.move_declined",
+        "clipboard.copy_on_select",
+        "clipboard.select_read_only",
+        "clipboard.select_fields",
+        "clipboard.select_apps",
     ];
 
     /// Every key a settings struct of a section reads.
@@ -1735,6 +1739,10 @@ pub(crate) mod tests {
             "clipboard.password_signal",
             "clipboard.privacy",
             "clipboard.apps",
+            "clipboard.copy_on_select",
+            "clipboard.select_read_only",
+            "clipboard.select_fields",
+            "clipboard.select_apps",
         ];
         assert_eq!(of(Protection::Privacy), privacy.map(String::from).into());
         let switches = [
@@ -2157,6 +2165,10 @@ pub(crate) mod tests {
                 "clipboard.password_signal",
                 "clipboard.privacy",
                 "clipboard.apps",
+                "clipboard.copy_on_select",
+                "clipboard.select_read_only",
+                "clipboard.select_fields",
+                "clipboard.select_apps",
             ]
         );
         assert_eq!(clipboard[2]["agent_writable"], false);
@@ -2221,7 +2233,7 @@ pub(crate) mod tests {
         let clipboard =
             names(list(&specs, Some("clipboard"), &settings, &lacks, &session).unwrap());
         assert!(!clipboard.contains(&"clipboard.paste_on_select".to_string()));
-        assert_eq!(clipboard.len(), 5, "{clipboard:?}");
+        assert_eq!(clipboard.len(), 9, "{clipboard:?}");
         let error = list(&specs, Some("audio"), &settings, &lacks, &session).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(
@@ -2439,6 +2451,7 @@ pub(crate) mod tests {
             source_app: None,
             rich: None,
             secret,
+            origin: None,
         };
         vec![
             entry("marked", Some(SecretMark::Likely)),

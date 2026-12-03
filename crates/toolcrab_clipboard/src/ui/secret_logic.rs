@@ -260,6 +260,7 @@ mod tests {
             source_app: app.map(AppId::from),
             rich: None,
             secret: mark,
+            origin: None,
         }
     }
 

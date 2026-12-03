@@ -591,6 +591,7 @@ mod tests {
             source_app: None,
             rich: None,
             secret: None,
+            origin: None,
         }
     }
 

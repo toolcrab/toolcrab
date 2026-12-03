@@ -6,13 +6,15 @@ mod content;
 pub mod formatting;
 mod history;
 mod search;
+pub mod select_copy;
 mod store;
 
 pub use apps::{AppRule, AppRules};
 pub use history::{
-    Entry, EntryKind, LIKELY_SECRET_LIFETIME_SECS, MAX_UNPINNED, RichFiles, SecretMark,
+    Entry, EntryKind, LIKELY_SECRET_LIFETIME_SECS, MAX_UNPINNED, Origin, RichFiles, SecretMark,
 };
 pub use search::{matches, matches_shown};
+pub use select_copy::{SelectAppRule, SelectAppRules, SelectSwitches};
 pub use store::{images_dir, is_stored_image};
 
 use std::path::{Path, PathBuf};
@@ -37,6 +39,9 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
 /// Called after one app's rule changed (`None`: the rule was removed), on the caller's thread.
 pub type OnRuleChange = Arc<dyn Fn(&AppId, Option<AppRule>) + Send + Sync>;
+
+/// Called after one app's copy-on-select rule changed (`None`: removed), on the caller's thread.
+pub type OnSelectRuleChange = Arc<dyn Fn(&AppId, Option<SelectAppRule>) + Send + Sync>;
 
 /// How long a likely password from a `Passwords` app can be brought back before its files go.
 pub const PASSWORD_UNDO_WINDOW: Duration = Duration::from_secs(10);
@@ -205,6 +210,10 @@ pub struct Shared {
     /// Per-app rules; they outlive a stopped service, as the config does.
     rules: Mutex<AppRules>,
     on_rule_change: Mutex<Option<OnRuleChange>>,
+    /// Per-app copy-on-select rules, kept like `rules`.
+    select_rules: Mutex<SelectAppRules>,
+    select_switches: Mutex<SelectSwitches>,
+    on_select_rule_change: Mutex<Option<OnSelectRuleChange>>,
     pending: Mutex<Option<Pending>>,
     /// Apart from `pending`, so neither undo ends the other.
     agent_hold: Mutex<Option<AgentHold>>,
@@ -378,6 +387,50 @@ impl Shared {
     /// Sets the callback for rule changes, replacing an earlier one.
     pub fn set_on_rule_change(&self, on_rule_change: OnRuleChange) {
         *lock(&self.on_rule_change) = Some(on_rule_change);
+    }
+
+    /// `[clipboard] copy_on_select`, `select_read_only` and `select_fields`.
+    pub fn set_select_switches(&self, switches: SelectSwitches) {
+        *lock(&self.select_switches) = switches;
+    }
+
+    /// The copy-on-select switches applied now.
+    pub fn select_switches(&self) -> SelectSwitches {
+        *lock(&self.select_switches)
+    }
+
+    /// A copy of the per-app copy-on-select rules.
+    pub fn select_rules(&self) -> SelectAppRules {
+        lock(&self.select_rules).clone()
+    }
+
+    /// Replaces every copy-on-select rule (read from the config) without reporting a change.
+    pub fn set_select_rules(&self, rules: SelectAppRules) {
+        *lock(&self.select_rules) = rules;
+    }
+
+    /// Sets or removes (`None`) one app's copy-on-select rule. Reports the change when it is
+    /// one.
+    pub fn set_select_rule(&self, app: &AppId, rule: Option<SelectAppRule>) {
+        let before = {
+            let mut rules = lock(&self.select_rules);
+            match rule {
+                Some(rule) => rules.insert(app.clone(), rule),
+                None => rules.remove(app),
+            }
+        };
+        if before == rule {
+            return;
+        }
+        let on_change = lock(&self.on_select_rule_change).clone();
+        if let Some(on_change) = on_change {
+            on_change(app, rule);
+        }
+    }
+
+    /// Sets the callback for copy-on-select rule changes, replacing an earlier one.
+    pub fn set_on_select_rule_change(&self, on_change: OnSelectRuleChange) {
+        *lock(&self.on_select_rule_change) = Some(on_change);
     }
 
     fn store(&self) -> Result<Store> {
@@ -764,6 +817,11 @@ impl ClipboardService {
         self.shared.set_app_rule(app, rule);
     }
 
+    /// Sets or removes one app's copy-on-select rule (see `Shared::set_select_rule`).
+    pub fn set_select_rule(&self, app: &AppId, rule: Option<SelectAppRule>) {
+        self.shared.set_select_rule(app, rule);
+    }
+
     /// Pins or unpins an entry and saves. False when there is no entry with `id`.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<bool> {
         let changed =
@@ -1028,6 +1086,7 @@ impl Worker {
             source_app,
             rich: None,
             secret: likely.then_some(SecretMark::Likely),
+            origin: None,
         };
         let mut history = lock(&self.shared.history);
         if holds && !history.is_kept(&kind) {
@@ -1125,10 +1184,14 @@ fn store_rich(store: &Store, kind: &EntryKind, rich: &RichText) -> Option<RichFi
 
 /// Whether a text or link copy looks like a password, token or key.
 fn is_likely_secret(kind: &EntryKind) -> bool {
-    let text = match kind {
-        EntryKind::Text { text } | EntryKind::Link { url: text } => text,
-        _ => return false,
-    };
+    match kind {
+        EntryKind::Text { text } | EntryKind::Link { url: text } => looks_secret(text),
+        _ => false,
+    }
+}
+
+/// Whether `text` looks like a password, token or key.
+fn looks_secret(text: &str) -> bool {
     toolcrab_secret::classify(text) != toolcrab_secret::Verdict::No
 }
 

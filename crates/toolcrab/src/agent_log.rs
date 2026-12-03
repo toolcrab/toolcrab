@@ -1721,6 +1721,8 @@ clipboard.clear: changed | clipboard.clear all=true
 clipboard.clear odd: clipboard.clear x_number=1.5
 clipboard.app_rule: changed | clipboard.app_rule rule=never
 clipboard.app_rule odd: clipboard.app_rule x_number=1.5
+clipboard.select_app: changed | clipboard.select_app rule=everywhere
+clipboard.select_app odd: clipboard.select_app x_number=1.5
 audio.set: changed | audio.set app=<app> volume=0
 audio.set odd: audio.set app=<app> volume=<volume> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 audio.balance: changed | audio.balance app=<app> balance=-100
@@ -2025,6 +2027,7 @@ refused: blocked"#;
                 "clipboard.delete Safe",
                 "clipboard.clear Safe",
                 "clipboard.app_rule Safe",
+                "clipboard.select_app Safe",
                 "dictation.edit Safe",
                 "dictation.voice_command_add Safe",
                 "dictation.voice_command_update Safe",

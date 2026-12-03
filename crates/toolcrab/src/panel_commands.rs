@@ -69,6 +69,7 @@ mod tests {
         "clipboard.get",
         "clipboard.list",
         "clipboard.pin",
+        "clipboard.select_app",
         "clipboard.unpin",
         "color.clear",
         "color.contrast",

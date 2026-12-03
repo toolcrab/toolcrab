@@ -1276,8 +1276,9 @@ mod tests {
         let no_source = without(Capability::SourceApp);
         assert!(!no_source.contains(&"clipboard.app_rule".to_string()));
         assert!(!no_source.contains(&"clipboard.apps".to_string()));
+        assert!(!no_source.contains(&"clipboard.select_app".to_string()));
         assert!(no_source.contains(&"clipboard.list".to_string()));
-        assert_eq!(no_source.len(), all.len() - 2);
+        assert_eq!(no_source.len(), all.len() - 3);
         let no_island = without(Capability::OverlayWindows);
         assert!(!no_island.iter().any(|name| name.starts_with("island.")));
         assert!(no_island.contains(&"widgets.add".to_string()));
@@ -1602,7 +1603,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (110, 111));
+        assert_eq!((off.len(), on.len()), (111, 112));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1695,7 +1696,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            110
+            111
         );
     }
 
@@ -1881,6 +1882,7 @@ mod tests {
                 "clipboard_clear",
                 "clipboard_apps",
                 "clipboard_app_rule",
+                "clipboard_select_app",
                 "audio_list",
                 "audio_set",
                 "audio_balance",
@@ -2472,7 +2474,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 111] = {
+    const EFFECTS: [(&str, Effect); 112] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2484,6 +2486,7 @@ mod tests {
             ("clipboard_clear", Destructive),
             ("clipboard_apps", ReadOnly),
             ("clipboard_app_rule", Idempotent),
+            ("clipboard_select_app", Idempotent),
             ("audio_list", ReadOnly),
             ("audio_set", Idempotent),
             ("audio_balance", Idempotent),

@@ -1837,6 +1837,7 @@ mod tests {
             source_app: None,
             rich: None,
             secret: None,
+            origin: None,
         };
         assert!(!can_clear(&[]), "nothing copied");
         assert!(

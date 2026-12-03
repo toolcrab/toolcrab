@@ -2321,6 +2321,7 @@ fn a_waiting_call_shows_the_entry_it_names_masked_as_the_clipboard_shows_it() {
         source_app: Some(AppId::new(AppIdKind::Bundle, "com.apple.Safari")),
         rich: None,
         secret,
+        origin: None,
     };
     let text = |text: &str| EntryKind::Text { text: text.into() };
     let entries = [

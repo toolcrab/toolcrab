@@ -117,6 +117,30 @@ fn watch_app_rules(clipboard: &ClipboardHandle, cx: &mut App) {
     .detach();
 }
 
+/// Gives the clipboard the saved copy-on-select switches.
+fn apply_select_switches(cx: &mut App) {
+    let switches = clipboard_settings(cx).select_switches();
+    model(cx).read(cx).handle().set_select_switches(switches);
+}
+
+/// Saves each change of a copy-on-select app rule (from a command) to
+/// `[clipboard.select_apps]`.
+fn watch_select_apps(clipboard: &ClipboardHandle, cx: &mut App) {
+    let (sender, mut changes) = mpsc::unbounded();
+    clipboard.on_select_app_change(move |app, rule| {
+        let _ = sender.unbounded_send((app.clone(), rule));
+    });
+    cx.spawn(async move |cx| {
+        while let Some((app, rule)) = changes.next().await {
+            cx.update(|cx| {
+                host::update(cx, |settings| crate::save_select_app(settings, &app, rule));
+                cx.refresh_windows();
+            });
+        }
+    })
+    .detach();
+}
+
 /// The clipboard's item while `likely` entries are marked as likely passwords and `signal`
 /// (`SecretSettings::signals_attention`): a count, never their text.
 pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
@@ -182,7 +206,10 @@ impl FeatureUi for ClipboardFeatureUi {
         let config = clipboard_settings(cx);
         self.handle.set_app_rules(config.app_rules());
         self.handle.set_secret_settings(config.secret_settings());
+        self.handle.set_select_switches(config.select_switches());
+        self.handle.set_select_app_rules(config.select_app_rules());
         watch_app_rules(&self.handle, cx);
+        watch_select_apps(&self.handle, cx);
         // Created before the first sync so the models also hear about the initial load.
         let model = ClipboardModel::new(self.handle.clone(), cx);
         let pastes = pastes_on_select(cx);
@@ -288,6 +315,7 @@ impl FeatureUi for ClipboardFeatureUi {
             "paste_on_select" => apply_paste_on_select,
             "passwords" | "password_signal" => apply_secret_settings,
             "privacy" => apply_privacy,
+            "copy_on_select" | "select_read_only" | "select_fields" => apply_select_switches,
             _ => return None,
         })
     }
