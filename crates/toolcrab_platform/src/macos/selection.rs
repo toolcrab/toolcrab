@@ -22,8 +22,8 @@ use objc2_foundation::{NSPoint, NSString, ns_string};
 use super::ax::{self, Owned};
 use super::primary_height;
 use crate::{
-    Editability, GestureInput, Pid, SelectionEnd, SelectionRead, SelectionSource, SelectionWatch,
-    pump_gestures,
+    Editability, GestureInput, Pid, SelectionEnd, SelectionGesture, SelectionRead, SelectionSource,
+    SelectionWatch, pump_gestures,
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
@@ -185,13 +185,16 @@ impl Drop for MacSelectionWatch {
 }
 
 impl SelectionSource for MacSelection {
-    fn watch(&self, on_end: Box<dyn Fn(SelectionEnd) + Send>) -> Result<Box<dyn SelectionWatch>> {
+    fn watch(
+        &self,
+        on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
+    ) -> Result<Box<dyn SelectionWatch>> {
         let mtm = MainThreadMarker::new().context("selections are watched from the main thread")?;
         let (sender, events) = channel();
         let double_click = Duration::from_secs_f64(NSEvent::doubleClickInterval().max(0.0));
         std::thread::Builder::new()
             .name("selection gestures".into())
-            .spawn(move || pump_gestures(events, double_click, on_end))
+            .spawn(move || pump_gestures(events, double_click, on_gesture))
             .context("cannot start the selection gesture thread")?;
         let events: Events = Rc::new(RefCell::new(Some(sender)));
         let handler_events = events.clone();

@@ -9,8 +9,8 @@ use std::thread;
 
 use anyhow::Result;
 use toolcrab_platform::{
-    AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText, SelectionEnd, SelectionRead,
-    SelectionSource, SelectionWatch,
+    AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText, SelectionEnd, SelectionGesture,
+    SelectionRead, SelectionSource, SelectionWatch,
 };
 
 use super::history::History;
@@ -54,6 +54,15 @@ impl Ends {
         self.wake.notify_one();
     }
 
+    /// Takes what a watch reports: an end waits to be read; a click (most often a deselection)
+    /// forgets the selection read last, so selecting the same text again copies it.
+    fn take(&self, gesture: SelectionGesture) {
+        match gesture {
+            SelectionGesture::Selected(end) => self.put(end),
+            SelectionGesture::Click => *lock(&self.seen) = None,
+        }
+    }
+
     /// Forgets the selection waiting to be read and the one read last.
     fn drop_waiting(&self) {
         lock(&self.state).0 = None;
@@ -61,15 +70,16 @@ impl Ends {
     }
 
     /// Remembers `read` (`None`: nothing selected) as the selection read last; whether it is
-    /// another than the one before: a later gesture (a scrollbar or window drag) reads an old
-    /// selection again, which must not overwrite what was copied since.
-    fn is_new(&self, read: Option<&SelectionRead>) -> bool {
+    /// another than the one before, or `end` is one the system told (`at: None`): a guessed
+    /// end (a scrollbar or window drag) reads an old selection again, which must not overwrite
+    /// what was copied since.
+    fn is_new(&self, end: SelectionEnd, read: Option<&SelectionRead>) -> bool {
         let seen = read.map(|read| Seen {
             text: self.hasher.hash_one(&read.text),
             app: read.app.clone(),
         });
         let mut last = lock(&self.seen);
-        let new = seen.is_none() || *last != seen;
+        let new = end.at.is_none() || seen.is_none() || *last != seen;
         *last = seen;
         new
     }
@@ -118,7 +128,7 @@ impl SelectionCopier {
                 if waiting.stopped() {
                     return;
                 }
-                handle(&worker_shared, pasteboard.as_ref(), &waiting, read);
+                handle(&worker_shared, pasteboard.as_ref(), &waiting, end, read);
             }
         });
         Self {
@@ -142,7 +152,10 @@ impl SelectionCopier {
             return;
         }
         let ends = self.ends.clone();
-        match self.source.watch(Box::new(move |end| ends.put(end))) {
+        match self
+            .source
+            .watch(Box::new(move |gesture| ends.take(gesture)))
+        {
             Ok(watch) => self.watch = Some(watch),
             Err(error) => log::error!("copy on select cannot watch selections: {error:#}"),
         }
@@ -163,6 +176,7 @@ fn handle(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
     ends: &Ends,
+    end: SelectionEnd,
     read: Result<Option<SelectionRead>>,
 ) {
     let selected = match read {
@@ -178,7 +192,7 @@ fn handle(
             return;
         }
     };
-    if !shared.live.load(Ordering::SeqCst) || !ends.is_new(selected.as_ref()) {
+    if !shared.live.load(Ordering::SeqCst) || !ends.is_new(end, selected.as_ref()) {
         return;
     }
     if let Some(selected) = selected
@@ -417,9 +431,9 @@ mod tests {
     impl SelectionSource for Source {
         fn watch(
             &self,
-            on_end: Box<dyn Fn(SelectionEnd) + Send>,
+            on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
         ) -> Result<Box<dyn SelectionWatch>> {
-            self.fake.watch(on_end)
+            self.fake.watch(on_gesture)
         }
 
         fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>> {
@@ -872,6 +886,38 @@ mod tests {
         rig.select("baz qux", "com.apple.Notes", Editability::ReadOnly);
         rig.end_and_settle();
         assert_eq!(rig.writes().len(), 4, "selected again after nothing was");
+    }
+
+    #[test]
+    fn the_same_selection_after_a_click_is_copied_again() {
+        let rig = Rig::new("select-click", ON);
+        rig.select("foo bar", "com.apple.Safari", Editability::ReadOnly);
+        rig.end_and_settle();
+        rig.pasteboard.copy_text("something else");
+        assert!(rig.pasteboard.wait_read());
+        // The click deselects without a read; the same words are selected again later.
+        assert!(rig.source.fake.click());
+        rig.end_and_settle();
+        assert_eq!(
+            rig.writes(),
+            [written("foo bar", false), written("foo bar", false)]
+        );
+        assert_eq!(rig.source.fake.reads().len(), 2, "a click reads nothing");
+    }
+
+    #[test]
+    fn a_selection_the_system_told_is_copied_even_when_it_is_the_same() {
+        let rig = Rig::new("select-told", ON);
+        let told = SelectionEnd { at: None };
+        rig.select("foo bar", "com.apple.Safari", Editability::ReadOnly);
+        for copies in 1..=2 {
+            let reads = rig.source.fake.reads().len();
+            assert!(rig.source.fake.end(told));
+            assert!(wait(|| rig.source.fake.reads().len() > reads));
+            assert!(wait(|| rig.writes().len() == copies), "copy {copies}");
+            rig.pasteboard.copy_text("another copy");
+            assert!(rig.pasteboard.wait_read());
+        }
     }
 
     #[test]

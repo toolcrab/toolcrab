@@ -1162,9 +1162,20 @@ pub enum Editability {
 /// The user finished a selection gesture in some app (`SelectionSource::watch`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SelectionEnd {
-    /// Where the mouse button went up, in global screen points (top-left origin, y down);
-    /// `None` where the system tells only that the selection changed (X11's PRIMARY).
+    /// Where the mouse button went up, in global screen points (top-left origin, y down): a
+    /// guess from the mouse, which may only re-read an older selection (a scrollbar drag).
+    /// `None`: the system itself told of a new selection (X11's PRIMARY), never an old one.
     pub at: Option<(f64, f64)>,
+}
+
+/// What a selection watch reports (`SelectionSource::watch`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SelectionGesture {
+    /// A selection gesture finished.
+    Selected(SelectionEnd),
+    /// A plain left click: a press and release with no drag that ends no selection (the first
+    /// click of a double click included). Where the system tells selections itself, never.
+    Click,
 }
 
 /// Text selected in another app (`SelectionSource::read`).
@@ -1190,11 +1201,14 @@ pub trait SelectionWatch {}
 /// A switch that was already on is left alone; those it switched on are switched off when
 /// the last watch stops.
 pub trait SelectionSource: Send + Sync {
-    /// Calls `on_end`, on a thread of the watch's own, after each finished selection gesture
+    /// Calls `on_gesture`, on a thread of the watch's own, after each finished selection gesture
     /// (a drag, a double or triple click, a Shift-click: `SelectGesture`; X11: a new PRIMARY
-    /// selection) once the app had time to update it. An end need not have text behind it.
-    /// Main thread only.
-    fn watch(&self, on_end: Box<dyn Fn(SelectionEnd) + Send>) -> Result<Box<dyn SelectionWatch>>;
+    /// selection) once the app had time to update it, and after each plain click. An end need
+    /// not have text behind it. Main thread only.
+    fn watch(
+        &self,
+        on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
+    ) -> Result<Box<dyn SelectionWatch>>;
 
     /// The text selected now, looked up from `end` (the focused element, else the one at
     /// `end.at`); `Ok(None)` when nothing is selected or the text is in a password field,
@@ -1229,14 +1243,14 @@ pub fn selection_tells_editability() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// A `SelectionSource` a test drives: `end` reaches the live watch, `read` answers what
+/// A `SelectionSource` a test drives: `end` and `click` reach the live watch, `read` answers what
 /// `select` set and logs the end it was asked with. Clones share one state.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Default)]
 pub struct FakeSelection(std::sync::Arc<std::sync::Mutex<FakeSelectionState>>);
 
 #[cfg(any(test, feature = "test-support"))]
-type OnSelectionEnd = std::sync::Arc<std::sync::Mutex<Box<dyn Fn(SelectionEnd) + Send>>>;
+type OnSelectionEnd = std::sync::Arc<std::sync::Mutex<Box<dyn Fn(SelectionGesture) + Send>>>;
 
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
@@ -1253,11 +1267,22 @@ impl FakeSelection {
         self.0.lock().unwrap().selected = selected;
     }
 
-    /// Ends a gesture: calls the live watch's `on_end`, if there is one (`true`).
+    /// Ends a gesture: reports `Selected(end)` to the live watch, if there is one (`true`).
     pub fn end(&self, end: SelectionEnd) -> bool {
-        // Called unlocked, so `on_end` may read.
+        self.report(SelectionGesture::Selected(end))
+    }
+
+    /// Reports a plain `Click` to the live watch, if there is one (`true`).
+    pub fn click(&self) -> bool {
+        self.report(SelectionGesture::Click)
+    }
+
+    fn report(&self, gesture: SelectionGesture) -> bool {
+        // Called unlocked, so the callback may read.
         let watch = self.0.lock().unwrap().watch.clone();
-        watch.map(|on_end| (on_end.lock().unwrap())(end)).is_some()
+        watch
+            .map(|on_gesture| (on_gesture.lock().unwrap())(gesture))
+            .is_some()
     }
 
     /// The ends `read` was asked with, oldest first.
@@ -1289,10 +1314,13 @@ impl Drop for FakeSelectionWatch {
 #[cfg(any(test, feature = "test-support"))]
 impl SelectionSource for FakeSelection {
     /// Replaces an earlier watch.
-    fn watch(&self, on_end: Box<dyn Fn(SelectionEnd) + Send>) -> Result<Box<dyn SelectionWatch>> {
-        let on_end: OnSelectionEnd = std::sync::Arc::new(std::sync::Mutex::new(on_end));
-        self.0.lock().unwrap().watch = Some(on_end.clone());
-        Ok(Box::new(FakeSelectionWatch(self.clone(), on_end)))
+    fn watch(
+        &self,
+        on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
+    ) -> Result<Box<dyn SelectionWatch>> {
+        let on_gesture: OnSelectionEnd = std::sync::Arc::new(std::sync::Mutex::new(on_gesture));
+        self.0.lock().unwrap().watch = Some(on_gesture.clone());
+        Ok(Box::new(FakeSelectionWatch(self.clone(), on_gesture)))
     }
 
     fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>> {
@@ -2311,15 +2339,17 @@ mod tests {
         let (sent, ended) = std::sync::mpsc::channel();
         let reader = fake.clone();
         let first = fake
-            .watch(Box::new(move |end| {
-                sent.send((end, reader.read(end).unwrap())).unwrap();
+            .watch(Box::new(move |gesture| {
+                if let SelectionGesture::Selected(end) = gesture {
+                    sent.send((end, reader.read(end).unwrap())).unwrap();
+                }
             }))
             .unwrap();
         assert!(fake.end(end));
         assert_eq!(ended.try_recv().unwrap(), (end, Some(selected)));
         let (later, later_ended) = std::sync::mpsc::channel();
         let second = fake
-            .watch(Box::new(move |end| later.send(end).unwrap()))
+            .watch(Box::new(move |gesture| later.send(gesture).unwrap()))
             .unwrap();
         drop(first);
         let none = SelectionEnd { at: None };
@@ -2327,10 +2357,16 @@ mod tests {
             fake.end(none),
             "dropping a replaced watch keeps the newer one"
         );
-        assert_eq!(later_ended.try_recv().unwrap(), none);
+        assert_eq!(
+            later_ended.try_recv().unwrap(),
+            SelectionGesture::Selected(none)
+        );
+        assert!(fake.click());
+        assert_eq!(later_ended.try_recv().unwrap(), SelectionGesture::Click);
         assert!(ended.try_recv().is_err());
         drop(second);
         assert!(!fake.end(end), "stopped");
+        assert!(!fake.click(), "stopped");
         assert_eq!(fake.reads(), vec![end, end]);
     }
 

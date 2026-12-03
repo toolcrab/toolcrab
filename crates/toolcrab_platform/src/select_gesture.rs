@@ -6,7 +6,7 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use crate::SelectionEnd;
+use crate::{SelectionEnd, SelectionGesture};
 
 /// How far, in points, the pointer must get from where the button went down for the press to
 /// be a drag that selects; less is a click. Also how near a click must land to the one before
@@ -46,16 +46,17 @@ struct Press {
 }
 
 /// Watches the left button for the end of a selection: a drag of at least `DRAG_MIN`, the
-/// release of a double or triple click, or a Shift-click. A plain click selects nothing. The
-/// end is due `SETTLE` after the release (`due`); a newer press cancels it.
+/// release of a double or triple click, or a Shift-click. The end is due `SETTLE` after the
+/// release (`due`); a newer press cancels it. A plain click selects nothing and is due as a
+/// `Click` at its release.
 #[derive(Debug, Clone)]
 pub struct SelectGesture {
     double_click: Duration,
     press: Option<Press>,
     /// The last press that ended as a click.
     last_click: Option<Press>,
-    /// The end waiting for its `SETTLE`, and when it is due.
-    scheduled: Option<(SelectionEnd, Duration)>,
+    /// The gesture waiting to be due, and when it is.
+    scheduled: Option<(SelectionGesture, Duration)>,
 }
 
 impl SelectGesture {
@@ -104,25 +105,27 @@ impl SelectGesture {
                 };
                 press.dragged |= distance(press.from, point) >= DRAG_MIN;
                 self.last_click = (!press.dragged).then_some(press);
-                if press.dragged || press.clicks >= 2 || press.shift {
+                self.scheduled = Some(if press.dragged || press.clicks >= 2 || press.shift {
                     let end = SelectionEnd { at: Some(point) };
-                    self.scheduled = Some((end, at + SETTLE));
-                }
+                    (SelectionGesture::Selected(end), at + SETTLE)
+                } else {
+                    (SelectionGesture::Click, at)
+                });
             }
         }
     }
 
-    /// When the waiting end is due, if one waits.
+    /// When the waiting gesture is due, if one waits.
     pub fn next_due(&self) -> Option<Duration> {
         self.scheduled.map(|(_, due)| due)
     }
 
-    /// Takes the waiting end once `now` (the origin of `feed`) has reached its time.
-    pub fn due(&mut self, now: Duration) -> Option<SelectionEnd> {
-        let (end, due) = self.scheduled?;
+    /// Takes the waiting gesture once `now` (the origin of `feed`) has reached its time.
+    pub fn due(&mut self, now: Duration) -> Option<SelectionGesture> {
+        let (gesture, due) = self.scheduled?;
         (now >= due).then(|| {
             self.scheduled = None;
-            end
+            gesture
         })
     }
 }
@@ -132,12 +135,12 @@ fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 /// Feeds `events` (what the left button did and when) to a `SelectGesture` with
-/// `double_click` and calls `on_end` with each end once it is due. Returns when every sender
-/// is gone, dropping an end still waiting. Blocks: for its own thread.
+/// `double_click` and calls `on_gesture` with each gesture once it is due. Returns when every
+/// sender is gone, dropping an end still waiting. Blocks: for its own thread.
 pub fn pump_gestures(
     events: Receiver<(GestureInput, Instant)>,
     double_click: Duration,
-    on_end: impl Fn(SelectionEnd),
+    on_gesture: impl Fn(SelectionGesture),
 ) {
     let origin = Instant::now();
     let since = |instant: Instant| instant.saturating_duration_since(origin);
@@ -152,8 +155,8 @@ pub fn pump_gestures(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if let Some(end) = gesture.due(since(Instant::now())) {
-            on_end(end);
+        if let Some(due) = gesture.due(since(Instant::now())) {
+            on_gesture(due);
         }
     }
 }
@@ -176,8 +179,8 @@ mod tests {
         }
     }
 
-    /// Feeds `inputs` at their times, then reports the end that is due long after the last.
-    fn ends(inputs: &[(GestureInput, u64)]) -> Option<SelectionEnd> {
+    /// Feeds `inputs` at their times, then reports the gesture that is due long after the last.
+    fn ends(inputs: &[(GestureInput, u64)]) -> Option<SelectionGesture> {
         let mut gesture = SelectGesture::new(DOUBLE);
         for (input, at) in inputs {
             gesture.feed(*input, ms(*at));
@@ -185,15 +188,19 @@ mod tests {
         gesture.due(ms(1_000_000))
     }
 
-    fn end_at(x: f64, y: f64) -> Option<SelectionEnd> {
-        Some(SelectionEnd { at: Some((x, y)) })
+    fn end_at(x: f64, y: f64) -> Option<SelectionGesture> {
+        Some(SelectionGesture::Selected(SelectionEnd {
+            at: Some((x, y)),
+        }))
     }
+
+    const CLICK: Option<SelectionGesture> = Some(SelectionGesture::Click);
 
     #[test]
     fn a_plain_click_selects_nothing_and_a_tiny_wobble_is_still_a_click() {
         assert_eq!(
             ends(&[(down(10.0, 10.0), 0), (Up { at: (10.0, 10.0) }, 90)]),
-            None
+            CLICK
         );
         assert_eq!(
             ends(&[
@@ -201,9 +208,25 @@ mod tests {
                 (Drag { at: (13.0, 12.0) }, 30),
                 (Up { at: (12.0, 11.0) }, 60),
             ]),
-            None,
+            CLICK,
             "moved 3.6 points at most"
         );
+    }
+
+    #[test]
+    fn a_click_is_due_at_once_at_its_release_and_only_once() {
+        let mut gesture = SelectGesture::new(DOUBLE);
+        gesture.feed(down(10.0, 10.0), ms(1_000));
+        assert_eq!(gesture.due(ms(5_000)), None, "not before the release");
+        gesture.feed(Up { at: (10.0, 10.0) }, ms(1_090));
+        assert_eq!(gesture.next_due(), Some(ms(1_090)));
+        assert_eq!(gesture.due(ms(1_089)), None, "just before");
+        assert_eq!(gesture.due(ms(1_090)), CLICK, "at the release, no settle");
+        assert_eq!(gesture.due(ms(1_091)), None, "taken");
+        // The first click of a double click is a click; the second ends a selection.
+        gesture.feed(down(10.0, 10.0), ms(1_200));
+        gesture.feed(Up { at: (10.0, 10.0) }, ms(1_250));
+        assert_eq!(gesture.due(ms(9_000)), end_at(10.0, 10.0));
     }
 
     #[test]
@@ -215,14 +238,14 @@ mod tests {
                 (Up { at: to }, 40),
             ])
         };
-        assert_eq!(drag((103.99, 100.0)), None, "just below");
+        assert_eq!(drag((103.99, 100.0)), CLICK, "just below");
         assert_eq!(
             drag((104.0, 100.0)),
             end_at(104.0, 100.0),
             "at the threshold"
         );
         assert_eq!(drag((100.0, 96.0)), end_at(100.0, 96.0), "upwards");
-        assert_eq!(drag((97.2, 97.2)), None, "diagonal, 3.96");
+        assert_eq!(drag((97.2, 97.2)), CLICK, "diagonal, 3.96");
         assert_eq!(drag((97.0, 96.0)), end_at(97.0, 96.0), "diagonal, 5");
         assert_eq!(drag((350.0, 140.0)), end_at(350.0, 140.0), "a long drag");
     }
@@ -261,11 +284,11 @@ mod tests {
         };
         assert_eq!(double(200, (20.0, 20.0)), end_at(20.0, 20.0), "middle");
         assert_eq!(double(500, (20.0, 20.0)), end_at(20.0, 20.0), "at the time");
-        assert_eq!(double(501, (20.0, 20.0)), None, "just after the time");
+        assert_eq!(double(501, (20.0, 20.0)), CLICK, "just after the time");
         assert_eq!(double(200, (23.9, 20.0)), end_at(23.9, 20.0), "just near");
         assert_eq!(
             double(200, (24.0, 20.0)),
-            None,
+            CLICK,
             "at the distance: a new click"
         );
     }
@@ -280,7 +303,7 @@ mod tests {
                 (down(0.0, 0.0), 550),
                 (Up { at: (0.0, 0.0) }, 600),
             ]),
-            None
+            CLICK
         );
     }
 
@@ -292,12 +315,13 @@ mod tests {
             gesture.feed(down(point.0, point.1), ms(start));
             gesture.feed(Up { at: point }, ms(start + 50));
             let due = gesture.due(ms(start + 50 + SETTLE.as_millis() as u64));
-            assert_eq!(due.is_some(), index > 0, "click {}", index + 1);
+            let expected = if index > 0 { end_at(30.0, 30.0) } else { CLICK };
+            assert_eq!(due, expected, "click {}", index + 1);
         }
         // A fourth press long after starts again from a single click.
         gesture.feed(down(point.0, point.1), ms(5_000));
         gesture.feed(Up { at: point }, ms(5_050));
-        assert_eq!(gesture.due(ms(10_000)), None);
+        assert_eq!(gesture.due(ms(10_000)), CLICK);
     }
 
     #[test]
@@ -309,7 +333,7 @@ mod tests {
                 (down(0.0, 0.0), 100),
                 (Up { at: (0.0, 0.0) }, 140),
             ]),
-            None,
+            CLICK,
             "the click after a drag is a first click"
         );
     }
@@ -349,7 +373,7 @@ mod tests {
                 (down(200.0, 0.0), 40),
                 (Up { at: (200.0, 0.0) }, 60),
             ]),
-            None,
+            CLICK,
             "the lost release took the drag with it"
         );
     }
@@ -383,7 +407,7 @@ mod tests {
         gesture.feed(Up { at: (40.0, 0.0) }, ms(1_100));
         gesture.feed(down(500.0, 500.0), ms(1_120));
         gesture.feed(Up { at: (500.0, 500.0) }, ms(1_140));
-        assert_eq!(gesture.due(ms(9_000)), None);
+        assert_eq!(gesture.due(ms(9_000)), CLICK);
     }
 
     #[test]
@@ -432,6 +456,10 @@ mod tests {
         let end = reported.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(Some(end), end_at(12.0, 0.0));
         assert!(start.elapsed() >= SETTLE, "not before it settled");
+        events.send((down(0.0, 0.0), start)).unwrap();
+        events.send((Up { at: (1.0, 0.0) }, start)).unwrap();
+        let click = reported.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(Some(click), CLICK, "a click is reported too");
         // A cancelled end and a waiting one are never reported; far-off times keep them waiting.
         let later = Instant::now() + Duration::from_secs(60);
         events.send((down(0.0, 0.0), later)).unwrap();

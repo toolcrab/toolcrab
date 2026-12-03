@@ -19,7 +19,8 @@ use x11rb::rust_connection::RustConnection;
 use super::clipboard::{Reader, next_event, owner_watch};
 use super::selection::{self, Burst};
 use crate::{
-    AppId, AppIdKind, Editability, SelectionEnd, SelectionRead, SelectionSource, SelectionWatch,
+    AppId, AppIdKind, Editability, SelectionEnd, SelectionGesture, SelectionRead, SelectionSource,
+    SelectionWatch,
 };
 
 /// The longest one read takes, every transfer included.
@@ -29,7 +30,10 @@ const READ_TIMEOUT: Duration = Duration::from_millis(500);
 pub(crate) struct X11Selection;
 
 impl SelectionSource for X11Selection {
-    fn watch(&self, on_end: Box<dyn Fn(SelectionEnd) + Send>) -> Result<Box<dyn SelectionWatch>> {
+    fn watch(
+        &self,
+        on_gesture: Box<dyn Fn(SelectionGesture) + Send>,
+    ) -> Result<Box<dyn SelectionWatch>> {
         let (conn, _, window, root) =
             owner_watch(b"PRIMARY", SelectionEventMask::SET_SELECTION_OWNER)?;
         let conn = Arc::new(conn);
@@ -37,7 +41,7 @@ impl SelectionSource for X11Selection {
         let watching = (conn.clone(), stop.clone());
         std::thread::Builder::new()
             .name("selection watch".into())
-            .spawn(move || watch(&watching.0, root, &watching.1, &*on_end))?;
+            .spawn(move || watch(&watching.0, root, &watching.1, &*on_gesture))?;
         Ok(Box::new(Watch { conn, window, stop }))
     }
 
@@ -58,9 +62,14 @@ impl SelectionSource for X11Selection {
     }
 }
 
-/// Calls `on_end` once per new PRIMARY selection that settled and is no longer being dragged,
+/// Calls `on_gesture` once per new PRIMARY selection that settled and is no longer being dragged,
 /// until `stop` is set or the connection breaks.
-fn watch(conn: &RustConnection, root: Window, stop: &AtomicBool, on_end: &dyn Fn(SelectionEnd)) {
+fn watch(
+    conn: &RustConnection,
+    root: Window,
+    stop: &AtomicBool,
+    on_gesture: &dyn Fn(SelectionGesture),
+) {
     let mut burst = Burst::new(Burst::SELECTION_QUIET);
     loop {
         match next_event(conn, &burst) {
@@ -87,7 +96,7 @@ fn watch(conn: &RustConnection, root: Window, stop: &AtomicBool, on_end: &dyn Fn
         if burst.settled(Instant::now(), || false)
             && selection::await_release(buttons, std::thread::sleep)
         {
-            on_end(SelectionEnd { at: None });
+            on_gesture(SelectionGesture::Selected(SelectionEnd { at: None }));
         }
     }
 }
