@@ -50,6 +50,8 @@ pub enum PermissionNeed {
     /// Finding the caret (Accessibility on macOS).
     Caret,
     PasteAndCaret,
+    /// Reading the selected text for copy on select (Accessibility on macOS).
+    Selection,
 }
 
 impl PermissionNeed {
@@ -70,6 +72,7 @@ impl PermissionNeed {
             Self::Paste => crate::key!("settings.clipboard.accessibility_why"),
             Self::Caret => crate::key!("settings.clipboard.accessibility_why_caret"),
             Self::PasteAndCaret => crate::key!("settings.clipboard.accessibility_why_both"),
+            Self::Selection => crate::key!("settings.clipboard.accessibility_why_select"),
         }
     }
 }
@@ -730,8 +733,17 @@ mod tests {
             "{caret}"
         );
         assert!(both.contains("caret") && both.contains("Pasting"), "{both}");
+        let select = text_in("en", PermissionNeed::Selection.why_key(), &[]);
+        assert!(
+            select.contains("select") && !select.to_lowercase().contains("past"),
+            "{select}"
+        );
         for language in LANGUAGES {
-            for need in [PermissionNeed::Caret, PermissionNeed::PasteAndCaret] {
+            for need in [
+                PermissionNeed::Caret,
+                PermissionNeed::PasteAndCaret,
+                PermissionNeed::Selection,
+            ] {
                 let key = need.why_key();
                 let text = text_in(language.code, key, &[]);
                 assert!(

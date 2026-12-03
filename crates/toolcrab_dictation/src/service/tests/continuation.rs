@@ -482,7 +482,7 @@ fn a_dictation_continued_from_the_list_pastes_into_its_app_while_it_runs() {
     handle.review_paste(&id, None, false).unwrap();
     assert_eq!(
         rig.outlet.calls(),
-        [Out::Copy("w1. w2.".into()), Out::Activate(term())]
+        [Out::CopyKeeping("w1. w2.".into()), Out::Activate(term())]
     );
     for _ in 0..2 {
         rig.clock.advance(PASTE_DELAY_MS);

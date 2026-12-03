@@ -161,6 +161,12 @@ settings:
         label: "Atividades"
       activities_in:
         label: "Mostrar atividades em andamento em"
+      tray_attention:
+        label:
+          macos: "Mostrar um sinal de atenção ao lado do ícone da barra de menus"
+          others: "Mostrar um sinal de atenção ao lado do ícone da %{tray}"
+      pulse_for_attention:
+        label: "Pulsar para chamar atenção"
       strip_thickness:
         label: "Espessura da faixa"
       quick:
@@ -178,6 +184,14 @@ settings:
         label: "Modo de privacidade"
       apps:
         label: "Regras por app"
+      copy_on_select:
+        label: "Copiar ao selecionar"
+      select_read_only:
+        label: "Texto não editável"
+      select_fields:
+        label: "Texto em campos de texto"
+      select_apps:
+        label: "Copiar ao selecionar por app"
     audio:
       sort:
         label: "Apps em reprodução primeiro"
@@ -248,6 +262,10 @@ settings:
         label: "Mostrar o texto antes de enviar"
       saved_note_seconds:
         label: "Mostrar que o Esc guardou a gravação"
+      pause_reminder_minutes:
+        label: "Lembrar que a gravação está pausada"
+      pause_sound:
+        label: "Som ao falar durante a pausa"
     timer:
       sound:
         label: "Som no final"
@@ -388,6 +406,16 @@ settings:
       others: "Para colar, o Toolcrab pressiona %{cmd}V por você no app ativo. O sistema pergunta uma vez: ative a interação remota e compartilhe. Depois de cada colagem, um indicador de compartilhamento aparece no alto da tela por alguns segundos."
     accessibility_why_caret: "Mostrar o painel junto ao cursor requer Acessibilidade, para que o Toolcrab possa saber onde está o cursor no app ativo."
     accessibility_why_both: "Colar e mostrar o painel junto ao cursor requerem Acessibilidade, para que o Toolcrab possa colar por você e saber onde está o cursor no app ativo."
+    accessibility_why_select: "Copiar ao selecionar requer Acessibilidade, para que o Toolcrab possa ler o texto selecionado."
+    copy_on_select_description:
+      macos: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto isto estiver ligado; ferramentas que organizam janelas podem movê-las com menos fluidez."
+      others: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos."
+    select_read_only_description: "Páginas web, documentos, chats — em todos os apps."
+    select_fields_description:
+      macos: "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
+      others: "Qualquer seleção, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar (no início, os terminais), pois este sistema não distingue campos de texto do restante do texto."
+    select_apps_description: "Em todo lugar: toda seleção no app é copiada, também em campos de texto. Desativado: nenhuma. Se um terminal não copia nada, ative a cópia ao selecionar dele; no tmux, adicione set -g set-clipboard on."
+    select_remove: "Usar as chaves acima em %{app}"
     allow_accessibility:
       macos: "Permitir em Ajustes do Sistema…"
       others: "Permitir…"
@@ -446,9 +474,11 @@ settings:
     notify_copy_description: "Mostra “Copiado” e o tipo (Texto, Imagem, arquivos) quando outro app copia, nunca o conteúdo."
     notify_volume_description: "Mostra o volume do sistema quando ele muda ou o som é silenciado. O indicador de volume do %{os} continua aparecendo."
     show_activities_description: "Pequenos ícones que ficam enquanto algo está em andamento, como Manter ativo."
+    pulse_for_attention_description: "Uma marca na ilha fechada pulsa quando algo precisa de você, como um ditado em pausa que ouve fala. Desativado: ela só muda de cor."
     activities_in_description:
       macos: "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da barra de menus. Avisos curtos sempre aparecem na ilha."
       others: "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da %{tray}. Avisos curtos sempre aparecem na ilha."
+    tray_attention_description: "Um sinal de informação, aviso ou erro ao lado do ícone enquanto algo precisa da sua atenção."
     activities_in:
       tray:
         macos: "Ícone na barra de menus"
@@ -551,7 +581,7 @@ settings:
     review_hotkey_paste: "Colar"
     review_hotkey_paste_and_send: "Colar e enviar"
     review_hotkey_new_dictation: "Começar um novo ditado"
-    copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
+    copy_description: "Um ditado terminado vai para a Área de Transferência. Quando é colado automaticamente, a Área de Transferência volta ao que tinha antes."
     auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
     panel_place_description: "Onde o painel de gravação abre. Se o app não informar onde está o cursor de texto, ele abre embaixo, no centro."
     live_draft_description: "Mostra um rascunho das suas palavras enquanto você fala. Desliga sozinho em hardware lento."
@@ -600,6 +630,10 @@ settings:
     action_lang_hint: "{LANG} representa o idioma em que você dita."
     action_reset: "Restaurar o original"
     action_add: "Adicionar ação"
+    pause_reminder_description: "Enquanto uma gravação está pausada, um aviso lembra disso depois desse tempo e de novo no mesmo intervalo. O microfone continua ligado durante a pausa."
+    pause_reminder_off: "Desativado"
+    pause_reminder_minutes: "%{minutes} min"
+    pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos."
   timer:
     sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."
@@ -611,8 +645,8 @@ settings:
   homebrew:
     check_description: "Executa `brew outdated` em segundo plano (somente leitura, sem `brew update`). A lista também é lida quando você a abre e ao verificar novamente."
     attention_description:
-      macos: "O ícone de aviso no topo do painel da barra de menus as conta. Uma verificação que falhou aparece lá de qualquer forma."
-      others: "O ícone de aviso no topo do painel da %{tray} as conta. Uma verificação que falhou aparece lá de qualquer forma."
+      macos: "O indicador de atenção no topo do painel da barra de menus as conta. Uma verificação que falhou aparece lá de qualquer forma."
+      others: "O indicador de atenção no topo do painel da %{tray} as conta. Uma verificação que falhou aparece lá de qualquer forma."
     check_off: "Desativado"
     check_hourly: "A cada hora"
     check_every:
@@ -947,6 +981,12 @@ popover:
     open_in_window: "Abrir em janela"
 
 attention:
+  action:
+    open: "Abrir"
+    open_homebrew: "Abrir o Homebrew"
+    resume: "Retomar"
+    dismiss: "Dispensar"
+    try_again: "Tentar de novo"
   microphone:
     missing: "O acesso ao microfone está desativado (ditado)"
   launch_at_login:
@@ -978,12 +1018,33 @@ attention:
         many: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
         other: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
   dictation:
+    paused: "O ditado está pausado"
     model_missing: "Ditado: baixe o modelo de voz"
     model_failed: "Ditado: o download do modelo falhou"
     language_hint: "Ditado: %{language} não está entre seus idiomas"
+    failed:
+      one: "%{count} ditado não foi transcrito"
+      many: "%{count} ditados não foram transcritos"
+      other: "%{count} ditados não foram transcritos"
+    failed_model:
+      one: "%{count} ditado não foi transcrito: o modelo de voz não carregou"
+      many: "%{count} ditados não foram transcritos: o modelo de voz não carregou"
+      other: "%{count} ditados não foram transcritos: o modelo de voz não carregou"
+    failed_audio:
+      one: "%{count} ditado não foi transcrito: não foi possível ler a gravação"
+      many: "%{count} ditados não foram transcritos: não foi possível ler a gravação"
+      other: "%{count} ditados não foram transcritos: não foi possível ler a gravação"
+    failed_decoder:
+      one: "%{count} ditado não foi transcrito: o reconhecimento de voz falhou"
+      many: "%{count} ditados não foram transcritos: o reconhecimento de voz falhou"
+      other: "%{count} ditados não foram transcritos: o reconhecimento de voz falhou"
+    copy_failed:
+      one: "%{count} ditado não pôde ser copiado nem colado"
+      many: "%{count} ditados não puderam ser copiados nem colados"
+      other: "%{count} ditados não puderam ser copiados nem colados"
   accessibility:
     missing:
-      macos: "Falta a permissão de Acessibilidade (colar e teclas de mídia)"
+      macos: "Falta a permissão de Acessibilidade"
       others: "O Toolcrab não pode pressionar %{cmd}V para colar"
   crash:
     found: "O Toolcrab teve um erro — veja o relatório em “Sobre”"
@@ -1176,6 +1237,7 @@ clipboard:
       many: "%{count} arquivos"
       other: "%{count} arquivos"
   entry:
+    selection: "Copiado ao selecionar"
     click_copy: "Clique para copiar (↩)"
     click_paste: "Clique para colar (↩)"
     copy_plain: "Copiar sem formatação (%{shift}↩)"
@@ -1228,6 +1290,9 @@ clipboard:
     rule_never: "Nunca salvar"
     rule_passwords: "Apagar senhas"
     empty_rules: "O Toolcrab salva cópias de todos os apps."
+    select_everywhere: "Em todo lugar"
+    select_off: "Desativado"
+    select_empty: "Todos os apps seguem as chaves acima."
     no_apps: "Nenhum outro app está em execução"
     mode_skip: "Não salvar"
     mode_skip_description: "Uma cópia que parece uma senha ou um token não é mantida. Durante 10 segundos, a barra acima do histórico pode mantê-la; uma cópia mantida é um item normal, que os agentes podem ler."
@@ -1415,6 +1480,9 @@ dictation:
     not_pasted_access: "Não colado: colar ainda não é permitido"
     not_pasted_app: "Não colado: outro app está na frente"
     not_pasted_gone: "Não colado: o app não está mais aberto"
+    still_paused: "O ditado continua pausado"
+  island:
+    paused: "Pausado"
   panel:
     stop: "Parar"
     cancel: "Cancelar"
@@ -1471,6 +1539,9 @@ dictation:
     dont_send_tooltip: "Parar a contagem e manter o texto aqui para editar"
     send_now: "Enviar agora"
     send_now_tooltip: "Colar o texto e enviá-lo agora"
+    pause_tooltip: "Pausar a gravação; o microfone continua ligado"
+    resume_tooltip: "Retomar a gravação no mesmo ditado"
+    paused: "Pausado · %{time}"
   language_hint:
     only: "Parece %{language}. O ditado está configurado só para %{chosen}."
     several: "Parece %{language}. %{language} não está entre seus idiomas de ditado."

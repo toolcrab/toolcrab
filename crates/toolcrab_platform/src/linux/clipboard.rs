@@ -2,12 +2,13 @@
 //! watcher thread per process counts owner changes through XFIXES; each read asks the owner on
 //! its own short connection, bounded by `READ_TIMEOUT`. A write hands its offer to one owner
 //! thread, which holds the CLIPBOARD with a hidden window on its own connection and serves it.
-//! The rules live in `selection.rs`; which app made a copy, in `source.rs`.
+//! The rules live in `selection.rs`; which app made a copy, in `source.rs`. The owner watch and
+//! the reader serve the PRIMARY selection too (`primary.rs`).
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -57,6 +58,8 @@ static LAST_READ: Mutex<LastRead> = Mutex::new(LastRead::Unknown);
 static OWNER: OnceLock<Result<Owner, String>> = OnceLock::new();
 /// The owner thread's window, 0 while there is none: the watcher skips its owner changes.
 static OWN_WINDOW: AtomicU32 = AtomicU32::new(0);
+/// The owner thread's last claim offers nothing (a `clear`).
+static OWN_EMPTY: AtomicBool = AtomicBool::new(false);
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -136,6 +139,18 @@ impl Pasteboard for X11Clipboard {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        let owner = || -> Result<Window> {
+            let (conn, _) = x11rb::connect(None).context("no X11 display")?;
+            let clipboard = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+            Ok(conn.get_selection_owner(clipboard)?.reply()?.owner)
+        };
+        owner().is_ok_and(|owner| {
+            let own = OWN_WINDOW.load(Ordering::SeqCst);
+            selection::holds_nothing(owner, own, OWN_EMPTY.load(Ordering::SeqCst))
+        })
+    }
+
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
         OWNER
             .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))
@@ -143,6 +158,17 @@ impl Pasteboard for X11Clipboard {
             .map_err(|error| anyhow!("{error}"))
             .context("the clipboard owner")?
             .claim(OwnOffer::new(content, rich, concealed))
+    }
+
+    // X11 has no empty CLIPBOARD to take: owning it with nothing on offer reads as empty, and
+    // `is_empty` tells it from a copy Toolcrab cannot read.
+    fn clear(&self) -> Result<()> {
+        OWNER
+            .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))
+            .as_ref()
+            .map_err(|error| anyhow!("{error}"))
+            .context("the clipboard owner")?
+            .claim(OwnOffer::default())
     }
 }
 
@@ -153,7 +179,7 @@ fn last_read() -> MutexGuard<'static, LastRead> {
 /// One read on its own connection, with the targets it was offered; closing the connection
 /// destroys the window and every transfer property left on it.
 fn read_once(last: &LastRead, deadline: Instant) -> Result<(Vec<String>, PasteboardRead)> {
-    let reader = Reader::new(deadline)?;
+    let reader = Reader::new(b"CLIPBOARD", deadline)?;
     let targets = reader.targets();
     let read = last.read(&targets, || {
         let (types, files) = selection::file_offer(targets.clone(), |kind| {
@@ -169,22 +195,48 @@ fn read_once(last: &LastRead, deadline: Instant) -> Result<(Vec<String>, Pastebo
     Ok((targets, read))
 }
 
-fn start_watcher() -> Result<()> {
+/// A connection whose hidden window XFIXES tells about the `changes` of the selection `name`'s
+/// owner, with that selection's atom, the window and the root.
+pub(super) fn owner_watch(
+    name: &[u8],
+    changes: SelectionEventMask,
+) -> Result<(RustConnection, Atom, Window, Window)> {
     let (conn, number) = x11rb::connect(None).context("no X11 display")?;
     let root = conn.setup().roots[number].root;
     conn.xfixes_query_version(5, 0)?.reply()?;
-    let clipboard = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+    let selection = conn.intern_atom(false, name)?.reply()?.atom;
     let window = hidden_window(&conn, root, EventMask::NO_EVENT)?;
+    conn.xfixes_select_selection_input(window, selection, changes)?
+        .check()?;
+    Ok((conn, selection, window, root))
+}
+
+/// The next event of an owner watch: blocks while `burst` is not open, else returns `None`
+/// after at most a short pause so the burst can settle.
+pub(super) fn next_event(
+    conn: &RustConnection,
+    burst: &Burst,
+) -> Result<Option<Event>, ConnectionError> {
+    match burst.wait(Instant::now()) {
+        None => conn.wait_for_event().map(Some),
+        Some(left) => conn.poll_for_event().inspect(|event| {
+            if event.is_none() {
+                std::thread::sleep(left.min(POLL_PAUSE));
+            }
+        }),
+    }
+}
+
+fn start_watcher() -> Result<()> {
     let changes = SelectionEventMask::SET_SELECTION_OWNER
         | SelectionEventMask::SELECTION_WINDOW_DESTROY
         | SelectionEventMask::SELECTION_CLIENT_CLOSE;
-    conn.xfixes_select_selection_input(window, clipboard, changes)?
-        .check()?;
+    let (conn, clipboard, _, _) = owner_watch(b"CLIPBOARD", changes)?;
     std::thread::Builder::new()
         .name("clipboard watch".into())
         .spawn(move || watch(&conn, clipboard))?;
     // Targets only, never data: a password copied before the start keeps its put-back concealed.
-    let targets = Reader::new(Instant::now() + PROBE_TIMEOUT)
+    let targets = Reader::new(b"CLIPBOARD", Instant::now() + PROBE_TIMEOUT)
         .ok()
         .and_then(|reader| reader.target_names());
     *last_read() = LastRead::at_start(targets.as_deref());
@@ -195,15 +247,7 @@ fn start_watcher() -> Result<()> {
 fn watch(conn: &RustConnection, clipboard: Atom) {
     let mut burst = Burst::default();
     loop {
-        let event = match burst.wait(Instant::now()) {
-            None => conn.wait_for_event().map(Some),
-            Some(left) => conn.poll_for_event().inspect(|event| {
-                if event.is_none() {
-                    std::thread::sleep(left.min(POLL_PAUSE));
-                }
-            }),
-        };
-        match event {
+        match next_event(conn, &burst) {
             Ok(Some(Event::XfixesSelectionNotify(notify))) => {
                 if selection::is_own_owner(notify.owner, OWN_WINDOW.load(Ordering::SeqCst)) {
                     burst.own_claim();
@@ -469,6 +513,7 @@ impl Serving {
             let _counting = lock(&COUNTING);
             let outcome = self.own(time);
             if outcome.is_ok() {
+                OWN_EMPTY.store(claim.offer.is_empty(), Ordering::SeqCst);
                 CHANGES.fetch_add(1, Ordering::SeqCst);
             }
             outcome
@@ -601,12 +646,13 @@ impl Serving {
     }
 }
 
-/// One read's connection and requestor window; every wait ends at `deadline`. Each fetch takes
-/// the next of `slots` as its transfer property.
-struct Reader {
+/// One read of a selection: its connection and requestor window; every wait ends at
+/// `deadline`. Each fetch takes the next of `slots` as its transfer property.
+pub(super) struct Reader {
     conn: RustConnection,
     root: Window,
-    /// The CLIPBOARD's owner when the read began (`NONE` when unknown).
+    selection: Atom,
+    /// The selection's owner when the read began (`NONE` when unknown).
     owner: Window,
     window: Window,
     atoms: Atoms,
@@ -616,12 +662,15 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(deadline: Instant) -> Result<Self> {
+    /// A read of the selection `name` (`CLIPBOARD`, `PRIMARY`).
+    pub(super) fn new(name: &[u8], deadline: Instant) -> Result<Self> {
         let (conn, number) = x11rb::connect(None).context("no X11 display")?;
         let root = conn.setup().roots[number].root;
+        let selection = conn.intern_atom(false, name)?;
         let atoms = Atoms::new(&conn)?.reply()?;
+        let selection = selection.reply()?.atom;
         let window = hidden_window(&conn, root, EventMask::PROPERTY_CHANGE)?;
-        let owner = conn.get_selection_owner(atoms.CLIPBOARD)?.reply()?.owner;
+        let owner = conn.get_selection_owner(selection)?.reply()?.owner;
         let slots = [
             atoms._TOOLCRAB_SEL_0,
             atoms._TOOLCRAB_SEL_1,
@@ -635,6 +684,7 @@ impl Reader {
         Ok(Self {
             conn,
             root,
+            selection,
             owner,
             window,
             atoms,
@@ -651,7 +701,7 @@ impl Reader {
     }
 
     /// The offered target names, asked once more when the first answer is empty or refused.
-    fn targets(&self) -> Vec<String> {
+    pub(super) fn targets(&self) -> Vec<String> {
         let mut targets = self.target_names();
         if selection::retry_targets(targets.as_deref()) {
             std::thread::sleep(RETRY_PAUSE);
@@ -714,13 +764,7 @@ impl Reader {
     /// Asks the owner to convert to `target` into `property` and takes what it answers with.
     fn convert(&self, target: Atom, property: Atom, limit: usize) -> Option<GetPropertyReply> {
         self.conn
-            .convert_selection(
-                self.window,
-                self.atoms.CLIPBOARD,
-                target,
-                property,
-                CURRENT_TIME,
-            )
+            .convert_selection(self.window, self.selection, target, property, CURRENT_TIME)
             .ok()?;
         self.conn.flush().ok()?;
         let Event::SelectionNotify(notify) = self.wait_for(|event| {
@@ -745,6 +789,26 @@ impl Reader {
             .ok()?
             .reply()
             .ok()
+    }
+
+    /// The text of the first text target in `offered`; `None` when there is none or it is not
+    /// read in time.
+    pub(super) fn text(&self, offered: &[String]) -> Option<String> {
+        let target = selection::first_offered(offered, &TEXT)?;
+        let bytes = self.fetch(target, MAX_TEXT_BYTES)?;
+        Some(selection::decode_text(target, bytes))
+    }
+
+    /// The app of the selection's owner when the read began (`source::source_app`); Toolcrab's
+    /// own selection is named `own_app`.
+    pub(super) fn source_app(&self, own_app: Option<&AppId>) -> Option<AppId> {
+        let own = Own {
+            window: OWN_WINDOW.load(Ordering::SeqCst),
+            pid: Pid(std::process::id()),
+            named: own_app,
+        };
+        let mask = self.conn.setup().resource_id_mask;
+        source::source_app(self, self.owner, own, mask)
     }
 
     /// The first value of `window`'s 32-bit `property` of type `kind`.
@@ -795,18 +859,11 @@ impl RawPasteboard for Offer<'_> {
     }
 
     fn text(&self) -> Option<String> {
-        let target = selection::first_offered(self.types, &TEXT)?;
-        let bytes = self.reader.fetch(target, MAX_TEXT_BYTES)?;
-        Some(selection::decode_text(target, bytes))
+        self.reader.text(self.types)
     }
 
     fn source_app(&self) -> Option<AppId> {
-        let own = Own {
-            window: OWN_WINDOW.load(Ordering::SeqCst),
-            pid: Pid(std::process::id()),
-        };
-        let mask = self.reader.conn.setup().resource_id_mask;
-        source::source_app(self.reader, self.reader.owner, own, mask)
+        self.reader.source_app(None)
     }
 
     fn rtf(&self) -> Option<Vec<u8>> {
@@ -821,7 +878,7 @@ impl RawPasteboard for Offer<'_> {
 
 impl SourceLookups for Reader {
     fn owner(&self) -> Option<u32> {
-        let owner = (self.conn.get_selection_owner(self.atoms.CLIPBOARD).ok()?)
+        let owner = (self.conn.get_selection_owner(self.selection).ok()?)
             .reply()
             .ok()?
             .owner;

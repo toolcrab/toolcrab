@@ -149,6 +149,12 @@ settings:
         label: "アクティビティ"
       activities_in:
         label: "実行中のアクティビティの表示先"
+      tray_attention:
+        label:
+          macos: "メニューバーのアイコンの横に注意マークを表示"
+          others: "%{tray}のアイコンの横に注意マークを表示"
+      pulse_for_attention:
+        label: "注意を促すときに点滅"
       strip_thickness:
         label: "ストリップの太さ"
       quick:
@@ -166,6 +172,14 @@ settings:
         label: "プライバシーモード"
       apps:
         label: "アプリのルール"
+      copy_on_select:
+        label: "選択時にコピー"
+      select_read_only:
+        label: "編集できないテキスト"
+      select_fields:
+        label: "テキストフィールドのテキスト"
+      select_apps:
+        label: "アプリごとの選択時コピー"
     audio:
       sort:
         label: "再生中のアプリを先頭に"
@@ -236,6 +250,10 @@ settings:
         label: "送信前にテキストを表示"
       saved_note_seconds:
         label: "Esc で録音を残したことを表示"
+      pause_reminder_minutes:
+        label: "録音の一時停止中に通知"
+      pause_sound:
+        label: "一時停止中に話すと音を鳴らす"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -376,6 +394,16 @@ settings:
       others: "ペーストするため、Toolcrabが作業中のアプリで代わりに%{cmd}Vを押します。システムが一度だけ確認するので、リモート操作をオンにして共有してください。ペーストのたびに、画面上部に共有中の表示が数秒間出ます。"
     accessibility_why_caret: "パネルをカーソルの位置に表示するにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリでカーソルの位置を読み取れるようになります。"
     accessibility_why_both: "ペーストとカーソルの位置へのパネル表示にはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりにペーストし、カーソルの位置を読み取れるようになります。"
+    accessibility_why_select: "選択時にコピーにはアクセシビリティが必要です。これにより、Toolcrabが選択したテキストを読み取れるようになります。"
+    copy_on_select_description:
+      macos: "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。Chromium 系ブラウザ（Chrome、Edge、Brave など）では、これがオンの間、Toolcrab がブラウザのアクセシビリティモードをオンにします。ウインドウ整列ツールでは、そのウインドウの動きが滑らかでなくなることがあります。"
+      others: "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。"
+    select_read_only_description: "Webページ、書類、チャット — すべてのアプリで。"
+    select_fields_description:
+      macos: "テキストフィールドとエディタ、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ。"
+      others: "すべての選択、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ（最初はターミナル）。このシステムはテキストフィールドとほかのテキストを区別できないためです。"
+    select_apps_description: "どこでも：アプリ内のすべての選択をコピーします（テキストフィールドも）。オフ：コピーしません。何もコピーされないターミナルでは、そのターミナル自身の選択時コピーをオンにしてください。tmuxでは set -g set-clipboard on を追加してください。"
+    select_remove: "%{app}では上のスイッチに従う"
     allow_accessibility:
       macos: "システム設定で許可…"
       others: "許可…"
@@ -432,9 +460,11 @@ settings:
     notify_copy_description: "ほかのアプリがコピーしたときに、「コピー済み」と種類（テキスト、画像、ファイル）を表示します。内容は表示しません。"
     notify_volume_description: "システムの音量や消音が変わったときに、その音量を表示します。%{os}の音量表示も引き続き表示されます。"
     show_activities_description: "何かが動作している間表示される小さなアイコンです（「スリープさせない」など）。"
+    pulse_for_attention_description: "何かがあなたを必要としているとき（一時停止中の音声入力が話し声を聞いたときなど）、閉じたアイランドのマークが脈打ちます。オフ：色が変わるだけです。"
     activities_in_description:
       macos: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューやメニューバーのアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
       others: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューや%{tray}のアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
+    tray_attention_description: "対応が必要なことがある間、アイコンの横に情報・警告・エラーのマークを表示します。"
     activities_in:
       tray:
         macos: "メニューバーのアイコン"
@@ -537,7 +567,7 @@ settings:
     review_hotkey_paste: "貼り付け"
     review_hotkey_paste_and_send: "貼り付けて送信"
     review_hotkey_new_dictation: "新しい音声入力を開始"
-    copy_description: "終わった音声入力のテキストをクリップボードにコピーします。"
+    copy_description: "終わった音声入力はクリップボードに入ります。自動でペーストしたときは、クリップボードが元の内容に戻ります。"
     auto_paste_description: "開始時に手前にあったアプリがまだ手前にあれば、ペーストもします。"
     panel_place_description: "録音パネルを開く場所です。アプリがテキストカーソルの位置を伝えない場合は、画面下部の中央に開きます。"
     live_draft_description: "話している間、言葉の下書きを表示します。処理の遅いハードウェアでは自動的にオフになります。"
@@ -586,6 +616,10 @@ settings:
     action_lang_hint: "{LANG} は、ディクテーションする言語を表します。"
     action_reset: "元に戻す"
     action_add: "操作を追加"
+    pause_reminder_description: "録音を一時停止している間、この時間が経つと通知し、その後も同じ間隔で通知します。一時停止中もマイクはオンのままです。"
+    pause_reminder_off: "オフ"
+    pause_reminder_minutes: "%{minutes} 分"
+    pause_sound_description: "録音の一時停止中に話すと短い音が鳴ります（30 秒に 1 回まで）。"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
@@ -597,8 +631,8 @@ settings:
   homebrew:
     check_description: "バックグラウンドで`brew outdated`を実行します（読み取りのみで、`brew update`は実行しません）。リストを開いたときと再読み込みしたときにも読み込みます。"
     attention_description:
-      macos: "メニューバーパネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
-      others: "%{tray}パネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
+      macos: "メニューバーパネル上部の注意インジケータにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
+      others: "%{tray}パネル上部の注意インジケータにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
     check_off: "オフ"
     check_hourly: "1時間ごと"
     check_every:
@@ -905,6 +939,12 @@ popover:
     open_in_window: "ウインドウで開く"
 
 attention:
+  action:
+    open: "開く"
+    open_homebrew: "Homebrewを開く"
+    resume: "再開"
+    dismiss: "非表示にする"
+    try_again: "再試行"
   microphone:
     missing: "マイクへのアクセスがオフです（音声入力）"
   launch_at_login:
@@ -926,12 +966,23 @@ attention:
       agent:
         other: "%{agent} がクリップボードの項目%{count}件を削除しました — 元に戻せます"
   dictation:
+    paused: "音声入力は一時停止中です"
     model_missing: "音声入力: 音声モデルをダウンロードしてください"
     model_failed: "音声入力: モデルのダウンロードに失敗しました"
     language_hint: "音声入力: %{language} は選択した言語に含まれていません"
+    failed:
+      other: "音声入力%{count}件を文字起こしできませんでした"
+    failed_model:
+      other: "音声入力%{count}件を文字起こしできませんでした: 音声モデルを読み込めませんでした"
+    failed_audio:
+      other: "音声入力%{count}件を文字起こしできませんでした: 録音を読み込めませんでした"
+    failed_decoder:
+      other: "音声入力%{count}件を文字起こしできませんでした: 音声認識でエラーが発生しました"
+    copy_failed:
+      other: "音声入力%{count}件をコピーもペーストもできませんでした"
   accessibility:
     missing:
-      macos: "アクセシビリティの許可がありません（ペーストとメディアキー）"
+      macos: "アクセシビリティの許可がありません"
       others: "Toolcrabは%{cmd}Vを押してペーストできません"
   crash:
     found: "Toolcrabでエラーが発生しました。「情報」でレポートを確認してください"
@@ -1118,6 +1169,7 @@ clipboard:
     files:
       other: "%{count}個のファイル"
   entry:
+    selection: "選択時にコピー済み"
     click_copy: "クリックしてコピー（↩）"
     click_paste: "クリックしてペースト（↩）"
     copy_plain: "フォーマットなしでコピー（%{shift}↩）"
@@ -1164,6 +1216,9 @@ clipboard:
     rule_never: "保存しない"
     rule_passwords: "パスワードを削除"
     empty_rules: "Toolcrabはすべてのアプリからのコピーを保存します。"
+    select_everywhere: "どこでも"
+    select_off: "オフ"
+    select_empty: "すべてのアプリが上のスイッチに従います。"
     no_apps: "ほかに実行中のアプリはありません"
     mode_skip: "保存しない"
     mode_skip_description: "パスワードやトークンらしきコピーは残しません。10秒間は、履歴の上のバーから残すことができます。残したコピーは通常の項目となり、エージェントが読み取れます。"
@@ -1345,6 +1400,9 @@ dictation:
     not_pasted_access: "ペーストされませんでした：ペーストがまだ許可されていません"
     not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
     not_pasted_gone: "ペーストされませんでした：アプリはもう開いていません"
+    still_paused: "音声入力はまだ一時停止中です"
+  island:
+    paused: "一時停止中"
   panel:
     stop: "停止"
     cancel: "キャンセル"
@@ -1401,6 +1459,9 @@ dictation:
     dont_send_tooltip: "カウントダウンを止めて、ここでテキストを編集する"
     send_now: "今すぐ送信"
     send_now_tooltip: "テキストを貼り付けて今すぐ送信する"
+    pause_tooltip: "録音を一時停止します。マイクはオンのままです"
+    resume_tooltip: "同じ音声入力に録音を再開します"
+    paused: "一時停止中 · %{time}"
   language_hint:
     only: "%{language} のようです。音声入力は %{chosen} のみに設定されています。"
     several: "%{language} のようです。%{language} は音声入力の言語に含まれていません。"

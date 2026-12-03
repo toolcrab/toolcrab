@@ -192,8 +192,8 @@ fn is_plain_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::history::SecretMark;
     use crate::service::history::tests::{image, text};
+    use crate::service::history::{Origin, SecretMark};
     use crate::test_dir;
     use std::path::Path;
     use toolcrab_core::testing::assert_mode;
@@ -365,6 +365,25 @@ mod tests {
             entries[0].rich.as_ref().unwrap().rtf.as_deref(),
             Some("a.rtf")
         );
+    }
+
+    #[test]
+    fn a_selection_mark_round_trips_with_version_1_and_plain_entries_write_none() {
+        let (_dir, store) = store("store-origin");
+        let entries = vec![
+            Entry {
+                origin: Some(Origin::Selection),
+                ..text("a", "picked")
+            },
+            text("b", "typed"),
+        ];
+        store.save(&entries).unwrap();
+        assert_eq!(store.load().unwrap(), entries);
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.history_path()).unwrap()).unwrap();
+        assert_eq!(json["version"], 1, "an additive field, no new version");
+        assert_eq!(json["entries"][0]["origin"], "selection");
+        assert!(json["entries"][1].get("origin").is_none());
     }
 
     #[test]

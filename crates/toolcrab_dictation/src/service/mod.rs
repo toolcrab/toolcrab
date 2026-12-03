@@ -37,7 +37,7 @@ pub use filter::Filter;
 pub use holder::{Held, Holder, TextHolder};
 pub use model_files::ModelRefusal;
 pub use note::{NoteState, SavedNote};
-pub use outlet::{Outlet, SystemOutlet};
+pub use outlet::{Kept, Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
 pub use review::{AfterStop, Review, ReviewFailure, ReviewHotkey, ReviewState};
@@ -48,6 +48,7 @@ pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
 pub use toolcrab_llm::ModelKind;
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
+pub use worker::Failure;
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -61,7 +62,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use toolcrab_core::notice::{Activity, Glyph, Label, Notice, Notifier, Priority};
+use toolcrab_core::notice::{
+    Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
+};
+use toolcrab_platform::Sounder;
 use toolcrab_speech::capture::Capture;
 use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
 use toolcrab_speech::download::{DownloadError, Http, download};
@@ -104,6 +108,10 @@ pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
 /// From putting the text on the pasteboard to sending the paste keys: `PASTE_DELAY` in the
 /// clock's milliseconds.
 pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u64;
+/// From the paste keys to putting back what the pasteboard held before the copy: 1 s, so that
+/// the app has read the pasted text (some read it a moment later) and the Enter of a
+/// paste-and-send (`review::SEND_DELAY_MS`) went first. Ours.
+pub const RESTORE_DELAY_MS: u64 = 1_000;
 /// The longest the controller waits without looking at the clock: a real wait does not pass
 /// while the machine sleeps, the wall clock does.
 const MAX_WAIT: Duration = Duration::from_secs(60);
@@ -126,6 +134,17 @@ pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
 pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
 /// The detail of `COPIED` when a paste from review found its app gone.
 pub const NOT_PASTED_GONE: &str = "dictation.notice.not_pasted_gone";
+/// The notice every `DictationSettings::pause_reminder_ms` while a recording is paused.
+pub const STILL_PAUSED: &str = "dictation.notice.still_paused";
+/// The system sound played when speech is heard while paused (`DictationSettings::pause_sound`).
+pub const HEARD_SOUND: &str = "Tink";
+/// The least time from one `HEARD_SOUND` to the next within a recording.
+pub const HEARD_SOUND_EVERY_MS: u64 = 30_000;
+/// For this long after `HEARD_SOUND` a rising `RecEvent::Heard` is ignored: the open microphone
+/// hears the sound itself.
+pub const HEARD_SOUND_DEAF_MS: u64 = 1_000;
+/// The UI text key of `ACTIVITY` while the recording is paused.
+pub const PAUSED: &str = "dictation.island.paused";
 
 /// The key of the notice detail that says why a dictation was not pasted.
 pub fn not_pasted_text(why: NotPasted) -> &'static str {
@@ -289,6 +308,8 @@ pub struct Deps {
     pub random: Box<dyn FnMut() -> u16 + Send>,
     pub glances: Box<dyn Glances>,
     pub keep_awake: Box<dyn KeepAwake>,
+    /// Plays `HEARD_SOUND`.
+    pub sounder: Box<dyn Sounder>,
     /// The language model of the text actions, told whether the chosen text model is there
     /// (`Rewriter::model_present`).
     pub rewriter: Arc<dyn Rewriter>,
@@ -481,6 +502,9 @@ pub struct Snapshot {
     pub dictations: Vec<Dictation>,
     /// The id of the dictation that records.
     pub recording: Option<String>,
+    /// The recording is paused (`DictationHandle::pause`); `None` while it writes or nothing
+    /// records.
+    pub paused: Option<PausedView>,
     /// It started with Toolcrab itself in front, so there is nothing to paste it into
     /// (`review::ending`).
     pub recording_in_toolcrab: bool,
@@ -536,6 +560,37 @@ pub struct Snapshot {
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
+    /// What went wrong with a dictation since the service started and is not handled yet,
+    /// oldest first: a decode while the dictation stays Failed, a copy until its text is copied
+    /// or pasted. Gone with the dictation; never one from an earlier run.
+    pub troubles: Vec<Trouble>,
+}
+
+/// A dictation that went wrong (`Snapshot::troubles`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub id: String,
+    pub why: Why,
+    /// When, in unix ms.
+    pub at_ms: u64,
+}
+
+/// What went wrong with a dictation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// It was not decoded.
+    Decode(Failure),
+    /// Its text could not be put on the clipboard, so it was neither copied nor pasted.
+    Copy,
+}
+
+/// A paused recording as the views show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PausedView {
+    /// When it paused, in unix ms.
+    pub since_ms: u64,
+    /// The microphone hears speech now (`RecEvent::Heard`).
+    pub heard: bool,
 }
 
 /// An own voice command as the views show it.
@@ -747,9 +802,12 @@ enum Call {
     Toggle(Reply<Toggled>),
     Stop(Ending, Reply<String>),
     StopQuietly(Reply<String>),
+    Pause(Reply<()>),
+    Resume(Reply<()>),
     NoteClose(Reply<()>),
     Discard(Reply<()>),
     Retry(String, Reply<()>),
+    RetryFailed(Reply<usize>),
     Delete(String, Reply<()>),
     Copy(String, Reply<()>),
     Paste(String, Reply<()>),
@@ -805,6 +863,9 @@ enum Call {
     ActionRemove(String, Reply<Action>),
     #[cfg(test)]
     Inject(RecEvent, Reply<()>),
+    /// How many troubles are noted, those the snapshot leaves out included.
+    #[cfg(test)]
+    NotedTroubles(Reply<usize>),
 }
 
 enum Msg {
@@ -837,14 +898,35 @@ enum Msg {
     Shutdown(Sender<()>),
 }
 
-const NOT_RECORDING: u64 = u64::MAX;
+/// The recording's times in unix ms.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    /// Its start, moved later by each pause once it resumes.
+    started_at: u64,
+    paused_since: Option<u64>,
+}
+
+/// How long a recording started at `started_at` has run at `now`, all in unix ms: it stands
+/// still from `paused_since` on. A clock set back never gives more than `now` does.
+fn elapsed_ms(now: u64, started_at: u64, paused_since: Option<u64>) -> u64 {
+    paused_since
+        .unwrap_or(now)
+        .min(now)
+        .saturating_sub(started_at)
+}
+
+/// When the next "still paused" notice of a pause `since` is due, every `every` ms: the first
+/// such time after `now`; `None` for `every` 0.
+fn next_reminder(since: u64, every: u64, now: u64) -> Option<u64> {
+    (every > 0).then(|| since + (now.saturating_sub(since) / every + 1) * every)
+}
 
 struct Shared {
     snapshot: Mutex<Snapshot>,
     on_change: Mutex<Option<OnChange>>,
     meter: Mutex<Option<Meter>>,
-    /// The start of the recording in unix ms; `NOT_RECORDING` without one.
-    started_at: AtomicU64,
+    /// `None` while nothing records.
+    timing: Mutex<Option<Timing>>,
     /// Where the playback is; `None` while nothing plays.
     position: Mutex<Option<Position>>,
 }
@@ -896,7 +978,7 @@ impl DictationHandle {
             snapshot: Mutex::default(),
             on_change: Mutex::new(None),
             meter: Mutex::new(None),
-            started_at: AtomicU64::new(NOT_RECORDING),
+            timing: Mutex::new(None),
             position: Mutex::new(None),
         });
         let clock = deps.clock.clone();
@@ -924,6 +1006,7 @@ impl DictationHandle {
             random: deps.random,
             glances: deps.glances,
             keep_awake: deps.keep_awake,
+            sounder: deps.sounder,
             settings,
             remembered: Remembered::default(),
             list: Vec::new(),
@@ -956,6 +1039,8 @@ impl DictationHandle {
             play_seq: 0,
             speaker_problem: None,
             paste_at: None,
+            kept: None,
+            put_back_at: None,
             paste_prompt: None,
             paste_send: false,
             send_at: None,
@@ -969,6 +1054,7 @@ impl DictationHandle {
             rewriting: None,
             rewrite_seq: 0,
             action_failure: None,
+            troubles: Vec::new(),
             retention_at: 0,
             dirty: true,
             worker: Some(worker),
@@ -1055,6 +1141,19 @@ impl DictationHandle {
         self.call(Call::StopQuietly)
     }
 
+    /// Pauses the recording: the microphone stays open but nothing is written, and what was
+    /// recorded so far is decoded. Stop, a quiet stop and discard work as ever; a paused
+    /// recording that is already paused stays so.
+    pub fn pause(&self) -> Result<(), Error> {
+        self.call(Call::Pause)
+    }
+
+    /// Writes the paused recording again, into the same dictation; what was heard meanwhile is
+    /// dropped. Nothing happens while it writes.
+    pub fn resume(&self) -> Result<(), Error> {
+        self.call(Call::Resume)
+    }
+
     /// Closes the panel's line about the last quiet stop (`Snapshot::saved_note`) before its
     /// time is up.
     pub fn note_close(&self) -> Result<(), Error> {
@@ -1069,6 +1168,12 @@ impl DictationHandle {
     /// Queues a failed dictation again from where it stopped.
     pub fn retry(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Retry(id.into(), reply))
+    }
+
+    /// Queues again every dictation whose decode failed in this run (`Snapshot::troubles`);
+    /// how many.
+    pub fn retry_failed(&self) -> Result<usize, Error> {
+        self.call(Call::RetryFailed)
     }
 
     /// Deletes a dictation with its folder; one that records is discarded, one being decoded is
@@ -1423,11 +1528,20 @@ impl DictationHandle {
             .map_or([f32::NEG_INFINITY; BANDS], Meter::bands)
     }
 
-    /// How long the recording runs; `None` while nothing records.
+    /// How long the recording has written, pauses left out; it stands still while paused.
+    /// `None` while nothing records.
     pub fn elapsed(&self) -> Option<Duration> {
-        let started_at = self.shared.started_at.load(Ordering::Acquire);
-        (started_at != NOT_RECORDING)
-            .then(|| Duration::from_millis(self.clock.now_ms().saturating_sub(started_at)))
+        let timing = (*lock(&self.shared.timing))?;
+        let ms = elapsed_ms(self.clock.now_ms(), timing.started_at, timing.paused_since);
+        Some(Duration::from_millis(ms))
+    }
+
+    /// How long the recording has been paused; `None` while it writes or nothing records.
+    pub fn paused_for(&self) -> Option<Duration> {
+        let since = (*lock(&self.shared.timing))?.paused_since?;
+        Some(Duration::from_millis(
+            self.clock.now_ms().saturating_sub(since),
+        ))
     }
 
     /// Ends the service: a recording stops and stays on disk as recording, a job is aborted
@@ -1447,6 +1561,11 @@ impl DictationHandle {
     fn inject(&self, event: RecEvent) -> Result<(), Error> {
         self.call(|reply| Call::Inject(event, reply))
     }
+
+    #[cfg(test)]
+    fn noted_troubles(&self) -> Result<usize, Error> {
+        self.call(Call::NotedTroubles)
+    }
 }
 
 struct Recording {
@@ -1464,6 +1583,20 @@ struct Recording {
     cut_at: Option<u32>,
     /// `Snapshot::recording_in_toolcrab`.
     in_toolcrab: bool,
+    paused: Option<Paused>,
+    /// When `HEARD_SOUND` last played in this recording, Unix ms.
+    sounded_at: Option<u64>,
+}
+
+struct Paused {
+    /// Unix ms.
+    since_ms: u64,
+    /// The file's samples at the pause.
+    at: u32,
+    /// `PausedView::heard`.
+    heard: bool,
+    /// When the next `STILL_PAUSED` notice is due; `None`: none comes.
+    remind_at: Option<u64>,
 }
 
 /// Where the next job of dictation `id` goes on from, from its last job's `Report::Done`.
@@ -1529,6 +1662,7 @@ struct Controller {
     random: Box<dyn FnMut() -> u16 + Send>,
     glances: Box<dyn Glances>,
     keep_awake: Box<dyn KeepAwake>,
+    sounder: Box<dyn Sounder>,
     settings: DictationSettings,
     remembered: Remembered,
     /// Oldest first.
@@ -1586,6 +1720,10 @@ struct Controller {
     paste_send: bool,
     /// When that Enter is due.
     send_at: Option<u64>,
+    /// The copy of the paste under way or just done, with what the pasteboard held before.
+    kept: Option<Kept>,
+    /// When `kept` goes back on the pasteboard (or it is cleared), once pasted.
+    put_back_at: Option<u64>,
     /// `Snapshot::review`.
     review: Option<Review>,
     /// The next step of a paste from review and when it is due.
@@ -1602,6 +1740,8 @@ struct Controller {
     /// The seq of the last step of a text action.
     rewrite_seq: u64,
     action_failure: Option<ActionFailure>,
+    /// `Snapshot::troubles`, with those handled since.
+    troubles: Vec<Trouble>,
     retention_at: u64,
     dirty: bool,
     worker: Option<Worker>,
@@ -1621,12 +1761,17 @@ impl Controller {
             let next = [
                 self.paste_at,
                 self.send_at,
+                self.put_back_at,
                 self.review_step.as_ref().map(|(at, _)| *at),
                 self.preview_due(),
                 self.note_until(),
                 self.rewriting.as_ref().and_then(Rewriting::due),
                 Some(self.retention_at),
                 self.recording.as_ref().map(|_| now + LIVE_CHECK_MS),
+                self.recording
+                    .as_ref()
+                    .and_then(|r| r.paused.as_ref())
+                    .and_then(|p| p.remind_at),
                 self.probe
                     .as_ref()
                     .filter(|p| p.recorder.is_some())
@@ -1654,6 +1799,14 @@ impl Controller {
         Snapshot {
             dictations: self.list.iter().rev().cloned().collect(),
             recording: self.recording.as_ref().map(|r| r.id.clone()),
+            paused: self
+                .recording
+                .as_ref()
+                .and_then(|r| r.paused.as_ref())
+                .map(|p| PausedView {
+                    since_ms: p.since_ms,
+                    heard: p.heard,
+                }),
             recording_in_toolcrab: self.recording.as_ref().is_some_and(|r| r.in_toolcrab),
             preview: self
                 .recording
@@ -1689,6 +1842,17 @@ impl Controller {
             action_failure: self.action_failure.clone(),
             text_model: self.text_models(),
             revision: 0,
+            troubles: self
+                .troubles
+                .iter()
+                .filter(|t| {
+                    self.index(&t.id).is_some_and(|i| match t.why {
+                        Why::Decode(_) => self.list[i].state == State::Failed,
+                        Why::Copy => true,
+                    })
+                })
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1881,6 +2045,8 @@ impl Controller {
                 answer(reply, self.stop(with))
             }
             Call::StopQuietly(reply) => answer(reply, self.stop_quietly()),
+            Call::Pause(reply) => answer(reply, self.pause()),
+            Call::Resume(reply) => answer(reply, self.resume()),
             Call::NoteClose(reply) => {
                 self.note_close();
                 answer(reply, Ok(()))
@@ -1893,10 +2059,26 @@ impl Controller {
                 }
                 answer(reply, result)
             }
+            Call::RetryFailed(reply) => {
+                let failed: Vec<String> = self
+                    .troubles
+                    .iter()
+                    .filter(|t| matches!(t.why, Why::Decode(_)))
+                    .map(|t| t.id.clone())
+                    .collect();
+                let retried = failed
+                    .iter()
+                    .filter(|id| self.change(id, Dictation::retry).is_ok())
+                    .count();
+                if retried > 0 {
+                    self.rewait();
+                }
+                answer(reply, Ok(retried))
+            }
             Call::Delete(id, reply) => answer(reply, self.delete(&id)),
-            Call::Copy(id, reply) => answer(reply, self.copy(&id).map(drop)),
+            Call::Copy(id, reply) => answer(reply, self.copy(&id, false).map(drop)),
             Call::Paste(id, reply) => {
-                let result = self.copy(&id).map(|_| {
+                let result = self.copy(&id, true).map(|_| {
                     self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
                     self.paste_prompt = None;
                     self.paste_send = false;
@@ -1920,7 +2102,7 @@ impl Controller {
             Call::ReviewCopy(id, text, reply) => {
                 let result = self.in_review(&id, false).and_then(|()| {
                     self.review_edit(&id, text.as_deref())?;
-                    self.copy(&id)
+                    self.copy(&id, false)
                 });
                 if result.is_ok() {
                     self.end_review();
@@ -2083,6 +2265,8 @@ impl Controller {
                 self.change_actions(|saved| actions::remove(saved, &action)),
             ),
             #[cfg(test)]
+            Call::NotedTroubles(reply) => answer(reply, Ok(self.troubles.len())),
+            #[cfg(test)]
             Call::Inject(event, reply) => {
                 let id = self.recording.as_ref().map(|r| r.id.clone());
                 let result = id
@@ -2166,16 +2350,11 @@ impl Controller {
     ) -> Result<(), Error> {
         let recorder = self.start_recorder(audio, capture, id, keep)?;
         *lock(&self.shared.meter) = Some(recorder.meter());
-        self.shared
-            .started_at
-            .store(self.clock.now_ms(), Ordering::Release);
-        self.glances.set_activity(Activity {
-            id: ACTIVITY,
-            glyph: Glyph::Dictation,
-            text: None,
-            priority: Priority::High,
-            left: None,
+        *lock(&self.shared.timing) = Some(Timing {
+            started_at: self.clock.now_ms(),
+            paused_since: None,
         });
+        self.glances.set_activity(recording_activity(None));
         self.keep_awake.hold(true);
         self.mic = None;
         let from = keep.unwrap_or(0);
@@ -2197,6 +2376,8 @@ impl Controller {
             preview: String::new(),
             cut_at: None,
             in_toolcrab,
+            paused: None,
+            sounded_at: None,
         });
         if self.model == ModelState::Ready
             && let Some(worker) = &self.worker
@@ -2224,12 +2405,86 @@ impl Controller {
             }
         };
         *lock(&self.shared.meter) = None;
-        self.shared
-            .started_at
-            .store(NOT_RECORDING, Ordering::Release);
+        *lock(&self.shared.timing) = None;
         self.glances.clear_activity(ACTIVITY);
         self.keep_awake.hold(false);
         Some((id, samples))
+    }
+
+    /// `DictationHandle::pause`. What was written before the pause is cut there
+    /// (`Recording::cut_at`): its chunks are final and decoded during the pause.
+    fn pause(&mut self) -> Result<(), Error> {
+        let now = self.clock.now_ms();
+        let every = self.settings.pause_reminder_ms();
+        let recording = self.recording.as_ref().ok_or(Error::NotRecording)?;
+        if recording.paused.is_some() {
+            return Ok(());
+        }
+        let consumed = self
+            .index(&recording.id)
+            .map_or(0, |i| self.list[i].consumed);
+        let recording = self.recording.as_mut().expect("checked above");
+        let at = recording.recorder.pause();
+        if at > consumed && recording.cut_at.is_none_or(|cut| at > cut) {
+            recording.cut_at = Some(at);
+        }
+        recording.paused = Some(Paused {
+            since_ms: now,
+            at,
+            heard: false,
+            remind_at: next_reminder(now, every, now),
+        });
+        log::info!("dictation {}: paused at sample {at}", recording.id);
+        if let Some(timing) = lock(&self.shared.timing).as_mut() {
+            timing.paused_since = Some(now);
+        }
+        self.show_paused();
+        Ok(())
+    }
+
+    /// `DictationHandle::resume`.
+    fn resume(&mut self) -> Result<(), Error> {
+        let recording = self.recording.as_mut().ok_or(Error::NotRecording)?;
+        let Some(paused) = recording.paused.take() else {
+            return Ok(());
+        };
+        recording.recorder.resume();
+        log::info!(
+            "dictation {}: resumed at sample {}",
+            recording.id,
+            paused.at
+        );
+        let now = self.clock.now_ms();
+        if let Some(timing) = lock(&self.shared.timing).as_mut() {
+            let away = timing
+                .paused_since
+                .take()
+                .map_or(0, |since| now.saturating_sub(since));
+            timing.started_at = timing.started_at.saturating_add(away);
+        }
+        self.show_paused();
+        Ok(())
+    }
+
+    /// Sets `ACTIVITY` as the recording's pause says.
+    fn show_paused(&self) {
+        let paused = self.recording.as_ref().and_then(|r| r.paused.as_ref());
+        self.glances
+            .set_activity(recording_activity(paused.map(|p| p.heard)));
+    }
+
+    /// Says the paused recording is still paused when that is due, and when it is due next.
+    fn remind_paused(&mut self, now: u64) {
+        let every = self.settings.pause_reminder_ms();
+        let Some(paused) = self.recording.as_mut().and_then(|r| r.paused.as_mut()) else {
+            return;
+        };
+        if !paused.remind_at.is_some_and(|at| at <= now) {
+            return;
+        }
+        paused.remind_at = next_reminder(paused.since_ms, every, now);
+        let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(STILL_PAUSED));
+        self.glances.notice(notice);
     }
 
     /// Stops the recording to end `with` (`StopWith::default`: as the button does).
@@ -2539,7 +2794,7 @@ impl Controller {
             RecEvent::Silent => MicProblem::Silent,
             RecEvent::Failed(why) => MicProblem::Failed(why),
             RecEvent::DiskFull => MicProblem::DiskFull,
-            RecEvent::Gap { .. } | RecEvent::Flushed => return,
+            RecEvent::Gap { .. } | RecEvent::Flushed | RecEvent::Heard(_) => return,
         };
         self.mic = Some(problem.clone());
         self.probe_end(ProbeState::Failed(ProbeFailure::Mic(problem)));
@@ -2632,6 +2887,7 @@ impl Controller {
             .delete(id)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         self.list.retain(|d| d.id != id);
+        self.troubles.retain(|t| t.id != id);
         self.queue.retain(|queued| queued != id);
         self.resume.take_if(|r| r.id == id);
         if self.review.as_ref().is_some_and(|r| r.id == id) {
@@ -2641,17 +2897,61 @@ impl Controller {
         Ok(())
     }
 
-    /// Copies the text of `id`; the text.
-    fn copy(&mut self, id: &str) -> Result<String, Error> {
+    /// Copies the text of `id`; the text. `for_paste` as in `put_text`.
+    fn copy(&mut self, id: &str, for_paste: bool) -> Result<String, Error> {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
         let text = self.list[i].text.clone();
         if text.trim().is_empty() {
             return Err(Error::NoText);
         }
-        self.outlet
-            .copy(&text)
+        self.put_text(&text, for_paste)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.handled(id, false);
         Ok(text)
+    }
+
+    /// Puts `text` on the pasteboard. `for_paste`: the paste keys follow, so the text goes
+    /// concealed and what the pasteboard held is kept to go back once pasted (`pasted`); not
+    /// pasted after all, the text stays as a plain copy (`not_pasted`).
+    fn put_text(&mut self, text: &str, for_paste: bool) -> anyhow::Result<()> {
+        if !for_paste {
+            self.outlet.copy(text)?;
+            self.not_pasted();
+            return Ok(());
+        }
+        let newer = self.outlet.copy_keeping(text)?;
+        self.put_back_at = None;
+        self.kept = Some(match self.kept.take() {
+            Some(earlier) => earlier.carried_over(newer),
+            None => newer,
+        });
+        Ok(())
+    }
+
+    /// The paste keys went out at `now`: `RESTORE_DELAY_MS` later the kept content goes back,
+    /// or the pasteboard is cleared, so the text never stays.
+    fn pasted(&mut self, now: u64) {
+        self.put_back_at = self.kept.as_ref().map(|_| now + RESTORE_DELAY_MS);
+    }
+
+    /// What the pasteboard held before the pasted copy goes back now (or it is cleared).
+    fn put_back(&mut self) {
+        self.put_back_at = None;
+        if let Some(kept) = self.kept.take()
+            && let Err(error) = self.outlet.put_back(kept)
+        {
+            log::warn!("the clipboard is not put back after the paste: {error:#}");
+        }
+    }
+
+    /// No paste follows the copy: its text stays on the pasteboard as a plain copy.
+    fn not_pasted(&mut self) {
+        self.put_back_at = None;
+        if let Some(kept) = self.kept.take()
+            && let Err(error) = self.outlet.unconceal(&kept)
+        {
+            log::warn!("the copy that was not pasted stays concealed: {error:#}");
+        }
     }
 
     fn play(&mut self, id: &str, from_ms: Option<u64>) -> Result<Playing, Error> {
@@ -3054,6 +3354,7 @@ impl Controller {
                 }
             }
             RecEvent::Silent => self.mic = Some(MicProblem::Silent),
+            RecEvent::Heard(on) => self.heard(on),
             RecEvent::Flushed => {}
             RecEvent::DiskFull | RecEvent::Failed(_) => {
                 self.mic = Some(match event {
@@ -3065,6 +3366,32 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// `RecEvent::Heard` while paused: the island stirs, and with `pause_sound` a rising edge
+    /// plays `HEARD_SOUND` at most every `HEARD_SOUND_EVERY_MS`.
+    fn heard(&mut self, on: bool) {
+        let now = self.clock.now_ms();
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        let sounded = recording.sounded_at;
+        let Some(paused) = recording.paused.as_mut().filter(|p| p.heard != on) else {
+            return;
+        };
+        let since_sound = sounded.map(|at| now.saturating_sub(at));
+        if on && since_sound.is_some_and(|ms| ms < HEARD_SOUND_DEAF_MS) {
+            return;
+        }
+        paused.heard = on;
+        if on
+            && self.settings.pause_sound
+            && since_sound.is_none_or(|ms| ms >= HEARD_SOUND_EVERY_MS)
+        {
+            recording.sounded_at = Some(now);
+            self.sounder.play();
+        }
+        self.show_paused();
     }
 
     /// What a dictation that stops now waits for; `None` when the model is there.
@@ -3219,7 +3546,7 @@ impl Controller {
                 .and_then(|samples| self.send_job(&d, samples, true, true, false));
             match sent {
                 Ok(()) => return,
-                Err(error) => self.failed(&id, error),
+                Err(error) => self.failed(&id, error, Failure::Audio),
             }
         }
     }
@@ -3387,6 +3714,9 @@ impl Controller {
                         {
                             log::info!("{}", dictation::decoded_line(&self.list[i]));
                         }
+                        if done.is_ok() {
+                            self.handled(&id, true);
+                        }
                         match done {
                             // The user is reviewing it already: nothing is delivered.
                             Ok(()) if continued => self.continued_done(&id),
@@ -3398,8 +3728,8 @@ impl Controller {
                     }
                 }
             }
-            Report::Failed { id, error } => match self.take_current(&id) {
-                Some(current) if current.last => self.failed(&id, error),
+            Report::Failed { id, error, failure } => match self.take_current(&id) {
+                Some(current) if current.last => self.failed(&id, error, failure),
                 Some(_) => {
                     log::warn!("dictation {id} waits for its stop: {error}");
                     if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
@@ -3494,15 +3824,31 @@ impl Controller {
         current.filter(|current| !current.abort.load(Ordering::Relaxed))
     }
 
-    fn failed(&mut self, id: &str, error: String) {
+    fn failed(&mut self, id: &str, error: String, failure: Failure) {
         if self.review.as_ref().is_some_and(|r| r.id == id) {
             self.end_review();
         }
         let why = error.clone();
         if self.change(id, |d| d.fail(why)).is_ok() {
-            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED)).detail(error);
-            self.glances.notice(notice);
+            self.trouble(id, Why::Decode(failure));
+            // No error tone: the attention item marks the island for this failure.
+            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED));
+            self.glances.notice(notice.detail(error));
         }
+    }
+
+    /// Notes `why` for `id` at now, in place of what was noted for it before (`Snapshot::troubles`).
+    fn trouble(&mut self, id: &str, why: Why) {
+        self.handled(id, matches!(why, Why::Decode(_)));
+        let at_ms = self.clock.now_ms();
+        let id = id.to_string();
+        self.troubles.push(Trouble { id, why, at_ms });
+    }
+
+    /// Forgets what was noted for `id` of one sort: a decode (`decode`) or a copy.
+    fn handled(&mut self, id: &str, decode: bool) {
+        self.troubles
+            .retain(|t| t.id != id || matches!(t.why, Why::Decode(_)) != decode);
     }
 
     /// Takes `lang` as `Snapshot::language_hint` while hints are on and it is not chosen.
@@ -3582,17 +3928,21 @@ impl Controller {
         let notice = |key| Notice::new(NOTICE, Glyph::Dictation, Label::key(key));
         let moment = self.outlet.moment();
         let delivery = deliver::decide(d, self.settings.copy, self.settings.auto_paste, &moment);
-        let copied = match delivery {
-            Delivery::Nothing => {
-                self.glances.notice(notice(SAVED));
-                return;
-            }
-            Delivery::Copy | Delivery::CopyAndPaste => self.outlet.copy(&d.text),
+        if delivery == Delivery::Nothing {
+            self.glances.notice(notice(SAVED));
+            return;
+        }
+        let text = d.text.clone();
+        let copied = self.put_text(&text, delivery == Delivery::CopyAndPaste);
+        let Some(d) = self.index(id).map(|i| &self.list[i]) else {
+            return;
         };
         match (copied, delivery) {
-            (Err(error), _) => self
-                .glances
-                .notice(notice(COPY_FAILED).detail(format!("{error:#}"))),
+            (Err(error), _) => {
+                self.trouble(id, Why::Copy);
+                self.glances
+                    .notice(notice(COPY_FAILED).detail(format!("{error:#}")));
+            }
             (Ok(()), Delivery::CopyAndPaste) => {
                 self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
                 self.paste_prompt = Some(id.into());
@@ -3609,7 +3959,7 @@ impl Controller {
         }
     }
 
-    /// Does what the clock says is due: a delayed paste, retention.
+    /// Does what the clock says is due: a delayed paste, its put-back, retention.
     fn due(&mut self) {
         let now = self.clock.now_ms();
         self.rewrite_due(now);
@@ -3619,6 +3969,7 @@ impl Controller {
             let send = std::mem::take(&mut self.paste_send);
             match self.outlet.paste() {
                 Ok(()) => {
+                    self.pasted(now);
                     if let Some(id) = prompt {
                         self.tag_prompt(&id);
                     }
@@ -3627,8 +3978,8 @@ impl Controller {
                     }
                 }
                 Err(error) => {
-                    let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
-                        .detail(format!("{error:#}"));
+                    self.not_pasted();
+                    let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
                     self.glances.notice(notice);
                 }
             }
@@ -3636,16 +3987,19 @@ impl Controller {
         if self.send_at.is_some_and(|at| at <= now) {
             self.send_at = None;
             if let Err(error) = self.outlet.press_enter() {
-                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
-                    .detail(format!("{error:#}"));
+                let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
                 self.glances.notice(notice);
             }
+        }
+        if self.put_back_at.is_some_and(|at| at <= now) {
+            self.put_back();
         }
         if self.review_step.as_ref().is_some_and(|(at, _)| *at <= now) {
             self.review_due(now);
         }
         self.preview_ended(now);
         self.note_due(now);
+        self.remind_paused(now);
         if self.retention_at <= now {
             self.retention();
         }
@@ -3713,6 +4067,7 @@ impl Controller {
         let days_changed = settings.audio_days() != self.settings.audio_days()
             || settings.prompt_days() != self.settings.prompt_days();
         let builtin_changed = settings.builtin_replacements != self.settings.builtin_replacements;
+        let reminder_changed = settings.pause_reminder_ms() != self.settings.pause_reminder_ms();
         self.settings = settings;
         if builtin_changed {
             self.rematch();
@@ -3736,6 +4091,12 @@ impl Controller {
         }
         if days_changed {
             self.retention();
+        }
+        let every = self.settings.pause_reminder_ms();
+        if reminder_changed
+            && let Some(paused) = self.recording.as_mut().and_then(|r| r.paused.as_mut())
+        {
+            paused.remind_at = next_reminder(paused.since_ms, every, self.clock.now_ms());
         }
         self.configure_text();
         self.refresh_model();
@@ -3858,6 +4219,12 @@ impl Controller {
         self.end_recording();
         self.probe_cancel();
         self.stop_playback();
+        // No timer runs after this: a pasted copy goes back early rather than never.
+        if self.put_back_at.is_some() {
+            self.put_back();
+        } else {
+            self.not_pasted();
+        }
         self.worker = None;
         if let Some(rewriting) = self.rewriting.take() {
             rewriting.end();
@@ -3866,6 +4233,33 @@ impl Controller {
         last.recording = None;
         self.shared.publish(last);
     }
+}
+
+/// `ACTIVITY`: recording, or paused with `Some(heard)`: a steady warning, pulsing while speech
+/// is heard (the user should resume or stop).
+fn recording_activity(paused: Option<bool>) -> Activity {
+    Activity {
+        id: ACTIVITY,
+        glyph: Glyph::Dictation,
+        text: paused.map(|_| Label::key(PAUSED)),
+        priority: Priority::High,
+        left: None,
+        attention: paused.map(|heard| Attention {
+            tone: Tone::Warning,
+            pulse: if heard {
+                Pulse::Continuous
+            } else {
+                Pulse::Steady
+            },
+        }),
+    }
+}
+
+/// `NOTICE` for the failure `key` with its `detail`, as an error.
+fn failure_notice(key: &'static str, detail: String) -> Notice {
+    Notice::new(NOTICE, Glyph::Dictation, Label::key(key))
+        .detail(detail)
+        .tone(Tone::Error)
 }
 
 fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<dyn FnOnce()> {

@@ -201,8 +201,9 @@ pub(crate) fn specs_on(capabilities: &Capabilities) -> Vec<CommandSpec> {
         CommandSpec::without_params(
             ATTENTION_LIST,
             "List what the attention indicator shows now. Its items are Homebrew updates or a \
-             failed check, copies that look like passwords, the missing Accessibility \
-             permission, or a settings file that failed to load. Each item \
+             failed check, Toolcrab updates, a paused or failed dictation, copies that look \
+             like passwords, the missing Accessibility permission, or a settings file that \
+             failed to load. Each item \
              comes with a stable id, its source, severity, count and English text. An empty \
              list when nothing needs attention.",
             Effect::ReadOnly,

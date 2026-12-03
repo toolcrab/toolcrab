@@ -352,12 +352,8 @@ fn an_offer_and_a_ready_update_ask_for_attention_until_put_off() {
     assert_eq!(items.len(), 1);
     let item = &items[0];
     assert_eq!(
-        (item.id, item.severity, item.target),
-        (
-            "update.available",
-            Severity::Warning,
-            Target::SettingsPage(PAGE)
-        )
+        (item.id, item.tone, item.target),
+        ("update.available", Tone::Info, Target::SettingsPage(PAGE))
     );
     assert_eq!(item.text, "A new version of Toolcrab is available");
     available.snoozed = true;
@@ -410,10 +406,7 @@ fn a_failure_with_a_notice_shows_once_and_a_failed_timed_check_stays_silent() {
     check.notice = Some((4, Notice::CheckFailed));
     let items = attention_items(Some(&check), true, 3);
     assert_eq!(items.len(), 1);
-    assert_eq!(
-        (items[0].id, items[0].severity),
-        ("update.failed", Severity::Error)
-    );
+    assert_eq!((items[0].id, items[0].tone), ("update.failed", Tone::Error));
     assert!(ids(&check, true, 4).is_empty(), "seen");
     assert!(ids(&check, true, 9).is_empty());
     for (state, notice) in [
@@ -442,6 +435,86 @@ fn a_failure_with_a_notice_shows_once_and_a_failed_timed_check_stays_silent() {
     }
 }
 
+/// An item's action as (label key, command), whether it may be dismissed, and its version.
+type Row = (
+    Option<(&'static str, Option<&'static str>)>,
+    bool,
+    Option<String>,
+);
+
+/// The `Row` of the one item of `status` with notice 1 unseen.
+fn row(status: &Status) -> Row {
+    let item = attention_items(Some(status), true, 0).remove(0);
+    let action = item.action.map(|action| (action.label, action.command));
+    (action, item.dismissible, item.version)
+}
+
+#[test]
+fn each_update_item_offers_the_panels_first_action_and_only_information_is_dismissed() {
+    let mut available = status(State::Available {
+        version: v("0.2.0"),
+    });
+    assert_eq!(
+        row(&available),
+        (
+            Some(("settings.about.update", Some(crate::update::INSTALL))),
+            true,
+            Some("0.2.0".into())
+        )
+    );
+    available.page_only = Some(PageReason::Manual);
+    assert_eq!(
+        row(&available),
+        (None, true, Some("0.2.0".into())),
+        "only the page: the item opens the About page"
+    );
+    let ready = status(State::Ready {
+        version: v("0.3.1"),
+    });
+    assert_eq!(
+        row(&ready),
+        (
+            Some(("settings.about.restart", Some(crate::update::RESTART))),
+            true,
+            Some("0.3.1".into())
+        )
+    );
+    let failed = |state: State, notice| {
+        let mut failed = status(state);
+        failed.notice = Some((1, notice));
+        row(&failed)
+    };
+    let check_again = (
+        Some(("settings.about.try_again", Some(crate::update::CHECK))),
+        false,
+        None,
+    );
+    assert_eq!(failed(State::CheckFailed, Notice::CheckFailed), check_again);
+    assert_eq!(
+        failed(
+            State::InstallFailed {
+                version: v("0.2.0")
+            },
+            Notice::InstallFailed(v("0.2.0"))
+        ),
+        check_again
+    );
+    assert_eq!(
+        failed(
+            State::DownloadFailed {
+                version: v("0.2.0")
+            },
+            Notice::DownloadFailed(v("0.2.0"))
+        ),
+        (
+            Some(("settings.about.try_again", Some(crate::update::INSTALL))),
+            false,
+            None
+        ),
+        "the offer is still there: download it again"
+    );
+}
+
 #[test]
 fn a_copy_that_does_not_update_has_no_items() {
     let mut ready = status(State::Ready {
@@ -450,6 +523,43 @@ fn a_copy_that_does_not_update_has_no_items() {
     ready.notice = Some((1, Notice::Ready(v("0.2.0"))));
     assert!(ids(&ready, false, 0).is_empty());
     assert!(attention_items(None, true, 0).is_empty());
+}
+
+#[test]
+fn an_offer_or_a_ready_update_is_information_and_only_a_failure_is_an_error() {
+    let mut items = 0;
+    for state in every_state() {
+        for (notice, seen) in [(None, 0), (Some(1), 0), (Some(1), 1)] {
+            let mut status = status(state.clone());
+            status.notice = notice.map(|number| {
+                let notice = match &state {
+                    State::CheckFailed => Notice::CheckFailed,
+                    State::DownloadFailed { version } => Notice::DownloadFailed(version.clone()),
+                    State::InstallFailed { version } => Notice::InstallFailed(version.clone()),
+                    _ => Notice::Available(v("0.2.0")),
+                };
+                (number, notice)
+            });
+            for snoozed in [false, true] {
+                status.snoozed = snoozed;
+                for item in attention_items(Some(&status), true, seen) {
+                    let failed = matches!(
+                        state,
+                        State::CheckFailed
+                            | State::DownloadFailed { .. }
+                            | State::InstallFailed { .. }
+                    );
+                    let tone = if failed { Tone::Error } else { Tone::Info };
+                    assert_eq!(item.tone, tone, "{state:?}");
+                    items += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        items, 12,
+        "available and ready not put off, with each notice case; each failure unseen, put off or not"
+    );
 }
 
 #[test]

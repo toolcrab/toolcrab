@@ -1,6 +1,7 @@
 //! The clipboard's commands. `list` and `get` read a snapshot of the history; `copy` writes
 //! the pasteboard; `pin`, `unpin`, `delete` and `clear` change the history and save it;
-//! `apps` and `app_rule` read and change the per-app rules (the app saves them). The text of
+//! `apps` and `app_rule` read and change the per-app rules, `select_app` one app's copy-on-select
+//! rule (the app saves them). The text of
 //! an entry marked as a likely password is masked in `list` and `get`, unless `get` names it
 //! by id with `reveal`; `copy` always writes the real text (the app refuses an agent's copy of
 //! a likely password, see `names_likely_password`). They
@@ -17,7 +18,9 @@ use toolcrab_core::{Command, CommandSpec, Effect, Gate, LogArgs, When};
 use toolcrab_platform::AppIdKind;
 use toolcrab_platform::{AppId, Pasteboard, PasteboardContent, RichText};
 
-use crate::service::{AppRule, AppRules, ClipboardService, Entry, EntryKind, matches_shown};
+use crate::service::{
+    AppRule, AppRules, ClipboardService, Entry, EntryKind, SelectAppRule, matches_shown,
+};
 
 pub const LIST: &str = "clipboard.list";
 pub const GET: &str = "clipboard.get";
@@ -28,9 +31,13 @@ pub const DELETE: &str = "clipboard.delete";
 pub const CLEAR: &str = "clipboard.clear";
 pub const APPS: &str = "clipboard.apps";
 pub const APP_RULE: &str = "clipboard.app_rule";
+pub const SELECT_APP: &str = "clipboard.select_app";
 
 /// The `rule` word of `app_rule` that removes an app's rule.
 const SAVE: &str = "save";
+
+/// The `rule` word of `select_app` that removes an app's entry.
+const REMOVE: &str = "remove";
 
 /// Stands for the text of a likely password; its length says nothing about the real one.
 pub(crate) const MASK: &str = "••••••••";
@@ -94,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             name: LIST.into(),
             description: "List clipboard history entries. Pinned entries come first, then the \
                           rest, newest first. A likely password shows as dots; one the user kept (`secret: kept`) is a \
-                          normal entry and shows in full."
+                          normal entry and shows in full. Text copied by selecting it has `origin: selection`."
                 .into(),
             params: json!({
                 "type": "object",
@@ -227,6 +234,38 @@ pub fn specs() -> Vec<CommandSpec> {
         // A bundle id can say what the user works with; the rule word is safe.
         .logs(LogArgs::Safe)
         .needs(Some(Capability::SourceApp)),
+        CommandSpec {
+            name: SELECT_APP.into(),
+            description: "Set where copy on select copies in one app. It can copy every \
+                          selection, in text fields too (everywhere), none (off), or follow the \
+                          general switches (remove)."
+                .into(),
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "app": {
+                        "type": "string",
+                        "description": "The app's bundle id, e.g. com.apple.Terminal.",
+                    },
+                    "rule": {
+                        "type": "string",
+                        "enum": [
+                            SelectAppRule::Everywhere.as_config(),
+                            SelectAppRule::Off.as_config(),
+                            REMOVE,
+                        ],
+                        "description": "everywhere: copy every selection; off: copy none; \
+                                        remove: follow the general switches.",
+                    },
+                },
+                "required": ["app", "rule"],
+                "x-positional": ["app", "rule"],
+            }),
+            effect: Effect::Idempotent,
+            rules: Default::default(),
+        }
+        .logs(LogArgs::Safe)
+        .needs(Some(Capability::SelectionCopy)),
     ]
 }
 
@@ -279,6 +318,18 @@ pub fn handle(
             service.set_app_rule(&app, rule);
             Ok(json!({ "app": app.to_string(), "rule": rule.map_or(SAVE, AppRule::as_config) }))
         }
+        SELECT_APP => {
+            let app = app_arg(&command.args)?;
+            let rule = match command.args["rule"].as_str().unwrap_or_default() {
+                REMOVE => None,
+                word => Some(
+                    SelectAppRule::parse(word).with_context(|| format!("unknown rule `{word}`"))?,
+                ),
+            };
+            service.set_select_rule(&app, rule);
+            let word = rule.map_or(REMOVE, SelectAppRule::as_config);
+            Ok(json!({ "app": app.to_string(), "rule": word }))
+        }
         other => bail!("unknown command `{other}`"),
     }
 }
@@ -294,15 +345,21 @@ fn apps(rules: &AppRules) -> Value {
 /// The app (trimmed, not empty, read as `AppId` text) and rule (`None` for `save`) of
 /// validated `app_rule` args.
 fn app_rule(args: &Value) -> Result<(AppId, Option<AppRule>)> {
-    let app = args["app"].as_str().unwrap_or_default().trim();
-    if app.is_empty() {
-        bail!("`app` must be a bundle id, e.g. com.apple.Notes");
-    }
+    let app = app_arg(args)?;
     let rule = match args["rule"].as_str().unwrap_or_default() {
         SAVE => None,
         word => Some(AppRule::parse(word).with_context(|| format!("unknown rule `{word}`"))?),
     };
-    Ok((AppId::parse(app), rule))
+    Ok((app, rule))
+}
+
+/// The `app` of validated args: trimmed, not empty, read as `AppId` text.
+fn app_arg(args: &Value) -> Result<AppId> {
+    let app = args["app"].as_str().unwrap_or_default().trim();
+    if app.is_empty() {
+        bail!("`app` must be a bundle id, e.g. com.apple.Notes");
+    }
+    Ok(AppId::parse(app))
 }
 
 /// `list` and `get` over a snapshot (pure). `image_path` maps an image file name to its path,
@@ -375,17 +432,21 @@ fn list(entries: &[Entry], kind: Option<&str>, query: &str, limit: Option<i64>) 
                 "source_app": entry.app().map(AppId::to_string),
                 "preview": if entry.is_likely_secret() { MASK.to_string() } else { preview(&entry.kind) },
             });
-            with_secret(&mut item, entry);
+            with_marks(&mut item, entry);
             item
         })
         .collect();
     Value::Array(items)
 }
 
-/// Adds `"secret": "likely" | "kept"` to an entry's output when it has a mark.
-fn with_secret(item: &mut Value, entry: &Entry) {
+/// Adds `"secret": "likely" | "kept"` and `"origin": "selection"` to an entry's output when it
+/// has such a mark.
+fn with_marks(item: &mut Value, entry: &Entry) {
     if let Some(mark) = entry.secret {
         item["secret"] = json!(mark.as_str());
+    }
+    if let Some(origin) = entry.origin {
+        item["origin"] = json!(origin.as_str());
     }
 }
 
@@ -425,7 +486,7 @@ fn get(
         }),
         EntryKind::Files { paths } => json!({ "type": "files", "paths": paths }),
     };
-    with_secret(&mut item, entry);
+    with_marks(&mut item, entry);
     Ok(item)
 }
 
@@ -524,6 +585,7 @@ mod tests {
             source_app: None,
             rich: None,
             secret: None,
+            origin: None,
         }
     }
 
@@ -978,6 +1040,67 @@ mod tests {
         ] {
             assert!(check(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn select_app_spec_takes_app_and_rule_positionally_and_only_known_rules() {
+        let spec = spec(SELECT_APP);
+        assert_eq!(spec.positional(), ["app", "rule"]);
+        let check = |args: Value| toolcrab_core::validate_args(&spec, &args);
+        for rule in ["everywhere", "off", "remove"] {
+            assert!(
+                check(json!({ "app": "com.a", "rule": rule })).is_ok(),
+                "{rule}"
+            );
+        }
+        for bad in [
+            json!({ "app": "com.a" }),
+            json!({ "rule": "off" }),
+            json!({ "app": "com.a", "rule": "Off" }),
+            json!({ "app": "com.a", "rule": "never" }),
+            json!({ "app": "com.a", "rule": "save" }),
+            json!({ "app": 1, "rule": "off" }),
+        ] {
+            assert!(check(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn list_and_get_name_a_selection_and_nothing_else() {
+        use crate::service::{Origin, SecretMark};
+        let selected = |id: &str, body: &str| Entry {
+            origin: Some(Origin::Selection),
+            ..text(id, body)
+        };
+        let entries = [
+            selected("sel", "picked words"),
+            text("plain", "typed words"),
+            Entry {
+                secret: Some(SecretMark::Kept),
+                ..selected("both", "Kq8mR2vL5qWz")
+            },
+        ];
+        let listed = run(&entries, LIST, json!({})).unwrap();
+        assert_eq!(listed[0]["origin"], "selection");
+        assert!(listed[1].get("origin").is_none(), "{}", listed[1]);
+        assert_eq!(
+            (&listed[2]["origin"], &listed[2]["secret"]),
+            (&json!("selection"), &json!("kept"))
+        );
+        for (wanted, origin) in [
+            ("sel", Some("selection")),
+            ("2", None),
+            ("3", Some("selection")),
+        ] {
+            let got = run(&entries, GET, json!({ "entry": wanted })).unwrap();
+            assert_eq!(
+                got.get("origin").and_then(Value::as_str),
+                origin,
+                "{wanted}"
+            );
+        }
+        let query = run(&entries, LIST, json!({ "query": "picked" })).unwrap();
+        assert_eq!(query[0]["origin"], "selection", "a filtered list too");
     }
 
     #[test]

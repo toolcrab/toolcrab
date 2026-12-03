@@ -504,10 +504,37 @@ impl FakeGlances {
             })
             .collect()
     }
+
+    /// The tones of the notices, in order.
+    fn tones(&self) -> Vec<Option<Tone>> {
+        lock(&self.0)
+            .iter()
+            .filter_map(|glance| match glance {
+                Glance::Notice(notice) => Some(notice.tone),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Default)]
 struct FakeAwake(Arc<Mutex<Vec<bool>>>);
+
+/// How many sounds played.
+#[derive(Clone, Default)]
+pub(crate) struct FakeSounder(Arc<AtomicUsize>);
+
+impl Sounder for FakeSounder {
+    fn play(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl FakeSounder {
+    pub(crate) fn played(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 impl KeepAwake for FakeAwake {
     fn hold(&self, on: bool) {
@@ -525,6 +552,7 @@ pub(crate) struct Rig {
     outlet: FakeOutlet,
     glances: FakeGlances,
     awake: FakeAwake,
+    pub(crate) sounds: FakeSounder,
     randoms: Arc<Mutex<VecDeque<u16>>>,
     pub(crate) rewrite: Arc<rewrite::fake::Script>,
     pub(crate) text: Arc<Holder<toolcrab_llm::fake::FakeEngine>>,
@@ -549,6 +577,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         outlet: FakeOutlet::default(),
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
+        sounds: FakeSounder::default(),
         randoms: Arc::default(),
         rewrite: Arc::default(),
         text: Holder::start(
@@ -613,6 +642,7 @@ impl Rig {
             }),
             glances: Box::new(self.glances.clone()),
             keep_awake: Box::new(self.awake.clone()),
+            sounder: Box::new(self.sounds.clone()),
             rewriter: Arc::new(rewrite::fake::FakeRewriter {
                 script: self.rewrite.clone(),
                 clock: self.clock.clone(),
@@ -784,6 +814,7 @@ fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
             text: None,
             priority: Priority::High,
             left: None,
+            attention: None,
         })]
     );
     handle.stop().unwrap();
@@ -1103,7 +1134,7 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     let pasted = rig.dictate(&handle, &one(1));
     let d = wait_state(&handle, &pasted, State::Done);
     assert_eq!(d.app, Some(front));
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
     rig.clock.advance(PASTE_DELAY_MS - 1);
     handle.apply_settings(settings()).unwrap();
     assert_eq!(rig.outlet.calls().len(), 1, "not before the delay");
@@ -1150,18 +1181,25 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
         notice.detail,
         Some(Detail::Text("the fake outlet fails".into()))
     );
+    assert_eq!(troubles(&handle), [(failing.clone(), Why::Copy)]);
     assert_eq!(
         handle.paste(&failing),
         Err(Error::Failed("the fake outlet fails".into()))
     );
     *lock(&rig.outlet.failing) = false;
     handle.copy(&kept).unwrap();
+    assert_eq!(troubles(&handle).len(), 1, "another one copied");
     handle.paste(&failing).unwrap();
+    assert_eq!(troubles(&handle), [], "on the clipboard now");
     rig.clock.advance(PASTE_DELAY_MS);
     wait_for("the paste", || rig.outlet.calls().len() == 6);
     assert_eq!(
         rig.outlet.calls()[3..],
-        [Out::Copy("w3.".into()), Out::Copy("w6.".into()), Out::Paste]
+        [
+            Out::Copy("w3.".into()),
+            Out::CopyKeeping("w6.".into()),
+            Out::Paste
+        ]
     );
     handle.shutdown();
 }
@@ -1500,6 +1538,7 @@ fn a_failed_dictation_is_retried_from_where_it_stopped() {
     store.save(&d).unwrap();
     let handle = rig.start();
     assert_eq!(find(&handle, id).state, State::Failed);
+    assert_eq!(troubles(&handle), [], "an earlier run's failure");
     handle.retry(id).unwrap();
     let d = wait_state(&handle, id, State::Done);
     assert_eq!((d.text.as_str(), d.error.clone()), ("w4.", None));
@@ -2721,6 +2760,11 @@ fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does
     wait_for("the notice", || {
         rig.glances.notices() == [PASTE_FAILED, COPIED]
     });
+    assert_eq!(
+        rig.glances.tones(),
+        [Some(Tone::Error), None],
+        "a failure is an error, a copy is no attention"
+    );
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     assert!(labels(&handle, &copied).is_empty(), "only copied");
@@ -3278,11 +3322,68 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
         .collect()
 }
 
+#[test]
+fn a_failure_notice_is_an_error() {
+    let notice = failure_notice(PASTE_FAILED, "why".into());
+    assert_eq!((notice.kind, notice.tone), (NOTICE, Some(Tone::Error)));
+    assert_eq!(notice.text, Label::key(PASTE_FAILED));
+    assert_eq!(notice.detail, Some(Detail::Text("why".into())));
+}
+
+fn troubles(handle: &DictationHandle) -> Vec<(String, Why)> {
+    let troubles = handle.snapshot().troubles;
+    troubles.into_iter().map(|t| (t.id, t.why)).collect()
+}
+
+#[test]
+fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
+    let rig = rig("troubles");
+    rig.install();
+    let handle = rig.start();
+    assert_eq!(troubles(&handle), [], "none yet");
+    *lock(&rig.engines.fail) = Some(4);
+    let first = rig.dictate(&handle, &one(4));
+    wait_state(&handle, &first, State::Failed);
+    let decoder = Why::Decode(Failure::Decoder);
+    assert_eq!(troubles(&handle), [(first.clone(), decoder)]);
+    wait_for("the notice", || rig.glances.notices() == [FAILED]);
+    assert_eq!(
+        rig.glances.tones(),
+        [None],
+        "the attention item marks it, not the notice"
+    );
+    let second = rig.dictate(&handle, &one(4));
+    wait_state(&handle, &second, State::Failed);
+    assert_eq!(
+        troubles(&handle),
+        [(first.clone(), decoder), (second.clone(), decoder)]
+    );
+
+    *lock(&rig.engines.fail) = None;
+    assert_eq!(handle.retry_failed(), Ok(2));
+    wait_state(&handle, &first, State::Done);
+    wait_state(&handle, &second, State::Done);
+    assert_eq!(troubles(&handle), [], "decoded: handled");
+    assert_eq!(handle.noted_troubles(), Ok(0), "and forgotten");
+    assert_eq!(handle.retry_failed(), Ok(0), "nothing left to retry");
+
+    *lock(&rig.engines.fail) = Some(5);
+    let third = rig.dictate(&handle, &one(5));
+    wait_state(&handle, &third, State::Failed);
+    assert_eq!(troubles(&handle), [(third.clone(), decoder)]);
+    handle.delete(&third).unwrap();
+    assert_eq!(troubles(&handle), [], "deleted: gone");
+    assert_eq!(handle.noted_troubles(), Ok(0), "and forgotten");
+    handle.shutdown();
+}
+
 mod auto_actions;
 mod builtin;
 mod continuation;
 mod own_commands;
+mod pause;
 mod probe;
+mod put_back;
 mod quiet_stop;
 mod review;
 mod text_actions;
@@ -3628,7 +3729,10 @@ fn delete_last_takes_the_previous_chunk_out_of_the_saved_and_pasted_text() {
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     wait_for("the paste", || rig.outlet.calls().len() == 2);
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into()), Out::Paste]);
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1.".into()), Out::Paste]
+    );
     handle.shutdown();
 }
 

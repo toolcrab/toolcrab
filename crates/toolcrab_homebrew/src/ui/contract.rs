@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, Global, SharedString, Subscription, Window};
 use serde_json::json;
-use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::attention::{Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, Section, host, key, t, tn};
@@ -59,21 +59,28 @@ pub fn homebrew_items(
     let Some(count) = upgradable else {
         return Vec::new();
     };
-    let item = |id, count, severity, text: String| Item {
+    let item = |id, count, tone, text: String| Item {
         source: ID,
         id,
         count,
         file: None,
         agent: None,
-        severity,
+        tone,
         text,
         target: Target::Tool(ID),
+        activity: None,
+        action: Some(Action {
+            label: key!("attention.action.open_homebrew"),
+            command: None,
+        }),
+        dismissible: tone == Tone::Info,
+        version: None,
     };
     if check_failed {
         return vec![item(
             "homebrew.check_failed",
             None,
-            Severity::Error,
+            Tone::Error,
             t!("attention.homebrew.check_failed"),
         )];
     }
@@ -83,7 +90,7 @@ pub fn homebrew_items(
         count => vec![item(
             "homebrew.updates",
             Some(count as u64),
-            Severity::Warning,
+            Tone::Info,
             tn!("attention.homebrew.updates", count as u64),
         )],
     }
@@ -255,7 +262,7 @@ mod tests {
         );
         let failed = homebrew_items(Some(3), true, false);
         assert_eq!(failed.len(), 1, "the error shows even with updates hidden");
-        assert_eq!(failed[0].severity, Severity::Error);
+        assert_eq!(failed[0].tone, Tone::Error);
         assert_eq!(failed[0].target, Target::Tool(ID));
         assert_eq!(failed[0].id, "homebrew.check_failed");
         assert_eq!(failed[0].count, None);
@@ -266,7 +273,7 @@ mod tests {
             "a failure shows without updates too"
         );
         let updates = homebrew_items(Some(2), false, true);
-        assert_eq!(updates[0].severity, Severity::Warning);
+        assert_eq!(updates[0].tone, Tone::Info);
         assert_eq!(updates[0].id, "homebrew.updates");
         assert_eq!(updates[0].count, Some(2));
         assert_eq!(updates[0].source, "homebrew");

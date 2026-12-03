@@ -155,6 +155,12 @@ settings:
         label: "Aktivitäten"
       activities_in:
         label: "Laufende Aktivitäten anzeigen in"
+      tray_attention:
+        label:
+          macos: "Hinweiszeichen neben dem Menüleistensymbol zeigen"
+          others: "Hinweiszeichen neben dem Symbol in der %{tray} zeigen"
+      pulse_for_attention:
+        label: "Pulsieren bei Hinweisen"
       strip_thickness:
         label: "Dicke des Streifens"
       quick:
@@ -172,6 +178,14 @@ settings:
         label: "Privatmodus"
       apps:
         label: "App-Regeln"
+      copy_on_select:
+        label: "Kopieren beim Markieren"
+      select_read_only:
+        label: "Nicht bearbeitbarer Text"
+      select_fields:
+        label: "Text in Textfeldern"
+      select_apps:
+        label: "Kopieren beim Markieren je App"
     audio:
       sort:
         label: "Spielende Apps zuerst"
@@ -242,6 +256,10 @@ settings:
         label: "Text vor dem Senden zeigen"
       saved_note_seconds:
         label: "Zeigen, dass Escape die Aufnahme behält"
+      pause_reminder_minutes:
+        label: "Erinnern, dass die Aufnahme pausiert ist"
+      pause_sound:
+        label: "Ton beim Sprechen in der Pause"
     timer:
       sound:
         label: "Ton am Ende"
@@ -382,6 +400,16 @@ settings:
       others: "Zum Einsetzen drückt Toolcrab in der aktiven App %{cmd}V. Das System fragt einmal: Fernsteuerung einschalten und teilen. Nach jedem Einsetzen erscheint oben am Bildschirm einige Sekunden lang eine Freigabe-Anzeige."
     accessibility_why_caret: "Das Panel am Textcursor erfordert Bedienungshilfen, damit Toolcrab in der aktiven App lesen darf, wo der Textcursor steht."
     accessibility_why_both: "Einsetzen und das Panel am Textcursor erfordern Bedienungshilfen, damit Toolcrab in der aktiven App einsetzen und lesen darf, wo der Textcursor steht."
+    accessibility_why_select: "Kopieren beim Markieren erfordert Bedienungshilfen, damit Toolcrab den markierten Text lesen darf."
+    copy_on_select_description:
+      macos: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange dies an ist, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
+      others: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen."
+    select_read_only_description: "Webseiten, Dokumente, Chats – in jeder App."
+    select_fields_description:
+      macos: "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
+      others: "Jede Markierung, in jeder App. Aus: nur in den Apps unten mit „Überall“ (anfangs die Terminals), da dieses System Textfelder nicht von anderem Text unterscheiden kann."
+    select_apps_description: "Überall: Jede Markierung in der App wird kopiert, auch in Textfeldern. Aus: keine. Kopiert ein Terminal nichts, muss dort dessen eigenes Kopieren beim Markieren eingeschaltet werden; in tmux set -g set-clipboard on hinzufügen."
+    select_remove: "Für %{app} die Schalter oben verwenden"
     allow_accessibility:
       macos: "In Systemeinstellungen erlauben …"
       others: "Erlauben …"
@@ -439,9 +467,11 @@ settings:
     notify_copy_description: "Zeigt „Kopiert“ und die Art (Text, Bild, Dateien), wenn eine andere App kopiert, nie den Inhalt."
     notify_volume_description: "Zeigt die Systemlautstärke, wenn sie oder die Stummschaltung sich ändert. Die Lautstärkeanzeige von %{os} erscheint weiterhin."
     show_activities_description: "Kleine Symbole, die bleiben, solange etwas läuft, etwa „Wach halten“."
+    pulse_for_attention_description: "Eine Markierung auf der geschlossenen Island pulsiert, wenn etwas dich braucht, etwa ein pausiertes Diktat, das Sprache hört. Aus: Sie zeigt nur ihre Farbe."
     activities_in_description:
       macos: "Wo ein laufender Timer und „Wach halten“ angezeigt werden. In der Island können sie die Menüs einer App und die Symbole in der Menüleiste verdecken. Kurze Hinweise erscheinen immer in der Island."
       others: "Wo ein laufender Timer und „Wach halten“ angezeigt werden. In der Island können sie die Menüs einer App und die Symbole in der %{tray} verdecken. Kurze Hinweise erscheinen immer in der Island."
+    tray_attention_description: "Ein Info-, Warn- oder Fehlerzeichen neben dem Symbol, solange etwas deine Aufmerksamkeit braucht."
     activities_in:
       tray:
         macos: "Symbol in der Menüleiste"
@@ -544,7 +574,7 @@ settings:
     review_hotkey_paste: "Einfügen"
     review_hotkey_paste_and_send: "Einfügen und senden"
     review_hotkey_new_dictation: "Neues Diktat beginnen"
-    copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
+    copy_description: "Ein fertiges Diktat kommt in die Zwischenablage. Wird es automatisch eingesetzt, erhält die Zwischenablage danach wieder ihren vorherigen Inhalt."
     auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
     panel_place_description: "Wo das Aufnahme-Panel erscheint. Wenn die App nicht verrät, wo ihr Textcursor steht, erscheint es unten in der Mitte."
     live_draft_description: "Zeigt einen Entwurf deiner Worte, während du sprichst. Auf langsamer Hardware schaltet er sich von selbst ab."
@@ -593,6 +623,10 @@ settings:
     action_lang_hint: "{LANG} steht für die Sprache, in der du diktierst."
     action_reset: "Original wiederherstellen"
     action_add: "Aktion hinzufügen"
+    pause_reminder_description: "Ist eine Aufnahme pausiert, erinnert ein Hinweis nach dieser Zeit daran und dann im selben Abstand wieder. Das Mikrofon bleibt in der Pause an."
+    pause_reminder_off: "Aus"
+    pause_reminder_minutes: "%{minutes} Min."
+    pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden."
   timer:
     sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
@@ -604,8 +638,8 @@ settings:
   homebrew:
     check_description: "Führt `brew outdated` im Hintergrund aus (nur lesend, kein `brew update`). Die Liste wird auch beim Öffnen und mit „Neu laden“ gelesen."
     attention_description:
-      macos: "Das Warnsymbol oben im Menüleisten-Panel zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
-      others: "Das Warnsymbol oben im Panel der %{tray} zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
+      macos: "Die Hinweisanzeige oben im Menüleisten-Panel zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
+      others: "Die Hinweisanzeige oben im Panel der %{tray} zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
     check_off: "Aus"
     check_hourly: "Stündlich"
     check_every:
@@ -926,6 +960,12 @@ popover:
     open_in_window: "In Fenster öffnen"
 
 attention:
+  action:
+    open: "Öffnen"
+    open_homebrew: "Homebrew öffnen"
+    resume: "Fortsetzen"
+    dismiss: "Ausblenden"
+    try_again: "Erneut versuchen"
   microphone:
     missing: "Mikrofonzugriff ist aus (Diktat)"
   launch_at_login:
@@ -952,12 +992,28 @@ attention:
         one: "%{agent} hat %{count} Eintrag aus der Zwischenablage gelöscht – du kannst ihn zurückholen"
         other: "%{agent} hat %{count} Einträge aus der Zwischenablage gelöscht – du kannst sie zurückholen"
   dictation:
+    paused: "Das Diktat ist pausiert"
     model_missing: "Diktat: Lade das Sprachmodell herunter"
     model_failed: "Diktat: Der Download des Modells ist fehlgeschlagen"
     language_hint: "Diktat: %{language} gehört nicht zu Ihren Sprachen"
+    failed:
+      one: "%{count} Diktat wurde nicht erkannt"
+      other: "%{count} Diktate wurden nicht erkannt"
+    failed_model:
+      one: "%{count} Diktat wurde nicht erkannt: das Sprachmodell wurde nicht geladen"
+      other: "%{count} Diktate wurden nicht erkannt: das Sprachmodell wurde nicht geladen"
+    failed_audio:
+      one: "%{count} Diktat wurde nicht erkannt: die Aufnahme ließ sich nicht lesen"
+      other: "%{count} Diktate wurden nicht erkannt: die Aufnahme ließ sich nicht lesen"
+    failed_decoder:
+      one: "%{count} Diktat wurde nicht erkannt: Fehler in der Spracherkennung"
+      other: "%{count} Diktate wurden nicht erkannt: Fehler in der Spracherkennung"
+    copy_failed:
+      one: "%{count} Diktat ließ sich weder kopieren noch einfügen"
+      other: "%{count} Diktate ließen sich weder kopieren noch einfügen"
   accessibility:
     missing:
-      macos: "Berechtigung für Bedienungshilfen fehlt (Einsetzen und Medientasten)"
+      macos: "Berechtigung für Bedienungshilfen fehlt"
       others: "Toolcrab darf zum Einsetzen nicht %{cmd}V drücken"
   crash:
     found: "In Toolcrab ist ein Fehler aufgetreten – der Bericht steht unter „Über“"
@@ -1147,6 +1203,7 @@ clipboard:
       one: "%{count} Datei"
       other: "%{count} Dateien"
   entry:
+    selection: "Beim Markieren kopiert"
     click_copy: "Klicken zum Kopieren (↩)"
     click_paste: "Klicken zum Einsetzen (↩)"
     copy_plain: "Ohne Formatierung kopieren (%{shift}↩)"
@@ -1196,6 +1253,9 @@ clipboard:
     rule_never: "Nie speichern"
     rule_passwords: "Passwörter löschen"
     empty_rules: "Toolcrab speichert Kopien aus jeder App."
+    select_everywhere: "Überall"
+    select_off: "Aus"
+    select_empty: "Jede App folgt den Schaltern oben."
     no_apps: "Keine anderen Apps aktiv"
     mode_skip: "Nicht speichern"
     mode_skip_description: "Eine Kopie, die wie ein Passwort oder Token aussieht, wird nicht behalten. 10 Sekunden lang kann die Leiste über dem Verlauf sie behalten; eine behaltene Kopie ist ein normaler Eintrag, den Agenten lesen können."
@@ -1380,6 +1440,9 @@ dictation:
     not_pasted_access: "Nicht eingefügt: Einfügen ist noch nicht erlaubt"
     not_pasted_app: "Nicht eingefügt: eine andere App ist vorne"
     not_pasted_gone: "Nicht eingefügt: Die App ist nicht mehr geöffnet"
+    still_paused: "Das Diktat ist noch pausiert"
+  island:
+    paused: "Pausiert"
   panel:
     stop: "Stopp"
     cancel: "Abbrechen"
@@ -1436,6 +1499,9 @@ dictation:
     dont_send_tooltip: "Countdown anhalten und den Text hier zum Bearbeiten behalten"
     send_now: "Jetzt senden"
     send_now_tooltip: "Text jetzt einfügen und senden"
+    pause_tooltip: "Aufnahme pausieren; das Mikrofon bleibt an"
+    resume_tooltip: "Aufnahme im selben Diktat fortsetzen"
+    paused: "Pausiert · %{time}"
   language_hint:
     only: "Klingt nach %{language}. Das Diktat ist nur auf %{chosen} eingestellt."
     several: "Klingt nach %{language}. %{language} gehört nicht zu Ihren Diktatsprachen."

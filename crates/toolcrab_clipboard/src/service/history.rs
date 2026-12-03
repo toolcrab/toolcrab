@@ -34,6 +34,14 @@ pub struct Entry {
         deserialize_with = "lenient_mark"
     )]
     pub secret: Option<SecretMark>,
+    /// How the copy was made when it is not an ordinary copy (absent in older files; a value
+    /// this version does not know reads as absent).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_origin"
+    )]
+    pub origin: Option<Origin>,
 }
 
 /// What is known about an entry that looks secret.
@@ -63,6 +71,33 @@ fn lenient_mark<'de, D: serde::Deserializer<'de>>(
     Ok(match value.as_ref().and_then(serde_json::Value::as_str) {
         Some("likely") => Some(SecretMark::Likely),
         Some("kept") => Some(SecretMark::Kept),
+        _ => None,
+    })
+}
+
+/// How a copy was made, when it was not copied by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    /// Copy on select put the selected text on the clipboard.
+    Selection,
+}
+
+impl Origin {
+    /// The word in `history.json` and in command output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Selection => "selection",
+        }
+    }
+}
+
+fn lenient_origin<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Origin>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value.as_ref().and_then(serde_json::Value::as_str) {
+        Some("selection") => Some(Origin::Selection),
         _ => None,
     })
 }
@@ -150,7 +185,7 @@ pub enum EntryKind {
 impl EntryKind {
     /// True when both describe the same copied content (text compared without surrounding
     /// whitespace, images by hash, files by the exact path list).
-    fn same_content(&self, other: &EntryKind) -> bool {
+    pub(super) fn same_content(&self, other: &EntryKind) -> bool {
         use EntryKind::*;
         match (self, other) {
             (Text { text: a } | Link { url: a }, Text { text: b } | Link { url: b }) => {
@@ -174,6 +209,17 @@ impl EntryKind {
             _ => None,
         }
     }
+}
+
+/// How `History::insert` merges a copy into the entry with the same content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Merge {
+    /// The copy's formatting and origin replace the entry's.
+    Copy,
+    /// Toolcrab's own write: the entry keeps its formatting and origin.
+    Own,
+    /// Copy on select: the entry keeps its formatting and takes the copy's origin.
+    Selection,
 }
 
 /// An entry taken out of the history, with its place in copy order.
@@ -213,13 +259,13 @@ impl History {
     /// Puts `entry` on top of its group. If the same content is already present, that entry
     /// moves up instead, keeping its id, pin, image and secret mark (it takes the new copy's
     /// mark only when it had none); its time is updated, its source app too when the new copy
-    /// names one, and its formatting becomes the new copy's (also none). Then drops the
-    /// oldest unpinned entries beyond `MAX_UNPINNED`.
+    /// names one, and its formatting and origin become the new copy's (also none). Then drops
+    /// the oldest unpinned entries beyond `MAX_UNPINNED`.
     ///
     /// Returns the files (images, formatting) no entry refers to any more, for the caller to
     /// delete.
     pub fn add(&mut self, entry: Entry) -> Vec<String> {
-        self.insert(entry, false)
+        self.insert(entry, Merge::Copy)
     }
 
     /// True when `kind` is the same content as the newest copy, by the rule `add` merges by:
@@ -231,12 +277,23 @@ impl History {
     }
 
     /// Like `add` for a copy Toolcrab itself wrote (choosing an entry): an existing entry
-    /// keeps its formatting, so a plain paste does not lose it. `entry` should carry none.
+    /// keeps its formatting, so a plain paste does not lose it, and its origin. `entry` should
+    /// carry no formatting.
     pub fn add_own(&mut self, entry: Entry) -> Vec<String> {
-        self.insert(entry, true)
+        self.insert(entry, Merge::Own)
     }
 
-    fn insert(&mut self, entry: Entry, keep_rich: bool) -> Vec<String> {
+    /// Like `add` for the plain text copy on select wrote: `entry` is marked
+    /// `Origin::Selection`, and an existing entry keeps its formatting but takes the mark.
+    pub fn add_selection(&mut self, entry: Entry) -> Vec<String> {
+        let entry = Entry {
+            origin: Some(Origin::Selection),
+            ..entry
+        };
+        self.insert(entry, Merge::Selection)
+    }
+
+    fn insert(&mut self, entry: Entry, merge: Merge) -> Vec<String> {
         let mut orphans = Vec::new();
         let existing = self
             .entries
@@ -255,11 +312,14 @@ impl History {
                 if entry.source_app.is_some() {
                     old.source_app = entry.source_app;
                 }
+                if merge != Merge::Own {
+                    old.origin = entry.origin;
+                }
                 // Formatting file names are unique per copy, so the one not kept is orphaned.
-                let dropped = if keep_rich {
-                    entry.rich
-                } else {
+                let dropped = if merge == Merge::Copy {
                     std::mem::replace(&mut old.rich, entry.rich)
+                } else {
+                    entry.rich
                 };
                 orphans.extend(
                     dropped
@@ -320,6 +380,11 @@ impl History {
             index: 0,
             next,
         }
+    }
+
+    /// True when an entry has the same content.
+    pub fn has(&self, kind: &EntryKind) -> bool {
+        self.entries.iter().any(|old| old.kind.same_content(kind))
     }
 
     /// True when an entry with the same content is marked `Kept`.
@@ -467,6 +532,7 @@ pub(crate) mod tests {
             source_app: None,
             rich: None,
             secret: None,
+            origin: None,
         }
     }
 
@@ -489,6 +555,7 @@ pub(crate) mod tests {
             source_app: None,
             rich: None,
             secret: None,
+            origin: None,
         }
     }
 
@@ -503,6 +570,7 @@ pub(crate) mod tests {
             source_app: None,
             rich: None,
             secret: None,
+            origin: None,
         }
     }
 
@@ -1231,5 +1299,140 @@ pub(crate) mod tests {
         assert!(json.contains(r#""secret":"likely""#), "{json}");
         let json = serde_json::to_string(&text("a", "x")).unwrap();
         assert!(!json.contains("secret"), "{json}");
+    }
+
+    fn selected(id: &str, body: &str) -> Entry {
+        Entry {
+            origin: Some(Origin::Selection),
+            ..text(id, body)
+        }
+    }
+
+    fn origins(history: &History) -> Vec<(String, Option<Origin>)> {
+        history
+            .entries()
+            .into_iter()
+            .map(|entry| (entry.id, entry.origin))
+            .collect()
+    }
+
+    #[test]
+    fn the_origin_reads_known_words_tolerates_the_rest_and_is_written_only_when_set() {
+        let entry = |origin: &str| -> Entry {
+            serde_json::from_str(&format!(
+                r#"{{"id":"a","kind":{{"type":"text","text":"x"}},"created_at":1,"pinned":false,"source_app":null{origin}}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(entry("").origin, None, "an older file");
+        assert_eq!(
+            entry(r#","origin":"selection""#).origin,
+            Some(Origin::Selection)
+        );
+        for unknown in [
+            r#","origin":"drag""#,
+            r#","origin":"Selection""#,
+            r#","origin":"""#,
+            r#","origin":null"#,
+            r#","origin":1"#,
+            r#","origin":["selection"]"#,
+        ] {
+            assert_eq!(entry(unknown).origin, None, "{unknown}");
+        }
+        let both = entry(r#","secret":"kept","origin":"selection""#);
+        assert_eq!(
+            (both.secret, both.origin),
+            (Some(SecretMark::Kept), Some(Origin::Selection))
+        );
+        let json = serde_json::to_string(&selected("a", "x")).unwrap();
+        assert!(json.contains(r#""origin":"selection""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<Entry>(&json).unwrap(),
+            selected("a", "x")
+        );
+        let json = serde_json::to_string(&text("a", "x")).unwrap();
+        assert!(!json.contains("origin"), "{json}");
+    }
+
+    #[test]
+    fn a_selection_is_marked_and_the_newest_copys_origin_wins() {
+        let mut history = History::default();
+        history.add_selection(text("a", "picked"));
+        assert_eq!(origins(&history), [("a".into(), Some(Origin::Selection))]);
+        history.add(text("b", " picked "));
+        assert_eq!(
+            origins(&history),
+            [("a".into(), None)],
+            "a normal copy of it clears the mark"
+        );
+        history.add_selection(text("c", "picked"));
+        assert_eq!(
+            origins(&history),
+            [("a".into(), Some(Origin::Selection))],
+            "selected again: marked again, one entry"
+        );
+        history.add(text("d", "other"));
+        history.add_selection(text("e", "second"));
+        assert_eq!(
+            origins(&history),
+            [
+                ("e".into(), Some(Origin::Selection)),
+                ("d".into(), None),
+                ("a".into(), Some(Origin::Selection)),
+            ]
+        );
+    }
+
+    #[test]
+    fn our_own_copy_keeps_the_origin_either_way() {
+        let mut history = History::default();
+        history.add_selection(text("a", "picked"));
+        history.add(text("b", "typed"));
+        history.add_own(text("c", "picked"));
+        history.add_own(text("d", "typed"));
+        assert_eq!(
+            origins(&history),
+            [("b".into(), None), ("a".into(), Some(Origin::Selection))]
+        );
+        history.add_own(selected("e", "typed"));
+        assert_eq!(
+            history.entries()[0].origin,
+            None,
+            "the entry's origin stays"
+        );
+    }
+
+    #[test]
+    fn a_selection_keeps_the_formatting_pin_and_secret_mark_of_the_entry() {
+        let mut history = History::default();
+        history.add(formatted("a", "same", "one", true, true));
+        history.set_pinned("a", true);
+        history.add(marked("m", "kept text", Some(SecretMark::Kept), 1));
+        history.add(text("b", "other"));
+        let orphans = history.add_selection(formatted("c", "same", "stray", false, true));
+        assert_eq!(
+            orphans,
+            ["stray.html"],
+            "the selection brings no formatting"
+        );
+        let top = &history.entries()[0];
+        assert_eq!(
+            (top.id.as_str(), top.pinned, top.origin, top.owned_files()),
+            (
+                "a",
+                true,
+                Some(Origin::Selection),
+                vec!["one.rtf".to_string(), "one.html".to_string()]
+            )
+        );
+        history.add_selection(text("d", "kept text"));
+        let kept = history.entries().into_iter().find(|e| e.id == "m").unwrap();
+        assert_eq!(
+            (kept.secret, kept.origin),
+            (Some(SecretMark::Kept), Some(Origin::Selection))
+        );
+        history.add(text("e", "same"));
+        let top = &history.entries()[0];
+        assert_eq!((top.id.as_str(), top.pinned, top.origin), ("a", true, None));
     }
 }

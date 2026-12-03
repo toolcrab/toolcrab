@@ -46,6 +46,11 @@ pub struct IslandSettings {
     /// Where the activities show: one of `ACTIVITIES_IN_CHOICES`; `"tray"` (or anything unknown)
     /// for the tray icon, `"island"` for the closed island's ears.
     pub activities_in: String,
+    /// The tray icon shows a sign for the highest tone of the attention items.
+    pub tray_attention: bool,
+    /// A mark on the closed island that asks for attention breathes; off: it only takes its
+    /// colour, with a steady glow while it would breathe.
+    pub pulse_for_attention: bool,
     /// Points; the closed strip's thickness where the closed island is a strip; kept between
     /// 2 and 5 (see `strip_thickness`).
     pub strip_thickness: i64,
@@ -65,6 +70,8 @@ impl Default for IslandSettings {
             notify_volume: true,
             show_activities: true,
             activities_in: "tray".into(),
+            tray_attention: false,
+            pulse_for_attention: true,
             strip_thickness: service::tuning::DEFAULT_STRIP_THICKNESS,
         }
     }
@@ -233,6 +240,23 @@ pub fn settings(section_ids: &[&'static str]) -> Vec<SettingSpec> {
             Kind::Enum(ACTIVITIES_IN_CHOICES.to_vec()),
             json!(defaults.activities_in),
             "Where a running timer and keep awake show: \"tray\" (the tray icon) or \"island\" (beside the notch, where they can cover menus). Short notices always show in the island.",
+        ),
+        spec(
+            "tray_attention",
+            toolcrab_ui::i18n::english(
+                "Show an attention sign beside the menu bar icon",
+                "Show an attention sign beside the %{tray} icon",
+            ),
+            Kind::Bool,
+            json!(defaults.tray_attention),
+            "The tray icon shows an info, warning or error sign while something needs attention.",
+        ),
+        spec(
+            "pulse_for_attention",
+            "Pulse for attention",
+            Kind::Bool,
+            json!(defaults.pulse_for_attention),
+            "A mark on the closed island that needs the user (a paused dictation that hears speech, a failure) breathes in its colour; off: the colour and a steady glow, no motion.",
         ),
         spec(
             "strip_thickness",
@@ -869,6 +893,51 @@ mod tests {
         let section = read(&settings);
         assert!(!section.notify_copy && !section.notify_volume && !section.show_activities);
         assert!(section.open_on_hover, "other keys keep their defaults");
+    }
+
+    #[test]
+    fn pulse_for_attention_defaults_on_reads_back_and_falls_back_on_a_wrong_type() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read =
+            |settings: &toolcrab_core::Settings| settings.section::<IslandSettings>(ID).unwrap();
+        assert!(read(&settings).pulse_for_attention);
+        settings.set_key(ID, "pulse_for_attention", false);
+        assert!(!read(&settings).pulse_for_attention);
+        assert!(read(&settings).show_activities, "independent");
+        settings.set_key(ID, "pulse_for_attention", "on");
+        assert!(
+            settings.section::<IslandSettings>(ID).is_err(),
+            "a wrong type: the app uses the defaults"
+        );
+        let specs = super::settings(&[]);
+        let spec = specs
+            .iter()
+            .find(|spec| spec.key == "pulse_for_attention")
+            .unwrap();
+        assert!(matches!(spec.kind, Kind::Bool));
+        assert_eq!(spec.default, json!(true));
+        assert!(
+            toolcrab_core::setting::validate(spec, &json!(false)).is_ok()
+                && toolcrab_core::setting::validate(spec, &json!("on")).is_err(),
+            "only a bool"
+        );
+    }
+
+    #[test]
+    fn tray_attention_defaults_off_and_reads_back() {
+        let mut settings = toolcrab_core::Settings::default();
+        let read =
+            |settings: &toolcrab_core::Settings| settings.section::<IslandSettings>(ID).unwrap();
+        assert!(!read(&settings).tray_attention);
+        settings.set_key(ID, "tray_attention", true);
+        assert!(read(&settings).tray_attention);
+        let specs = super::settings(&[]);
+        let spec = specs
+            .iter()
+            .find(|spec| spec.key == "tray_attention")
+            .unwrap();
+        assert!(matches!(spec.kind, Kind::Bool));
+        assert_eq!(spec.default, json!(false));
     }
 
     fn switched(key: Option<&'static str>) -> Notice {

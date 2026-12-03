@@ -66,7 +66,7 @@ fn the_snapshot_lists_every_text_model_with_the_choice_and_the_advice() {
         ]
     );
     assert_eq!(text.models.len(), TEXT_MODELS.len());
-    let status = crate::commands::status(&handle.snapshot(), None);
+    let status = crate::commands::status(&handle.snapshot(), None, None);
     assert_eq!(status["text_model"]["chosen"], "gemma-4-e4b");
     assert_eq!(status["text_model"]["advised"], "gemma-4-e4b");
     assert_eq!(status["text_model"]["models"][0]["state"], "ready");
@@ -214,7 +214,7 @@ fn the_chosen_model_in_memory_is_unloaded_before_its_file_is_deleted() {
     wait_for("the snapshot", || {
         handle.snapshot().text_model.loaded == Some(E4B)
     });
-    let status = crate::commands::status(&handle.snapshot(), None);
+    let status = crate::commands::status(&handle.snapshot(), None, None);
     assert_eq!(status["text_model"]["models"][1]["in_memory"], true);
     assert_eq!(
         handle.text_model_delete(E4B),

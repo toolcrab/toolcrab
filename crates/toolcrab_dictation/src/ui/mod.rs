@@ -22,7 +22,7 @@ use futures::StreamExt;
 use gpui::{App, AppContext, Entity, SharedString};
 use toolcrab_platform::TrayMark;
 use toolcrab_speech::LangCode;
-use toolcrab_ui::attention::Severity;
+use toolcrab_ui::attention::Tone;
 use toolcrab_ui::i18n::{bytes, percent};
 use toolcrab_ui::{key, t};
 
@@ -30,7 +30,7 @@ use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
     Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, Replacement,
-    RewriterState, SpeakerProblem, TagUse, TextModels, UserPhrase,
+    RewriterState, SpeakerProblem, TagUse, TextModels, Trouble, UserPhrase,
 };
 
 /// The least time between two updates of the model: a download reports every megabyte.
@@ -106,7 +106,7 @@ pub struct ModelView {
     /// The button's text and the command it dispatches.
     pub button: Option<(String, &'static str)>,
     /// Set while the model cannot be used: the row is marked and its button made primary.
-    pub alert: Option<Severity>,
+    pub alert: Option<Tone>,
     /// The text may be cut short with an ellipsis (a failure's reason has no length limit);
     /// else it keeps its whole width on one line and the row's label gives way.
     pub shortens: bool,
@@ -133,7 +133,7 @@ pub fn model_view_with(
             text: t!("settings.dictation.model_missing", size = bytes(size)),
             fraction: None,
             button: button(key!("settings.dictation.model_download"), download),
-            alert: Some(Severity::Warning),
+            alert: Some(Tone::Warning),
             shortens: false,
             detail: None,
         },
@@ -173,7 +173,7 @@ pub fn model_view_with(
             ),
             fraction: None,
             button: button(key!("settings.dictation.model_retry"), download),
-            alert: Some(Severity::Error),
+            alert: Some(Tone::Error),
             shortens: true,
             detail: Some(why.detail.clone()),
         },
@@ -185,6 +185,8 @@ pub fn model_view_with(
 pub struct DictationModel {
     pub recording: bool,
     pub phase: panel::Phase,
+    /// The recording is paused (`Snapshot::paused`).
+    pub paused: bool,
     /// `None` while the service does not run.
     pub model: Option<ModelState>,
     /// The microphone's last problem.
@@ -234,6 +236,8 @@ pub struct DictationModel {
     pub rewriter: RewriterState,
     /// The text actions, the one at work and its last failure, for the list's open row.
     pub text_actions: panel_actions::ActionsState,
+    /// `Snapshot::troubles`.
+    pub troubles: Vec<Trouble>,
 }
 
 impl DictationModel {
@@ -249,6 +253,7 @@ impl DictationModel {
             let mut model = Self {
                 recording: false,
                 phase: panel::Phase::Idle,
+                paused: false,
                 model: None,
                 mic: None,
                 playing: None,
@@ -273,6 +278,7 @@ impl DictationModel {
                 actions: Rc::default(),
                 rewriter: RewriterState::default(),
                 text_actions: panel_actions::ActionsState::default(),
+                troubles: Vec::new(),
             };
             model.follow(&shared);
             model
@@ -312,6 +318,9 @@ impl DictationModel {
             })
             .flatten();
         let review = shared.read_snapshot(panel::reviewed).flatten();
+        let paused = shared
+            .read_snapshot(|s| s.paused.is_some())
+            .unwrap_or(false);
         let revision = self.revision;
         let rows = shared
             .read_snapshot(|s| {
@@ -338,6 +347,7 @@ impl DictationModel {
             changed = true;
         }
         if self.recording != recording
+            || self.paused != paused
             || self.model != state
             || self.mic != mic
             || self.draft != draft
@@ -348,7 +358,7 @@ impl DictationModel {
         {
             changed = true;
         }
-        (self.language_hint, self.review) = (language_hint, review);
+        (self.language_hint, self.review, self.paused) = (language_hint, review, paused);
         (self.playing, self.speaker) = (playing, speaker);
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);
@@ -415,6 +425,13 @@ impl DictationModel {
             self.text_actions = text_actions;
             changed = true;
         }
+        let troubles = shared
+            .read_snapshot(|s| s.troubles.clone())
+            .unwrap_or_default();
+        if self.troubles != troubles {
+            self.troubles = troubles;
+            changed = true;
+        }
         changed
     }
 }
@@ -458,7 +475,7 @@ mod tests {
                 text: "Not downloaded · 574 MB".into(),
                 fraction: None,
                 button: button("Download", MODEL_DOWNLOAD),
-                alert: Some(Severity::Warning),
+                alert: Some(Tone::Warning),
                 shortens: false,
                 detail: None,
             }
@@ -493,7 +510,7 @@ mod tests {
                 text: "Download failed: the server answered with error 404".into(),
                 fraction: None,
                 button: button("Try again", MODEL_DOWNLOAD),
-                alert: Some(Severity::Error),
+                alert: Some(Tone::Error),
                 shortens: true,
                 detail: Some("HTTP status 404".into()),
             }

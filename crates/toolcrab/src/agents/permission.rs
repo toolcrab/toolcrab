@@ -9,7 +9,7 @@ use gpui::{App, Global};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{self, AgentPermission, Decision};
 use toolcrab_core::{AgentLabel, Caller, Command, CommandError, CommandSpec, ErrorCode};
-use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::{key, t};
 
 use super::{AGENTS, AgentId};
@@ -192,9 +192,13 @@ pub fn attention_items(waiting: &[&'static str]) -> Vec<Item> {
                 count: None,
                 file: None,
                 agent: Some(key.to_string()),
-                severity: Severity::Warning,
+                tone: Tone::Warning,
                 text,
                 target: Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0),
+                activity: None,
+                action: None,
+                dismissible: false,
+                version: None,
             }
         })
         .collect()

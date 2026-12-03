@@ -1,7 +1,7 @@
 //! What the error reports show to people: the About page's error group and the attention item,
 //! as pure functions of the reports, so every case is testable without a window.
 
-use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::{key, t, tn};
 
 use super::{Report, URL_MAX, issue_url};
@@ -87,9 +87,13 @@ pub fn attention_items(reports: &[Report], seen: Option<&str>) -> Vec<Item> {
         count: None,
         file: None,
         agent: None,
-        severity: Severity::Warning,
+        tone: Tone::Warning,
         text: t!(key!("attention.crash.found")),
         target: Target::SettingsPage(crate::update::view::PAGE),
+        activity: None,
+        action: None,
+        dismissible: true,
+        version: None,
     }]
 }
 
@@ -188,7 +192,7 @@ mod tests {
         assert_eq!(items.len(), 1);
         let item = &items[0];
         assert_eq!((item.source, item.id), (SOURCE, "crash.found"));
-        assert_eq!(item.severity, Severity::Warning);
+        assert_eq!(item.tone, Tone::Warning);
         assert_eq!(item.target, Target::SettingsPage("about"));
         assert_eq!(
             item.text,

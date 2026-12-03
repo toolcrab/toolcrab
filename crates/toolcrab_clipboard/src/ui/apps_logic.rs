@@ -2,11 +2,11 @@
 //! the settings page asks for a protected app, and how an entry's source app is named. Pure
 //! functions, no GPUI.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::service::apps::{fallback_name, is_own_app, is_protected};
-use crate::service::{AgentDelete, AppRule, AppRules, EntryKind};
+use crate::service::{AgentDelete, AppRule, EntryKind, SelectAppRule};
 use toolcrab_platform::AppId;
 use toolcrab_ui::{t, tn};
 
@@ -188,6 +188,18 @@ pub fn rule_choices() -> [(AppRule, String); 2] {
     [AppRule::Never, AppRule::Passwords].map(|rule| (rule, rule_label(rule)))
 }
 
+/// The copy-on-select rules a row of the settings list can choose, with their labels.
+pub fn select_rule_choices() -> [(SelectAppRule, String); 2] {
+    [SelectAppRule::Everywhere, SelectAppRule::Off].map(|rule| (rule, select_rule_label(rule)))
+}
+
+pub fn select_rule_label(rule: SelectAppRule) -> String {
+    match rule {
+        SelectAppRule::Everywhere => t!("clipboard.settings.select_everywhere"),
+        SelectAppRule::Off => t!("clipboard.settings.select_off"),
+    }
+}
+
 pub fn rule_label(rule: AppRule) -> String {
     match rule {
         AppRule::Never => t!("clipboard.settings.rule_never"),
@@ -215,14 +227,22 @@ pub fn empty_rules_text() -> String {
     t!("clipboard.settings.empty_rules")
 }
 
+/// The copy-on-select list without apps.
+pub fn empty_select_text() -> String {
+    t!("clipboard.settings.select_empty")
+}
+
 /// The "Add app…" menu without a running app to add.
 pub fn no_apps_text() -> String {
     t!("clipboard.settings.no_apps")
 }
 
 /// The "Add app…" choices from the running apps `(app, name)`: each app once, without
-/// Toolcrab and the apps that have a rule, by name (case does not matter), then app.
-pub fn add_choices(running: Vec<(AppId, String)>, rules: &AppRules) -> Vec<(AppId, String)> {
+/// Toolcrab and the apps that have a rule in `rules`, by name (case does not matter), then app.
+pub fn add_choices<R>(
+    running: Vec<(AppId, String)>,
+    rules: &BTreeMap<AppId, R>,
+) -> Vec<(AppId, String)> {
     let mut seen = BTreeSet::new();
     let mut choices: Vec<(AppId, String)> = running
         .into_iter()
@@ -403,9 +423,8 @@ mod tests {
 
     #[test]
     fn add_choices_are_sorted_once_each_without_toolcrab_or_ruled_apps() {
-        let rules: AppRules = [(id("com.ruled"), crate::service::AppRule::Never)]
-            .into_iter()
-            .collect();
+        let rules: crate::service::AppRules =
+            [(id("com.ruled"), AppRule::Never)].into_iter().collect();
         let running = pairs(&[
             ("com.zed", "zed"),
             ("com.apple.Notes", "Notes"),

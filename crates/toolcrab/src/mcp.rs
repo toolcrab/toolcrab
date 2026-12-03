@@ -1276,8 +1276,12 @@ mod tests {
         let no_source = without(Capability::SourceApp);
         assert!(!no_source.contains(&"clipboard.app_rule".to_string()));
         assert!(!no_source.contains(&"clipboard.apps".to_string()));
+        assert!(no_source.contains(&"clipboard.select_app".to_string()));
         assert!(no_source.contains(&"clipboard.list".to_string()));
         assert_eq!(no_source.len(), all.len() - 2);
+        let no_selection = without(Capability::SelectionCopy);
+        assert!(!no_selection.contains(&"clipboard.select_app".to_string()));
+        assert_eq!(no_selection.len(), all.len() - 1);
         let no_island = without(Capability::OverlayWindows);
         assert!(!no_island.iter().any(|name| name.starts_with("island.")));
         assert!(no_island.contains(&"widgets.add".to_string()));
@@ -1304,7 +1308,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            67,
+            68,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1602,7 +1606,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (109, 110));
+        assert_eq!((off.len(), on.len()), (111, 112));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1695,7 +1699,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            109
+            111
         );
     }
 
@@ -1881,6 +1885,7 @@ mod tests {
                 "clipboard_clear",
                 "clipboard_apps",
                 "clipboard_app_rule",
+                "clipboard_select_app",
                 "audio_list",
                 "audio_set",
                 "audio_balance",
@@ -1912,6 +1917,7 @@ mod tests {
                 "homebrew_refresh",
                 "dictation_stop",
                 "dictation_discard",
+                "dictation_pause",
                 "dictation_status",
                 "dictation_list",
                 "dictation_get",
@@ -2471,7 +2477,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 110] = {
+    const EFFECTS: [(&str, Effect); 112] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2483,6 +2489,7 @@ mod tests {
             ("clipboard_clear", Destructive),
             ("clipboard_apps", ReadOnly),
             ("clipboard_app_rule", Idempotent),
+            ("clipboard_select_app", Idempotent),
             ("audio_list", ReadOnly),
             ("audio_set", Idempotent),
             ("audio_balance", Idempotent),
@@ -2515,6 +2522,7 @@ mod tests {
             ("homebrew_refresh", ReadOnly),
             ("dictation_stop", Changes),
             ("dictation_discard", Changes),
+            ("dictation_pause", Idempotent),
             ("dictation_status", ReadOnly),
             ("dictation_list", ReadOnly),
             ("dictation_get", ReadOnly),

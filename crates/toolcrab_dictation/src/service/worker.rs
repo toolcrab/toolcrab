@@ -90,10 +90,22 @@ pub enum Report {
     Failed {
         id: String,
         error: String,
+        failure: Failure,
     },
     Aborted {
         id: String,
     },
+}
+
+/// What a job failed on (`Report::Failed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// The speech model did not load.
+    Model,
+    /// The recording could not be read.
+    Audio,
+    /// The decoder gave an error.
+    Decoder,
 }
 
 impl Report {
@@ -250,7 +262,11 @@ fn run_job(
         return Report::Aborted { id };
     }
     if let Err(error) = load(loaded, engines, files) {
-        return Report::Failed { id, error };
+        return Report::Failed {
+            id,
+            error,
+            failure: Failure::Model,
+        };
     }
     let engines = loaded.as_mut().expect("loaded above");
     let mut reported = false;
@@ -271,6 +287,7 @@ fn run_job(
                 return Report::Failed {
                     id,
                     error: format!("cannot read the recording: {error}"),
+                    failure: Failure::Audio,
                 };
             }
         };
@@ -302,6 +319,7 @@ fn run_job(
                 return Report::Failed {
                     id,
                     error: error.to_string(),
+                    failure: Failure::Decoder,
                 };
             }
         };

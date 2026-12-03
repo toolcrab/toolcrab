@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_platform::{
-    AppId, BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+    AppId, BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, PasteboardSnapshot,
+    RichText,
 };
 
 /// A pasteboard the test controls. Clones share the same state: (change count, content), and
@@ -22,11 +23,21 @@ pub(crate) struct FakePasteboard(
 struct Log {
     /// The change count at the latest read.
     read_at: Option<i64>,
+    /// The content reads as `Empty` yet is there (see `copy_unreadable`).
+    unreadable: bool,
     /// Every write: its content and whether it was marked concealed.
     writes: Vec<(PasteboardContent, bool)>,
     /// What `frontmost_app` answers, and the steps it takes next (see `polls`).
     front: Option<AppId>,
     steps: VecDeque<(Option<AppId>, Option<PasteboardRead>)>,
+    /// The last `put_back`: the change count right after it and its content.
+    put_back: Option<(i64, PasteboardContent, RichText)>,
+    /// The raw types of the current content, when a test set them (`copy_raw`).
+    raw: Option<PasteboardSnapshot>,
+    /// What each snapshot taken stood for, by its index (`snapshot`).
+    snapshots: Vec<(PasteboardSnapshot, PasteboardRead, bool)>,
+    /// Every `write_snapshot`: what it wrote and whether concealed.
+    snapshot_writes: Vec<(PasteboardSnapshot, bool)>,
 }
 
 impl FakePasteboard {
@@ -37,11 +48,36 @@ impl FakePasteboard {
         )
     }
 
-    /// Simulates a copy: bumps the change count and sets the content.
+    /// Simulates a copy: bumps the change count and sets the content (`Empty`: the pasteboard
+    /// was cleared and holds nothing).
     pub(crate) fn copy(&self, read: PasteboardRead) {
+        self.put(read, false);
+    }
+
+    /// Simulates a copy of content Toolcrab cannot read (a proprietary type, a file promise):
+    /// it reads as `Empty`, yet the pasteboard is not empty.
+    pub(crate) fn copy_unreadable(&self) {
+        self.put(PasteboardRead::Empty, true);
+    }
+
+    /// Simulates a copy of `read` whose raw types are `raw` (Excel's formats beside its text).
+    pub(crate) fn copy_raw(&self, read: PasteboardRead, raw: PasteboardSnapshot) {
+        self.put(read, false);
+        self.1.lock().unwrap().raw = Some(raw);
+    }
+
+    fn put(&self, read: PasteboardRead, unreadable: bool) {
         let mut state = self.0.lock().unwrap();
         state.0 += 1;
         state.1 = read;
+        let mut log = self.1.lock().unwrap();
+        log.unreadable = unreadable;
+        log.raw = None;
+    }
+
+    /// Every `write_snapshot` so far: what it wrote and whether concealed.
+    pub(crate) fn snapshot_writes(&self) -> Vec<(PasteboardSnapshot, bool)> {
+        self.1.lock().unwrap().snapshot_writes.clone()
     }
 
     pub(crate) fn copy_text(&self, text: &str) {
@@ -113,6 +149,11 @@ impl Pasteboard for FakePasteboard {
         Ok(state.1.clone())
     }
 
+    fn is_empty(&self) -> bool {
+        let state = self.0.lock().unwrap();
+        state.1 == PasteboardRead::Empty && !self.1.lock().unwrap().unreadable
+    }
+
     fn frontmost_app(&self) -> Option<AppId> {
         // Copy before the step leaves the queue, so `wait_polls` never sees it gone uncopied.
         let step = self.1.lock().unwrap().steps.front().cloned();
@@ -151,6 +192,92 @@ impl Pasteboard for FakePasteboard {
             rich,
         });
         Ok(())
+    }
+
+    fn clear(&self) -> Result<()> {
+        self.copy(PasteboardRead::Empty);
+        Ok(())
+    }
+
+    /// Like the system's, recorded in this fake only, so tests running at once never share it.
+    fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
+        self.write(content, rich, true)?;
+        self.1.lock().unwrap().put_back =
+            Some((self.change_count(), content.clone(), rich.clone()));
+        Ok(())
+    }
+
+    fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
+        let log = self.1.lock().unwrap();
+        log.put_back
+            .as_ref()
+            .filter(|(at, ..)| *at == count)
+            .map(|(_, content, rich)| (content.clone(), rich.clone()))
+    }
+
+    /// The raw types a test set, else one made-up type per content that `write_snapshot` turns
+    /// back into it; nothing for an empty pasteboard.
+    fn snapshot(&self, cap: usize) -> Result<Option<PasteboardSnapshot>> {
+        let read = self.current();
+        let empty = self.is_empty();
+        let mut log = self.1.lock().unwrap();
+        let snapshot = match &log.raw {
+            Some(raw) => raw.clone(),
+            None if empty => PasteboardSnapshot::default(),
+            None => PasteboardSnapshot {
+                items: vec![vec![(
+                    format!("test.snapshot.{}", log.snapshots.len()),
+                    Vec::new(),
+                )]],
+            },
+        };
+        if snapshot.bytes() > cap {
+            return Ok(None);
+        }
+        let unreadable = log.unreadable;
+        log.snapshots.push((snapshot.clone(), read, unreadable));
+        Ok(Some(snapshot))
+    }
+
+    /// Concealed it reads as `Concealed`; else as the content its snapshot stood for.
+    fn write_snapshot(&self, snapshot: &PasteboardSnapshot, concealed: bool) -> Result<()> {
+        let stood_for = {
+            let mut log = self.1.lock().unwrap();
+            log.snapshot_writes.push((snapshot.clone(), concealed));
+            log.snapshots
+                .iter()
+                .rev()
+                .find(|(taken, ..)| taken == snapshot)
+                .map(|(_, read, unreadable)| (read.clone(), *unreadable))
+        };
+        let (read, unreadable) = match (concealed, stood_for) {
+            (false, Some(stood_for)) => stood_for,
+            _ => (PasteboardRead::Concealed, false),
+        };
+        self.put(read, unreadable);
+        self.1.lock().unwrap().raw = Some(snapshot.clone());
+        Ok(())
+    }
+
+    /// Like the system's, recorded in this fake only (see `put_back`).
+    fn restore_snapshot(
+        &self,
+        earlier: &PasteboardSnapshot,
+        readable: Option<(&PasteboardContent, &RichText)>,
+        count: i64,
+    ) -> Result<bool> {
+        if self.change_count() != count {
+            return Ok(false);
+        }
+        if earlier.items.is_empty() {
+            self.clear()?;
+            return Ok(true);
+        }
+        self.write_snapshot(earlier, true)?;
+        let at = self.change_count();
+        self.1.lock().unwrap().put_back =
+            readable.map(|(content, rich)| (at, content.clone(), rich.clone()));
+        Ok(true)
     }
 }
 

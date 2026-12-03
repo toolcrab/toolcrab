@@ -156,7 +156,7 @@ fn paste_runs_the_chain_then_pastes_its_result() {
                 case.tick(PASTE_DELAY_MS);
                 assert_eq!(
                     case.rig.outlet.calls(),
-                    [Out::Copy("Step two.".into()), Out::Paste]
+                    [Out::CopyKeeping("Step two.".into()), Out::Paste]
                 );
                 let steps: Vec<_> = find(&case.handle, &case.id)
                     .versions
@@ -172,7 +172,7 @@ fn paste_runs_the_chain_then_pastes_its_result() {
                 case.tick(PASTE_DELAY_MS);
                 assert_eq!(
                     case.rig.outlet.calls(),
-                    [Out::Copy("w1.".into()), Out::Paste]
+                    [Out::CopyKeeping("w1.".into()), Out::Paste]
                 );
                 assert_eq!(case.state(), None);
             }
@@ -231,7 +231,7 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
                 case.tick(SEND_DELAY_MS);
                 assert_eq!(
                     case.rig.outlet.calls(),
-                    [Out::Copy("Step two.".into()), Out::Paste, Out::Enter]
+                    [Out::CopyKeeping("Step two.".into()), Out::Paste, Out::Enter]
                 );
                 assert_eq!(case.state(), None, "sent: the review ends");
             }
@@ -242,7 +242,7 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
                 case.tick(SEND_DELAY_MS);
                 assert_eq!(
                     case.rig.outlet.calls(),
-                    [Out::Copy("w1.".into()), Out::Paste, Out::Enter]
+                    [Out::CopyKeeping("w1.".into()), Out::Paste, Out::Enter]
                 );
             }
         }
@@ -289,11 +289,15 @@ fn a_hold_stops_the_countdown_and_a_paste_sends_at_once() {
     case.tick(SEND_DELAY_MS);
     assert_eq!(
         case.rig.outlet.calls(),
-        [Out::Copy("Step two.".into()), Out::Paste, Out::Enter],
+        [Out::CopyKeeping("Step two.".into()), Out::Paste, Out::Enter],
         "once"
     );
     case.tick(SEND_PREVIEW_MS);
-    assert_eq!(case.rig.outlet.calls().len(), 3, "the countdown is gone");
+    let calls = case.rig.outlet.calls();
+    assert!(
+        !calls[3..].contains(&Out::Enter),
+        "the countdown is gone: {calls:?}"
+    );
     case.handle.shutdown();
 }
 
@@ -307,7 +311,7 @@ fn by_default_the_result_is_sent_at_once_with_no_countdown() {
     case.tick(SEND_DELAY_MS);
     assert_eq!(
         case.rig.outlet.calls(),
-        [Out::Copy("Step two.".into()), Out::Paste, Out::Enter]
+        [Out::CopyKeeping("Step two.".into()), Out::Paste, Out::Enter]
     );
     case.handle.shutdown();
 }
@@ -432,7 +436,7 @@ fn nothing_to_run_pastes_as_today_without_a_review() {
         assert!(lock(&case.rig.rewrite.calls).is_empty());
         case.tick(PASTE_DELAY_MS);
         case.tick(SEND_DELAY_MS);
-        let mut want = vec![Out::Copy("w1.".into()), Out::Paste];
+        let mut want = vec![Out::CopyKeeping("w1.".into()), Out::Paste];
         if after == AfterStop::PasteAndSend {
             want.push(Out::Enter);
         }
@@ -488,7 +492,7 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
     case.tick(PASTE_DELAY_MS);
     assert_eq!(
         case.rig.outlet.calls(),
-        [Out::Copy("Step one.".into()), Out::Paste]
+        [Out::CopyKeeping("Step one.".into()), Out::Paste]
     );
     let snapshot = case.handle.snapshot();
     assert!(
@@ -534,7 +538,7 @@ fn the_smallest_model_skips_as_a_prompt_and_unknown_ids_are_skipped() {
     case.tick(PASTE_DELAY_MS);
     assert_eq!(
         case.rig.outlet.calls(),
-        [Out::Copy("w1.".into()), Out::Paste],
+        [Out::CopyKeeping("w1.".into()), Out::Paste],
         "as today"
     );
     case.handle.shutdown();
@@ -556,7 +560,7 @@ fn an_automatic_translation_into_the_language_of_the_text_is_skipped_and_the_tex
     case.tick(PASTE_DELAY_MS);
     assert_eq!(
         case.rig.outlet.calls(),
-        [Out::Copy("Step one.".into()), Out::Paste]
+        [Out::CopyKeeping("Step one.".into()), Out::Paste]
     );
     case.handle.shutdown();
 }

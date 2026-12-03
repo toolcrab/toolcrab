@@ -11,6 +11,9 @@
 //! - Activities stay until their feature clears them. All show, the highest priority nearest
 //!   the notch (last); among equals, the one set first is nearest. A notice covers them; they
 //!   return afterwards.
+//! - An activity with an attention always shows; `show_activities` and `activities_in` place
+//!   only the others.
+//! - An attention or a tone without a text to explain it is not shown (logged once per item).
 
 use std::time::Instant;
 
@@ -52,8 +55,11 @@ pub struct Board {
     /// In the order first set.
     activities: Vec<Activity>,
     show_activities: bool,
-    /// Whether the ears show the activities (`[island] activities_in`); a strip always does.
+    /// Whether the ears show the activities without an attention (`[island] activities_in`); a
+    /// strip always does.
     in_ears: bool,
+    /// The activity ids and notice kinds already logged for an attention without a text.
+    warned: Vec<&'static str>,
 }
 
 impl Default for Board {
@@ -63,6 +69,7 @@ impl Default for Board {
             activities: Vec::new(),
             show_activities: true,
             in_ears: true,
+            warned: Vec::new(),
         }
     }
 }
@@ -70,6 +77,9 @@ impl Default for Board {
 impl Board {
     /// Offers `notice` at `now`; `open` says whether the island is open.
     pub fn post(&mut self, notice: Notice, now: Instant, open: bool) -> Posted {
+        if notice.tone.is_some() && notice.shown_tone().is_none() {
+            self.warn_unexplained(notice.kind);
+        }
         if open {
             return Posted::Dropped;
         }
@@ -86,6 +96,9 @@ impl Board {
 
     /// Sets the activity `activity.id`, or replaces it keeping its place.
     pub fn set_activity(&mut self, activity: Activity) {
+        if activity.attention.is_some() && activity.shown_attention().is_none() {
+            self.warn_unexplained(activity.id);
+        }
         match self.activities.iter_mut().find(|old| old.id == activity.id) {
             Some(old) => *old = activity,
             None => self.activities.push(activity),
@@ -96,12 +109,14 @@ impl Board {
         self.activities.retain(|activity| activity.id != id);
     }
 
-    /// `[island] show_activities`: off hides the activities (they are still kept).
+    /// `[island] show_activities`: off hides the activities without an attention (they are
+    /// still kept).
     pub fn set_show_activities(&mut self, on: bool) {
         self.show_activities = on;
     }
 
-    /// `[island] activities_in`: false keeps the activities off the ears; the strip still has them.
+    /// `[island] activities_in`: false keeps the activities without an attention off the ears;
+    /// the strip still has them.
     pub fn set_activities_in_ears(&mut self, on: bool) {
         self.in_ears = on;
     }
@@ -128,14 +143,23 @@ impl Board {
             .map(|(notice, _)| notice)
     }
 
-    /// The activities that show when no notice covers them, from the one furthest from the
-    /// notch to the nearest: ascending priority, and among equals the one set first last.
-    /// Empty when they are hidden or shown elsewhere.
+    /// Whether `activity` shows on the closed island, in the ears or on a strip (`ears` false):
+    /// one with an attention always does, the closed island being where attention shows; the
+    /// others as `[island] show_activities` and, for the ears, `activities_in` say.
+    fn shows(&self, activity: &Activity, ears: bool) -> bool {
+        activity.shown_attention().is_some() || (self.show_activities && (self.in_ears || !ears))
+    }
+
+    /// The activities that show when no notice covers them (`shows`), from the one furthest
+    /// from the notch to the nearest: ascending priority, and among equals the one set first
+    /// last.
     pub fn shown_activities(&self) -> Vec<&Activity> {
-        if !self.show_activities || !self.in_ears {
-            return Vec::new();
-        }
-        let mut row: Vec<&Activity> = self.activities.iter().rev().collect();
+        let mut row: Vec<&Activity> = self
+            .activities
+            .iter()
+            .rev()
+            .filter(|activity| self.shows(activity, true))
+            .collect();
         row.sort_by_key(|activity| activity.priority);
         row
     }
@@ -159,25 +183,34 @@ impl Board {
         }
     }
 
-    /// The activities as a strip shows them: those that just hold, in the order set, and the
-    /// part left of the highest one that runs out (the first set among equals).
+    /// The activities as a strip shows them (`shows`): those that just hold, in the order set,
+    /// and the part left of the highest one that runs out (the first set among equals).
     pub fn strip_activities(&self) -> (Vec<&Activity>, Option<f32>) {
-        if !self.show_activities {
-            return (Vec::new(), None);
-        }
-        let held = self
-            .activities
-            .iter()
-            .filter(|activity| activity.left.is_none())
-            .collect();
-        let left = self
-            .activities
-            .iter()
+        let shown = || {
+            self.activities
+                .iter()
+                .filter(|activity| self.shows(activity, false))
+        };
+        let held = shown().filter(|activity| activity.left.is_none()).collect();
+        let left = shown()
             .rev()
             .filter_map(|activity| activity.left.map(|left| (activity.priority, left)))
             .max_by_key(|(priority, _)| *priority)
             .map(|(_, left)| left);
         (held, left)
+    }
+
+    /// Logs once per `id` that its attention is not shown for want of a text.
+    fn warn_unexplained(&mut self, id: &'static str) {
+        if !self.warned.contains(&id) {
+            self.warned.push(id);
+            log::warn!("{id}: an attention without a text to explain it is not shown");
+        }
+    }
+
+    /// Every activity set, in the order first set, whether shown or hidden.
+    pub fn activities(&self) -> &[Activity] {
+        &self.activities
     }
 
     /// When the notice that shows ends.
@@ -190,7 +223,7 @@ impl Board {
 mod tests {
     use super::*;
     use std::time::Duration;
-    use toolcrab_core::notice::{Glyph, Priority};
+    use toolcrab_core::notice::{Attention, Glyph, Priority, Pulse, Tone};
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -208,6 +241,7 @@ mod tests {
             text: None,
             priority,
             left: None,
+            attention: None,
         }
     }
 
@@ -513,6 +547,66 @@ mod tests {
         assert_eq!(board.strip_activities(), (Vec::new(), None), "hidden");
     }
 
+    fn raised(id: &'static str, tone: Tone) -> Activity {
+        Activity {
+            text: Some(id.into()),
+            attention: Some(Attention {
+                tone,
+                pulse: Pulse::Once,
+            }),
+            ..activity(id, Priority::Normal)
+        }
+    }
+
+    #[test]
+    fn an_activity_with_an_attention_shows_whatever_the_settings_place_the_others() {
+        let ears = |board: &Board| -> Vec<&'static str> {
+            board.shown_activities().iter().map(|a| a.id).collect()
+        };
+        let recording = activity("dictation.recording", Priority::High);
+        let paused = raised("dictation.recording", Tone::Warning);
+        for (show, in_ears) in [(true, false), (false, true), (false, false)] {
+            let mut board = Board::default();
+            board.set_show_activities(show);
+            board.set_activities_in_ears(in_ears);
+            board.set_activity(activity("awake.keep", Priority::Normal));
+            board.set_activity(recording.clone());
+            let plain_on_ears = show && in_ears;
+            assert_eq!(ears(&board).is_empty(), !plain_on_ears, "{show} {in_ears}");
+            assert_eq!(held_ids(&board).is_empty(), !show, "{show} {in_ears} strip");
+            board.set_activity(paused.clone());
+            assert!(
+                ears(&board).contains(&"dictation.recording"),
+                "{show} {in_ears}"
+            );
+            assert!(
+                held_ids(&board).contains(&"dictation.recording"),
+                "{show} strip"
+            );
+            assert_eq!(ears(&board).contains(&"awake.keep"), plain_on_ears);
+            for tone in [Tone::Info, Tone::Error] {
+                board.set_activity(raised("attention", tone));
+                assert!(
+                    ears(&board).contains(&"attention"),
+                    "{tone:?} {show} {in_ears}"
+                );
+                assert!(held_ids(&board).contains(&"attention"), "{tone:?} strip");
+            }
+            board.set_activity(recording.clone());
+            assert!(!ears(&board).contains(&"dictation.recording") || plain_on_ears);
+        }
+        let mut board = Board::default();
+        board.set_activities_in_ears(false);
+        board.set_activity(Activity {
+            text: None,
+            ..raised("silent", Tone::Error)
+        });
+        assert!(
+            ears(&board).is_empty(),
+            "an unexplained attention is not one"
+        );
+    }
+
     #[test]
     fn a_notice_while_open_is_dropped_and_opening_drops_the_shown_one() {
         let start = Instant::now();
@@ -527,5 +621,31 @@ mod tests {
         board.dismiss();
         assert_eq!(row(&board, start + MS), ["awake.keep"]);
         assert_eq!(board.deadline(), None);
+    }
+
+    #[test]
+    fn an_attention_without_a_text_is_set_but_not_shown() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let mut silent = notice("silent", Priority::Normal).tone(Tone::Error);
+        silent.text = "".into();
+        board.post(silent.clone(), start, false);
+        board.post(silent, start, false);
+        assert_eq!(
+            key(&board, start),
+            Some("silent"),
+            "it shows as a plain notice"
+        );
+        let raised = Activity {
+            attention: Some(Attention {
+                tone: Tone::Warning,
+                pulse: Pulse::Continuous,
+            }),
+            ..activity("a", Priority::Normal)
+        };
+        board.set_activity(raised.clone());
+        board.set_activity(raised);
+        assert_eq!(board.activities()[0].shown_attention(), None);
+        assert_eq!(board.warned, ["silent", "a"], "each logged once");
     }
 }

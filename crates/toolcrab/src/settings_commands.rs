@@ -1022,7 +1022,9 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
         ("island", "hover_modifier") => island::apply_hover_modifier,
         ("island", "show_activities" | "activities_in") => island::apply_show_activities,
+        ("island", "tray_attention") => crate::tray::update_mark,
         ("island", "strip_thickness") => island::apply_strip_thickness,
+        ("island", "pulse_for_attention") => island::apply_pulse_for_attention,
         ("island", "sections" | "quick") => island::reload,
         ("island", "widgets" | "wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Island, cx)
@@ -1643,8 +1645,10 @@ pub(crate) mod tests {
         let mut sending = Settings::default();
         sending.set_key("dictation", "after_stop", "paste_and_send");
         sending.set_key("dictation", "auto_actions", vec!["clean_up"]);
+        let mut selecting = Settings::default();
+        selecting.set_key("clipboard", "copy_on_select", true);
         let mut names = BTreeSet::new();
-        for settings in [Settings::default(), flipped, review, sending] {
+        for settings in [Settings::default(), flipped, review, sending, selecting] {
             for page in crate::settings_window::declared_pages() {
                 let described = page.describe(&settings);
                 for group in described["groups"].as_array().unwrap() {
@@ -1680,11 +1684,15 @@ pub(crate) mod tests {
             "rows of no registry setting: {unknown:?}"
         );
         let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
+        // Its row is left out where the system never tells it apart: no dead switch there.
+        let hidden_here = (!toolcrab_platform::selection_tells_editability())
+            .then_some("clipboard.select_read_only");
         assert_eq!(
             without,
             NO_SETTINGS_CONTROL
-                .iter()
-                .map(|name| name.to_string())
+                .into_iter()
+                .chain(hidden_here)
+                .map(String::from)
                 .collect(),
             "a new setting needs a row on its feature's page, or a place in NO_SETTINGS_CONTROL"
         );
@@ -1734,6 +1742,10 @@ pub(crate) mod tests {
             "clipboard.password_signal",
             "clipboard.privacy",
             "clipboard.apps",
+            "clipboard.copy_on_select",
+            "clipboard.select_read_only",
+            "clipboard.select_fields",
+            "clipboard.select_apps",
         ];
         assert_eq!(of(Protection::Privacy), privacy.map(String::from).into());
         let switches = [
@@ -2156,6 +2168,10 @@ pub(crate) mod tests {
                 "clipboard.password_signal",
                 "clipboard.privacy",
                 "clipboard.apps",
+                "clipboard.copy_on_select",
+                "clipboard.select_read_only",
+                "clipboard.select_fields",
+                "clipboard.select_apps",
             ]
         );
         assert_eq!(clipboard[2]["agent_writable"], false);
@@ -2220,7 +2236,7 @@ pub(crate) mod tests {
         let clipboard =
             names(list(&specs, Some("clipboard"), &settings, &lacks, &session).unwrap());
         assert!(!clipboard.contains(&"clipboard.paste_on_select".to_string()));
-        assert_eq!(clipboard.len(), 5, "{clipboard:?}");
+        assert_eq!(clipboard.len(), 9, "{clipboard:?}");
         let error = list(&specs, Some("audio"), &settings, &lacks, &session).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert_eq!(
@@ -2438,6 +2454,7 @@ pub(crate) mod tests {
             source_app: None,
             rich: None,
             secret,
+            origin: None,
         };
         vec![
             entry("marked", Some(SecretMark::Likely)),

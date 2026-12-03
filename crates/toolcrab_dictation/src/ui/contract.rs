@@ -1,7 +1,8 @@
 //! The dictation's `FeatureUi`: its section (a tab in the popover and the island, a tool in the
-//! main window), its quick-strip button, the attention items while the speech model is missing
-//! and while a language heard waits to be added, its `[dictation]` settings and their page, the global hotkey that toggles a recording and the
-//! tray mark while one records. It has no widget.
+//! main window), its quick-strip button, the attention items while a recording is paused, while
+//! the speech model is missing, while a language heard waits to be added and while a dictation
+//! of this run was not decoded or not copied, its `[dictation]` settings and their page, the
+//! global hotkey that toggles a recording and the tray mark while one records. It has no widget.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,17 +15,17 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
-use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::attention::{self, Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
-use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, icon_button, key, t};
+use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, icon_button, key, t, tn};
 
 use super::language_picker::{self, applied_codes};
 use super::logic::{Advice, LanguageHint, advice, removable};
@@ -39,13 +40,14 @@ use crate::commands::{
 };
 use crate::service::text_model::{self, TEXT_MODELS, TextModel, text_model};
 use crate::service::{
-    AfterStop, AudioDays, DownloadFailure, FailureCause, Keep, ModelKind, ModelState, ReviewHotkey,
-    RewriterState,
+    AfterStop, AudioDays, DownloadFailure, Failure, FailureCause, Keep, ModelKind, ModelState,
+    ReviewHotkey, RewriterState, Trouble, Why,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
-/// The texts of the service's notices; the service names them by these keys.
-pub const NOTICE_TEXTS: [&str; 9] = [
+/// The texts of the service's notices and of its island activity; the service names them by
+/// these keys.
+pub const NOTICE_TEXTS: [&str; 11] = [
     key!("dictation.notice.copied"),
     key!("dictation.notice.saved"),
     key!("dictation.notice.empty"),
@@ -55,6 +57,8 @@ pub const NOTICE_TEXTS: [&str; 9] = [
     key!("dictation.notice.not_pasted_access"),
     key!("dictation.notice.not_pasted_app"),
     key!("dictation.notice.not_pasted_gone"),
+    key!("dictation.notice.still_paused"),
+    key!("dictation.island.paused"),
 ];
 
 /// Whether a dictation records, as a GPUI entity.
@@ -82,15 +86,15 @@ impl HasUi for DictationFeature {
 /// The attention item for the chosen model in `state` (`None`: the service does not run, as
 /// while the feature is off): one while it is missing or its download failed.
 pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
-    let (id, severity, text) = match state {
+    let (id, tone, text) = match state {
         Some(ModelState::Missing) => (
             "dictation.model_missing",
-            Severity::Warning,
+            Tone::Warning,
             t!("attention.dictation.model_missing"),
         ),
         Some(ModelState::Failed(_)) => (
             "dictation.model_failed",
-            Severity::Error,
+            Tone::Error,
             t!("attention.dictation.model_failed"),
         ),
         _ => return Vec::new(),
@@ -101,9 +105,13 @@ pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
         count: None,
         file: None,
         agent: None,
-        severity,
+        tone,
         text,
         target: Target::Tool(ID),
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     }]
 }
 
@@ -116,15 +124,108 @@ pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
         count: None,
         file: None,
         agent: None,
-        severity: Severity::Warning,
+        tone: Tone::Warning,
         text: t!(
             "attention.dictation.language_hint",
             language = language_name(hint.code)
         ),
         target: Target::Tool(ID),
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     })
     .into_iter()
     .collect()
+}
+
+/// The item while the recording is `paused`, leading to the section with Resume.
+pub fn paused_attention(paused: bool) -> Vec<Item> {
+    paused
+        .then(|| Item {
+            source: ID,
+            id: "dictation.paused",
+            count: None,
+            file: None,
+            agent: None,
+            tone: Tone::Warning,
+            text: t!("attention.dictation.paused"),
+            target: Target::Tool(ID),
+            activity: Some(crate::service::ACTIVITY),
+            action: Some(Action {
+                label: key!("attention.action.resume"),
+                command: Some(crate::commands::RESUME),
+            }),
+            dismissible: false,
+            version: None,
+        })
+        .into_iter()
+        .collect()
+}
+
+/// The items for `troubles` (`Snapshot::troubles`): one for the dictations not decoded, with
+/// Try again for them all, and one for those whose text was neither copied nor pasted, opening
+/// the section. Each counts its dictations, says why when they all failed alike, and comes back
+/// after a Dismiss with the next one (its time is the version).
+pub fn trouble_attention(troubles: &[Trouble]) -> Vec<Item> {
+    let failures: Vec<&Trouble> = troubles
+        .iter()
+        .filter(|t| matches!(t.why, Why::Decode(_)))
+        .collect();
+    let copies: Vec<&Trouble> = troubles.iter().filter(|t| t.why == Why::Copy).collect();
+    let mut items = Vec::new();
+    if let Some(first) = failures.first() {
+        let alike = failures.iter().all(|t| t.why == first.why);
+        let (id, key) = match first.why {
+            Why::Decode(Failure::Model) if alike => (
+                "dictation.failed_model",
+                key!("attention.dictation.failed_model"),
+            ),
+            Why::Decode(Failure::Audio) if alike => (
+                "dictation.failed_audio",
+                key!("attention.dictation.failed_audio"),
+            ),
+            Why::Decode(Failure::Decoder) if alike => (
+                "dictation.failed_decoder",
+                key!("attention.dictation.failed_decoder"),
+            ),
+            _ => ("dictation.failed", key!("attention.dictation.failed")),
+        };
+        let action = Action {
+            label: key!("attention.action.try_again"),
+            command: Some(crate::commands::RETRY),
+        };
+        items.push(trouble_item(id, key, &failures, Some(action)));
+    }
+    if !copies.is_empty() {
+        let key = key!("attention.dictation.copy_failed");
+        items.push(trouble_item("dictation.copy_failed", key, &copies, None));
+    }
+    items
+}
+
+fn trouble_item(
+    id: &'static str,
+    key: &'static str,
+    troubles: &[&Trouble],
+    action: Option<Action>,
+) -> Item {
+    let count = troubles.len() as u64;
+    let latest = troubles.iter().map(|t| t.at_ms).max().unwrap_or_default();
+    Item {
+        source: ID,
+        id,
+        count: Some(count),
+        file: None,
+        agent: None,
+        tone: Tone::Error,
+        text: tn!(key, count),
+        target: Target::Tool(ID),
+        activity: None,
+        action,
+        dismissible: true,
+        version: Some(latest.to_string()),
+    }
 }
 
 /// Why a model download failed, in the user's language, for the `%{reason}` of
@@ -254,11 +355,17 @@ impl FeatureUi for DictationFeatureUi {
     }
 
     fn attention(&self, cx: &App) -> Vec<Item> {
-        let state = cx
-            .try_global::<DictationUi>()
-            .and_then(|ui| ui.0.read(cx).model.clone());
-        let mut items = model_attention(state.as_ref());
+        let model = cx.try_global::<DictationUi>().map(|ui| ui.0.read(cx));
+        let mut items = paused_attention(model.is_some_and(|model| model.paused));
+        items.extend(model_attention(
+            model.and_then(|model| model.model.as_ref()),
+        ));
         items.extend(hint_attention(super::section::language_hint(cx).as_ref()));
+        items.extend(trouble_attention(
+            model
+                .map(|model| model.troubles.as_slice())
+                .unwrap_or_default(),
+        ));
         items
     }
 
@@ -336,7 +443,9 @@ impl FeatureUi for DictationFeatureUi {
             | "auto_actions"
             | "translate_to"
             | "send_preview"
-            | "saved_note_seconds" => apply,
+            | "saved_note_seconds"
+            | "pause_reminder_minutes"
+            | "pause_sound" => apply,
             _ => return None,
         })
     }
@@ -530,11 +639,9 @@ fn state_row(
                 .value(fraction * 100.0),
         );
     }
-    let theme = cx.theme();
-    let alert = view.alert.map(|severity| match severity {
-        Severity::Warning => (IconName::TriangleAlert, theme.warning),
-        Severity::Error => (IconName::CircleAlert, theme.danger),
-    });
+    let alert = view
+        .alert
+        .map(|tone| (attention::icon(tone), attention::colour(tone, cx)));
     let mut text = div().text_xs().whitespace_nowrap();
     text = if view.shortens {
         text.min_w_0().truncate()
@@ -887,6 +994,57 @@ fn panel_group(current: &DictationSettings) -> Group {
     }
 }
 
+/// How often a paused recording says so, and the sound for speech while paused where the
+/// system can play one.
+fn pause_group() -> Group {
+    let options = crate::PAUSE_REMINDER_CHOICES
+        .into_iter()
+        .map(|minutes| {
+            (
+                SharedString::from(minutes.to_string()),
+                reminder_label(minutes).into(),
+            )
+        })
+        .collect();
+    let reminder = Control::integers("dictation.pause_reminder_minutes", options, |cx| {
+        SharedString::from((dictation_settings(cx).pause_reminder_ms() / 60_000).to_string())
+    });
+    Group::new()
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.pause_reminder_minutes"),
+                reminder,
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.pause_reminder_description"
+            ))),
+        )
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.pause_sound"),
+                Control::switch("dictation.pause_sound", |cx| {
+                    dictation_settings(cx).pause_sound
+                }),
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.pause_sound_description"
+            )))
+            .needs(Some(Capability::SystemSound)),
+        )
+}
+
+/// The label of a `pause_reminder_minutes` choice.
+fn reminder_label(minutes: i64) -> String {
+    if minutes == 0 {
+        t!("settings.dictation.pause_reminder_off")
+    } else {
+        t!(
+            "settings.dictation.pause_reminder_minutes",
+            minutes = minutes
+        )
+    }
+}
+
 /// The label of a `saved_note_seconds` choice.
 fn note_label(seconds: i64) -> String {
     if seconds == 0 {
@@ -1129,6 +1287,7 @@ fn page_groups(
         delivery,
         text_actions_group(&current, rewriter),
         panel_group(&current),
+        pause_group(),
         Group::new()
             .row(
                 Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
@@ -1164,9 +1323,38 @@ mod tests {
                 count: None,
                 file: None,
                 agent: None,
-                severity: Severity::Warning,
+                tone: Tone::Warning,
                 text: "Dictation: Українська is not among your languages".into(),
                 target: Target::Tool(ID),
+                activity: None,
+                action: None,
+                dismissible: false,
+                version: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_paused_recording_is_a_warning_that_leads_to_the_section_and_goes_with_the_pause() {
+        assert_eq!(paused_attention(false), [], "recording or idle");
+        assert_eq!(
+            paused_attention(true),
+            [Item {
+                source: ID,
+                id: "dictation.paused",
+                count: None,
+                file: None,
+                agent: None,
+                tone: Tone::Warning,
+                text: "Dictation is paused".into(),
+                target: Target::Tool(ID),
+                activity: Some(service::ACTIVITY),
+                action: Some(Action {
+                    label: "attention.action.resume",
+                    command: Some("dictation.resume"),
+                }),
+                dismissible: false,
+                version: None,
             }]
         );
     }
@@ -1182,9 +1370,13 @@ mod tests {
                 count: None,
                 file: None,
                 agent: None,
-                severity: Severity::Warning,
+                tone: Tone::Warning,
                 text: "Dictation: download the speech model".into(),
                 target: Target::Tool(ID),
+                activity: None,
+                action: None,
+                dismissible: false,
+                version: None,
             }]
         );
         let failure = |cause, detail: &str| {
@@ -1196,8 +1388,8 @@ mod tests {
         let failed = model_attention(Some(&failure(FailureCause::Server(404), "HTTP status 404")));
         assert_eq!(failed.len(), 1);
         assert_eq!(
-            (failed[0].id, failed[0].severity, failed[0].target),
-            ("dictation.model_failed", Severity::Error, Target::Tool(ID))
+            (failed[0].id, failed[0].tone, failed[0].target),
+            ("dictation.model_failed", Tone::Error, Target::Tool(ID))
         );
         assert_eq!(failed[0].text, "Dictation: the model download failed");
         assert_eq!(
@@ -1289,6 +1481,90 @@ mod tests {
         assert_eq!(model_attention(None), [], "the service does not run");
     }
 
+    fn trouble(id: &str, why: Why, at_ms: u64) -> Trouble {
+        let id = id.to_string();
+        Trouble { id, why, at_ms }
+    }
+
+    #[test]
+    fn failed_dictations_give_one_error_item_with_try_again_and_their_count() {
+        assert_eq!(trouble_attention(&[]), []);
+        let one = trouble_attention(&[trouble("a", Why::Decode(Failure::Decoder), 5)]);
+        let [item] = one.as_slice() else {
+            panic!("one item: {one:?}")
+        };
+        assert_eq!(
+            (item.id, item.count, item.tone, item.version.as_deref()),
+            ("dictation.failed_decoder", Some(1), Tone::Error, Some("5"))
+        );
+        assert_eq!(
+            item.action(),
+            Action {
+                label: "attention.action.try_again",
+                command: Some(crate::commands::RETRY),
+            }
+        );
+        assert!(item.dismissible);
+        assert_eq!(item.target, Target::Tool(ID));
+        assert_eq!(
+            item.text,
+            "1 dictation was not decoded: the speech decoder failed"
+        );
+
+        let two = trouble_attention(&[
+            trouble("a", Why::Decode(Failure::Decoder), 5),
+            trouble("b", Why::Decode(Failure::Decoder), 9),
+        ]);
+        assert_eq!(two.len(), 1, "one item, not a row each");
+        assert_eq!(
+            (two[0].id, two[0].count, two[0].version.as_deref()),
+            ("dictation.failed_decoder", Some(2), Some("9")),
+            "the newest failure is the version"
+        );
+    }
+
+    #[test]
+    fn each_failure_kind_says_why_and_mixed_ones_say_only_what() {
+        let kinds = [
+            (Failure::Model, "dictation.failed_model"),
+            (Failure::Audio, "dictation.failed_audio"),
+            (Failure::Decoder, "dictation.failed_decoder"),
+        ];
+        for (failure, id) in kinds {
+            let items = trouble_attention(&[trouble("a", Why::Decode(failure), 1)]);
+            assert_eq!(items[0].id, id, "{failure:?}");
+            for language in toolcrab_ui::i18n::LANGUAGES {
+                let key = format!("attention.{id}");
+                let text = toolcrab_ui::i18n::plural_in(language.code, &key, 2, &[]);
+                assert!(text.contains('2') && text != key, "{} {key}", language.code);
+            }
+        }
+        let mixed = trouble_attention(&[
+            trouble("a", Why::Decode(Failure::Model), 1),
+            trouble("b", Why::Decode(Failure::Decoder), 2),
+        ]);
+        assert_eq!((mixed[0].id, mixed[0].count), ("dictation.failed", Some(2)));
+        assert_eq!(mixed[0].text, "2 dictations were not decoded");
+    }
+
+    #[test]
+    fn a_text_neither_copied_nor_pasted_is_its_own_item_that_opens_the_section() {
+        let items = trouble_attention(&[
+            trouble("a", Why::Copy, 3),
+            trouble("b", Why::Decode(Failure::Audio), 4),
+        ]);
+        let ids: Vec<_> = items.iter().map(|item| item.id).collect();
+        assert_eq!(ids, ["dictation.failed_audio", "dictation.copy_failed"]);
+        let copy = &items[1];
+        assert_eq!(
+            (copy.count, copy.tone, copy.action, copy.dismissible),
+            (Some(1), Tone::Error, None, true),
+            "Open, to the section"
+        );
+        assert_eq!(copy.target, Target::Tool(ID));
+        assert_eq!(copy.text, "1 dictation could not be copied or pasted");
+    }
+
     #[test]
     fn the_quick_item_is_a_default_that_toggles_and_its_attention_follows_the_clipboards() {
         let ui = DictationFeature::default().ui();
@@ -1317,7 +1593,9 @@ mod tests {
                 service::PASTE_FAILED,
                 service::NOT_PASTED_ACCESS,
                 service::NOT_PASTED_APP,
-                service::NOT_PASTED_GONE
+                service::NOT_PASTED_GONE,
+                service::STILL_PAUSED,
+                service::PAUSED
             ]
         );
     }
@@ -1786,6 +2064,63 @@ mod tests {
     }
 
     #[test]
+    fn the_pause_sound_is_offered_only_where_a_system_sound_plays() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let offered = |capabilities: &Capabilities| -> Vec<String> {
+            page.offered(&Settings::default(), capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .filter_map(|row| row.setting().map(String::from))
+                .filter(|setting| setting.starts_with("dictation.pause"))
+                .collect()
+        };
+        assert_eq!(
+            offered(&Capabilities::ALL),
+            ["dictation.pause_reminder_minutes", "dictation.pause_sound"]
+        );
+        let silent =
+            Capabilities::ALL.with(Capability::SystemSound, toolcrab_platform::Support::Absent);
+        assert_eq!(
+            offered(&silent),
+            ["dictation.pause_reminder_minutes"],
+            "hidden, not a dead switch"
+        );
+    }
+
+    #[test]
+    fn the_pause_reminder_offers_its_choices_with_off_first() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let options = page
+            .offered(&Settings::default(), &Capabilities::ALL)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find_map(|row| match row.control {
+                Control::Dropdown {
+                    setting: "dictation.pause_reminder_minutes",
+                    options,
+                    ..
+                } => Some(options),
+                _ => None,
+            })
+            .unwrap();
+        let options: Vec<(String, String)> = options
+            .into_iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("0", "Off"),
+                ("2", "2 min"),
+                ("5", "5 min"),
+                ("10", "10 min"),
+                ("15", "15 min")
+            ]
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+        );
+    }
+
+    #[test]
     fn paste_and_send_is_offered_only_with_the_paste_keys_and_declared_everywhere() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
         let without = Capabilities::ALL.with(
@@ -2214,6 +2549,8 @@ mod tests {
                 Some("dictation.live_draft"),
                 Some("dictation.panel_place"),
                 Some("dictation.saved_note_seconds"),
+                Some("dictation.pause_reminder_minutes"),
+                Some("dictation.pause_sound"),
                 Some("dictation.audio_days"),
                 Some("dictation.prompt_days"),
             ],

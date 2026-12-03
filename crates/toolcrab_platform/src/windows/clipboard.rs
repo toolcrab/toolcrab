@@ -83,6 +83,12 @@ impl Pasteboard for WindowsClipboard {
         }
         Ok(())
     }
+
+    fn clear(&self) -> Result<()> {
+        let _open = Open::new()?;
+        // SAFETY: the clipboard is open on this thread.
+        unsafe { EmptyClipboard() }.context("emptying the clipboard")
+    }
 }
 
 /// The clipboard, open on this thread until dropped.

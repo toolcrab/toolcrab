@@ -100,6 +100,11 @@ pub struct DictationSettings {
     /// Seconds the panel says a recording stopped with Escape is kept (`saved_note_ms`); 0:
     /// no note.
     pub saved_note_seconds: i64,
+    /// Minutes between the notices that a paused recording is still paused
+    /// (`pause_reminder_ms`); 0: none.
+    pub pause_reminder_minutes: i64,
+    /// A system sound when speech is heard while the recording is paused.
+    pub pause_sound: bool,
 }
 
 /// A bool as it is, any other value as `true`: the safe side of a switch that guards sending.
@@ -142,6 +147,8 @@ impl Default for DictationSettings {
             translate_to: AUTO.into(),
             send_preview: false,
             saved_note_seconds: DEFAULT_SAVED_NOTE_SECONDS,
+            pause_reminder_minutes: DEFAULT_PAUSE_REMINDER_MINUTES,
+            pause_sound: false,
         }
     }
 }
@@ -241,6 +248,16 @@ impl DictationSettings {
             .unwrap_or(DEFAULT_SAVED_NOTE_SECONDS as u64);
         seconds * 1000
     }
+
+    /// How often a paused recording says it is still paused, in ms; 0: never. The default for
+    /// a value outside `0..=MAX_PAUSE_REMINDER_MINUTES`.
+    pub fn pause_reminder_ms(&self) -> u64 {
+        let minutes = u64::try_from(self.pause_reminder_minutes)
+            .ok()
+            .filter(|m| *m <= MAX_PAUSE_REMINDER_MINUTES as u64)
+            .unwrap_or(DEFAULT_PAUSE_REMINDER_MINUTES as u64);
+        minutes * 60 * 1000
+    }
 }
 
 /// `saved_note_seconds`: its default, its largest value and the choices the Settings page offers
@@ -248,6 +265,12 @@ impl DictationSettings {
 pub const DEFAULT_SAVED_NOTE_SECONDS: i64 = 4;
 pub const MAX_SAVED_NOTE_SECONDS: i64 = 15;
 pub const SAVED_NOTE_CHOICES: [i64; 5] = [0, 2, 4, 6, 10];
+
+/// `pause_reminder_minutes`: its default, its largest value and the choices the Settings page
+/// offers (0 is off).
+pub const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
+pub const MAX_PAUSE_REMINDER_MINUTES: i64 = 15;
+pub const PAUSE_REMINDER_CHOICES: [i64; 5] = [0, 2, 5, 10, 15];
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -322,7 +345,9 @@ pub fn settings() -> Vec<SettingSpec> {
             "Copy the text",
             Kind::Bool,
             json!(defaults.copy),
-            "A finished dictation puts its text on the clipboard.",
+            "A finished dictation goes to the clipboard. Once it is pasted, the clipboard gets \
+             back what it held before, or is emptied when that could not be kept, so the text \
+             never stays; a text only copied stays there.",
         ),
         spec(
             "auto_paste",
@@ -330,7 +355,8 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(defaults.auto_paste),
             "Also paste the copied text when the app that was in front at the start still is \
-             (needs Accessibility).",
+             (needs Accessibility). A second after the paste, the clipboard gets back what it \
+             held before the dictation, or is emptied.",
         ),
         spec(
             "panel_place",
@@ -444,6 +470,26 @@ pub fn settings() -> Vec<SettingSpec> {
             "Seconds the panel shows, after Escape stopped a recording, that it is kept in the \
              Dictation list (or that nothing was heard); 0: the panel closes at once.",
         ),
+        spec(
+            "pause_reminder_minutes",
+            "Remind that the recording is paused",
+            Kind::Integer {
+                min: 0,
+                max: MAX_PAUSE_REMINDER_MINUTES,
+            },
+            json!(defaults.pause_reminder_minutes),
+            "Minutes after which, and again every as many minutes, a notice says a paused \
+             recording is still paused (the microphone stays on while paused); 0: no reminder. \
+             The recording never stops by itself.",
+        ),
+        spec(
+            "pause_sound",
+            "Sound when speaking while paused",
+            Kind::Bool,
+            json!(defaults.pause_sound),
+            "A short system sound when speech is heard while the recording is paused, at most \
+             once in 30 seconds.",
+        ),
     ]
 }
 
@@ -537,6 +583,12 @@ impl Shared {
         lock(&self.running).as_ref()?.handle.elapsed()
     }
 
+    /// How long the recording has been paused; `None` while it writes, nothing records or the
+    /// service does not run.
+    pub fn paused_for(&self) -> Option<Duration> {
+        lock(&self.running).as_ref()?.handle.paused_for()
+    }
+
     /// Where the playback is (`service::Snapshot::playing` says what plays); `None` while
     /// nothing plays or the service does not run. Never waits for it.
     pub fn play_position(&self) -> Option<Duration> {
@@ -604,6 +656,7 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
         random: Box::new(service::random_part),
         glances: Box::new(notifier),
         keep_awake: Box::new(SystemAwake::default()),
+        sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
     })
 }
 
@@ -726,7 +779,11 @@ impl Feature for DictationFeature {
         let number = match command.name.as_str() {
             STATUS => {
                 let Some(number) = command.args["call"].as_u64() else {
-                    return Ok(commands::status(&handle.snapshot(), handle.elapsed()));
+                    return Ok(commands::status(
+                        &handle.snapshot(),
+                        handle.elapsed(),
+                        handle.paused_for(),
+                    ));
                 };
                 return match calls.answer(number) {
                     Answer::Ready(answer) => answer.map_err(|reason| anyhow!(reason)),
@@ -797,6 +854,12 @@ impl Feature for DictationFeature {
             }
             DISCARD => calls
                 .submit(move || answer(handle.discard().map(|()| json!({ "discarded": true })))),
+            PAUSE => {
+                calls.submit(move || answer(handle.pause().map(|()| json!({ "paused": true }))))
+            }
+            RESUME => {
+                calls.submit(move || answer(handle.resume().map(|()| json!({ "resumed": true }))))
+            }
             NOTE_CLOSE => calls
                 .submit(move || answer(handle.note_close().map(|()| json!({ "closed": true })))),
             COPY => calls.submit(move || {
@@ -813,6 +876,9 @@ impl Feature for DictationFeature {
                         .map(|()| json!({ "id": id, "pasted": true })),
                 )
             }),
+            RETRY if id.is_empty() => {
+                calls.submit(move || answer(handle.retry_failed().map(|n| json!({ "queued": n }))))
+            }
             RETRY => calls.submit(move || {
                 answer(
                     handle
@@ -2071,6 +2137,61 @@ mod feature_tests {
     }
 
     #[test]
+    fn pause_and_resume_through_the_commands_show_in_the_status() {
+        let rig = Rc::new(rig("feature-pause"));
+        let mut registry = feature(&rig, granted, || false);
+        for name in [PAUSE, RESUME] {
+            let idle = call(&mut registry, name, json!({})).unwrap_err();
+            assert!(
+                idle.to_string().contains("No dictation is recording"),
+                "{name}: {idle}"
+            );
+        }
+        let status = run(&mut registry, STATUS, json!({})).unwrap();
+        assert_eq!(
+            (&status["paused"], &status["paused_seconds"]),
+            (&json!(false), &Value::Null)
+        );
+        call(&mut registry, START, json!({})).unwrap();
+        assert_eq!(
+            call(&mut registry, PAUSE, json!({})).unwrap(),
+            json!({ "paused": true })
+        );
+        assert_eq!(
+            call(&mut registry, PAUSE, json!({})).unwrap(),
+            json!({ "paused": true }),
+            "a second pause changes nothing"
+        );
+        let status = run(&mut registry, STATUS, json!({})).unwrap();
+        assert_eq!(status["paused"], true);
+        assert!(status["paused_seconds"].is_u64(), "{status}");
+        assert!(status["recording"].is_string(), "{status}");
+        assert_eq!(
+            call(&mut registry, RESUME, json!({})).unwrap(),
+            json!({ "resumed": true })
+        );
+        let status = run(&mut registry, STATUS, json!({})).unwrap();
+        assert_eq!(
+            (&status["paused"], &status["paused_seconds"]),
+            (&json!(false), &Value::Null)
+        );
+        call(&mut registry, DISCARD, json!({})).unwrap();
+    }
+
+    #[test]
+    fn a_retry_without_an_id_queues_every_failure_of_this_run() {
+        let rig = Rc::new(rig("feature-retry-failed"));
+        let mut registry = feature(&rig, granted, || false);
+        assert_eq!(
+            call(&mut registry, RETRY, json!({})).unwrap(),
+            json!({ "queued": 0 }),
+            "none failed"
+        );
+        let unknown = call(&mut registry, RETRY, json!({ "id": "nope" })).unwrap_err();
+        assert!(unknown.to_string().contains("nope"), "{unknown}");
+    }
+
+    #[test]
     fn the_feature_is_available_everywhere_and_offers_its_commands() {
         let feature = DictationFeature::default();
         assert!(feature.available() && feature.needs().is_none());
@@ -2141,6 +2262,35 @@ mod tests {
         let (section, errors) = settings.section_by_key::<DictationSettings>(ID);
         assert_eq!(errors.len(), 1, "a broken value is reported");
         assert_eq!(section.saved_note_ms(), 4_000, "and is the default");
+    }
+
+    #[test]
+    fn the_pause_reminder_comes_every_set_minutes_and_a_value_out_of_range_is_the_default() {
+        let ms = |minutes: i64| {
+            DictationSettings {
+                pause_reminder_minutes: minutes,
+                ..DictationSettings::default()
+            }
+            .pause_reminder_ms()
+        };
+        assert_eq!(DictationSettings::default().pause_reminder_ms(), 300_000);
+        assert_eq!(ms(0), 0, "off");
+        assert_eq!(ms(1), 60_000);
+        assert_eq!(ms(15), 900_000);
+        for broken in [-1, 16, i64::MIN, i64::MAX] {
+            assert_eq!(ms(broken), 300_000, "{broken}");
+        }
+        assert_eq!(ms(3), 180_000, "between the offered choices");
+        for choice in PAUSE_REMINDER_CHOICES {
+            assert_eq!(ms(choice), choice as u64 * 60_000);
+        }
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "pause_reminder_minutes", 10);
+        settings.set_key(ID, "pause_sound", true);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(section.pause_reminder_ms(), 600_000, "read from the file");
+        assert!(section.pause_sound);
+        assert!(!DictationSettings::default().pause_sound, "off by default");
     }
 
     #[test]
@@ -2304,7 +2454,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 21);
+        assert_eq!(specs.len(), 23);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -2361,6 +2511,14 @@ mod tests {
         for broken in [json!(-1), json!(16), json!("4"), json!(4.5), json!(true)] {
             assert!(!ok("saved_note_seconds", broken.clone()), "{broken}");
         }
+        for minutes in PAUSE_REMINDER_CHOICES.into_iter().chain([3]) {
+            assert!(ok("pause_reminder_minutes", json!(minutes)), "{minutes}");
+        }
+        for broken in [json!(-1), json!(16), json!("5"), json!(2.5), json!(false)] {
+            assert!(!ok("pause_reminder_minutes", broken.clone()), "{broken}");
+        }
+        assert!(ok("pause_sound", json!(true)));
+        assert!(!ok("pause_sound", json!("on")), "a switch");
         for days in ["1", "7", "30", "forever"] {
             assert!(ok("audio_days", json!(days)));
         }

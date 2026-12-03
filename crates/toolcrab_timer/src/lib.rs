@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
+use toolcrab_platform::SystemSounder;
 
 use service::duration::{clean_label, parse_duration};
 use service::store::Store;
-use service::{Shared, SystemClock, SystemSounder, Waiter};
+use service::{DONE_SOUND, Shared, SystemClock, Waiter};
 
 pub const ID: &str = "timer";
 pub const START: &str = "timer.start";
@@ -126,7 +127,10 @@ pub struct TimerFeature {
 impl Default for TimerFeature {
     fn default() -> Self {
         Self {
-            shared: Arc::new(Shared::new(Box::new(SystemClock), Box::new(SystemSounder))),
+            shared: Arc::new(Shared::new(
+                Box::new(SystemClock),
+                Box::new(SystemSounder(DONE_SOUND)),
+            )),
             waiter: None,
             #[cfg(test)]
             dir: None,

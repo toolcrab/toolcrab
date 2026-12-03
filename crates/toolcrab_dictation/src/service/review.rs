@@ -295,16 +295,21 @@ impl Controller {
             return Err(Error::NoText);
         }
         self.review_edit(id, text)?;
-        self.copy(id)?;
+        let target = self
+            .review
+            .as_ref()
+            .and_then(|r| r.app.clone().filter(|_| r.can_paste));
+        let can_paste = target.is_some() && self.outlet.can_paste();
+        self.copy(id, can_paste)?;
         let Some(review) = self.review.as_mut() else {
             return Ok(());
         };
-        let Some(app) = review.app.clone().filter(|_| review.can_paste) else {
+        let Some(app) = target else {
             self.end_review();
             self.notice_copied(None);
             return Ok(());
         };
-        if !self.outlet.can_paste() {
+        if !can_paste {
             self.review_failed(ReviewFailure::NoAccess);
             return Ok(());
         }
@@ -362,6 +367,7 @@ impl Controller {
 
     /// The paste landed: the dictation went into another app, so it is a prompt.
     fn review_pasted(&mut self) {
+        self.pasted(self.clock.now_ms());
         if let Some(review) = self.review.take() {
             self.tag_prompt(&review.id);
         }
@@ -371,14 +377,12 @@ impl Controller {
     /// Keeps the review open as `Failed(why)` and says so beside the copy.
     fn review_failed(&mut self, why: ReviewFailure) {
         self.review_step = None;
+        self.not_pasted();
         let notice = match &why {
             ReviewFailure::NoAccess => self.copied(Some(NOT_PASTED_ACCESS)),
             ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
             ReviewFailure::NotInFront => self.copied(Some(NOT_PASTED_APP)),
-            ReviewFailure::Failed(reason) => {
-                Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
-                    .detail(reason.clone())
-            }
+            ReviewFailure::Failed(reason) => super::failure_notice(PASTE_FAILED, reason.clone()),
         };
         self.glances.notice(notice);
         if let Some(review) = &mut self.review {
@@ -450,8 +454,13 @@ impl Controller {
         }
     }
 
+    /// Closes the review; a paste from it still under way is not sent.
     pub(super) fn end_review(&mut self) {
-        if self.review.take().is_some() || self.review_step.take().is_some() {
+        let step = self.review_step.take();
+        if step.is_some() {
+            self.not_pasted();
+        }
+        if self.review.take().is_some() || step.is_some() {
             self.dirty = true;
         }
     }

@@ -1,29 +1,29 @@
 //! The attention model: things the user should act on, from several producers. Unlike the
-//! island's notices, they stay until their cause is gone and lead somewhere (`Target`).
+//! island's notices, they stay until their cause is gone and always lead somewhere (`Target`).
+//! One button lists them all (in the open island, the popover and the main window); its look
+//! and the look of each row come from the item's `Tone`.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Severity {
-    Warning,
-    Error,
-}
+use std::rc::Rc;
 
-/// What choosing an item does.
+use gpui::prelude::*;
+use gpui::{App, SharedString, Window, div, px};
+use gpui_component::button::Button;
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
+
+pub use toolcrab_core::notice::{Target, Tone};
+
+use crate::{Lucide, key, t, tokens};
+
+/// The key of the label of an item without an action of its own: it opens its `target`.
+pub const OPEN: &str = key!("attention.action.open");
+
+/// The main button of an item's row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    /// Opens a tool (a feature id) in the main window.
-    Tool(&'static str),
-    /// Shows the system's Accessibility prompt.
-    RequestAccessibility,
-    /// Asks for the app's permission with this id (`permissions::Need::id`): its prompt, else
-    /// its settings.
-    RequestPermission(&'static str),
-    /// Shows the copy of the config file that failed to load in Finder; the item goes away.
-    RevealConfigCopy,
-    /// Shows the copy kept of the config file before a migration in Finder; the item goes away.
-    RevealMigratedCopy,
-    /// Opens the Settings page with this id (`window.open --page`), such as `agents`, where the
-    /// user answers an agent's question.
-    SettingsPage(&'static str),
+pub struct Action {
+    /// The key of its label.
+    pub label: &'static str,
+    /// The command it runs as the user's click; `None`: it opens the item's `target`.
+    pub command: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,10 +39,59 @@ pub struct Item {
     pub file: Option<String>,
     /// The key of the agent the text names (`%{agent}`); its name is resolved per language.
     pub agent: Option<String>,
-    pub severity: Severity,
+    pub tone: Tone,
     /// In the current language; the items are made again for each draw (`current`).
     pub text: String,
     pub target: Target,
+    /// The island activity that shows the same cause with an attention of its own; while it
+    /// is on the island's board, the island's attention mark leaves this item out
+    /// (`Item::shown_by`).
+    pub activity: Option<&'static str>,
+    /// Its row's button; `None`: "Open", which runs `target`.
+    pub action: Option<Action>,
+    /// Its row offers Dismiss; a dismissed item comes back when its `count` or `version` changes.
+    pub dismissible: bool,
+    /// What besides `count` brings a dismissed item back when it changes (the offered version).
+    pub version: Option<String>,
+}
+
+/// What tells an item apart from the others across draws: its source and id.
+pub type Key = (&'static str, &'static str);
+
+/// What an item says: its key with its count and version. Seen, new and dismissed all go by it,
+/// so an item whose count or version changed is new again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    pub key: Key,
+    pub count: Option<u64>,
+    pub version: Option<String>,
+}
+
+impl Item {
+    pub fn key(&self) -> Key {
+        (self.source, self.id)
+    }
+
+    pub fn state(&self) -> State {
+        State {
+            key: self.key(),
+            count: self.count,
+            version: self.version.clone(),
+        }
+    }
+
+    /// Its row's button: its own action, else "Open".
+    pub fn action(&self) -> Action {
+        self.action.unwrap_or(Action {
+            label: OPEN,
+            command: None,
+        })
+    }
+
+    /// Whether one of `activities` (the ids of those on the board) shows its cause.
+    pub fn shown_by(&self, activities: &[&str]) -> bool {
+        self.activity.is_some_and(|id| activities.contains(&id))
+    }
 }
 
 /// The items of every source, in the order the sources first gave some.
@@ -71,12 +120,294 @@ impl Attention {
         &self.items
     }
 
+    /// Keeps only the items `keep` says yes to, in their order.
+    pub fn retain(&mut self, keep: impl FnMut(&Item) -> bool) {
+        self.items.retain(keep);
+    }
+
     pub fn count(&self) -> usize {
         self.items.len()
     }
 
-    /// The highest severity, `None` without items.
-    pub fn worst(&self) -> Option<Severity> {
-        self.items.iter().map(|item| item.severity).max()
+    /// The highest tone, `None` without items.
+    pub fn highest(&self) -> Option<Tone> {
+        self.items.iter().map(|item| item.tone).max()
+    }
+}
+
+/// The icon of `tone`, each its own shape: a circled "i", a triangle, a circled cross.
+pub fn icon(tone: Tone) -> Lucide {
+    match tone {
+        Tone::Info => Lucide::Info,
+        Tone::Warning => Lucide::TriangleAlert,
+        Tone::Error => Lucide::CircleX,
+    }
+}
+
+/// The theme colour of `tone`: `info`, `warning`, `danger`.
+pub fn colour(tone: Tone, cx: &App) -> gpui::Hsla {
+    let theme = cx.theme();
+    match tone {
+        Tone::Info => theme.info,
+        Tone::Warning => theme.warning,
+        Tone::Error => theme.danger,
+    }
+}
+
+/// The `Error` items of `items` not in `seen`, in their order: the island shows them as rows
+/// when it opens.
+pub fn unseen_errors(items: &[Item], seen: &[State]) -> Vec<Item> {
+    items
+        .iter()
+        .filter(|item| item.tone == Tone::Error && !seen.contains(&item.state()))
+        .cloned()
+        .collect()
+}
+
+/// What a click in a row asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The item's action (`Item::action`).
+    Act,
+    Dismiss,
+}
+
+/// Takes the clicks of a row.
+pub type OnChoice = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
+
+/// One item as a row, `tokens::ICON_BUTTON` tall: its tone's icon and its text in the tone's
+/// colour, then its action as a button and, when it is dismissible, Dismiss at the edge.
+pub fn row(prefix: &'static str, index: usize, item: &Item, on: OnChoice, cx: &App) -> gpui::Div {
+    let tone = colour(item.tone, cx);
+    let id = |part: &str| (SharedString::from(format!("{prefix}-{part}")), index);
+    let act = on.clone();
+    h_flex()
+        .w_full()
+        .h(px(tokens::ICON_BUTTON))
+        .gap_1()
+        .child(Icon::from(icon(item.tone)).small().text_color(tone))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(tone)
+                .child(item.text.clone()),
+        )
+        .child(
+            Button::new(id("act"))
+                .label(t!(item.action().label))
+                .outline()
+                .xsmall()
+                .flex_none()
+                .tab_stop(true)
+                .on_click(move |_, window, cx| act(Choice::Act, window, cx)),
+        )
+        .when(item.dismissible, |row| {
+            row.child(
+                crate::icon_button(id("dismiss"), Lucide::X, t!("attention.action.dismiss"))
+                    .flex_none()
+                    .tab_stop(true)
+                    .on_click(move |_, window, cx| on(Choice::Dismiss, window, cx)),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(source: &'static str, id: &'static str, tone: Tone) -> Item {
+        Item {
+            source,
+            id,
+            count: None,
+            file: None,
+            agent: None,
+            tone,
+            text: id.into(),
+            target: Target::Tool(source),
+            activity: None,
+            action: None,
+            dismissible: false,
+            version: None,
+        }
+    }
+
+    #[test]
+    fn an_item_without_an_action_of_its_own_opens_its_target() {
+        let plain = item("a", "1", Tone::Info);
+        assert_eq!(
+            plain.action(),
+            Action {
+                label: OPEN,
+                command: None
+            }
+        );
+        let resume = Action {
+            label: "attention.action.resume",
+            command: Some("dictation.resume"),
+        };
+        let own = Item {
+            action: Some(resume),
+            ..plain
+        };
+        assert_eq!(own.action(), resume);
+        for language in crate::i18n::LANGUAGES {
+            for key in [
+                OPEN,
+                "attention.action.resume",
+                "attention.action.open_homebrew",
+                "settings.permissions.open_settings",
+                "attention.action.dismiss",
+            ] {
+                let text = crate::i18n::text_in(language.code, key, &[]);
+                assert!(!text.is_empty() && text != key, "{} {key}", language.code);
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_is_shown_by_its_activity_only_while_that_one_is_on_the_board() {
+        let plain = item("dictation", "dictation.paused", Tone::Warning);
+        assert!(!plain.shown_by(&[]));
+        assert!(!plain.shown_by(&["dictation.recording"]), "names none");
+        let paused = Item {
+            activity: Some("dictation.recording"),
+            ..plain
+        };
+        assert!(!paused.shown_by(&[]), "the activity is absent");
+        assert!(!paused.shown_by(&["timer.running"]));
+        assert!(paused.shown_by(&["timer.running", "dictation.recording"]));
+    }
+
+    #[test]
+    fn retain_keeps_the_order_of_the_items_left() {
+        let mut attention = model(&[
+            item("a", "1", Tone::Info),
+            item("b", "2", Tone::Error),
+            item("c", "3", Tone::Warning),
+        ]);
+        attention.retain(|item| item.id != "2");
+        let ids: Vec<_> = attention.items().iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["1", "3"]);
+        assert_eq!(attention.highest(), Some(Tone::Warning));
+        attention.retain(|_| false);
+        assert_eq!(attention, Attention::default());
+    }
+
+    fn model(items: &[Item]) -> Attention {
+        let mut attention = Attention::default();
+        for source in ["a", "b", "c"] {
+            let of: Vec<Item> = items
+                .iter()
+                .filter(|i| i.source == source)
+                .cloned()
+                .collect();
+            attention.set(source, of);
+        }
+        attention
+    }
+
+    #[test]
+    fn the_tones_order_information_below_warnings_below_errors() {
+        assert!(Tone::Info < Tone::Warning && Tone::Warning < Tone::Error);
+    }
+
+    #[test]
+    fn the_button_takes_the_highest_tone_and_counts_every_item_of_every_source() {
+        let none = model(&[]);
+        assert_eq!((none.highest(), none.count()), (None, 0));
+        let info = model(&[item("a", "1", Tone::Info), item("b", "2", Tone::Info)]);
+        assert_eq!((info.highest(), info.count()), (Some(Tone::Info), 2));
+        let warning = model(&[item("a", "1", Tone::Info), item("c", "2", Tone::Warning)]);
+        assert_eq!(
+            (warning.highest(), warning.count()),
+            (Some(Tone::Warning), 2)
+        );
+        let error = model(&[
+            item("a", "1", Tone::Error),
+            item("a", "2", Tone::Warning),
+            item("b", "3", Tone::Info),
+        ]);
+        assert_eq!((error.highest(), error.count()), (Some(Tone::Error), 3));
+    }
+
+    #[test]
+    fn each_tone_has_its_own_icon() {
+        let names: Vec<String> = [Tone::Info, Tone::Warning, Tone::Error]
+            .into_iter()
+            .map(|tone| format!("{:?}", icon(tone)))
+            .collect();
+        assert_eq!(names, ["Info", "TriangleAlert", "CircleX"]);
+    }
+
+    #[test]
+    fn only_errors_not_seen_yet_open_as_rows_in_order() {
+        assert!(unseen_errors(&[], &[]).is_empty());
+        let items = [
+            item("a", "info", Tone::Info),
+            item("a", "warning", Tone::Warning),
+            item("b", "first", Tone::Error),
+            item("c", "second", Tone::Error),
+        ];
+        let ids = |rows: Vec<Item>| rows.into_iter().map(|i| i.id).collect::<Vec<_>>();
+        let (first, second) = (items[2].state(), items[3].state());
+        assert_eq!(ids(unseen_errors(&items[..2], &[])), Vec::<&str>::new());
+        assert_eq!(ids(unseen_errors(&items, &[])), ["first", "second"]);
+        assert_eq!(
+            ids(unseen_errors(&items, std::slice::from_ref(&first))),
+            ["second"]
+        );
+        let elsewhere = item("c", "first", Tone::Error).state();
+        assert_eq!(
+            ids(unseen_errors(&items, &[elsewhere])),
+            ["first", "second"],
+            "a key is its source and id together"
+        );
+        assert!(unseen_errors(&items, &[first.clone(), second]).is_empty());
+        let again = [
+            Item {
+                count: Some(2),
+                ..items[2].clone()
+            },
+            Item {
+                version: Some("2".into()),
+                ..items[3].clone()
+            },
+        ];
+        assert_eq!(
+            ids(unseen_errors(&again, &[first, items[3].state()])),
+            ["first", "second"],
+            "another count or version: not seen yet"
+        );
+    }
+
+    #[test]
+    fn an_items_state_is_its_key_count_and_version() {
+        let plain = item("a", "1", Tone::Info);
+        assert_eq!(plain.state(), plain.clone().state());
+        assert_eq!(plain.state().key, ("a", "1"));
+        let counted = Item {
+            count: Some(1),
+            ..plain.clone()
+        };
+        assert_ne!(plain.state(), counted.state());
+        let versioned = Item {
+            version: Some("1.2.0".into()),
+            ..plain.clone()
+        };
+        assert_ne!(plain.state(), versioned.state());
+        let retold = Item {
+            text: "other words".into(),
+            tone: Tone::Error,
+            ..plain.clone()
+        };
+        assert_eq!(
+            plain.state(),
+            retold.state(),
+            "the text and tone do not count"
+        );
     }
 }

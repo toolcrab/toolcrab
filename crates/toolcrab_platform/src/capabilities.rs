@@ -80,6 +80,11 @@ pub struct Capabilities {
     pub caret_position: Support,
     /// Bringing another app to the front (`activate_app`).
     pub app_activation: Support,
+    /// Playing a named system sound (`play_system_sound`).
+    pub system_sound: Support,
+    /// Noticing a finished text selection in another app and reading its text
+    /// (`system_selection`): copy on select.
+    pub selection_copy: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -114,11 +119,13 @@ pub enum Capability {
     OutputChoice,
     CaretPosition,
     AppActivation,
+    SystemSound,
+    SelectionCopy,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 28] = [
+    pub const ALL: [Capability; 30] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -147,6 +154,8 @@ impl Capability {
         Capability::OutputChoice,
         Capability::CaretPosition,
         Capability::AppActivation,
+        Capability::SystemSound,
+        Capability::SelectionCopy,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -180,6 +189,8 @@ impl Capability {
             Capability::OutputChoice => "output_choice",
             Capability::CaretPosition => "caret_position",
             Capability::AppActivation => "app_activation",
+            Capability::SystemSound => "system_sound",
+            Capability::SelectionCopy => "selection_copy",
         }
     }
 
@@ -285,6 +296,7 @@ fn probe() -> Capabilities {
             color_pick: bus.color,
             pasteboard_watch: pasteboard,
             source_app: crate::linux::source_app_support(pasteboard),
+            selection_copy: crate::linux::selection_copy_support(pasteboard),
             overlay_windows: crate::linux::overlay_support(),
             system_sample: crate::linux::monitor::support(),
             gpu_sample: crate::linux::gpu::support(),
@@ -301,6 +313,7 @@ fn probe() -> Capabilities {
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
             app_activation: crate::linux::activation_support(),
+            system_sound: crate::linux::sound::system_sound_support(),
             ..Capabilities::NONE
         }
     };
@@ -376,6 +389,8 @@ impl Capabilities {
             output_choice: support,
             caret_position: support,
             app_activation: support,
+            system_sound: support,
+            selection_copy: support,
         }
     }
 
@@ -410,6 +425,8 @@ impl Capabilities {
             Capability::OutputChoice => self.output_choice,
             Capability::CaretPosition => self.caret_position,
             Capability::AppActivation => self.app_activation,
+            Capability::SystemSound => self.system_sound,
+            Capability::SelectionCopy => self.selection_copy,
         }
     }
 
@@ -453,13 +470,15 @@ impl Capabilities {
             Capability::OutputChoice => &mut self.output_choice,
             Capability::CaretPosition => &mut self.caret_position,
             Capability::AppActivation => &mut self.app_activation,
+            Capability::SystemSound => &mut self.system_sound,
+            Capability::SelectionCopy => &mut self.selection_copy,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 28] {
+    pub fn entries(&self) -> [(&'static str, Support); 30] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -490,6 +509,8 @@ impl Capabilities {
             output_choice,
             caret_position,
             app_activation,
+            system_sound,
+            selection_copy,
         } = *self;
         [
             ("tray", tray),
@@ -520,6 +541,8 @@ impl Capabilities {
             ("output_choice", output_choice),
             ("caret_position", caret_position),
             ("app_activation", app_activation),
+            ("system_sound", system_sound),
+            ("selection_copy", selection_copy),
         ]
     }
 }
@@ -731,6 +754,20 @@ mod tests {
     }
 
     #[test]
+    fn a_system_sound_plays_on_macos_on_linux_with_a_player_and_not_on_windows() {
+        #[cfg(target_os = "linux")]
+        let expected = crate::linux::sound::system_sound_support();
+        #[cfg(not(target_os = "linux"))]
+        let expected = if cfg!(target_os = "macos") {
+            Support::Available
+        } else {
+            Support::Absent
+        };
+        assert_eq!(capabilities().system_sound, expected);
+        assert_eq!(Capability::SystemSound.requires(), None);
+    }
+
+    #[test]
     fn windows_test_build_offers_its_functions_but_no_watch_awake_gpu_login_or_media() {
         if !cfg!(target_os = "windows") {
             return;
@@ -925,6 +962,7 @@ mod tests {
                 homebrew: Support::Absent,
                 caret_position: Support::Absent,
                 app_activation: Support::Absent,
+                system_sound: Support::Absent,
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");

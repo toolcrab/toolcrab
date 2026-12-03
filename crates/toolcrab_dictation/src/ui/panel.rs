@@ -53,8 +53,8 @@ use super::panel_actions::{
 use super::section::{language_hint, language_hint_view};
 use super::text_actions::{self, AutoLabel, AutoMenu};
 use crate::commands::{
-    DISCARD, NOTE_CLOSE, REVIEW_CLOSE, REVIEW_CONTINUE, REVIEW_COPY, REVIEW_HOLD, REVIEW_PASTE,
-    STOP, TOGGLE, action_failure_text,
+    DISCARD, NOTE_CLOSE, PAUSE, RESUME, REVIEW_CLOSE, REVIEW_CONTINUE, REVIEW_COPY, REVIEW_HOLD,
+    REVIEW_PASTE, STOP, TOGGLE, action_failure_text,
 };
 use crate::service::{
     AfterStop, Audio, Dictation, EMPTY, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE,
@@ -394,6 +394,48 @@ pub fn stop_tooltip(after: AfterStop, sends: bool) -> &'static str {
         AfterStop::PasteAndSend => key!("dictation.panel.stop_send_tooltip"),
         AfterStop::Review => key!("dictation.panel.stop_review_tooltip"),
     }
+}
+
+/// One control of the recording row after the level and the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowControl {
+    Auto,
+    /// The "After stopping" choices.
+    Choices,
+    Pause,
+    Stop,
+    Cancel,
+}
+
+/// The controls of `row` from left to right: the optional ones first, then Pause (Resume while
+/// paused), Stop and Cancel, which are always there, nearest the edge.
+pub fn row_controls(row: &RecordingRow) -> Vec<RowControl> {
+    let optional = [
+        row.auto.then_some(RowControl::Auto),
+        (!row.choices.is_empty()).then_some(RowControl::Choices),
+    ];
+    optional
+        .into_iter()
+        .flatten()
+        .chain([RowControl::Pause, RowControl::Stop, RowControl::Cancel])
+        .collect()
+}
+
+/// The Pause control of a recording that writes, the Resume control of one that is `paused`:
+/// its icon, its tooltip's key and its command. Only the icon changes, so the row keeps its
+/// place.
+pub fn pause_control(paused: bool) -> (Lucide, &'static str, &'static str) {
+    if paused {
+        (Lucide::Play, key!("dictation.panel.resume_tooltip"), RESUME)
+    } else {
+        (Lucide::Pause, key!("dictation.panel.pause_tooltip"), PAUSE)
+    }
+}
+
+/// The line beside the frozen time of a recording paused for `paused_for`, its time as
+/// `elapsed_text` writes it.
+pub fn paused_text(paused_for: Duration) -> String {
+    t!("dictation.panel.paused", time = elapsed_text(paused_for))
 }
 
 /// What a press of the dictation hotkey does.
@@ -1065,9 +1107,14 @@ impl Levels {
     }
 }
 
-/// The level meter: a thin bar per frequency band of `levels`, growing up from a common baseline.
-pub(super) fn level_meter(levels: &Levels, cx: &App) -> gpui::Div {
-    let color = cx.theme().foreground;
+/// The level meter: a thin bar per frequency band of `levels`, growing up from a common
+/// baseline; in the theme's `warning` while `paused`.
+pub(super) fn level_meter(levels: &Levels, paused: bool, cx: &App) -> gpui::Div {
+    let color = if paused {
+        cx.theme().warning
+    } else {
+        cx.theme().foreground
+    };
     h_flex()
         .flex_none()
         .h(px(20.0))
@@ -1954,16 +2001,23 @@ impl PanelView {
 
     /// The control row of a recording in a panel box `box_height` tall.
     fn recording(&self, box_height: f64, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let meter = level_meter(&self.levels, cx);
+        let paused = self.model.read(cx).paused;
+        let meter = level_meter(&self.levels, paused, cx);
         let time = div()
             .w(px(52.0))
             .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
             .child(elapsed_text(self.shared.elapsed().unwrap_or_default()));
-        let row = h_flex().flex_1().min_w_0().gap_2().items_center().child(
-            Icon::from(Lucide::MicAudioLines)
-                .small()
-                .text_color(cx.theme().danger),
-        );
+        let (mark, mark_color) = if paused {
+            (Lucide::Pause, cx.theme().warning)
+        } else {
+            (Lucide::MicAudioLines, cx.theme().danger)
+        };
+        let row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .items_center()
+            .child(Icon::from(mark).small().text_color(mark_color));
         let sends = sends();
         let in_toolcrab = self
             .shared
@@ -2019,47 +2073,69 @@ impl PanelView {
             Some(keys) => format!("{next} ({keys})"),
             None => next,
         };
-        let auto = shows
-            .auto
-            .then(|| {
-                self.auto_control(
+        // Takes the free room, so the line never moves the controls after it.
+        let paused_line = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(cx.theme().warning)
+            .children(
+                paused
+                    .then(|| self.shared.paused_for())
+                    .flatten()
+                    .map(paused_text),
+            );
+        let mut row = row.child(meter).child(time).child(paused_line);
+        for control in row_controls(&shows) {
+            row = match control {
+                RowControl::Auto => row.children(self.auto_control(
                     "dictation-panel-auto",
                     gpui::Anchor::BottomRight,
                     Some(box_height),
                     Some(AUTO_MAX_WIDTH),
                     window,
                     cx,
-                )
-            })
-            .flatten();
-        row.child(meter)
-            .child(time)
-            .child(div().flex_1())
-            .children(auto)
-            .children(self.after_stop_control(shows.choices, sends, cx))
-            .child(
-                Button::new("dictation-panel-stop")
-                    .primary()
-                    .small()
-                    .label(t!("dictation.panel.stop"))
-                    .tooltip(toolcrab_ui::tooltip::text(stop_tooltip))
-                    .on_click(|_, _, cx| dispatch(STOP, cx)),
-            )
-            .child(
-                Button::new("dictation-panel-cancel")
-                    .ghost()
-                    .small()
-                    .label(t!("dictation.panel.cancel"))
-                    .tooltip(toolcrab_ui::tooltip::text(cancel_tooltip))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if asks_before_discard(view.shared.elapsed().unwrap_or_default()) {
-                            view.confirming = true;
-                            cx.notify();
-                        } else {
-                            dispatch(DISCARD, cx);
-                        }
-                    })),
-            )
+                )),
+                RowControl::Choices => {
+                    row.children(self.after_stop_control(shows.choices.clone(), sends, cx))
+                }
+                RowControl::Pause => {
+                    let (icon, tooltip, command) = pause_control(paused);
+                    row.child(
+                        Button::new("dictation-panel-pause")
+                            .ghost()
+                            .small()
+                            .icon(icon)
+                            .tooltip(toolcrab_ui::tooltip::text(t!(tooltip)))
+                            .on_click(move |_, _, cx| dispatch(command, cx)),
+                    )
+                }
+                RowControl::Stop => row.child(
+                    Button::new("dictation-panel-stop")
+                        .primary()
+                        .small()
+                        .label(t!("dictation.panel.stop"))
+                        .tooltip(toolcrab_ui::tooltip::text(stop_tooltip.clone()))
+                        .on_click(|_, _, cx| dispatch(STOP, cx)),
+                ),
+                RowControl::Cancel => row.child(
+                    Button::new("dictation-panel-cancel")
+                        .ghost()
+                        .small()
+                        .label(t!("dictation.panel.cancel"))
+                        .tooltip(toolcrab_ui::tooltip::text(cancel_tooltip.clone()))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if asks_before_discard(view.shared.elapsed().unwrap_or_default()) {
+                                view.confirming = true;
+                                cx.notify();
+                            } else {
+                                dispatch(DISCARD, cx);
+                            }
+                        })),
+                ),
+            };
+        }
+        row
     }
 
     /// The "After stopping" `choices`, the one in force selected; a click stores it like the
@@ -5056,6 +5132,113 @@ mod tests {
         decoding.recording = None;
         decoding.dictations[0].state = State::Transcribing;
         assert_eq!(at(&decoding), pair("One", "and"), "no draft once stopped");
+    }
+
+    #[test]
+    fn pause_turns_into_resume_with_only_its_icon_tooltip_and_command() {
+        assert_eq!(
+            pause_control(false),
+            (Lucide::Pause, "dictation.panel.pause_tooltip", PAUSE)
+        );
+        assert_eq!(
+            pause_control(true),
+            (Lucide::Play, "dictation.panel.resume_tooltip", RESUME)
+        );
+        assert_eq!(
+            t!(pause_control(false).1),
+            "Pause recording; the microphone stays on"
+        );
+    }
+
+    #[test]
+    fn pause_sits_left_of_stop_and_cancel_after_the_optional_controls() {
+        use RowControl::*;
+        let fixed = [Pause, Stop, Cancel];
+        for after in [AfterStop::Review, AfterStop::Paste, AfterStop::PasteAndSend] {
+            for sends in [false, true] {
+                for in_toolcrab in [false, true] {
+                    for continuing in [false, true] {
+                        let row = recording_row(after, sends, in_toolcrab, continuing);
+                        let controls = row_controls(&row);
+                        let case = format!("{after:?} {sends} {in_toolcrab} {continuing}");
+                        assert!(controls.ends_with(&fixed), "{case}: {controls:?}");
+                        let optional = &controls[..controls.len() - fixed.len()];
+                        let wanted: Vec<_> = [
+                            row.auto.then_some(Auto),
+                            (!row.choices.is_empty()).then_some(Choices),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                        assert_eq!(optional, wanted, "{case}");
+                    }
+                }
+            }
+        }
+        let full = recording_row(AfterStop::Paste, true, false, false);
+        assert_eq!(
+            row_controls(&full),
+            [Auto, Choices, Pause, Stop, Cancel],
+            "everything"
+        );
+        let bare = recording_row(AfterStop::Paste, true, false, true);
+        assert_eq!(
+            row_controls(&bare),
+            fixed,
+            "a continuation: only the fixed ones"
+        );
+    }
+
+    #[test]
+    fn the_paused_line_writes_its_time_like_the_recording_time() {
+        let text = |seconds| paused_text(Duration::from_secs(seconds));
+        assert_eq!(text(0), "Paused · 0:00");
+        assert_eq!(text(59), "Paused · 0:59");
+        assert_eq!(text(60), "Paused · 1:00");
+        assert_eq!(text(3599), "Paused · 59:59");
+        assert_eq!(text(3600), "Paused · 1:00:00");
+        assert_eq!(
+            paused_text(Duration::from_millis(59_999)),
+            "Paused · 0:59",
+            "rounded down"
+        );
+    }
+
+    #[test]
+    fn a_paused_recording_is_still_recording_so_the_hotkey_and_escape_stop_it() {
+        let mut snapshot = with(State::Recording, None, false);
+        snapshot.paused = Some(crate::service::PausedView {
+            since_ms: 1_000,
+            heard: true,
+        });
+        let phase = phase(&snapshot);
+        assert_eq!(phase, Phase::Recording);
+        assert_eq!(
+            tick_every(phase, None),
+            Some(TICK),
+            "the paused time keeps going"
+        );
+        for hotkey in [
+            ReviewHotkey::NewDictation,
+            ReviewHotkey::Paste,
+            ReviewHotkey::PasteAndSend,
+        ] {
+            let pressed = press(phase, None, None, hotkey, true);
+            assert_eq!(pressed, Press::Toggle, "{hotkey:?}");
+            assert_eq!(
+                press_command(pressed, "", None).map(|c| c.name.to_string()),
+                Some(TOGGLE.to_string())
+            );
+        }
+        assert_eq!(
+            escape_does(phase, None, false, false),
+            EscapeDoes::StopQuietly
+        );
+        assert_eq!(
+            escape_does(phase, None, false, true),
+            EscapeDoes::KeepRecording,
+            "while asking before a discard, as when it writes"
+        );
     }
 
     #[test]

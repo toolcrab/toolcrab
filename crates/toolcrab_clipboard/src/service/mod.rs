@@ -6,13 +6,17 @@ mod content;
 pub mod formatting;
 mod history;
 mod search;
+pub mod select_copy;
+mod select_worker;
 mod store;
 
 pub use apps::{AppRule, AppRules};
 pub use history::{
-    Entry, EntryKind, LIKELY_SECRET_LIFETIME_SECS, MAX_UNPINNED, RichFiles, SecretMark,
+    Entry, EntryKind, LIKELY_SECRET_LIFETIME_SECS, MAX_UNPINNED, Origin, RichFiles, SecretMark,
 };
 pub use search::{matches, matches_shown};
+pub use select_copy::{SelectAppRule, SelectAppRules, SelectSwitches};
+pub use select_worker::SelectionCopier;
 pub use store::{images_dir, is_stored_image};
 
 use std::path::{Path, PathBuf};
@@ -37,6 +41,9 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
 /// Called after one app's rule changed (`None`: the rule was removed), on the caller's thread.
 pub type OnRuleChange = Arc<dyn Fn(&AppId, Option<AppRule>) + Send + Sync>;
+
+/// Called after one app's copy-on-select rule changed (`None`: removed), on the caller's thread.
+pub type OnSelectRuleChange = Arc<dyn Fn(&AppId, Option<SelectAppRule>) + Send + Sync>;
 
 /// How long a likely password from a `Passwords` app can be brought back before its files go.
 pub const PASSWORD_UNDO_WINDOW: Duration = Duration::from_secs(10);
@@ -198,17 +205,48 @@ pub struct Shared {
     /// False until the saved history has loaded (saving the empty one would overwrite it), and
     /// when a broken `history.json` could not be moved aside.
     save_enabled: AtomicBool,
+    /// The saved history has loaded and the service has not stopped: copy on select writes
+    /// and records only then. Cleared under `own_write`.
+    live: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
-    /// The pasteboard change count right after Toolcrab's own last write (see `own_write`).
-    own_write: Mutex<Option<i64>>,
+    /// Toolcrab's own last write and an app's pressed Copy still awaited (see `own_write`,
+    /// `select_worker`).
+    own_write: Mutex<OwnWrites>,
+    /// The last selection read failed for want of a permission (see `selection_denied`).
+    selection_denied: AtomicBool,
     notifier: Mutex<Notifier>,
     /// Per-app rules; they outlive a stopped service, as the config does.
     rules: Mutex<AppRules>,
     on_rule_change: Mutex<Option<OnRuleChange>>,
+    /// Per-app copy-on-select rules, kept like `rules`.
+    select_rules: Mutex<SelectAppRules>,
+    select_switches: Mutex<SelectSwitches>,
+    on_select_rule_change: Mutex<Option<OnSelectRuleChange>>,
     pending: Mutex<Option<Pending>>,
     /// Apart from `pending`, so neither undo ends the other.
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
+    /// The time `press_time` answers while a test holds it.
+    #[cfg(test)]
+    held_time: Mutex<Option<Instant>>,
+}
+
+/// What the watcher leaves alone, as Toolcrab caused it.
+#[derive(Debug, Default)]
+struct OwnWrites {
+    last: Option<OwnWrite>,
+    /// Until when the copy of an app's pressed Copy is awaited: every change before then is
+    /// the copier's to judge (`select_worker`).
+    press_until: Option<Instant>,
+}
+
+/// A pasteboard write of Toolcrab's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OwnWrite {
+    /// The change count right after it.
+    count: i64,
+    /// Its writer recorded it (a selection copy), so the watcher must not.
+    recorded: bool,
 }
 
 /// The kind of the "Copied" notice on the closed island.
@@ -325,12 +363,55 @@ impl Shared {
     pub fn own_write<R>(&self, pasteboard: &dyn Pasteboard, write: impl FnOnce() -> R) -> R {
         let mut own = lock(&self.own_write);
         let result = write();
-        *own = Some(pasteboard.change_count());
+        own.last = Some(OwnWrite {
+            count: pasteboard.change_count(),
+            recorded: false,
+        });
         result
     }
 
-    fn is_own_write(&self, count: i64) -> bool {
-        *lock(&self.own_write) == Some(count)
+    /// Whether Toolcrab made the pasteboard change `count`: `None` it did not, `Some(true)` it
+    /// is in the history already (or kept out of it) and the watcher leaves it alone.
+    fn own_write_at(&self, count: i64) -> Option<bool> {
+        lock(&self.own_write)
+            .last
+            .filter(|own| own.count == count)
+            .map(|own| own.recorded)
+    }
+
+    /// The time an app's pressed Copy is awaited by: now, or what a test set (`hold_time`).
+    fn press_time(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(held) = *lock(&self.held_time) {
+            return held;
+        }
+        Instant::now()
+    }
+
+    /// Makes `press_time` answer `at` until a later call (`None`: the real time again).
+    #[cfg(test)]
+    fn hold_time(&self, at: Option<Instant>) {
+        *lock(&self.held_time) = at;
+    }
+
+    /// Whether a change seen `now` is left to the copier, which awaits a pressed Copy.
+    fn press_awaited(&self, now: Instant) -> bool {
+        lock(&self.own_write)
+            .press_until
+            .is_some_and(|until| now < until)
+    }
+
+    /// The last selection read failed for want of a permission (macOS: Accessibility); false
+    /// again after a read that works and while copy on select is off.
+    pub fn selection_denied(&self) -> bool {
+        self.selection_denied.load(Ordering::SeqCst)
+    }
+
+    /// Notifies the history listeners when it changes, so the permission warning follows.
+    fn set_selection_denied(&self, denied: bool) {
+        if self.selection_denied.swap(denied, Ordering::SeqCst) != denied {
+            self.notify();
+        }
     }
 
     /// Sets the callback for history changes, replacing an earlier one.
@@ -378,6 +459,50 @@ impl Shared {
     /// Sets the callback for rule changes, replacing an earlier one.
     pub fn set_on_rule_change(&self, on_rule_change: OnRuleChange) {
         *lock(&self.on_rule_change) = Some(on_rule_change);
+    }
+
+    /// `[clipboard] copy_on_select`, `select_read_only` and `select_fields`.
+    pub fn set_select_switches(&self, switches: SelectSwitches) {
+        *lock(&self.select_switches) = switches;
+    }
+
+    /// The copy-on-select switches applied now.
+    pub fn select_switches(&self) -> SelectSwitches {
+        *lock(&self.select_switches)
+    }
+
+    /// A copy of the per-app copy-on-select rules.
+    pub fn select_rules(&self) -> SelectAppRules {
+        lock(&self.select_rules).clone()
+    }
+
+    /// Replaces every copy-on-select rule (read from the config) without reporting a change.
+    pub fn set_select_rules(&self, rules: SelectAppRules) {
+        *lock(&self.select_rules) = rules;
+    }
+
+    /// Sets or removes (`None`) one app's copy-on-select rule. Reports the change when it is
+    /// one.
+    pub fn set_select_rule(&self, app: &AppId, rule: Option<SelectAppRule>) {
+        let before = {
+            let mut rules = lock(&self.select_rules);
+            match rule {
+                Some(rule) => rules.insert(app.clone(), rule),
+                None => rules.remove(app),
+            }
+        };
+        if before == rule {
+            return;
+        }
+        let on_change = lock(&self.on_select_rule_change).clone();
+        if let Some(on_change) = on_change {
+            on_change(app, rule);
+        }
+    }
+
+    /// Sets the callback for copy-on-select rule changes, replacing an earlier one.
+    pub fn set_on_select_rule_change(&self, on_change: OnSelectRuleChange) {
+        *lock(&self.on_select_rule_change) = Some(on_change);
     }
 
     fn store(&self) -> Result<Store> {
@@ -709,6 +834,7 @@ impl ClipboardService {
         let store = Store::new(dir.clone());
         *lock(&shared.dir) = Some(dir.clone());
         shared.save_enabled.store(false, Ordering::SeqCst);
+        shared.live.store(false, Ordering::SeqCst);
         let worker = Worker {
             pasteboard,
             store: store.clone(),
@@ -762,6 +888,11 @@ impl ClipboardService {
     /// Sets or removes one app's rule (see `Shared::set_app_rule`).
     pub fn set_app_rule(&self, app: &AppId, rule: Option<AppRule>) {
         self.shared.set_app_rule(app, rule);
+    }
+
+    /// Sets or removes one app's copy-on-select rule (see `Shared::set_select_rule`).
+    pub fn set_select_rule(&self, app: &AppId, rule: Option<SelectAppRule>) {
+        self.shared.set_select_rule(app, rule);
     }
 
     /// Pins or unpins an entry and saves. False when there is no entry with `id`.
@@ -850,6 +981,11 @@ impl ClipboardService {
 
 impl Drop for ClipboardService {
     fn drop(&mut self) {
+        // A selection copy holds `own_write` across its write: it wrote already or never will.
+        {
+            let _own = lock(&self.shared.own_write);
+            self.shared.live.store(false, Ordering::SeqCst);
+        }
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -903,6 +1039,7 @@ impl Worker {
                 }
             };
             self.shared.save_enabled.store(can_save, Ordering::SeqCst);
+            self.shared.live.store(true, Ordering::SeqCst);
         }
         self.shared.notify();
         self.sweep();
@@ -925,8 +1062,15 @@ impl Worker {
             if count == last_count {
                 continue;
             }
+            // Seen again once the copier is done, as its own write or as the user's copy.
+            if self.shared.press_awaited(self.shared.press_time()) {
+                continue;
+            }
             last_count = count;
-            let own = self.shared.is_own_write(count);
+            let own = match self.shared.own_write_at(count) {
+                Some(true) => continue,
+                own => own.is_some(),
+            };
             match self.record(own, count, [front, previous_front]) {
                 Ok(Some((kind, new_secret, repeat))) => {
                     self.shared.notify();
@@ -1028,6 +1172,7 @@ impl Worker {
             source_app,
             rich: None,
             secret: likely.then_some(SecretMark::Likely),
+            origin: None,
         };
         let mut history = lock(&self.shared.history);
         if holds && !history.is_kept(&kind) {
@@ -1125,10 +1270,14 @@ fn store_rich(store: &Store, kind: &EntryKind, rich: &RichText) -> Option<RichFi
 
 /// Whether a text or link copy looks like a password, token or key.
 fn is_likely_secret(kind: &EntryKind) -> bool {
-    let text = match kind {
-        EntryKind::Text { text } | EntryKind::Link { url: text } => text,
-        _ => return false,
-    };
+    match kind {
+        EntryKind::Text { text } | EntryKind::Link { url: text } => looks_secret(text),
+        _ => false,
+    }
+}
+
+/// Whether `text` looks like a password, token or key.
+fn looks_secret(text: &str) -> bool {
     toolcrab_secret::classify(text) != toolcrab_secret::Verdict::No
 }
 
@@ -3099,6 +3248,36 @@ mod tests {
         wait_for(&service, |e| texts(e)[0] == "other");
         settle();
         assert_eq!(texts_of(&notices), Vec::<String>::new(), "our own write");
+    }
+
+    #[test]
+    fn a_pasted_dictations_writes_leave_no_notice_entry_or_held_password() {
+        for mode in PasswordMode::ALL {
+            let dir = test_dir("svc-dictation-paste");
+            let pasteboard = FakePasteboard::new();
+            let (shared, notices) = noticed(super::tests::mode(mode));
+            let service = start_with(&pasteboard, &dir, &shared);
+            // The concealed text, the concealed put-back or the clearing, in turn.
+            for read in [
+                PasteboardRead::Concealed,
+                PasteboardRead::Concealed,
+                PasteboardRead::Empty,
+            ] {
+                pasteboard.copy(read);
+                assert!(pasteboard.wait_read(), "{mode:?}");
+            }
+            settle();
+            assert_eq!(service.entries(), [], "{mode:?}");
+            assert_eq!(texts_of(&notices), Vec::<String>::new(), "{mode:?}");
+            assert_eq!(shared.held_password(), None, "{mode:?}");
+            copy_from(&service, &pasteboard, "after", None);
+            settle();
+            assert_eq!(
+                texts_of(&notices),
+                ["Copied"],
+                "{mode:?}: a real copy still tells"
+            );
+        }
     }
 
     #[test]

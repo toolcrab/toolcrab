@@ -23,6 +23,9 @@ pub const EVENTS: [(&str, &str); 14] = [
     ("Tink", "bell"),
 ];
 
+/// The programs `play_command` plays with, preferred first.
+pub const PLAYERS: [&str; 3] = ["canberra-gtk-play", "pw-play", "paplay"];
+
 /// The theme every sound theme falls back to, the one whose files are looked for.
 const THEME: &str = "freedesktop";
 
@@ -58,12 +61,13 @@ pub fn play_command(
     find: impl Fn(&str) -> Option<PathBuf>,
     file: impl FnOnce() -> Option<PathBuf>,
 ) -> Option<Command> {
-    let mut command = if let Some(canberra) = find("canberra-gtk-play") {
+    let [canberra, pipewire, pulse] = PLAYERS;
+    let mut command = if let Some(canberra) = find(canberra) {
         let mut command = Command::new(canberra);
         command.arg("-i").arg(id);
         command
     } else {
-        let player = find("pw-play").or_else(|| find("paplay"))?;
+        let player = find(pipewire).or_else(|| find(pulse))?;
         let mut command = Command::new(player);
         command.arg(file()?);
         command
@@ -73,6 +77,20 @@ pub fn play_command(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     Some(command)
+}
+
+/// Whether system sounds can play: `find` (as for `play_command`) finds one of `PLAYERS`.
+pub fn support(find: impl Fn(&str) -> Option<PathBuf>) -> crate::Support {
+    if PLAYERS.iter().any(|player| find(player).is_some()) {
+        crate::Support::Available
+    } else {
+        crate::Support::Absent
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn system_sound_support() -> crate::Support {
+    support(|program| super::programs::find(&[program]))
 }
 
 #[cfg(target_os = "linux")]
@@ -190,6 +208,28 @@ mod tests {
         );
         let pa = play_command("bell", programs(&["paplay"]), file).unwrap();
         assert_eq!(argv(&pa)[0], "/usr/bin/paplay");
+    }
+
+    #[test]
+    fn sounds_are_offered_only_with_a_player() {
+        assert_eq!(support(programs(&[])), crate::Support::Absent);
+        assert_eq!(
+            support(programs(&["aplay", "mpv"])),
+            crate::Support::Absent,
+            "other players are not used"
+        );
+        for player in PLAYERS {
+            assert_eq!(
+                support(programs(&[player])),
+                crate::Support::Available,
+                "{player}"
+            );
+        }
+        assert_eq!(
+            support(programs(&["pw-play", "paplay"])),
+            crate::Support::Available
+        );
+        assert_eq!(support(programs(&PLAYERS)), crate::Support::Available);
     }
 
     #[test]

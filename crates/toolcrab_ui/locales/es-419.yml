@@ -161,6 +161,12 @@ settings:
         label: "Actividades"
       activities_in:
         label: "Mostrar actividades en curso en"
+      tray_attention:
+        label:
+          macos: "Mostrar un aviso junto al ícono de la barra de menús"
+          others: "Mostrar un aviso junto al ícono de la %{tray}"
+      pulse_for_attention:
+        label: "Pulsar para avisar"
       strip_thickness:
         label: "Grosor de la franja"
       quick:
@@ -178,6 +184,14 @@ settings:
         label: "Modo privado"
       apps:
         label: "Reglas por app"
+      copy_on_select:
+        label: "Copiar al seleccionar"
+      select_read_only:
+        label: "Texto no editable"
+      select_fields:
+        label: "Texto en campos de texto"
+      select_apps:
+        label: "Copiar al seleccionar por app"
     audio:
       sort:
         label: "Primero las apps que reproducen"
@@ -248,6 +262,10 @@ settings:
         label: "Mostrar el texto antes de enviar"
       saved_note_seconds:
         label: "Mostrar que Escape guardó la grabación"
+      pause_reminder_minutes:
+        label: "Recordar que la grabación está en pausa"
+      pause_sound:
+        label: "Sonido al hablar en pausa"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -388,6 +406,16 @@ settings:
       others: "Para pegar, Toolcrab presiona %{cmd}V por ti en la app activa. El sistema lo pregunta una vez: activa la interacción remota y comparte. Después de cada pegado, aparece unos segundos un indicador de uso compartido en la parte superior de la pantalla."
     accessibility_why_caret: "Mostrar el panel junto al cursor requiere Accesibilidad, para que Toolcrab pueda saber dónde está el cursor en la app activa."
     accessibility_why_both: "Pegar y mostrar el panel junto al cursor requieren Accesibilidad, para que Toolcrab pueda pegar por ti y saber dónde está el cursor en la app activa."
+    accessibility_why_select: "Copiar al seleccionar requiere Accesibilidad, para que Toolcrab pueda leer el texto seleccionado."
+    copy_on_select_description:
+      macos: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras esto esté activado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
+      others: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen."
+    select_read_only_description: "Páginas web, documentos, chats: en todas las apps."
+    select_fields_description:
+      macos: "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes."
+      others: "Cualquier selección, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes (al principio, las terminales), porque este sistema no distingue los campos de texto del resto del texto."
+    select_apps_description: "En todas partes: se copia cada selección en la app, también en campos de texto. Desactivado: ninguna. Si un terminal no copia nada, activa su propia copia al seleccionar; en tmux, agrega set -g set-clipboard on."
+    select_remove: "Usar los interruptores de arriba en %{app}"
     allow_accessibility:
       macos: "Permitir en Configuración del Sistema…"
       others: "Permitir…"
@@ -446,9 +474,11 @@ settings:
     notify_copy_description: "Muestra “Copiado” y el tipo (Texto, Imagen, archivos) cuando otra app copia algo, nunca el contenido."
     notify_volume_description: "Muestra el volumen del sistema cuando cambia o se silencia. El indicador de volumen de %{os} sigue apareciendo."
     show_activities_description: "Íconos pequeños que permanecen mientras algo está en curso, como Mantener activa."
+    pulse_for_attention_description: "Una marca en la isla cerrada pulsa cuando algo te necesita, como un dictado en pausa que oye voz. Desactivado: solo toma su color."
     activities_in_description:
       macos: "Dónde se muestran un temporizador en marcha y Mantener activa. En la isla pueden tapar los menús de una app y los íconos de la barra de menús. Los avisos breves siempre se muestran en la isla."
       others: "Dónde se muestran un temporizador en marcha y Mantener activa. En la isla pueden tapar los menús de una app y los íconos de la %{tray}. Los avisos breves siempre se muestran en la isla."
+    tray_attention_description: "Un signo de información, advertencia o error junto al ícono mientras algo requiere tu atención."
     activities_in:
       tray:
         macos: "Ícono en la barra de menús"
@@ -551,7 +581,7 @@ settings:
     review_hotkey_paste: "Pegar"
     review_hotkey_paste_and_send: "Pegar y enviar"
     review_hotkey_new_dictation: "Iniciar un dictado nuevo"
-    copy_description: "Un dictado terminado pone su texto en el portapapeles."
+    copy_description: "Un dictado terminado va al portapapeles. Cuando se pega automáticamente, el portapapeles recupera lo que tenía antes."
     auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
     panel_place_description: "Dónde se abre el panel de grabación. Si la app no indica dónde está su cursor de texto, se abre abajo en el centro."
     live_draft_description: "Muestra un borrador de tus palabras mientras hablas. Se desactiva solo en equipos lentos."
@@ -600,6 +630,10 @@ settings:
     action_lang_hint: "{LANG} representa el idioma en que dictas."
     action_reset: "Restaurar el original"
     action_add: "Agregar acción"
+    pause_reminder_description: "Mientras una grabación está en pausa, un aviso lo recuerda después de este tiempo y luego con el mismo intervalo. El micrófono sigue encendido durante la pausa."
+    pause_reminder_off: "Desactivado"
+    pause_reminder_minutes: "%{minutes} min"
+    pause_sound_description: "Un sonido breve cuando hablas mientras la grabación está en pausa, como máximo una vez cada 30 segundos."
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
@@ -611,8 +645,8 @@ settings:
   homebrew:
     check_description: "Ejecuta `brew outdated` en segundo plano (solo lectura, sin `brew update`). La lista también se lee al abrirla y con el botón de actualizar."
     attention_description:
-      macos: "El ícono de advertencia en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
-      others: "El ícono de advertencia en la parte superior del panel de la %{tray} las cuenta. Una comprobación fallida se muestra ahí de todos modos."
+      macos: "El indicador de atención en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
+      others: "El indicador de atención en la parte superior del panel de la %{tray} las cuenta. Una comprobación fallida se muestra ahí de todos modos."
     check_off: "Desactivado"
     check_hourly: "Cada hora"
     check_every:
@@ -947,6 +981,12 @@ popover:
     open_in_window: "Abrir en ventana"
 
 attention:
+  action:
+    open: "Abrir"
+    open_homebrew: "Abrir Homebrew"
+    resume: "Reanudar"
+    dismiss: "Descartar"
+    try_again: "Reintentar"
   microphone:
     missing: "El acceso al micrófono está desactivado (dictado)"
   launch_at_login:
@@ -978,12 +1018,33 @@ attention:
         many: "%{agent} eliminó %{count} entradas del portapapeles: puedes recuperarlas"
         other: "%{agent} eliminó %{count} entradas del portapapeles: puedes recuperarlas"
   dictation:
+    paused: "El dictado está en pausa"
     model_missing: "Dictado: descarga el modelo de voz"
     model_failed: "Dictado: falló la descarga del modelo"
     language_hint: "Dictado: %{language} no está entre tus idiomas"
+    failed:
+      one: "%{count} dictado no se transcribió"
+      many: "%{count} dictados no se transcribieron"
+      other: "%{count} dictados no se transcribieron"
+    failed_model:
+      one: "%{count} dictado no se transcribió: no se cargó el modelo de voz"
+      many: "%{count} dictados no se transcribieron: no se cargó el modelo de voz"
+      other: "%{count} dictados no se transcribieron: no se cargó el modelo de voz"
+    failed_audio:
+      one: "%{count} dictado no se transcribió: no se pudo leer la grabación"
+      many: "%{count} dictados no se transcribieron: no se pudo leer la grabación"
+      other: "%{count} dictados no se transcribieron: no se pudo leer la grabación"
+    failed_decoder:
+      one: "%{count} dictado no se transcribió: falló el reconocimiento de voz"
+      many: "%{count} dictados no se transcribieron: falló el reconocimiento de voz"
+      other: "%{count} dictados no se transcribieron: falló el reconocimiento de voz"
+    copy_failed:
+      one: "%{count} dictado no se pudo copiar ni pegar"
+      many: "%{count} dictados no se pudieron copiar ni pegar"
+      other: "%{count} dictados no se pudieron copiar ni pegar"
   accessibility:
     missing:
-      macos: "Falta el permiso de Accesibilidad (pegar y teclas multimedia)"
+      macos: "Falta el permiso de Accesibilidad"
       others: "Toolcrab no puede presionar %{cmd}V para pegar"
   crash:
     found: "Toolcrab tuvo un error: consulta el informe en “Acerca de”"
@@ -1176,6 +1237,7 @@ clipboard:
       many: "%{count} archivos"
       other: "%{count} archivos"
   entry:
+    selection: "Copiado al seleccionar"
     click_copy: "Clic para copiar (↩)"
     click_paste: "Clic para pegar (↩)"
     copy_plain: "Copiar sin formato (%{shift}↩)"
@@ -1228,6 +1290,9 @@ clipboard:
     rule_never: "Nunca guardar"
     rule_passwords: "Eliminar contraseñas"
     empty_rules: "Toolcrab guarda lo copiado en todas las apps."
+    select_everywhere: "En todas partes"
+    select_off: "Desactivado"
+    select_empty: "Todas las apps siguen los interruptores de arriba."
     no_apps: "No hay otras apps abiertas"
     mode_skip: "No guardarla"
     mode_skip_description: "Una copia que parece una contraseña o un token no se conserva. Durante 10 segundos, la barra sobre el historial permite conservarla; una copia conservada es una entrada normal que los agentes pueden leer."
@@ -1415,6 +1480,9 @@ dictation:
     not_pasted_access: "No se pegó: pegar aún no está permitido"
     not_pasted_app: "No se pegó: hay otra app al frente"
     not_pasted_gone: "No se pegó: la app ya no está abierta"
+    still_paused: "El dictado sigue en pausa"
+  island:
+    paused: "En pausa"
   panel:
     stop: "Detener"
     cancel: "Cancelar"
@@ -1471,6 +1539,9 @@ dictation:
     dont_send_tooltip: "Detener la cuenta regresiva y dejar el texto aquí para editarlo"
     send_now: "Enviar ahora"
     send_now_tooltip: "Pegar el texto y enviarlo ahora"
+    pause_tooltip: "Pausar la grabación; el micrófono sigue encendido"
+    resume_tooltip: "Reanudar la grabación en el mismo dictado"
+    paused: "En pausa · %{time}"
   language_hint:
     only: "Parece %{language}. El dictado está configurado solo en %{chosen}."
     several: "Parece %{language}. %{language} no está entre tus idiomas de dictado."

@@ -7,14 +7,13 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use gpui::prelude::*;
-use gpui::{AnyView, App, Context, SharedString, Window, div, px};
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
+use gpui::{AnyView, App, Context, Window, div, px};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 use toolcrab_platform::MachineFacts;
 use toolcrab_ui::layout::Span;
 use toolcrab_ui::{ShowSection, t, tn, tokens};
 
-use crate::attention::{self, Severity};
+use crate::attention;
 use crate::widgets::{self, Place, Widget};
 
 /// Its id in the main window's tool list; no feature has it.
@@ -187,28 +186,20 @@ impl HomeView {
 
     /// The attention items, each a button to what it leads to; nothing without items.
     fn render_attention(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let current = attention::current(cx);
+        let current = attention::shown(cx);
         if current.count() == 0 {
             return None;
         }
-        let theme = cx.theme();
         let rows = current.items().iter().enumerate().map(|(index, item)| {
-            let target = item.target;
-            let (icon, color) = match item.severity {
-                Severity::Warning => (IconName::TriangleAlert, theme.warning),
-                Severity::Error => (IconName::CircleAlert, theme.danger),
-            };
-            Button::new(SharedString::from(format!("home-attention-{index}")))
-                .icon(icon)
-                .label(item.text.clone())
-                .ghost()
-                .small()
-                .text_color(color)
-                .tab_stop(true)
+            let item_clicked = item.clone();
+            let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, _, cx| {
+                let item = item_clicked.clone();
                 // Deferred: opening a tool updates this window, which is busy with the click.
-                .on_click(move |_, _, cx| cx.defer(move |cx| attention::run(target, cx)))
+                cx.defer(move |cx| attention::choose(item, choice, cx));
+            });
+            toolcrab_ui::attention::row("home-attention", index, item, on, cx)
         });
-        Some(v_flex().items_start().gap_1().children(rows))
+        Some(v_flex().w_full().gap_1().children(rows))
     }
 }
 

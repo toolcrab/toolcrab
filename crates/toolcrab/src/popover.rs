@@ -251,7 +251,7 @@ fn open(
     let heights: Vec<(f32, f32)> = ids.iter().map(|id| first_section_height(id, cx)).collect();
     let quick_ids = quick::shown(quick::Place::Popover, cx);
     let strip = quick_strip_height(&quick::shapes(&quick_ids, cx), CONTENT_WIDTH);
-    let attention = crate::attention::header_height(crate::attention::current(cx).count());
+    let attention = crate::attention::header_height(crate::attention::shown(cx).count());
     // Fixed while open: resizing an open window drew one frame of the old picture scaled to
     // the new size (the resize came after that frame's layout), so the height is set here only.
     let height = sections_popover_height(
@@ -604,14 +604,14 @@ impl Render for Popover {
             })
         });
         let tabs = (self.sections.len() > 1).then(|| self.render_tabs(cx));
-        let attention = crate::attention::current(cx);
+        let attention = crate::attention::shown(cx);
         // Only while there are items, so the popover is as tall as before otherwise.
         let attention_row = (attention.count() > 0).then(|| {
             h_flex()
                 .h(px(crate::attention::ROW_HEIGHT))
                 .flex_none()
                 .justify_end()
-                .child(crate::attention::button(
+                .children(crate::attention::button(
                     "popover-attention",
                     &attention,
                     (crate::attention::ROW_HEIGHT, None),

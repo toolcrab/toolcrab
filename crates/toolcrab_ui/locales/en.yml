@@ -163,6 +163,12 @@ settings:
         label: "Activities"
       activities_in:
         label: "Show running activities in"
+      tray_attention:
+        label:
+          macos: "Show an attention sign beside the menu bar icon"
+          others: "Show an attention sign beside the %{tray} icon"
+      pulse_for_attention:
+        label: "Pulse for attention"
       strip_thickness:
         label: "Strip thickness"
       quick:
@@ -180,6 +186,14 @@ settings:
         label: "Privacy mode"
       apps:
         label: "App rules"
+      copy_on_select:
+        label: "Copy on select"
+      select_read_only:
+        label: "Text that cannot be edited"
+      select_fields:
+        label: "Text in text fields"
+      select_apps:
+        label: "Copy on select per app"
     audio:
       sort:
         label: "Playing apps first"
@@ -250,6 +264,10 @@ settings:
         label: "Show the text before sending"
       saved_note_seconds:
         label: "Show that Escape kept the recording"
+      pause_reminder_minutes:
+        label: "Remind that the recording is paused"
+      pause_sound:
+        label: "Sound when speaking while paused"
     timer:
       sound:
         label: "Sound at the end"
@@ -390,6 +408,16 @@ settings:
       others: "To paste, Toolcrab presses %{cmd}V for you in the active app. The system asks once: Remote Desktop → turn on Allow Remote Interaction → Share. After each paste, a sharing indicator shows at the top of the screen for a few seconds."
     accessibility_why_caret: "Showing the panel at the caret needs Accessibility, so Toolcrab may read where the caret is in the active app."
     accessibility_why_both: "Pasting and showing the panel at the caret need Accessibility, so Toolcrab may paste for you and read where the caret is in the active app."
+    accessibility_why_select: "Copy on select needs Accessibility, so Toolcrab may read the text you select."
+    copy_on_select_description:
+      macos: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while this is on; window-arranging tools may move those windows less smoothly."
+      others: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read."
+    select_read_only_description: "Web pages, documents, chats — in every app."
+    select_fields_description:
+      macos: "Text fields and editors, in every app. Off: only in the apps below set to Everywhere."
+      others: "Every selection, in every app. Off: only in the apps below set to Everywhere (at first, the terminals), as this system cannot tell text fields from other text."
+    select_apps_description: "Everywhere: every selection in the app is copied, in text fields too. Off: none. A terminal that copies nothing needs its own copy on select turned on; in tmux, add set -g set-clipboard on."
+    select_remove: "Use the switches above in %{app}"
     allow_accessibility:
       macos: Allow in System Settings…
       others: "Allow…"
@@ -447,9 +475,11 @@ settings:
     notify_copy_description: Shows "Copied" and the kind (Text, Image, files) when another app copies, never the content.
     notify_volume_description: "Shows the system volume when it or the mute changes. The %{os} volume display still shows."
     show_activities_description: Small icons that stay while something runs, like keep awake.
+    pulse_for_attention_description: "A mark on the closed island pulses when something needs you, like a paused dictation that hears speech. Off: it only takes its colour."
     activities_in_description:
       macos: Where a running timer and keep awake show. In the island they can cover an app's menus and menu bar icons. Short notices always show in the island.
       others: "Where a running timer and keep awake show. In the island they can cover an app's menus and %{tray} icons. Short notices always show in the island."
+    tray_attention_description: "An info, warning or error sign beside the icon while something needs your attention."
     activities_in:
       tray:
         macos: Menu bar icon
@@ -553,7 +583,7 @@ settings:
     review_hotkey_paste: "Paste"
     review_hotkey_paste_and_send: "Paste and send"
     review_hotkey_new_dictation: "Start a new dictation"
-    copy_description: "A finished dictation puts its text on the clipboard."
+    copy_description: "A finished dictation goes to the clipboard. When it is pasted automatically, the clipboard gets back what it held before."
     auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
     panel_place_description: "Where the recording panel opens. Where the app does not say where its text caret is, it opens at the bottom centre."
     live_draft_description: "Shows a draft of your words as you speak. Turned off by itself on slow hardware."
@@ -602,6 +632,10 @@ settings:
     action_lang_hint: "{LANG} stands for the language you dictate in."
     action_reset: "Restore the original"
     action_add: "Add action"
+    pause_reminder_description: "While a recording is paused, a notice says so after this long and again at the same interval. The microphone stays on while paused."
+    pause_reminder_off: "Off"
+    pause_reminder_minutes: "%{minutes} min"
+    pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
@@ -613,8 +647,8 @@ settings:
   homebrew:
     check_description: Runs `brew outdated` in the background (read only, no `brew update`). The list is also read when you open it and with Refresh.
     attention_description:
-      macos: The warning icon at the top of the menu-bar panel counts them. A failed check shows there either way.
-      others: "The warning icon at the top of the %{tray} panel counts them. A failed check shows there either way."
+      macos: The attention indicator at the top of the menu-bar panel counts them. A failed check shows there either way.
+      others: "The attention indicator at the top of the %{tray} panel counts them. A failed check shows there either way."
     check_off: "Off"
     check_hourly: Every hour
     # Above one hour; the count is the number of hours.
@@ -947,6 +981,12 @@ popover:
     open_in_window: Open in window
 
 attention:
+  action:
+    open: "Open"
+    open_homebrew: "Open Homebrew"
+    resume: "Resume"
+    dismiss: "Dismiss"
+    try_again: "Try again"
   microphone:
     missing: "Microphone access is off (dictation)"
   launch_at_login:
@@ -973,12 +1013,28 @@ attention:
         one: "%{agent} deleted %{count} clipboard entry — you can bring it back"
         other: "%{agent} deleted %{count} clipboard entries — you can bring them back"
   dictation:
+    paused: "Dictation is paused"
     model_missing: "Dictation: download the speech model"
     model_failed: "Dictation: the model download failed"
     language_hint: "Dictation: %{language} is not among your languages"
+    failed:
+      one: "%{count} dictation was not decoded"
+      other: "%{count} dictations were not decoded"
+    failed_model:
+      one: "%{count} dictation was not decoded: the speech model did not load"
+      other: "%{count} dictations were not decoded: the speech model did not load"
+    failed_audio:
+      one: "%{count} dictation was not decoded: the recording could not be read"
+      other: "%{count} dictations were not decoded: the recording could not be read"
+    failed_decoder:
+      one: "%{count} dictation was not decoded: the speech decoder failed"
+      other: "%{count} dictations were not decoded: the speech decoder failed"
+    copy_failed:
+      one: "%{count} dictation could not be copied or pasted"
+      other: "%{count} dictations could not be copied or pasted"
   accessibility:
     missing:
-      macos: Accessibility permission is missing (paste and media keys)
+      macos: Accessibility permission is missing
       others: "Toolcrab may not press %{cmd}V to paste"
   crash:
     found: "Toolcrab hit an error — see the report on the About page"
@@ -1168,6 +1224,7 @@ clipboard:
       one: "%{count} file"
       other: "%{count} files"
   entry:
+    selection: "Copied on select"
     click_copy: Click to copy (↩)
     click_paste: Click to paste (↩)
     copy_plain: "Copy without formatting (%{shift}↩)"
@@ -1217,6 +1274,9 @@ clipboard:
     rule_never: Never save
     rule_passwords: Delete passwords
     empty_rules: Toolcrab saves copies from every app.
+    select_everywhere: "Everywhere"
+    select_off: "Off"
+    select_empty: "Every app follows the switches above."
     no_apps: No other apps are running
     mode_skip: "Don't save it"
     mode_skip_description: >-
@@ -1406,6 +1466,9 @@ dictation:
     not_pasted_access: "Not pasted: pasting is not allowed yet"
     not_pasted_app: "Not pasted: another app is in front"
     not_pasted_gone: "Not pasted: the app is no longer open"
+    still_paused: "Dictation is still paused"
+  island:
+    paused: "Paused"
   panel:
     stop: "Stop"
     cancel: "Cancel"
@@ -1462,6 +1525,9 @@ dictation:
     dont_send_tooltip: "Stop the countdown and keep the text here to edit"
     send_now: "Send now"
     send_now_tooltip: "Paste the text and send it now"
+    pause_tooltip: "Pause recording; the microphone stays on"
+    resume_tooltip: "Resume recording into the same dictation"
+    paused: "Paused · %{time}"
   language_hint:
     only: "Sounds like %{language}. Dictation is set to %{chosen} only."
     several: "Sounds like %{language}. %{language} is not among your dictation languages."

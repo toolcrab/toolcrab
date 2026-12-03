@@ -53,6 +53,7 @@ mod tests {
             source_app: Some("com.apple.Notes".into()),
             rich: None,
             secret: None,
+            origin: None,
         }
     }
 

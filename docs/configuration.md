@@ -111,6 +111,8 @@ widgets = ["cpu", "memory", "media", "timer"]
 wide_widgets = ["media"]
 activities_in = "tray"         # where a running timer and keep awake show: "tray" (the tray /
                                # menu bar icon) or "island" (beside the notch)
+tray_attention = false         # true: an info, warning or error sign beside the tray icon
+                               # while something needs attention
 
 [window]
 home_widgets = ["cpu", "gpu", "memory", "media"]   # absent: cpu, gpu, memory; [] for none

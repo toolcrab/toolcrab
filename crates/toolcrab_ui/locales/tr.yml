@@ -155,6 +155,12 @@ settings:
         label: "Etkinlikler"
       activities_in:
         label: "Çalışan etkinlikleri şurada göster"
+      tray_attention:
+        label:
+          macos: "Menü çubuğu simgesinin yanında dikkat işareti göster"
+          others: "%{tray} simgesinin yanında dikkat işareti göster"
+      pulse_for_attention:
+        label: "Dikkat için titreş"
       strip_thickness:
         label: "Şerit kalınlığı"
       quick:
@@ -172,6 +178,14 @@ settings:
         label: "Gizlilik modu"
       apps:
         label: "Uygulama kuralları"
+      copy_on_select:
+        label: "Seçince kopyala"
+      select_read_only:
+        label: "Düzenlenemeyen metin"
+      select_fields:
+        label: "Metin alanlarındaki metin"
+      select_apps:
+        label: "Uygulamaya göre seçince kopyala"
     audio:
       sort:
         label: "Önce çalan uygulamalar"
@@ -242,6 +256,10 @@ settings:
         label: "Göndermeden önce metni göster"
       saved_note_seconds:
         label: "Escape'in kaydı tuttuğunu göster"
+      pause_reminder_minutes:
+        label: "Kaydın duraklatıldığını hatırlat"
+      pause_sound:
+        label: "Duraklatılmışken konuşunca ses çal"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -382,6 +400,16 @@ settings:
       others: "Yapıştırmak için Toolcrab etkin uygulamada sizin için %{cmd}V tuşlarına basar. Sistem bir kez sorar: uzaktan etkileşimi açın ve paylaşın. Her yapıştırmadan sonra ekranın üstünde birkaç saniye bir paylaşım göstergesi görünür."
     accessibility_why_caret: "Paneli imlecin yanında göstermek için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada imlecin nerede olduğunu okuyabilir."
     accessibility_why_both: "Yapıştırma ve paneli imlecin yanında gösterme için Erişilebilirlik gerekir; böylece Toolcrab sizin için yapıştırabilir ve etkin uygulamada imlecin nerede olduğunu okuyabilir."
+    accessibility_why_select: "Seçince kopyalama için Erişilebilirlik gerekir; böylece Toolcrab seçilen metni okuyabilir."
+    copy_on_select_description:
+      macos: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) bu açıkken Toolcrab tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
+      others: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz."
+    select_read_only_description: "Web sayfaları, belgeler, sohbetler — her uygulamada."
+    select_fields_description:
+      macos: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
+      others: "Her seçim, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda (başlangıçta terminaller), çünkü bu sistem metin alanlarını diğer metinlerden ayırt edemiyor."
+    select_apps_description: "Her yerde: uygulamadaki her seçim kopyalanır, metin alanlarında da. Kapalı: hiçbiri. Hiçbir şey kopyalamayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."
+    select_remove: "%{app} içinde yukarıdaki anahtarları kullan"
     allow_accessibility:
       macos: "Sistem Ayarları'nda izin ver…"
       others: "İzin ver…"
@@ -439,9 +467,11 @@ settings:
     notify_copy_description: "Başka bir uygulama kopyaladığında “Kopyalandı” yazısını ve türünü (Metin, Görüntü, dosyalar) gösterir; içeriği asla göstermez."
     notify_volume_description: "Sistem ses düzeyi veya sessiz durumu değiştiğinde ses düzeyini gösterir. %{os} ses göstergesi yine görünür."
     show_activities_description: "Bir şey çalışırken duran küçük simgeler; örneğin uyanık tutma."
+    pulse_for_attention_description: "Bir şey size ihtiyaç duyduğunda kapalı adadaki işaret titreşir; örneğin konuşma duyan duraklatılmış bir dikte. Kapalı: yalnızca rengini alır."
     activities_in_description:
       macos: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve menü çubuğu simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
       others: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve %{tray} simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
+    tray_attention_description: "Bir şey dikkatinizi gerektirdiği sürece simgenin yanında bilgi, uyarı veya hata işareti."
     activities_in:
       tray:
         macos: "Menü çubuğunda simge"
@@ -544,7 +574,7 @@ settings:
     review_hotkey_paste: "Yapıştır"
     review_hotkey_paste_and_send: "Yapıştır ve gönder"
     review_hotkey_new_dictation: "Yeni dikte başlat"
-    copy_description: "Biten bir dikte metnini panoya koyar."
+    copy_description: "Biten bir dikte panoya gider. Otomatik olarak yapıştırıldığında pano önceki içeriğine döner."
     auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
     panel_place_description: "Kayıt panelinin açıldığı yer. Uygulama metin imlecinin yerini bildirmezse panel altta ortada açılır."
     live_draft_description: "Konuşurken sözlerinizin bir taslağını gösterir. Yavaş donanımda kendiliğinden kapanır."
@@ -593,6 +623,10 @@ settings:
     action_lang_hint: "{LANG}, dikte ettiğiniz dil anlamına gelir."
     action_reset: "Orijinali geri yükle"
     action_add: "Eylem ekle"
+    pause_reminder_description: "Bir kayıt duraklatılmışken bu süreden sonra ve ardından aynı aralıkla bir bildirim bunu hatırlatır. Duraklatma sırasında mikrofon açık kalır."
+    pause_reminder_off: "Kapalı"
+    pause_reminder_minutes: "%{minutes} dk"
+    pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
@@ -604,8 +638,8 @@ settings:
   homebrew:
     check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma, `brew update` yok). Liste, açtığınızda ve Yenile ile de okunur."
     attention_description:
-      macos: "Menü çubuğu panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
-      others: "%{tray} panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
+      macos: "Menü çubuğu panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
+      others: "%{tray} panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
     check_off: "Kapalı"
     check_hourly: "Her saat"
     check_every:
@@ -926,6 +960,12 @@ popover:
     open_in_window: "Pencerede aç"
 
 attention:
+  action:
+    open: "Aç"
+    open_homebrew: "Homebrew’i aç"
+    resume: "Sürdür"
+    dismiss: "Gizle"
+    try_again: "Yeniden dene"
   microphone:
     missing: "Mikrofon erişimi kapalı (dikte)"
   launch_at_login:
@@ -952,12 +992,28 @@ attention:
         one: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
         other: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
   dictation:
+    paused: "Dikte duraklatıldı"
     model_missing: "Dikte: konuşma modelini indirin"
     model_failed: "Dikte: model indirilemedi"
     language_hint: "Dikte: %{language} dilleriniz arasında değil"
+    failed:
+      one: "%{count} dikte metne dönüştürülemedi"
+      other: "%{count} dikte metne dönüştürülemedi"
+    failed_model:
+      one: "%{count} dikte metne dönüştürülemedi: konuşma modeli yüklenemedi"
+      other: "%{count} dikte metne dönüştürülemedi: konuşma modeli yüklenemedi"
+    failed_audio:
+      one: "%{count} dikte metne dönüştürülemedi: kayıt okunamadı"
+      other: "%{count} dikte metne dönüştürülemedi: kayıt okunamadı"
+    failed_decoder:
+      one: "%{count} dikte metne dönüştürülemedi: konuşma tanıma hata verdi"
+      other: "%{count} dikte metne dönüştürülemedi: konuşma tanıma hata verdi"
+    copy_failed:
+      one: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
+      other: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
   accessibility:
     missing:
-      macos: "Erişilebilirlik izni eksik (yapıştırma ve medya tuşları)"
+      macos: "Erişilebilirlik izni eksik"
       others: "Toolcrab yapıştırmak için %{cmd}V tuşlarına basamıyor"
   crash:
     found: "Toolcrab bir hatayla karşılaştı — raporu “Hakkında” sayfasında görün"
@@ -1147,6 +1203,7 @@ clipboard:
       one: "%{count} dosya"
       other: "%{count} dosya"
   entry:
+    selection: "Seçince kopyalandı"
     click_copy: "Kopyalamak için tıklayın (↩)"
     click_paste: "Yapıştırmak için tıklayın (↩)"
     copy_plain: "Biçimlendirmeden kopyala (%{shift}↩)"
@@ -1196,6 +1253,9 @@ clipboard:
     rule_never: "Asla kaydetme"
     rule_passwords: "Parolaları sil"
     empty_rules: "Toolcrab her uygulamadan kopyaları kaydeder."
+    select_everywhere: "Her yerde"
+    select_off: "Kapalı"
+    select_empty: "Her uygulama yukarıdaki anahtarlara uyar."
     no_apps: "Çalışan başka uygulama yok"
     mode_skip: "Kaydetme"
     mode_skip_description: "Parolaya veya belirtece benzeyen bir kopya tutulmaz. Geçmişin üstündeki çubuk onu 10 saniye boyunca tutabilir; tutulan kopya normal bir kayıttır ve ajanlar onu okuyabilir."
@@ -1380,6 +1440,9 @@ dictation:
     not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
     not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
+    still_paused: "Dikte hâlâ duraklatılmış durumda"
+  island:
+    paused: "Duraklatıldı"
   panel:
     stop: "Durdur"
     cancel: "İptal"
@@ -1436,6 +1499,9 @@ dictation:
     dont_send_tooltip: "Geri sayımı durdur ve metni düzenlemek için burada tut"
     send_now: "Şimdi gönder"
     send_now_tooltip: "Metni yapıştır ve hemen gönder"
+    pause_tooltip: "Kaydı duraklat; mikrofon açık kalır"
+    resume_tooltip: "Kaydı aynı dikteye sürdür"
+    paused: "Duraklatıldı · %{time}"
   language_hint:
     only: "%{language} gibi görünüyor. Dikte yalnızca %{chosen} için ayarlı."
     several: "%{language} gibi görünüyor. %{language} dikte dilleriniz arasında değil."

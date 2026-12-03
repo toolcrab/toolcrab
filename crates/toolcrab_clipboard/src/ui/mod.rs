@@ -319,7 +319,8 @@ impl ClipboardModel {
         })
     }
 
-    /// Fetches the name and icon of every entry's app and every ruled app not asked for yet.
+    /// Fetches the name and icon of every entry's app and every app of either per-app list
+    /// not asked for yet.
     /// Each fetch redraws the windows, as the settings page does not observe this model.
     pub fn load_looks(&mut self, cx: &mut Context<Self>) {
         let apps: BTreeSet<AppId> = self
@@ -327,6 +328,7 @@ impl ClipboardModel {
             .iter()
             .filter_map(|entry| entry.app().cloned())
             .chain(self.handle.app_rules().into_keys())
+            .chain(self.handle.select_app_rules().into_keys())
             .collect();
         for app in apps {
             if self.looks.contains_key(&app) {
@@ -708,6 +710,19 @@ fn app_badge(
             })
             .into_any_element(),
     )
+}
+
+/// The mark of an entry copied on select; its tooltip says so.
+fn selection_mark(id: SharedString, muted: gpui::Hsla) -> AnyElement {
+    div()
+        .id(id)
+        .flex_none()
+        .child(Icon::from(Lucide::TextCursor).small().text_color(muted))
+        .tooltip(|window, cx| {
+            Tooltip::new(toolcrab_ui::tooltip::text(t!("clipboard.entry.selection")))
+                .build(window, cx)
+        })
+        .into_any_element()
 }
 
 /// Tooltip of an entry's Delete button.
@@ -1442,6 +1457,9 @@ impl ClipboardSection {
             SharedString::from(format!("app-{id}")),
             muted,
         );
+        let selection = row
+            .selection
+            .then(|| selection_mark(SharedString::from(format!("selected-{id}")), muted));
         let actions = self.model.read(cx).actions(entry);
         let never = rule_button(
             &self.model,
@@ -1510,6 +1528,7 @@ impl ClipboardSection {
                     .child(content),
             )
             .children(label)
+            .children(selection)
             .children(badge)
             .child(
                 div()
@@ -1837,6 +1856,7 @@ mod tests {
             source_app: None,
             rich: None,
             secret: None,
+            origin: None,
         };
         assert!(!can_clear(&[]), "nothing copied");
         assert!(
