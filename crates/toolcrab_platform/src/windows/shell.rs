@@ -128,7 +128,9 @@ fn mark_word(mark: Option<TrayMark>) -> usize {
         None => 0,
         Some(TrayMark::Recording) => 1,
         Some(TrayMark::Awake) => 2,
-        Some(TrayMark::Timer(step)) => 3 + usize::from(step),
+        Some(TrayMark::Warning) => 3,
+        Some(TrayMark::Error) => 4,
+        Some(TrayMark::Timer(step)) => 5 + usize::from(step),
     }
 }
 
@@ -136,7 +138,9 @@ fn mark_of_word(word: usize) -> Option<TrayMark> {
     match word {
         1 => Some(TrayMark::Recording),
         2 => Some(TrayMark::Awake),
-        3..=258 => Some(TrayMark::Timer((word - 3) as u8)),
+        3 => Some(TrayMark::Warning),
+        4 => Some(TrayMark::Error),
+        5..=260 => Some(TrayMark::Timer((word - 5) as u8)),
         _ => None,
     }
 }
@@ -589,6 +593,8 @@ mod tests {
             None,
             Some(TrayMark::Recording),
             Some(TrayMark::Awake),
+            Some(TrayMark::Warning),
+            Some(TrayMark::Error),
             Some(TrayMark::Timer(0)),
             Some(TrayMark::Timer(24)),
             Some(TrayMark::Timer(u8::MAX)),
@@ -596,7 +602,7 @@ mod tests {
         for mark in marks {
             assert_eq!(mark_of_word(mark_word(mark)), mark);
         }
-        assert_eq!(mark_of_word(259), None, "an unknown word shows no mark");
+        assert_eq!(mark_of_word(261), None, "an unknown word shows no mark");
         assert_eq!(mark_of_word(usize::MAX), None);
     }
 }
