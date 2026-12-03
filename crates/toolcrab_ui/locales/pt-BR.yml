@@ -407,7 +407,9 @@ settings:
       macos: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto isto estiver ligado; ferramentas que organizam janelas podem movê-las com menos fluidez."
       others: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos."
     select_read_only_description: "Páginas web, documentos, chats — em todos os apps."
-    select_fields_description: "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
+    select_fields_description:
+      macos: "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
+      others: "Qualquer seleção, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar (no início, os terminais), pois este sistema não distingue campos de texto do restante do texto."
     select_apps_description: "Em todo lugar: toda seleção no app é copiada, também em campos de texto. Desativado: nenhuma. Se um terminal não copia nada, ative a cópia ao selecionar dele; no tmux, adicione set -g set-clipboard on."
     select_remove: "Usar as chaves acima em %{app}"
     allow_accessibility:

@@ -400,6 +400,13 @@ pub trait Pasteboard: Send {
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
 
+    /// Whether the pasteboard holds nothing at all: no type of any kind (X11: no owner),
+    /// unlike `PasteboardRead::Empty`, which also stands for content Toolcrab cannot read.
+    /// False when the system cannot tell (the default).
+    fn is_empty(&self) -> bool {
+        false
+    }
+
     /// The active app now: the likely author of a copy that names no source. `None` when
     /// unknown (the default, for pasteboards without apps).
     fn frontmost_app(&self) -> Option<AppId> {
@@ -409,7 +416,7 @@ pub trait Pasteboard: Send {
     /// Replaces the pasteboard content: text as plain text (plus the flavours of `rich`), an
     /// image as PNG, files as file URLs (`rich` is ignored for both). `concealed` adds the
     /// `org.nspasteboard.ConcealedType` marker, so other clipboard managers skip the content.
-    /// Bumps the change count like any copy.
+    /// Bumps the change count like any copy: by exactly one on macOS and X11.
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()>;
 }
 
@@ -1214,6 +1221,11 @@ pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
 /// Whether `SelectionSource::read` needs `accessibility` (macOS); elsewhere it needs no
 /// permission or is not offered.
 pub fn selection_needs_accessibility() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Whether `SelectionRead::editability` can be other than `Unknown` (macOS); X11 never tells.
+pub fn selection_tells_editability() -> bool {
     cfg!(target_os = "macos")
 }
 

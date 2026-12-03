@@ -256,7 +256,12 @@ pub fn settings() -> Vec<SettingSpec> {
             "Text in text fields",
             Kind::Bool,
             json!(defaults.select_fields),
-            "With copy on select: text in text fields and editors is copied in every app.",
+            toolcrab_ui::i18n::english(
+                "With copy on select: text in text fields and editors is copied in every app.",
+                "With copy on select: every selection is copied in every app. Off: only in the \
+                 apps set to everywhere (at first, the terminals), as this system cannot tell \
+                 text fields from other text.",
+            ),
         )
         .privacy(),
         spec(

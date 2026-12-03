@@ -2,12 +2,14 @@
 //! thread, and a thread that reads each finished selection, asks `select_copy::decide` and
 //! writes the text to the pasteboard. The selected text is never logged.
 
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use anyhow::Result;
 use toolcrab_platform::{
-    Pasteboard, PasteboardContent, PasteboardRead, RichText, SelectionEnd, SelectionRead,
+    AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText, SelectionEnd, SelectionRead,
     SelectionSource, SelectionWatch,
 };
 
@@ -29,11 +31,21 @@ pub struct SelectionCopier {
 }
 
 /// The newest finished selection not read yet (a newer one replaces it), and whether the
-/// copier stopped.
+/// copier stopped; and the selection read last while watching.
 #[derive(Default)]
 struct Ends {
     state: Mutex<(Option<SelectionEnd>, bool)>,
     wake: Condvar,
+    seen: Mutex<Option<Seen>>,
+    /// Keyed per copier, so `Seen` tells nothing outside this run.
+    hasher: RandomState,
+}
+
+/// A selection read: a hash of its text (never the text itself) and its app.
+#[derive(PartialEq)]
+struct Seen {
+    text: u64,
+    app: Option<AppId>,
 }
 
 impl Ends {
@@ -42,8 +54,24 @@ impl Ends {
         self.wake.notify_one();
     }
 
+    /// Forgets the selection waiting to be read and the one read last.
     fn drop_waiting(&self) {
         lock(&self.state).0 = None;
+        *lock(&self.seen) = None;
+    }
+
+    /// Remembers `read` (`None`: nothing selected) as the selection read last; whether it is
+    /// another than the one before: a later gesture (a scrollbar or window drag) reads an old
+    /// selection again, which must not overwrite what was copied since.
+    fn is_new(&self, read: Option<&SelectionRead>) -> bool {
+        let seen = read.map(|read| Seen {
+            text: self.hasher.hash_one(&read.text),
+            app: read.app.clone(),
+        });
+        let mut last = lock(&self.seen);
+        let new = seen.is_none() || *last != seen;
+        *last = seen;
+        new
     }
 
     fn stop(&self) {
@@ -90,7 +118,7 @@ impl SelectionCopier {
                 if waiting.stopped() {
                     return;
                 }
-                handle(&worker_shared, pasteboard.as_ref(), read);
+                handle(&worker_shared, pasteboard.as_ref(), &waiting, read);
             }
         });
         Self {
@@ -129,8 +157,14 @@ impl Drop for SelectionCopier {
     }
 }
 
-/// What the reading thread does with one read: an error is a missing permission.
-fn handle(shared: &Shared, pasteboard: &dyn Pasteboard, read: Result<Option<SelectionRead>>) {
+/// What the reading thread does with one read: an error is a missing permission. Nothing is
+/// copied before the history has loaded, nor the selection read last again.
+fn handle(
+    shared: &Shared,
+    pasteboard: &dyn Pasteboard,
+    ends: &Ends,
+    read: Result<Option<SelectionRead>>,
+) {
     let selected = match read {
         Ok(selected) => {
             shared.set_selection_denied(false);
@@ -144,8 +178,11 @@ fn handle(shared: &Shared, pasteboard: &dyn Pasteboard, read: Result<Option<Sele
             return;
         }
     };
+    if !shared.live.load(Ordering::SeqCst) || !ends.is_new(selected.as_ref()) {
+        return;
+    }
     if let Some(selected) = selected
-        && let Err(error) = copy(shared, pasteboard, &selected)
+        && let Err(error) = copy(shared, pasteboard, ends, &selected)
     {
         log::error!("copy on select failed: {error:#}");
     }
@@ -153,8 +190,15 @@ fn handle(shared: &Shared, pasteboard: &dyn Pasteboard, read: Result<Option<Sele
 
 /// Writes `selected` as plain text when `decide` says so and records it, as one own write the
 /// watcher leaves alone: in the history marked `Origin::Selection` with "Copied", or, when it
-/// looks like a password, concealed and out of the history.
-fn copy(shared: &Shared, pasteboard: &dyn Pasteboard, selected: &SelectionRead) -> Result<()> {
+/// looks like a password, concealed and out of the history. Nothing is written or recorded
+/// once the copier or the service stopped.
+fn copy(
+    shared: &Shared,
+    pasteboard: &dyn Pasteboard,
+    ends: &Ends,
+    selected: &SelectionRead,
+) -> Result<()> {
+    let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
     let store = shared.store()?;
     let text = PasteboardContent::Text(selected.text.clone());
     let kind = content::kind_for(&text, "");
@@ -163,12 +207,9 @@ fn copy(shared: &Shared, pasteboard: &dyn Pasteboard, selected: &SelectionRead) 
         let mut own = lock(&shared.own_write);
         let count = pasteboard.change_count();
         let ours = own.is_some_and(|own| own.count == count);
-        let current = current(
-            &pasteboard.read()?,
-            kind.as_ref(),
-            &lock(&shared.history),
-            ours,
-        );
+        let read = pasteboard.read()?;
+        let empty = read == PasteboardRead::Empty && pasteboard.is_empty();
+        let current = current(&read, empty, kind.as_ref(), &lock(&shared.history), ours);
         let selection = Selection {
             text: &selected.text,
             app: selected.app.as_ref(),
@@ -189,14 +230,17 @@ fn copy(shared: &Shared, pasteboard: &dyn Pasteboard, selected: &SelectionRead) 
             return Ok(());
         };
         // Another copy came in meanwhile: it is the user's, never overwritten.
-        if pasteboard.change_count() != count {
+        if pasteboard.change_count() != count || !alive() {
             return Ok(());
         }
         pasteboard.write(&text, &RichText::default(), keep_out_of_history)?;
-        *own = Some(OwnWrite {
-            count: pasteboard.change_count(),
-            recorded: true,
-        });
+        // More than our one change: a copy landed right after, which is the user's to record.
+        if pasteboard.change_count() == count + 1 {
+            *own = Some(OwnWrite {
+                count: count + 1,
+                recorded: true,
+            });
+        }
         keep_out_of_history
     };
     if keep_out_of_history {
@@ -220,6 +264,9 @@ fn copy(shared: &Shared, pasteboard: &dyn Pasteboard, selected: &SelectionRead) 
     };
     let repeat = {
         let mut history = lock(&shared.history);
+        if !alive() {
+            return Ok(());
+        }
         let repeat = history.is_latest(&kind);
         let orphans = history.add_selection(entry);
         store.delete_files(&orphans);
@@ -233,10 +280,13 @@ fn copy(shared: &Shared, pasteboard: &dyn Pasteboard, selected: &SelectionRead) 
     Ok(())
 }
 
-/// The clipboard as `decide` sees it. `selection`: the selected text's kind (`None` when it is
-/// not stored); `ours`: Toolcrab wrote what it holds, which is never lost.
+/// The clipboard as `decide` sees it. `empty`: it holds nothing at all (`Pasteboard::is_empty`),
+/// unlike an `Empty` read of content Toolcrab cannot read, which is never overwritten;
+/// `selection`: the selected text's kind (`None` when it is not stored); `ours`: Toolcrab wrote
+/// what it holds, which is never lost.
 fn current(
     read: &PasteboardRead,
+    empty: bool,
     selection: Option<&EntryKind>,
     history: &History,
     ours: bool,
@@ -254,7 +304,7 @@ fn current(
         }
         PasteboardRead::Empty => Current {
             same_text: false,
-            kept: true,
+            kept: ours || empty,
         },
         PasteboardRead::Concealed | PasteboardRead::Transient => Current {
             same_text: false,
@@ -291,18 +341,76 @@ mod tests {
         }
     }
 
+    /// Holds whoever `pass`es while it is held; counts who came.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(Mutex<(bool, usize)>, Condvar)>);
+
+    impl Gate {
+        fn hold(&self, held: bool) {
+            self.0.0.lock().unwrap().0 = held;
+            self.0.1.notify_all();
+        }
+
+        fn pass(&self) {
+            let mut state = self.0.0.lock().unwrap();
+            state.1 += 1;
+            while state.0 {
+                state = self.0.1.wait(state).unwrap();
+            }
+        }
+
+        fn came(&self) -> usize {
+            self.0.0.lock().unwrap().1
+        }
+    }
+
     /// A `FakeSelection` whose reads can fail or wait at a gate.
     #[derive(Clone, Default)]
     struct Source {
         fake: FakeSelection,
         fail: Arc<AtomicBool>,
-        gate: Arc<(Mutex<bool>, Condvar)>,
+        gate: Gate,
     }
 
     impl Source {
         fn hold(&self, held: bool) {
-            *self.gate.0.lock().unwrap() = held;
-            self.gate.1.notify_all();
+            self.gate.hold(held);
+        }
+    }
+
+    /// The copier's pasteboard: its reads wait at `gate`, and `after_write` is copied (by the
+    /// user) right after each of its writes.
+    struct Board {
+        fake: FakePasteboard,
+        gate: Gate,
+        after_write: Option<&'static str>,
+    }
+
+    impl Pasteboard for Board {
+        fn change_count(&self) -> i64 {
+            self.fake.change_count()
+        }
+
+        fn read(&self) -> Result<PasteboardRead> {
+            self.gate.pass();
+            self.fake.read()
+        }
+
+        fn is_empty(&self) -> bool {
+            self.fake.is_empty()
+        }
+
+        fn write(
+            &self,
+            content: &PasteboardContent,
+            rich: &RichText,
+            concealed: bool,
+        ) -> Result<()> {
+            self.fake.write(content, rich, concealed)?;
+            if let Some(text) = self.after_write {
+                self.fake.copy_text(text);
+            }
+            Ok(())
         }
     }
 
@@ -316,11 +424,7 @@ mod tests {
 
         fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>> {
             let read = self.fake.read(end)?;
-            let mut held = self.gate.0.lock().unwrap();
-            while *held {
-                held = self.gate.1.wait(held).unwrap();
-            }
-            drop(held);
+            self.gate.pass();
             if self.fail.load(Ordering::SeqCst) {
                 anyhow::bail!("not allowed");
             }
@@ -403,6 +507,16 @@ mod tests {
                 app: Some(AppId::parse(app)),
                 editability,
             }));
+        }
+
+        /// Replaces the copier with one that writes through `board`.
+        fn copy_through(&mut self, board: Board) {
+            self.copier = SelectionCopier::start(
+                Box::new(self.source.clone()),
+                Box::new(board),
+                self.shared.clone(),
+            );
+            self.copier.set_watching(true);
         }
 
         /// Ends a selection gesture; false without a live watch.
@@ -689,5 +803,186 @@ mod tests {
             assert_eq!(rig.writes().len(), copies, "{} chars", text.len());
         }
         assert!(wait(|| rig.shared.entries().len() == 2));
+    }
+
+    fn texts(entries: &[Entry]) -> Vec<(String, Option<Origin>)> {
+        entries
+            .iter()
+            .map(|entry| match &entry.kind {
+                EntryKind::Text { text } => (text.clone(), entry.origin),
+                other => (format!("{other:?}"), entry.origin),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn content_that_cannot_be_read_is_never_overwritten_but_an_empty_clipboard_is() {
+        let rig = Rig::new("select-unreadable", ON);
+        rig.pasteboard.copy_unreadable();
+        assert!(rig.pasteboard.wait_read(), "seen by the watcher");
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        rig.end_and_settle();
+        assert!(rig.writes().is_empty(), "a photo or a Figma layer stays");
+        assert!(!rig.pasteboard.is_empty());
+        assert!(rig.shared.entries().is_empty());
+
+        rig.pasteboard.copy(PasteboardRead::Empty);
+        assert!(rig.pasteboard.wait_read());
+        rig.select("other words", "com.apple.Safari", Editability::ReadOnly);
+        rig.end_and_settle();
+        assert_eq!(
+            rig.writes(),
+            [written("other words", false)],
+            "nothing to lose"
+        );
+    }
+
+    #[test]
+    fn an_old_selection_read_again_by_a_later_gesture_is_not_copied_again() {
+        let rig = Rig::new("select-again", ON);
+        let safari = "com.apple.Safari";
+        rig.select("foo bar", safari, Editability::ReadOnly);
+        rig.end_and_settle();
+        assert_eq!(rig.writes().len(), 1);
+        rig.pasteboard.copy_text("https://example.com/link");
+        assert!(wait(|| rig.shared.entries().len() == 2), "the link is kept");
+
+        // A scrollbar, tab or window drag reads the same selection again.
+        rig.end_and_settle();
+        rig.end_and_settle();
+        assert_eq!(rig.writes().len(), 1, "the link is not overwritten");
+        assert_eq!(
+            rig.pasteboard.current(),
+            crate::test_support::content(PasteboardContent::Text(
+                "https://example.com/link".into()
+            ))
+        );
+
+        rig.select("foo bar", "com.apple.Notes", Editability::ReadOnly);
+        rig.end_and_settle();
+        assert_eq!(rig.writes().len(), 2, "the same text in another app");
+        rig.select("baz qux", "com.apple.Notes", Editability::ReadOnly);
+        rig.end_and_settle();
+        assert_eq!(rig.writes().len(), 3, "another text");
+
+        rig.pasteboard.copy_text("a later copy");
+        assert!(rig.pasteboard.wait_read());
+        rig.source.fake.select(None);
+        rig.end_and_settle();
+        rig.select("baz qux", "com.apple.Notes", Editability::ReadOnly);
+        rig.end_and_settle();
+        assert_eq!(rig.writes().len(), 4, "selected again after nothing was");
+    }
+
+    #[test]
+    fn a_selection_seen_before_the_watch_stopped_is_copied_after_it_starts_again() {
+        let mut rig = Rig::new("select-restart", ON);
+        rig.select("foo bar", "com.apple.Safari", Editability::ReadOnly);
+        rig.end_and_settle();
+        rig.pasteboard.copy_text("a later copy");
+        assert!(rig.pasteboard.wait_read());
+        rig.copier.set_watching(false);
+        rig.copier.set_watching(true);
+        rig.end_and_settle();
+        assert_eq!(rig.writes().len(), 2);
+    }
+
+    #[test]
+    fn a_copy_landing_right_after_the_write_is_recorded_as_the_users() {
+        let mut rig = Rig::new("select-race", ON);
+        rig.copy_through(Board {
+            fake: rig.pasteboard.clone(),
+            gate: Gate::default(),
+            after_write: Some("the user's copy"),
+        });
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        rig.end_and_settle();
+        assert!(wait(|| rig.shared.entries().len() == 2));
+        let mut entries = texts(&rig.shared.entries());
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            entries,
+            [
+                ("hello world".into(), Some(Origin::Selection)),
+                ("the user's copy".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn stopping_during_a_copy_never_writes_records_or_saves() {
+        let mut rig = Rig::new("select-stop", ON);
+        rig.pasteboard.copy_text("the user's copy");
+        assert!(wait(|| rig.shared.entries().len() == 1));
+        let gate = Gate::default();
+        rig.copy_through(Board {
+            fake: rig.pasteboard.clone(),
+            gate: gate.clone(),
+            after_write: None,
+        });
+        gate.hold(true);
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        assert!(rig.end());
+        assert!(wait(|| gate.came() == 1), "the copy reads the clipboard");
+        let Rig {
+            copier,
+            _service: service,
+            pasteboard,
+            _dir: dir,
+            ..
+        } = rig;
+        drop(copier);
+        let stopping = std::thread::spawn(move || drop(service));
+        std::thread::sleep(SETTLE);
+        gate.hold(false);
+        stopping.join().unwrap();
+        std::thread::sleep(SETTLE);
+        assert!(pasteboard.writes().is_empty());
+        let saved = std::fs::read_to_string(dir.join("history.json")).unwrap();
+        assert!(saved.contains("the user's copy"), "the history is whole");
+        assert!(!saved.contains("hello world"));
+    }
+
+    #[test]
+    fn nothing_is_copied_before_the_history_has_loaded() {
+        let dir = test_dir("select-startup");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        shared.set_select_switches(ON);
+        let (load, loading) = std::sync::mpsc::channel::<()>();
+        let _service = ClipboardService::start(
+            Box::new(pasteboard.clone()),
+            dir.to_path_buf(),
+            POLL,
+            shared.clone(),
+            move |_| {
+                let _ = loading.recv();
+                Ok(())
+            },
+        );
+        let source = Source::default();
+        let mut copier = SelectionCopier::start(
+            Box::new(source.clone()),
+            Box::new(pasteboard.clone()),
+            shared.clone(),
+        );
+        copier.set_watching(true);
+        source.fake.select(Some(SelectionRead {
+            text: "hello world".into(),
+            app: Some(AppId::parse("com.apple.Safari")),
+            editability: Editability::ReadOnly,
+        }));
+        assert!(source.fake.end(end_at(1.0)));
+        assert!(wait(|| source.fake.reads().len() == 1));
+        std::thread::sleep(SETTLE);
+        assert!(pasteboard.writes().is_empty(), "not loaded yet");
+        load.send(()).unwrap();
+        assert!(wait(|| shared.live.load(Ordering::SeqCst)));
+        assert!(source.fake.end(end_at(2.0)));
+        assert!(
+            wait(|| pasteboard.writes().len() == 1),
+            "the same selection"
+        );
+        drop(copier);
     }
 }

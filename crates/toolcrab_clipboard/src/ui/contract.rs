@@ -425,7 +425,10 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     });
     let rules_field = Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element());
     let privacy_field = Control::switch("clipboard.privacy", |cx| clipboard_settings(cx).privacy);
-    let select = select_group(section.copy_on_select);
+    let select = select_group(
+        section.copy_on_select,
+        toolcrab_platform::selection_tells_editability(),
+    );
     vec![
         passwords,
         Group::new()
@@ -480,9 +483,10 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     ]
 }
 
-/// Copy on select: its switch, and while it is on the two kinds of text, the per-app list and
-/// the permission it needs (on a system where reading the selection needs one).
-fn select_group(on: bool) -> Group {
+/// Copy on select: its switch, and while it is on the kinds of text (text that cannot be edited
+/// only where the system tells it apart: `tells_editability`), the per-app list and the
+/// permission it needs (on a system where reading the selection needs one).
+fn select_group(on: bool, tells_editability: bool) -> Group {
     let row = |label, control, description| {
         Row::new(Text::SettingLabel(label), control)
             .description(Text::Key(description))
@@ -498,13 +502,15 @@ fn select_group(on: bool) -> Group {
     if !on {
         return Group::new().row(main);
     }
-    let read_only = row(
-        "clipboard.select_read_only",
-        Control::switch("clipboard.select_read_only", |cx| {
-            clipboard_settings(cx).select_read_only
-        }),
-        key!("settings.clipboard.select_read_only_description"),
-    );
+    let read_only = tells_editability.then(|| {
+        row(
+            "clipboard.select_read_only",
+            Control::switch("clipboard.select_read_only", |cx| {
+                clipboard_settings(cx).select_read_only
+            }),
+            key!("settings.clipboard.select_read_only_description"),
+        )
+    });
     let fields = row(
         "clipboard.select_fields",
         Control::switch("clipboard.select_fields", |cx| {
@@ -528,7 +534,9 @@ fn select_group(on: bool) -> Group {
         .needs(Some(Capability::SelectionCopy))
     });
     Group::new()
-        .rows([main, read_only, fields, apps])
+        .row(main)
+        .rows(read_only)
+        .rows([fields, apps])
         .rows(permission)
 }
 
@@ -790,6 +798,43 @@ mod tests {
         );
         assert!(group.rows[3].vertical, "the app list is stacked");
         assert_eq!(kinds(std::slice::from_ref(group))[3], "select-apps");
+    }
+
+    #[test]
+    fn text_that_cannot_be_edited_has_a_row_only_where_the_system_tells_it_apart() {
+        let read_only = "clipboard.select_read_only".to_string();
+        let macos = kinds(&[select_group(true, true)]);
+        assert_eq!(
+            macos[..3],
+            [
+                "clipboard.copy_on_select".to_string(),
+                read_only.clone(),
+                "clipboard.select_fields".into()
+            ]
+        );
+        assert_eq!(macos[3], "select-apps");
+        let x11 = kinds(&[select_group(true, false)]);
+        assert!(!x11.contains(&read_only), "never a dead switch");
+        assert_eq!(
+            x11[..3],
+            [
+                "clipboard.copy_on_select".to_string(),
+                "clipboard.select_fields".into(),
+                "select-apps".into()
+            ]
+        );
+        assert_eq!(x11.len(), macos.len() - 1);
+        assert_eq!(kinds(&[select_group(false, true)]).len(), 1, "off");
+        assert_eq!(
+            toolcrab_platform::selection_tells_editability(),
+            cfg!(target_os = "macos")
+        );
+        let fields = "settings.clipboard.select_fields_description";
+        let read = |os| toolcrab_ui::i18n::text_for("en", &os, fields, &[]);
+        assert!(read(toolcrab_platform::os_words::MACOS).starts_with("Text fields and editors"));
+        let linux = read(toolcrab_platform::os_words::LINUX);
+        assert!(linux.contains("terminals"), "{linux}");
+        assert!(linux.contains("Everywhere"), "{linux}");
     }
 
     fn kinds(groups: &[Group]) -> Vec<String> {

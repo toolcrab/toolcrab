@@ -137,6 +137,15 @@ impl Pasteboard for X11Clipboard {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        let owner = || -> Result<Window> {
+            let (conn, _) = x11rb::connect(None).context("no X11 display")?;
+            let clipboard = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
+            Ok(conn.get_selection_owner(clipboard)?.reply()?.owner)
+        };
+        owner().is_ok_and(|owner| owner == x11rb::NONE)
+    }
+
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
         OWNER
             .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))

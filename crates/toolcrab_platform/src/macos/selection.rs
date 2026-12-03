@@ -90,6 +90,8 @@ struct Trees {
     watches: usize,
     asked: HashSet<i32>,
     switched: Vec<(i32, TreeFlag)>,
+    /// Handed out by `stop` and not yet switched off (`switched_off`).
+    stopping: Vec<(i32, TreeFlag)>,
 }
 
 impl Trees {
@@ -97,9 +99,17 @@ impl Trees {
         self.watches += 1;
     }
 
-    /// Whether `pid` is to be asked now: a watch is alive and it was not asked before.
+    /// Whether `pid` is to be asked now: a watch is alive, it was not asked before and its
+    /// flag is not still being switched off (it would read as on, not ours).
     fn ask(&mut self, pid: i32) -> bool {
-        self.watches > 0 && self.asked.insert(pid)
+        self.watches > 0
+            && !self.stopping.iter().any(|(stopping, _)| *stopping == pid)
+            && self.asked.insert(pid)
+    }
+
+    /// `flag` of `pid`, handed out by `stop`, is off now.
+    fn switched_off(&mut self, pid: i32, flag: TreeFlag) {
+        self.stopping.retain(|&stopping| stopping != (pid, flag));
     }
 
     /// Records that we switched `flag` on in `pid`; `false` when the last watch stopped
@@ -112,14 +122,17 @@ impl Trees {
         true
     }
 
-    /// Ends a watch: the flags to switch off again, all of them when it was the last.
+    /// Ends a watch: the flags to switch off again, all of them when it was the last; each is
+    /// reported back with `switched_off`.
     fn stop(&mut self) -> Vec<(i32, TreeFlag)> {
         self.watches = self.watches.saturating_sub(1);
         if self.watches > 0 {
             return Vec::new();
         }
         self.asked.clear();
-        std::mem::take(&mut self.switched)
+        let switched = std::mem::take(&mut self.switched);
+        self.stopping.extend(&switched);
+        switched
     }
 }
 
@@ -155,9 +168,19 @@ impl Drop for MacSelectionWatch {
         // Ends `pump_gestures` even while AppKit still holds the handler.
         self.events.borrow_mut().take();
         let switched = lock(&self.trees).stop();
-        for (pid, flag) in switched {
-            switch_off(pid, flag);
+        if switched.is_empty() {
+            return;
         }
+        // Off the main thread: a hung app holds each set up to its timeout.
+        let trees = self.trees.clone();
+        let _ = std::thread::Builder::new()
+            .name("selection tree off".into())
+            .spawn(move || {
+                for (pid, flag) in switched {
+                    switch_off(pid, flag);
+                    lock(&trees).switched_off(pid, flag);
+                }
+            });
     }
 }
 
@@ -591,6 +614,34 @@ mod tests {
         );
         trees.start();
         assert!(trees.stop().is_empty());
+    }
+
+    #[test]
+    fn a_watch_started_before_the_flags_are_off_asks_those_apps_only_once_they_are() {
+        let mut trees = Trees::default();
+        trees.start();
+        assert!(trees.ask(1) && trees.switched_on(1, TreeFlag::Manual));
+        assert!(trees.ask(2) && trees.switched_on(2, TreeFlag::Enhanced));
+        let off = trees.stop();
+        assert_eq!(off, vec![(1, TreeFlag::Manual), (2, TreeFlag::Enhanced)]);
+        trees.start();
+        assert!(!trees.ask(1), "still being switched off");
+        assert!(!trees.ask(2));
+        assert!(trees.ask(3), "another app is asked at once");
+        trees.switched_off(1, TreeFlag::Manual);
+        assert!(trees.ask(1), "off now: asked again");
+        assert!(!trees.ask(1), "once");
+        assert!(!trees.ask(2), "still being switched off");
+        assert!(trees.switched_on(1, TreeFlag::Manual));
+        trees.switched_off(2, TreeFlag::Enhanced);
+        assert!(trees.ask(2));
+        assert_eq!(
+            trees.stop(),
+            vec![(1, TreeFlag::Manual)],
+            "only what this watch switched on"
+        );
+        trees.switched_off(1, TreeFlag::Manual);
+        assert!(trees.stopping.is_empty());
     }
 
     #[test]

@@ -401,7 +401,9 @@ settings:
       macos: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) bu açıkken Toolcrab tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
       others: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz."
     select_read_only_description: "Web sayfaları, belgeler, sohbetler — her uygulamada."
-    select_fields_description: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
+    select_fields_description:
+      macos: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
+      others: "Her seçim, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda (başlangıçta terminaller), çünkü bu sistem metin alanlarını diğer metinlerden ayırt edemiyor."
     select_apps_description: "Her yerde: uygulamadaki her seçim kopyalanır, metin alanlarında da. Kapalı: hiçbiri. Hiçbir şey kopyalamayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."
     select_remove: "%{app} içinde yukarıdaki anahtarları kullan"
     allow_accessibility:

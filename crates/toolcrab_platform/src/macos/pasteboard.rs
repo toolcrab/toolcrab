@@ -28,6 +28,15 @@ impl Pasteboard for MacPasteboard {
         autoreleasepool(|_| read_general())
     }
 
+    fn is_empty(&self) -> bool {
+        // `types` is nil only on an error, which tells nothing.
+        autoreleasepool(|_| {
+            NSPasteboard::generalPasteboard()
+                .types()
+                .is_some_and(|types| types.count() == 0)
+        })
+    }
+
     fn frontmost_app(&self) -> Option<crate::AppId> {
         super::frontmost_app()
     }

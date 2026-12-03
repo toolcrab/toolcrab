@@ -22,6 +22,8 @@ pub(crate) struct FakePasteboard(
 struct Log {
     /// The change count at the latest read.
     read_at: Option<i64>,
+    /// The content reads as `Empty` yet is there (see `copy_unreadable`).
+    unreadable: bool,
     /// Every write: its content and whether it was marked concealed.
     writes: Vec<(PasteboardContent, bool)>,
     /// What `frontmost_app` answers, and the steps it takes next (see `polls`).
@@ -37,11 +39,23 @@ impl FakePasteboard {
         )
     }
 
-    /// Simulates a copy: bumps the change count and sets the content.
+    /// Simulates a copy: bumps the change count and sets the content (`Empty`: the pasteboard
+    /// was cleared and holds nothing).
     pub(crate) fn copy(&self, read: PasteboardRead) {
+        self.put(read, false);
+    }
+
+    /// Simulates a copy of content Toolcrab cannot read (a proprietary type, a file promise):
+    /// it reads as `Empty`, yet the pasteboard is not empty.
+    pub(crate) fn copy_unreadable(&self) {
+        self.put(PasteboardRead::Empty, true);
+    }
+
+    fn put(&self, read: PasteboardRead, unreadable: bool) {
         let mut state = self.0.lock().unwrap();
         state.0 += 1;
         state.1 = read;
+        self.1.lock().unwrap().unreadable = unreadable;
     }
 
     pub(crate) fn copy_text(&self, text: &str) {
@@ -111,6 +125,11 @@ impl Pasteboard for FakePasteboard {
         let state = self.0.lock().unwrap();
         self.1.lock().unwrap().read_at = Some(state.0);
         Ok(state.1.clone())
+    }
+
+    fn is_empty(&self) -> bool {
+        let state = self.0.lock().unwrap();
+        state.1 == PasteboardRead::Empty && !self.1.lock().unwrap().unreadable
     }
 
     fn frontmost_app(&self) -> Option<AppId> {

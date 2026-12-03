@@ -401,7 +401,9 @@ settings:
       macos: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange dies an ist, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
       others: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen."
     select_read_only_description: "Webseiten, Dokumente, Chats – in jeder App."
-    select_fields_description: "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
+    select_fields_description:
+      macos: "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
+      others: "Jede Markierung, in jeder App. Aus: nur in den Apps unten mit „Überall“ (anfangs die Terminals), da dieses System Textfelder nicht von anderem Text unterscheiden kann."
     select_apps_description: "Überall: Jede Markierung in der App wird kopiert, auch in Textfeldern. Aus: keine. Kopiert ein Terminal nichts, muss dort dessen eigenes Kopieren beim Markieren eingeschaltet werden; in tmux set -g set-clipboard on hinzufügen."
     select_remove: "Für %{app} die Schalter oben verwenden"
     allow_accessibility:

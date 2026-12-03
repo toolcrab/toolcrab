@@ -407,7 +407,9 @@ settings:
       macos: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras esto esté activado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
       others: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen."
     select_read_only_description: "Páginas web, documentos, chats: en todas las apps."
-    select_fields_description: "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes."
+    select_fields_description:
+      macos: "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes."
+      others: "Cualquier selección, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes (al principio, los terminales), porque este sistema no distingue los campos de texto del resto del texto."
     select_apps_description: "En todas partes: se copia cada selección en la app, también en campos de texto. Desactivado: ninguna. Si un terminal no copia nada, activa su propia copia al seleccionar; en tmux, añade set -g set-clipboard on."
     select_remove: "Usar los interruptores de arriba en %{app}"
     allow_accessibility:

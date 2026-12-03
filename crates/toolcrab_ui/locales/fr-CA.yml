@@ -407,7 +407,9 @@ settings:
       macos: "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant que cette option est activée; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement."
       others: "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus."
     select_read_only_description: "Pages web, documents, discussions — dans toutes les apps."
-    select_fields_description: "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout."
+    select_fields_description:
+      macos: "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout."
+      others: "Toute sélection, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout (au départ, les terminaux), car ce système ne distingue pas les champs de texte du reste du texte."
     select_apps_description: "Partout : chaque sélection dans l’app est copiée, même dans les champs de texte. Désactivé : aucune. Si un terminal ne copie rien, activez sa propre copie à la sélection ; dans tmux, ajoutez set -g set-clipboard on."
     select_remove: "Utiliser les réglages ci-dessus dans %{app}"
     allow_accessibility:

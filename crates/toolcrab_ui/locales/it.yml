@@ -407,7 +407,9 @@ settings:
       macos: "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser finché questa opzione è attiva; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
       others: "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti."
     select_read_only_description: "Pagine web, documenti, chat: in ogni app."
-    select_fields_description: "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
+    select_fields_description:
+      macos: "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
+      others: "Ogni selezione, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque (all’inizio, i terminali), perché questo sistema non distingue i campi di testo dal resto del testo."
     select_apps_description: "Ovunque: ogni selezione nell’app viene copiata, anche nei campi di testo. Disattivato: nessuna. Se un terminale non copia nulla, attiva la sua copia alla selezione; in tmux aggiungi set -g set-clipboard on."
     select_remove: "Usa gli interruttori qui sopra in %{app}"
     allow_accessibility:

@@ -205,6 +205,9 @@ pub struct Shared {
     /// False until the saved history has loaded (saving the empty one would overwrite it), and
     /// when a broken `history.json` could not be moved aside.
     save_enabled: AtomicBool,
+    /// The saved history has loaded and the service has not stopped: copy on select writes
+    /// and records only then. Cleared under `own_write`.
+    live: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
     /// Toolcrab's own last write (see `own_write`, `select_worker`).
     own_write: Mutex<Option<OwnWrite>>,
@@ -795,6 +798,7 @@ impl ClipboardService {
         let store = Store::new(dir.clone());
         *lock(&shared.dir) = Some(dir.clone());
         shared.save_enabled.store(false, Ordering::SeqCst);
+        shared.live.store(false, Ordering::SeqCst);
         let worker = Worker {
             pasteboard,
             store: store.clone(),
@@ -941,6 +945,11 @@ impl ClipboardService {
 
 impl Drop for ClipboardService {
     fn drop(&mut self) {
+        // A selection copy holds `own_write` across its write: it wrote already or never will.
+        {
+            let _own = lock(&self.shared.own_write);
+            self.shared.live.store(false, Ordering::SeqCst);
+        }
         drop(self.stop.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -994,6 +1003,7 @@ impl Worker {
                 }
             };
             self.shared.save_enabled.store(can_save, Ordering::SeqCst);
+            self.shared.live.store(true, Ordering::SeqCst);
         }
         self.shared.notify();
         self.sweep();

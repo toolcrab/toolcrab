@@ -52,7 +52,8 @@
     "settings.permissions.open_settings": "Open System Settings",
     "settings.island.activities_in_description": "Where a running timer and keep awake show. In the island they can cover an app's menus and menu bar icons. Short notices always show in the island.",
     "settings.island.activities_in.tray": "Menu bar icon",
-    "settings.clipboard.copy_on_select_description": "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while this is on; window-arranging tools may move those windows less smoothly."
+    "settings.clipboard.copy_on_select_description": "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while this is on; window-arranging tools may move those windows less smoothly.",
+    "settings.clipboard.select_fields_description": "Text fields and editors, in every app. Off: only in the apps below set to Everywhere."
   },
   "uk": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — наступна; перетягніть, щоб змінити порядок, або ⌥⇧← / ⌥⇧→)",
@@ -107,7 +108,8 @@
     "settings.permissions.open_settings": "Відкрити Системні параметри",
     "settings.island.activities_in_description": "Де показуються працюючий таймер і «Не засинати». На острові вони можуть закривати меню застосунків і значки в смузі меню. Короткі сповіщення завжди показуються на острові.",
     "settings.island.activities_in.tray": "Значок у смузі меню",
-    "settings.clipboard.copy_on_select_description": "Виділений текст одразу потрапляє в буфер обміну, наче його скопіювали. Поля паролів ніколи не читаються. У браузерах на Chromium (Chrome, Edge, Brave…) Toolcrab, поки це ввімкнено, вмикає режим доступності браузера; програми для розкладання вікон можуть рухати ці вікна менш плавно."
+    "settings.clipboard.copy_on_select_description": "Виділений текст одразу потрапляє в буфер обміну, наче його скопіювали. Поля паролів ніколи не читаються. У браузерах на Chromium (Chrome, Edge, Brave…) Toolcrab, поки це ввімкнено, вмикає режим доступності браузера; програми для розкладання вікон можуть рухати ці вікна менш плавно.",
+    "settings.clipboard.select_fields_description": "Текстові поля й редактори, у кожній програмі. Вимкнено: лише в програмах нижче з «Усюди»."
   },
   "ru": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ — следующая; перетащите, чтобы изменить порядок, или ⌥⇧← / ⌥⇧→)",
@@ -162,7 +164,8 @@
     "settings.permissions.open_settings": "Открыть Системные настройки",
     "settings.island.activities_in_description": "Где показываются работающий таймер и «Не засыпать». На острове они могут закрывать меню приложений и значки в строке меню. Короткие уведомления всегда показываются на острове.",
     "settings.island.activities_in.tray": "Значок в строке меню",
-    "settings.clipboard.copy_on_select_description": "Выделенный текст сразу попадает в буфер обмена, как будто его скопировали. Поля паролей никогда не читаются. В браузерах на Chromium (Chrome, Edge, Brave…) Toolcrab, пока это включено, переводит браузер в режим универсального доступа; программы для раскладки окон могут двигать эти окна менее плавно."
+    "settings.clipboard.copy_on_select_description": "Выделенный текст сразу попадает в буфер обмена, как будто его скопировали. Поля паролей никогда не читаются. В браузерах на Chromium (Chrome, Edge, Brave…) Toolcrab, пока это включено, переводит браузер в режим универсального доступа; программы для раскладки окон могут двигать эти окна менее плавно.",
+    "settings.clipboard.select_fields_description": "Текстовые поля и редакторы, в любом приложении. Выключено: только в приложениях ниже с «Везде»."
   },
   "de": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ nächster; zum Sortieren ziehen oder ⌥⇧← / ⌥⇧→)",
@@ -217,7 +220,8 @@
     "settings.permissions.open_settings": "Systemeinstellungen öffnen",
     "settings.island.activities_in_description": "Wo ein laufender Timer und „Wach halten“ angezeigt werden. In der Island können sie die Menüs einer App und die Symbole in der Menüleiste verdecken. Kurze Hinweise erscheinen immer in der Island.",
     "settings.island.activities_in.tray": "Symbol in der Menüleiste",
-    "settings.clipboard.copy_on_select_description": "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange dies an ist, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
+    "settings.clipboard.copy_on_select_description": "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange dies an ist, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig.",
+    "settings.clipboard.select_fields_description": "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
   },
   "es-419": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -272,7 +276,8 @@
     "settings.permissions.open_settings": "Abrir Configuración del Sistema",
     "settings.island.activities_in_description": "Dónde se muestran un temporizador en marcha y Mantener activa. En la isla pueden tapar los menús de una app y los íconos de la barra de menús. Los avisos breves siempre se muestran en la isla.",
     "settings.island.activities_in.tray": "Ícono en la barra de menús",
-    "settings.clipboard.copy_on_select_description": "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras esto esté activado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
+    "settings.clipboard.copy_on_select_description": "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras esto esté activado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez.",
+    "settings.clipboard.select_fields_description": "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes."
   },
   "es-ES": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ siguiente; arrastrar para reordenar, o ⌥⇧← / ⌥⇧→)",
@@ -327,7 +332,8 @@
     "settings.permissions.open_settings": "Abrir Ajustes del Sistema",
     "settings.island.activities_in_description": "Dónde se muestran un temporizador en marcha y Mantener activo. En la isla pueden tapar los menús de una app y los iconos de la barra de menús. Los avisos breves siempre se muestran en la isla.",
     "settings.island.activities_in.tray": "Icono en la barra de menús",
-    "settings.clipboard.copy_on_select_description": "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras esto esté activado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez."
+    "settings.clipboard.copy_on_select_description": "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen. En los navegadores Chromium (Chrome, Edge, Brave…), Toolcrab activa el modo de accesibilidad del navegador mientras esto esté activado; las herramientas que ordenan ventanas pueden moverlas con menos fluidez.",
+    "settings.clipboard.select_fields_description": "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes."
   },
   "fr-CA": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -382,7 +388,8 @@
     "settings.permissions.open_settings": "Ouvrir Réglages Système",
     "settings.island.activities_in_description": "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la barre des menus. Les notifications brèves s’affichent toujours dans l’îlot.",
     "settings.island.activities_in.tray": "Icône dans la barre des menus",
-    "settings.clipboard.copy_on_select_description": "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant que cette option est activée; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement."
+    "settings.clipboard.copy_on_select_description": "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant que cette option est activée; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement.",
+    "settings.clipboard.select_fields_description": "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout."
   },
   "fr-FR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ suivant ; glisser pour réordonner, ou ⌥⇧← / ⌥⇧→)",
@@ -437,7 +444,8 @@
     "settings.permissions.open_settings": "Ouvrir Réglages Système",
     "settings.island.activities_in_description": "Où s’affichent un minuteur en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la barre des menus. Les notifications brèves s’affichent toujours dans l’îlot.",
     "settings.island.activities_in.tray": "Icône dans la barre des menus",
-    "settings.clipboard.copy_on_select_description": "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant que cette option est activée ; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement."
+    "settings.clipboard.copy_on_select_description": "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant que cette option est activée ; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement.",
+    "settings.clipboard.select_fields_description": "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout."
   },
   "it": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ successivo; trascina per riordinare, o ⌥⇧← / ⌥⇧→)",
@@ -492,7 +500,8 @@
     "settings.permissions.open_settings": "Apri Impostazioni di Sistema",
     "settings.island.activities_in_description": "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone della barra dei menu. Gli avvisi brevi compaiono sempre nell'isola.",
     "settings.island.activities_in.tray": "Icona nella barra dei menu",
-    "settings.clipboard.copy_on_select_description": "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser finché questa opzione è attiva; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido."
+    "settings.clipboard.copy_on_select_description": "Il testo selezionato va subito negli appunti, come se lo avessi copiato. I campi password non vengono mai letti. Nei browser Chromium (Chrome, Edge, Brave…) Toolcrab attiva la modalità di accessibilità del browser finché questa opzione è attiva; gli strumenti che dispongono le finestre potrebbero spostarle in modo meno fluido.",
+    "settings.clipboard.select_fields_description": "Campi di testo ed editor, in ogni app. Disattivato: solo nelle app qui sotto impostate su Ovunque."
   },
   "ja": {
     "ui.tabs.tooltip": "%{title}（⌃⇥で次へ。ドラッグ、または⌥⇧← / ⌥⇧→で並べ替え）",
@@ -547,7 +556,8 @@
     "settings.permissions.open_settings": "システム設定を開く",
     "settings.island.activities_in_description": "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューやメニューバーのアイコンに重なることがあります。短い通知は常にアイランドに表示されます。",
     "settings.island.activities_in.tray": "メニューバーのアイコン",
-    "settings.clipboard.copy_on_select_description": "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。Chromium 系ブラウザ（Chrome、Edge、Brave など）では、これがオンの間、Toolcrab がブラウザのアクセシビリティモードをオンにします。ウインドウ整列ツールでは、そのウインドウの動きが滑らかでなくなることがあります。"
+    "settings.clipboard.copy_on_select_description": "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。Chromium 系ブラウザ（Chrome、Edge、Brave など）では、これがオンの間、Toolcrab がブラウザのアクセシビリティモードをオンにします。ウインドウ整列ツールでは、そのウインドウの動きが滑らかでなくなることがあります。",
+    "settings.clipboard.select_fields_description": "テキストフィールドとエディタ、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ。"
   },
   "pt-BR": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ próxima; arraste para reordenar ou ⌥⇧← / ⌥⇧→)",
@@ -602,7 +612,8 @@
     "settings.permissions.open_settings": "Abrir Ajustes do Sistema",
     "settings.island.activities_in_description": "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da barra de menus. Avisos curtos sempre aparecem na ilha.",
     "settings.island.activities_in.tray": "Ícone na barra de menus",
-    "settings.clipboard.copy_on_select_description": "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto isto estiver ligado; ferramentas que organizam janelas podem movê-las com menos fluidez."
+    "settings.clipboard.copy_on_select_description": "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto isto estiver ligado; ferramentas que organizam janelas podem movê-las com menos fluidez.",
+    "settings.clipboard.select_fields_description": "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
   },
   "tr": {
     "ui.tabs.tooltip": "%{title} (⌃⇥ sonraki; yeniden sıralamak için sürükleyin veya ⌥⇧← / ⌥⇧→)",
@@ -657,6 +668,7 @@
     "settings.permissions.open_settings": "Sistem Ayarları’nı aç",
     "settings.island.activities_in_description": "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve menü çubuğu simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür.",
     "settings.island.activities_in.tray": "Menü çubuğunda simge",
-    "settings.clipboard.copy_on_select_description": "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) bu açıkken Toolcrab tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
+    "settings.clipboard.copy_on_select_description": "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) bu açıkken Toolcrab tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir.",
+    "settings.clipboard.select_fields_description": "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
   }
 }
