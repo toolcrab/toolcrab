@@ -29,6 +29,8 @@ struct Log {
     writes: Vec<(PasteboardContent, bool)>,
     /// What `frontmost_app` answers, and the steps it takes next (see `polls`).
     front: Option<AppId>,
+    /// How often `frontmost_app` was asked: once at each of the watcher's polls.
+    fronts_asked: u64,
     steps: VecDeque<(Option<AppId>, Option<PasteboardRead>)>,
     /// The last `put_back`: the change count right after it and its content.
     put_back: Option<(i64, PasteboardContent, RichText)>,
@@ -108,6 +110,22 @@ impl FakePasteboard {
         }
     }
 
+    /// Waits (30 s at most) until the watcher finished a whole poll begun after this call, so
+    /// it dealt with what the pasteboard holds now; false when it did not.
+    pub(crate) fn wait_poll(&self) -> bool {
+        let asked = || self.1.lock().unwrap().fronts_asked;
+        // The first ask may precede the watcher's first poll; a poll is over once the next began.
+        let enough = asked() + 3;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while asked() < enough {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
     /// Every write so far: its content and whether it was marked concealed.
     pub(crate) fn writes(&self) -> Vec<(PasteboardContent, bool)> {
         self.1.lock().unwrap().writes.clone()
@@ -156,7 +174,11 @@ impl Pasteboard for FakePasteboard {
 
     fn frontmost_app(&self) -> Option<AppId> {
         // Copy before the step leaves the queue, so `wait_polls` never sees it gone uncopied.
-        let step = self.1.lock().unwrap().steps.front().cloned();
+        let step = {
+            let mut log = self.1.lock().unwrap();
+            log.fronts_asked += 1;
+            log.steps.front().cloned()
+        };
         let Some((app, copy)) = step else {
             return self.1.lock().unwrap().front.clone();
         };

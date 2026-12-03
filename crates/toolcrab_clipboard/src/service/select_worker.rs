@@ -164,16 +164,20 @@ impl Ends {
         *lock(&self.seen) = Some(self.seen(read));
     }
 
-    /// Waits until `until` unless a newer end or the stop comes first (`true`).
-    fn newer_before(&self, until: Instant) -> bool {
+    /// Waits until `now` reaches `until` unless a newer end or the stop comes first (`true`).
+    fn newer_before(&self, until: Instant, now: impl Fn() -> Instant) -> bool {
         let mut state = lock(&self.state);
         loop {
             if state.1 || state.0.is_some() {
                 return true;
             }
-            let Some(left) = until.checked_duration_since(Instant::now()) else {
+            let left = until.saturating_duration_since(now());
+            if left.is_zero() {
                 return false;
-            };
+            }
+            // A time a test holds moves without waking this wait.
+            #[cfg(test)]
+            let left = left.min(Duration::from_millis(1));
             state = self
                 .wake
                 .wait_timeout(state, left)
@@ -249,7 +253,7 @@ impl SelectionCopier {
                 if awaited.take().is_some() {
                     end_press(shared, None);
                 }
-                let read = read_warm(reader, &waiting, end);
+                let read = read_warm(shared, reader, &waiting, end);
                 if waiting.stopped() {
                     break;
                 }
@@ -305,24 +309,26 @@ impl Drop for SelectionCopier {
 }
 
 /// Reads `end`; when no text is found in an app whose tree is being built, reads again at
-/// `retry_at` until text is found, a newer end comes, or the app leaves the front; then the
-/// last read.
+/// `retry_at` (by `Shared::now`) until text is found, a newer end comes, or the app leaves the
+/// front; then the last read.
 fn read_warm(
+    shared: &Shared,
     source: &dyn SelectionSource,
     ends: &Ends,
     end: SelectionEnd,
 ) -> Result<Option<Selected>> {
     let mut read = source.read(end);
+    // Before `warming`, which tests wait for to move the time they hold.
+    let missed = shared.now();
     let (Ok(None | Some(Selected::CanCopy(_))), Some((app, warming))) = (&read, source.warming())
     else {
         return read;
     };
-    let missed = Instant::now();
     for attempt in 0.. {
         let Some(after) = retry_at(warming, attempt) else {
             break;
         };
-        if ends.newer_before(missed + after) {
+        if ends.newer_before(missed + after, || shared.now()) {
             log::debug!("copy on select: no more tries, a newer selection came");
             break;
         }
@@ -616,7 +622,7 @@ fn copy_by_menu(
         note("not pressed, the clipboard cannot be put back exactly");
         return Ok(None);
     };
-    let until = shared.press_time() + PRESS_PENDING;
+    let until = shared.now() + PRESS_PENDING;
     {
         let mut own = lock(&shared.own_write);
         if pasteboard.change_count() != count || !alive() {
@@ -644,9 +650,9 @@ fn copy_by_menu(
         earlier,
         before,
     };
-    let deadline = shared.press_time() + PRESS_WAIT;
+    let deadline = shared.now() + PRESS_WAIT;
     while pasteboard.change_count() == count {
-        if shared.press_time() >= deadline {
+        if shared.now() >= deadline {
             note("pressed, nothing copied yet");
             return Ok(Some(press));
         }
@@ -666,7 +672,7 @@ fn await_press(
     press: Press,
 ) -> Option<Press> {
     if pasteboard.change_count() == press.count {
-        if shared.press_time() < press.until && !ends.stopped() {
+        if shared.now() < press.until && !ends.stopped() {
             return Some(press);
         }
         end_press(shared, None);
@@ -886,8 +892,6 @@ mod tests {
     use toolcrab_platform::{AppId, CopyFocus, Editability, FakeSelection, Pid};
 
     const POLL: Duration = Duration::from_millis(5);
-    /// Long enough for many watcher polls.
-    const SETTLE: Duration = Duration::from_millis(60);
     const TOKEN: &str = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789";
 
     fn end_at(x: f64) -> SelectionEnd {
@@ -929,6 +933,8 @@ mod tests {
         gate: Gate,
         first: Arc<Mutex<Vec<Option<Selected>>>>,
         warming: Arc<Mutex<Option<(Pid, Duration)>>>,
+        /// How often `warming` was asked: after each read, and before each retry.
+        warming_asked: Arc<AtomicUsize>,
     }
 
     impl Source {
@@ -1044,6 +1050,7 @@ mod tests {
         }
 
         fn warming(&self) -> Option<(Pid, Duration)> {
+            self.warming_asked.fetch_add(1, Ordering::SeqCst);
             *self.warming.lock().unwrap()
         }
 
@@ -1155,12 +1162,25 @@ mod tests {
         }
 
         /// Ends a gesture and waits until it was dealt with (a press may still be awaited),
-        /// then lets the watcher poll.
+        /// then until the watcher saw the clipboard as it is.
         fn end_and_settle(&self) {
             let handled = self.handled();
             assert!(self.end(), "watching");
             assert!(wait(|| self.handled() > handled), "dealt with");
-            std::thread::sleep(SETTLE);
+            self.watcher_saw();
+        }
+
+        /// Waits until the watcher dealt with what the clipboard holds now (recorded it or
+        /// left it alone).
+        fn watcher_saw(&self) {
+            assert!(self.pasteboard.wait_poll(), "the watcher polled");
+        }
+
+        /// Holds the copier's time (`Shared::now`) at the real time now, and returns it.
+        fn hold_now(&self) -> Instant {
+            let at = Instant::now();
+            self.shared.hold_time(Some(at));
+            at
         }
 
         /// How many ends the copier dealt with.
@@ -1191,9 +1211,9 @@ mod tests {
         }
     }
 
-    /// Waits up to 2 s for `done`.
+    /// Waits for `done`; the deadline is reached only by a hang, never by a slow machine.
     fn wait(done: impl Fn() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
             if Instant::now() > deadline {
                 return false;
@@ -1212,7 +1232,6 @@ mod tests {
         let mut rig = Rig::new("select-off", SelectSwitches::default());
         rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
         assert!(!rig.end(), "no watch while off");
-        std::thread::sleep(SETTLE);
         assert!(rig.source.fake.reads().is_empty());
         assert!(rig.writes().is_empty());
         rig.shared.set_select_switches(ON);
@@ -1362,8 +1381,7 @@ mod tests {
             rig.shared
                 .set_app_rules([(AppId::parse(never), AppRule::Never)].into());
             rig.pasteboard.copy(read.clone());
-            assert!(rig.pasteboard.wait_read(), "{name}: seen by the watcher");
-            std::thread::sleep(SETTLE);
+            rig.watcher_saw();
             let entries = rig.shared.entries().len();
             rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
             rig.end_and_settle();
@@ -1389,7 +1407,7 @@ mod tests {
                 .set_app_rules([(AppId::parse(never), AppRule::Never)].into());
             rig.pasteboard
                 .copy(text_from("the user's earlier copy", app));
-            assert!(rig.pasteboard.wait_read(), "{name}");
+            rig.watcher_saw();
             // A pasted dictation: its own concealed copy, then the earlier copy put back.
             rig.pasteboard.copy(PasteboardRead::Concealed);
             rig.pasteboard
@@ -1398,8 +1416,7 @@ mod tests {
             if password_after {
                 rig.pasteboard.copy(PasteboardRead::Concealed);
             }
-            assert!(rig.pasteboard.wait_read(), "{name}");
-            std::thread::sleep(SETTLE);
+            rig.watcher_saw();
             let writes = rig.writes().len();
             rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
             rig.end_and_settle();
@@ -1497,8 +1514,7 @@ mod tests {
             assert!(rig.source.fake.end(end_at(x)));
         }
         rig.source.hold(false);
-        assert!(wait(|| rig.source.fake.reads().len() == 2));
-        std::thread::sleep(SETTLE);
+        assert!(wait(|| rig.handled() == 2), "the first end and the newest");
         assert_eq!(rig.source.fake.reads(), [end_at(1.0), end_at(4.0)]);
         assert_eq!(rig.writes(), [written("hello world", false)], "once");
     }
@@ -1539,7 +1555,7 @@ mod tests {
     fn content_that_cannot_be_read_is_never_overwritten_but_an_empty_clipboard_is() {
         let rig = Rig::new("select-unreadable", ON);
         rig.pasteboard.copy_unreadable();
-        assert!(rig.pasteboard.wait_read(), "seen by the watcher");
+        rig.watcher_saw();
         rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
         rig.end_and_settle();
         assert!(rig.writes().is_empty(), "a photo or a Figma layer stays");
@@ -1547,7 +1563,7 @@ mod tests {
         assert!(rig.shared.entries().is_empty());
 
         rig.pasteboard.copy(PasteboardRead::Empty);
-        assert!(rig.pasteboard.wait_read());
+        rig.watcher_saw();
         rig.select("other words", "com.apple.Safari", Editability::ReadOnly);
         rig.end_and_settle();
         assert_eq!(
@@ -1586,7 +1602,7 @@ mod tests {
         assert_eq!(rig.writes().len(), 3, "another text");
 
         rig.pasteboard.copy_text("a later copy");
-        assert!(rig.pasteboard.wait_read());
+        rig.watcher_saw();
         rig.source.fake.select(None);
         rig.end_and_settle();
         rig.select("baz qux", "com.apple.Notes", Editability::ReadOnly);
@@ -1600,7 +1616,7 @@ mod tests {
         rig.select("foo bar", "com.apple.Safari", Editability::ReadOnly);
         rig.end_and_settle();
         rig.pasteboard.copy_text("something else");
-        assert!(rig.pasteboard.wait_read());
+        rig.watcher_saw();
         // The click deselects without a read; the same words are selected again later.
         assert!(rig.source.fake.click());
         rig.end_and_settle();
@@ -1622,7 +1638,7 @@ mod tests {
             assert!(wait(|| rig.source.fake.reads().len() > reads));
             assert!(wait(|| rig.writes().len() == copies), "copy {copies}");
             rig.pasteboard.copy_text("another copy");
-            assert!(rig.pasteboard.wait_read());
+            rig.watcher_saw();
         }
     }
 
@@ -1632,7 +1648,7 @@ mod tests {
         rig.select("foo bar", "com.apple.Safari", Editability::ReadOnly);
         rig.end_and_settle();
         rig.pasteboard.copy_text("a later copy");
-        assert!(rig.pasteboard.wait_read());
+        rig.watcher_saw();
         rig.copier.set_watching(false);
         rig.copier.set_watching(true);
         rig.end_and_settle();
@@ -1679,12 +1695,16 @@ mod tests {
             _dir: dir,
             ..
         } = rig;
+        let ends = copier.ends.clone();
         drop(copier);
+        // Its stop waits for `own_write`, which the copy holds at the gate.
         let stopping = std::thread::spawn(move || drop(service));
-        std::thread::sleep(SETTLE);
         gate.hold(false);
         stopping.join().unwrap();
-        std::thread::sleep(SETTLE);
+        assert!(
+            wait(|| ends.handled.load(Ordering::SeqCst) == 1),
+            "dealt with"
+        );
         assert!(pasteboard.writes().is_empty());
         let saved = std::fs::read_to_string(dir.join("history.json")).unwrap();
         assert!(saved.contains("the user's copy"), "the history is whole");
@@ -1718,15 +1738,39 @@ mod tests {
         *rig.source.warming.lock().unwrap() = Some((Pid(pid), Duration::ZERO));
     }
 
+    impl Rig {
+        /// With the time held at `hold_now`, ends a gesture whose first read finds nothing in
+        /// the app `pid` whose tree is being built, and waits until the retries are due by the
+        /// held time. The time held.
+        fn end_with_an_empty_read(&self, pid: u32) -> Instant {
+            let at = self.hold_now();
+            warming(self, pid);
+            self.select("hello world", "com.google.Chrome", Editability::ReadOnly);
+            self.source.first.lock().unwrap().push(None);
+            let asked = self.source.warming_asked.load(Ordering::SeqCst);
+            assert!(self.end(), "watching");
+            assert!(
+                wait(|| self.source.warming_asked.load(Ordering::SeqCst) > asked),
+                "read, then the tree asked"
+            );
+            at
+        }
+    }
+
     #[test]
     fn a_selection_found_on_a_retry_while_the_tree_is_built_is_copied_once() {
         let rig = Rig::new("select-retry", ON);
-        warming(&rig, 7);
-        rig.select("hello world", "com.google.Chrome", Editability::ReadOnly);
-        rig.source.first.lock().unwrap().push(None);
-        assert!(rig.end());
-        assert!(wait(|| rig.writes().len() == 1), "copied on a retry");
-        std::thread::sleep(RETRIES[1]);
+        let at = rig.end_with_an_empty_read(7);
+        assert_eq!(rig.source.fake.reads().len(), 1);
+        rig.shared.hold_time(Some(at + RETRIES[0]));
+        assert!(wait(|| rig.handled() == 1), "dealt with");
+        assert_eq!(
+            rig.writes(),
+            [written("hello world", false)],
+            "copied on a retry"
+        );
+        rig.shared.hold_time(Some(at + RETRIES[3]));
+        rig.watcher_saw();
         assert_eq!(rig.writes(), [written("hello world", false)], "once");
         assert_eq!(
             rig.source.fake.reads(),
@@ -1736,8 +1780,28 @@ mod tests {
     }
 
     #[test]
+    fn every_retry_finding_nothing_ends_after_the_last_one() {
+        let rig = Rig::new("select-retry-all", ON);
+        rig.source
+            .first
+            .lock()
+            .unwrap()
+            .extend([None, None, None, None]);
+        let at = rig.end_with_an_empty_read(7);
+        rig.shared.hold_time(Some(at + RETRIES[3]));
+        assert!(wait(|| rig.handled() == 1), "dealt with");
+        assert_eq!(
+            rig.source.fake.reads().len(),
+            1 + RETRIES.len(),
+            "the read and each retry"
+        );
+        assert!(rig.writes().is_empty());
+    }
+
+    #[test]
     fn nothing_found_where_no_tree_is_being_built_is_never_read_again() {
         let rig = Rig::new("select-no-retry", ON);
+        rig.hold_now();
         rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
         rig.source.first.lock().unwrap().push(None);
         rig.end_and_settle();
@@ -1745,7 +1809,6 @@ mod tests {
             Some((Pid(7), WARMING_FOR + Duration::from_millis(1)));
         rig.source.first.lock().unwrap().push(None);
         rig.end_and_settle();
-        std::thread::sleep(RETRIES[0] * 2);
         assert_eq!(rig.source.fake.reads().len(), 2, "one read each");
         assert!(rig.writes().is_empty());
     }
@@ -1753,30 +1816,20 @@ mod tests {
     #[test]
     fn a_newer_selection_during_the_retries_wins() {
         let rig = Rig::new("select-retry-newer", ON);
-        warming(&rig, 7);
-        rig.select("hello world", "com.google.Chrome", Editability::ReadOnly);
-        rig.source.first.lock().unwrap().push(None);
-        assert!(rig.source.fake.end(end_at(1.0)));
-        assert!(wait(|| rig.source.fake.reads().len() == 1));
+        rig.end_with_an_empty_read(7);
         assert!(rig.source.fake.end(end_at(2.0)));
-        assert!(wait(|| rig.writes().len() == 1));
-        std::thread::sleep(RETRIES[1]);
-        assert_eq!(rig.source.fake.reads(), [end_at(1.0), end_at(2.0)]);
+        assert!(wait(|| rig.handled() == 2), "both dealt with");
+        assert_eq!(rig.source.fake.reads(), [end_at(10.0), end_at(2.0)]);
         assert_eq!(rig.writes(), [written("hello world", false)]);
     }
 
     #[test]
     fn the_retries_stop_when_the_app_leaves_the_front() {
         let rig = Rig::new("select-retry-left", ON);
-        warming(&rig, 7);
-        rig.select("hello world", "com.google.Chrome", Editability::ReadOnly);
-        rig.source.first.lock().unwrap().push(None);
-        assert!(rig.end());
-        assert!(wait(|| rig.source.fake.reads().len() == 1));
-        // After the worker took the app of its empty read, before its first try.
-        std::thread::sleep(RETRIES[0] / 3);
+        let at = rig.end_with_an_empty_read(7);
         warming(&rig, 8);
-        std::thread::sleep(RETRIES[1]);
+        rig.shared.hold_time(Some(at + RETRIES[0]));
+        assert!(wait(|| rig.handled() == 1), "dealt with");
         assert_eq!(rig.source.fake.reads().len(), 1, "another app is in front");
         assert!(rig.writes().is_empty());
         *rig.source.warming.lock().unwrap() = None;
@@ -1788,7 +1841,7 @@ mod tests {
     fn a_selection_skipped_while_the_clipboard_was_not_kept_is_copied_when_read_again() {
         let rig = Rig::new("select-not-kept-again", ON);
         rig.pasteboard.copy(PasteboardRead::Concealed);
-        assert!(rig.pasteboard.wait_read());
+        rig.watcher_saw();
         rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
         rig.end_and_settle();
         assert!(rig.writes().is_empty(), "a foreign concealed copy stays");
@@ -1813,7 +1866,7 @@ mod tests {
             wait(|| rig.shared.entries().len() == 1),
             "the user's copy is kept"
         );
-        std::thread::sleep(SETTLE);
+        assert!(wait(|| rig.handled() == 1), "dealt with");
         assert!(rig.writes().is_empty(), "never over the user's copy");
         rig.end_and_settle();
         assert_eq!(rig.writes(), [written("hello world", false)]);
@@ -1870,8 +1923,7 @@ mod tests {
             editability: Editability::ReadOnly,
         }));
         assert!(source.fake.end(end_at(1.0)));
-        assert!(wait(|| source.fake.reads().len() == 1));
-        std::thread::sleep(SETTLE);
+        assert!(wait(|| copier.ends.handled.load(Ordering::SeqCst) == 1));
         assert!(pasteboard.writes().is_empty(), "not loaded yet");
         load.send(()).unwrap();
         assert!(wait(|| shared.live.load(Ordering::SeqCst)));
@@ -1924,12 +1976,16 @@ mod tests {
 
         /// What `put_back` left on the clipboard: concealed, the earlier copy behind it.
         fn put_back_now(&self) -> Option<PasteboardContent> {
-            assert!(wait(
-                || self.pasteboard.current() == PasteboardRead::Concealed
-            ));
-            self.pasteboard
-                .put_back_content(self.pasteboard.change_count())
-                .map(|(content, _)| content)
+            let behind = || {
+                self.pasteboard
+                    .put_back_content(self.pasteboard.change_count())
+                    .map(|(content, _)| content)
+            };
+            // The fake conceals the clipboard first and names what is behind it next.
+            assert!(wait(|| {
+                self.pasteboard.current() == PasteboardRead::Concealed && behind().is_some()
+            }));
+            behind()
         }
     }
 
@@ -1940,7 +1996,6 @@ mod tests {
         rig.offer(in_messages(), Some(plain_text("chat words")));
         let before = rig.changes.load(Ordering::SeqCst);
         rig.end_and_settle();
-        std::thread::sleep(SETTLE);
         assert_eq!(rig.source.fake.presses(), 1);
         assert_eq!(
             rig.pasteboard.current(),
@@ -1999,8 +2054,7 @@ mod tests {
                 None if name == "unreadable" => rig.pasteboard.copy_unreadable(),
                 None => rig.pasteboard.copy_text("the user's copy"),
             }
-            assert!(rig.pasteboard.wait_read(), "{name}");
-            std::thread::sleep(SETTLE);
+            rig.watcher_saw();
             let held = rig.pasteboard.current();
             rig.offer(offered, Some(plain_text("chat words")));
             rig.end_and_settle();
@@ -2053,7 +2107,6 @@ mod tests {
             rig.user_copy("the user's copy");
             rig.offer(in_messages(), Some(copied));
             rig.end_and_settle();
-            std::thread::sleep(SETTLE);
             assert_eq!(
                 rig.put_back_now(),
                 Some(PasteboardContent::Text("the user's copy".into())),
@@ -2138,7 +2191,6 @@ mod tests {
         rig.user_copy("chat words");
         rig.offer(in_messages(), Some(plain_text("chat words")));
         rig.end_and_settle();
-        std::thread::sleep(SETTLE);
         assert_eq!(rig.source.fake.presses(), 1);
         assert_eq!(rig.pasteboard.current(), plain_text("chat words"));
         assert!(rig.writes().is_empty(), "nothing put back");
@@ -2177,7 +2229,6 @@ mod tests {
         rig.user_copy("the user's copy");
         rig.offer(in_messages(), Some(plain_text(TOKEN)));
         rig.end_and_settle();
-        std::thread::sleep(SETTLE);
         assert_eq!(rig.writes(), [written(TOKEN, true)]);
         assert_eq!(rig.pasteboard.current(), PasteboardRead::Concealed);
         assert_eq!(rig.shared.entries().len(), 1);
@@ -2290,7 +2341,7 @@ mod tests {
                 wait(|| rig.shared.entries().len() == 2),
                 "waited {waited}: recorded"
             );
-            std::thread::sleep(SETTLE);
+            rig.watcher_saw();
             assert_eq!(
                 texts(&rig.shared.entries()),
                 [
@@ -2316,7 +2367,7 @@ mod tests {
                 Some(PasteboardContent::Text("the user's copy".into())),
                 "waited {waited}: undone"
             );
-            std::thread::sleep(SETTLE);
+            rig.watcher_saw();
             assert_eq!(rig.shared.entries().len(), 1, "waited {waited}");
             assert_eq!(rig.notice_kinds(), [COPIED_NOTICE], "waited {waited}");
         }
@@ -2337,7 +2388,7 @@ mod tests {
             Some(PasteboardContent::Text("the user's copy".into())),
             "just inside: undone"
         );
-        std::thread::sleep(SETTLE);
+        rig.watcher_saw();
         assert_eq!(rig.shared.entries().len(), 1);
 
         let rig = Rig::new("menu-pending-outside", ON);
@@ -2387,7 +2438,7 @@ mod tests {
                 wait(|| rig.shared.entries().len() == 2),
                 "{name}: the watcher records it"
             );
-            std::thread::sleep(SETTLE);
+            rig.watcher_saw();
             assert_eq!(rig.pasteboard.current(), files(), "{name}: never undone");
             assert_eq!(rig.shared.entries()[0].origin, None, "{name}");
             assert!(rig.pasteboard.snapshot_writes().is_empty(), "{name}");
@@ -2427,7 +2478,7 @@ mod tests {
             "the lock is free while the press is awaited"
         );
         assert!(wait(|| rig.shared.entries().len() == 2), "recorded as own");
-        std::thread::sleep(SETTLE);
+        rig.watcher_saw();
         assert_eq!(
             rig.pasteboard.current(),
             plain_text("an entry chosen in the history")
@@ -2461,7 +2512,7 @@ mod tests {
             Some(PasteboardContent::Text("3\t4".into()))
         );
         assert_eq!(rig.pasteboard.snapshot_writes(), [(raw, true)]);
-        std::thread::sleep(SETTLE);
+        rig.watcher_saw();
         assert_eq!(rig.shared.entries().len(), 1, "nothing recorded");
         assert_eq!(rig.notice_kinds(), [COPIED_NOTICE]);
     }
@@ -2488,20 +2539,16 @@ mod tests {
         rig.offer(in_messages(), Some(plain_text("chat words")));
         rig.end_with(drag(100.0, 300.0, Moved));
         rig.end_with(drag(100.0, 300.0, TitleBar));
-        std::thread::sleep(SETTLE);
         assert_eq!(rig.source.fake.presses(), 0, "a window drag, a title bar");
         rig.end_with(drag(100.0, 300.0, Content));
         assert!(wait(|| rig.source.fake.presses() == 1), "a selection");
-        std::thread::sleep(SETTLE);
         rig.end_with(drag(100.0 + DRAG_MIN - 0.1, 300.0, Unknown));
-        std::thread::sleep(SETTLE);
         assert_eq!(rig.source.fake.presses(), 1, "the same gesture again");
         rig.end_with(drag(100.0 + DRAG_MIN, 300.0, Content));
         assert!(
             wait(|| rig.source.fake.presses() == 2),
             "pressed elsewhere: another selection"
         );
-        std::thread::sleep(SETTLE);
         assert!(rig.source.fake.click());
         rig.end_with(drag(100.0 + DRAG_MIN, 300.0, Content));
         assert!(
