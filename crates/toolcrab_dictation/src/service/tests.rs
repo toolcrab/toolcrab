@@ -1134,7 +1134,7 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     let pasted = rig.dictate(&handle, &one(1));
     let d = wait_state(&handle, &pasted, State::Done);
     assert_eq!(d.app, Some(front));
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
     rig.clock.advance(PASTE_DELAY_MS - 1);
     handle.apply_settings(settings()).unwrap();
     assert_eq!(rig.outlet.calls().len(), 1, "not before the delay");
@@ -1192,7 +1192,11 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
     wait_for("the paste", || rig.outlet.calls().len() == 6);
     assert_eq!(
         rig.outlet.calls()[3..],
-        [Out::Copy("w3.".into()), Out::Copy("w6.".into()), Out::Paste]
+        [
+            Out::Copy("w3.".into()),
+            Out::CopyKeeping("w6.".into()),
+            Out::Paste
+        ]
     );
     handle.shutdown();
 }
@@ -3320,6 +3324,7 @@ mod continuation;
 mod own_commands;
 mod pause;
 mod probe;
+mod put_back;
 mod quiet_stop;
 mod review;
 mod text_actions;
@@ -3665,7 +3670,10 @@ fn delete_last_takes_the_previous_chunk_out_of_the_saved_and_pasted_text() {
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     wait_for("the paste", || rig.outlet.calls().len() == 2);
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into()), Out::Paste]);
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1.".into()), Out::Paste]
+    );
     handle.shutdown();
 }
 

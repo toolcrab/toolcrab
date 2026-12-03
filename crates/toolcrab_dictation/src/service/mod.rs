@@ -37,7 +37,7 @@ pub use filter::Filter;
 pub use holder::{Held, Holder, TextHolder};
 pub use model_files::ModelRefusal;
 pub use note::{NoteState, SavedNote};
-pub use outlet::{Outlet, SystemOutlet};
+pub use outlet::{Kept, Outlet, SystemOutlet};
 pub use replacements::{EntryError, Matcher, Replacement};
 pub use retention::AudioDays;
 pub use review::{AfterStop, Review, ReviewFailure, ReviewHotkey, ReviewState};
@@ -107,6 +107,10 @@ pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
 /// From putting the text on the pasteboard to sending the paste keys: `PASTE_DELAY` in the
 /// clock's milliseconds.
 pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u64;
+/// From the paste keys to putting back what the pasteboard held before the copy: 1 s, so that
+/// the app has read the pasted text (some read it a moment later) and the Enter of a
+/// paste-and-send (`review::SEND_DELAY_MS`) went first. Ours.
+pub const RESTORE_DELAY_MS: u64 = 1_000;
 /// The longest the controller waits without looking at the clock: a real wait does not pass
 /// while the machine sleeps, the wall clock does.
 const MAX_WAIT: Duration = Duration::from_secs(60);
@@ -1008,6 +1012,8 @@ impl DictationHandle {
             play_seq: 0,
             speaker_problem: None,
             paste_at: None,
+            kept: None,
+            put_back_at: None,
             paste_prompt: None,
             paste_send: false,
             send_at: None,
@@ -1675,6 +1681,10 @@ struct Controller {
     paste_send: bool,
     /// When that Enter is due.
     send_at: Option<u64>,
+    /// What the pasteboard held before the copy of the paste under way or just done.
+    kept: Option<Kept>,
+    /// When `kept` goes back on the pasteboard, once pasted.
+    put_back_at: Option<u64>,
     /// `Snapshot::review`.
     review: Option<Review>,
     /// The next step of a paste from review and when it is due.
@@ -1710,6 +1720,7 @@ impl Controller {
             let next = [
                 self.paste_at,
                 self.send_at,
+                self.put_back_at,
                 self.review_step.as_ref().map(|(at, _)| *at),
                 self.preview_due(),
                 self.note_until(),
@@ -1997,9 +2008,9 @@ impl Controller {
                 answer(reply, result)
             }
             Call::Delete(id, reply) => answer(reply, self.delete(&id)),
-            Call::Copy(id, reply) => answer(reply, self.copy(&id).map(drop)),
+            Call::Copy(id, reply) => answer(reply, self.copy(&id, false).map(drop)),
             Call::Paste(id, reply) => {
-                let result = self.copy(&id).map(|_| {
+                let result = self.copy(&id, true).map(|_| {
                     self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
                     self.paste_prompt = None;
                     self.paste_send = false;
@@ -2023,7 +2034,7 @@ impl Controller {
             Call::ReviewCopy(id, text, reply) => {
                 let result = self.in_review(&id, false).and_then(|()| {
                     self.review_edit(&id, text.as_deref())?;
-                    self.copy(&id)
+                    self.copy(&id, false)
                 });
                 if result.is_ok() {
                     self.end_review();
@@ -2815,17 +2826,44 @@ impl Controller {
         Ok(())
     }
 
-    /// Copies the text of `id`; the text.
-    fn copy(&mut self, id: &str) -> Result<String, Error> {
+    /// Copies the text of `id`; the text. `for_paste` as in `put_text`.
+    fn copy(&mut self, id: &str, for_paste: bool) -> Result<String, Error> {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
         let text = self.list[i].text.clone();
         if text.trim().is_empty() {
             return Err(Error::NoText);
         }
-        self.outlet
-            .copy(&text)
+        self.put_text(&text, for_paste)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         Ok(text)
+    }
+
+    /// Puts `text` on the pasteboard. `for_paste`: the paste keys follow, so what the
+    /// pasteboard held is kept to go back once pasted (`pasted`), or dropped (`not_pasted`).
+    fn put_text(&mut self, text: &str, for_paste: bool) -> anyhow::Result<()> {
+        if !for_paste {
+            self.outlet.copy(text)?;
+            self.not_pasted();
+            return Ok(());
+        }
+        let kept = self.outlet.copy_keeping(text)?;
+        self.put_back_at = None;
+        self.kept = match (self.kept.take(), kept) {
+            (Some(earlier), Some(newer)) => Some(earlier.carried_over(newer)),
+            (_, newer) => newer,
+        };
+        Ok(())
+    }
+
+    /// The paste keys went out at `now`: the kept content goes back `RESTORE_DELAY_MS` later.
+    fn pasted(&mut self, now: u64) {
+        self.put_back_at = self.kept.as_ref().map(|_| now + RESTORE_DELAY_MS);
+    }
+
+    /// No paste follows the copy: its text stays on the pasteboard.
+    fn not_pasted(&mut self) {
+        self.kept = None;
+        self.put_back_at = None;
     }
 
     fn play(&mut self, id: &str, from_ms: Option<u64>) -> Result<Playing, Error> {
@@ -3785,12 +3823,14 @@ impl Controller {
         let notice = |key| Notice::new(NOTICE, Glyph::Dictation, Label::key(key));
         let moment = self.outlet.moment();
         let delivery = deliver::decide(d, self.settings.copy, self.settings.auto_paste, &moment);
-        let copied = match delivery {
-            Delivery::Nothing => {
-                self.glances.notice(notice(SAVED));
-                return;
-            }
-            Delivery::Copy | Delivery::CopyAndPaste => self.outlet.copy(&d.text),
+        if delivery == Delivery::Nothing {
+            self.glances.notice(notice(SAVED));
+            return;
+        }
+        let text = d.text.clone();
+        let copied = self.put_text(&text, delivery == Delivery::CopyAndPaste);
+        let Some(d) = self.index(id).map(|i| &self.list[i]) else {
+            return;
         };
         match (copied, delivery) {
             (Err(error), _) => self
@@ -3812,7 +3852,7 @@ impl Controller {
         }
     }
 
-    /// Does what the clock says is due: a delayed paste, retention.
+    /// Does what the clock says is due: a delayed paste, its put-back, retention.
     fn due(&mut self) {
         let now = self.clock.now_ms();
         self.rewrite_due(now);
@@ -3822,6 +3862,7 @@ impl Controller {
             let send = std::mem::take(&mut self.paste_send);
             match self.outlet.paste() {
                 Ok(()) => {
+                    self.pasted(now);
                     if let Some(id) = prompt {
                         self.tag_prompt(&id);
                     }
@@ -3830,6 +3871,7 @@ impl Controller {
                     }
                 }
                 Err(error) => {
+                    self.not_pasted();
                     let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
                         .detail(format!("{error:#}"))
                         .tone(Tone::Error);
@@ -3844,6 +3886,14 @@ impl Controller {
                     .detail(format!("{error:#}"))
                     .tone(Tone::Error);
                 self.glances.notice(notice);
+            }
+        }
+        if self.put_back_at.is_some_and(|at| at <= now) {
+            self.put_back_at = None;
+            if let Some(kept) = self.kept.take()
+                && let Err(error) = self.outlet.put_back(kept)
+            {
+                log::warn!("the clipboard is not put back after the paste: {error:#}");
             }
         }
         if self.review_step.as_ref().is_some_and(|(at, _)| *at <= now) {

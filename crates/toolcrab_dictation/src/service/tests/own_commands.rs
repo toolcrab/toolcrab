@@ -120,7 +120,7 @@ fn an_insert_takes_the_place_of_its_phrase_alone_at_a_sentence_end_and_mid_dicta
         (d.text.clone(), &d),
         "the chunks give it again"
     );
-    assert_eq!(rig.outlet.calls(), [Out::Copy(d.text.clone())]);
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping(d.text.clone())]);
     handle.shutdown();
 }
 
@@ -211,7 +211,7 @@ fn a_stop_with_an_action_runs_it_after_the_automatic_ones_once_and_ends_as_it_sa
                     tick(&rig, &handle, &settings, PASTE_DELAY_MS);
                     assert_eq!(
                         rig.outlet.calls(),
-                        [Out::Copy("Step two.".into()), Out::Paste],
+                        [Out::CopyKeeping("Step two.".into()), Out::Paste],
                         "{name}"
                     );
                 }
@@ -226,7 +226,7 @@ fn a_stop_with_an_action_runs_it_after_the_automatic_ones_once_and_ends_as_it_sa
                     tick(&rig, &handle, &settings, SEND_DELAY_MS);
                     assert_eq!(
                         rig.outlet.calls(),
-                        [Out::Copy("Step two.".into()), Out::Paste, Out::Enter],
+                        [Out::CopyKeeping("Step two.".into()), Out::Paste, Out::Enter],
                         "{name}"
                     );
                 }
@@ -332,7 +332,7 @@ fn without_the_send_preview_a_stop_that_sends_sends_at_once() {
     tick(&rig, &handle, &settings, SEND_DELAY_MS);
     assert_eq!(
         rig.outlet.calls(),
-        [Out::Copy("Step one.".into()), Out::Paste, Out::Enter]
+        [Out::CopyKeeping("Step one.".into()), Out::Paste, Out::Enter]
     );
     handle.shutdown();
 }
@@ -377,7 +377,7 @@ fn without_the_text_model_or_with_its_action_deleted_a_stop_skips_the_action_and
         tick(&rig, &handle, &settings, PASTE_DELAY_MS);
         assert_eq!(
             rig.outlet.calls(),
-            [Out::Copy("w1. w3.".into()), Out::Paste],
+            [Out::CopyKeeping("w1. w3.".into()), Out::Paste],
             "{name}"
         );
         assert!(lock(&rig.rewrite.calls).is_empty(), "{name}");
@@ -725,7 +725,7 @@ fn a_built_in_stop_and_paste_or_send_ends_as_it_says_whatever_after_stop_says() 
             assert_eq!(review_state(&handle), None, "{name}: no review, no preview");
             tick(&rig, &handle, &settings, PASTE_DELAY_MS);
             tick(&rig, &handle, &settings, SEND_DELAY_MS);
-            let mut want = vec![Out::Copy("w1. Okay w3.".into()), Out::Paste];
+            let mut want = vec![Out::CopyKeeping("w1. Okay w3.".into()), Out::Paste];
             if ending == Ending::PasteAndSend {
                 want.push(Out::Enter);
             }
@@ -800,7 +800,7 @@ fn a_stop_to_an_ending_ends_as_it_says_and_as_set_is_the_plain_stop() {
             assert_eq!(review_state(&handle), None, "{name}");
             assert_eq!(
                 rig.outlet.calls(),
-                [Out::Copy(d.text.clone()), Out::Paste],
+                [Out::CopyKeeping(d.text.clone()), Out::Paste],
                 "{name}"
             );
         }
