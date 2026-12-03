@@ -180,6 +180,14 @@ settings:
         label: "Modo privado"
       apps:
         label: "Reglas por app"
+      copy_on_select:
+        label: "Copiar al seleccionar"
+      select_read_only:
+        label: "Texto no editable"
+      select_fields:
+        label: "Texto en campos de texto"
+      select_apps:
+        label: "Copiar al seleccionar por app"
     audio:
       sort:
         label: "Primero las apps que reproducen"
@@ -394,6 +402,12 @@ settings:
       others: "Para pegar, Toolcrab pulsa %{cmd}V por ti en la app activa. El sistema lo pregunta una vez: activa la interacción remota y comparte. Después de cada pegado, aparece unos segundos un indicador de uso compartido en la parte superior de la pantalla."
     accessibility_why_caret: "Mostrar el panel junto al cursor requiere Accesibilidad, para que Toolcrab pueda saber dónde está el cursor en la app activa."
     accessibility_why_both: "Pegar y mostrar el panel junto al cursor requieren Accesibilidad, para que Toolcrab pueda pegar por ti y saber dónde está el cursor en la app activa."
+    accessibility_why_select: "Copiar al seleccionar requiere Accesibilidad, para que Toolcrab pueda leer el texto seleccionado."
+    copy_on_select_description: "El texto seleccionado pasa al portapapeles al instante, como si se hubiera copiado. Los campos de contraseña nunca se leen."
+    select_read_only_description: "Páginas web, documentos, chats: en todas las apps."
+    select_fields_description: "Campos de texto y editores, en todas las apps. Desactivado: solo en las apps de abajo con En todas partes."
+    select_apps_description: "En todas partes: se copia cada selección en la app, también en campos de texto. Desactivado: ninguna. Si un terminal no copia nada, activa su propia copia al seleccionar; en tmux, añade set -g set-clipboard on."
+    select_remove: "Usar los interruptores de arriba en %{app}"
     allow_accessibility:
       macos: "Permitir en Ajustes del Sistema…"
       others: "Permitir…"
@@ -1193,6 +1207,7 @@ clipboard:
       many: "%{count} archivos"
       other: "%{count} archivos"
   entry:
+    selection: "Copiado al seleccionar"
     click_copy: "Clic para copiar (↩)"
     click_paste: "Clic para pegar (↩)"
     copy_plain: "Copiar sin formato (%{shift}↩)"
@@ -1245,6 +1260,9 @@ clipboard:
     rule_never: "Nunca guardar"
     rule_passwords: "Eliminar contraseñas"
     empty_rules: "Toolcrab guarda lo copiado en todas las apps."
+    select_everywhere: "En todas partes"
+    select_off: "Desactivado"
+    select_empty: "Todas las apps siguen los interruptores de arriba."
     no_apps: "No hay otras apps abiertas"
     mode_skip: "No guardarla"
     mode_skip_description: "Una copia que parece una contraseña o un token no se conserva. Durante 10 segundos, la barra sobre el historial permite conservarla; una copia conservada es una entrada normal que los agentes pueden leer."

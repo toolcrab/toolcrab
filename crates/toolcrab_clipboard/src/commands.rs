@@ -265,7 +265,7 @@ pub fn specs() -> Vec<CommandSpec> {
             rules: Default::default(),
         }
         .logs(LogArgs::Safe)
-        .needs(Some(Capability::SourceApp)),
+        .needs(Some(Capability::SelectionCopy)),
     ]
 }
 

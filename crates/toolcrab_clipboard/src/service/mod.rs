@@ -7,6 +7,7 @@ pub mod formatting;
 mod history;
 mod search;
 pub mod select_copy;
+mod select_worker;
 mod store;
 
 pub use apps::{AppRule, AppRules};
@@ -15,6 +16,7 @@ pub use history::{
 };
 pub use search::{matches, matches_shown};
 pub use select_copy::{SelectAppRule, SelectAppRules, SelectSwitches};
+pub use select_worker::SelectionCopier;
 pub use store::{images_dir, is_stored_image};
 
 use std::path::{Path, PathBuf};
@@ -204,8 +206,10 @@ pub struct Shared {
     /// when a broken `history.json` could not be moved aside.
     save_enabled: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
-    /// The pasteboard change count right after Toolcrab's own last write (see `own_write`).
-    own_write: Mutex<Option<i64>>,
+    /// Toolcrab's own last write (see `own_write`, `select_worker`).
+    own_write: Mutex<Option<OwnWrite>>,
+    /// The last selection read failed for want of a permission (see `selection_denied`).
+    selection_denied: AtomicBool,
     notifier: Mutex<Notifier>,
     /// Per-app rules; they outlive a stopped service, as the config does.
     rules: Mutex<AppRules>,
@@ -218,6 +222,15 @@ pub struct Shared {
     /// Apart from `pending`, so neither undo ends the other.
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
+}
+
+/// A pasteboard write of Toolcrab's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OwnWrite {
+    /// The change count right after it.
+    count: i64,
+    /// Its writer recorded it (a selection copy), so the watcher must not.
+    recorded: bool,
 }
 
 /// The kind of the "Copied" notice on the closed island.
@@ -334,12 +347,32 @@ impl Shared {
     pub fn own_write<R>(&self, pasteboard: &dyn Pasteboard, write: impl FnOnce() -> R) -> R {
         let mut own = lock(&self.own_write);
         let result = write();
-        *own = Some(pasteboard.change_count());
+        *own = Some(OwnWrite {
+            count: pasteboard.change_count(),
+            recorded: false,
+        });
         result
     }
 
-    fn is_own_write(&self, count: i64) -> bool {
-        *lock(&self.own_write) == Some(count)
+    /// Whether Toolcrab made the pasteboard change `count`: `None` it did not, `Some(true)` it
+    /// is in the history already (or kept out of it) and the watcher leaves it alone.
+    fn own_write_at(&self, count: i64) -> Option<bool> {
+        lock(&self.own_write)
+            .filter(|own| own.count == count)
+            .map(|own| own.recorded)
+    }
+
+    /// The last selection read failed for want of a permission (macOS: Accessibility); false
+    /// again after a read that works and while copy on select is off.
+    pub fn selection_denied(&self) -> bool {
+        self.selection_denied.load(Ordering::SeqCst)
+    }
+
+    /// Notifies the history listeners when it changes, so the permission warning follows.
+    fn set_selection_denied(&self, denied: bool) {
+        if self.selection_denied.swap(denied, Ordering::SeqCst) != denied {
+            self.notify();
+        }
     }
 
     /// Sets the callback for history changes, replacing an earlier one.
@@ -984,7 +1017,10 @@ impl Worker {
                 continue;
             }
             last_count = count;
-            let own = self.shared.is_own_write(count);
+            let own = match self.shared.own_write_at(count) {
+                Some(true) => continue,
+                own => own.is_some(),
+            };
             match self.record(own, count, [front, previous_front]) {
                 Ok(Some((kind, new_secret, repeat))) => {
                     self.shared.notify();

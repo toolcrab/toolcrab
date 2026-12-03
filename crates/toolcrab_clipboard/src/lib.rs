@@ -8,8 +8,10 @@ pub mod service;
 mod test_support;
 pub mod ui;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,12 +19,12 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
-use toolcrab_platform::{AppId, Pasteboard};
+use toolcrab_platform::{AppId, Capability, Pasteboard, SelectionSource};
 
 use service::select_copy::{self, SelectSwitches};
 use service::{
     AppRule, AppRules, ClipboardService, Entry, PasswordMode, SecretSettings, SelectAppRule,
-    SelectAppRules, Shared,
+    SelectAppRules, SelectionCopier, Shared,
 };
 
 pub use commands::{
@@ -169,9 +171,6 @@ impl ClipboardSettings {
 /// (`detect_passwords`, `password_auto_delete`) are only read, so they are not offered.
 pub fn settings() -> Vec<SettingSpec> {
     let defaults = ClipboardSettings::default();
-    let config_only = |key, label, kind, default, description| {
-        SettingSpec::new("clipboard", key, label, kind, default, description).privacy()
-    };
     let spec = |key, label, kind, default, description| {
         SettingSpec::new("clipboard", key, label, kind, default, description).page("Clipboard")
     };
@@ -228,29 +227,33 @@ pub fn settings() -> Vec<SettingSpec> {
              (never save what looks like a password).",
         )
         .privacy(),
-        config_only(
+        spec(
             "copy_on_select",
             "Copy on select",
             Kind::Bool,
             json!(defaults.copy_on_select),
-            "Selected text goes to the clipboard by itself.",
-        ),
-        config_only(
+            "Selected text goes to the clipboard at once, as if you had copied it. Password \
+             fields are never read.",
+        )
+        .privacy(),
+        spec(
             "select_read_only",
             "Text that cannot be edited",
             Kind::Bool,
             json!(defaults.select_read_only),
-            "With copy on select: selected text that cannot be edited (web pages, messages) is \
-             copied in every app.",
-        ),
-        config_only(
+            "With copy on select: text you cannot edit (web pages, documents, chats) is copied in \
+             every app.",
+        )
+        .privacy(),
+        spec(
             "select_fields",
             "Text in text fields",
             Kind::Bool,
             json!(defaults.select_fields),
-            "With copy on select: text selected in text fields and editors is copied in every app.",
-        ),
-        config_only(
+            "With copy on select: text in text fields and editors is copied in every app.",
+        )
+        .privacy(),
+        spec(
             "select_apps",
             "Copy on select per app",
             Kind::Table {
@@ -259,7 +262,8 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(select_copy::presets(&toolcrab_ui::i18n::words())),
             "Per-app copy on select, by bundle id: everywhere (every selection, in text fields \
              too) or off (none). Terminals start as everywhere.",
-        ),
+        )
+        .privacy(),
     ]
 }
 
@@ -303,9 +307,15 @@ pub struct ClipboardFeature {
     service: Option<ClipboardService>,
     /// Written by the `copy` command while running.
     writer: Option<Box<dyn Pasteboard>>,
+    /// Copy on select while running where the session offers it; the handle turns its watch
+    /// on and off with `copy_on_select`.
+    select: Rc<RefCell<Option<SelectionCopier>>>,
     /// Tests start the service on a fake pasteboard and a temp dir instead of the system ones.
     #[cfg(test)]
     fake: Option<(test_support::FakePasteboard, PathBuf)>,
+    /// With `fake`: copy on select reads this source.
+    #[cfg(test)]
+    fake_selection: Option<toolcrab_platform::FakeSelection>,
 }
 
 impl ClipboardFeature {
@@ -319,14 +329,25 @@ impl ClipboardFeature {
     pub fn clipboard_handle(&self) -> ClipboardHandle {
         ClipboardHandle {
             shared: self.shared.clone(),
+            select: self.select.clone(),
         }
+    }
+
+    /// Starts copy on select on `source`, writing to `pasteboard`; it watches while the
+    /// switch is on.
+    fn start_selection(&self, source: Box<dyn SelectionSource>, pasteboard: Box<dyn Pasteboard>) {
+        let mut copier = SelectionCopier::start(source, pasteboard, self.shared.clone());
+        copier.set_watching(self.shared.select_switches().on);
+        *self.select.borrow_mut() = Some(copier);
     }
 }
 
 /// Typed, cheap-to-clone read access to the history for the UI. Changes go through commands.
+/// Main thread only.
 #[derive(Clone)]
 pub struct ClipboardHandle {
     shared: Arc<Shared>,
+    select: Rc<RefCell<Option<SelectionCopier>>>,
 }
 
 impl ClipboardHandle {
@@ -382,9 +403,18 @@ impl ClipboardHandle {
         self.shared.set_on_rule_change(Arc::new(callback));
     }
 
-    /// Applies the copy-on-select switches.
+    /// Applies the copy-on-select switches; `on` starts or stops watching selections at once.
     pub fn set_select_switches(&self, switches: SelectSwitches) {
         self.shared.set_select_switches(switches);
+        if let Some(copier) = self.select.borrow_mut().as_mut() {
+            copier.set_watching(switches.on);
+        }
+    }
+
+    /// Whether copy on select failed to read a selection for want of a permission (see
+    /// `Shared::selection_denied`).
+    pub fn selection_denied(&self) -> bool {
+        self.shared.selection_denied()
     }
 
     /// The copy-on-select switches applied now.
@@ -395,6 +425,12 @@ impl ClipboardHandle {
     /// The per-app copy-on-select rules, also while the feature is stopped.
     pub fn select_app_rules(&self) -> SelectAppRules {
         self.shared.select_rules()
+    }
+
+    /// Sets or removes (`None`) one app's copy-on-select rule; it applies to the next
+    /// selection.
+    pub fn set_select_app_rule(&self, app: &AppId, rule: Option<SelectAppRule>) {
+        self.shared.set_select_rule(app, rule);
     }
 
     /// Replaces every copy-on-select rule with the ones read from the config (reports no
@@ -480,7 +516,7 @@ impl Feature for ClipboardFeature {
     }
 
     fn needs(&self) -> Option<toolcrab_platform::Capability> {
-        Some(toolcrab_platform::Capability::PasteboardWatch)
+        Some(Capability::PasteboardWatch)
     }
 
     /// Its own tests run it on any OS, with fakes.
@@ -515,6 +551,9 @@ impl Feature for ClipboardFeature {
             );
             self.service = Some(service);
             self.writer = Some(Box::new(pasteboard.clone()));
+            if let Some(selection) = &self.fake_selection {
+                self.start_selection(Box::new(selection.clone()), Box::new(pasteboard.clone()));
+            }
             return Ok(());
         }
         let dir = history_dir()?;
@@ -527,10 +566,19 @@ impl Feature for ClipboardFeature {
             self.shared.clone(),
             toolcrab_platform::exclude_from_backup,
         ));
+        if toolcrab_platform::capabilities().offers(Some(Capability::SelectionCopy)) {
+            let parts = toolcrab_platform::system_selection()
+                .and_then(|source| Ok((source, toolcrab_platform::system_pasteboard()?)));
+            match parts {
+                Ok((source, pasteboard)) => self.start_selection(source, pasteboard),
+                Err(error) => log::error!("copy on select is unavailable: {error:#}"),
+            }
+        }
         Ok(())
     }
 
     fn stop(&mut self) {
+        self.select.borrow_mut().take();
         self.service = None;
         self.writer = None;
     }
@@ -699,6 +747,37 @@ mod tests {
                 "clipboard.select_app",
             ]
         );
+    }
+
+    #[test]
+    fn the_switch_starts_and_stops_watching_selections_while_the_feature_runs() {
+        let selection = toolcrab_platform::FakeSelection::default();
+        let pasteboard = FakePasteboard::new();
+        let dir = test_dir("feat-select-watch");
+        let feature = ClipboardFeature {
+            fake: Some((pasteboard.clone(), dir.to_path_buf())),
+            fake_selection: Some(selection.clone()),
+            ..ClipboardFeature::default()
+        };
+        let handle = feature.clipboard_handle();
+        let mut registry = Registry::default();
+        registry.register(Box::new(feature));
+        let end = toolcrab_platform::SelectionEnd { at: None };
+        let on = SelectSwitches {
+            on: true,
+            ..SelectSwitches::default()
+        };
+        assert!(registry.sync(&|_| true).is_empty());
+        assert!(!selection.end(end), "off by default: nothing is watched");
+        handle.set_select_switches(on);
+        assert!(selection.end(end), "on: watching at once");
+        handle.set_select_switches(SelectSwitches::default());
+        assert!(!selection.end(end), "off: stopped at once");
+        handle.set_select_switches(on);
+        registry.sync(&|_| false);
+        assert!(!selection.end(end), "the feature stopped");
+        assert!(registry.sync(&|_| true).is_empty());
+        assert!(selection.end(end), "started with the switch on");
     }
 
     #[test]
@@ -1427,7 +1506,7 @@ mod tests {
         // Listening before the start makes the load's notification part of what is seen.
         let (mut registry, pasteboard, _dir, handle) = setup("feat-notify-order", false);
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (reader, record) = (handle.clone(), seen.clone());
+        let (reader, record) = (handle.shared.clone(), seen.clone());
         handle.on_change(move || {
             let count = reader.entries().len();
             if let Ok(mut seen) = record.lock() {

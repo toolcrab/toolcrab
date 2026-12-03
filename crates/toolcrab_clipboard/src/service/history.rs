@@ -185,7 +185,7 @@ pub enum EntryKind {
 impl EntryKind {
     /// True when both describe the same copied content (text compared without surrounding
     /// whitespace, images by hash, files by the exact path list).
-    fn same_content(&self, other: &EntryKind) -> bool {
+    pub(super) fn same_content(&self, other: &EntryKind) -> bool {
         use EntryKind::*;
         match (self, other) {
             (Text { text: a } | Link { url: a }, Text { text: b } | Link { url: b }) => {
@@ -219,10 +219,6 @@ enum Merge {
     /// Toolcrab's own write: the entry keeps its formatting and origin.
     Own,
     /// Copy on select: the entry keeps its formatting and takes the copy's origin.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the selection watcher is not wired yet")
-    )]
     Selection,
 }
 
@@ -289,10 +285,6 @@ impl History {
 
     /// Like `add` for the plain text copy on select wrote: `entry` is marked
     /// `Origin::Selection`, and an existing entry keeps its formatting but takes the mark.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the selection watcher is not wired yet")
-    )]
     pub fn add_selection(&mut self, entry: Entry) -> Vec<String> {
         let entry = Entry {
             origin: Some(Origin::Selection),
@@ -388,6 +380,11 @@ impl History {
             index: 0,
             next,
         }
+    }
+
+    /// True when an entry has the same content.
+    pub fn has(&self, kind: &EntryKind) -> bool {
+        self.entries.iter().any(|old| old.kind.same_content(kind))
     }
 
     /// True when an entry with the same content is marked `Kept`.

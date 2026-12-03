@@ -182,6 +182,14 @@ settings:
         label: "Privacy mode"
       apps:
         label: "App rules"
+      copy_on_select:
+        label: "Copy on select"
+      select_read_only:
+        label: "Text that cannot be edited"
+      select_fields:
+        label: "Text in text fields"
+      select_apps:
+        label: "Copy on select per app"
     audio:
       sort:
         label: "Playing apps first"
@@ -396,6 +404,12 @@ settings:
       others: "To paste, Toolcrab presses %{cmd}V for you in the active app. The system asks once: Remote Desktop → turn on Allow Remote Interaction → Share. After each paste, a sharing indicator shows at the top of the screen for a few seconds."
     accessibility_why_caret: "Showing the panel at the caret needs Accessibility, so Toolcrab may read where the caret is in the active app."
     accessibility_why_both: "Pasting and showing the panel at the caret need Accessibility, so Toolcrab may paste for you and read where the caret is in the active app."
+    accessibility_why_select: "Copy on select needs Accessibility, so Toolcrab may read the text you select."
+    copy_on_select_description: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read."
+    select_read_only_description: "Web pages, documents, chats — in every app."
+    select_fields_description: "Text fields and editors, in every app. Off: only in the apps below set to Everywhere."
+    select_apps_description: "Everywhere: every selection in the app is copied, in text fields too. Off: none. A terminal that copies nothing needs its own copy on select turned on; in tmux, add set -g set-clipboard on."
+    select_remove: "Use the switches above in %{app}"
     allow_accessibility:
       macos: Allow in System Settings…
       others: "Allow…"
@@ -1185,6 +1199,7 @@ clipboard:
       one: "%{count} file"
       other: "%{count} files"
   entry:
+    selection: "Copied on select"
     click_copy: Click to copy (↩)
     click_paste: Click to paste (↩)
     copy_plain: "Copy without formatting (%{shift}↩)"
@@ -1234,6 +1249,9 @@ clipboard:
     rule_never: Never save
     rule_passwords: Delete passwords
     empty_rules: Toolcrab saves copies from every app.
+    select_everywhere: "Everywhere"
+    select_off: "Off"
+    select_empty: "Every app follows the switches above."
     no_apps: No other apps are running
     mode_skip: "Don't save it"
     mode_skip_description: >-

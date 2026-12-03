@@ -1,5 +1,9 @@
-//! The app-rules list of the clipboard's settings page: the apps with a rule (icon, name,
-//! app id, the rule's select, a remove button) and "Add app…".
+//! The per-app lists of the clipboard's settings page, one component for both: the app rules
+//! and the copy-on-select apps. Each row has the app's icon, name and id, its rule's select and
+//! a remove button; "Add app…" adds a running app.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{App, ObjectFit, PromptLevel, SharedString, Window, div, img, px};
@@ -10,20 +14,84 @@ use toolcrab_ui::{icon_button, t, tokens};
 
 use super::apps_logic::{
     add_choices, added_rule, confirm_buttons, confirm_text, confirm_title, empty_rules_text,
-    needs_confirm, no_apps_text, rule_choices, rule_label,
+    empty_select_text, needs_confirm, no_apps_text, rule_choices, rule_label, select_rule_choices,
+    select_rule_label,
 };
 use super::contract::ClipboardUi;
 use crate::ClipboardHandle;
-use crate::service::AppRule;
+use crate::service::{AppRule, SelectAppRule};
 use toolcrab_platform::AppId;
 
-/// The list as the page's `app-rules` control draws it, from the app's `ClipboardUi`.
+/// Gives the app (with its shown name) a rule, or removes it (`None`).
+type SetRule<R> = Rc<dyn Fn(&AppId, &str, Option<R>, &mut Window, &mut App)>;
+
+/// One per-app list as the page draws it.
+struct Table<R> {
+    /// The start of its element ids.
+    id: &'static str,
+    rules: BTreeMap<AppId, R>,
+    choices: Vec<(R, String)>,
+    label: fn(R) -> String,
+    /// Shown while `rules` is empty.
+    empty: String,
+    /// The remove button's tooltip for the app named so.
+    remove_tooltip: fn(&str) -> String,
+    /// The rule "Add app…" gives.
+    added: fn(&AppId) -> R,
+    set: SetRule<R>,
+}
+
+/// The app-rules list as the page's `app-rules` control draws it.
 pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
+    let handle = handle(cx);
+    let set = handle.clone();
+    table(
+        Table {
+            id: "rule",
+            rules: handle.app_rules(),
+            choices: rule_choices().to_vec(),
+            label: rule_label,
+            empty: empty_rules_text(),
+            remove_tooltip: remove_rule_tooltip,
+            added: added_rule,
+            set: Rc::new(move |app, name, rule, window, cx| match rule {
+                Some(rule) => set_rule(&set, app, name, rule, window, cx),
+                None => set.set_app_rule(app, None),
+            }),
+        },
+        cx,
+    )
+}
+
+/// The copy-on-select apps as the page's `select-apps` control draws them.
+pub fn select_apps_list(cx: &App) -> impl IntoElement + use<> {
+    let handle = handle(cx);
+    let set = handle.clone();
+    table(
+        Table {
+            id: "select",
+            rules: handle.select_app_rules(),
+            choices: select_rule_choices().to_vec(),
+            label: select_rule_label,
+            empty: empty_select_text(),
+            remove_tooltip: remove_select_tooltip,
+            added: |_| SelectAppRule::Everywhere,
+            set: Rc::new(move |app, _, rule, _, _| set.set_select_app_rule(app, rule)),
+        },
+        cx,
+    )
+}
+
+fn handle(cx: &App) -> ClipboardHandle {
+    cx.global::<ClipboardUi>().0.read(cx).handle().clone()
+}
+
+fn table<R: Copy + PartialEq + 'static>(table: Table<R>, cx: &App) -> impl IntoElement + use<R> {
     let model = cx.global::<ClipboardUi>().0.clone();
-    let handle = model.read(cx).handle().clone();
-    let rules = handle.app_rules();
     let muted = cx.theme().muted_foreground;
-    let rows: Vec<_> = rules
+    let id = table.id;
+    let rows: Vec<_> = table
+        .rules
         .iter()
         .map(|(app, rule)| {
             let rule = *rule;
@@ -39,25 +107,29 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
                     .flex_none()
                     .into_any_element(),
             };
-            let remove = handle.clone();
-            let removed = app.clone();
-            let choose = handle.clone();
+            let (remove, removed) = (table.set.clone(), app.clone());
+            let removed_name = look.name.to_string();
+            let (choose, choices) = (table.set.clone(), table.choices.clone());
             let (chosen_app, chosen_name) = (app.clone(), look.name.to_string());
-            let select = Button::new(SharedString::from(format!("rule-select-{app}")))
-                .label(rule_label(rule))
+            let select = Button::new(SharedString::from(format!("{id}-select-{app}")))
+                .label((table.label)(rule))
                 .small()
                 .dropdown_menu(move |menu, _, _| {
-                    rule_choices()
-                        .into_iter()
-                        .fold(menu, |menu, (choice, label)| {
-                            let (handle, app, name) =
-                                (choose.clone(), chosen_app.clone(), chosen_name.clone());
-                            menu.item(PopupMenuItem::new(label).checked(choice == rule).on_click(
-                                move |_, window, cx| {
-                                    set_rule(&handle, &app, &name, choice, window, cx)
-                                },
-                            ))
-                        })
+                    choices.iter().fold(menu, |menu, (choice, label)| {
+                        let (set, app, name, choice) = (
+                            choose.clone(),
+                            chosen_app.clone(),
+                            chosen_name.clone(),
+                            *choice,
+                        );
+                        menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(choice == rule)
+                                .on_click(move |_, window, cx| {
+                                    set(&app, &name, Some(choice), window, cx)
+                                }),
+                        )
+                    })
                 });
             h_flex()
                 .gap_2()
@@ -79,16 +151,18 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
                 .child(select)
                 .child(
                     icon_button(
-                        SharedString::from(format!("never-remove-{app}")),
+                        SharedString::from(format!("{id}-remove-{app}")),
                         gpui_component::IconName::Close,
-                        remove_rule_tooltip(&look.name),
+                        (table.remove_tooltip)(&look.name),
                     )
-                    .on_click(move |_, _, _| remove.set_app_rule(&removed, None)),
+                    .on_click(move |_, window, cx| {
+                        remove(&removed, &removed_name, None, window, cx)
+                    }),
                 )
         })
         .collect();
-    let add = handle.clone();
-    let add_button = Button::new("clipboard-add-app")
+    let (add, ruled, added) = (table.set.clone(), table.rules.clone(), table.added);
+    let add_button = Button::new(SharedString::from(format!("clipboard-add-{id}-app")))
         .label(t!("settings.clipboard.add_app"))
         .small()
         .dropdown_menu(move |menu, _, _| {
@@ -96,17 +170,17 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
                 .into_iter()
                 .filter_map(|app| Some((app.app_id?, app.name)))
                 .collect();
-            let choices = add_choices(running, &add.app_rules());
+            let choices = add_choices(running, &ruled);
             if choices.is_empty() {
                 return menu.item(PopupMenuItem::new(no_apps_text()).disabled(true));
             }
             let menu = menu.max_h(px(320.0)).scrollable(true);
             choices.into_iter().fold(menu, |menu, (app, name)| {
-                let handle = add.clone();
+                let set = add.clone();
+                let rule = added(&app);
                 menu.item(
-                    PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| {
-                        set_rule(&handle, &app, &name, added_rule(&app), window, cx)
-                    }),
+                    PopupMenuItem::new(name.clone())
+                        .on_click(move |_, window, cx| set(&app, &name, Some(rule), window, cx)),
                 )
             })
         });
@@ -114,7 +188,7 @@ pub fn rules_list(cx: &App) -> impl IntoElement + use<> {
         .w_full()
         .gap_2()
         .when(rows.is_empty(), |this| {
-            this.child(div().text_sm().text_color(muted).child(empty_rules_text()))
+            this.child(div().text_sm().text_color(muted).child(table.empty))
         })
         .children(rows)
         .child(h_flex().child(add_button))
@@ -154,6 +228,11 @@ fn set_rule(
 /// The tooltip of the button that removes the rule of the app named `name`.
 fn remove_rule_tooltip(name: &str) -> String {
     t!("settings.clipboard.remove_rule", app = name)
+}
+
+/// The tooltip of the button that takes the app named `name` out of the copy-on-select list.
+fn remove_select_tooltip(name: &str) -> String {
+    t!("settings.clipboard.select_remove", app = name)
 }
 
 #[cfg(test)]

@@ -1199,6 +1199,12 @@ pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
     Err(Unsupported("reading the selection in other apps").into())
 }
 
+/// Whether `SelectionSource::read` needs `accessibility` (macOS); elsewhere it needs no
+/// permission or is not offered.
+pub fn selection_needs_accessibility() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// A `SelectionSource` a test drives: `end` reaches the live watch, `read` answers what
 /// `select` set and logs the end it was asked with. Clones share one state.
 #[cfg(any(test, feature = "test-support"))]

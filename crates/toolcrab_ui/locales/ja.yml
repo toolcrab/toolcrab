@@ -168,6 +168,14 @@ settings:
         label: "プライバシーモード"
       apps:
         label: "アプリのルール"
+      copy_on_select:
+        label: "選択時にコピー"
+      select_read_only:
+        label: "編集できないテキスト"
+      select_fields:
+        label: "テキストフィールドのテキスト"
+      select_apps:
+        label: "アプリごとの選択時コピー"
     audio:
       sort:
         label: "再生中のアプリを先頭に"
@@ -382,6 +390,12 @@ settings:
       others: "ペーストするため、Toolcrabが作業中のアプリで代わりに%{cmd}Vを押します。システムが一度だけ確認するので、リモート操作をオンにして共有してください。ペーストのたびに、画面上部に共有中の表示が数秒間出ます。"
     accessibility_why_caret: "パネルをカーソルの位置に表示するにはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリでカーソルの位置を読み取れるようになります。"
     accessibility_why_both: "ペーストとカーソルの位置へのパネル表示にはアクセシビリティが必要です。これにより、Toolcrabが作業中のアプリで代わりにペーストし、カーソルの位置を読み取れるようになります。"
+    accessibility_why_select: "選択時にコピーにはアクセシビリティが必要です。これにより、Toolcrabが選択したテキストを読み取れるようになります。"
+    copy_on_select_description: "選択したテキストを、コピーしたときと同じようにすぐクリップボードに入れます。パスワード欄は読み取りません。"
+    select_read_only_description: "Webページ、書類、チャット — すべてのアプリで。"
+    select_fields_description: "テキストフィールドとエディタ、すべてのアプリで。オフ：下の一覧で「どこでも」にしたアプリだけ。"
+    select_apps_description: "どこでも：アプリ内のすべての選択をコピーします（テキストフィールドも）。オフ：コピーしません。何もコピーされないターミナルでは、そのターミナル自身の選択時コピーをオンにしてください。tmuxでは set -g set-clipboard on を追加してください。"
+    select_remove: "%{app}では上のスイッチに従う"
     allow_accessibility:
       macos: "システム設定で許可…"
       others: "許可…"
@@ -1135,6 +1149,7 @@ clipboard:
     files:
       other: "%{count}個のファイル"
   entry:
+    selection: "選択時にコピー済み"
     click_copy: "クリックしてコピー（↩）"
     click_paste: "クリックしてペースト（↩）"
     copy_plain: "フォーマットなしでコピー（%{shift}↩）"
@@ -1181,6 +1196,9 @@ clipboard:
     rule_never: "保存しない"
     rule_passwords: "パスワードを削除"
     empty_rules: "Toolcrabはすべてのアプリからのコピーを保存します。"
+    select_everywhere: "どこでも"
+    select_off: "オフ"
+    select_empty: "すべてのアプリが上のスイッチに従います。"
     no_apps: "ほかに実行中のアプリはありません"
     mode_skip: "保存しない"
     mode_skip_description: "パスワードやトークンらしきコピーは残しません。10秒間は、履歴の上のバーから残すことができます。残したコピーは通常の項目となり、エージェントが読み取れます。"

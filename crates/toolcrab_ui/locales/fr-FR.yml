@@ -180,6 +180,14 @@ settings:
         label: "Mode confidentialité"
       apps:
         label: "Règles par app"
+      copy_on_select:
+        label: "Copier à la sélection"
+      select_read_only:
+        label: "Texte non modifiable"
+      select_fields:
+        label: "Texte dans les champs"
+      select_apps:
+        label: "Copier à la sélection par app"
     audio:
       sort:
         label: "Apps en lecture en premier"
@@ -394,6 +402,12 @@ settings:
       others: "Pour coller, Toolcrab appuie sur %{cmd}V pour vous dans l’app active. Le système le demande une fois : activez l’interaction à distance, puis partagez. Après chaque collage, un indicateur de partage s’affiche quelques secondes en haut de l’écran."
     accessibility_why_caret: "Afficher le panneau au curseur nécessite l’Accessibilité, afin que Toolcrab puisse savoir où se trouve le curseur dans l’app active."
     accessibility_why_both: "Le collage et le panneau au curseur nécessitent l’Accessibilité, afin que Toolcrab puisse coller pour vous et savoir où se trouve le curseur dans l’app active."
+    accessibility_why_select: "La copie à la sélection nécessite l’Accessibilité, afin que Toolcrab puisse lire le texte sélectionné."
+    copy_on_select_description: "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus."
+    select_read_only_description: "Pages web, documents, discussions — dans toutes les apps."
+    select_fields_description: "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout."
+    select_apps_description: "Partout : chaque sélection dans l’app est copiée, même dans les champs de texte. Désactivé : aucune. Si un terminal ne copie rien, activez sa propre copie à la sélection ; dans tmux, ajoutez set -g set-clipboard on."
+    select_remove: "Utiliser les réglages ci-dessus dans %{app}"
     allow_accessibility:
       macos: "Autoriser dans Réglages Système…"
       others: "Autoriser…"
@@ -1193,6 +1207,7 @@ clipboard:
       many: "%{count} fichiers"
       other: "%{count} fichiers"
   entry:
+    selection: "Copié à la sélection"
     click_copy: "Cliquez pour copier (↩)"
     click_paste: "Cliquez pour coller (↩)"
     copy_plain: "Copier sans mise en forme (%{shift}↩)"
@@ -1245,6 +1260,9 @@ clipboard:
     rule_never: "Ne jamais enregistrer"
     rule_passwords: "Supprimer les mots de passe"
     empty_rules: "Toolcrab enregistre les copies de toutes les apps."
+    select_everywhere: "Partout"
+    select_off: "Désactivé"
+    select_empty: "Chaque app suit les réglages ci-dessus."
     no_apps: "Aucune autre app n’est ouverte"
     mode_skip: "Ne pas l’enregistrer"
     mode_skip_description: "Une copie qui ressemble à un mot de passe ou à un jeton n’est pas conservée. Pendant 10 secondes, la barre au-dessus de l’historique permet de la conserver. Une copie conservée est une entrée normale, que les agents peuvent lire."

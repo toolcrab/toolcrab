@@ -1276,9 +1276,12 @@ mod tests {
         let no_source = without(Capability::SourceApp);
         assert!(!no_source.contains(&"clipboard.app_rule".to_string()));
         assert!(!no_source.contains(&"clipboard.apps".to_string()));
-        assert!(!no_source.contains(&"clipboard.select_app".to_string()));
+        assert!(no_source.contains(&"clipboard.select_app".to_string()));
         assert!(no_source.contains(&"clipboard.list".to_string()));
-        assert_eq!(no_source.len(), all.len() - 3);
+        assert_eq!(no_source.len(), all.len() - 2);
+        let no_selection = without(Capability::SelectionCopy);
+        assert!(!no_selection.contains(&"clipboard.select_app".to_string()));
+        assert_eq!(no_selection.len(), all.len() - 1);
         let no_island = without(Capability::OverlayWindows);
         assert!(!no_island.iter().any(|name| name.starts_with("island.")));
         assert!(no_island.contains(&"widgets.add".to_string()));

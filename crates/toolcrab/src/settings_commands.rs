@@ -1100,7 +1100,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 19] = [
+    const NO_SETTINGS_CONTROL: [&str; 15] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1116,10 +1116,6 @@ pub(crate) mod tests {
         "processes.sort",
         "audio.device_controls_open",
         "update.move_declined",
-        "clipboard.copy_on_select",
-        "clipboard.select_read_only",
-        "clipboard.select_fields",
-        "clipboard.select_apps",
     ];
 
     /// Every key a settings struct of a section reads.
@@ -1648,8 +1644,10 @@ pub(crate) mod tests {
         let mut sending = Settings::default();
         sending.set_key("dictation", "after_stop", "paste_and_send");
         sending.set_key("dictation", "auto_actions", vec!["clean_up"]);
+        let mut selecting = Settings::default();
+        selecting.set_key("clipboard", "copy_on_select", true);
         let mut names = BTreeSet::new();
-        for settings in [Settings::default(), flipped, review, sending] {
+        for settings in [Settings::default(), flipped, review, sending, selecting] {
             for page in crate::settings_window::declared_pages() {
                 let described = page.describe(&settings);
                 for group in described["groups"].as_array().unwrap() {

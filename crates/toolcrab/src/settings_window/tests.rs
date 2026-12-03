@@ -294,7 +294,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("general", 19),
             ("modules", 12),
             ("agents", 3),
-            ("clipboard", 9),
+            ("clipboard", 10),
             ("audio", 6),
             ("island", 32),
             ("color", 12),

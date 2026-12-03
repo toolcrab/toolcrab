@@ -6,7 +6,7 @@ use toolcrab_platform::AppId;
 use toolcrab_ui::i18n;
 
 use crate::commands::{one_line, preview};
-use crate::service::{Entry, EntryKind};
+use crate::service::{Entry, EntryKind, Origin};
 
 use super::secret_logic::shown_text;
 
@@ -24,6 +24,8 @@ pub struct Row {
     pub source_app: Option<AppId>,
     /// A likely password whose text is hidden now.
     pub masked: bool,
+    /// Copied on select (`Origin::Selection`).
+    pub selection: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +66,7 @@ pub fn row(entry: &Entry, image_path: Option<PathBuf>, now: u64, revealed: bool)
         rich: entry.has_rich(),
         source_app: entry.app().cloned(),
         masked: entry.is_likely_secret() && !revealed,
+        selection: entry.origin == Some(Origin::Selection),
     }
 }
 
@@ -223,8 +226,17 @@ mod tests {
                 rich: false,
                 source_app: None,
                 masked: false,
+                selection: false,
             }
         );
+    }
+
+    #[test]
+    fn only_a_copy_on_select_is_marked_as_selected() {
+        let mut selected = entry(EntryKind::Text { text: "x".into() });
+        assert!(!row(&selected, None, NOW, false).selection);
+        selected.origin = Some(Origin::Selection);
+        assert!(row(&selected, None, NOW, false).selection);
     }
 
     #[test]

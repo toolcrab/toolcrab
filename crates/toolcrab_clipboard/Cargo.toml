@@ -22,3 +22,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 toolcrab_core = { workspace = true, features = ["test-support"] }
+toolcrab_platform = { workspace = true, features = ["test-support"] }

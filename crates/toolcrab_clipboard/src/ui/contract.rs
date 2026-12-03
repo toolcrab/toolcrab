@@ -13,10 +13,12 @@ use toolcrab_core::Settings;
 use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::capture::{CaptureMode, mode_of};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
+use toolcrab_ui::settings_page::{
+    Control, Group, PageSpec, PermissionNeed, Row, Text, capped, paste_permission,
+};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, key, t, tn};
 
-use super::app_rules::rules_list;
+use super::app_rules::{rules_list, select_apps_list};
 use super::apps_logic::Banner;
 use super::secret_logic::{password_mode_choices, password_mode_texts};
 use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, section_height};
@@ -123,8 +125,8 @@ fn apply_select_switches(cx: &mut App) {
     model(cx).read(cx).handle().set_select_switches(switches);
 }
 
-/// Saves each change of a copy-on-select app rule (from a command) to
-/// `[clipboard.select_apps]`.
+/// Saves each change of a copy-on-select app rule (from the UI or a command) to
+/// `[clipboard.select_apps]`, then fetches the app's look and redraws.
 fn watch_select_apps(clipboard: &ClipboardHandle, cx: &mut App) {
     let (sender, mut changes) = mpsc::unbounded();
     clipboard.on_select_app_change(move |app, rule| {
@@ -134,6 +136,9 @@ fn watch_select_apps(clipboard: &ClipboardHandle, cx: &mut App) {
         while let Some((app, rule)) = changes.next().await {
             cx.update(|cx| {
                 host::update(cx, |settings| crate::save_select_app(settings, &app, rule));
+                if let Some(ClipboardUi(model)) = cx.try_global::<ClipboardUi>().cloned() {
+                    model.update(cx, |model, cx| model.load_looks(cx));
+                }
                 cx.refresh_windows();
             });
         }
@@ -300,7 +305,7 @@ impl FeatureUi for ClipboardFeatureUi {
     }
 
     fn needs_accessibility(&self, cx: &App) -> bool {
-        host::is_running(cx, ID) && pastes_on_select(cx)
+        host::is_running(cx, ID) && (pastes_on_select(cx) || self.handle.selection_denied())
     }
 
     fn settings(&self) -> Vec<toolcrab_core::setting::SettingSpec> {
@@ -370,9 +375,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     let paste_field = Control::switch("clipboard.paste_on_select", |cx| {
         clipboard_settings(cx).paste_on_select
     });
-    let access_field = toolcrab_ui::settings_page::paste_permission(
-        toolcrab_ui::settings_page::PermissionNeed::Paste,
-    );
+    let access_field = paste_permission(PermissionNeed::Paste);
     let mode = host::read_section::<ClipboardSettings>(settings, ID)
         .0
         .password_mode();
@@ -422,6 +425,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
     });
     let rules_field = Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element());
     let privacy_field = Control::switch("clipboard.privacy", |cx| clipboard_settings(cx).privacy);
+    let select = select_group(section.copy_on_select);
     vec![
         passwords,
         Group::new()
@@ -443,6 +447,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                 .description(Text::Key(key!("settings.clipboard.apps_description")))
                 .needs(Some(Capability::SourceApp)),
         ),
+        select,
         Group::new()
             .row(
                 Row::new(Text::SettingLabel("clipboard.paste_on_select"), paste_field)
@@ -473,6 +478,58 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                 ))),
             ),
     ]
+}
+
+/// Copy on select: its switch, and while it is on the two kinds of text, the per-app list and
+/// the permission it needs (on a system where reading the selection needs one).
+fn select_group(on: bool) -> Group {
+    let row = |label, control, description| {
+        Row::new(Text::SettingLabel(label), control)
+            .description(Text::Key(description))
+            .needs(Some(Capability::SelectionCopy))
+    };
+    let main = row(
+        "clipboard.copy_on_select",
+        Control::switch("clipboard.copy_on_select", |cx| {
+            clipboard_settings(cx).copy_on_select
+        }),
+        key!("settings.clipboard.copy_on_select_description"),
+    );
+    if !on {
+        return Group::new().row(main);
+    }
+    let read_only = row(
+        "clipboard.select_read_only",
+        Control::switch("clipboard.select_read_only", |cx| {
+            clipboard_settings(cx).select_read_only
+        }),
+        key!("settings.clipboard.select_read_only_description"),
+    );
+    let fields = row(
+        "clipboard.select_fields",
+        Control::switch("clipboard.select_fields", |cx| {
+            clipboard_settings(cx).select_fields
+        }),
+        key!("settings.clipboard.select_fields_description"),
+    );
+    let apps = row(
+        "clipboard.select_apps",
+        Control::custom("select-apps", |_, _, cx| {
+            select_apps_list(cx).into_any_element()
+        }),
+        key!("settings.clipboard.select_apps_description"),
+    )
+    .vertical();
+    let permission = toolcrab_platform::selection_needs_accessibility().then(|| {
+        Row::new(
+            Text::Key(key!("settings.clipboard.permission")),
+            paste_permission(PermissionNeed::Selection),
+        )
+        .needs(Some(Capability::SelectionCopy))
+    });
+    Group::new()
+        .rows([main, read_only, fields, apps])
+        .rows(permission)
 }
 
 #[cfg(test)]
@@ -622,10 +679,20 @@ mod tests {
             "passwords",
             "password_signal",
             "privacy",
+            "copy_on_select",
+            "select_read_only",
+            "select_fields",
         ] {
             assert!(ui.live(key).is_some(), "{key}");
         }
-        for key in ["apps", "", "Privacy", "detect_passwords", "history_size"] {
+        for key in [
+            "apps",
+            "select_apps",
+            "",
+            "Privacy",
+            "detect_passwords",
+            "history_size",
+        ] {
             assert!(ui.live(key).is_none(), "{key}");
         }
     }
@@ -691,10 +758,38 @@ mod tests {
         let groups = rows(&Settings::default());
         assert_eq!(
             groups.iter().map(Vec::len).collect::<Vec<_>>(),
-            [2, 2, 1, 4]
+            [2, 2, 1, 1, 4]
         );
         let page = page_groups(&Settings::default());
         assert!(page[2].rows[0].vertical, "the app rules are stacked");
+    }
+
+    #[test]
+    fn copy_on_select_shows_its_own_rows_only_while_it_is_on() {
+        let mut on = Settings::default();
+        on.set_key(ID, "copy_on_select", true);
+        let main = t!("settings.specs.clipboard.copy_on_select.label");
+        assert_eq!(rows(&Settings::default())[3], std::slice::from_ref(&main));
+        let mut expected = vec![
+            main,
+            t!("settings.specs.clipboard.select_read_only.label"),
+            t!("settings.specs.clipboard.select_fields.label"),
+            t!("settings.specs.clipboard.select_apps.label"),
+        ];
+        if toolcrab_platform::selection_needs_accessibility() {
+            expected.push(t!("settings.clipboard.permission"));
+        }
+        assert_eq!(rows(&on)[3], expected);
+        let group = &page_groups(&on)[3];
+        assert!(
+            group
+                .rows
+                .iter()
+                .all(|row| row.needs == Some(Capability::SelectionCopy)),
+            "hidden where selections cannot be read"
+        );
+        assert!(group.rows[3].vertical, "the app list is stacked");
+        assert_eq!(kinds(std::slice::from_ref(group))[3], "select-apps");
     }
 
     fn kinds(groups: &[Group]) -> Vec<String> {
@@ -735,7 +830,7 @@ mod tests {
             "its group stays"
         );
         let no_source = without(Capability::SourceApp);
-        assert_eq!(no_source.len(), 3, "the app rules' own group goes");
+        assert_eq!(no_source.len(), 4, "the app rules' own group goes");
         assert!(!kinds(&no_source).contains(&"app-rules".to_string()));
         let no_paste = kinds(&without(Capability::SyntheticPaste));
         assert!(!no_paste.contains(&"clipboard.paste_on_select".to_string()));
@@ -744,6 +839,9 @@ mod tests {
             "nothing to permit"
         );
         assert!(no_paste.contains(&"hotkey".to_string()));
+        let no_selection = without(Capability::SelectionCopy);
+        assert_eq!(no_selection.len(), 4, "the copy-on-select group goes");
+        assert!(!kinds(&no_selection).contains(&"clipboard.copy_on_select".to_string()));
         let no_hotkeys = kinds(&without(Capability::GlobalHotkeys));
         assert!(!no_hotkeys.contains(&"hotkey".to_string()));
         assert_eq!(no_hotkeys.len(), all.len() - 1, "only the hotkey row");
