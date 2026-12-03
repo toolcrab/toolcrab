@@ -34,7 +34,7 @@ pub const ROW_HEIGHT: f32 = tokens::ICON_BUTTON;
 /// The width of the button's list of rows: inside the narrowest panel with the list's padding.
 const LIST_WIDTH: f32 = 280.0;
 
-pub use toolcrab_ui::attention::{Action, Attention, Choice, Item, Target, Tone};
+pub use toolcrab_ui::attention::{Action, Attention, Choice, Item, State, Target, Tone};
 
 /// The button of a missing permission's item.
 const OPEN_SETTINGS: Action = Action {
@@ -228,41 +228,35 @@ pub fn current(cx: &App) -> Attention {
     attention
 }
 
-/// What a Dismiss hid: the item and what it said then, so it comes back when that changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Dismissed {
-    key: toolcrab_ui::attention::Key,
-    count: Option<u64>,
-    version: Option<String>,
-}
-
-impl Dismissed {
-    pub fn of(item: &Item) -> Self {
-        Dismissed {
-            key: item.key(),
-            count: item.count,
-            version: item.version.clone(),
-        }
-    }
-
-    fn hides(&self, item: &Item) -> bool {
-        item.dismissible && *self == Dismissed::of(item)
-    }
-}
-
-/// The items of `attention` that `dismissed` does not hide, in their order: an item not
-/// dismissible always shows, a dismissed one again once its count or version changed.
-pub fn visible(attention: &Attention, dismissed: &[Dismissed]) -> Attention {
+/// The items of `attention` that `dismissed` (what each Dismiss hid, `Item::state`) does not
+/// hide, in their order: an item not dismissible always shows, a dismissed one again once its
+/// count or version changed.
+pub fn visible(attention: &Attention, dismissed: &[State]) -> Attention {
     let mut shown = attention.clone();
-    shown.retain(|item| !dismissed.iter().any(|d| d.hides(item)));
+    shown.retain(|item| !(item.dismissible && dismissed.contains(&item.state())));
     shown
+}
+
+/// Whether the dismissal `dismissed` still holds among `all` the items: until an item with its
+/// key says something else; while none has its key (a check runs, it failed once) it waits.
+fn still_dismissed(dismissed: &State, all: &Attention) -> bool {
+    all.items()
+        .iter()
+        .filter(|item| item.key() == dismissed.key)
+        .all(|item| item.state() == *dismissed)
+}
+
+/// Whether the island's quick strip gains or loses its attention button between `before` and
+/// `now`.
+fn button_comes_or_goes(before: &Attention, now: &Attention) -> bool {
+    (before.count() == 0) != (now.count() == 0)
 }
 
 /// The app's attention layer: what was dismissed (in memory: back after a restart) and the
 /// visible items last told to the island and the tray.
 #[derive(Default)]
 struct Layer {
-    dismissed: Vec<Dismissed>,
+    dismissed: Vec<State>,
     told: Attention,
 }
 
@@ -277,26 +271,36 @@ pub fn shown(cx: &App) -> Attention {
     }
 }
 
-/// Takes a fresh look at the items: when the visible ones changed, the island asks again and
-/// the tray follows. A dismissal whose item went or changed is forgotten.
+/// Takes a fresh look at the items: when the visible ones changed, the island asks again (its
+/// quick strip too when its button comes or goes) and the tray follows. A dismissal whose item
+/// changed is forgotten (`still_dismissed`).
 pub fn refresh(cx: &mut App) {
     let all = current(cx);
     let layer = cx.default_global::<Layer>();
-    layer
-        .dismissed
-        .retain(|d| all.items().iter().any(|item| d.hides(item)));
+    layer.dismissed.retain(|d| still_dismissed(d, &all));
     let now = visible(&all, &layer.dismissed);
     if now == layer.told {
         return;
     }
+    let reload = button_comes_or_goes(&layer.told, &now);
     layer.told = now;
     // Deferred: a change may come from a click in the island, whose window is busy with it.
-    cx.defer(|cx| {
+    cx.defer(move |cx| {
         if let Some(island) = crate::island::window(cx) {
+            if reload {
+                island.reload_quick(cx);
+            }
             island.redraw(cx);
         }
     });
     crate::tray::update_mark(cx);
+}
+
+/// The visible items last told (`refresh`): what the island and the tray show.
+pub fn told(cx: &App) -> Attention {
+    cx.try_global::<Layer>()
+        .map(|layer| layer.told.clone())
+        .unwrap_or_default()
 }
 
 /// The highest tone of the visible items last told (`refresh`), for the tray.
@@ -334,10 +338,7 @@ pub fn choose(item: Item, choice: Choice, cx: &mut App) {
         Choice::Dismiss if item.source == crate::crash::view::SOURCE => {
             crate::crash::see();
         }
-        Choice::Dismiss => cx
-            .default_global::<Layer>()
-            .dismissed
-            .push(Dismissed::of(&item)),
+        Choice::Dismiss => cx.default_global::<Layer>().dismissed.push(item.state()),
     }
     refresh(cx);
     cx.refresh_windows();
@@ -518,17 +519,17 @@ fn tooltip(count: usize) -> String {
 pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The icon of the highest tone with the count in its colour, `height` points tall and `width`
-/// wide (`None`: as needed); a click lists the items as rows (`toolcrab_ui::attention::row`),
-/// redrawn while open so a dismissed one leaves; an action, or dismissing the last row, closes
-/// the list (`done` runs after an action).
+/// wide (`None`: as needed), nothing without items; a click lists the items as rows
+/// (`toolcrab_ui::attention::row`), redrawn while open so a dismissed one leaves; an action, or
+/// dismissing the last row, closes the list (`done` runs after an action).
 pub fn button(
     id: &'static str,
     attention: &Attention,
     (height, width): (f32, Option<f32>),
     done: Done,
     cx: &App,
-) -> impl IntoElement + use<> {
-    let tone = attention.highest().unwrap_or(Tone::Warning);
+) -> Option<impl IntoElement + use<>> {
+    let tone = attention.highest()?;
     let count = attention.count();
     let trigger = Button::new(id)
         .icon(toolcrab_ui::attention::icon(tone))
@@ -540,7 +541,7 @@ pub fn button(
         .text_color(toolcrab_ui::attention::colour(tone, cx))
         .tab_stop(true)
         .tooltip(toolcrab_ui::tooltip::text(tooltip(count)));
-    Popover::new(SharedString::from(format!("{id}-list")))
+    let list = Popover::new(SharedString::from(format!("{id}-list")))
         .anchor(Anchor::TopRight)
         .trigger(trigger)
         .content(move |_, _, cx| {
@@ -570,7 +571,8 @@ pub fn button(
                 .w(px(LIST_WIDTH))
                 .gap(px(tokens::ROW_GAP))
                 .children(rows)
-        })
+        });
+    Some(list)
 }
 
 /// The island's quick item: the same button, redrawn with the items of the moment.
@@ -595,14 +597,19 @@ struct QuickButton;
 
 impl Render for QuickButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let attention = shown(cx);
-        button(
+        let attention = told(cx);
+        // Deferred: the click runs in the island's window, which `collapse` updates.
+        let done: Done = Rc::new(|_, cx| cx.defer(crate::island::collapse));
+        match button(
             "island-attention",
             &attention,
             (tokens::QUICK_ITEM_HEIGHT, Some(quick_shape().width)),
-            Rc::new(|_, cx| crate::island::collapse(cx)),
+            done,
             cx,
-        )
+        ) {
+            Some(button) => button.into_any_element(),
+            None => gpui::Empty.into_any_element(),
+        }
     }
 }
 
@@ -1154,8 +1161,8 @@ mod tests {
     fn a_dismissed_item_hides_until_its_count_or_version_changes() {
         let all = several(3, Some("1.2.0"));
         assert_eq!(visible(&all, &[]), all, "nothing dismissed");
-        let homebrew = Dismissed::of(&all.items()[0]);
-        let update = Dismissed::of(&all.items()[2]);
+        let homebrew = all.items()[0].state();
+        let update = all.items()[2].state();
         assert_eq!(
             ids(&visible(&all, std::slice::from_ref(&homebrew))),
             ["dictation.paused", "update.available"]
@@ -1200,7 +1207,7 @@ mod tests {
             attention
         };
         let one = failed(&[1]);
-        let dismissed = [Dismissed::of(&one.items()[0])];
+        let dismissed = [one.items()[0].state()];
         assert_eq!(visible(&one, &dismissed).count(), 0);
         assert_eq!(visible(&failed(&[1]), &dismissed).count(), 0, "the same");
         assert_eq!(
@@ -1235,7 +1242,7 @@ mod tests {
         let all = several(1, None);
         let paused = &all.items()[1];
         assert!(!paused.dismissible, "its cause is live");
-        let forged = Dismissed::of(paused);
+        let forged = paused.state();
         assert_eq!(visible(&all, &[forged]), all);
         let failed = homebrew_items(Some(1), true, true);
         assert!(!failed[0].dismissible, "an error is not dismissed");
@@ -1244,10 +1251,7 @@ mod tests {
     #[test]
     fn the_button_count_and_the_tray_follow_the_visible_items() {
         let all = several(5, Some("2.0.0"));
-        let dismissed = [
-            Dismissed::of(&all.items()[0]),
-            Dismissed::of(&all.items()[2]),
-        ];
+        let dismissed = [all.items()[0].state(), all.items()[2].state()];
         let shown = visible(&all, &dismissed);
         assert_eq!((all.count(), shown.count()), (3, 1));
         assert_eq!(shown.highest(), Some(Tone::Warning));
@@ -1260,6 +1264,61 @@ mod tests {
             (0, None),
             "all dismissed"
         );
+    }
+
+    #[test]
+    fn a_dismissal_waits_while_its_item_is_away_and_goes_once_it_says_something_else() {
+        let all = several(3, Some("1.2.0"));
+        let (homebrew, update) = (all.items()[0].state(), all.items()[2].state());
+        let mut checking = all.clone();
+        checking.set(crate::update::view::SOURCE, Vec::new());
+        checking.set(HOMEBREW, homebrew_items(Some(3), true, true));
+        assert_eq!(
+            ids(&checking),
+            ["homebrew.check_failed", "dictation.paused"]
+        );
+        for away in [&checking, &Attention::default()] {
+            assert!(
+                still_dismissed(&update, away),
+                "the update is being checked"
+            );
+            assert!(still_dismissed(&homebrew, away), "one failed check");
+        }
+        let both = [homebrew.clone(), update.clone()];
+        assert_eq!(
+            ids(&visible(&all, &both)),
+            ["dictation.paused"],
+            "back unchanged: still hidden"
+        );
+        assert!(still_dismissed(&update, &all) && still_dismissed(&homebrew, &all));
+        let newer = several(3, Some("1.3.0"));
+        assert!(!still_dismissed(&update, &newer), "a new version");
+        assert!(still_dismissed(&homebrew, &newer));
+        let more = several(4, Some("1.2.0"));
+        assert!(!still_dismissed(&homebrew, &more), "another count");
+        assert!(still_dismissed(&update, &more));
+        let kept: Vec<State> = both
+            .into_iter()
+            .filter(|d| still_dismissed(d, &newer))
+            .collect();
+        assert_eq!(
+            ids(&visible(&several(3, Some("1.2.0")), &kept)),
+            ["dictation.paused", "update.available"],
+            "a forgotten dismissal stays forgotten when the old version comes back"
+        );
+    }
+
+    #[test]
+    fn the_quick_strip_reloads_only_when_the_button_comes_or_goes() {
+        let none = Attention::default();
+        let one = several(0, None);
+        let two = several(2, None);
+        assert_eq!((one.count(), two.count()), (1, 2));
+        assert!(button_comes_or_goes(&none, &one), "the first item");
+        assert!(button_comes_or_goes(&two, &none), "the last one dismissed");
+        assert!(!button_comes_or_goes(&one, &two), "one more");
+        assert!(!button_comes_or_goes(&two, &one), "one fewer");
+        assert!(!button_comes_or_goes(&none, &none));
     }
 
     #[test]

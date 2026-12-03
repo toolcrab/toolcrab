@@ -611,7 +611,7 @@ impl Render for Popover {
                 .h(px(crate::attention::ROW_HEIGHT))
                 .flex_none()
                 .justify_end()
-                .child(crate::attention::button(
+                .children(crate::attention::button(
                     "popover-attention",
                     &attention,
                     (crate::attention::ROW_HEIGHT, None),

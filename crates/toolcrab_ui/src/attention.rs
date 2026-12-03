@@ -44,7 +44,8 @@ pub struct Item {
     pub text: String,
     pub target: Target,
     /// The island activity that shows the same cause with an attention of its own; while it
-    /// does, the island's attention mark leaves this item out (`Item::shown_by`).
+    /// is on the island's board, the island's attention mark leaves this item out
+    /// (`Item::shown_by`).
     pub activity: Option<&'static str>,
     /// Its row's button; `None`: "Open", which runs `target`.
     pub action: Option<Action>,
@@ -57,9 +58,26 @@ pub struct Item {
 /// What tells an item apart from the others across draws: its source and id.
 pub type Key = (&'static str, &'static str);
 
+/// What an item says: its key with its count and version. Seen, new and dismissed all go by it,
+/// so an item whose count or version changed is new again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    pub key: Key,
+    pub count: Option<u64>,
+    pub version: Option<String>,
+}
+
 impl Item {
     pub fn key(&self) -> Key {
         (self.source, self.id)
+    }
+
+    pub fn state(&self) -> State {
+        State {
+            key: self.key(),
+            count: self.count,
+            version: self.version.clone(),
+        }
     }
 
     /// Its row's button: its own action, else "Open".
@@ -70,7 +88,7 @@ impl Item {
         })
     }
 
-    /// Whether one of `activities` (the ids of those that show an attention now) shows its cause.
+    /// Whether one of `activities` (the ids of those on the board) shows its cause.
     pub fn shown_by(&self, activities: &[&str]) -> bool {
         self.activity.is_some_and(|id| activities.contains(&id))
     }
@@ -138,10 +156,10 @@ pub fn colour(tone: Tone, cx: &App) -> gpui::Hsla {
 
 /// The `Error` items of `items` not in `seen`, in their order: the island shows them as rows
 /// when it opens.
-pub fn unseen_errors(items: &[Item], seen: &[Key]) -> Vec<Item> {
+pub fn unseen_errors(items: &[Item], seen: &[State]) -> Vec<Item> {
     items
         .iter()
-        .filter(|item| item.tone == Tone::Error && !seen.contains(&item.key()))
+        .filter(|item| item.tone == Tone::Error && !seen.contains(&item.state()))
         .cloned()
         .collect()
 }
@@ -251,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn an_item_is_shown_by_its_activity_only_while_that_one_shows_an_attention() {
+    fn an_item_is_shown_by_its_activity_only_while_that_one_is_on_the_board() {
         let plain = item("dictation", "dictation.paused", Tone::Warning);
         assert!(!plain.shown_by(&[]));
         assert!(!plain.shown_by(&["dictation.recording"]), "names none");
@@ -259,7 +277,7 @@ mod tests {
             activity: Some("dictation.recording"),
             ..plain
         };
-        assert!(!paused.shown_by(&[]), "the activity shows no attention");
+        assert!(!paused.shown_by(&[]), "the activity is absent");
         assert!(!paused.shown_by(&["timer.running"]));
         assert!(paused.shown_by(&["timer.running", "dictation.recording"]));
     }
@@ -335,14 +353,61 @@ mod tests {
             item("c", "second", Tone::Error),
         ];
         let ids = |rows: Vec<Item>| rows.into_iter().map(|i| i.id).collect::<Vec<_>>();
+        let (first, second) = (items[2].state(), items[3].state());
         assert_eq!(ids(unseen_errors(&items[..2], &[])), Vec::<&str>::new());
         assert_eq!(ids(unseen_errors(&items, &[])), ["first", "second"]);
-        assert_eq!(ids(unseen_errors(&items, &[("b", "first")])), ["second"]);
         assert_eq!(
-            ids(unseen_errors(&items, &[("c", "first")])),
+            ids(unseen_errors(&items, std::slice::from_ref(&first))),
+            ["second"]
+        );
+        let elsewhere = item("c", "first", Tone::Error).state();
+        assert_eq!(
+            ids(unseen_errors(&items, &[elsewhere])),
             ["first", "second"],
             "a key is its source and id together"
         );
-        assert!(unseen_errors(&items, &[("b", "first"), ("c", "second")]).is_empty());
+        assert!(unseen_errors(&items, &[first.clone(), second]).is_empty());
+        let again = [
+            Item {
+                count: Some(2),
+                ..items[2].clone()
+            },
+            Item {
+                version: Some("2".into()),
+                ..items[3].clone()
+            },
+        ];
+        assert_eq!(
+            ids(unseen_errors(&again, &[first, items[3].state()])),
+            ["first", "second"],
+            "another count or version: not seen yet"
+        );
+    }
+
+    #[test]
+    fn an_items_state_is_its_key_count_and_version() {
+        let plain = item("a", "1", Tone::Info);
+        assert_eq!(plain.state(), plain.clone().state());
+        assert_eq!(plain.state().key, ("a", "1"));
+        let counted = Item {
+            count: Some(1),
+            ..plain.clone()
+        };
+        assert_ne!(plain.state(), counted.state());
+        let versioned = Item {
+            version: Some("1.2.0".into()),
+            ..plain.clone()
+        };
+        assert_ne!(plain.state(), versioned.state());
+        let retold = Item {
+            text: "other words".into(),
+            tone: Tone::Error,
+            ..plain.clone()
+        };
+        assert_eq!(
+            plain.state(),
+            retold.state(),
+            "the text and tone do not count"
+        );
     }
 }

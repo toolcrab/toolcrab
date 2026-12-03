@@ -162,7 +162,7 @@ fn outside_panel(
 /// The ids shown at `place`, in order.
 pub fn shown(place: Place, cx: &App) -> Vec<&'static str> {
     let uis = cx.global::<UiRegistry>();
-    let attention = place == Place::Island && crate::attention::shown(cx).count() > 0;
+    let attention = place == Place::Island && crate::attention::told(cx).count() > 0;
     let panel: Vec<crate::widgets::Widget> = match place {
         Place::Island => crate::widgets::shown_now(crate::widgets::Place::Island, cx)
             .into_iter()

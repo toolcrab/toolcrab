@@ -5,7 +5,7 @@
 use std::cmp::Reverse;
 
 use toolcrab_core::notice::{Activity, Attention, Glyph, Label, Priority, Pulse, Tone};
-use toolcrab_ui::attention::{self as items, Key};
+use toolcrab_ui::attention::{self as items, State};
 
 /// The id of the mark of the app's attention items (`mark`).
 pub const MARK: &str = "attention";
@@ -152,15 +152,23 @@ pub struct PulseClock {
 impl PulseClock {
     /// Forgets each pulse whose attention is no longer `raised` (cleared or changed), then starts
     /// at `now` each raised one `drawn` for the first time. A raised one that is not drawn (the
-    /// island is open, the activities are hidden) keeps its start.
+    /// island is open, the activities are hidden) keeps its start. The `MARK` keeps its start
+    /// across a change of its attention: only a new item restarts it (`restart`).
     pub fn sync(
         &mut self,
         raised: &[(Source, Attention)],
         drawn: &[(Source, Attention)],
         now: f32,
     ) {
-        self.started
-            .retain(|(source, attention, _)| raised.contains(&(*source, *attention)));
+        self.started.retain_mut(|(source, attention, _)| {
+            let still = raised
+                .iter()
+                .find(|(s, a)| s == source && (a == attention || *s == Source::Activity(MARK)));
+            if let Some((_, raised)) = still {
+                *attention = *raised;
+            }
+            still.is_some()
+        });
         for mark in drawn {
             let known = self
                 .started
@@ -197,7 +205,7 @@ impl PulseClock {
 }
 
 /// The items of `model` the closed island's mark stands for: those whose cause no activity
-/// with an attention of its own shows (`shown`: the ids of those activities).
+/// on the board shows (`shown`: the ids of the board's other activities).
 pub fn marked_items<'a>(model: &'a items::Attention, shown: &[&str]) -> Vec<&'a items::Item> {
     model
         .items()
@@ -206,8 +214,8 @@ pub fn marked_items<'a>(model: &'a items::Attention, shown: &[&str]) -> Vec<&'a 
         .collect()
 }
 
-/// The closed island's mark for the app's attention `model`, `shown` being the ids of the other
-/// activities that show an attention: none without items they leave (`marked_items`); else,
+/// The closed island's mark for the app's attention `model`, `shown` being the ids of the
+/// board's other activities: none without items they leave (`marked_items`); else,
 /// pulsing once, the icon and colour of the highest tone of those items, with their count as
 /// its text.
 pub fn mark(model: &items::Attention, shown: &[&str]) -> Option<Activity> {
@@ -229,9 +237,10 @@ pub fn mark(model: &items::Attention, shown: &[&str]) -> Option<Activity> {
     })
 }
 
-/// Whether `now` holds an item `before` did not, for which the mark pulses again.
-pub fn has_new(before: &[Key], now: &[Key]) -> bool {
-    now.iter().any(|key| !before.contains(key))
+/// Whether `now` holds an item `before` did not (by `Item::state`), for which the mark pulses
+/// again.
+pub fn has_new(before: &[State], now: &[State]) -> bool {
+    now.iter().any(|state| !before.contains(state))
 }
 
 #[cfg(test)]
@@ -632,7 +641,7 @@ mod tests {
         assert_eq!(
             marked(&paused, &[]),
             Some((Glyph::Attention(Warning), Warning, Pulse::Once, count(1))),
-            "the activity shows no attention (hidden, or gone a frame before the item)"
+            "the activity is not on the board"
         );
         let with_info = model(&[
             ("dictation", "dictation.paused", Warning),
@@ -664,19 +673,63 @@ mod tests {
 
     #[test]
     fn the_mark_pulses_again_only_for_an_item_not_there_before() {
-        let a = ("dictation", "dictation.paused");
-        let b = ("update", "update.available");
-        assert!(!has_new(&[], &[]));
-        assert!(has_new(&[], &[a]), "the first item");
-        assert!(!has_new(&[a], &[a]), "the same item again");
-        assert!(!has_new(&[a, b], &[b]), "one went");
-        assert!(!has_new(&[a], &[]), "all went");
-        assert!(has_new(&[a], &[a, b]), "one more");
-        assert!(has_new(&[b], &[a]), "another in its place");
-        assert!(
-            has_new(&[a], &[("other", "dictation.paused")]),
-            "the same id of another source"
+        let state = |source, id| model(&[(source, id, Tone::Warning)]).items()[0].state();
+        let a = state("dictation", "dictation.paused");
+        let b = state("update", "update.available");
+        let new = |before: &[&State], now: &[&State]| {
+            let owned = |states: &[&State]| states.iter().map(|&s| s.clone()).collect::<Vec<_>>();
+            has_new(&owned(before), &owned(now))
+        };
+        assert!(!new(&[], &[]));
+        assert!(new(&[], &[&a]), "the first item");
+        assert!(!new(&[&a], &[&a]), "the same item again");
+        assert!(!new(&[&a, &b], &[&b]), "one went");
+        assert!(!new(&[&a], &[]), "all went");
+        assert!(new(&[&a], &[&a, &b]), "one more");
+        assert!(new(&[&b], &[&a]), "another in its place");
+        let other = state("other", "dictation.paused");
+        assert!(new(&[&a], &[&other]), "the same id of another source");
+        let failed_again = State {
+            count: Some(2),
+            ..a.clone()
+        };
+        assert!(new(&[&a], &[&failed_again]), "another count");
+        let newer = State {
+            version: Some("1.3.0".into()),
+            ..b.clone()
+        };
+        assert!(new(&[&b], &[&newer]), "another version");
+    }
+
+    #[test]
+    fn the_mark_keeps_its_pulse_when_its_tone_changes_and_others_do_not() {
+        let mark = Source::Activity(MARK);
+        let error = attention(Tone::Error, Pulse::Once);
+        let warning = attention(Tone::Warning, Pulse::Once);
+        let mut clock = PulseClock::default();
+        clock.sync(
+            &[(mark, error), (A, error)],
+            &[(mark, error), (A, error)],
+            1.0,
         );
+        let lower = [(mark, warning), (A, warning)];
+        clock.sync(&lower, &lower, 2.0);
+        assert_eq!(
+            clock.since(mark, warning, 2.0),
+            Some(1.0),
+            "the error went: the mark goes on, no new pulse"
+        );
+        assert_eq!(clock.since(mark, error, 2.0), None);
+        assert_eq!(
+            clock.since(A, warning, 2.0),
+            Some(0.0),
+            "an activity starts again"
+        );
+        clock.sync(&[], &[], 3.0);
+        assert_eq!(clock.since(mark, warning, 3.0), None, "gone: forgotten");
+        clock.restart(mark);
+        clock.sync(&lower, &lower, 4.0);
+        assert_eq!(clock.since(mark, warning, 4.0), Some(0.0));
     }
 
     #[test]

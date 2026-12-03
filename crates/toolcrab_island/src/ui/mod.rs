@@ -28,7 +28,7 @@ use toolcrab_core::notice::{
     Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Target, Tone,
 };
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
-use toolcrab_ui::attention::{Choice, Item as AttentionItem, Key};
+use toolcrab_ui::attention::{Choice, Item as AttentionItem, State};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection,
@@ -644,9 +644,9 @@ pub struct IslandView {
     /// The source's items, kept between frames; `None`: ask it again.
     attention: Option<toolcrab_ui::attention::Attention>,
     /// The items the mark showed last, so a new one pulses it again.
-    mark_items: Vec<Key>,
+    mark_items: Vec<State>,
     /// The errors present at the last opening: seen, so not shown as rows again.
-    seen_errors: Vec<Key>,
+    seen_errors: Vec<State>,
     /// The rows of this opening: the errors not seen before it.
     error_rows: Vec<AttentionItem>,
     /// Save the tab order and the quick-strip order after a drag.
@@ -1582,7 +1582,7 @@ impl IslandView {
             .items()
             .iter()
             .filter(|item| item.tone == Tone::Error)
-            .map(AttentionItem::key)
+            .map(AttentionItem::state)
             .collect();
     }
 
@@ -1593,18 +1593,10 @@ impl IslandView {
         let Some(model) = &self.attention else {
             return;
         };
-        let shown: Vec<&'static str> = self
-            .board
-            .activities()
-            .iter()
-            .filter(|activity| {
-                activity.id != attention::MARK && activity.shown_attention().is_some()
-            })
-            .map(|activity| activity.id)
-            .collect();
-        let items: Vec<Key> = attention::marked_items(model, &shown)
+        let shown = other_activities(&self.board);
+        let items: Vec<State> = attention::marked_items(model, &shown)
             .into_iter()
-            .map(AttentionItem::key)
+            .map(AttentionItem::state)
             .collect();
         if attention::has_new(&self.mark_items, &items) {
             self.pulses.restart(Source::Activity(attention::MARK));
@@ -2146,6 +2138,17 @@ fn mark_looks(
     (looks, breathing)
 }
 
+/// The ids of the activities on `board` besides the attention mark, with an attention or not:
+/// a Resume takes the activity's attention a frame before its item goes.
+fn other_activities(board: &Board) -> Vec<&'static str> {
+    board
+        .activities()
+        .iter()
+        .map(|activity| activity.id)
+        .filter(|id| *id != attention::MARK)
+        .collect()
+}
+
 /// The attentions raised now that show on the closed island: those of the activities, shown
 /// or hidden, and of the notice that shows (a notice pulses `Once`).
 fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
@@ -2497,6 +2500,65 @@ mod tests {
             left: None,
             attention: Some(Attention { tone, pulse }),
         }
+    }
+
+    #[test]
+    fn an_item_whose_activity_is_on_the_board_gets_no_mark_with_or_without_its_attention() {
+        let item = |source, id, tone, activity| toolcrab_ui::attention::Item {
+            source,
+            id,
+            count: None,
+            file: None,
+            agent: None,
+            tone,
+            text: id.into(),
+            target: Target::Tool(source),
+            activity,
+            action: None,
+            dismissible: false,
+            version: None,
+        };
+        let recording = "dictation.recording";
+        let paused = item(
+            "dictation",
+            "dictation.paused",
+            Tone::Warning,
+            Some(recording),
+        );
+        let homebrew = item("homebrew", "homebrew.updates", Tone::Info, None);
+        let mut model = toolcrab_ui::attention::Attention::default();
+        model.set("dictation", vec![paused]);
+        let mut board = Board::default();
+        let tone = |board: &Board, model: &toolcrab_ui::attention::Attention| {
+            attention::mark(model, &other_activities(board))
+                .and_then(|mark| mark.attention.map(|attention| attention.tone))
+        };
+        assert_eq!(tone(&board, &model), Some(Tone::Warning), "activity absent");
+        board.set_activity(raising(recording, Tone::Warning, Pulse::Continuous));
+        assert_eq!(tone(&board, &model), None, "the paused mic alone");
+        board.set_activity(toolcrab_core::notice::Activity {
+            attention: None,
+            ..raising(recording, Tone::Warning, Pulse::Continuous)
+        });
+        assert_eq!(
+            tone(&board, &model),
+            None,
+            "resumed a frame before the item goes"
+        );
+        board.set_activity(raising(attention::MARK, Tone::Warning, Pulse::Once));
+        assert_eq!(other_activities(&board), [recording], "not the mark itself");
+        model.set("homebrew", vec![homebrew]);
+        assert_eq!(
+            tone(&board, &model),
+            Some(Tone::Info),
+            "the mic and Homebrew's mark"
+        );
+        board.clear_activity(recording);
+        assert_eq!(
+            tone(&board, &model),
+            Some(Tone::Warning),
+            "stopped: both marked"
+        );
     }
 
     #[test]

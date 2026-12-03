@@ -117,7 +117,7 @@ pub fn sync(cx: &mut App) {
                     island.set_panel_builder(Rc::new(widgets::panel), cx);
                     island.set_open_in_window(Rc::new(main_window::show_tool), cx);
                     island.set_attention_runner(Rc::new(crate::attention::choose), cx);
-                    island.set_attention_source(Rc::new(crate::attention::shown), cx);
+                    island.set_attention_source(Rc::new(crate::attention::told), cx);
                     let mut follow = follow_quick(island.clone(), built, cx);
                     follow.push(follow_features(island.clone(), built_for, cx));
                     // The island lives while its feature runs, often without any other window,
