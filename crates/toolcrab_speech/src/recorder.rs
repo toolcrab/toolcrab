@@ -356,15 +356,13 @@ impl<W: Write + Seek> Writer<W> {
             if writing {
                 made += out.len() as u32;
             }
-            if pausing {
+            if pausing && self.settle(Some(made)) {
                 paused = true;
                 heard = Heard::default();
-                self.settle(Some(made));
-            } else if paused && !wanted {
+            } else if paused && !wanted && self.settle(None) {
                 paused = false;
                 last_audio = Instant::now();
                 stalled = false;
-                self.settle(None);
             } else if paused && let Some(on) = heard.push(&out) {
                 self.send(RecEvent::Heard(on));
             }
@@ -420,9 +418,16 @@ impl<W: Write + Seek> Writer<W> {
         let _ = self.events.send(event);
     }
 
-    fn settle(&self, at: Option<u32>) {
-        self.shared.pause().at = at;
+    /// Takes up `at` (`Some`: paused at those file samples) unless the owner changed its mind
+    /// since `wanted` was read (a timed-out `pause` and then `resume`); whether it did.
+    fn settle(&self, at: Option<u32>) -> bool {
+        let mut state = self.shared.pause();
+        if state.wanted != at.is_some() {
+            return false;
+        }
+        state.at = at;
         self.shared.settled.notify_all();
+        true
     }
 }
 
@@ -1041,6 +1046,60 @@ mod tests {
         push_taken(&ring, &[0.3; 8_000]);
         recorder.stop().unwrap();
         assert_eq!(reported(&rx), [], "nothing heard while writing");
+    }
+
+    /// A file whose `flush` waits while `held` is set.
+    struct Slow {
+        inner: Cursor<Vec<u8>>,
+        held: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl Write for Slow {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.inner.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            let (held, released) = &*self.held;
+            drop(
+                released
+                    .wait_while(held.lock().unwrap(), |held| *held)
+                    .unwrap(),
+            );
+            Ok(())
+        }
+    }
+
+    impl Seek for Slow {
+        fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+            self.inner.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_resume_while_a_timed_out_pause_still_flushes_keeps_the_audio_after_it() {
+        let held = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let sink = WavSink::new(Slow {
+            inner: Cursor::new(Vec::new()),
+            held: held.clone(),
+        })
+        .unwrap();
+        let fake = Fake::new(16_000, 1, Vec::new());
+        let ring = fake.ring.clone();
+        let (tx, _rx) = mpsc::channel();
+        let recorder = Recorder::start_with(sink, Box::new(fake), tx).unwrap();
+        push_taken(&ring, &[0.5; 100]);
+        *held.0.lock().unwrap() = true;
+        let asked = Instant::now();
+        assert_eq!(recorder.pause(), 0, "timed out: the flushed lower bound");
+        assert!(asked.elapsed() >= HANDSHAKE);
+        recorder.resume();
+        push(&ring, &[0.25; 300]);
+        *held.0.lock().unwrap() = false;
+        held.1.notify_all();
+        push_taken(&ring, &[]);
+        assert!(!recorder.meter().paused());
+        assert_eq!(recorder.stop().unwrap().samples, 400, "nothing dropped");
     }
 
     #[test]

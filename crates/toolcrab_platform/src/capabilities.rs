@@ -313,7 +313,7 @@ fn probe() -> Capabilities {
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
             app_activation: crate::linux::activation_support(),
-            system_sound: Support::Available,
+            system_sound: crate::linux::sound::system_sound_support(),
             ..Capabilities::NONE
         }
     };
@@ -754,8 +754,11 @@ mod tests {
     }
 
     #[test]
-    fn a_system_sound_plays_on_macos_and_linux_and_not_on_windows() {
-        let expected = if cfg!(any(target_os = "macos", target_os = "linux")) {
+    fn a_system_sound_plays_on_macos_on_linux_with_a_player_and_not_on_windows() {
+        #[cfg(target_os = "linux")]
+        let expected = crate::linux::sound::system_sound_support();
+        #[cfg(not(target_os = "linux"))]
+        let expected = if cfg!(target_os = "macos") {
             Support::Available
         } else {
             Support::Absent

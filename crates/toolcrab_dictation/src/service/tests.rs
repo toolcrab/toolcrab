@@ -3364,6 +3364,7 @@ fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
     wait_state(&handle, &first, State::Done);
     wait_state(&handle, &second, State::Done);
     assert_eq!(troubles(&handle), [], "decoded: handled");
+    assert_eq!(handle.noted_troubles(), Ok(0), "and forgotten");
     assert_eq!(handle.retry_failed(), Ok(0), "nothing left to retry");
 
     *lock(&rig.engines.fail) = Some(5);
@@ -3372,6 +3373,7 @@ fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
     assert_eq!(troubles(&handle), [(third.clone(), decoder)]);
     handle.delete(&third).unwrap();
     assert_eq!(troubles(&handle), [], "deleted: gone");
+    assert_eq!(handle.noted_troubles(), Ok(0), "and forgotten");
     handle.shutdown();
 }
 

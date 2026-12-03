@@ -863,6 +863,9 @@ enum Call {
     ActionRemove(String, Reply<Action>),
     #[cfg(test)]
     Inject(RecEvent, Reply<()>),
+    /// How many troubles are noted, those the snapshot leaves out included.
+    #[cfg(test)]
+    NotedTroubles(Reply<usize>),
 }
 
 enum Msg {
@@ -1557,6 +1560,11 @@ impl DictationHandle {
     #[cfg(test)]
     fn inject(&self, event: RecEvent) -> Result<(), Error> {
         self.call(|reply| Call::Inject(event, reply))
+    }
+
+    #[cfg(test)]
+    fn noted_troubles(&self) -> Result<usize, Error> {
+        self.call(Call::NotedTroubles)
     }
 }
 
@@ -2257,6 +2265,8 @@ impl Controller {
                 self.change_actions(|saved| actions::remove(saved, &action)),
             ),
             #[cfg(test)]
+            Call::NotedTroubles(reply) => answer(reply, Ok(self.troubles.len())),
+            #[cfg(test)]
             Call::Inject(event, reply) => {
                 let id = self.recording.as_ref().map(|r| r.id.clone());
                 let result = id
@@ -2877,6 +2887,7 @@ impl Controller {
             .delete(id)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         self.list.retain(|d| d.id != id);
+        self.troubles.retain(|t| t.id != id);
         self.queue.retain(|queued| queued != id);
         self.resume.take_if(|r| r.id == id);
         if self.review.as_ref().is_some_and(|r| r.id == id) {
@@ -2895,7 +2906,7 @@ impl Controller {
         }
         self.put_text(&text, for_paste)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
-        self.handled(id, Why::Copy);
+        self.handled(id, false);
         Ok(text)
     }
 
@@ -3687,6 +3698,9 @@ impl Controller {
                         {
                             log::info!("{}", dictation::decoded_line(&self.list[i]));
                         }
+                        if done.is_ok() {
+                            self.handled(&id, true);
+                        }
                         match done {
                             // The user is reviewing it already: nothing is delivered.
                             Ok(()) if continued => self.continued_done(&id),
@@ -3809,15 +3823,14 @@ impl Controller {
 
     /// Notes `why` for `id` at now, in place of what was noted for it before (`Snapshot::troubles`).
     fn trouble(&mut self, id: &str, why: Why) {
-        self.handled(id, why);
+        self.handled(id, matches!(why, Why::Decode(_)));
         let at_ms = self.clock.now_ms();
         let id = id.to_string();
         self.troubles.push(Trouble { id, why, at_ms });
     }
 
-    /// Forgets what was noted for `id` of `why`'s sort: a decode or a copy.
-    fn handled(&mut self, id: &str, why: Why) {
-        let decode = matches!(why, Why::Decode(_));
+    /// Forgets what was noted for `id` of one sort: a decode (`decode`) or a copy.
+    fn handled(&mut self, id: &str, decode: bool) {
         self.troubles
             .retain(|t| t.id != id || matches!(t.why, Why::Decode(_)) != decode);
     }

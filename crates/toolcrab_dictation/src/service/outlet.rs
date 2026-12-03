@@ -58,15 +58,22 @@ pub trait Outlet: Send {
 pub struct Kept {
     content: PasteboardContent,
     rich: RichText,
+    /// `Pasteboard::change_count` right before that copy.
+    found: i64,
     /// `Pasteboard::change_count` right after that copy.
     count: i64,
 }
 
 impl Kept {
-    /// This content, to be put back after `newer`, a later copy for a paste made before this
-    /// one was put back: the pasteboard holds a dictation's text then, not the user's content.
+    /// What goes back after `newer`, a later copy for a paste made before this one was put
+    /// back: this content while the pasteboard did not change between the two copies (it held
+    /// this copy's dictation text), else what `newer` kept (the user copied in between).
     pub fn carried_over(self, newer: Kept) -> Kept {
+        if newer.found != self.count {
+            return newer;
+        }
         Kept {
+            found: newer.found,
             count: newer.count,
             ..self
         }
@@ -83,22 +90,33 @@ struct Keeper {
 
 impl Keeper {
     fn copy_keeping(&mut self, pasteboard: &dyn Pasteboard, text: &str) -> Result<Option<Kept>> {
-        let earlier = match self.last_put_back.take() {
-            Some(put) if put.count == pasteboard.change_count() => Some((put.content, put.rich)),
-            _ => match pasteboard.read() {
+        let found = pasteboard.change_count();
+        let ours = self
+            .last_put_back
+            .as_ref()
+            .is_some_and(|put| put.count == found);
+        let read = if ours {
+            None
+        } else {
+            match pasteboard.read() {
                 Ok(PasteboardRead::Content { content, rich, .. }) => Some((content, rich)),
                 Ok(_) => None,
                 Err(error) => {
                     log::warn!("the clipboard is not kept for after the paste: {error:#}");
                     None
                 }
-            },
+            }
         };
         write_text(pasteboard, text)?;
+        let earlier = match self.last_put_back.take() {
+            Some(put) if ours => Some((put.content, put.rich)),
+            _ => read,
+        };
         let count = pasteboard.change_count();
         Ok(earlier.map(|(content, rich)| Kept {
             content,
             rich,
+            found,
             count,
         }))
     }
@@ -278,6 +296,7 @@ mod fake {
             Ok(earlier.map(|content| Kept {
                 content,
                 rich: RichText::default(),
+                found: 0,
                 count: 0,
             }))
         }
@@ -457,6 +476,7 @@ mod tests {
                 Some(Kept {
                     content: content.clone(),
                     rich,
+                    found: 0,
                     count: 1,
                 }),
                 "{content:?}: the count after the copy"
@@ -527,6 +547,7 @@ mod tests {
             Some(Kept {
                 content: text("Mine"),
                 rich: rich(),
+                found: 2,
                 count: 3,
             })
         );
@@ -543,24 +564,65 @@ mod tests {
     }
 
     #[test]
-    fn a_carried_over_content_stays_and_takes_the_count_of_the_later_copy() {
+    fn a_carried_over_content_stays_and_takes_the_counts_of_the_later_copy() {
         let first = Kept {
             content: text("Mine"),
             rich: rich(),
+            found: 3,
             count: 4,
         };
-        let later = Kept {
+        let later = |found| Kept {
             content: text("One."),
             rich: RichText::default(),
+            found,
             count: 9,
         };
         assert_eq!(
-            first.carried_over(later),
+            first.clone().carried_over(later(4)),
             Kept {
                 content: text("Mine"),
                 rich: rich(),
+                found: 4,
                 count: 9,
             }
         );
+        for moved in [5, 8, 3] {
+            assert_eq!(
+                first.clone().carried_over(later(moved)),
+                later(moved),
+                "found {moved}: the later copy's content"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_copy_carries_the_first_content_over_unless_the_user_copied_in_between() {
+        for copied in [false, true] {
+            let board = Board::holding(held(text("Mine"), rich()));
+            let mut keeper = Keeper::default();
+            let first = keeper.copy_keeping(&board, "One.").unwrap().unwrap();
+            if copied {
+                board.copy_elsewhere(held(text("Newer"), RichText::default()));
+            }
+            let second = keeper.copy_keeping(&board, "Two.").unwrap().unwrap();
+            let kept = first.carried_over(second);
+            let want = if copied { text("Newer") } else { text("Mine") };
+            assert_eq!(kept.content, want, "copied: {copied}");
+            keeper.put_back(&board, kept).unwrap();
+            assert_eq!(board.writes().last().unwrap().0, want, "copied: {copied}");
+        }
+    }
+
+    #[test]
+    fn a_failed_copy_still_remembers_the_content_put_back() {
+        let board = Board::holding(held(text("Mine"), rich()));
+        let mut keeper = Keeper::default();
+        let kept = keeper.copy_keeping(&board, "One.").unwrap().unwrap();
+        keeper.put_back(&board, kept).unwrap();
+        *board.failing.lock().unwrap() = true;
+        assert!(keeper.copy_keeping(&board, "Two.").is_err());
+        *board.failing.lock().unwrap() = false;
+        let again = keeper.copy_keeping(&board, "Three.").unwrap();
+        assert_eq!(again.map(|kept| kept.content), Some(text("Mine")));
     }
 }
