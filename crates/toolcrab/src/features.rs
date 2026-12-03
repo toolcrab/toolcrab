@@ -4,7 +4,7 @@
 
 use gpui::{App, Global};
 use toolcrab_core::notice::Notifier;
-use toolcrab_core::{Command, Feature, Registry};
+use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
 use toolcrab_platform::Capability;
 use toolcrab_ui::feature::{HasUi, UiRegistry};
 use toolcrab_ui::host::Host;
@@ -228,9 +228,9 @@ pub fn dispatch(command: Command, cx: &mut App) -> bool {
 }
 
 /// Turns a feature on or off (the Modules page, `settings.set features.<id>`): saves
-/// `[features]`, re-syncs the registry and redraws. When `id` fails to start it is saved as
-/// off and the error says why; other features the sync retried and that failed again are only
-/// logged.
+/// `[features]`, re-syncs the registry, registers the hotkeys again when what runs changed and
+/// redraws. When `id` fails to start it is saved as off and the error says why; other features
+/// the sync retried and that failed again are only logged.
 pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), String> {
     settings::update(cx, |settings| {
         settings.features.insert(id.to_string(), enabled);
@@ -241,10 +241,12 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
         .global_mut::<Features>()
         .0
         .sync(&|feature| settings.feature_enabled(feature));
-    for (was, now) in before.iter().zip(cx.global::<Features>().0.features()) {
-        if was.running != now.running {
-            crate::events::feature_changed(now.id, now.running, cx);
-        }
+    let changes = running_changes(&before, &cx.global::<Features>().0.features());
+    for &(feature, running) in &changes {
+        crate::events::feature_changed(feature, running, cx);
+    }
+    if !changes.is_empty() {
+        crate::tray::rebind_hotkeys(cx);
     }
     let mut own = None;
     for (feature, error) in errors {
@@ -267,6 +269,20 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
     crate::tray::update_mark(cx);
     cx.refresh_windows();
     result
+}
+
+/// The features whose running state differs from `before` in `after` (both
+/// `Registry::features` of one registry), with the new state.
+pub(crate) fn running_changes(
+    before: &[FeatureInfo],
+    after: &[FeatureInfo],
+) -> Vec<(&'static str, bool)> {
+    before
+        .iter()
+        .zip(after)
+        .filter(|(was, now)| was.running != now.running)
+        .map(|(_, now)| (now.id, now.running))
+        .collect()
 }
 
 /// The Modules page's switch: `set_feature_enabled`, with an alert when the feature fails.

@@ -1,9 +1,9 @@
 //! The tray icon with its right-click menu and the global hotkeys: a left click or the "open"
 //! hotkey (`[general] hotkey`) toggles the popover on the section shown last, a feature's
 //! hotkey (`FeatureUi::hotkey`) on its section, the island's hotkey opens the island. All
-//! hotkeys are registered at once (`register_hotkeys`): those of what this session can run,
-//! then "open"; again after a change of one (`rebind_hotkeys`). Their handle, texts and latest
-//! status live in `toolcrab_ui::hotkeys`. The icon shows the features' marks
+//! hotkeys are registered at once (`register_hotkeys`): those of the features that run, then
+//! "open"; again after a change of one or of what runs (`rebind_hotkeys`). Their handle, texts
+//! and latest status live in `toolcrab_ui::hotkeys`. The icon shows the features' marks
 //! (`FeatureUi::tray_mark`): a recording always, a running timer and keep awake where
 //! `[island] activities_in` puts them (`shown_marks`).
 
@@ -185,6 +185,13 @@ pub fn start(cx: &mut App) {
                     cx.update(popover::close);
                     continue;
                 }
+                // A desktop that assigns the keys keeps a stopped feature's until the next
+                // start, and a press may be queued before a rebind: such a press does nothing.
+                AppEvent::Hotkeys(HotkeyEvent::Pressed(id))
+                    if id != OPEN && !cx.update(|cx| toolcrab_ui::host::is_running(cx, id)) =>
+                {
+                    continue;
+                }
                 AppEvent::Hotkeys(HotkeyEvent::Pressed(ISLAND)) => {
                     cx.update(island::hotkey);
                     continue;
@@ -230,9 +237,9 @@ struct HotkeyEvents(mpsc::UnboundedSender<AppEvent>);
 
 impl Global for HotkeyEvents {}
 
-/// Registers the app's hotkeys again as the settings give them now, after a change of a
-/// hotkey setting (`Host::rebind_hotkeys`). Where the desktop assigns the keys, only at start:
-/// a new desktop session would ask the user again.
+/// Registers the app's hotkeys again as the settings and the running features give them now,
+/// after a change of a hotkey setting (`Host::rebind_hotkeys`) or of what runs. Where the
+/// desktop assigns the keys, only at start: a new desktop session would ask the user again.
 pub fn rebind_hotkeys(cx: &mut App) {
     if toolcrab_ui::i18n::words().desktop_assigns_hotkeys || !cx.has_global::<HotkeyEvents>() {
         return;
@@ -251,7 +258,7 @@ fn bind_hotkeys(cx: &mut App) {
             .iter()
             .filter_map(|ui| ui.hotkey(cx).map(|text| (ui.id(), text)))
             .collect(),
-        |id| toolcrab_platform::capabilities().offers(crate::features::needs(id)),
+        |id| toolcrab_ui::host::is_running(cx, id),
     );
     let duplicates = duplicates(&texts);
     for (id, text) in &texts {
@@ -261,6 +268,11 @@ fn bind_hotkeys(cx: &mut App) {
         }
         let problem = duplicate.then_some(toolcrab_ui::hotkeys::HotkeyProblem::Duplicate);
         toolcrab_ui::hotkeys::set_problem(cx, id, text, problem);
+    }
+    for (owner, _) in toolcrab_ui::hotkeys::SETTINGS {
+        if !texts.iter().any(|(id, _)| *id == owner) {
+            toolcrab_ui::hotkeys::set_problem(cx, owner, "", None);
+        }
     }
     toolcrab_ui::hotkeys::set_bound(cx, texts.clone());
     if !toolcrab_platform::capabilities().offers(Some(Capability::GlobalHotkeys)) {
@@ -442,7 +454,7 @@ pub fn tray_anchor(cx: &App) -> Option<ScreenRect> {
 }
 
 /// The app's hotkeys with the texts the settings give: the island's and each feature's that has
-/// one, of what this session can run (`runs`: by id), then "open" always (it needs nothing
+/// one, of the features that run (`runs`: by id), then "open" always (it needs nothing
 /// else; last, so a feature keeps a combination both have). A desktop that assigns the keys
 /// forgets those of ids left out.
 fn hotkey_set(
@@ -565,6 +577,7 @@ fn state_problem(state: &HotkeysState) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::Registry;
 
     fn settings_item(id: &str, title: &str) -> TrayMenuItem {
         TrayMenuItem::Action {
@@ -1240,5 +1253,178 @@ mod tests {
             state_problem(&HotkeysState::Failed("no bus".into())).as_deref(),
             Some("no bus")
         );
+    }
+
+    /// A feature that this session offers or not and whose start works or fails.
+    struct Fake {
+        id: &'static str,
+        offered: bool,
+        fails: bool,
+    }
+
+    impl toolcrab_core::Feature for Fake {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn offers(&self, _: Option<Capability>) -> bool {
+            self.offered
+        }
+
+        fn start(&mut self) -> anyhow::Result<()> {
+            if self.fails {
+                anyhow::bail!("no device");
+            }
+            Ok(())
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    const OWNERS: [&str; 3] = [ISLAND, "clipboard", "dictation"];
+
+    /// The hotkey owners as fakes, `offered` and `fails` by id.
+    fn registry(offered: impl Fn(&str) -> bool, fails: impl Fn(&str) -> bool) -> Registry {
+        let mut registry = Registry::default();
+        for id in OWNERS {
+            registry.register(Box::new(Fake {
+                id,
+                offered: offered(id),
+                fails: fails(id),
+            }));
+        }
+        registry
+    }
+
+    /// `hotkey_set` of what `registry` runs, `clipboard` and `dictation` with these texts.
+    fn bound_by(
+        registry: &Registry,
+        clipboard: &str,
+        dictation: &str,
+    ) -> Vec<(&'static str, String)> {
+        hotkey_set(
+            "f5".into(),
+            "ctrl+opt+cmd+i".into(),
+            vec![
+                ("clipboard", clipboard.into()),
+                ("dictation", dictation.into()),
+            ],
+            |id| registry.is_running(id),
+        )
+    }
+
+    fn ids(set: &[(&'static str, String)]) -> Vec<&'static str> {
+        set.iter().map(|(id, _)| *id).collect()
+    }
+
+    #[test]
+    fn only_a_running_feature_has_its_hotkey() {
+        for owner in OWNERS {
+            let others: Vec<&str> = OWNERS.iter().copied().filter(|id| *id != owner).collect();
+            let with_others_then_open = |owner_in: bool| -> Vec<&str> {
+                OWNERS
+                    .iter()
+                    .copied()
+                    .filter(|id| *id != owner || owner_in)
+                    .chain([OPEN])
+                    .collect()
+            };
+            let mut running = registry(|_| true, |_| false);
+            assert!(running.sync(&|_| true).is_empty());
+            let set = bound_by(&running, "ctrl+opt+cmd+v", "ctrl+opt+cmd+d");
+            assert_eq!(ids(&set), with_others_then_open(true), "{owner} running");
+
+            let mut stopped = registry(|_| true, |_| false);
+            stopped.sync(&|id| id != owner);
+            let set = bound_by(&stopped, "ctrl+opt+cmd+v", "ctrl+opt+cmd+d");
+            assert_eq!(ids(&set), with_others_then_open(false), "{owner} off");
+
+            let mut missing = registry(|id| id != owner, |_| false);
+            assert!(
+                missing.sync(&|_| true).is_empty(),
+                "not offered is no failure"
+            );
+            let set = bound_by(&missing, "ctrl+opt+cmd+v", "ctrl+opt+cmd+d");
+            assert_eq!(
+                ids(&set),
+                with_others_then_open(false),
+                "{owner} not offered"
+            );
+
+            let mut failed = registry(|_| true, |id| id == owner);
+            let errors = failed.sync(&|_| true);
+            assert_eq!(errors.len(), 1, "{owner}");
+            let set = bound_by(&failed, "ctrl+opt+cmd+v", "ctrl+opt+cmd+d");
+            assert_eq!(ids(&set), with_others_then_open(false), "{owner} failed");
+            assert!(others.iter().all(|id| failed.is_running(id)));
+        }
+    }
+
+    #[test]
+    fn turning_a_module_off_then_on_rebinds_without_then_with_its_hotkey() {
+        let mut registry = registry(|_| true, |_| false);
+        registry.sync(&|_| true);
+        let before = registry.features();
+        registry.sync(&|id| id != "clipboard");
+        let off = registry.features();
+        assert_eq!(
+            crate::features::running_changes(&before, &off),
+            [("clipboard", false)]
+        );
+        let set = bound_by(&registry, "ctrl+opt+cmd+v", "ctrl+opt+cmd+d");
+        assert_eq!(ids(&set), [ISLAND, "dictation", OPEN]);
+
+        registry.sync(&|id| id != "clipboard");
+        assert!(
+            crate::features::running_changes(&off, &registry.features()).is_empty(),
+            "nothing changed: no rebind"
+        );
+
+        registry.sync(&|_| true);
+        assert_eq!(
+            crate::features::running_changes(&off, &registry.features()),
+            [("clipboard", true)]
+        );
+        let set = bound_by(&registry, "ctrl+opt+cmd+v", "ctrl+opt+cmd+d");
+        assert_eq!(ids(&set), [ISLAND, "clipboard", "dictation", OPEN]);
+    }
+
+    #[test]
+    fn a_feature_that_fails_to_start_changes_nothing_and_has_no_hotkey() {
+        let mut registry = registry(|_| true, |id| id == "dictation");
+        registry.sync(&|id| id != "dictation");
+        let before = registry.features();
+        let errors = registry.sync(&|_| true);
+        assert_eq!(
+            errors.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            ["dictation"]
+        );
+        assert!(crate::features::running_changes(&before, &registry.features()).is_empty());
+        let set = bound_by(&registry, "ctrl+opt+cmd+v", "ctrl+opt+cmd+d");
+        assert_eq!(ids(&set), [ISLAND, "clipboard", OPEN]);
+    }
+
+    #[test]
+    fn a_stopped_feature_leaves_a_shared_combination_to_the_running_one() {
+        let shared = "ctrl+opt+cmd+v";
+        let mut registry = registry(|_| true, |_| false);
+        registry.sync(&|_| true);
+        let both = bound_by(&registry, shared, shared);
+        assert_eq!(duplicates(&both), ["dictation"], "the earlier one keeps it");
+
+        registry.sync(&|id| id != "clipboard");
+        let dictation_only = bound_by(&registry, shared, shared);
+        assert_eq!(ids(&dictation_only), [ISLAND, "dictation", OPEN]);
+        assert!(duplicates(&dictation_only).is_empty());
+        assert_eq!(
+            requested(&dictation_only)[1].preferred,
+            Hotkey::parse(shared).unwrap(),
+            "dictation gets the combination"
+        );
+
+        registry.sync(&|id| id != "dictation");
+        let clipboard_only = bound_by(&registry, shared, shared);
+        assert_eq!(ids(&clipboard_only), [ISLAND, "clipboard", OPEN]);
+        assert!(duplicates(&clipboard_only).is_empty());
     }
 }
