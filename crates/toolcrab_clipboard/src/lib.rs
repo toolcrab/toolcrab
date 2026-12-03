@@ -773,7 +773,7 @@ mod tests {
         let handle = feature.clipboard_handle();
         let mut registry = Registry::default();
         registry.register(Box::new(feature));
-        let end = toolcrab_platform::SelectionEnd { at: None };
+        let end = toolcrab_platform::SelectionEnd::default();
         let on = SelectSwitches {
             on: true,
             ..SelectSwitches::default()

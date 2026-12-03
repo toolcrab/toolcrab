@@ -1,12 +1,13 @@
 //! A finished text selection told from the left mouse button's presses, drags and releases
 //! alone (`SelectGesture`), and the loop that feeds it from an OS event channel
-//! (`pump_gestures`): the OS layers only report what the mouse did, this decides when a read
-//! is worth doing.
+//! (`pump_gestures`): the OS layers only report what the mouse did and where the windows are,
+//! this decides when a read is worth doing and whether a window moved under the press
+//! (`press_window`).
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use crate::{SelectionEnd, SelectionGesture};
+use crate::{PressWindow, SelectionEnd, SelectionGesture, WindowFrame};
 
 /// How far, in points, the pointer must get from where the button went down for the press to
 /// be a drag that selects; less is a click. Also how near a click must land to the one before
@@ -15,6 +16,10 @@ pub const DRAG_MIN: f64 = 4.0;
 /// How long after the release that ends a selection the read waits: the app updates its
 /// selection after the release, and a press within this time cancels the read.
 pub const SETTLE: Duration = Duration::from_millis(80);
+/// How far below a window's top edge, in points, a press counts as on its title bar.
+pub const TITLE_BAR: f64 = 28.0;
+/// How far outside a window's edge, in points, a press may still grab it to resize it.
+pub const EDGE: f64 = 6.0;
 
 /// What the left mouse button did, in global screen points (top-left origin, y down). Other
 /// buttons are not reported.
@@ -57,6 +62,8 @@ pub struct SelectGesture {
     last_click: Option<Press>,
     /// The gesture waiting to be due, and when it is.
     scheduled: Option<(SelectionGesture, Duration)>,
+    /// The windows on screen at the press in progress, front to back, and at its release.
+    windows: (Option<Vec<WindowFrame>>, Option<Vec<WindowFrame>>),
 }
 
 impl SelectGesture {
@@ -68,7 +75,18 @@ impl SelectGesture {
             press: None,
             last_click: None,
             scheduled: None,
+            windows: (None, None),
         }
+    }
+
+    /// The windows on screen right after the press fed last, front to back.
+    pub fn pressed_over(&mut self, windows: Vec<WindowFrame>) {
+        self.windows = (Some(windows), None);
+    }
+
+    /// The windows on screen right before the release fed next.
+    pub fn released_over(&mut self, windows: Vec<WindowFrame>) {
+        self.windows.1 = Some(windows);
     }
 
     /// Takes `input` that happened at `at` (any fixed origin; a time earlier than the last
@@ -77,6 +95,7 @@ impl SelectGesture {
         match input {
             GestureInput::Down { at: point, shift } => {
                 self.scheduled = None;
+                self.windows = (None, None);
                 let clicks = match self.last_click {
                     Some(last)
                         if at.saturating_sub(last.at) <= self.double_click
@@ -105,8 +124,18 @@ impl SelectGesture {
                 };
                 press.dragged |= distance(press.from, point) >= DRAG_MIN;
                 self.last_click = (!press.dragged).then_some(press);
+                let window = match std::mem::take(&mut self.windows) {
+                    (Some(pressed), Some(released)) => {
+                        press_window(press.from, &pressed, &released)
+                    }
+                    _ => PressWindow::Unknown,
+                };
                 self.scheduled = Some(if press.dragged || press.clicks >= 2 || press.shift {
-                    let end = SelectionEnd { at: Some(point) };
+                    let end = SelectionEnd {
+                        at: Some(point),
+                        from: Some(press.from),
+                        window,
+                    };
                     (SelectionGesture::Selected(end), at + SETTLE)
                 } else {
                     (SelectionGesture::Click, at)
@@ -134,12 +163,49 @@ fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).hypot(a.1 - b.1)
 }
 
+/// What the window under a press at `from` did: `Moved` when any window whose frame, grown by
+/// `EDGE`, holds `from` in `pressed` (the windows at the press, front to back) has another
+/// frame in `released` (a window that closed meanwhile did not move); else where in the
+/// frontmost window holding `from` the press landed.
+pub fn press_window(
+    from: (f64, f64),
+    pressed: &[WindowFrame],
+    released: &[WindowFrame],
+) -> PressWindow {
+    let holds = |window: &WindowFrame, margin: f64| {
+        let frame = window.frame;
+        from.0 >= frame.x - margin
+            && from.0 <= frame.x + frame.width + margin
+            && from.1 >= frame.y - margin
+            && from.1 <= frame.y + frame.height + margin
+    };
+    let moved = pressed
+        .iter()
+        .filter(|window| holds(window, EDGE))
+        .any(|window| {
+            released
+                .iter()
+                .any(|now| now.id == window.id && now.frame != window.frame)
+        });
+    if moved {
+        return PressWindow::Moved;
+    }
+    match pressed.iter().find(|window| holds(window, 0.0)) {
+        Some(window) if from.1 < window.frame.y + TITLE_BAR => PressWindow::TitleBar,
+        Some(_) => PressWindow::Content,
+        None => PressWindow::Unknown,
+    }
+}
+
 /// Feeds `events` (what the left button did and when) to a `SelectGesture` with
-/// `double_click` and calls `on_gesture` with each gesture once it is due. Returns when every
-/// sender is gone, dropping an end still waiting. Blocks: for its own thread.
+/// `double_click`, with `windows` (those on screen now, front to back) asked right after each
+/// press and before each release, and calls `on_gesture` with each gesture once it is due.
+/// Returns when every sender is gone, dropping an end still waiting. Blocks: for its own
+/// thread.
 pub fn pump_gestures(
     events: Receiver<(GestureInput, Instant)>,
     double_click: Duration,
+    windows: impl Fn() -> Vec<WindowFrame>,
     on_gesture: impl Fn(SelectionGesture),
 ) {
     let origin = Instant::now();
@@ -151,6 +217,14 @@ pub fn pump_gestures(
             None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match event {
+            Ok((input @ GestureInput::Down { .. }, at)) => {
+                gesture.feed(input, since(at));
+                gesture.pressed_over(windows());
+            }
+            Ok((input @ GestureInput::Up { .. }, at)) => {
+                gesture.released_over(windows());
+                gesture.feed(input, since(at));
+            }
             Ok((input, at)) => gesture.feed(input, since(at)),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -185,13 +259,25 @@ mod tests {
         for (input, at) in inputs {
             gesture.feed(*input, ms(*at));
         }
-        gesture.due(ms(1_000_000))
+        released(gesture.due(ms(1_000_000)))
     }
 
     fn end_at(x: f64, y: f64) -> Option<SelectionGesture> {
         Some(SelectionGesture::Selected(SelectionEnd {
             at: Some((x, y)),
+            ..SelectionEnd::default()
         }))
+    }
+
+    /// `gesture` with only where it ended, as `end_at` builds it.
+    fn released(gesture: Option<SelectionGesture>) -> Option<SelectionGesture> {
+        gesture.map(|gesture| match gesture {
+            SelectionGesture::Selected(end) => SelectionGesture::Selected(SelectionEnd {
+                at: end.at,
+                ..SelectionEnd::default()
+            }),
+            click => click,
+        })
     }
 
     const CLICK: Option<SelectionGesture> = Some(SelectionGesture::Click);
@@ -226,7 +312,7 @@ mod tests {
         // The first click of a double click is a click; the second ends a selection.
         gesture.feed(down(10.0, 10.0), ms(1_200));
         gesture.feed(Up { at: (10.0, 10.0) }, ms(1_250));
-        assert_eq!(gesture.due(ms(9_000)), end_at(10.0, 10.0));
+        assert_eq!(released(gesture.due(ms(9_000))), end_at(10.0, 10.0));
     }
 
     #[test]
@@ -314,7 +400,7 @@ mod tests {
         for (index, start) in [0, 150, 300].into_iter().enumerate() {
             gesture.feed(down(point.0, point.1), ms(start));
             gesture.feed(Up { at: point }, ms(start + 50));
-            let due = gesture.due(ms(start + 50 + SETTLE.as_millis() as u64));
+            let due = released(gesture.due(ms(start + 50 + SETTLE.as_millis() as u64)));
             let expected = if index > 0 { end_at(30.0, 30.0) } else { CLICK };
             assert_eq!(due, expected, "click {}", index + 1);
         }
@@ -386,7 +472,11 @@ mod tests {
         gesture.feed(Up { at: (9.0, 0.0) }, ms(1_100));
         assert_eq!(gesture.next_due(), Some(ms(1_100) + SETTLE));
         assert_eq!(gesture.due(ms(1_179)), None, "just before");
-        assert_eq!(gesture.due(ms(1_180)), end_at(9.0, 0.0), "at the time");
+        assert_eq!(
+            released(gesture.due(ms(1_180))),
+            end_at(9.0, 0.0),
+            "at the time"
+        );
         assert_eq!(gesture.due(ms(1_181)), None, "taken");
         assert_eq!(gesture.next_due(), None);
     }
@@ -401,7 +491,7 @@ mod tests {
         assert_eq!(gesture.due(ms(180)), None);
         gesture.feed(Up { at: (360.0, 0.0) }, ms(170));
         assert_eq!(gesture.due(ms(249)), None);
-        assert_eq!(gesture.due(ms(250)), end_at(360.0, 0.0));
+        assert_eq!(released(gesture.due(ms(250))), end_at(360.0, 0.0));
         // A plain click right after a selection cancels its read: the click deselected it.
         gesture.feed(down(0.0, 0.0), ms(1_000));
         gesture.feed(Up { at: (40.0, 0.0) }, ms(1_100));
@@ -437,7 +527,7 @@ mod tests {
         gesture.feed(Up { at: (9.0, 0.0) }, ms(400));
         assert_eq!(gesture.due(ms(479)), None);
         assert_eq!(
-            gesture.due(ms(480)),
+            released(gesture.due(ms(480))),
             end_at(9.0, 0.0),
             "due from its release"
         );
@@ -448,13 +538,13 @@ mod tests {
         let (events, inputs) = std::sync::mpsc::channel();
         let (ends, reported) = std::sync::mpsc::channel();
         let pumping = std::thread::spawn(move || {
-            pump_gestures(inputs, DOUBLE, move |end| ends.send(end).unwrap());
+            pump_gestures(inputs, DOUBLE, Vec::new, move |end| ends.send(end).unwrap());
         });
         let start = Instant::now();
         events.send((down(0.0, 0.0), start)).unwrap();
         events.send((Up { at: (12.0, 0.0) }, start)).unwrap();
         let end = reported.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(Some(end), end_at(12.0, 0.0));
+        assert_eq!(released(Some(end)), end_at(12.0, 0.0));
         assert!(start.elapsed() >= SETTLE, "not before it settled");
         events.send((down(0.0, 0.0), start)).unwrap();
         events.send((Up { at: (1.0, 0.0) }, start)).unwrap();
@@ -469,5 +559,113 @@ mod tests {
         drop(events);
         pumping.join().unwrap();
         assert!(reported.try_recv().is_err());
+    }
+
+    fn window(id: u32, x: f64, y: f64, width: f64, height: f64) -> WindowFrame {
+        WindowFrame {
+            id,
+            frame: crate::ScreenRect {
+                x,
+                y,
+                width,
+                height,
+            },
+        }
+    }
+
+    #[test]
+    fn a_press_tells_the_title_bar_from_the_content_of_the_frontmost_window_holding_it() {
+        let front = window(1, 100.0, 100.0, 400.0, 300.0);
+        let behind = window(2, 0.0, 0.0, 1000.0, 800.0);
+        let both = [front, behind];
+        let at = |y: f64| press_window((200.0, y), &both, &both);
+        assert_eq!(at(100.0), PressWindow::TitleBar, "the top edge");
+        assert_eq!(at(127.9), PressWindow::TitleBar, "just inside the bar");
+        assert_eq!(at(128.0), PressWindow::Content, "just below the bar");
+        assert_eq!(at(400.0), PressWindow::Content, "the bottom edge");
+        assert_eq!(
+            at(410.0),
+            PressWindow::Content,
+            "below the front window: the content of the one behind"
+        );
+        assert_eq!(
+            press_window((200.0, 20.0), &both, &both),
+            PressWindow::TitleBar,
+            "the title bar of the one behind"
+        );
+        assert_eq!(
+            press_window((2000.0, 20.0), &both, &both),
+            PressWindow::Unknown,
+            "in no window"
+        );
+        assert_eq!(press_window((200.0, 200.0), &[], &[]), PressWindow::Unknown);
+    }
+
+    #[test]
+    fn a_window_that_moved_or_resized_under_the_press_is_told() {
+        let before = window(1, 100.0, 100.0, 400.0, 300.0);
+        let moved = window(1, 150.0, 120.0, 400.0, 300.0);
+        let resized = window(1, 100.0, 100.0, 460.0, 300.0);
+        let other = window(2, 600.0, 600.0, 100.0, 100.0);
+        let other_moved = window(2, 650.0, 600.0, 100.0, 100.0);
+        let press = |from: (f64, f64), released: &[WindowFrame]| {
+            press_window(from, &[before, other], released)
+        };
+        assert_eq!(press((110.0, 105.0), &[moved, other]), PressWindow::Moved);
+        assert_eq!(press((300.0, 300.0), &[resized, other]), PressWindow::Moved);
+        assert_eq!(
+            press((500.0 + EDGE, 300.0), &[resized, other]),
+            PressWindow::Moved,
+            "grabbed just outside its edge"
+        );
+        assert_eq!(
+            press((500.0 + EDGE + 0.1, 300.0), &[resized, other]),
+            PressWindow::Unknown,
+            "too far outside: another window's business"
+        );
+        assert_eq!(
+            press((300.0, 300.0), &[before, other_moved]),
+            PressWindow::Content,
+            "a window far from the press moved"
+        );
+        assert_eq!(
+            press((300.0, 300.0), &[other]),
+            PressWindow::Content,
+            "closed meanwhile, not moved"
+        );
+    }
+
+    #[test]
+    fn the_pump_asks_the_windows_at_each_press_and_release_and_tells_a_move() {
+        let (events, inputs) = std::sync::mpsc::channel();
+        let (ends, reported) = std::sync::mpsc::channel();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = asked.clone();
+        let pumping = std::thread::spawn(move || {
+            let windows = move || {
+                // Each second answer is the window dragged 30 points to the right.
+                let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                vec![window(7, (n % 2) as f64 * 30.0, 0.0, 300.0, 200.0)]
+            };
+            pump_gestures(inputs, DOUBLE, windows, move |end| ends.send(end).unwrap());
+        });
+        let start = Instant::now();
+        events.send((down(100.0, 10.0), start)).unwrap();
+        events.send((Drag { at: (130.0, 10.0) }, start)).unwrap();
+        events.send((Up { at: (130.0, 10.0) }, start)).unwrap();
+        let Ok(SelectionGesture::Selected(end)) = reported.recv_timeout(Duration::from_secs(5))
+        else {
+            panic!("no end");
+        };
+        assert_eq!(end.from, Some((100.0, 10.0)));
+        assert_eq!(end.at, Some((130.0, 10.0)));
+        assert_eq!(end.window, PressWindow::Moved);
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a drag asks none"
+        );
+        drop(events);
+        pumping.join().unwrap();
     }
 }

@@ -431,7 +431,12 @@ pub trait Pasteboard: Send {
     /// Toolcrab's own momentary copy; `put_back_content` tells it while it is still there.
     fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
         self.write(content, rich, true)?;
-        *lock_put_back() = Some((self.change_count(), content.clone(), rich.clone()));
+        *lock_put_back() = Some(PutBack {
+            count: self.change_count(),
+            content: content.clone(),
+            rich: rich.clone(),
+            exact: None,
+        });
         Ok(())
     }
 
@@ -458,17 +463,85 @@ pub trait Pasteboard: Send {
     fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
         lock_put_back()
             .as_ref()
-            .filter(|(at, ..)| *at == count)
-            .map(|(_, content, rich)| (content.clone(), rich.clone()))
+            .filter(|put| put.count == count)
+            .map(|put| (put.content.clone(), put.rich.clone()))
     }
 
     /// Writes what `put_back` wrote back as a plain copy while it is still on the pasteboard,
     /// for when this process ends: no later run tells it from another app's concealed copy.
     fn release_put_back(&self) -> Result<()> {
-        match self.put_back_content(self.change_count()) {
+        let count = self.change_count();
+        let exact = lock_put_back()
+            .as_ref()
+            .filter(|put| put.count == count)
+            .and_then(|put| put.exact.clone());
+        if let Some(exact) = exact {
+            return self.write_snapshot(&exact, false);
+        }
+        match self.put_back_content(count) {
             Some((content, rich)) => self.write(&content, &rich, false),
             None => Ok(()),
         }
+    }
+
+    /// Every item and type on the pasteboard now with its raw bytes (promised data is asked
+    /// for); `None` when they add up to more than `cap` bytes, or where unsupported (the
+    /// default).
+    fn snapshot(&self, cap: usize) -> Result<Option<PasteboardSnapshot>> {
+        let _ = cap;
+        Ok(None)
+    }
+
+    /// Replaces the content with `snapshot` exactly, plus the concealed marker when
+    /// `concealed`; bumps the change count like `write`. Fails where unsupported (the default).
+    fn write_snapshot(&self, snapshot: &PasteboardSnapshot, concealed: bool) -> Result<()> {
+        let _ = (snapshot, concealed);
+        anyhow::bail!("this pasteboard cannot be written exactly")
+    }
+
+    /// Unless the pasteboard changed since `count`: writes `earlier` back exactly, concealed, as
+    /// `put_back` does (`put_back_content` then tells `readable`, what Toolcrab read of it), or
+    /// empties it when `earlier` holds no item; whether it did.
+    fn restore_snapshot(
+        &self,
+        earlier: &PasteboardSnapshot,
+        readable: Option<(&PasteboardContent, &RichText)>,
+        count: i64,
+    ) -> Result<bool> {
+        if self.change_count() != count {
+            return Ok(false);
+        }
+        if earlier.items.is_empty() {
+            self.clear()?;
+            return Ok(true);
+        }
+        self.write_snapshot(earlier, true)?;
+        *lock_put_back() = readable.map(|(content, rich)| PutBack {
+            count: self.change_count(),
+            content: content.clone(),
+            rich: rich.clone(),
+            exact: Some(earlier.clone()),
+        });
+        Ok(true)
+    }
+}
+
+/// Every item on a pasteboard with each of its types and their raw bytes
+/// (`Pasteboard::snapshot`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PasteboardSnapshot {
+    /// Per item, its types as the system names them, with their bytes.
+    pub items: Vec<Vec<(String, Vec<u8>)>>,
+}
+
+impl PasteboardSnapshot {
+    /// The bytes of every type of every item.
+    pub fn bytes(&self) -> usize {
+        self.items
+            .iter()
+            .flatten()
+            .map(|(_, data)| data.len())
+            .sum()
     }
 }
 
@@ -476,8 +549,15 @@ pub trait Pasteboard: Send {
 /// its content. Process-wide, as every system pasteboard handle shares the one clipboard.
 static PUT_BACK: std::sync::Mutex<Option<PutBack>> = std::sync::Mutex::new(None);
 
-/// The change count right after a `Pasteboard::put_back`, and what it wrote.
-type PutBack = (i64, PasteboardContent, RichText);
+/// What a `Pasteboard::put_back` or `restore_snapshot` wrote.
+struct PutBack {
+    /// The change count right after it.
+    count: i64,
+    content: PasteboardContent,
+    rich: RichText,
+    /// Every type as it was, when written exactly (`restore_snapshot`).
+    exact: Option<PasteboardSnapshot>,
+}
 
 fn lock_put_back() -> std::sync::MutexGuard<'static, Option<PutBack>> {
     PUT_BACK
@@ -1225,12 +1305,40 @@ pub enum Editability {
 }
 
 /// The user finished a selection gesture in some app (`SelectionSource::watch`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SelectionEnd {
     /// Where the mouse button went up, in global screen points (top-left origin, y down): a
     /// guess from the mouse, which may only re-read an older selection (a scrollbar drag).
     /// `None`: the system itself told of a new selection (X11's PRIMARY), never an old one.
     pub at: Option<(f64, f64)>,
+    /// Where the button went down, in the same points; `None` where the mouse is not watched.
+    pub from: Option<(f64, f64)>,
+    /// What the window under the press did during the gesture (`press_window`).
+    pub window: PressWindow,
+}
+
+/// Where a selection gesture's press landed and whether a window moved under it
+/// (`select_gesture::press_window`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PressWindow {
+    /// The system tells no windows, or the press was in none.
+    #[default]
+    Unknown,
+    /// Below the title bar of the window it was in, which kept its frame.
+    Content,
+    /// In the top `select_gesture::TITLE_BAR` points of the window it was in.
+    TitleBar,
+    /// A window at the press point (or just outside its edge) moved or changed size before the
+    /// release: a window drag or resize, not a selection.
+    Moved,
+}
+
+/// An app window on screen, as the window server tells it (no permission, no app asked).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowFrame {
+    /// The system's window number, stable while the window lives.
+    pub id: u32,
+    pub frame: ScreenRect,
 }
 
 /// What a selection watch reports (`SelectionSource::watch`).
@@ -1317,7 +1425,8 @@ pub trait SelectionSource: Send + Sync {
     /// The text selected now, looked up from `end` (the focused element, else the one at
     /// `end.at` and its parents; macOS: its selected text, else the string of its selected
     /// range or text markers); else `CanCopy` when the app in front, where `end` lies, is not
-    /// Toolcrab and has its own Copy enabled (macOS only). `Ok(None)` when nothing is selected
+    /// Toolcrab and has its own Copy enabled, unless the gesture worked a control there (a
+    /// scrollbar, a button, a row; macOS only). `Ok(None)` when nothing is selected
     /// or the text is in a password field, which is never read nor copied; an error without
     /// the permission it needs (macOS: `accessibility`). Asks the app, which may hang: blocks
     /// up to about half a second, never on the main thread.
@@ -1330,6 +1439,18 @@ pub trait SelectionSource: Send + Sync {
     fn press_copy(&self, offer: &CopyOffer) -> Result<bool> {
         let _ = offer;
         Ok(false)
+    }
+
+    /// Whether the key that copies (macOS: Command) is held right now, so a clipboard change
+    /// seen now is more likely the user's own copy than a pressed Copy's. False where unknown
+    /// (the default).
+    fn copy_key_held(&self) -> bool {
+        false
+    }
+
+    /// The process of the app in front now; `None` when unknown (the default).
+    fn front(&self) -> Option<Pid> {
+        None
     }
 
     /// The app in front and how long ago this source set about switching its tree on (see
@@ -1390,6 +1511,8 @@ struct FakeSelectionState {
     reads: Vec<SelectionEnd>,
     on_press: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     presses: usize,
+    copy_key: bool,
+    front: Option<Pid>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1410,6 +1533,16 @@ impl FakeSelection {
     /// How many times `press_copy` pressed.
     pub fn presses(&self) -> usize {
         self.0.lock().unwrap().presses
+    }
+
+    /// What `copy_key_held` answers from now on.
+    pub fn hold_copy_key(&self, held: bool) {
+        self.0.lock().unwrap().copy_key = held;
+    }
+
+    /// What `front` answers from now on.
+    pub fn bring_to_front(&self, front: Option<Pid>) {
+        self.0.lock().unwrap().front = front;
     }
 
     /// Ends a gesture: reports `Selected(end)` to the live watch, if there is one (`true`).
@@ -1484,6 +1617,14 @@ impl SelectionSource for FakeSelection {
             on_press();
         }
         Ok(true)
+    }
+
+    fn copy_key_held(&self) -> bool {
+        self.0.lock().unwrap().copy_key
+    }
+
+    fn front(&self) -> Option<Pid> {
+        self.0.lock().unwrap().front
     }
 }
 
@@ -2466,7 +2607,11 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     /// The change count, the last put-back and every write with whether it was concealed.
-    type PutBackState = (i64, Option<PutBack>, Vec<(RichText, bool)>);
+    type PutBackState = (
+        i64,
+        Option<(i64, PasteboardContent, RichText)>,
+        Vec<(RichText, bool)>,
+    );
 
     #[derive(Default)]
     struct PutBackBoard(std::sync::Mutex<PutBackState>);
@@ -2534,6 +2679,88 @@ mod tests {
             board.restore(None, 1).is_err(),
             "nothing to put back: emptied, which this board cannot"
         );
+    }
+
+    /// A pasteboard written only exactly: the change count (far from other tests' counts, as
+    /// the put-back record is process-wide), what it holds and every exact write.
+    struct ExactBoard(std::sync::Mutex<ExactState>);
+
+    type ExactState = (i64, PasteboardSnapshot, Vec<(PasteboardSnapshot, bool)>);
+
+    impl Pasteboard for ExactBoard {
+        fn change_count(&self) -> i64 {
+            self.0.lock().unwrap().0
+        }
+
+        fn read(&self) -> Result<PasteboardRead> {
+            Ok(PasteboardRead::Empty)
+        }
+
+        fn write(&self, _: &PasteboardContent, _: &RichText, _: bool) -> Result<()> {
+            anyhow::bail!("written exactly only")
+        }
+
+        fn clear(&self) -> Result<()> {
+            let mut state = self.0.lock().unwrap();
+            state.0 += 1;
+            state.1 = PasteboardSnapshot::default();
+            Ok(())
+        }
+
+        fn write_snapshot(&self, snapshot: &PasteboardSnapshot, concealed: bool) -> Result<()> {
+            let mut state = self.0.lock().unwrap();
+            state.0 += 1;
+            state.1 = snapshot.clone();
+            state.2.push((snapshot.clone(), concealed));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_exact_restore_conceals_tells_the_readable_part_and_is_released_exactly() {
+        let start = 1_000_000;
+        let board = ExactBoard(std::sync::Mutex::new((
+            start,
+            PasteboardSnapshot::default(),
+            Vec::new(),
+        )));
+        let earlier = PasteboardSnapshot {
+            items: vec![vec![
+                ("public.utf8-plain-text".into(), b"3\t4".to_vec()),
+                ("com.microsoft.excel.xls".into(), vec![0, 255]),
+            ]],
+        };
+        assert_eq!(earlier.bytes(), 5);
+        let text = PasteboardContent::Text("3\t4".into());
+        let readable = Some((&text, &RichText::default()));
+        assert!(
+            !board
+                .restore_snapshot(&earlier, readable, start - 1)
+                .unwrap(),
+            "changed since"
+        );
+        assert!(board.0.lock().unwrap().2.is_empty());
+        assert!(board.restore_snapshot(&earlier, readable, start).unwrap());
+        assert_eq!(board.0.lock().unwrap().2, [(earlier.clone(), true)]);
+        assert_eq!(
+            board.put_back_content(start + 1),
+            Some((text.clone(), RichText::default()))
+        );
+        assert_eq!(board.put_back_content(start), None, "only right after it");
+        board.release_put_back().unwrap();
+        assert_eq!(
+            board.0.lock().unwrap().2[1],
+            (earlier, false),
+            "released exactly"
+        );
+        assert!(
+            board
+                .restore_snapshot(&PasteboardSnapshot::default(), None, start + 2)
+                .unwrap(),
+            "nothing held before: emptied"
+        );
+        assert_eq!(board.0.lock().unwrap().2.len(), 2, "cleared, not written");
+        assert_eq!(board.change_count(), start + 3);
     }
 
     #[test]
@@ -2614,6 +2841,7 @@ mod tests {
         let fake = FakeSelection::default();
         let end = SelectionEnd {
             at: Some((3.0, 4.0)),
+            ..SelectionEnd::default()
         };
         assert!(!fake.end(end), "no watch yet");
         assert_eq!(fake.read(end).unwrap(), None, "nothing selected");
@@ -2642,7 +2870,7 @@ mod tests {
             .watch(Box::new(move |gesture| later.send(gesture).unwrap()))
             .unwrap();
         drop(first);
-        let none = SelectionEnd { at: None };
+        let none = SelectionEnd::default();
         assert!(
             fake.end(none),
             "dropping a replaced watch keeps the newer one"

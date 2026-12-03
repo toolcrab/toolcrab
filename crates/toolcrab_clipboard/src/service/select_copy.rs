@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 pub use toolcrab_platform::Editability;
-use toolcrab_platform::{AppId, CopyFocus, OsWords};
+use toolcrab_platform::{
+    AppId, CopyFocus, OsWords, PasteboardContent, PasteboardRead, PressWindow,
+};
 
 use super::apps::{self, AppRule, AppRules};
 use super::content::MAX_TEXT_CHARS;
@@ -176,6 +178,77 @@ pub fn may_press(
         return Some(Skip::ClipboardNotKept);
     }
     place_gate(switches, rule, editability)
+}
+
+/// Why a gesture never presses an app's own Copy, whatever the app and the switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPress {
+    /// A window under the press moved or changed size: a window drag or resize.
+    WindowMoved,
+    /// The press was on a window's title bar: a window drag, or a double click that zooms.
+    TitleBar,
+    /// The same press and release in the same app as the last press, with no click between:
+    /// the same selection again.
+    Again,
+}
+
+/// Whether a finished gesture may press an app's Copy (`None`, else why not), from where its
+/// press landed (`window`) and whether it is the last pressed gesture again (`again`).
+pub fn gesture_may_press(window: PressWindow, again: bool) -> Option<NoPress> {
+    match window {
+        PressWindow::Moved => Some(NoPress::WindowMoved),
+        PressWindow::TitleBar => Some(NoPress::TitleBar),
+        PressWindow::Content | PressWindow::Unknown => again.then_some(NoPress::Again),
+    }
+}
+
+/// The text an app's pressed Copy left on the clipboard (`read`), when that is plain text
+/// alone: files (a Finder copy also carries their names as text) and images read as such.
+pub fn copied_text(read: &PasteboardRead) -> Option<&str> {
+    match read {
+        PasteboardRead::Content {
+            content: PasteboardContent::Text(text),
+            ..
+        } => Some(text),
+        _ => None,
+    }
+}
+
+/// Who made a clipboard change while an app's pressed Copy was awaited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeBy {
+    /// The pressed Copy, as far as can be told.
+    Press,
+    /// Toolcrab's own write.
+    Toolcrab,
+    /// The user: never undone.
+    User,
+}
+
+/// What tells a clipboard change during an awaited press apart (`change_by`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChangeSigns {
+    /// Toolcrab wrote the change itself.
+    pub toolcrab: bool,
+    /// The copy key (Command) was held as the change came.
+    pub copy_key: bool,
+    /// A mouse gesture (a click, a selection) came after the press.
+    pub gesture: bool,
+    /// Another app than the pressed one was in front as the change came.
+    pub other_app: bool,
+}
+
+/// Who made a change seen while a press was awaited: Toolcrab's own write is its own; a
+/// change that comes with the copy key held, after a mouse gesture (the Edit menu, a context
+/// menu) or with another app in front is the user's; anything else is the pressed Copy's.
+pub fn change_by(signs: ChangeSigns) -> ChangeBy {
+    if signs.toolcrab {
+        ChangeBy::Toolcrab
+    } else if signs.copy_key || signs.gesture || signs.other_app {
+        ChangeBy::User
+    } else {
+        ChangeBy::Press
+    }
 }
 
 /// Where a selection Toolcrab cannot read is, from the focused element of the app that offers
@@ -1060,6 +1133,85 @@ mod tests {
                 ),
             ],
             "unknown words are left out, the presets are not added"
+        );
+    }
+
+    #[test]
+    fn a_moved_window_or_a_title_bar_never_presses_and_the_same_gesture_not_twice() {
+        use PressWindow::{Content, Moved, TitleBar, Unknown};
+        let cases = [
+            (Moved, false, Some(NoPress::WindowMoved)),
+            (Moved, true, Some(NoPress::WindowMoved)),
+            (TitleBar, false, Some(NoPress::TitleBar)),
+            (TitleBar, true, Some(NoPress::TitleBar)),
+            (Content, false, None),
+            (Content, true, Some(NoPress::Again)),
+            (Unknown, false, None),
+            (Unknown, true, Some(NoPress::Again)),
+        ];
+        for (window, again, expected) in cases {
+            assert_eq!(
+                gesture_may_press(window, again),
+                expected,
+                "{window:?} again {again}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_plain_text_without_files_or_an_image_is_a_copied_text() {
+        let content = |content| PasteboardRead::Content {
+            content,
+            source_app: None,
+            rich: toolcrab_platform::RichText::default(),
+        };
+        let text = content(PasteboardContent::Text("chat words".into()));
+        assert_eq!(copied_text(&text), Some("chat words"));
+        // A read gives files before an image before text: text beside files reads as files.
+        let files = content(PasteboardContent::Files(vec!["/etc/hosts".into()]));
+        assert_eq!(copied_text(&files), None);
+        let image = content(PasteboardContent::Image(vec![137, 80, 78, 71]));
+        assert_eq!(copied_text(&image), None);
+        for read in [
+            PasteboardRead::Empty,
+            PasteboardRead::Concealed,
+            PasteboardRead::Transient,
+        ] {
+            assert_eq!(copied_text(&read), None, "{read:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_is_the_presss_only_when_nothing_tells_it_is_toolcrabs_or_the_users() {
+        let none = ChangeSigns::default();
+        assert_eq!(change_by(none), ChangeBy::Press);
+        let user = [
+            ChangeSigns {
+                copy_key: true,
+                ..none
+            },
+            ChangeSigns {
+                gesture: true,
+                ..none
+            },
+            ChangeSigns {
+                other_app: true,
+                ..none
+            },
+        ];
+        for signs in user {
+            assert_eq!(change_by(signs), ChangeBy::User, "{signs:?}");
+        }
+        let all = ChangeSigns {
+            toolcrab: true,
+            copy_key: true,
+            gesture: true,
+            other_app: true,
+        };
+        assert_eq!(
+            change_by(all),
+            ChangeBy::Toolcrab,
+            "Toolcrab's own write wins"
         );
     }
 }

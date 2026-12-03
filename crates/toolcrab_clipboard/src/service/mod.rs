@@ -209,8 +209,9 @@ pub struct Shared {
     /// and records only then. Cleared under `own_write`.
     live: AtomicBool,
     on_change: Mutex<Option<OnChange>>,
-    /// Toolcrab's own last write (see `own_write`, `select_worker`).
-    own_write: Mutex<Option<OwnWrite>>,
+    /// Toolcrab's own last write and an app's pressed Copy still awaited (see `own_write`,
+    /// `select_worker`).
+    own_write: Mutex<OwnWrites>,
     /// The last selection read failed for want of a permission (see `selection_denied`).
     selection_denied: AtomicBool,
     notifier: Mutex<Notifier>,
@@ -225,6 +226,15 @@ pub struct Shared {
     /// Apart from `pending`, so neither undo ends the other.
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
+}
+
+/// What the watcher leaves alone, as Toolcrab caused it.
+#[derive(Debug, Default)]
+struct OwnWrites {
+    last: Option<OwnWrite>,
+    /// Until when the copy of an app's pressed Copy is awaited: every change before then is
+    /// the copier's to judge (`select_worker`).
+    press_until: Option<Instant>,
 }
 
 /// A pasteboard write of Toolcrab's own.
@@ -350,7 +360,7 @@ impl Shared {
     pub fn own_write<R>(&self, pasteboard: &dyn Pasteboard, write: impl FnOnce() -> R) -> R {
         let mut own = lock(&self.own_write);
         let result = write();
-        *own = Some(OwnWrite {
+        own.last = Some(OwnWrite {
             count: pasteboard.change_count(),
             recorded: false,
         });
@@ -361,8 +371,16 @@ impl Shared {
     /// is in the history already (or kept out of it) and the watcher leaves it alone.
     fn own_write_at(&self, count: i64) -> Option<bool> {
         lock(&self.own_write)
+            .last
             .filter(|own| own.count == count)
             .map(|own| own.recorded)
+    }
+
+    /// Whether a change seen `now` is left to the copier, which awaits a pressed Copy.
+    fn press_awaited(&self, now: Instant) -> bool {
+        lock(&self.own_write)
+            .press_until
+            .is_some_and(|until| now < until)
     }
 
     /// The last selection read failed for want of a permission (macOS: Accessibility); false
@@ -1024,6 +1042,10 @@ impl Worker {
             // restarts.
             let count = self.pasteboard.change_count();
             if count == last_count {
+                continue;
+            }
+            // Seen again once the copier is done, as its own write or as the user's copy.
+            if self.shared.press_awaited(Instant::now()) {
                 continue;
             }
             last_count = count;

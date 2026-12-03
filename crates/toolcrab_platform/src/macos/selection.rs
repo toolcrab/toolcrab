@@ -2,11 +2,14 @@
 //! (no permission), and `read` asks the Accessibility API (`ax`) for the selected text of the
 //! focused element, else of the element under the release point: its `AXSelectedText`, else the
 //! string of its selected range or text markers; else whether the app's own Copy menu item is
-//! enabled, which `press_copy` presses. Apps that show no tree to a reader get the switch that
+//! enabled, which `press_copy` presses, unless the gesture's press worked a control
+//! (`on_control`). The window server's window list (`on_screen_windows`) tells the gesture
+//! whether a window moved under it. Apps that show no tree to a reader get the switch that
 //! builds it (`TreeFlag`) while a watch is alive, as soon as they come to the front.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
@@ -28,8 +31,9 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 use super::ax::{self, Owned};
 use super::primary_height;
 use crate::{
-    CopyFocus, CopyOffer, Editability, GestureInput, Pid, Selected, SelectionEnd, SelectionGesture,
-    SelectionRead, SelectionSource, SelectionWatch, pump_gestures,
+    CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
+    SelectionEnd, SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
+    pump_gestures,
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
@@ -298,7 +302,7 @@ impl SelectionSource for MacSelection {
         let double_click = Duration::from_secs_f64(NSEvent::doubleClickInterval().max(0.0));
         std::thread::Builder::new()
             .name("selection gestures".into())
-            .spawn(move || pump_gestures(events, double_click, on_gesture))
+            .spawn(move || pump_gestures(events, double_click, on_screen_windows, on_gesture))
             .context("cannot start the selection gesture thread")?;
         let events: Events = Rc::new(RefCell::new(Some(sender)));
         let handler_events = events.clone();
@@ -369,6 +373,7 @@ impl SelectionSource for MacSelection {
                 }
             }
             let under = end.at.and_then(|at| ax::element_at(&system, at));
+            let pressed = end.from.and_then(|from| ax::element_at(&system, from));
             match under
                 .as_ref()
                 .map(|under| selection_in(under, MAX_PARENTS, deadline))
@@ -378,7 +383,7 @@ impl SelectionSource for MacSelection {
                 _ => {}
             }
             Ok(self
-                .copy_offer(focused.as_ref(), under.as_ref(), deadline)
+                .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
                 .map(Selected::CanCopy))
         })
     }
@@ -405,6 +410,14 @@ impl SelectionSource for MacSelection {
         Ok(pressed)
     }
 
+    fn copy_key_held(&self) -> bool {
+        super::overlay::modifier_held(ModifierKey::Command)
+    }
+
+    fn front(&self) -> Option<Pid> {
+        frontmost().map(|(pid, _)| Pid(pid as u32))
+    }
+
     fn warming(&self) -> Option<(Pid, Duration)> {
         let (pid, _) = frontmost()?;
         let since = lock(&self.0).since(pid)?;
@@ -414,11 +427,13 @@ impl SelectionSource for MacSelection {
 
 impl MacSelection {
     /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
-    /// the gesture) is that app's: never Toolcrab's. Logs why not at debug.
+    /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
+    /// (`pressed`: the element at its press). Logs why not at debug.
     fn copy_offer(
         &self,
         focused: Option<&Owned>,
         under: Option<&Owned>,
+        pressed: Option<&Owned>,
         deadline: Instant,
     ) -> Option<CopyOffer> {
         let (pid, _) = frontmost()?;
@@ -428,6 +443,13 @@ impl MacSelection {
         let app = app_name(pid);
         if under.and_then(ax::pid) != Some(pid) {
             log::debug!("copy on select: menu not asked, the gesture ended outside {app}");
+            return None;
+        }
+        let released = under.and_then(|under| ax::string_attribute(under, ns_string!("AXRole")));
+        if released.as_deref() == Some("AXSplitter")
+            || pressed.is_some_and(|pressed| on_control(&roles_up(pressed, deadline)))
+        {
+            log::debug!("copy on select: menu not asked, the gesture worked a control in {app}");
             return None;
         }
         let Some(enabled) = self.copy_enabled(pid, deadline) else {
@@ -489,6 +511,141 @@ impl MacSelection {
             && switch_on(&self.0, pid, flag)
             && flag == TreeFlag::Manual
     }
+}
+
+/// The roles of `element` and of its parents up to its window, until `deadline`.
+fn roles_up(element: &Owned, deadline: Instant) -> Vec<String> {
+    let mut roles = Vec::new();
+    let mut next = Some(element.clone());
+    while let Some(element) = next.take() {
+        let Some(role) = ax::string_attribute(&element, ns_string!("AXRole")) else {
+            break;
+        };
+        let top = matches!(role.as_str(), "AXWindow" | "AXApplication");
+        roles.push(role);
+        if top || roles.len() > MAX_PARENTS * 2 || Instant::now() >= deadline {
+            break;
+        }
+        next = ax::parent(&element);
+    }
+    roles
+}
+
+/// Whether a press on an element with `roles` (its own first, then its parents') worked a
+/// control (a scrollbar, a splitter, a button, a toolbar, a menu, a row of a list or table)
+/// rather than began a text selection. A window or a plain list is no control: some apps
+/// (Telegram) show their messages as nothing more.
+fn on_control(roles: &[String]) -> bool {
+    const ITSELF: [&str; 12] = [
+        "AXButton",
+        "AXMenuButton",
+        "AXPopUpButton",
+        "AXCheckBox",
+        "AXRadioButton",
+        "AXSlider",
+        "AXIncrementor",
+        "AXDisclosureTriangle",
+        "AXSplitter",
+        "AXValueIndicator",
+        "AXImage",
+        "AXColorWell",
+    ];
+    const WITHIN: [&str; 8] = [
+        "AXScrollBar",
+        "AXToolbar",
+        "AXMenuBar",
+        "AXMenu",
+        "AXTable",
+        "AXOutline",
+        "AXBrowser",
+        "AXRow",
+    ];
+    roles
+        .first()
+        .is_some_and(|role| ITSELF.contains(&role.as_str()))
+        || roles.iter().any(|role| WITHIN.contains(&role.as_str()))
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> ax::CFTypeRef;
+    fn CGRectMakeWithDictionaryRepresentation(dict: ax::CFTypeRef, rect: *mut WindowRect) -> u8;
+    static kCGWindowNumber: ax::CFTypeRef;
+    static kCGWindowLayer: ax::CFTypeRef;
+    static kCGWindowBounds: ax::CFTypeRef;
+    static kCGWindowOwnerPID: ax::CFTypeRef;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFArrayGetCount(array: ax::CFTypeRef) -> isize;
+    fn CFArrayGetValueAtIndex(array: ax::CFTypeRef, index: isize) -> ax::CFTypeRef;
+    fn CFDictionaryGetValue(dict: ax::CFTypeRef, key: *const c_void) -> ax::CFTypeRef;
+    fn CFRetain(object: ax::CFTypeRef) -> ax::CFTypeRef;
+}
+
+/// `CGRect`.
+#[repr(C)]
+#[derive(Default)]
+struct WindowRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// `kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements`.
+const ON_SCREEN_APP_WINDOWS: u32 = 1 | 16;
+
+/// The app windows on screen now (the normal window level, not Toolcrab's), front to back,
+/// from the window server: no app is asked, nothing can hang.
+fn on_screen_windows() -> Vec<WindowFrame> {
+    // SAFETY: plain options; the result is a new array we own, or null.
+    let Some(list) = Owned::new(unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_APP_WINDOWS, 0) })
+    else {
+        return Vec::new();
+    };
+    let own = i64::from(std::process::id());
+    // SAFETY: `list` is a live CFArray of CFDictionaries.
+    let count = unsafe { CFArrayGetCount(list.0) };
+    (0..count)
+        .filter_map(|index| {
+            // SAFETY: the index is in bounds; the array keeps the dictionary alive.
+            let info = unsafe { CFArrayGetValueAtIndex(list.0, index) };
+            let value = |key: ax::CFTypeRef| {
+                // SAFETY: `info` is a live dictionary; a found value is retained, so ours.
+                let found = unsafe { CFDictionaryGetValue(info, key) };
+                (!found.is_null()).then(|| Owned::new(unsafe { CFRetain(found) }))?
+            };
+            // SAFETY: the keys are CoreGraphics constants that live for the whole run.
+            let (layer, pid, number, bounds) = unsafe {
+                (
+                    kCGWindowLayer,
+                    kCGWindowOwnerPID,
+                    kCGWindowNumber,
+                    kCGWindowBounds,
+                )
+            };
+            if ax::number(&value(layer)?)? != 0 || ax::number(&value(pid)?)? == own {
+                return None;
+            }
+            let id = u32::try_from(ax::number(&value(number)?)?).ok()?;
+            let mut rect = WindowRect::default();
+            // SAFETY: the bounds are a live dictionary and `rect` a live `CGRect` slot.
+            let read = unsafe {
+                CGRectMakeWithDictionaryRepresentation(value(bounds)?.0, &raw mut rect) != 0
+            };
+            read.then_some(WindowFrame {
+                id,
+                frame: ScreenRect {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                },
+            })
+        })
+        .collect()
 }
 
 /// The frontmost app's pid and its tree flag.
@@ -1227,6 +1384,53 @@ mod tests {
             Some((4, 6)),
             "asked as it is when the total is not told"
         );
+    }
+
+    #[test]
+    fn a_press_on_a_control_or_inside_one_is_told_from_one_on_text() {
+        let roles = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        for control in [
+            &[
+                "AXValueIndicator",
+                "AXScrollBar",
+                "AXScrollArea",
+                "AXWindow",
+            ][..],
+            &["AXScrollBar", "AXWindow"],
+            &["AXSplitter", "AXSplitGroup", "AXWindow"],
+            &["AXButton", "AXWindow"],
+            &["AXStaticText", "AXGroup", "AXToolbar", "AXWindow"],
+            &[
+                "AXTextField",
+                "AXCell",
+                "AXRow",
+                "AXOutline",
+                "AXScrollArea",
+                "AXWindow",
+            ],
+            &["AXImage", "AXGroup", "AXList", "AXScrollArea", "AXWindow"],
+            &["AXStaticText", "AXBrowser", "AXWindow"],
+        ] {
+            assert!(on_control(&roles(control)), "{control:?}");
+        }
+        for text in [
+            &["AXList", "AXWindow"][..],
+            &["AXWindow"],
+            &["AXStaticText", "AXGroup", "AXGroup", "AXGroup", "AXWindow"],
+            &["AXGroup", "AXTabGroup", "AXWindow"],
+            &["AXStaticText", "AXButton", "AXWindow"],
+            &[],
+        ] {
+            assert!(!on_control(&roles(text)), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_list_tells_frames_and_never_toolcrabs_own() {
+        // Reads the window server only; on a machine without a screen the list is empty.
+        for window in on_screen_windows() {
+            assert!(window.frame.width >= 0.0 && window.frame.height >= 0.0);
+        }
     }
 
     #[test]

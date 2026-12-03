@@ -96,7 +96,7 @@ fn watch(
         if burst.settled(Instant::now(), || false)
             && selection::await_release(buttons, std::thread::sleep)
         {
-            on_gesture(SelectionGesture::Selected(SelectionEnd { at: None }));
+            on_gesture(SelectionGesture::Selected(SelectionEnd::default()));
         }
     }
 }
