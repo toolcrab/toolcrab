@@ -1,6 +1,7 @@
 //! Copy on select on macOS: a global monitor of the left mouse button feeds `pump_gestures`
 //! (no permission), and `read` asks the Accessibility API (`ax`) for the selected text of the
-//! focused element, else of the element under the release point.
+//! focused element, else of the element under the release point. Apps that show no tree to
+//! a reader get the switch that builds it (`TreeFlag`) while a watch is alive.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -16,7 +17,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWorkspace};
-use objc2_foundation::{NSPoint, ns_string};
+use objc2_foundation::{NSPoint, NSString, ns_string};
 
 use super::ax::{self, Owned};
 use super::primary_height;
@@ -32,18 +33,107 @@ const READ_BUDGET: Duration = Duration::from_millis(500);
 /// How long an Electron app gets to build its tree after `AXManualAccessibility` is set.
 const TREE_WAIT: Duration = Duration::from_millis(150);
 
-/// `AXManualAccessibility` while a watch is alive: the apps asked once, and those it was
-/// switched on in by us, switched off again when the last watch stops.
+/// The bundle ids of the Chromium browsers, which build their page tree only for
+/// `AXEnhancedUserInterface` (they ignore `AXManualAccessibility`).
+const CHROMIUM_BROWSERS: [&str; 17] = [
+    "com.google.Chrome",
+    "com.google.Chrome.beta",
+    "com.google.Chrome.dev",
+    "com.google.Chrome.canary",
+    "org.chromium.Chromium",
+    "com.microsoft.edgemac",
+    "com.microsoft.edgemac.Beta",
+    "com.microsoft.edgemac.Dev",
+    "com.microsoft.edgemac.Canary",
+    "com.brave.Browser",
+    "com.brave.Browser.beta",
+    "com.brave.Browser.nightly",
+    "company.thebrowser.Browser",
+    "com.vivaldi.Vivaldi",
+    "com.operasoftware.Opera",
+    "com.operasoftware.OperaGX",
+    "ru.yandex.desktop.yandex-browser",
+];
+
+/// The app-wide switch that makes an app build its whole Accessibility tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TreeFlag {
+    /// `AXManualAccessibility`: Electron apps.
+    Manual,
+    /// `AXEnhancedUserInterface`: Chromium browsers only, as it also makes window-arranging
+    /// tools animate their windows.
+    Enhanced,
+}
+
+impl TreeFlag {
+    /// The flag for the app with bundle id `bundle`.
+    fn of(bundle: Option<&str>) -> Self {
+        if bundle.is_some_and(|bundle| CHROMIUM_BROWSERS.contains(&bundle)) {
+            Self::Enhanced
+        } else {
+            Self::Manual
+        }
+    }
+
+    fn name(self) -> &'static NSString {
+        match self {
+            Self::Manual => ns_string!("AXManualAccessibility"),
+            Self::Enhanced => ns_string!("AXEnhancedUserInterface"),
+        }
+    }
+}
+
+/// The tree flags while a watch is alive: each app asked once, and those we switched it on
+/// in (it was off), switched off again when the last watch stops.
 #[derive(Default)]
-struct Manual {
+struct Trees {
     watches: usize,
     asked: HashSet<i32>,
-    switched: Vec<i32>,
+    switched: Vec<(i32, TreeFlag)>,
+}
+
+impl Trees {
+    fn start(&mut self) {
+        self.watches += 1;
+    }
+
+    /// Whether `pid` is to be asked now: a watch is alive and it was not asked before.
+    fn ask(&mut self, pid: i32) -> bool {
+        self.watches > 0 && self.asked.insert(pid)
+    }
+
+    /// Records that we switched `flag` on in `pid`; `false` when the last watch stopped
+    /// meanwhile, so the caller switches it off at once.
+    fn switched_on(&mut self, pid: i32, flag: TreeFlag) -> bool {
+        if self.watches == 0 {
+            return false;
+        }
+        self.switched.push((pid, flag));
+        true
+    }
+
+    /// Ends a watch: the flags to switch off again, all of them when it was the last.
+    fn stop(&mut self) -> Vec<(i32, TreeFlag)> {
+        self.watches = self.watches.saturating_sub(1);
+        if self.watches > 0 {
+            return Vec::new();
+        }
+        self.asked.clear();
+        std::mem::take(&mut self.switched)
+    }
+}
+
+type SharedTrees = Arc<Mutex<Trees>>;
+
+fn lock(trees: &Mutex<Trees>) -> std::sync::MutexGuard<'_, Trees> {
+    trees.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// The system's selections through Accessibility; reading needs the Accessibility permission.
+/// Switches `TreeFlag`s on in other apps as `SelectionSource` tells, and off again when the
+/// last watch is dropped.
 #[derive(Default)]
-pub(crate) struct MacSelection(Arc<Mutex<Manual>>);
+pub(crate) struct MacSelection(SharedTrees);
 
 /// The way into `pump_gestures`; emptied when the watch stops.
 type Events = Rc<RefCell<Option<Sender<(GestureInput, Instant)>>>>;
@@ -51,7 +141,7 @@ type Events = Rc<RefCell<Option<Sender<(GestureInput, Instant)>>>>;
 struct MacSelectionWatch {
     monitor: Option<Retained<AnyObject>>,
     events: Events,
-    manual: Arc<Mutex<Manual>>,
+    trees: SharedTrees,
 }
 
 impl SelectionWatch for MacSelectionWatch {}
@@ -64,22 +154,9 @@ impl Drop for MacSelectionWatch {
         }
         // Ends `pump_gestures` even while AppKit still holds the handler.
         self.events.borrow_mut().take();
-        let pids = {
-            let mut manual = self
-                .manual
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            manual.watches = manual.watches.saturating_sub(1);
-            if manual.watches > 0 {
-                return;
-            }
-            manual.asked.clear();
-            std::mem::take(&mut manual.switched)
-        };
-        for pid in pids {
-            if let Some(app) = ax::application(pid) {
-                ax::set_flag(&app, ns_string!("AXManualAccessibility"), false);
-            }
+        let switched = lock(&self.trees).stop();
+        for (pid, flag) in switched {
+            switch_off(pid, flag);
         }
     }
 }
@@ -95,15 +172,19 @@ impl SelectionSource for MacSelection {
             .context("cannot start the selection gesture thread")?;
         let events: Events = Rc::new(RefCell::new(Some(sender)));
         let handler_events = events.clone();
+        let handler_trees = self.0.clone();
         let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
             // SAFETY: AppKit passes a valid event for the duration of the handler.
             let event = unsafe { event.as_ref() };
             let at = top_left(NSEvent::mouseLocation(), primary_height(mtm));
             let input = match event.r#type() {
-                NSEventType::LeftMouseDown => GestureInput::Down {
-                    at,
-                    shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
-                },
+                NSEventType::LeftMouseDown => {
+                    prepare_browser(&handler_trees);
+                    GestureInput::Down {
+                        at,
+                        shift: event.modifierFlags().contains(NSEventModifierFlags::Shift),
+                    }
+                }
                 NSEventType::LeftMouseDragged => GestureInput::Drag { at },
                 NSEventType::LeftMouseUp => GestureInput::Up { at },
                 _ => return,
@@ -118,11 +199,11 @@ impl SelectionSource for MacSelection {
         if monitor.is_none() {
             bail!("macOS did not let Toolcrab watch the mouse");
         }
-        self.manual().watches += 1;
+        lock(&self.0).start();
         Ok(Box::new(MacSelectionWatch {
             monitor,
             events,
-            manual: self.0.clone(),
+            trees: self.0.clone(),
         }))
     }
 
@@ -134,7 +215,7 @@ impl SelectionSource for MacSelection {
         autoreleasepool(|_| {
             let system = ax::system_wide().context("no system-wide Accessibility element")?;
             let mut focused = ax::element_attribute(&system, ns_string!("AXFocusedUIElement"));
-            if focused.is_none() && self.switch_on_tree() {
+            if focused.is_none() && self.build_frontmost_tree() {
                 std::thread::sleep(TREE_WAIT);
                 focused = ax::element_attribute(&system, ns_string!("AXFocusedUIElement"));
             }
@@ -157,37 +238,66 @@ impl SelectionSource for MacSelection {
 }
 
 impl MacSelection {
-    fn manual(&self) -> std::sync::MutexGuard<'_, Manual> {
-        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    /// Switches the tree flag on in the frontmost app, once per process while a watch is
+    /// alive; whether an Electron app just took it, so its tree is worth waiting for (a
+    /// browser's takes about 2 s).
+    fn build_frontmost_tree(&self) -> bool {
+        let Some((pid, flag)) = frontmost() else {
+            return false;
+        };
+        lock(&self.0).ask(pid) && switch_on(&self.0, pid, flag) && flag == TreeFlag::Manual
     }
+}
 
-    /// Asks the frontmost app, once per process while a watch is alive, to build its whole
-    /// Accessibility tree (`AXManualAccessibility`: Electron apps show none to a reader
-    /// without it); whether it just took it.
-    fn switch_on_tree(&self) -> bool {
-        let Some(pid) = autoreleasepool(|_| {
-            NSWorkspace::sharedWorkspace()
-                .frontmostApplication()
-                .map(|app| app.processIdentifier())
-        }) else {
-            return false;
-        };
-        {
-            let mut manual = self.manual();
-            if manual.watches == 0 || !manual.asked.insert(pid) {
-                return false;
-            }
-        }
-        let flag = ns_string!("AXManualAccessibility");
-        let Some(app) = ax::application(pid) else {
-            return false;
-        };
-        let already = ax::attribute(&app, flag).is_some_and(|on| ax::is_true(&on));
-        if already || !ax::set_flag(&app, flag, true) {
-            return false;
-        }
-        self.manual().switched.push(pid);
-        true
+/// The frontmost app's pid and its tree flag.
+fn frontmost() -> Option<(i32, TreeFlag)> {
+    autoreleasepool(|_| {
+        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        let bundle = app.bundleIdentifier().map(|id| id.to_string());
+        Some((app.processIdentifier(), TreeFlag::of(bundle.as_deref())))
+    })
+}
+
+/// At a mouse press (main thread): a Chromium browser in front gets its page tree switched
+/// on, once per process, off this thread, so it is built by the time a selection ends.
+fn prepare_browser(trees: &SharedTrees) {
+    let Some((pid, TreeFlag::Enhanced)) = frontmost() else {
+        return;
+    };
+    if !super::paste::accessibility_granted() || !lock(trees).ask(pid) {
+        return;
+    }
+    let trees = trees.clone();
+    let _ = std::thread::Builder::new()
+        .name("selection tree".into())
+        .spawn(move || switch_on(&trees, pid, TreeFlag::Enhanced));
+}
+
+/// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
+/// then never switched off by us); whether we switched it on.
+fn switch_on(trees: &Mutex<Trees>, pid: i32, flag: TreeFlag) -> bool {
+    let Some(app) = ax::application(pid) else {
+        return false;
+    };
+    let is_on = || ax::attribute(&app, flag.name()).is_some_and(|on| ax::is_true(&on));
+    if is_on() {
+        return false;
+    }
+    // Chrome answers "not implemented" to the set yet takes it.
+    if !ax::set_flag(&app, flag.name(), true) && !is_on() {
+        return false;
+    }
+    if !lock(trees).switched_on(pid, flag) {
+        ax::set_flag(&app, flag.name(), false);
+        return false;
+    }
+    true
+}
+
+/// Switches `flag` back off in `pid`; nothing when the process has exited.
+fn switch_off(pid: i32, flag: TreeFlag) {
+    if let Some(app) = ax::application(pid) {
+        ax::set_flag(&app, flag.name(), false);
     }
 }
 
@@ -394,6 +504,93 @@ mod tests {
             (500.0, 1380.0),
             "below: past the primary's bottom"
         );
+    }
+
+    #[test]
+    fn only_the_known_chromium_browsers_get_the_enhanced_flag() {
+        for bundle in CHROMIUM_BROWSERS {
+            assert_eq!(TreeFlag::of(Some(bundle)), TreeFlag::Enhanced, "{bundle}");
+        }
+        for bundle in [
+            "com.google.Chrome.helper",
+            "com.google.Chrome.helper.renderer",
+            "com.google.chrome",
+            "com.google.Chrome ",
+            "com.google",
+            "org.chromium",
+            "com.microsoft.edgemac.helper",
+            "com.brave",
+            "company.thebrowser",
+            "",
+            // Electron apps keep `AXManualAccessibility`.
+            "com.microsoft.VSCode",
+            "com.tinyspeck.slackmacgap",
+            "com.hnc.Discord",
+            "notion.id",
+            // Safari and Firefox show their pages without a flag; Manual is set only when
+            // they give no focused element, as for any app.
+            "com.apple.Safari",
+            "org.mozilla.firefox",
+        ] {
+            assert_eq!(TreeFlag::of(Some(bundle)), TreeFlag::Manual, "{bundle:?}");
+        }
+        assert_eq!(TreeFlag::of(None), TreeFlag::Manual);
+    }
+
+    #[test]
+    fn each_app_is_asked_once_and_only_while_a_watch_is_alive() {
+        let mut trees = Trees::default();
+        assert!(!trees.ask(10), "no watch");
+        trees.start();
+        assert!(trees.ask(10));
+        assert!(!trees.ask(10), "asked once, whatever its flag");
+        assert!(trees.ask(11));
+        assert!(trees.stop().is_empty(), "nothing was switched");
+        assert!(!trees.ask(12), "the watch stopped");
+        trees.start();
+        assert!(trees.ask(10), "a new watch asks again");
+    }
+
+    #[test]
+    fn a_flag_already_on_is_never_recorded_nor_switched_off() {
+        let mut trees = Trees::default();
+        trees.start();
+        // Pid 10 had it on already: asked, never recorded.
+        assert!(trees.ask(10));
+        assert!(trees.ask(11));
+        assert!(trees.switched_on(11, TreeFlag::Enhanced));
+        assert_eq!(trees.stop(), vec![(11, TreeFlag::Enhanced)]);
+    }
+
+    #[test]
+    fn the_last_watch_to_stop_switches_every_recorded_flag_off_once() {
+        let mut trees = Trees::default();
+        trees.start();
+        trees.start();
+        assert!(trees.ask(1) && trees.switched_on(1, TreeFlag::Manual));
+        assert!(trees.ask(2) && trees.switched_on(2, TreeFlag::Enhanced));
+        assert!(trees.stop().is_empty(), "one watch is still alive");
+        assert!(!trees.ask(1), "still asked");
+        assert_eq!(
+            trees.stop(),
+            vec![(1, TreeFlag::Manual), (2, TreeFlag::Enhanced)]
+        );
+        assert!(trees.stop().is_empty(), "restored once");
+        assert_eq!(trees.watches, 0, "an extra stop does not underflow");
+    }
+
+    #[test]
+    fn a_flag_switched_on_after_the_last_watch_stopped_is_not_kept() {
+        let mut trees = Trees::default();
+        trees.start();
+        assert!(trees.ask(7));
+        assert!(trees.stop().is_empty());
+        assert!(
+            !trees.switched_on(7, TreeFlag::Enhanced),
+            "the caller switches it off"
+        );
+        trees.start();
+        assert!(trees.stop().is_empty());
     }
 
     #[test]

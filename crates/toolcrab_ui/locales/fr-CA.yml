@@ -403,7 +403,9 @@ settings:
     accessibility_why_caret: "Afficher le panneau au curseur nécessite l’Accessibilité, afin que Toolcrab puisse savoir où se trouve le curseur dans l’app active."
     accessibility_why_both: "Le collage et le panneau au curseur nécessitent l’Accessibilité, afin que Toolcrab puisse coller pour vous et savoir où se trouve le curseur dans l’app active."
     accessibility_why_select: "La copie à la sélection nécessite l’Accessibilité, afin que Toolcrab puisse lire le texte sélectionné."
-    copy_on_select_description: "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus."
+    copy_on_select_description:
+      macos: "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus. Dans les navigateurs Chromium (Chrome, Edge, Brave…), Toolcrab active le mode d’accessibilité du navigateur tant que cette option est activée; les outils qui disposent les fenêtres peuvent les déplacer moins fluidement."
+      others: "Le texte sélectionné va aussitôt dans le presse-papiers, comme s’il avait été copié. Les champs de mot de passe ne sont jamais lus."
     select_read_only_description: "Pages web, documents, discussions — dans toutes les apps."
     select_fields_description: "Champs de texte et éditeurs, dans toutes les apps. Désactivé : seulement dans les apps ci-dessous réglées sur Partout."
     select_apps_description: "Partout : chaque sélection dans l’app est copiée, même dans les champs de texte. Désactivé : aucune. Si un terminal ne copie rien, activez sa propre copie à la sélection ; dans tmux, ajoutez set -g set-clipboard on."

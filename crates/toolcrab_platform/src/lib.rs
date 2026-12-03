@@ -1175,6 +1175,13 @@ pub trait SelectionWatch {}
 
 /// Text selections in other apps, for copy on select: when the user finished one and what it
 /// holds. Never sends a copy key press. Offered where `selection_copy` is.
+///
+/// macOS changes other apps while a watch is alive, once per process: the frontmost app gets
+/// an app-wide switch that builds its Accessibility tree when a read finds no focused element
+/// in it, and a Chromium browser already at a mouse press while it is in front. A Chromium
+/// browser gets `AXEnhancedUserInterface`, any other app `AXManualAccessibility` (Electron).
+/// A switch that was already on is left alone; those it switched on are switched off when
+/// the last watch stops.
 pub trait SelectionSource: Send + Sync {
     /// Calls `on_end`, on a thread of the watch's own, after each finished selection gesture
     /// (a drag, a double or triple click, a Shift-click: `SelectGesture`; X11: a new PRIMARY

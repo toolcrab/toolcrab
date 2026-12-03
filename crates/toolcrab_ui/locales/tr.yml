@@ -397,7 +397,9 @@ settings:
     accessibility_why_caret: "Paneli imlecin yanında göstermek için Erişilebilirlik gerekir; böylece Toolcrab etkin uygulamada imlecin nerede olduğunu okuyabilir."
     accessibility_why_both: "Yapıştırma ve paneli imlecin yanında gösterme için Erişilebilirlik gerekir; böylece Toolcrab sizin için yapıştırabilir ve etkin uygulamada imlecin nerede olduğunu okuyabilir."
     accessibility_why_select: "Seçince kopyalama için Erişilebilirlik gerekir; böylece Toolcrab seçilen metni okuyabilir."
-    copy_on_select_description: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz."
+    copy_on_select_description:
+      macos: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz. Chromium tabanlı tarayıcılarda (Chrome, Edge, Brave…) bu açıkken Toolcrab tarayıcının erişilebilirlik modunu açar; pencere düzenleme araçları bu pencereleri daha az akıcı taşıyabilir."
+      others: "Seçilen metin, kopyalanmış gibi hemen panoya gider. Parola alanları asla okunmaz."
     select_read_only_description: "Web sayfaları, belgeler, sohbetler — her uygulamada."
     select_fields_description: "Metin alanları ve düzenleyiciler, her uygulamada. Kapalı: yalnızca aşağıda Her yerde olarak ayarlı uygulamalarda."
     select_apps_description: "Her yerde: uygulamadaki her seçim kopyalanır, metin alanlarında da. Kapalı: hiçbiri. Hiçbir şey kopyalamayan bir terminalde onun kendi seçince kopyalama ayarı açılmalı; tmux’ta set -g set-clipboard on eklenmeli."

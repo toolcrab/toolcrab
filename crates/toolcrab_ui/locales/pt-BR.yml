@@ -403,7 +403,9 @@ settings:
     accessibility_why_caret: "Mostrar o painel junto ao cursor requer Acessibilidade, para que o Toolcrab possa saber onde está o cursor no app ativo."
     accessibility_why_both: "Colar e mostrar o painel junto ao cursor requerem Acessibilidade, para que o Toolcrab possa colar por você e saber onde está o cursor no app ativo."
     accessibility_why_select: "Copiar ao selecionar requer Acessibilidade, para que o Toolcrab possa ler o texto selecionado."
-    copy_on_select_description: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos."
+    copy_on_select_description:
+      macos: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos. Em navegadores Chromium (Chrome, Edge, Brave…), o Toolcrab liga o modo de acessibilidade do navegador enquanto isto estiver ligado; ferramentas que organizam janelas podem movê-las com menos fluidez."
+      others: "O texto selecionado vai na hora para a área de transferência, como se você o tivesse copiado. Campos de senha nunca são lidos."
     select_read_only_description: "Páginas web, documentos, chats — em todos os apps."
     select_fields_description: "Campos de texto e editores, em todos os apps. Desativado: só nos apps abaixo definidos como Em todo lugar."
     select_apps_description: "Em todo lugar: toda seleção no app é copiada, também em campos de texto. Desativado: nenhuma. Se um terminal não copia nada, ative a cópia ao selecionar dele; no tmux, adicione set -g set-clipboard on."

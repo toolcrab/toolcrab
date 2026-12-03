@@ -405,7 +405,9 @@ settings:
     accessibility_why_caret: "Showing the panel at the caret needs Accessibility, so Toolcrab may read where the caret is in the active app."
     accessibility_why_both: "Pasting and showing the panel at the caret need Accessibility, so Toolcrab may paste for you and read where the caret is in the active app."
     accessibility_why_select: "Copy on select needs Accessibility, so Toolcrab may read the text you select."
-    copy_on_select_description: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read."
+    copy_on_select_description:
+      macos: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode while this is on; window-arranging tools may move those windows less smoothly."
+      others: "Selected text goes to the clipboard at once, as if you had copied it. Password fields are never read."
     select_read_only_description: "Web pages, documents, chats — in every app."
     select_fields_description: "Text fields and editors, in every app. Off: only in the apps below set to Everywhere."
     select_apps_description: "Everywhere: every selection in the app is copied, in text fields too. Off: none. A terminal that copies nothing needs its own copy on select turned on; in tmux, add set -g set-clipboard on."

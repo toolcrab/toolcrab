@@ -232,8 +232,14 @@ pub fn settings() -> Vec<SettingSpec> {
             "Copy on select",
             Kind::Bool,
             json!(defaults.copy_on_select),
-            "Selected text goes to the clipboard at once, as if you had copied it. Password \
-             fields are never read.",
+            toolcrab_ui::i18n::english(
+                "Selected text goes to the clipboard at once, as if you had copied it. Password \
+                 fields are never read. In Chromium browsers (Chrome, Edge, Brave…) Toolcrab \
+                 turns on the browser's accessibility mode while this is on; window-arranging \
+                 tools may move those windows less smoothly.",
+                "Selected text goes to the clipboard at once, as if you had copied it. Password \
+                 fields are never read.",
+            ),
         )
         .privacy(),
         spec(

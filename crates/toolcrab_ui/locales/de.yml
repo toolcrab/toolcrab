@@ -397,7 +397,9 @@ settings:
     accessibility_why_caret: "Das Panel am Textcursor erfordert Bedienungshilfen, damit Toolcrab in der aktiven App lesen darf, wo der Textcursor steht."
     accessibility_why_both: "Einsetzen und das Panel am Textcursor erfordern Bedienungshilfen, damit Toolcrab in der aktiven App einsetzen und lesen darf, wo der Textcursor steht."
     accessibility_why_select: "Kopieren beim Markieren erfordert Bedienungshilfen, damit Toolcrab den markierten Text lesen darf."
-    copy_on_select_description: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen."
+    copy_on_select_description:
+      macos: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen. In Chromium-Browsern (Chrome, Edge, Brave …) schaltet Toolcrab, solange dies an ist, den Bedienungshilfen-Modus des Browsers ein; Tools zum Anordnen von Fenstern bewegen diese Fenster dann womöglich weniger flüssig."
+      others: "Markierter Text kommt sofort in die Zwischenablage, als wäre er kopiert worden. Passwortfelder werden nie gelesen."
     select_read_only_description: "Webseiten, Dokumente, Chats – in jeder App."
     select_fields_description: "Textfelder und Editoren, in jeder App. Aus: nur in den Apps unten mit „Überall“."
     select_apps_description: "Überall: Jede Markierung in der App wird kopiert, auch in Textfeldern. Aus: keine. Kopiert ein Terminal nichts, muss dort dessen eigenes Kopieren beim Markieren eingeschaltet werden; in tmux set -g set-clipboard on hinzufügen."
