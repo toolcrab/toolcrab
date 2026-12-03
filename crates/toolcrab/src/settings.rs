@@ -21,6 +21,8 @@ use crate::{config_migrations, language, theme};
 struct AppSettings {
     settings: Settings,
     path: Option<PathBuf>,
+    /// Where the config file is from `init` on, whether or not changes are saved there.
+    location: Option<PathBuf>,
     /// The writes `finish_start` still has to make, with the config file's location.
     start: Option<(PathBuf, Plan)>,
     /// The copy of a config file that failed to load, until the user has looked at it.
@@ -170,7 +172,8 @@ impl Global for AppSettings {}
 
 /// Makes the app data folder the owner's only (`toolcrab_core::restrict_to_owner`), loads the
 /// config file, stores the settings as a global and applies the theme and the language. Writes
-/// nothing: `finish_start` does, once this process is the single instance.
+/// no settings (only a missing themes folder is made): `finish_start` does, once this process
+/// is the single instance.
 /// Must run before the first window opens.
 pub fn init(cx: &mut App) {
     let path = match toolcrab_platform::app_dirs() {
@@ -211,9 +214,17 @@ pub fn init(cx: &mut App) {
         plan.dirty = true;
     }
     language::init(&settings);
+    store(cx, settings, path, plan, loaded);
+    theme::watch(cx);
+}
+
+/// Stores the settings loaded from `path` (the config file's place, if known) and applies the
+/// theme; nothing is saved until `finish_start`.
+fn store(cx: &mut App, settings: Settings, path: Option<PathBuf>, plan: Plan, loaded: bool) {
     cx.set_global(AppSettings {
         settings,
         path: None,
+        location: path.clone(),
         start: path.map(|path| (path, plan)),
         broken_copy: None,
         migrated_copy: None,
@@ -265,7 +276,7 @@ pub fn forget_migrated_copy(cx: &mut App) {
 
 /// Where the config file is (it may not exist yet); `None` when the location is unknown.
 pub fn config_path(cx: &App) -> Option<PathBuf> {
-    cx.global::<AppSettings>().path.clone()
+    cx.global::<AppSettings>().location.clone()
 }
 
 /// The current settings.
@@ -855,5 +866,119 @@ count = \"x\"
         assert_eq!(fs::read_to_string(&path).unwrap(), saved);
         assert!(dir.join("config.toml.broken").exists());
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 2, "one copy only");
+    }
+
+    mod themes {
+        use gpui::TestAppContext;
+        use gpui_component::{Theme, ThemeMode as Mode};
+
+        use super::*;
+
+        const MINE: &str = r##"{"name": "Mine", "themes": [
+            {"name": "Mine Dark", "mode": "dark", "colors": {"background": "#102030"}}
+        ]}"##;
+
+        /// Stores the settings read from `<dir>/config.toml` as `init` does, without the real
+        /// config folder and without the folder watch (the test scheduler fails a test that an
+        /// OS file event wakes).
+        fn start_in(dir: &Path, cx: &mut TestAppContext) {
+            let path = dir.join("config.toml");
+            cx.update(|cx| {
+                gpui_component::init(cx);
+                let (settings, plan) = load_start(&path, config_migrations::STEPS);
+                let loaded = plan.loaded;
+                store(cx, settings, Some(path), plan, loaded);
+            });
+        }
+
+        fn shown(cx: &mut TestAppContext) -> (Mode, String, String) {
+            cx.update(|cx| {
+                let theme = Theme::global(cx);
+                (
+                    theme.mode,
+                    theme.light_theme.name.to_string(),
+                    theme.dark_theme.name.to_string(),
+                )
+            })
+        }
+
+        #[gpui::test]
+        fn a_saved_user_theme_shows_from_the_start_and_stays(cx: &mut TestAppContext) {
+            let dir = TempDir::new("app-settings-user-theme");
+            let config = "theme = \"dark\"\n[general]\ntheme_dark = \"Mine Dark\"\n";
+            fs::write(dir.join("config.toml"), config).unwrap();
+            fs::create_dir(dir.join("themes")).unwrap();
+            fs::write(dir.join("themes/mine.json"), MINE).unwrap();
+            fs::write(dir.join("themes/broken.json"), "{ not json").unwrap();
+            fs::write(dir.join("themes/shape.json"), r#"{"name": 1}"#).unwrap();
+            fs::write(dir.join("themes/binary.json"), [0xff, 0xfe, 0x00]).unwrap();
+
+            start_in(&dir, cx);
+            assert_eq!(
+                cx.update(|cx| crate::theme::themes_dir(cx)),
+                Some(dir.join("themes")),
+                "known before finish_start"
+            );
+            assert_eq!(
+                cx.update(|cx| config_path(cx)),
+                Some(dir.join("config.toml"))
+            );
+            let (mode, _, dark) = shown(cx);
+            assert_eq!(
+                (mode, dark.as_str()),
+                (Mode::Dark, "Mine Dark"),
+                "no default first"
+            );
+            assert!(crate::theme::offered(Mode::Dark).contains(&"Mine Dark".into()));
+            assert!(
+                crate::theme::offered(Mode::Dark).contains(&"Tokyo Night".into()),
+                "a broken file stops neither the user's nor the bundled themes"
+            );
+
+            cx.run_until_parked();
+            assert_eq!(shown(cx).2, "Mine Dark");
+            assert!(crate::theme::offered(Mode::Dark).contains(&"Mine Dark".into()));
+            assert!(crate::theme::offered(Mode::Dark).contains(&"Tokyo Night".into()));
+            assert_eq!(
+                fs::read_to_string(dir.join("config.toml")).unwrap(),
+                config,
+                "nothing saved before finish_start"
+            );
+        }
+
+        #[gpui::test]
+        fn the_folder_is_made_and_an_unknown_name_shows_the_default_and_is_kept(
+            cx: &mut TestAppContext,
+        ) {
+            let dir = TempDir::new("app-settings-theme-folder");
+            let config = "theme = \"light\"\n[general]\ntheme_light = \"Gone Light\"\n";
+            fs::write(dir.join("config.toml"), config).unwrap();
+
+            start_in(&dir, cx);
+            cx.run_until_parked();
+            assert!(dir.join("themes").is_dir(), "made at start");
+            let default_light = cx.update(|cx| {
+                gpui_component::ThemeRegistry::global(cx)
+                    .default_light_theme()
+                    .name
+                    .to_string()
+            });
+            assert_eq!(
+                shown(cx).1,
+                default_light,
+                "an unknown name shows the default"
+            );
+            assert!(!crate::theme::offered(Mode::Light).contains(&"Gone Light".into()));
+
+            assert_eq!(
+                cx.update(|cx| crate::theme::chosen_of(get(cx), Mode::Light).to_string()),
+                "Gone Light"
+            );
+            assert_eq!(
+                fs::read_to_string(dir.join("config.toml")).unwrap(),
+                config,
+                "the unknown name was never written over"
+            );
+        }
     }
 }

@@ -76,5 +76,6 @@ gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 embed-resource.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 toolcrab_core = { workspace = true, features = ["test-support"] }
 toml.workspace = true

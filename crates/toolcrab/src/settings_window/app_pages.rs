@@ -101,9 +101,12 @@ fn themes_folder_row() -> Row {
                     .small()
                     .disabled(dir.is_none())
                     .on_click(move |_, _, _| {
-                        if let Some(dir) = &dir
-                            && let Err(error) = toolcrab_platform::reveal_in_file_manager(dir)
-                        {
+                        let Some(dir) = &dir else {
+                            return;
+                        };
+                        // The user may have removed it while the app runs.
+                        crate::theme::make_dir(dir);
+                        if let Err(error) = toolcrab_platform::reveal_in_file_manager(dir) {
                             log::warn!("{error:#}");
                         }
                     }),
