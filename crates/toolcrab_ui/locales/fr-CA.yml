@@ -977,6 +977,7 @@ attention:
     open_homebrew: "Ouvrir Homebrew"
     resume: "Reprendre"
     dismiss: "Ignorer"
+    try_again: "Réessayer"
   microphone:
     missing: "L’accès au micro est désactivé (dictée)"
   launch_at_login:
@@ -1012,6 +1013,26 @@ attention:
     model_missing: "Dictée : téléchargez le modèle vocal"
     model_failed: "Dictée : le téléchargement du modèle a échoué"
     language_hint: "Dictée : la langue « %{language} » ne fait pas partie de vos langues"
+    failed:
+      one: "%{count} dictée n’a pas été transcrite"
+      many: "%{count} dictées n’ont pas été transcrites"
+      other: "%{count} dictées n’ont pas été transcrites"
+    failed_model:
+      one: "%{count} dictée n’a pas été transcrite : le modèle vocal ne s’est pas chargé"
+      many: "%{count} dictées n’ont pas été transcrites : le modèle vocal ne s’est pas chargé"
+      other: "%{count} dictées n’ont pas été transcrites : le modèle vocal ne s’est pas chargé"
+    failed_audio:
+      one: "%{count} dictée n’a pas été transcrite : l’enregistrement est illisible"
+      many: "%{count} dictées n’ont pas été transcrites : l’enregistrement est illisible"
+      other: "%{count} dictées n’ont pas été transcrites : l’enregistrement est illisible"
+    failed_decoder:
+      one: "%{count} dictée n’a pas été transcrite : erreur de la reconnaissance vocale"
+      many: "%{count} dictées n’ont pas été transcrites : erreur de la reconnaissance vocale"
+      other: "%{count} dictées n’ont pas été transcrites : erreur de la reconnaissance vocale"
+    copy_failed:
+      one: "%{count} dictée n’a pu être ni copiée ni collée"
+      many: "%{count} dictées n’ont pu être ni copiées ni collées"
+      other: "%{count} dictées n’ont pu être ni copiées ni collées"
   accessibility:
     missing:
       macos: "L’autorisation d’Accessibilité manque"

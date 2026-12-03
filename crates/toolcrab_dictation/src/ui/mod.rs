@@ -30,7 +30,7 @@ use crate::Shared;
 use crate::commands::{MODEL_CANCEL, MODEL_DOWNLOAD};
 use crate::service::{
     Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, Replacement,
-    RewriterState, SpeakerProblem, TagUse, TextModels, UserPhrase,
+    RewriterState, SpeakerProblem, TagUse, TextModels, Trouble, UserPhrase,
 };
 
 /// The least time between two updates of the model: a download reports every megabyte.
@@ -236,6 +236,8 @@ pub struct DictationModel {
     pub rewriter: RewriterState,
     /// The text actions, the one at work and its last failure, for the list's open row.
     pub text_actions: panel_actions::ActionsState,
+    /// `Snapshot::troubles`.
+    pub troubles: Vec<Trouble>,
 }
 
 impl DictationModel {
@@ -276,6 +278,7 @@ impl DictationModel {
                 actions: Rc::default(),
                 rewriter: RewriterState::default(),
                 text_actions: panel_actions::ActionsState::default(),
+                troubles: Vec::new(),
             };
             model.follow(&shared);
             model
@@ -420,6 +423,13 @@ impl DictationModel {
             .unwrap_or_default();
         if self.text_actions != text_actions {
             self.text_actions = text_actions;
+            changed = true;
+        }
+        let troubles = shared
+            .read_snapshot(|s| s.troubles.clone())
+            .unwrap_or_default();
+        if self.troubles != troubles {
+            self.troubles = troubles;
             changed = true;
         }
         changed

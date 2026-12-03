@@ -956,6 +956,7 @@ attention:
     open_homebrew: "Homebrew’i aç"
     resume: "Sürdür"
     dismiss: "Gizle"
+    try_again: "Yeniden dene"
   microphone:
     missing: "Mikrofon erişimi kapalı (dikte)"
   launch_at_login:
@@ -986,6 +987,21 @@ attention:
     model_missing: "Dikte: konuşma modelini indirin"
     model_failed: "Dikte: model indirilemedi"
     language_hint: "Dikte: %{language} dilleriniz arasında değil"
+    failed:
+      one: "%{count} dikte metne dönüştürülemedi"
+      other: "%{count} dikte metne dönüştürülemedi"
+    failed_model:
+      one: "%{count} dikte metne dönüştürülemedi: konuşma modeli yüklenemedi"
+      other: "%{count} dikte metne dönüştürülemedi: konuşma modeli yüklenemedi"
+    failed_audio:
+      one: "%{count} dikte metne dönüştürülemedi: kayıt okunamadı"
+      other: "%{count} dikte metne dönüştürülemedi: kayıt okunamadı"
+    failed_decoder:
+      one: "%{count} dikte metne dönüştürülemedi: konuşma tanıma hata verdi"
+      other: "%{count} dikte metne dönüştürülemedi: konuşma tanıma hata verdi"
+    copy_failed:
+      one: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
+      other: "%{count} dikte kopyalanamadı ve yapıştırılamadı"
   accessibility:
     missing:
       macos: "Erişilebilirlik izni eksik"

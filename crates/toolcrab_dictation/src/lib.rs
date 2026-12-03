@@ -875,6 +875,9 @@ impl Feature for DictationFeature {
                         .map(|()| json!({ "id": id, "pasted": true })),
                 )
             }),
+            RETRY if id.is_empty() => {
+                calls.submit(move || answer(handle.retry_failed().map(|n| json!({ "queued": n }))))
+            }
             RETRY => calls.submit(move || {
                 answer(
                     handle
@@ -2172,6 +2175,19 @@ mod feature_tests {
             (&json!(false), &Value::Null)
         );
         call(&mut registry, DISCARD, json!({})).unwrap();
+    }
+
+    #[test]
+    fn a_retry_without_an_id_queues_every_failure_of_this_run() {
+        let rig = Rc::new(rig("feature-retry-failed"));
+        let mut registry = feature(&rig, granted, || false);
+        assert_eq!(
+            call(&mut registry, RETRY, json!({})).unwrap(),
+            json!({ "queued": 0 }),
+            "none failed"
+        );
+        let unknown = call(&mut registry, RETRY, json!({ "id": "nope" })).unwrap_err();
+        assert!(unknown.to_string().contains("nope"), "{unknown}");
     }
 
     #[test]

@@ -1181,13 +1181,16 @@ fn delivery_copies_pastes_after_the_delay_or_only_says_where_the_text_is() {
         notice.detail,
         Some(Detail::Text("the fake outlet fails".into()))
     );
+    assert_eq!(troubles(&handle), [(failing.clone(), Why::Copy)]);
     assert_eq!(
         handle.paste(&failing),
         Err(Error::Failed("the fake outlet fails".into()))
     );
     *lock(&rig.outlet.failing) = false;
     handle.copy(&kept).unwrap();
+    assert_eq!(troubles(&handle).len(), 1, "another one copied");
     handle.paste(&failing).unwrap();
+    assert_eq!(troubles(&handle), [], "on the clipboard now");
     rig.clock.advance(PASTE_DELAY_MS);
     wait_for("the paste", || rig.outlet.calls().len() == 6);
     assert_eq!(
@@ -1535,6 +1538,7 @@ fn a_failed_dictation_is_retried_from_where_it_stopped() {
     store.save(&d).unwrap();
     let handle = rig.start();
     assert_eq!(find(&handle, id).state, State::Failed);
+    assert_eq!(troubles(&handle), [], "an earlier run's failure");
     handle.retry(id).unwrap();
     let d = wait_state(&handle, id, State::Done);
     assert_eq!((d.text.as_str(), d.error.clone()), ("w4.", None));
@@ -3320,16 +3324,55 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
 
 #[test]
 fn a_failure_notice_is_an_error() {
-    for key in [FAILED, PASTE_FAILED] {
-        let notice = failure_notice(key, "why".into());
-        assert_eq!(
-            (notice.kind, notice.tone),
-            (NOTICE, Some(Tone::Error)),
-            "{key}"
-        );
-        assert_eq!(notice.text, Label::key(key));
-        assert_eq!(notice.detail, Some(Detail::Text("why".into())));
-    }
+    let notice = failure_notice(PASTE_FAILED, "why".into());
+    assert_eq!((notice.kind, notice.tone), (NOTICE, Some(Tone::Error)));
+    assert_eq!(notice.text, Label::key(PASTE_FAILED));
+    assert_eq!(notice.detail, Some(Detail::Text("why".into())));
+}
+
+fn troubles(handle: &DictationHandle) -> Vec<(String, Why)> {
+    let troubles = handle.snapshot().troubles;
+    troubles.into_iter().map(|t| (t.id, t.why)).collect()
+}
+
+#[test]
+fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
+    let rig = rig("troubles");
+    rig.install();
+    let handle = rig.start();
+    assert_eq!(troubles(&handle), [], "none yet");
+    *lock(&rig.engines.fail) = Some(4);
+    let first = rig.dictate(&handle, &one(4));
+    wait_state(&handle, &first, State::Failed);
+    let decoder = Why::Decode(Failure::Decoder);
+    assert_eq!(troubles(&handle), [(first.clone(), decoder)]);
+    wait_for("the notice", || rig.glances.notices() == [FAILED]);
+    assert_eq!(
+        rig.glances.tones(),
+        [None],
+        "the attention item marks it, not the notice"
+    );
+    let second = rig.dictate(&handle, &one(4));
+    wait_state(&handle, &second, State::Failed);
+    assert_eq!(
+        troubles(&handle),
+        [(first.clone(), decoder), (second.clone(), decoder)]
+    );
+
+    *lock(&rig.engines.fail) = None;
+    assert_eq!(handle.retry_failed(), Ok(2));
+    wait_state(&handle, &first, State::Done);
+    wait_state(&handle, &second, State::Done);
+    assert_eq!(troubles(&handle), [], "decoded: handled");
+    assert_eq!(handle.retry_failed(), Ok(0), "nothing left to retry");
+
+    *lock(&rig.engines.fail) = Some(5);
+    let third = rig.dictate(&handle, &one(5));
+    wait_state(&handle, &third, State::Failed);
+    assert_eq!(troubles(&handle), [(third.clone(), decoder)]);
+    handle.delete(&third).unwrap();
+    assert_eq!(troubles(&handle), [], "deleted: gone");
+    handle.shutdown();
 }
 
 mod auto_actions;

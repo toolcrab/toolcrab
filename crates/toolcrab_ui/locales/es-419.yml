@@ -977,6 +977,7 @@ attention:
     open_homebrew: "Abrir Homebrew"
     resume: "Reanudar"
     dismiss: "Descartar"
+    try_again: "Reintentar"
   microphone:
     missing: "El acceso al micrófono está desactivado (dictado)"
   launch_at_login:
@@ -1012,6 +1013,26 @@ attention:
     model_missing: "Dictado: descarga el modelo de voz"
     model_failed: "Dictado: falló la descarga del modelo"
     language_hint: "Dictado: %{language} no está entre tus idiomas"
+    failed:
+      one: "%{count} dictado no se transcribió"
+      many: "%{count} dictados no se transcribieron"
+      other: "%{count} dictados no se transcribieron"
+    failed_model:
+      one: "%{count} dictado no se transcribió: no se cargó el modelo de voz"
+      many: "%{count} dictados no se transcribieron: no se cargó el modelo de voz"
+      other: "%{count} dictados no se transcribieron: no se cargó el modelo de voz"
+    failed_audio:
+      one: "%{count} dictado no se transcribió: no se pudo leer la grabación"
+      many: "%{count} dictados no se transcribieron: no se pudo leer la grabación"
+      other: "%{count} dictados no se transcribieron: no se pudo leer la grabación"
+    failed_decoder:
+      one: "%{count} dictado no se transcribió: falló el reconocimiento de voz"
+      many: "%{count} dictados no se transcribieron: falló el reconocimiento de voz"
+      other: "%{count} dictados no se transcribieron: falló el reconocimiento de voz"
+    copy_failed:
+      one: "%{count} dictado no se pudo copiar ni pegar"
+      many: "%{count} dictados no se pudieron copiar ni pegar"
+      other: "%{count} dictados no se pudieron copiar ni pegar"
   accessibility:
     missing:
       macos: "Falta el permiso de Accesibilidad"

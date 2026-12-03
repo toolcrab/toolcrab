@@ -977,6 +977,7 @@ attention:
     open_homebrew: "Abrir o Homebrew"
     resume: "Retomar"
     dismiss: "Dispensar"
+    try_again: "Tentar de novo"
   microphone:
     missing: "O acesso ao microfone está desativado (ditado)"
   launch_at_login:
@@ -1012,6 +1013,26 @@ attention:
     model_missing: "Ditado: baixe o modelo de voz"
     model_failed: "Ditado: o download do modelo falhou"
     language_hint: "Ditado: %{language} não está entre seus idiomas"
+    failed:
+      one: "%{count} ditado não foi transcrito"
+      many: "%{count} ditados não foram transcritos"
+      other: "%{count} ditados não foram transcritos"
+    failed_model:
+      one: "%{count} ditado não foi transcrito: o modelo de voz não carregou"
+      many: "%{count} ditados não foram transcritos: o modelo de voz não carregou"
+      other: "%{count} ditados não foram transcritos: o modelo de voz não carregou"
+    failed_audio:
+      one: "%{count} ditado não foi transcrito: não foi possível ler a gravação"
+      many: "%{count} ditados não foram transcritos: não foi possível ler a gravação"
+      other: "%{count} ditados não foram transcritos: não foi possível ler a gravação"
+    failed_decoder:
+      one: "%{count} ditado não foi transcrito: o reconhecimento de voz falhou"
+      many: "%{count} ditados não foram transcritos: o reconhecimento de voz falhou"
+      other: "%{count} ditados não foram transcritos: o reconhecimento de voz falhou"
+    copy_failed:
+      one: "%{count} ditado não pôde ser copiado nem colado"
+      many: "%{count} ditados não puderam ser copiados nem colados"
+      other: "%{count} ditados não puderam ser copiados nem colados"
   accessibility:
     missing:
       macos: "Falta a permissão de Acessibilidade"

@@ -977,6 +977,7 @@ attention:
     open_homebrew: "Open Homebrew"
     resume: "Resume"
     dismiss: "Dismiss"
+    try_again: "Try again"
   microphone:
     missing: "Microphone access is off (dictation)"
   launch_at_login:
@@ -1007,6 +1008,21 @@ attention:
     model_missing: "Dictation: download the speech model"
     model_failed: "Dictation: the model download failed"
     language_hint: "Dictation: %{language} is not among your languages"
+    failed:
+      one: "%{count} dictation was not decoded"
+      other: "%{count} dictations were not decoded"
+    failed_model:
+      one: "%{count} dictation was not decoded: the speech model did not load"
+      other: "%{count} dictations were not decoded: the speech model did not load"
+    failed_audio:
+      one: "%{count} dictation was not decoded: the recording could not be read"
+      other: "%{count} dictations were not decoded: the recording could not be read"
+    failed_decoder:
+      one: "%{count} dictation was not decoded: the speech decoder failed"
+      other: "%{count} dictations were not decoded: the speech decoder failed"
+    copy_failed:
+      one: "%{count} dictation could not be copied or pasted"
+      other: "%{count} dictations could not be copied or pasted"
   accessibility:
     missing:
       macos: Accessibility permission is missing

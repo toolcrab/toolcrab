@@ -1183,6 +1183,54 @@ mod tests {
     }
 
     #[test]
+    fn a_dismissed_dictation_failure_comes_back_only_with_a_new_failure() {
+        use toolcrab_dictation::service::{Failure, Trouble, Why};
+        use toolcrab_dictation::ui::contract::trouble_attention;
+        let failed = |at: &[u64]| {
+            let troubles: Vec<Trouble> = at
+                .iter()
+                .map(|&at_ms| Trouble {
+                    id: format!("20261120T000000-000{at_ms}"),
+                    why: Why::Decode(Failure::Decoder),
+                    at_ms,
+                })
+                .collect();
+            let mut attention = Attention::default();
+            attention.set("dictation", trouble_attention(&troubles));
+            attention
+        };
+        let one = failed(&[1]);
+        let dismissed = [Dismissed::of(&one.items()[0])];
+        assert_eq!(visible(&one, &dismissed).count(), 0);
+        assert_eq!(visible(&failed(&[1]), &dismissed).count(), 0, "the same");
+        assert_eq!(
+            visible(&failed(&[1, 2]), &dismissed).count(),
+            1,
+            "a new one"
+        );
+        assert_eq!(
+            visible(&failed(&[2]), &dismissed).count(),
+            1,
+            "failed again"
+        );
+        assert_eq!(visible(&failed(&[]), &[]).count(), 0, "handled: gone");
+        let listed = listing(&failed(&[1, 2]));
+        assert_eq!(
+            listed["items"][0],
+            serde_json::json!({
+                "id": "dictation.failed_decoder",
+                "source": "dictation",
+                "severity": "error",
+                "count": 2,
+                "text": "2 dictations were not decoded: the speech decoder failed",
+                "action": { "label": "Try again", "command": "dictation.retry" },
+                "dismissible": true,
+            }),
+            "no dictation's id or text"
+        );
+    }
+
+    #[test]
     fn an_item_that_is_not_dismissible_is_never_hidden() {
         let all = several(1, None);
         let paused = &all.items()[1];

@@ -700,11 +700,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paste the text of a dictation into the app in front. It is copied first.",
             Effect::Changes,
         ),
-        id_spec(
-            RETRY,
-            "Transcribe a failed dictation again from where it stopped.",
-            Effect::Changes,
-        ),
+        CommandSpec {
+            params: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "The dictation's id (see dictation.list); without it, every dictation that failed since Toolcrab started." },
+                },
+                "x-positional": ["id"],
+            }),
+            ..id_spec(
+                RETRY,
+                "Transcribe a failed dictation again from where it stopped.",
+                Effect::Changes,
+            )
+        },
         id_spec(
             DELETE,
             "Delete a dictation with its text and audio.",

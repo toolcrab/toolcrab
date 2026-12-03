@@ -956,6 +956,7 @@ attention:
     open_homebrew: "Homebrew öffnen"
     resume: "Fortsetzen"
     dismiss: "Ausblenden"
+    try_again: "Erneut versuchen"
   microphone:
     missing: "Mikrofonzugriff ist aus (Diktat)"
   launch_at_login:
@@ -986,6 +987,21 @@ attention:
     model_missing: "Diktat: Lade das Sprachmodell herunter"
     model_failed: "Diktat: Der Download des Modells ist fehlgeschlagen"
     language_hint: "Diktat: %{language} gehört nicht zu Ihren Sprachen"
+    failed:
+      one: "%{count} Diktat wurde nicht erkannt"
+      other: "%{count} Diktate wurden nicht erkannt"
+    failed_model:
+      one: "%{count} Diktat wurde nicht erkannt: das Sprachmodell wurde nicht geladen"
+      other: "%{count} Diktate wurden nicht erkannt: das Sprachmodell wurde nicht geladen"
+    failed_audio:
+      one: "%{count} Diktat wurde nicht erkannt: die Aufnahme ließ sich nicht lesen"
+      other: "%{count} Diktate wurden nicht erkannt: die Aufnahme ließ sich nicht lesen"
+    failed_decoder:
+      one: "%{count} Diktat wurde nicht erkannt: Fehler in der Spracherkennung"
+      other: "%{count} Diktate wurden nicht erkannt: Fehler in der Spracherkennung"
+    copy_failed:
+      one: "%{count} Diktat ließ sich weder kopieren noch einfügen"
+      other: "%{count} Diktate ließen sich weder kopieren noch einfügen"
   accessibility:
     missing:
       macos: "Berechtigung für Bedienungshilfen fehlt"

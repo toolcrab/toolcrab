@@ -48,6 +48,7 @@ pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
 pub use toolcrab_llm::ModelKind;
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
+pub use worker::Failure;
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -559,6 +560,28 @@ pub struct Snapshot {
     /// Changes whenever `dictations` changes, also across restarts of the service, and only
     /// then; so a view rebuilds its rows only when this differs.
     pub revision: u64,
+    /// What went wrong with a dictation since the service started and is not handled yet,
+    /// oldest first: a decode while the dictation stays Failed, a copy until its text is copied
+    /// or pasted. Gone with the dictation; never one from an earlier run.
+    pub troubles: Vec<Trouble>,
+}
+
+/// A dictation that went wrong (`Snapshot::troubles`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trouble {
+    pub id: String,
+    pub why: Why,
+    /// When, in unix ms.
+    pub at_ms: u64,
+}
+
+/// What went wrong with a dictation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// It was not decoded.
+    Decode(Failure),
+    /// Its text could not be put on the clipboard, so it was neither copied nor pasted.
+    Copy,
 }
 
 /// A paused recording as the views show it.
@@ -784,6 +807,7 @@ enum Call {
     NoteClose(Reply<()>),
     Discard(Reply<()>),
     Retry(String, Reply<()>),
+    RetryFailed(Reply<usize>),
     Delete(String, Reply<()>),
     Copy(String, Reply<()>),
     Paste(String, Reply<()>),
@@ -1027,6 +1051,7 @@ impl DictationHandle {
             rewriting: None,
             rewrite_seq: 0,
             action_failure: None,
+            troubles: Vec::new(),
             retention_at: 0,
             dirty: true,
             worker: Some(worker),
@@ -1140,6 +1165,12 @@ impl DictationHandle {
     /// Queues a failed dictation again from where it stopped.
     pub fn retry(&self, id: &str) -> Result<(), Error> {
         self.call(|reply| Call::Retry(id.into(), reply))
+    }
+
+    /// Queues again every dictation whose decode failed in this run (`Snapshot::troubles`);
+    /// how many.
+    pub fn retry_failed(&self) -> Result<usize, Error> {
+        self.call(Call::RetryFailed)
     }
 
     /// Deletes a dictation with its folder; one that records is discarded, one being decoded is
@@ -1701,6 +1732,8 @@ struct Controller {
     /// The seq of the last step of a text action.
     rewrite_seq: u64,
     action_failure: Option<ActionFailure>,
+    /// `Snapshot::troubles`, with those handled since.
+    troubles: Vec<Trouble>,
     retention_at: u64,
     dirty: bool,
     worker: Option<Worker>,
@@ -1801,6 +1834,17 @@ impl Controller {
             action_failure: self.action_failure.clone(),
             text_model: self.text_models(),
             revision: 0,
+            troubles: self
+                .troubles
+                .iter()
+                .filter(|t| {
+                    self.index(&t.id).is_some_and(|i| match t.why {
+                        Why::Decode(_) => self.list[i].state == State::Failed,
+                        Why::Copy => true,
+                    })
+                })
+                .cloned()
+                .collect(),
         }
     }
 
@@ -2006,6 +2050,22 @@ impl Controller {
                     self.rewait();
                 }
                 answer(reply, result)
+            }
+            Call::RetryFailed(reply) => {
+                let failed: Vec<String> = self
+                    .troubles
+                    .iter()
+                    .filter(|t| matches!(t.why, Why::Decode(_)))
+                    .map(|t| t.id.clone())
+                    .collect();
+                let retried = failed
+                    .iter()
+                    .filter(|id| self.change(id, Dictation::retry).is_ok())
+                    .count();
+                if retried > 0 {
+                    self.rewait();
+                }
+                answer(reply, Ok(retried))
             }
             Call::Delete(id, reply) => answer(reply, self.delete(&id)),
             Call::Copy(id, reply) => answer(reply, self.copy(&id, false).map(drop)),
@@ -2835,6 +2895,7 @@ impl Controller {
         }
         self.put_text(&text, for_paste)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
+        self.handled(id, Why::Copy);
         Ok(text)
     }
 
@@ -3458,7 +3519,7 @@ impl Controller {
                 .and_then(|samples| self.send_job(&d, samples, true, true, false));
             match sent {
                 Ok(()) => return,
-                Err(error) => self.failed(&id, error),
+                Err(error) => self.failed(&id, error, Failure::Audio),
             }
         }
     }
@@ -3637,8 +3698,8 @@ impl Controller {
                     }
                 }
             }
-            Report::Failed { id, error } => match self.take_current(&id) {
-                Some(current) if current.last => self.failed(&id, error),
+            Report::Failed { id, error, failure } => match self.take_current(&id) {
+                Some(current) if current.last => self.failed(&id, error, failure),
                 Some(_) => {
                     log::warn!("dictation {id} waits for its stop: {error}");
                     if let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) {
@@ -3733,14 +3794,32 @@ impl Controller {
         current.filter(|current| !current.abort.load(Ordering::Relaxed))
     }
 
-    fn failed(&mut self, id: &str, error: String) {
+    fn failed(&mut self, id: &str, error: String, failure: Failure) {
         if self.review.as_ref().is_some_and(|r| r.id == id) {
             self.end_review();
         }
         let why = error.clone();
         if self.change(id, |d| d.fail(why)).is_ok() {
-            self.glances.notice(failure_notice(FAILED, error));
+            self.trouble(id, Why::Decode(failure));
+            // No error tone: the attention item marks the island for this failure.
+            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED));
+            self.glances.notice(notice.detail(error));
         }
+    }
+
+    /// Notes `why` for `id` at now, in place of what was noted for it before (`Snapshot::troubles`).
+    fn trouble(&mut self, id: &str, why: Why) {
+        self.handled(id, why);
+        let at_ms = self.clock.now_ms();
+        let id = id.to_string();
+        self.troubles.push(Trouble { id, why, at_ms });
+    }
+
+    /// Forgets what was noted for `id` of `why`'s sort: a decode or a copy.
+    fn handled(&mut self, id: &str, why: Why) {
+        let decode = matches!(why, Why::Decode(_));
+        self.troubles
+            .retain(|t| t.id != id || matches!(t.why, Why::Decode(_)) != decode);
     }
 
     /// Takes `lang` as `Snapshot::language_hint` while hints are on and it is not chosen.
@@ -3830,9 +3909,11 @@ impl Controller {
             return;
         };
         match (copied, delivery) {
-            (Err(error), _) => self
-                .glances
-                .notice(notice(COPY_FAILED).detail(format!("{error:#}"))),
+            (Err(error), _) => {
+                self.trouble(id, Why::Copy);
+                self.glances
+                    .notice(notice(COPY_FAILED).detail(format!("{error:#}")));
+            }
             (Ok(()), Delivery::CopyAndPaste) => {
                 self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
                 self.paste_prompt = Some(id.into());

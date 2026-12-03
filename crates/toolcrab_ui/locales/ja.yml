@@ -935,6 +935,7 @@ attention:
     open_homebrew: "Homebrewを開く"
     resume: "再開"
     dismiss: "非表示にする"
+    try_again: "再試行"
   microphone:
     missing: "マイクへのアクセスがオフです（音声入力）"
   launch_at_login:
@@ -960,6 +961,16 @@ attention:
     model_missing: "音声入力: 音声モデルをダウンロードしてください"
     model_failed: "音声入力: モデルのダウンロードに失敗しました"
     language_hint: "音声入力: %{language} は選択した言語に含まれていません"
+    failed:
+      other: "音声入力%{count}件を文字起こしできませんでした"
+    failed_model:
+      other: "音声入力%{count}件を文字起こしできませんでした: 音声モデルを読み込めませんでした"
+    failed_audio:
+      other: "音声入力%{count}件を文字起こしできませんでした: 録音を読み込めませんでした"
+    failed_decoder:
+      other: "音声入力%{count}件を文字起こしできませんでした: 音声認識でエラーが発生しました"
+    copy_failed:
+      other: "音声入力%{count}件をコピーもペーストもできませんでした"
   accessibility:
     missing:
       macos: "アクセシビリティの許可がありません"

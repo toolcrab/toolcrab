@@ -977,6 +977,7 @@ attention:
     open_homebrew: "Apri Homebrew"
     resume: "Riprendi"
     dismiss: "Ignora"
+    try_again: "Riprova"
   microphone:
     missing: "L’accesso al microfono è disattivato (dettatura)"
   launch_at_login:
@@ -1012,6 +1013,26 @@ attention:
     model_missing: "Dettatura: scarica il modello vocale"
     model_failed: "Dettatura: il download del modello non è riuscito"
     language_hint: "Dettatura: %{language} non è tra le tue lingue"
+    failed:
+      one: "%{count} dettatura non è stata trascritta"
+      many: "%{count} dettature non sono state trascritte"
+      other: "%{count} dettature non sono state trascritte"
+    failed_model:
+      one: "%{count} dettatura non è stata trascritta: il modello vocale non si è caricato"
+      many: "%{count} dettature non sono state trascritte: il modello vocale non si è caricato"
+      other: "%{count} dettature non sono state trascritte: il modello vocale non si è caricato"
+    failed_audio:
+      one: "%{count} dettatura non è stata trascritta: impossibile leggere la registrazione"
+      many: "%{count} dettature non sono state trascritte: impossibile leggere la registrazione"
+      other: "%{count} dettature non sono state trascritte: impossibile leggere la registrazione"
+    failed_decoder:
+      one: "%{count} dettatura non è stata trascritta: errore del riconoscimento vocale"
+      many: "%{count} dettature non sono state trascritte: errore del riconoscimento vocale"
+      other: "%{count} dettature non sono state trascritte: errore del riconoscimento vocale"
+    copy_failed:
+      one: "%{count} dettatura non è stata né copiata né incollata"
+      many: "%{count} dettature non sono state né copiate né incollate"
+      other: "%{count} dettature non sono state né copiate né incollate"
   accessibility:
     missing:
       macos: Manca il permesso di Accessibilità
