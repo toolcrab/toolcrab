@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::VersionedFile;
+use toolcrab_core::{VersionedFile, has_broken_copy};
 use toolcrab_speech::wav;
 
 use super::actions::SavedActions;
@@ -157,6 +157,8 @@ pub struct Found {
     pub dictation: Option<Dictation>,
     /// Why `dictation.json` could not be read (it was moved aside).
     pub error: Option<String>,
+    /// A `dictation.json.broken*` copy is in the folder (moved aside now or at an earlier start).
+    pub broken_copy: bool,
     pub wav: Wav,
 }
 
@@ -235,6 +237,7 @@ impl Store {
             };
             found.push(Found {
                 wav: read_wav(&entry.path().join(AUDIO)),
+                broken_copy: has_broken_copy(&entry.path().join(JSON)),
                 id,
                 dictation,
                 error,
@@ -813,6 +816,26 @@ mod tests {
         );
         assert!(matches!(found[3].wav, Wav::Broken(_)));
         assert!(broken_dir.join("dictation.json.broken").exists());
+    }
+
+    #[test]
+    fn a_broken_copy_is_reported_at_the_start_that_moved_it_and_every_later_one() {
+        use super::super::recovery::{Decision, decide};
+        let dir = TempDir::new("dictation-broken-later");
+        let store = Store::new(dir.path().to_path_buf());
+        let session = store.session_dir(ID).unwrap();
+        write_wav(&store.audio_path(ID).unwrap(), 0);
+        fs::write(session.join(JSON), b"{").unwrap();
+        for start in ["moved now", "moved before"] {
+            let found = store.scan().unwrap().remove(0);
+            assert!(found.broken_copy, "{start}");
+            assert_eq!(found.error.is_some(), start == "moved now");
+            assert_eq!(decide(found), Decision::Skip, "{start}");
+        }
+        fs::remove_file(session.join("dictation.json.broken")).unwrap();
+        let found = store.scan().unwrap().remove(0);
+        assert!(!found.broken_copy);
+        assert_eq!(decide(found), Decision::Remove, "an empty wav alone");
     }
 
     #[test]

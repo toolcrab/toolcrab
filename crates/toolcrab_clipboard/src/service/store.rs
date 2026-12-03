@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::{VersionedFile, write_atomically};
+use toolcrab_core::{VersionedFile, has_broken_copy, write_atomically};
 
 use super::history::Entry;
 
@@ -63,8 +63,9 @@ impl Store {
         })
     }
 
-    /// Loads the saved entries. A missing file gives an empty history, and image files no
-    /// entry refers to are deleted.
+    /// Loads the saved entries. A missing file gives an empty history, and the files in
+    /// `images/` and `rich/` no entry owns are deleted, unless a `history.json.broken*` copy is
+    /// there: its entries may own them.
     ///
     /// On error (unreadable, not JSON, unknown version) the file is renamed to
     /// `history.json.broken` (or `.broken.1`, … when taken, see `move_aside`) so a later save
@@ -72,10 +73,13 @@ impl Store {
     /// nothing more is lost, and the caller starts with an empty history. If even the rename
     /// fails, `history.json` stays and `has_history_file` tells the caller not to save.
     pub fn load(&self) -> Result<Vec<Entry>> {
+        let path = self.history_path();
         let entries = FILE
-            .load(&self.history_path(), |file: HistoryFile| Ok(file.entries))?
+            .load(&path, |file: HistoryFile| Ok(file.entries))?
             .unwrap_or_default();
-        self.delete_orphan_files(&entries);
+        if !has_broken_copy(&path) {
+            self.delete_orphan_files(&entries);
+        }
         Ok(entries)
     }
 
@@ -193,7 +197,7 @@ fn is_plain_name(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::service::history::tests::{image, text};
-    use crate::service::history::{Origin, SecretMark};
+    use crate::service::history::{History, Origin, SecretMark};
     use crate::test_dir;
     use std::path::Path;
     use toolcrab_core::testing::assert_mode;
@@ -535,6 +539,82 @@ mod tests {
         assert_eq!(store.load().unwrap(), []);
     }
 
+    /// Writes `images/old.png`, `rich/old.rtf` and `rich/old.html`, owned by no saved entry.
+    fn write_old_files(store: &Store) {
+        store.write_image("old.png", b"1").unwrap();
+        store.write_rich("old.rtf", b"2").unwrap();
+        store.write_rich("old.html", b"3").unwrap();
+    }
+
+    fn assert_files(store: &Store, images: &[&str], rich: &[&str], when: &str) {
+        assert_eq!(names_in(&store.images_dir()), images, "{when}");
+        assert_eq!(names_in(&store.rich_dir()), rich, "{when}");
+    }
+
+    #[test]
+    fn the_files_of_a_broken_history_outlive_later_starts_until_its_copy_is_gone() {
+        let (dir, store) = store("store-broken-keeps-files");
+        write_old_files(&store);
+        fs::write(store.history_path(), br#"{"version":2,"entries":[]}"#).unwrap();
+        assert!(store.load().is_err());
+        let old_images = ["old.png"];
+        let old_rich = ["old.html", "old.rtf"];
+        assert_eq!(store.load().unwrap(), [], "no history.json now");
+        assert_files(&store, &old_images, &old_rich, "a start without a history");
+
+        store.write_image("new.png", b"4").unwrap();
+        store.save(&[image("new", "h")]).unwrap();
+        assert_eq!(store.load().unwrap(), [image("new", "h")]);
+        assert_files(&store, &["new.png", "old.png"], &old_rich, "after a copy");
+
+        fs::remove_file(dir.join("history.json.broken")).unwrap();
+        assert_eq!(store.load().unwrap(), [image("new", "h")]);
+        assert_files(
+            &store,
+            &["new.png"],
+            &[],
+            "the copy is gone: orphans purged",
+        );
+    }
+
+    #[test]
+    fn any_numbered_broken_copy_keeps_the_files_and_the_last_one_gone_lets_the_purge_run() {
+        let (dir, store) = store("store-broken-numbered");
+        write_old_files(&store);
+        store.save(&[]).unwrap();
+        let copies = ["history.json.broken.1", "history.json.broken.3"];
+        for copy in copies {
+            fs::write(dir.join(copy), b"x").unwrap();
+        }
+        for copy in copies {
+            store.load().unwrap();
+            assert_files(&store, &["old.png"], &["old.html", "old.rtf"], copy);
+            fs::remove_file(dir.join(copy)).unwrap();
+        }
+        store.load().unwrap();
+        assert_files(&store, &[], &[], "no copy left");
+    }
+
+    #[test]
+    fn an_entry_deleted_next_to_a_broken_copy_takes_its_own_files_only() {
+        let (dir, store) = store("store-broken-delete");
+        write_old_files(&store);
+        fs::write(dir.join("history.json.broken"), b"{").unwrap();
+        let entries = vec![rich("a", true, true), image("img", "h"), text("t", "x")];
+        store.write_image("img.png", b"5").unwrap();
+        store.write_rich("a.rtf", b"6").unwrap();
+        store.write_rich("a.html", b"7").unwrap();
+        store.save(&entries).unwrap();
+        let mut history = History::from_entries(store.load().unwrap());
+        for id in ["a", "img"] {
+            store.delete_files(&history.delete(id).unwrap());
+        }
+        store.save(&history.entries()).unwrap();
+        assert_files(&store, &["old.png"], &["old.html", "old.rtf"], "deleted");
+        store.load().unwrap();
+        assert_files(&store, &["old.png"], &["old.html", "old.rtf"], "next start");
+    }
+
     const FIXTURE: &str = r#"{
   "version": 1,
   "entries": [
@@ -627,8 +707,8 @@ mod tests {
         assert_eq!(store.load().unwrap(), []);
         assert_eq!(
             names_in(&store.images_dir()),
-            Vec::<String>::new(),
-            "empty: swept"
+            ["keep.png"],
+            "the broken copies may own it"
         );
     }
 

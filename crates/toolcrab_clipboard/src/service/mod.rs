@@ -1807,6 +1807,31 @@ mod tests {
         assert_eq!(saved_texts(&dir), ["fresh"]);
     }
 
+    #[test]
+    fn next_to_a_broken_copy_a_deleted_entry_takes_its_image_and_the_copys_images_stay() {
+        let dir = test_dir("svc-broken-delete");
+        let store = Store::new(dir.to_path_buf());
+        fs::write(dir.join("history.json.broken"), b"{ not json").unwrap();
+        store.write_image("old.png", b"1").unwrap();
+        store.write_image("img.png", b"2").unwrap();
+        store
+            .save(&[
+                history::tests::image("img", "h"),
+                history::tests::text("t", "x"),
+            ])
+            .unwrap();
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        wait_for(&service, |e| e.len() == 2);
+        assert!(service.delete("img").unwrap());
+        drop(service);
+        let images: Vec<_> = fs::read_dir(dir.join("images"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(images, ["old.png"]);
+    }
+
     fn start_with(
         pasteboard: &FakePasteboard,
         dir: &std::path::Path,

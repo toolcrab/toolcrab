@@ -73,6 +73,26 @@ pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     unreachable!("every broken name is taken")
 }
 
+/// Whether a copy of `path` that `move_aside` or `keep_copy` made (`<path>.broken`,
+/// `<path>.broken.1`, …) is still next to it. A folder that cannot be read counts as having
+/// one, so its files are kept.
+pub fn has_broken_copy(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let mut prefix = name.to_owned();
+    prefix.push(".broken");
+    let prefix = prefix.as_encoded_bytes();
+    match fs::read_dir(dir) {
+        Ok(mut entries) => entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                entry.file_name().as_encoded_bytes().starts_with(prefix)
+            })
+        }),
+        Err(error) => error.kind() != ErrorKind::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +338,31 @@ mod tests {
         assert_eq!(move_aside(&path).unwrap(), dir.join("data.json.broken.4"));
         assert_eq!(fs::read(dir.join("data.json.broken.3")).unwrap(), b"older");
         assert!(dir.join("data.json.broken").is_dir());
+    }
+
+    #[test]
+    fn a_broken_copy_is_found_by_every_name_move_aside_gives_and_only_for_its_file() {
+        let dir = test_dir("aside-has-copy");
+        let path = dir.join("history.json");
+        assert!(!has_broken_copy(&path), "empty folder");
+        assert!(!has_broken_copy(&dir.join("nope").join("history.json")));
+        fs::write(&path, "ok").unwrap();
+        fs::write(dir.join("other.json.broken"), "x").unwrap();
+        fs::write(dir.join("history.jsonx.broken"), "x").unwrap();
+        assert!(!has_broken_copy(&path), "another file's copy");
+        for copy in [
+            "history.json.broken",
+            "history.json.broken.1",
+            "history.json.broken.7",
+        ] {
+            fs::write(dir.join(copy), "x").unwrap();
+            assert!(has_broken_copy(&path), "{copy}");
+            fs::remove_file(dir.join(copy)).unwrap();
+            assert!(!has_broken_copy(&path), "{copy} removed");
+        }
+        fs::write(&path, "broken").unwrap();
+        move_aside(&path).unwrap();
+        assert!(has_broken_copy(&path), "missing file, copy kept");
     }
 
     #[test]
