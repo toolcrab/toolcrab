@@ -20,4 +20,5 @@ toolcrab_core.workspace = true
 toolcrab_platform.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 toolcrab_core = { workspace = true, features = ["test-support"] }

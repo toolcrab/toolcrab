@@ -240,8 +240,12 @@ impl Global for HotkeyEvents {}
 /// Registers the app's hotkeys again as the settings and the running features give them now,
 /// after a change of a hotkey setting (`Host::rebind_hotkeys`) or of what runs. Where the
 /// desktop assigns the keys, only at start: a new desktop session would ask the user again.
+/// Not while a row records a combination: it registers them when it ends.
 pub fn rebind_hotkeys(cx: &mut App) {
-    if toolcrab_ui::i18n::words().desktop_assigns_hotkeys || !cx.has_global::<HotkeyEvents>() {
+    if toolcrab_ui::i18n::words().desktop_assigns_hotkeys
+        || !cx.has_global::<HotkeyEvents>()
+        || toolcrab_ui::hotkeys::recording(cx)
+    {
         return;
     }
     bind_hotkeys(cx);
