@@ -443,6 +443,15 @@ pub trait Pasteboard: Send {
             .filter(|(at, _)| *at == count)
             .map(|(_, content)| content.clone())
     }
+
+    /// Writes what `put_back` wrote back as a plain copy while it is still on the pasteboard,
+    /// for when this process ends: no later run tells it from another app's concealed copy.
+    fn release_put_back(&self) -> Result<()> {
+        match self.put_back_content(self.change_count()) {
+            Some(content) => self.write(&content, &RichText::default(), false),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The last `Pasteboard::put_back` on the system clipboard: the change count right after it and
@@ -1229,12 +1238,13 @@ pub trait SelectionWatch {}
 /// Text selections in other apps, for copy on select: when the user finished one and what it
 /// holds. Never sends a copy key press. Offered where `selection_copy` is.
 ///
-/// macOS changes other apps while a watch is alive, once per process: the frontmost app gets
-/// an app-wide switch that builds its Accessibility tree when a read finds no focused element
-/// in it, and a Chromium browser already at a mouse press while it is in front. A Chromium
-/// browser gets `AXEnhancedUserInterface`, any other app `AXManualAccessibility` (Electron).
-/// A switch that was already on is left alone; those it switched on are switched off when
-/// the last watch stops.
+/// macOS changes other apps while a watch is alive, once per process: an app gets an app-wide
+/// switch that builds its Accessibility tree when it comes to the front (or is in front when
+/// the watch starts), a Chromium browser always and any other app when it tells no focused
+/// element, and again at a read that finds no focused element. A Chromium browser gets
+/// `AXEnhancedUserInterface`, any other app `AXManualAccessibility` (Electron). A switch that
+/// was already on is left alone; those it switched on are switched off when the last watch
+/// stops.
 pub trait SelectionSource: Send + Sync {
     /// Calls `on_gesture`, on a thread of the watch's own, after each finished selection gesture
     /// (a drag, a double or triple click, a Shift-click: `SelectGesture`; X11: a new PRIMARY
@@ -1251,6 +1261,12 @@ pub trait SelectionSource: Send + Sync {
     /// Asks the app, which may hang: blocks up to about half a second, never on the main
     /// thread.
     fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>>;
+
+    /// The app in front and how long ago this source set about switching its tree on (see
+    /// above), while it may still be being built; `None` otherwise (the default).
+    fn warming(&self) -> Option<(Pid, Duration)> {
+        None
+    }
 }
 
 /// This system's selections; `Unsupported` where `selection_copy` is absent.
@@ -2343,6 +2359,58 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[derive(Default)]
+    struct PutBackBoard(std::sync::Mutex<(i64, Option<i64>, Vec<bool>)>);
+
+    impl Pasteboard for PutBackBoard {
+        fn change_count(&self) -> i64 {
+            self.0.lock().unwrap().0
+        }
+
+        fn read(&self) -> Result<PasteboardRead> {
+            Ok(PasteboardRead::Empty)
+        }
+
+        fn write(&self, _: &PasteboardContent, _: &RichText, concealed: bool) -> Result<()> {
+            let mut state = self.0.lock().unwrap();
+            state.0 += 1;
+            state.2.push(concealed);
+            Ok(())
+        }
+
+        fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
+            self.write(content, rich, true)?;
+            let mut state = self.0.lock().unwrap();
+            state.1 = Some(state.0);
+            Ok(())
+        }
+
+        fn put_back_content(&self, count: i64) -> Option<PasteboardContent> {
+            (self.0.lock().unwrap().1 == Some(count)).then(|| PasteboardContent::Text("x".into()))
+        }
+    }
+
+    #[test]
+    fn a_put_back_still_held_is_released_as_a_plain_copy_once() {
+        let board = PutBackBoard::default();
+        board.release_put_back().unwrap();
+        assert!(board.0.lock().unwrap().2.is_empty(), "nothing was put back");
+        let text = PasteboardContent::Text("x".into());
+        board.put_back(&text, &RichText::default()).unwrap();
+        board.release_put_back().unwrap();
+        assert_eq!(board.0.lock().unwrap().2, [true, false]);
+        board.release_put_back().unwrap();
+        assert_eq!(
+            board.0.lock().unwrap().2.len(),
+            2,
+            "its own release is no put-back"
+        );
+        board.put_back(&text, &RichText::default()).unwrap();
+        board.write(&text, &RichText::default(), true).unwrap();
+        board.release_put_back().unwrap();
+        assert_eq!(board.0.lock().unwrap().2.len(), 4, "copied over since");
+    }
+
     use super::*;
 
     /// A pasteboard that only counts its writes.

@@ -6,6 +6,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use toolcrab_platform::{
@@ -14,7 +15,7 @@ use toolcrab_platform::{
 };
 
 use super::history::History;
-use super::select_copy::{self, Current, Selection, Verdict};
+use super::select_copy::{self, Current, Selection, Skip, Verdict};
 use super::{
     Entry, EntryKind, OwnWrite, Shared, content, copied_notice, lock, password_skipped_notice,
     save, unix_now,
@@ -30,8 +31,28 @@ pub struct SelectionCopier {
     watch: Option<Box<dyn SelectionWatch>>,
 }
 
+/// How long after its tree was switched on an app may still be building it, so a read that
+/// finds nothing there is tried again.
+const WARMING_FOR: Duration = Duration::from_secs(3);
+/// When an empty read is tried again in an app whose tree is being built, counted from it.
+const RETRIES: [Duration; 4] = [
+    Duration::from_millis(300),
+    Duration::from_millis(800),
+    Duration::from_millis(1500),
+    Duration::from_millis(2500),
+];
+
+/// When try `attempt` (from 0) reads again after an empty read in an app whose tree was set
+/// about `warming` before it, counted from that read; `None`: give up.
+fn retry_at(warming: Duration, attempt: usize) -> Option<Duration> {
+    if warming > WARMING_FOR {
+        return None;
+    }
+    RETRIES.get(attempt).copied()
+}
+
 /// The newest finished selection not read yet (a newer one replaces it), and whether the
-/// copier stopped; and the selection read last while watching.
+/// copier stopped; and the selection judged last while watching.
 #[derive(Default)]
 struct Ends {
     state: Mutex<(Option<SelectionEnd>, bool)>,
@@ -55,7 +76,7 @@ impl Ends {
     }
 
     /// Takes what a watch reports: an end waits to be read; a click (most often a deselection)
-    /// forgets the selection read last, so selecting the same text again copies it.
+    /// forgets the selection judged last, so selecting the same text again copies it.
     fn take(&self, gesture: SelectionGesture) {
         match gesture {
             SelectionGesture::Selected(end) => self.put(end),
@@ -63,25 +84,48 @@ impl Ends {
         }
     }
 
-    /// Forgets the selection waiting to be read and the one read last.
+    /// Forgets the selection waiting to be read and the one judged last.
     fn drop_waiting(&self) {
         lock(&self.state).0 = None;
         *lock(&self.seen) = None;
     }
 
-    /// Remembers `read` (`None`: nothing selected) as the selection read last; whether it is
-    /// another than the one before, or `end` is one the system told (`at: None`): a guessed
-    /// end (a scrollbar or window drag) reads an old selection again, which must not overwrite
-    /// what was copied since.
-    fn is_new(&self, end: SelectionEnd, read: Option<&SelectionRead>) -> bool {
-        let seen = read.map(|read| Seen {
+    fn seen(&self, read: &SelectionRead) -> Seen {
+        Seen {
             text: self.hasher.hash_one(&read.text),
             app: read.app.clone(),
-        });
-        let mut last = lock(&self.seen);
-        let new = end.at.is_none() || seen.is_none() || *last != seen;
-        *last = seen;
-        new
+        }
+    }
+
+    /// Whether `read` is another selection than the one judged last, or `end` is one the
+    /// system told (`at: None`): a guessed end (a scrollbar or window drag) reads an old
+    /// selection again, which must not overwrite what was copied since.
+    fn is_new(&self, end: SelectionEnd, read: &SelectionRead) -> bool {
+        end.at.is_none() || lock(&self.seen).as_ref() != Some(&self.seen(read))
+    }
+
+    /// Remembers `read` as the selection judged last: copied, or skipped for a reason that
+    /// holds as long as it stays selected.
+    fn judged(&self, read: &SelectionRead) {
+        *lock(&self.seen) = Some(self.seen(read));
+    }
+
+    /// Waits until `until` unless a newer end or the stop comes first (`true`).
+    fn newer_before(&self, until: Instant) -> bool {
+        let mut state = lock(&self.state);
+        loop {
+            if state.1 || state.0.is_some() {
+                return true;
+            }
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            state = self
+                .wake
+                .wait_timeout(state, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
     }
 
     fn stop(&self) {
@@ -124,7 +168,7 @@ impl SelectionCopier {
         let (reader, waiting, worker_shared) = (source.clone(), ends.clone(), shared.clone());
         thread::spawn(move || {
             while let Some(end) = waiting.next() {
-                let read = reader.read(end);
+                let read = read_warm(reader.as_ref(), &waiting, end);
                 if waiting.stopped() {
                     return;
                 }
@@ -174,9 +218,47 @@ impl Drop for SelectionCopier {
     }
 }
 
+/// Reads `end`; when nothing is found in an app whose tree is being built, reads again at
+/// `retry_at` until text is found, a newer end comes, or the app leaves the front.
+fn read_warm(
+    source: &dyn SelectionSource,
+    ends: &Ends,
+    end: SelectionEnd,
+) -> Result<Option<SelectionRead>> {
+    let read = source.read(end);
+    let (Ok(None), Some((app, warming))) = (&read, source.warming()) else {
+        return read;
+    };
+    let missed = Instant::now();
+    for attempt in 0.. {
+        let Some(after) = retry_at(warming, attempt) else {
+            break;
+        };
+        if ends.newer_before(missed + after) {
+            log::debug!("copy on select: no more tries, a newer selection came");
+            break;
+        }
+        if source.warming().map(|(front, _)| front) != Some(app) {
+            log::debug!("copy on select: no more tries, the app left the front");
+            break;
+        }
+        let read = source.read(end);
+        let found = !matches!(read, Ok(None));
+        log::debug!(
+            "copy on select: try {} found {}",
+            attempt + 1,
+            if found { "an answer" } else { "nothing" }
+        );
+        if found {
+            return read;
+        }
+    }
+    Ok(None)
+}
+
 /// What the reading thread does with one read: an error is a missing permission. Nothing is
-/// copied before the history has loaded, nor the selection read last again. Logs the outcome at
-/// debug, with the app and the text's length only.
+/// copied before the history has loaded, nor the selection judged last again. Logs the outcome
+/// at debug, with the app and the text's length only.
 fn handle(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
@@ -197,33 +279,36 @@ fn handle(
             return;
         }
     };
-    if !shared.live.load(Ordering::SeqCst) {
-        log::debug!("copy on select: skipped, the history has not loaded");
-        return;
-    }
-    if !ends.is_new(end, selected.as_ref()) {
-        log::debug!("copy on select: skipped, the selection read last again");
-        return;
-    }
     let Some(selected) = selected else {
         log::debug!("copy on select: nothing selected");
         return;
     };
-    if let Err(error) = copy(shared, pasteboard, ends, &selected) {
-        log::error!("copy on select failed: {error:#}");
+    if !shared.live.load(Ordering::SeqCst) {
+        log::debug!("copy on select: skipped, the history has not loaded");
+        return;
+    }
+    if !ends.is_new(end, &selected) {
+        log::debug!("copy on select: skipped, the selection judged last again");
+        return;
+    }
+    match copy(shared, pasteboard, ends, &selected) {
+        Ok(true) => ends.judged(&selected),
+        Ok(false) => {}
+        Err(error) => log::error!("copy on select failed: {error:#}"),
     }
 }
 
 /// Writes `selected` as plain text when `decide` says so and records it, as one own write the
 /// watcher leaves alone: in the history marked `Origin::Selection` with "Copied", or, when it
 /// looks like a password, concealed and out of the history. Nothing is written or recorded
-/// once the copier or the service stopped.
+/// once the copier or the service stopped. Whether it was judged for good: written, or skipped
+/// for a reason other than the clipboard's state, which may change.
 fn copy(
     shared: &Shared,
     pasteboard: &dyn Pasteboard,
     ends: &Ends,
     selected: &SelectionRead,
-) -> Result<()> {
+) -> Result<bool> {
     let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
     let store = shared.store()?;
     let text = PasteboardContent::Text(selected.text.clone());
@@ -277,16 +362,16 @@ fn copy(
                 .map_or_else(|| "an unknown app".into(), ToString::to_string),
             selected.text.chars().count(),
         );
-        let Verdict::Copy {
-            keep_out_of_history,
-        } = verdict
-        else {
-            return Ok(());
+        let keep_out_of_history = match verdict {
+            Verdict::Copy {
+                keep_out_of_history,
+            } => keep_out_of_history,
+            Verdict::Skip(skip) => return Ok(skip != Skip::ClipboardNotKept),
         };
         // Another copy came in meanwhile: it is the user's, never overwritten.
         if pasteboard.change_count() != count || !alive() {
             log::debug!("copy on select: skipped, the clipboard changed or the copier stopped");
-            return Ok(());
+            return Ok(false);
         }
         pasteboard.write(&text, &RichText::default(), keep_out_of_history)?;
         // More than our one change: a copy landed right after, which is the user's to record.
@@ -302,10 +387,10 @@ fn copy(
         if shared.secret_settings().signal {
             lock(&shared.notifier).notice(password_skipped_notice());
         }
-        return Ok(());
+        return Ok(true);
     }
     let Some(kind) = kind else {
-        return Ok(());
+        return Ok(true);
     };
     let entry = Entry {
         id: uuid::Uuid::new_v4().to_string(),
@@ -320,7 +405,7 @@ fn copy(
     let repeat = {
         let mut history = lock(&shared.history);
         if !alive() {
-            return Ok(());
+            return Ok(true);
         }
         let repeat = history.is_latest(&kind);
         let orphans = history.add_selection(entry);
@@ -332,7 +417,7 @@ fn copy(
     if !repeat {
         lock(&shared.notifier).notice(copied_notice(&kind));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The clipboard as `decide` sees it. `empty`: it holds nothing at all (`Pasteboard::is_empty`),
@@ -383,7 +468,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
     use toolcrab_core::testing::TempDir;
-    use toolcrab_platform::{AppId, Editability, FakeSelection};
+    use toolcrab_platform::{AppId, Editability, FakeSelection, Pid};
 
     const POLL: Duration = Duration::from_millis(5);
     /// Long enough for many watcher polls.
@@ -419,12 +504,15 @@ mod tests {
         }
     }
 
-    /// A `FakeSelection` whose reads can fail or wait at a gate.
+    /// A `FakeSelection` whose reads can fail, wait at a gate or answer `first` before what is
+    /// selected, with a tree that may be `warming`.
     #[derive(Clone, Default)]
     struct Source {
         fake: FakeSelection,
         fail: Arc<AtomicBool>,
         gate: Gate,
+        first: Arc<Mutex<Vec<Option<SelectionRead>>>>,
+        warming: Arc<Mutex<Option<(Pid, Duration)>>>,
     }
 
     impl Source {
@@ -487,7 +575,16 @@ mod tests {
             if self.fail.load(Ordering::SeqCst) {
                 anyhow::bail!("not allowed");
             }
-            Ok(read)
+            let mut first = self.first.lock().unwrap();
+            Ok(if first.is_empty() {
+                read
+            } else {
+                first.remove(0)
+            })
+        }
+
+        fn warming(&self) -> Option<(Pid, Duration)> {
+            *self.warming.lock().unwrap()
         }
     }
 
@@ -974,7 +1071,7 @@ mod tests {
         rig.end_and_settle();
         rig.select("baz qux", "com.apple.Notes", Editability::ReadOnly);
         rig.end_and_settle();
-        assert_eq!(rig.writes().len(), 4, "selected again after nothing was");
+        assert_eq!(rig.writes().len(), 3, "a read of nothing forgets nothing");
     }
 
     #[test]
@@ -1076,6 +1173,159 @@ mod tests {
         let saved = std::fs::read_to_string(dir.join("history.json")).unwrap();
         assert!(saved.contains("the user's copy"), "the history is whole");
         assert!(!saved.contains("hello world"));
+    }
+
+    #[test]
+    fn retries_follow_a_tree_switched_on_up_to_its_window_and_their_count() {
+        let window = WARMING_FOR;
+        let ms = Duration::from_millis;
+        for warming in [Duration::ZERO, ms(1), window / 2, window] {
+            let tries: Vec<_> = (0..)
+                .map_while(|attempt| retry_at(warming, attempt))
+                .collect();
+            assert_eq!(tries, RETRIES, "{warming:?}");
+        }
+        for warming in [window + ms(1), window * 2, Duration::MAX] {
+            assert_eq!(retry_at(warming, 0), None, "{warming:?}: built by now");
+        }
+        assert_eq!(retry_at(Duration::ZERO, 0), Some(ms(300)), "the first");
+        assert_eq!(retry_at(Duration::ZERO, 3), Some(ms(2500)), "the last");
+        assert_eq!(retry_at(Duration::ZERO, 4), None, "no more");
+        assert_eq!(retry_at(Duration::ZERO, usize::MAX), None);
+        assert!(
+            RETRIES.windows(2).all(|pair| pair[0] < pair[1]),
+            "later each time"
+        );
+    }
+
+    fn warming(rig: &Rig, pid: u32) {
+        *rig.source.warming.lock().unwrap() = Some((Pid(pid), Duration::ZERO));
+    }
+
+    #[test]
+    fn a_selection_found_on_a_retry_while_the_tree_is_built_is_copied_once() {
+        let rig = Rig::new("select-retry", ON);
+        warming(&rig, 7);
+        rig.select("hello world", "com.google.Chrome", Editability::ReadOnly);
+        rig.source.first.lock().unwrap().push(None);
+        assert!(rig.end());
+        assert!(wait(|| rig.writes().len() == 1), "copied on a retry");
+        std::thread::sleep(RETRIES[1]);
+        assert_eq!(rig.writes(), [written("hello world", false)], "once");
+        assert_eq!(
+            rig.source.fake.reads(),
+            [end_at(10.0); 2],
+            "no try after the find"
+        );
+    }
+
+    #[test]
+    fn nothing_found_where_no_tree_is_being_built_is_never_read_again() {
+        let rig = Rig::new("select-no-retry", ON);
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        rig.source.first.lock().unwrap().push(None);
+        rig.end_and_settle();
+        *rig.source.warming.lock().unwrap() =
+            Some((Pid(7), WARMING_FOR + Duration::from_millis(1)));
+        rig.source.first.lock().unwrap().push(None);
+        rig.end_and_settle();
+        std::thread::sleep(RETRIES[0] * 2);
+        assert_eq!(rig.source.fake.reads().len(), 2, "one read each");
+        assert!(rig.writes().is_empty());
+    }
+
+    #[test]
+    fn a_newer_selection_during_the_retries_wins() {
+        let rig = Rig::new("select-retry-newer", ON);
+        warming(&rig, 7);
+        rig.select("hello world", "com.google.Chrome", Editability::ReadOnly);
+        rig.source.first.lock().unwrap().push(None);
+        assert!(rig.source.fake.end(end_at(1.0)));
+        assert!(wait(|| rig.source.fake.reads().len() == 1));
+        assert!(rig.source.fake.end(end_at(2.0)));
+        assert!(wait(|| rig.writes().len() == 1));
+        std::thread::sleep(RETRIES[1]);
+        assert_eq!(rig.source.fake.reads(), [end_at(1.0), end_at(2.0)]);
+        assert_eq!(rig.writes(), [written("hello world", false)]);
+    }
+
+    #[test]
+    fn the_retries_stop_when_the_app_leaves_the_front() {
+        let rig = Rig::new("select-retry-left", ON);
+        warming(&rig, 7);
+        rig.select("hello world", "com.google.Chrome", Editability::ReadOnly);
+        rig.source.first.lock().unwrap().push(None);
+        assert!(rig.end());
+        assert!(wait(|| rig.source.fake.reads().len() == 1));
+        // After the worker took the app of its empty read, before its first try.
+        std::thread::sleep(RETRIES[0] / 3);
+        warming(&rig, 8);
+        std::thread::sleep(RETRIES[1]);
+        assert_eq!(rig.source.fake.reads().len(), 1, "another app is in front");
+        assert!(rig.writes().is_empty());
+        *rig.source.warming.lock().unwrap() = None;
+        rig.end_and_settle();
+        assert_eq!(rig.writes().len(), 1, "the next selection reads as usual");
+    }
+
+    #[test]
+    fn a_selection_skipped_while_the_clipboard_was_not_kept_is_copied_when_read_again() {
+        let rig = Rig::new("select-not-kept-again", ON);
+        rig.pasteboard.copy(PasteboardRead::Concealed);
+        assert!(rig.pasteboard.wait_read());
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        rig.end_and_settle();
+        assert!(rig.writes().is_empty(), "a foreign concealed copy stays");
+        rig.pasteboard.copy_text("the user's copy");
+        assert!(wait(|| rig.shared.entries().len() == 1), "kept now");
+        rig.end_and_settle();
+        assert_eq!(rig.writes(), [written("hello world", false)]);
+    }
+
+    #[test]
+    fn a_selection_skipped_as_the_clipboard_changed_meanwhile_is_copied_when_read_again() {
+        let mut rig = Rig::new("select-changed-again", ON);
+        let gate = Gate::default();
+        rig.copy_through(Board {
+            fake: rig.pasteboard.clone(),
+            gate: gate.clone(),
+            after_write: None,
+        });
+        gate.hold(true);
+        rig.select("hello world", "com.apple.Safari", Editability::ReadOnly);
+        assert!(rig.end());
+        assert!(wait(|| gate.came() == 1));
+        rig.pasteboard.copy_text("the user's copy");
+        gate.hold(false);
+        assert!(
+            wait(|| rig.shared.entries().len() == 1),
+            "the user's copy is kept"
+        );
+        std::thread::sleep(SETTLE);
+        assert!(rig.writes().is_empty(), "never over the user's copy");
+        rig.end_and_settle();
+        assert_eq!(rig.writes(), [written("hello world", false)]);
+    }
+
+    #[test]
+    fn a_selection_skipped_for_a_lasting_reason_is_not_judged_again() {
+        let rig = Rig::new("select-lasting", ON);
+        rig.select("some words", "com.apple.TextEdit", Editability::Editable);
+        rig.end_and_settle();
+        assert!(rig.writes().is_empty(), "a field");
+        rig.shared.set_select_switches(SelectSwitches {
+            fields_everywhere: true,
+            ..ON
+        });
+        rig.end_and_settle();
+        assert!(rig.writes().is_empty(), "the same selection read again");
+        assert!(rig.source.fake.click());
+        rig.end_and_settle();
+        assert_eq!(
+            rig.writes(),
+            [written("some words", false)],
+            "after a click"
+        );
     }
 
     #[test]

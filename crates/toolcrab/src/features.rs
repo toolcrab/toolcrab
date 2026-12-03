@@ -181,6 +181,12 @@ pub fn start_features(cx: &mut App) {
     island::sync(cx);
     cx.on_app_quit(|cx| {
         cx.global_mut::<Features>().0.sync(&|_| false);
+        // After the clipboard history stopped, so it does not record the release as a copy.
+        if let Ok(pasteboard) = toolcrab_platform::system_pasteboard()
+            && let Err(error) = pasteboard.release_put_back()
+        {
+            log::warn!("what a paste put back stays concealed: {error:#}");
+        }
         async {}
     })
     .detach();
