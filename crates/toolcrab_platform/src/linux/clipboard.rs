@@ -154,6 +154,16 @@ impl Pasteboard for X11Clipboard {
             .context("the clipboard owner")?
             .claim(OwnOffer::new(content, rich, concealed))
     }
+
+    // X11 has no empty CLIPBOARD to take: owning it with nothing on offer reads as empty.
+    fn clear(&self) -> Result<()> {
+        OWNER
+            .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))
+            .as_ref()
+            .map_err(|error| anyhow!("{error}"))
+            .context("the clipboard owner")?
+            .claim(OwnOffer::default())
+    }
 }
 
 fn last_read() -> MutexGuard<'static, LastRead> {

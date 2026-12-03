@@ -567,7 +567,7 @@ settings:
     review_hotkey_paste: "貼り付け"
     review_hotkey_paste_and_send: "貼り付けて送信"
     review_hotkey_new_dictation: "新しい音声入力を開始"
-    copy_description: "終わった音声入力のテキストをクリップボードにコピーします。"
+    copy_description: "終わった音声入力はクリップボードに入ります。自動でペーストしたときは、クリップボードが元の内容に戻ります。"
     auto_paste_description: "開始時に手前にあったアプリがまだ手前にあれば、ペーストもします。"
     panel_place_description: "録音パネルを開く場所です。アプリがテキストカーソルの位置を伝えない場合は、画面下部の中央に開きます。"
     live_draft_description: "話している間、言葉の下書きを表示します。処理の遅いハードウェアでは自動的にオフになります。"

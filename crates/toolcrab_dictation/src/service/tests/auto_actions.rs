@@ -293,7 +293,11 @@ fn a_hold_stops_the_countdown_and_a_paste_sends_at_once() {
         "once"
     );
     case.tick(SEND_PREVIEW_MS);
-    assert_eq!(case.rig.outlet.calls().len(), 3, "the countdown is gone");
+    let calls = case.rig.outlet.calls();
+    assert!(
+        !calls[3..].contains(&Out::Enter),
+        "the countdown is gone: {calls:?}"
+    );
     case.handle.shutdown();
 }
 

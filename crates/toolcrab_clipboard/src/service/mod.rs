@@ -3211,6 +3211,36 @@ mod tests {
     }
 
     #[test]
+    fn a_pasted_dictations_writes_leave_no_notice_entry_or_held_password() {
+        for mode in PasswordMode::ALL {
+            let dir = test_dir("svc-dictation-paste");
+            let pasteboard = FakePasteboard::new();
+            let (shared, notices) = noticed(super::tests::mode(mode));
+            let service = start_with(&pasteboard, &dir, &shared);
+            // The concealed text, the concealed put-back or the clearing, in turn.
+            for read in [
+                PasteboardRead::Concealed,
+                PasteboardRead::Concealed,
+                PasteboardRead::Empty,
+            ] {
+                pasteboard.copy(read);
+                assert!(pasteboard.wait_read(), "{mode:?}");
+            }
+            settle();
+            assert_eq!(service.entries(), [], "{mode:?}");
+            assert_eq!(texts_of(&notices), Vec::<String>::new(), "{mode:?}");
+            assert_eq!(shared.held_password(), None, "{mode:?}");
+            copy_from(&service, &pasteboard, "after", None);
+            settle();
+            assert_eq!(
+                texts_of(&notices),
+                ["Copied"],
+                "{mode:?}: a real copy still tells"
+            );
+        }
+    }
+
+    #[test]
     fn a_kept_or_loaded_likely_password_posts_no_password_notice() {
         let dir = test_dir("svc-secret-notice-load");
         write_history(

@@ -581,7 +581,7 @@ settings:
     review_hotkey_paste: "Pegar"
     review_hotkey_paste_and_send: "Pegar y enviar"
     review_hotkey_new_dictation: "Iniciar un dictado nuevo"
-    copy_description: "Un dictado terminado pone su texto en el portapapeles."
+    copy_description: "Un dictado terminado va al portapapeles. Cuando se pega automáticamente, el portapapeles recupera lo que tenía antes."
     auto_paste_description: "También lo pega si la app que estaba delante al empezar el dictado sigue estándolo."
     panel_place_description: "Dónde se abre el panel de grabación. Si la app no indica dónde está su cursor de texto, se abre abajo en el centro."
     live_draft_description: "Muestra un borrador de tus palabras mientras hablas. Se desactiva solo en equipos lentos."

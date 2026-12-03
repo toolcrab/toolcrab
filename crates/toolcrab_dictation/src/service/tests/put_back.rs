@@ -1,7 +1,7 @@
-//! What the clipboard held before a dictation's copy goes back once its text was pasted, and
-//! only then.
+//! What the clipboard held before a dictation's copy goes back once its text was pasted (or the
+//! clipboard is cleared), and only then; a text not pasted stays as a plain copy.
 
-use toolcrab_platform::PasteboardContent;
+use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use super::*;
 use crate::service::review::{ACTIVATE_WAIT_MS, SEND_DELAY_MS};
@@ -21,14 +21,28 @@ fn text(s: &str) -> PasteboardContent {
     PasteboardContent::Text(s.into())
 }
 
+/// Another app's copy of `content`.
+fn copied(content: PasteboardContent) -> PasteboardRead {
+    PasteboardRead::Content {
+        content,
+        source_app: None,
+        rich: RichText::default(),
+    }
+}
+
 /// A rig whose front app is the terminal, pasting allowed, `mine` on the clipboard, started
 /// with `settings`.
 fn started(name: &str, settings: DictationSettings, mine: PasteboardContent) -> (Rig, Handle) {
+    started_over(name, settings, copied(mine))
+}
+
+/// `started`, the clipboard reading `read`.
+fn started_over(name: &str, settings: DictationSettings, read: PasteboardRead) -> (Rig, Handle) {
     let rig = rig(name);
     rig.install();
     *lock(&rig.outlet.frontmost) = Some(term());
     *lock(&rig.outlet.can_paste) = true;
-    *lock(&rig.outlet.board) = Some(mine);
+    rig.outlet.board.copy_elsewhere(read);
     let handle = rig.start_with(settings.clone());
     (rig, Handle { handle, settings })
 }
@@ -84,11 +98,15 @@ fn a_paste_puts_the_clipboard_back_at_the_delay_and_after_the_enter() {
         }
         h.tick(&rig, RESTORE_DELAY_MS - since_paste - 1);
         assert_eq!(rig.outlet.calls(), want, "{after:?}: not before the delay");
-        assert_eq!(*lock(&rig.outlet.board), Some(text("w1.")));
+        assert_eq!(
+            rig.outlet.board.held(),
+            Some((text("w1."), true)),
+            "{after:?}: concealed while pasted"
+        );
         h.tick(&rig, 1);
-        want.push(Out::PutBack(mine.clone()));
+        want.push(Out::PutBack(Some(mine.clone())));
         assert_eq!(rig.outlet.calls(), want, "{after:?}: at the delay");
-        assert_eq!(*lock(&rig.outlet.board), Some(mine), "{after:?}");
+        assert_eq!(rig.outlet.board.held(), Some((mine, true)), "{after:?}");
         h.tick(&rig, RESTORE_DELAY_MS * 3);
         assert_eq!(rig.outlet.calls().len(), want.len(), "{after:?}: once");
         assert!(
@@ -121,7 +139,11 @@ fn a_text_only_copied_stays_on_the_clipboard() {
         wait_for("the notice", || rig.glances.notices() == [COPIED]);
         h.tick(&rig, PASTE_DELAY_MS + RESTORE_DELAY_MS * 2);
         assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())], "{case}");
-        assert_eq!(*lock(&rig.outlet.board), Some(text("w1.")), "{case}");
+        assert_eq!(
+            rig.outlet.board.held(),
+            Some((text("w1."), false)),
+            "{case}: a plain copy"
+        );
         h.handle.shutdown();
     }
 }
@@ -138,7 +160,7 @@ fn a_failed_paste_leaves_the_text_on_the_clipboard() {
     *lock(&rig.outlet.failing) = false;
     h.tick(&rig, RESTORE_DELAY_MS * 2);
     assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
-    assert_eq!(*lock(&rig.outlet.board), Some(text("w1.")));
+    assert_eq!(rig.outlet.board.held(), Some((text("w1."), false)));
 
     // The next paste does not put back the content of the failed one.
     delivered(&rig, &h, 2);
@@ -149,7 +171,7 @@ fn a_failed_paste_leaves_the_text_on_the_clipboard() {
         [
             Out::CopyKeeping("w2.".into()),
             Out::Paste,
-            Out::PutBack(text("w1."))
+            Out::PutBack(Some(text("w1.")))
         ]
     );
     h.handle.shutdown();
@@ -184,10 +206,10 @@ fn two_pastes_faster_than_the_delay_put_back_what_was_there_before_the_first() {
             Out::Paste,
             Out::CopyKeeping("w2.".into()),
             Out::Paste,
-            Out::PutBack(text("Mine.")),
+            Out::PutBack(Some(text("Mine."))),
         ]
     );
-    assert_eq!(*lock(&rig.outlet.board), Some(text("Mine.")));
+    assert_eq!(rig.outlet.board.held(), Some((text("Mine."), true)));
     h.handle.shutdown();
 }
 
@@ -207,34 +229,52 @@ fn a_copy_between_the_paste_and_its_put_back_wins() {
         ],
         "a plain copy is never put back over"
     );
+    assert_eq!(rig.outlet.board.held(), Some((text("w1."), false)));
     h.handle.shutdown();
 }
 
 #[test]
-fn a_paste_from_review_puts_back_after_its_enter() {
-    let (rig, h) = started("put-back-review", with(AfterStop::Review), text("Mine."));
-    let id = rig.dictate(&h.handle, &one(1));
-    wait_state(&h.handle, &id, State::Done);
-    *lock(&rig.outlet.toolcrab_active) = true;
-    h.handle.review_paste(&id, None, true).unwrap();
-    h.tick(&rig, PASTE_DELAY_MS);
-    h.tick(&rig, PASTE_DELAY_MS);
-    h.tick(&rig, SEND_DELAY_MS);
-    assert_eq!(h.handle.snapshot().review, None, "pasted and sent");
-    h.tick(&rig, RESTORE_DELAY_MS - 1);
-    assert_eq!(put_backs(&rig), 0, "not before the delay after the Enter");
-    h.tick(&rig, 1);
-    assert_eq!(
-        rig.outlet.calls(),
-        [
-            Out::CopyKeeping("w1.".into()),
-            Out::Activate(term()),
-            Out::Paste,
-            Out::Enter,
-            Out::PutBack(text("Mine.")),
-        ]
-    );
-    h.handle.shutdown();
+fn a_paste_from_review_puts_back_or_clears_after_its_paste_or_enter() {
+    for send in [false, true] {
+        for mine in [Some(text("Mine.")), None] {
+            let name = format!("put-back-review-{send}-{}", mine.is_some());
+            let read = mine.clone().map_or(PasteboardRead::Empty, copied);
+            let (rig, h) = started_over(&name, with(AfterStop::Review), read);
+            let id = rig.dictate(&h.handle, &one(1));
+            wait_state(&h.handle, &id, State::Done);
+            *lock(&rig.outlet.toolcrab_active) = true;
+            h.handle.review_paste(&id, None, send).unwrap();
+            h.tick(&rig, PASTE_DELAY_MS);
+            h.tick(&rig, PASTE_DELAY_MS);
+            let mut want = vec![
+                Out::CopyKeeping("w1.".into()),
+                Out::Activate(term()),
+                Out::Paste,
+            ];
+            if send {
+                h.tick(&rig, SEND_DELAY_MS);
+                want.push(Out::Enter);
+            }
+            let case = format!("send {send}, {mine:?}");
+            assert_eq!(h.handle.snapshot().review, None, "{case}: pasted");
+            h.tick(&rig, RESTORE_DELAY_MS - 1);
+            assert_eq!(put_backs(&rig), 0, "{case}: not before the delay");
+            assert_eq!(rig.outlet.board.held(), Some((text("w1."), true)), "{case}");
+            h.tick(&rig, 1);
+            want.push(Out::PutBack(mine.clone()));
+            assert_eq!(rig.outlet.calls(), want, "{case}");
+            assert_eq!(
+                rig.outlet.board.held(),
+                mine.map(|mine| (mine, true)),
+                "{case}: the text is gone"
+            );
+            assert!(
+                rig.glances.notices().is_empty(),
+                "{case}: a paste says nothing"
+            );
+            h.handle.shutdown();
+        }
+    }
 }
 
 #[test]
@@ -269,7 +309,112 @@ fn a_paste_from_review_that_fails_puts_nothing_back() {
             calls[0], copy,
             "{case}: a plain copy when no paste can follow"
         );
-        assert_eq!(*lock(&rig.outlet.board), Some(text("w1.")), "{case}");
+        assert_eq!(
+            rig.outlet.board.held(),
+            Some((text("w1."), false)),
+            "{case}: a plain copy"
+        );
         h.handle.shutdown();
     }
+}
+
+#[test]
+fn a_paste_over_an_empty_or_unreadable_clipboard_clears_it_at_the_delay() {
+    let reads = [
+        ("empty", PasteboardRead::Empty),
+        ("concealed", PasteboardRead::Concealed),
+        ("transient", PasteboardRead::Transient),
+    ];
+    for (case, read) in reads {
+        let (rig, h) = started_over(
+            &format!("put-back-clear-{case}"),
+            with(AfterStop::Paste),
+            read,
+        );
+        delivered(&rig, &h, 1);
+        h.tick(&rig, PASTE_DELAY_MS);
+        h.tick(&rig, RESTORE_DELAY_MS - 1);
+        assert_eq!(put_backs(&rig), 0, "{case}: not before the delay");
+        assert_eq!(rig.outlet.board.held(), Some((text("w1."), true)), "{case}");
+        h.tick(&rig, 1);
+        assert_eq!(
+            rig.outlet.calls(),
+            [
+                Out::CopyKeeping("w1.".into()),
+                Out::Paste,
+                Out::PutBack(None)
+            ],
+            "{case}"
+        );
+        assert_eq!(rig.outlet.board.held(), None, "{case}");
+        assert_eq!(
+            rig.outlet.board.read().unwrap(),
+            PasteboardRead::Empty,
+            "{case}: cleared"
+        );
+        h.handle.shutdown();
+    }
+}
+
+#[test]
+fn a_copy_by_the_user_during_the_delay_is_left_alone() {
+    for mine in [Some(text("Mine.")), None] {
+        let read = mine.clone().map_or(PasteboardRead::Empty, copied);
+        let name = format!("put-back-user-{}", mine.is_some());
+        let (rig, h) = started_over(&name, with(AfterStop::Paste), read);
+        delivered(&rig, &h, 1);
+        h.tick(&rig, PASTE_DELAY_MS);
+        h.tick(&rig, RESTORE_DELAY_MS / 2);
+        let user = copied(text("Copied by the user."));
+        rig.outlet.board.copy_elsewhere(user.clone());
+        let count = rig.outlet.board.change_count();
+        h.tick(&rig, RESTORE_DELAY_MS);
+        assert_eq!(put_backs(&rig), 1, "{mine:?}: asked");
+        assert_eq!(
+            rig.outlet.board.read().unwrap(),
+            user,
+            "{mine:?}: untouched"
+        );
+        assert_eq!(
+            rig.outlet.board.change_count(),
+            count,
+            "{mine:?}: nothing written"
+        );
+        h.handle.shutdown();
+    }
+}
+
+#[test]
+fn a_paste_from_the_list_leaves_nothing_on_the_clipboard() {
+    let (rig, h) = started_over(
+        "put-back-list",
+        with(AfterStop::Paste),
+        PasteboardRead::Empty,
+    );
+    let id = delivered(&rig, &h, 1);
+    h.tick(&rig, PASTE_DELAY_MS);
+    h.tick(&rig, RESTORE_DELAY_MS);
+    assert_eq!(rig.outlet.board.held(), None, "the automatic paste");
+    let before = rig.outlet.calls().len();
+    h.handle.paste(&id).unwrap();
+    h.tick(&rig, PASTE_DELAY_MS);
+    h.tick(&rig, RESTORE_DELAY_MS - 1);
+    assert_eq!(rig.outlet.board.held(), Some((text("w1."), true)));
+    h.tick(&rig, 1);
+    assert_eq!(
+        rig.outlet.calls()[before..],
+        [
+            Out::CopyKeeping("w1.".into()),
+            Out::Paste,
+            Out::PutBack(None)
+        ]
+    );
+    assert_eq!(rig.outlet.board.held(), None);
+    h.handle.copy(&id).unwrap();
+    assert_eq!(
+        rig.outlet.board.held(),
+        Some((text("w1."), false)),
+        "the Copy button leaves a plain copy"
+    );
+    h.handle.shutdown();
 }

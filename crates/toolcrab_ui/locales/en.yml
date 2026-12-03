@@ -583,7 +583,7 @@ settings:
     review_hotkey_paste: "Paste"
     review_hotkey_paste_and_send: "Paste and send"
     review_hotkey_new_dictation: "Start a new dictation"
-    copy_description: "A finished dictation puts its text on the clipboard."
+    copy_description: "A finished dictation goes to the clipboard. When it is pasted automatically, the clipboard gets back what it held before."
     auto_paste_description: "Also pastes it, if the app that was in front when the dictation started still is."
     panel_place_description: "Where the recording panel opens. Where the app does not say where its text caret is, it opens at the bottom centre."
     live_draft_description: "Shows a draft of your words as you speak. Turned off by itself on slow hardware."

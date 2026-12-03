@@ -399,7 +399,11 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     assert_eq!(rig.outlet.calls().len(), 2);
     sync(&rig, 1);
     sync(&rig, SEND_DELAY_MS * 4);
-    assert_eq!(rig.outlet.calls()[2..], [Out::Enter], "once");
+    assert_eq!(
+        rig.outlet.calls()[2..],
+        [Out::Enter, Out::PutBack(None)],
+        "once, then the empty clipboard comes back"
+    );
 
     // The app changed: copied only, no Enter.
     let switched = handle.start_recording().unwrap();
@@ -413,7 +417,7 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     handle.stop().unwrap();
     wait_state(&handle, &switched, State::Done);
     sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
-    assert_eq!(rig.outlet.calls()[3..], [Out::Copy("w2.".into())]);
+    assert_eq!(rig.outlet.calls()[4..], [Out::Copy("w2.".into())]);
 
     // Pasting not allowed: no paste, no Enter.
     *lock(&rig.outlet.frontmost) = Some(term());
@@ -421,14 +425,14 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     let denied = rig.dictate(&handle, &one(3));
     wait_state(&handle, &denied, State::Done);
     sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
-    assert_eq!(rig.outlet.calls()[4..], [Out::Copy("w3.".into())]);
+    assert_eq!(rig.outlet.calls()[5..], [Out::Copy("w3.".into())]);
 
     // A manual paste of a dictation never sends.
     *lock(&rig.outlet.can_paste) = true;
     handle.paste(&id).unwrap();
     sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
     assert_eq!(
-        rig.outlet.calls()[5..],
+        rig.outlet.calls()[6..],
         [Out::CopyKeeping("w1.".into()), Out::Paste]
     );
     handle.shutdown();

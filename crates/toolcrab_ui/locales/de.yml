@@ -574,7 +574,7 @@ settings:
     review_hotkey_paste: "Einfügen"
     review_hotkey_paste_and_send: "Einfügen und senden"
     review_hotkey_new_dictation: "Neues Diktat beginnen"
-    copy_description: "Ein fertiges Diktat legt seinen Text in die Zwischenablage."
+    copy_description: "Ein fertiges Diktat kommt in die Zwischenablage. Wird es automatisch eingesetzt, erhält die Zwischenablage danach wieder ihren vorherigen Inhalt."
     auto_paste_description: "Fügt ihn auch ein, wenn die App, die beim Start des Diktats vorne war, es noch ist."
     panel_place_description: "Wo das Aufnahme-Panel erscheint. Wenn die App nicht verrät, wo ihr Textcursor steht, erscheint es unten in der Mitte."
     live_draft_description: "Zeigt einen Entwurf deiner Worte, während du sprichst. Auf langsamer Hardware schaltet er sich von selbst ab."

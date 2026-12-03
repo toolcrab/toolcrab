@@ -44,6 +44,11 @@ impl Pasteboard for MacPasteboard {
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
         autoreleasepool(|_| write_general(content, rich, concealed))
     }
+
+    fn clear(&self) -> Result<()> {
+        autoreleasepool(|_| NSPasteboard::generalPasteboard().clearContents());
+        Ok(())
+    }
 }
 
 fn write_general(content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {

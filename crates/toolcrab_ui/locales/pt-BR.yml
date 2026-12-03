@@ -581,7 +581,7 @@ settings:
     review_hotkey_paste: "Colar"
     review_hotkey_paste_and_send: "Colar e enviar"
     review_hotkey_new_dictation: "Começar um novo ditado"
-    copy_description: "Um ditado terminado coloca o texto na Área de Transferência."
+    copy_description: "Um ditado terminado vai para a Área de Transferência. Quando é colado automaticamente, a Área de Transferência volta ao que tinha antes."
     auto_paste_description: "Também cola o texto, se o app em primeiro plano no início do ditado ainda estiver."
     panel_place_description: "Onde o painel de gravação abre. Se o app não informar onde está o cursor de texto, ele abre embaixo, no centro."
     live_draft_description: "Mostra um rascunho das suas palavras enquanto você fala. Desliga sozinho em hardware lento."

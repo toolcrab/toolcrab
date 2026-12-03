@@ -420,6 +420,12 @@ pub trait Pasteboard: Send {
     /// `org.nspasteboard.ConcealedType` marker, so other clipboard managers skip the content.
     /// Bumps the change count like any copy: by exactly one on macOS and X11.
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()>;
+
+    /// Empties the pasteboard, so it reads as `PasteboardRead::Empty` and nothing pastes. Bumps
+    /// the change count like a write. Fails where unsupported (the default).
+    fn clear(&self) -> Result<()> {
+        anyhow::bail!("this pasteboard cannot be cleared")
+    }
 }
 
 /// The system's general pasteboard.

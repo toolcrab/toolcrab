@@ -1720,9 +1720,9 @@ struct Controller {
     paste_send: bool,
     /// When that Enter is due.
     send_at: Option<u64>,
-    /// What the pasteboard held before the copy of the paste under way or just done.
+    /// The copy of the paste under way or just done, with what the pasteboard held before.
     kept: Option<Kept>,
-    /// When `kept` goes back on the pasteboard, once pasted.
+    /// When `kept` goes back on the pasteboard (or it is cleared), once pasted.
     put_back_at: Option<u64>,
     /// `Snapshot::review`.
     review: Option<Review>,
@@ -2910,32 +2910,38 @@ impl Controller {
         Ok(text)
     }
 
-    /// Puts `text` on the pasteboard. `for_paste`: the paste keys follow, so what the
-    /// pasteboard held is kept to go back once pasted (`pasted`), or dropped (`not_pasted`).
+    /// Puts `text` on the pasteboard. `for_paste`: the paste keys follow, so the text goes
+    /// concealed and what the pasteboard held is kept to go back once pasted (`pasted`); not
+    /// pasted after all, the text stays as a plain copy (`not_pasted`).
     fn put_text(&mut self, text: &str, for_paste: bool) -> anyhow::Result<()> {
         if !for_paste {
             self.outlet.copy(text)?;
             self.not_pasted();
             return Ok(());
         }
-        let kept = self.outlet.copy_keeping(text)?;
+        let newer = self.outlet.copy_keeping(text)?;
         self.put_back_at = None;
-        self.kept = match (self.kept.take(), kept) {
-            (Some(earlier), Some(newer)) => Some(earlier.carried_over(newer)),
-            (_, newer) => newer,
-        };
+        self.kept = Some(match self.kept.take() {
+            Some(earlier) => earlier.carried_over(newer),
+            None => newer,
+        });
         Ok(())
     }
 
-    /// The paste keys went out at `now`: the kept content goes back `RESTORE_DELAY_MS` later.
+    /// The paste keys went out at `now`: `RESTORE_DELAY_MS` later the kept content goes back,
+    /// or the pasteboard is cleared, so the text never stays.
     fn pasted(&mut self, now: u64) {
         self.put_back_at = self.kept.as_ref().map(|_| now + RESTORE_DELAY_MS);
     }
 
-    /// No paste follows the copy: its text stays on the pasteboard.
+    /// No paste follows the copy: its text stays on the pasteboard as a plain copy.
     fn not_pasted(&mut self) {
-        self.kept = None;
         self.put_back_at = None;
+        if let Some(kept) = self.kept.take()
+            && let Err(error) = self.outlet.unconceal(&kept)
+        {
+            log::warn!("the copy that was not pasted stays concealed: {error:#}");
+        }
     }
 
     fn play(&mut self, id: &str, from_ms: Option<u64>) -> Result<Playing, Error> {

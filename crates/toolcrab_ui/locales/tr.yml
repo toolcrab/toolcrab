@@ -574,7 +574,7 @@ settings:
     review_hotkey_paste: "Yapıştır"
     review_hotkey_paste_and_send: "Yapıştır ve gönder"
     review_hotkey_new_dictation: "Yeni dikte başlat"
-    copy_description: "Biten bir dikte metnini panoya koyar."
+    copy_description: "Biten bir dikte panoya gider. Otomatik olarak yapıştırıldığında pano önceki içeriğine döner."
     auto_paste_description: "Dikte başladığında öndeki uygulama hâlâ öndeyse metni yapıştırır da."
     panel_place_description: "Kayıt panelinin açıldığı yer. Uygulama metin imlecinin yerini bildirmezse panel altta ortada açılır."
     live_draft_description: "Konuşurken sözlerinizin bir taslağını gösterir. Yavaş donanımda kendiliğinden kapanır."

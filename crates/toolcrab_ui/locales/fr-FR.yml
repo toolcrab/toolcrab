@@ -581,7 +581,7 @@ settings:
     review_hotkey_paste: "Coller"
     review_hotkey_paste_and_send: "Coller et envoyer"
     review_hotkey_new_dictation: "Commencer une nouvelle dictée"
-    copy_description: "Une dictée terminée met son texte dans le presse-papiers."
+    copy_description: "Une dictée terminée va dans le presse-papiers. Quand elle est collée automatiquement, le presse-papiers retrouve ce qu’il contenait avant."
     auto_paste_description: "La colle aussi si l’app au premier plan au début de la dictée l’est toujours."
     panel_place_description: "Où s’ouvre le panneau d’enregistrement. Si l’app n’indique pas où se trouve son curseur de texte, il s’ouvre en bas au centre."
     live_draft_description: "Affiche une ébauche de vos mots pendant que vous parlez. Se désactive tout seul sur un matériel lent."

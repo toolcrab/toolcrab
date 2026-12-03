@@ -581,7 +581,7 @@ settings:
     review_hotkey_paste: "Incolla"
     review_hotkey_paste_and_send: "Incolla e invia"
     review_hotkey_new_dictation: "Avvia una nuova dettatura"
-    copy_description: "Una dettatura finita mette il suo testo negli appunti."
+    copy_description: "Una dettatura finita va negli appunti. Quando viene incollata automaticamente, gli appunti tornano a ciò che contenevano prima."
     auto_paste_description: "Lo incolla anche se l’app in primo piano all’inizio della dettatura lo è ancora."
     panel_place_description: "Dove si apre il pannello di registrazione. Se l’app non indica dove si trova il suo cursore di testo, si apre in basso al centro."
     live_draft_description: "Mostra una bozza delle tue parole mentre parli. Si disattiva da solo su hardware lento."

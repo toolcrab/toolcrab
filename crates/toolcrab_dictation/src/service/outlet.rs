@@ -25,11 +25,16 @@ pub trait Outlet: Send {
     }
     /// Puts `text` on the pasteboard as plain text.
     fn copy(&self, text: &str) -> Result<()>;
-    /// `copy` before a paste: also returns what the pasteboard held before, to `put_back` once
-    /// pasted; `None` when nothing could be kept (empty, concealed, transient, unreadable).
-    fn copy_keeping(&self, text: &str) -> Result<Option<Kept>>;
-    /// Writes `kept` back, marked concealed, unless the pasteboard changed since its copy.
+    /// `copy` before a paste, marked concealed so no clipboard history records it; also keeps
+    /// what the pasteboard held before, to `put_back` once pasted.
+    fn copy_keeping(&self, text: &str) -> Result<Kept>;
+    /// Unless the pasteboard changed since the copy of `kept`: writes what it held before back,
+    /// marked concealed, or clears it when nothing could be kept (empty, concealed, transient,
+    /// unreadable).
     fn put_back(&self, kept: Kept) -> Result<()>;
+    /// No paste follows the copy of `kept`: writes its text again as a plain copy, unless the
+    /// pasteboard changed since.
+    fn unconceal(&self, kept: &Kept) -> Result<()>;
     /// Sends the paste keys to the app in front.
     fn paste(&self) -> Result<()>;
     /// This session brings another app to the front (`activate`).
@@ -53,11 +58,13 @@ pub trait Outlet: Send {
     }
 }
 
-/// What the pasteboard held before a copy for a paste.
+/// A copy for a paste: its text and what the pasteboard held before.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kept {
-    content: PasteboardContent,
-    rich: RichText,
+    /// What the pasteboard held before; `None` when nothing could be kept.
+    earlier: Option<(PasteboardContent, RichText)>,
+    /// The text copied.
+    text: String,
     /// `Pasteboard::change_count` right before that copy.
     found: i64,
     /// `Pasteboard::change_count` right after that copy.
@@ -73,9 +80,8 @@ impl Kept {
             return newer;
         }
         Kept {
-            found: newer.found,
-            count: newer.count,
-            ..self
+            earlier: self.earlier,
+            ..newer
         }
     }
 }
@@ -89,7 +95,7 @@ struct Keeper {
 }
 
 impl Keeper {
-    fn copy_keeping(&mut self, pasteboard: &dyn Pasteboard, text: &str) -> Result<Option<Kept>> {
+    fn copy_keeping(&mut self, pasteboard: &dyn Pasteboard, text: &str) -> Result<Kept> {
         let found = pasteboard.change_count();
         let ours = self
             .last_put_back
@@ -107,36 +113,45 @@ impl Keeper {
                 }
             }
         };
-        write_text(pasteboard, text)?;
+        write_text(pasteboard, text, true)?;
         let earlier = match self.last_put_back.take() {
-            Some(put) if ours => Some((put.content, put.rich)),
+            Some(put) if ours => put.earlier,
             _ => read,
         };
-        let count = pasteboard.change_count();
-        Ok(earlier.map(|(content, rich)| Kept {
-            content,
-            rich,
+        Ok(Kept {
+            earlier,
+            text: text.to_string(),
             found,
-            count,
-        }))
+            count: pasteboard.change_count(),
+        })
     }
 
     fn put_back(&mut self, pasteboard: &dyn Pasteboard, kept: Kept) -> Result<()> {
         if pasteboard.change_count() != kept.count {
             return Ok(());
         }
-        pasteboard.write(&kept.content, &kept.rich, true)?;
+        match &kept.earlier {
+            Some((content, rich)) => pasteboard.write(content, rich, true)?,
+            None => pasteboard.clear()?,
+        }
         self.last_put_back = Some(Kept {
             count: pasteboard.change_count(),
             ..kept
         });
         Ok(())
     }
+
+    fn unconceal(&self, pasteboard: &dyn Pasteboard, kept: &Kept) -> Result<()> {
+        if pasteboard.change_count() != kept.count {
+            return Ok(());
+        }
+        write_text(pasteboard, &kept.text, false)
+    }
 }
 
-fn write_text(pasteboard: &dyn Pasteboard, text: &str) -> Result<()> {
+fn write_text(pasteboard: &dyn Pasteboard, text: &str, concealed: bool) -> Result<()> {
     let content = PasteboardContent::Text(text.to_string());
-    pasteboard.write(&content, &RichText::default(), false)
+    pasteboard.write(&content, &RichText::default(), concealed)
 }
 
 /// The real system, through `toolcrab_platform`.
@@ -178,15 +193,19 @@ impl Outlet for SystemOutlet {
     }
 
     fn copy(&self, text: &str) -> Result<()> {
-        write_text(self.pasteboard.as_ref(), text)
+        write_text(self.pasteboard.as_ref(), text, false)
     }
 
-    fn copy_keeping(&self, text: &str) -> Result<Option<Kept>> {
+    fn copy_keeping(&self, text: &str) -> Result<Kept> {
         self.keeper().copy_keeping(self.pasteboard.as_ref(), text)
     }
 
     fn put_back(&self, kept: Kept) -> Result<()> {
         self.keeper().put_back(self.pasteboard.as_ref(), kept)
+    }
+
+    fn unconceal(&self, kept: &Kept) -> Result<()> {
+        self.keeper().unconceal(self.pasteboard.as_ref(), kept)
     }
 
     fn paste(&self) -> Result<()> {
@@ -213,30 +232,116 @@ impl Outlet for SystemOutlet {
 }
 
 #[cfg(test)]
-pub(crate) use fake::{Call, FakeOutlet};
+pub(crate) use fake::{Board, Call, FakeOutlet};
 
 #[cfg(test)]
 mod fake {
     use std::sync::{Arc, Mutex};
 
     use anyhow::{Result, bail};
-    use toolcrab_platform::{AppId, PasteboardContent, RichText};
+    use toolcrab_platform::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
-    use super::{Kept, Outlet};
+    use super::{Keeper, Kept, Outlet, write_text};
 
     /// What the service asked of a `FakeOutlet`.
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) enum Call {
         Copy(String),
         CopyKeeping(String),
-        PutBack(PasteboardContent),
+        /// What goes back; `None`: the pasteboard is cleared.
+        PutBack(Option<PasteboardContent>),
         Paste,
         Activate(AppId),
         Enter,
     }
 
-    /// An outlet whose facts the test sets and which records copies and pastes; clones share
-    /// them.
+    /// A pasteboard in memory: a write bumps the count and reads back as written (concealed
+    /// as `Concealed`); `copy_elsewhere` is another app's copy.
+    #[derive(Default)]
+    pub(crate) struct Board {
+        count: Mutex<i64>,
+        pub(crate) now: Mutex<Option<Result<PasteboardRead, String>>>,
+        /// Toolcrab's last write, whether concealed; `None` after a clear or another copy.
+        held: Mutex<Option<(PasteboardContent, bool)>>,
+        writes: Mutex<Vec<(PasteboardContent, RichText, bool)>>,
+        pub(crate) failing: Mutex<bool>,
+    }
+
+    impl Board {
+        pub(crate) fn holding(read: PasteboardRead) -> Self {
+            let board = Self::default();
+            *board.now.lock().unwrap() = Some(Ok(read));
+            board
+        }
+
+        pub(crate) fn copy_elsewhere(&self, read: PasteboardRead) {
+            *self.count.lock().unwrap() += 1;
+            *self.now.lock().unwrap() = Some(Ok(read));
+            *self.held.lock().unwrap() = None;
+        }
+
+        pub(crate) fn writes(&self) -> Vec<(PasteboardContent, RichText, bool)> {
+            self.writes.lock().unwrap().clone()
+        }
+
+        /// What Toolcrab wrote last and whether concealed; `None` when it reads otherwise.
+        pub(crate) fn held(&self) -> Option<(PasteboardContent, bool)> {
+            self.held.lock().unwrap().clone()
+        }
+    }
+
+    impl Pasteboard for Board {
+        fn change_count(&self) -> i64 {
+            *self.count.lock().unwrap()
+        }
+
+        fn read(&self) -> Result<PasteboardRead> {
+            match self.now.lock().unwrap().clone() {
+                Some(Ok(read)) => Ok(read),
+                Some(Err(error)) => bail!(error),
+                None => Ok(PasteboardRead::Empty),
+            }
+        }
+
+        fn write(
+            &self,
+            content: &PasteboardContent,
+            rich: &RichText,
+            concealed: bool,
+        ) -> Result<()> {
+            if *self.failing.lock().unwrap() {
+                bail!("the board fails");
+            }
+            *self.count.lock().unwrap() += 1;
+            let read = if concealed {
+                PasteboardRead::Concealed
+            } else {
+                PasteboardRead::Content {
+                    content: content.clone(),
+                    source_app: Some(AppId::bundle("com.example.Source")),
+                    rich: rich.clone(),
+                }
+            };
+            *self.now.lock().unwrap() = Some(Ok(read));
+            *self.held.lock().unwrap() = Some((content.clone(), concealed));
+            let write = (content.clone(), rich.clone(), concealed);
+            self.writes.lock().unwrap().push(write);
+            Ok(())
+        }
+
+        fn clear(&self) -> Result<()> {
+            if *self.failing.lock().unwrap() {
+                bail!("the board fails");
+            }
+            *self.count.lock().unwrap() += 1;
+            *self.now.lock().unwrap() = None;
+            *self.held.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    /// An outlet whose facts the test sets and which records copies and pastes, over the real
+    /// `Keeper` and an in-memory `Board`; clones share them.
     #[derive(Clone, Default)]
     pub(crate) struct FakeOutlet {
         pub frontmost: Arc<Mutex<Option<AppId>>>,
@@ -251,8 +356,8 @@ mod fake {
         /// An activation is taken but the app stays in the back while set; else it comes to
         /// the front at once and Toolcrab is no longer active.
         pub stuck: Arc<Mutex<bool>>,
-        /// What the pasteboard holds: `None` keeps nothing. Copies and put-backs replace it.
-        pub board: Arc<Mutex<Option<PasteboardContent>>>,
+        pub board: Arc<Board>,
+        keeper: Arc<Mutex<Keeper>>,
         pub calls: Arc<Mutex<Vec<Call>>>,
     }
 
@@ -285,26 +390,25 @@ mod fake {
 
         fn copy(&self, text: &str) -> Result<()> {
             self.call(Call::Copy(text.to_string()))?;
-            *self.board.lock().unwrap() = Some(PasteboardContent::Text(text.to_string()));
-            Ok(())
+            write_text(self.board.as_ref(), text, false)
         }
 
-        fn copy_keeping(&self, text: &str) -> Result<Option<Kept>> {
+        fn copy_keeping(&self, text: &str) -> Result<Kept> {
             self.call(Call::CopyKeeping(text.to_string()))?;
-            let text = PasteboardContent::Text(text.to_string());
-            let earlier = self.board.lock().unwrap().replace(text);
-            Ok(earlier.map(|content| Kept {
-                content,
-                rich: RichText::default(),
-                found: 0,
-                count: 0,
-            }))
+            let mut keeper = self.keeper.lock().unwrap();
+            keeper.copy_keeping(self.board.as_ref(), text)
         }
 
         fn put_back(&self, kept: Kept) -> Result<()> {
-            self.call(Call::PutBack(kept.content.clone()))?;
-            *self.board.lock().unwrap() = Some(kept.content);
-            Ok(())
+            let back = kept.earlier.as_ref().map(|(content, _)| content.clone());
+            self.call(Call::PutBack(back))?;
+            let mut keeper = self.keeper.lock().unwrap();
+            keeper.put_back(self.board.as_ref(), kept)
+        }
+
+        fn unconceal(&self, kept: &Kept) -> Result<()> {
+            let keeper = self.keeper.lock().unwrap();
+            keeper.unconceal(self.board.as_ref(), kept)
         }
 
         fn paste(&self) -> Result<()> {
@@ -341,8 +445,6 @@ mod fake {
 mod tests {
     use std::path::PathBuf;
 
-    use anyhow::bail;
-
     use super::*;
     use crate::service::deliver::{Delivery, decide};
     use crate::service::dictation::State;
@@ -371,68 +473,6 @@ mod tests {
         assert_eq!(fake.calls().len(), 2, "failed calls are not recorded");
     }
 
-    /// A pasteboard in memory: a write bumps the count and reads back as written (concealed
-    /// as `Concealed`); `copy_elsewhere` is another app's copy.
-    #[derive(Default)]
-    struct Board {
-        count: Mutex<i64>,
-        now: Mutex<Option<Result<PasteboardRead, String>>>,
-        writes: Mutex<Vec<(PasteboardContent, RichText, bool)>>,
-        failing: Mutex<bool>,
-    }
-
-    impl Board {
-        fn holding(read: PasteboardRead) -> Self {
-            let board = Self::default();
-            *board.now.lock().unwrap() = Some(Ok(read));
-            board
-        }
-
-        fn copy_elsewhere(&self, read: PasteboardRead) {
-            *self.count.lock().unwrap() += 1;
-            *self.now.lock().unwrap() = Some(Ok(read));
-        }
-
-        fn writes(&self) -> Vec<(PasteboardContent, RichText, bool)> {
-            self.writes.lock().unwrap().clone()
-        }
-    }
-
-    impl Pasteboard for Board {
-        fn change_count(&self) -> i64 {
-            *self.count.lock().unwrap()
-        }
-
-        fn read(&self) -> Result<PasteboardRead> {
-            match self.now.lock().unwrap().clone() {
-                Some(Ok(read)) => Ok(read),
-                Some(Err(error)) => bail!(error),
-                None => Ok(PasteboardRead::Empty),
-            }
-        }
-
-        fn write(
-            &self,
-            content: &PasteboardContent,
-            rich: &RichText,
-            concealed: bool,
-        ) -> Result<()> {
-            if *self.failing.lock().unwrap() {
-                bail!("the board fails");
-            }
-            *self.count.lock().unwrap() += 1;
-            let read = if concealed {
-                PasteboardRead::Concealed
-            } else {
-                held(content.clone(), rich.clone())
-            };
-            *self.now.lock().unwrap() = Some(Ok(read));
-            let write = (content.clone(), rich.clone(), concealed);
-            self.writes.lock().unwrap().push(write);
-            Ok(())
-        }
-    }
-
     fn held(content: PasteboardContent, rich: RichText) -> PasteboardRead {
         PasteboardRead::Content {
             content,
@@ -449,6 +489,10 @@ mod tests {
         (text(s), RichText::default(), false)
     }
 
+    fn concealed(s: &str) -> (PasteboardContent, RichText, bool) {
+        (text(s), RichText::default(), true)
+    }
+
     fn rich() -> RichText {
         RichText {
             rtf: Some(b"{\\rtf1 Hi}".to_vec()),
@@ -456,8 +500,22 @@ mod tests {
         }
     }
 
+    fn kept(
+        earlier: Option<(PasteboardContent, RichText)>,
+        text: &str,
+        found: i64,
+        count: i64,
+    ) -> Kept {
+        Kept {
+            earlier,
+            text: text.into(),
+            found,
+            count,
+        }
+    }
+
     #[test]
-    fn a_copy_for_a_paste_keeps_text_with_its_formatting_an_image_or_files() {
+    fn a_copy_for_a_paste_is_concealed_and_keeps_text_with_its_formatting_an_image_or_files() {
         let files = PasteboardContent::Files(vec![PathBuf::from("/tmp/a.txt"), "/tmp/b".into()]);
         let cases = [
             (text("Hi"), rich()),
@@ -470,23 +528,18 @@ mod tests {
         ];
         for (content, rich) in cases {
             let board = Board::holding(held(content.clone(), rich.clone()));
-            let kept = Keeper::default().copy_keeping(&board, "Dictated.").unwrap();
+            let got = Keeper::default().copy_keeping(&board, "Dictated.").unwrap();
             assert_eq!(
-                kept,
-                Some(Kept {
-                    content: content.clone(),
-                    rich,
-                    found: 0,
-                    count: 1,
-                }),
+                got,
+                kept(Some((content.clone(), rich)), "Dictated.", 0, 1),
                 "{content:?}: the count after the copy"
             );
-            assert_eq!(board.writes(), [plain("Dictated.")]);
+            assert_eq!(board.writes(), [concealed("Dictated.")]);
         }
     }
 
     #[test]
-    fn nothing_is_kept_from_an_empty_concealed_transient_or_unreadable_pasteboard() {
+    fn after_an_empty_concealed_transient_or_unreadable_pasteboard_the_put_back_clears_it() {
         let reads = [
             Ok(PasteboardRead::Empty),
             Ok(PasteboardRead::Concealed),
@@ -496,13 +549,14 @@ mod tests {
         for read in reads {
             let board = Board::default();
             *board.now.lock().unwrap() = Some(read.clone());
-            let kept = Keeper::default().copy_keeping(&board, "Dictated.").unwrap();
-            assert_eq!(kept, None, "{read:?}");
-            assert_eq!(
-                board.writes(),
-                [plain("Dictated.")],
-                "{read:?}: copied still"
-            );
+            let mut keeper = Keeper::default();
+            let got = keeper.copy_keeping(&board, "Dictated.").unwrap();
+            assert_eq!(got, kept(None, "Dictated.", 0, 1), "{read:?}");
+            assert_eq!(board.writes(), [concealed("Dictated.")], "{read:?}");
+            keeper.put_back(&board, got).unwrap();
+            assert_eq!(board.read().unwrap(), PasteboardRead::Empty, "{read:?}");
+            assert_eq!(board.held(), None, "{read:?}: the text is gone");
+            assert_eq!(board.change_count(), 2, "{read:?}");
         }
     }
 
@@ -515,22 +569,54 @@ mod tests {
     }
 
     #[test]
-    fn the_put_back_writes_concealed_only_while_nothing_was_copied_since() {
+    fn the_put_back_writes_or_clears_only_while_nothing_was_copied_since() {
+        for earlier in [Some(held(text("Mine"), rich())), None] {
+            for moved in [false, true] {
+                let board = Board::default();
+                *board.now.lock().unwrap() = earlier.clone().map(Ok);
+                let mut keeper = Keeper::default();
+                let got = keeper.copy_keeping(&board, "Dictated.").unwrap();
+                if moved {
+                    board.copy_elsewhere(held(text("Newer"), RichText::default()));
+                }
+                keeper.put_back(&board, got).unwrap();
+                let case = format!("earlier {}, moved {moved}", earlier.is_some());
+                let want = match (moved, earlier.is_some()) {
+                    (false, true) => vec![concealed("Dictated."), (text("Mine"), rich(), true)],
+                    _ => vec![concealed("Dictated.")],
+                };
+                assert_eq!(board.writes(), want, "{case}");
+                let read = board.read().unwrap();
+                if moved {
+                    assert_eq!(read, held(text("Newer"), RichText::default()), "{case}");
+                } else if earlier.is_none() {
+                    assert_eq!(read, PasteboardRead::Empty, "{case}: cleared");
+                }
+                assert_eq!(keeper.last_put_back.is_some(), !moved, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_not_pasted_is_written_again_plain_unless_the_user_copied_since() {
         for moved in [false, true] {
             let board = Board::holding(held(text("Mine"), rich()));
-            let mut keeper = Keeper::default();
-            let kept = keeper.copy_keeping(&board, "Dictated.").unwrap().unwrap();
+            let keeper = &mut Keeper::default();
+            let got = keeper.copy_keeping(&board, "Dictated.").unwrap();
             if moved {
                 board.copy_elsewhere(held(text("Newer"), RichText::default()));
             }
-            keeper.put_back(&board, kept).unwrap();
-            let want = if moved {
-                vec![plain("Dictated.")]
+            keeper.unconceal(&board, &got).unwrap();
+            if moved {
+                assert_eq!(board.writes(), [concealed("Dictated.")]);
+                assert_eq!(
+                    board.read().unwrap(),
+                    held(text("Newer"), RichText::default())
+                );
             } else {
-                vec![plain("Dictated."), (text("Mine"), rich(), true)]
-            };
-            assert_eq!(board.writes(), want, "moved: {moved}");
-            assert_eq!(keeper.last_put_back.is_some(), !moved);
+                assert_eq!(board.writes(), [concealed("Dictated."), plain("Dictated.")]);
+                assert_eq!(board.held(), Some((text("Dictated."), false)));
+            }
         }
     }
 
@@ -538,53 +624,37 @@ mod tests {
     fn the_next_copy_takes_the_content_put_back_while_the_pasteboard_is_unchanged() {
         let board = Board::holding(held(text("Mine"), rich()));
         let mut keeper = Keeper::default();
-        let kept = keeper.copy_keeping(&board, "One.").unwrap().unwrap();
-        keeper.put_back(&board, kept).unwrap();
+        let first = keeper.copy_keeping(&board, "One.").unwrap();
+        keeper.put_back(&board, first).unwrap();
         assert_eq!(board.read().unwrap(), PasteboardRead::Concealed);
         let again = keeper.copy_keeping(&board, "Two.").unwrap();
-        assert_eq!(
-            again,
-            Some(Kept {
-                content: text("Mine"),
-                rich: rich(),
-                found: 2,
-                count: 3,
-            })
-        );
-        keeper.put_back(&board, again.unwrap()).unwrap();
+        assert_eq!(again, kept(Some((text("Mine"), rich())), "Two.", 2, 3));
+        keeper.put_back(&board, again).unwrap();
 
         board.copy_elsewhere(held(text("Copied since."), RichText::default()));
-        let third = keeper.copy_keeping(&board, "Three.").unwrap().unwrap();
-        assert_eq!(third.content, text("Copied since."), "read, not remembered");
+        let third = keeper.copy_keeping(&board, "Three.").unwrap();
+        assert_eq!(
+            third.earlier.as_ref().map(|(content, _)| content),
+            Some(&text("Copied since.")),
+            "read, not remembered"
+        );
         keeper.put_back(&board, third).unwrap();
 
         board.copy_elsewhere(PasteboardRead::Concealed);
         let secret = keeper.copy_keeping(&board, "Four.").unwrap();
-        assert_eq!(secret, None, "another app's secret is not taken for ours");
+        assert_eq!(
+            secret.earlier, None,
+            "another app's secret is not taken for ours"
+        );
     }
 
     #[test]
-    fn a_carried_over_content_stays_and_takes_the_counts_of_the_later_copy() {
-        let first = Kept {
-            content: text("Mine"),
-            rich: rich(),
-            found: 3,
-            count: 4,
-        };
-        let later = |found| Kept {
-            content: text("One."),
-            rich: RichText::default(),
-            found,
-            count: 9,
-        };
+    fn a_carried_over_content_stays_and_takes_the_text_and_counts_of_the_later_copy() {
+        let first = kept(Some((text("Mine"), rich())), "One.", 3, 4);
+        let later = |found| kept(None, "Two.", found, 9);
         assert_eq!(
             first.clone().carried_over(later(4)),
-            Kept {
-                content: text("Mine"),
-                rich: rich(),
-                found: 4,
-                count: 9,
-            }
+            kept(Some((text("Mine"), rich())), "Two.", 4, 9)
         );
         for moved in [5, 8, 3] {
             assert_eq!(
@@ -600,15 +670,15 @@ mod tests {
         for copied in [false, true] {
             let board = Board::holding(held(text("Mine"), rich()));
             let mut keeper = Keeper::default();
-            let first = keeper.copy_keeping(&board, "One.").unwrap().unwrap();
+            let first = keeper.copy_keeping(&board, "One.").unwrap();
             if copied {
                 board.copy_elsewhere(held(text("Newer"), RichText::default()));
             }
-            let second = keeper.copy_keeping(&board, "Two.").unwrap().unwrap();
-            let kept = first.carried_over(second);
+            let second = keeper.copy_keeping(&board, "Two.").unwrap();
+            let got = first.carried_over(second);
             let want = if copied { text("Newer") } else { text("Mine") };
-            assert_eq!(kept.content, want, "copied: {copied}");
-            keeper.put_back(&board, kept).unwrap();
+            assert_eq!(got.earlier.as_ref().unwrap().0, want, "copied: {copied}");
+            keeper.put_back(&board, got).unwrap();
             assert_eq!(board.writes().last().unwrap().0, want, "copied: {copied}");
         }
     }
@@ -617,12 +687,15 @@ mod tests {
     fn a_failed_copy_still_remembers_the_content_put_back() {
         let board = Board::holding(held(text("Mine"), rich()));
         let mut keeper = Keeper::default();
-        let kept = keeper.copy_keeping(&board, "One.").unwrap().unwrap();
-        keeper.put_back(&board, kept).unwrap();
+        let first = keeper.copy_keeping(&board, "One.").unwrap();
+        keeper.put_back(&board, first).unwrap();
         *board.failing.lock().unwrap() = true;
         assert!(keeper.copy_keeping(&board, "Two.").is_err());
         *board.failing.lock().unwrap() = false;
         let again = keeper.copy_keeping(&board, "Three.").unwrap();
-        assert_eq!(again.map(|kept| kept.content), Some(text("Mine")));
+        assert_eq!(
+            again.earlier.map(|(content, _)| content),
+            Some(text("Mine"))
+        );
     }
 }
