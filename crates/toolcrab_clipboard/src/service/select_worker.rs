@@ -487,7 +487,7 @@ fn copy_by_menu(
 ) -> Result<()> {
     let alive = || !ends.stopped() && shared.live.load(Ordering::SeqCst);
     let store = shared.store()?;
-    let editability = select_copy::offered_editability(offer.focus, offer.focus_empty);
+    let editability = select_copy::offered_editability(offer.focus);
     let app = offer
         .app
         .as_ref()
@@ -679,7 +679,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
     use toolcrab_core::testing::TempDir;
-    use toolcrab_platform::{AppId, Editability, FakeSelection, Pid};
+    use toolcrab_platform::{AppId, CopyFocus, Editability, FakeSelection, Pid};
 
     const POLL: Duration = Duration::from_millis(5);
     /// Long enough for many watcher polls.
@@ -1607,20 +1607,18 @@ mod tests {
 
     const CHAT: &str = "ru.keepcoder.Telegram";
 
-    /// The chat app's Copy, offered with the focus on `focus`, which tells it holds no
-    /// selection (`focus_empty`).
-    fn offer(focus: Editability, focus_empty: bool) -> CopyOffer {
+    /// The chat app's Copy, offered with the focus on `focus`.
+    fn offer(focus: CopyFocus) -> CopyOffer {
         CopyOffer {
             app: Some(AppId::parse(CHAT)),
             pid: Pid(42),
             focus,
-            focus_empty,
         }
     }
 
     /// Focus in the chat's empty message field, the selection in its messages.
     fn in_messages() -> CopyOffer {
-        offer(Editability::Editable, true)
+        offer(CopyFocus::EmptyField)
     }
 
     fn plain_text(text: &str) -> PasteboardRead {
@@ -1702,12 +1700,8 @@ mod tests {
                 Some(text_from("from a vault", never)),
             ),
             ("unreadable", in_messages(), None),
-            (
-                "the focus may hold it",
-                offer(Editability::Editable, false),
-                None,
-            ),
-            ("unknown", offer(Editability::Unknown, false), None),
+            ("the focus may hold it", offer(CopyFocus::Field), None),
+            ("a window", offer(CopyFocus::Window), None),
             (
                 "Toolcrab",
                 CopyOffer {
@@ -1922,25 +1916,37 @@ mod tests {
             read_only: false,
             ..ON
         };
-        use Editability::*;
-        // (focus, focus empty, switches, copied)
+        use CopyFocus::{EmptyField, Field, Other, Window};
+        let none = CopyFocus::None;
+        // (focus, switches, app = Everywhere, copied)
         let cases = [
-            (Editable, true, ON, true),
-            (Editable, false, ON, false),
-            (Unknown, false, ON, false),
-            (Unknown, true, ON, false),
-            (ReadOnly, true, ON, false),
-            (Unknown, false, fields, true),
-            (Editable, false, fields, true),
-            (Editable, true, no_read_only, false),
+            (EmptyField, ON, false, true),
+            (Other, ON, false, true),
+            (none, ON, false, true),
+            (Field, ON, false, false),
+            (Field, fields, false, true),
+            (Field, ON, true, true),
+            (Window, ON, false, false),
+            (Window, fields, false, true),
+            (EmptyField, no_read_only, false, false),
+            (Other, no_read_only, false, false),
+            (none, no_read_only, false, false),
+            (Other, no_read_only, true, true),
         ];
-        for (index, (focus, empty, switches, copied)) in cases.into_iter().enumerate() {
+        for (index, (focus, switches, everywhere, copied)) in cases.into_iter().enumerate() {
             let rig = Rig::new(&format!("menu-place-{index}"), switches);
-            rig.offer(offer(focus, empty), Some(plain_text("chat words")));
+            if everywhere {
+                rig.shared
+                    .set_select_rules([(AppId::parse(CHAT), SelectAppRule::Everywhere)].into());
+            }
+            rig.offer(offer(focus), Some(plain_text("chat words")));
             rig.end_and_settle();
-            let name = format!("{focus:?} {empty} {switches:?}");
+            let name = format!("{focus:?} {switches:?} everywhere {everywhere}");
             assert_eq!(rig.source.fake.presses(), usize::from(copied), "{name}");
             assert_eq!(rig.shared.entries().len(), usize::from(copied), "{name}");
+            if copied {
+                assert_eq!(rig.pasteboard.current(), plain_text("chat words"), "{name}");
+            }
         }
     }
 }

@@ -1266,11 +1266,24 @@ pub struct CopyOffer {
     pub app: Option<AppId>,
     /// Its process: `press_copy` presses only while it is still in front.
     pub pid: Pid,
-    /// Whether the focused element can be edited; `Unknown` when there is none or it does not
-    /// tell.
-    pub focus: Editability,
-    /// The focused element tells that nothing is selected in it.
-    pub focus_empty: bool,
+    /// The app's focused element.
+    pub focus: CopyFocus,
+}
+
+/// The focused element of an app that offers its Copy (`CopyOffer::focus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyFocus {
+    /// The app tells no focused element of its own.
+    None,
+    /// An element that edits no text: a list, a group, a web page.
+    Other,
+    /// The window itself, which tells nothing of what in it holds the focus (an app that
+    /// draws its own content, as Zed does).
+    Window,
+    /// A text field that tells nothing is selected in it.
+    EmptyField,
+    /// A text field whose selection is not empty or cannot be read.
+    Field,
 }
 
 /// An active selection watch; dropping it stops it.

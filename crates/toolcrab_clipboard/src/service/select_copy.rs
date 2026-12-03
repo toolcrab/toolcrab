@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 pub use toolcrab_platform::Editability;
-use toolcrab_platform::{AppId, OsWords};
+use toolcrab_platform::{AppId, CopyFocus, OsWords};
 
 use super::apps::{self, AppRule, AppRules};
 use super::content::MAX_TEXT_CHARS;
@@ -179,13 +179,13 @@ pub fn may_press(
 }
 
 /// Where a selection Toolcrab cannot read is, from the focused element of the app that offers
-/// its Copy: an editable one that tells it has nothing selected holds the focus while the
-/// selection is elsewhere, in text that cannot be edited; anything else is not known.
-pub fn offered_editability(focus: Editability, focus_empty: bool) -> Editability {
-    if focus == Editability::Editable && focus_empty {
-        Editability::ReadOnly
-    } else {
-        Editability::Unknown
+/// its Copy: outside a text field, unless a text field holds the focus and may hold it (its
+/// selection is not empty or cannot be read) or the focus is a window that tells nothing of
+/// its content, which is not known.
+pub fn offered_editability(focus: CopyFocus) -> Editability {
+    match focus {
+        CopyFocus::None | CopyFocus::Other | CopyFocus::EmptyField => Editability::ReadOnly,
+        CopyFocus::Field | CopyFocus::Window => Editability::Unknown,
     }
 }
 
@@ -563,26 +563,23 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_not_read_is_read_only_only_when_the_focus_is_an_empty_field() {
+    fn a_selection_not_read_is_outside_a_text_field_unless_the_focused_field_may_hold_it() {
         use Editability::*;
-        assert_eq!(
-            offered_editability(Editable, true),
-            ReadOnly,
-            "focus in an empty input, selection in the chat"
-        );
-        assert_eq!(
-            offered_editability(Editable, false),
-            Unknown,
-            "the field may hold the selection"
-        );
-        for focus in [ReadOnly, Unknown] {
-            for empty in [true, false] {
-                assert_eq!(
-                    offered_editability(focus, empty),
-                    Unknown,
-                    "{focus:?} {empty}"
-                );
-            }
+        for (focus, want, why) in [
+            (
+                CopyFocus::EmptyField,
+                ReadOnly,
+                "focus in an empty input, selection in the chat",
+            ),
+            (CopyFocus::Other, ReadOnly, "focus on the message list"),
+            (CopyFocus::None, ReadOnly, "the app tells no focus"),
+            (
+                CopyFocus::Field,
+                Unknown,
+                "the field may hold the selection",
+            ),
+        ] {
+            assert_eq!(offered_editability(focus), want, "{why}");
         }
     }
 

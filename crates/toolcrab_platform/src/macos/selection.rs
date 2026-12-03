@@ -28,7 +28,7 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 use super::ax::{self, Owned};
 use super::primary_height;
 use crate::{
-    CopyOffer, Editability, GestureInput, Pid, Selected, SelectionEnd, SelectionGesture,
+    CopyFocus, CopyOffer, Editability, GestureInput, Pid, Selected, SelectionEnd, SelectionGesture,
     SelectionRead, SelectionSource, SelectionWatch, pump_gestures,
 };
 
@@ -382,14 +382,20 @@ impl MacSelection {
             log::debug!("copy on select: menu Copy not enabled in {app}");
             return None;
         }
-        let (focus, focus_empty) = focused
-            .filter(|focused| ax::pid(focused) == Some(pid))
-            .map_or((Editability::Unknown, false), focus_facts);
+        let focus = match focused.filter(|focused| ax::pid(focused) == Some(pid)) {
+            Some(focused) => {
+                let Some(focus) = focus_of(focused) else {
+                    log::debug!("copy on select: menu not offered, a password field in {app}");
+                    return None;
+                };
+                focus
+            }
+            None => CopyFocus::None,
+        };
         Some(CopyOffer {
             app: super::owning_app(Pid(pid as u32)).and_then(|app| app.app_id),
             pid: Pid(pid as u32),
             focus,
-            focus_empty,
         })
     }
 
@@ -509,25 +515,41 @@ fn is_copy_key(key: &str) -> bool {
     key.eq_ignore_ascii_case("c")
 }
 
-/// Whether the focused element can be edited, and whether it tells that nothing is selected
-/// in it (an empty selected range or selected text).
-fn focus_facts(focused: &Owned) -> (Editability, bool) {
+/// What the focused element of the app offering its Copy is; `None` for a password field,
+/// where Copy is never pressed.
+fn focus_of(focused: &Owned) -> Option<CopyFocus> {
     let role = ax::string_attribute(focused, ns_string!("AXRole"));
     let subrole = ax::string_attribute(focused, ns_string!("AXSubrole"));
-    let editability = editability(Traits {
+    let traits = Traits {
         role: role.as_deref(),
         subrole: subrole.as_deref(),
         value_settable: ax::settable(focused, ns_string!("AXValue")),
         editable_ancestor: ax::attribute(focused, ns_string!("AXEditableAncestor")).is_some(),
-    });
-    let empty = match ax::attribute(focused, ns_string!("AXSelectedTextRange"))
+    };
+    let empty = || match ax::attribute(focused, ns_string!("AXSelectedTextRange"))
         .and_then(|range| ax::range(&range))
     {
         Some((_, length)) => length == 0,
         None => ax::string_attribute(focused, ns_string!("AXSelectedText"))
             .is_some_and(|text| text.is_empty()),
     };
-    (editability, empty)
+    copy_focus(traits, empty)
+}
+
+/// `focus_of` on what the element tells: whether it tells nothing is selected in it (`empty`,
+/// an empty selected range or selected text) is asked of a text field only.
+fn copy_focus(traits: Traits, empty: impl FnOnce() -> bool) -> Option<CopyFocus> {
+    if is_secure(traits.subrole) {
+        None
+    } else if traits.role == Some("AXWindow") {
+        Some(CopyFocus::Window)
+    } else if editability(traits) != Editability::Editable {
+        Some(CopyFocus::Other)
+    } else if empty() {
+        Some(CopyFocus::EmptyField)
+    } else {
+        Some(CopyFocus::Field)
+    }
 }
 
 /// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
@@ -807,6 +829,63 @@ mod tests {
         assert_eq!(editability(traits("AXRow", None, None)), Unknown);
         assert_eq!(editability(Traits::default()), Unknown);
         assert_eq!(editability(traits("", None, Some(true))), Editable);
+    }
+
+    #[test]
+    fn the_focus_of_an_offered_copy_is_a_field_only_when_it_edits_text() {
+        let field = |empty| copy_focus(traits("AXTextArea", None, Some(true)), || empty);
+        assert_eq!(field(true), Some(CopyFocus::EmptyField));
+        assert_eq!(field(false), Some(CopyFocus::Field), "or unreadable");
+        let mut web_text = traits("AXStaticText", None, Some(false));
+        web_text.editable_ancestor = true;
+        assert_eq!(copy_focus(web_text, || false), Some(CopyFocus::Field));
+        assert_eq!(
+            copy_focus(traits("AXTextArea", None, None), || false),
+            Some(CopyFocus::Field),
+            "a terminal's text area"
+        );
+        assert_eq!(
+            copy_focus(traits("AXGroup", Some("AXUnknown"), Some(true)), || true),
+            Some(CopyFocus::EmptyField),
+            "a settable value edits text"
+        );
+        for other in [
+            traits("AXGroup", Some("iOSContentGroup"), Some(false)),
+            traits("AXGroup", None, None),
+            traits("AXWebArea", None, Some(false)),
+            traits("AXList", None, None),
+            Traits::default(),
+        ] {
+            assert_eq!(
+                copy_focus(other, || panic!("asked a non-field")),
+                Some(CopyFocus::Other),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_focused_window_is_told_apart() {
+        for window in [
+            traits("AXWindow", Some("AXStandardWindow"), None),
+            traits("AXWindow", None, Some(true)),
+        ] {
+            assert_eq!(
+                copy_focus(window, || true),
+                Some(CopyFocus::Window),
+                "{window:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_focused_password_field_offers_no_copy() {
+        for secure in [
+            traits("AXTextField", Some("AXSecureTextField"), Some(true)),
+            traits("AXGroup", Some("AXSecureTextField"), Some(false)),
+        ] {
+            assert_eq!(copy_focus(secure, || true), None, "{secure:?}");
+        }
     }
 
     #[test]
