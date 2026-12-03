@@ -979,6 +979,11 @@ popover:
     open_in_window: "Открыть в окне"
 
 attention:
+  action:
+    open: "Открыть"
+    open_homebrew: "Открыть Homebrew"
+    resume: "Продолжить"
+    dismiss: "Скрыть"
   microphone:
     missing: "Доступ к микрофону выключен (диктовка)"
   launch_at_login:

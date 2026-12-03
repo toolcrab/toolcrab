@@ -435,6 +435,86 @@ fn a_failure_with_a_notice_shows_once_and_a_failed_timed_check_stays_silent() {
     }
 }
 
+/// An item's action as (label key, command), whether it may be dismissed, and its version.
+type Row = (
+    Option<(&'static str, Option<&'static str>)>,
+    bool,
+    Option<String>,
+);
+
+/// The `Row` of the one item of `status` with notice 1 unseen.
+fn row(status: &Status) -> Row {
+    let item = attention_items(Some(status), true, 0).remove(0);
+    let action = item.action.map(|action| (action.label, action.command));
+    (action, item.dismissible, item.version)
+}
+
+#[test]
+fn each_update_item_offers_the_panels_first_action_and_only_information_is_dismissed() {
+    let mut available = status(State::Available {
+        version: v("0.2.0"),
+    });
+    assert_eq!(
+        row(&available),
+        (
+            Some(("settings.about.update", Some(crate::update::INSTALL))),
+            true,
+            Some("0.2.0".into())
+        )
+    );
+    available.page_only = Some(PageReason::Manual);
+    assert_eq!(
+        row(&available),
+        (None, true, Some("0.2.0".into())),
+        "only the page: the item opens the About page"
+    );
+    let ready = status(State::Ready {
+        version: v("0.3.1"),
+    });
+    assert_eq!(
+        row(&ready),
+        (
+            Some(("settings.about.restart", Some(crate::update::RESTART))),
+            true,
+            Some("0.3.1".into())
+        )
+    );
+    let failed = |state: State, notice| {
+        let mut failed = status(state);
+        failed.notice = Some((1, notice));
+        row(&failed)
+    };
+    let check_again = (
+        Some(("settings.about.try_again", Some(crate::update::CHECK))),
+        false,
+        None,
+    );
+    assert_eq!(failed(State::CheckFailed, Notice::CheckFailed), check_again);
+    assert_eq!(
+        failed(
+            State::InstallFailed {
+                version: v("0.2.0")
+            },
+            Notice::InstallFailed(v("0.2.0"))
+        ),
+        check_again
+    );
+    assert_eq!(
+        failed(
+            State::DownloadFailed {
+                version: v("0.2.0")
+            },
+            Notice::DownloadFailed(v("0.2.0"))
+        ),
+        (
+            Some(("settings.about.try_again", Some(crate::update::INSTALL))),
+            false,
+            None
+        ),
+        "the offer is still there: download it again"
+    );
+}
+
 #[test]
 fn a_copy_that_does_not_update_has_no_items() {
     let mut ready = status(State::Ready {

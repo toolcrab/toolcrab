@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, Global, SharedString, Subscription, Window};
 use serde_json::json;
-use toolcrab_ui::attention::{Item, Target, Tone};
+use toolcrab_ui::attention::{Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, Section, host, key, t, tn};
@@ -68,6 +68,13 @@ pub fn homebrew_items(
         tone,
         text,
         target: Target::Tool(ID),
+        activity: None,
+        action: Some(Action {
+            label: key!("attention.action.open_homebrew"),
+            command: None,
+        }),
+        dismissible: tone == Tone::Info,
+        version: None,
     };
     if check_failed {
         return vec![item(

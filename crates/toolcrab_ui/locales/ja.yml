@@ -916,6 +916,11 @@ popover:
     open_in_window: "ウインドウで開く"
 
 attention:
+  action:
+    open: "開く"
+    open_homebrew: "Homebrewを開く"
+    resume: "再開"
+    dismiss: "非表示にする"
   microphone:
     missing: "マイクへのアクセスがオフです（音声入力）"
   launch_at_login:

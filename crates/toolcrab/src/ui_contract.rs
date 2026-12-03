@@ -146,6 +146,8 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
                     "severity": format!("{:?}", item.tone),
                     "target": format!("{:?}", item.target),
                     "text": item.text,
+                    "action": [item.action().label, item.action().command],
+                    "dismissible": item.dismissible,
                 })
             })
             .collect()

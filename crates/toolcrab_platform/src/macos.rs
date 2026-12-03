@@ -218,6 +218,8 @@ fn mark_symbol(mark: TrayMark) -> Option<(&'static NSString, &'static str)> {
     match mark {
         TrayMark::Recording => Some((ns_string!("mic.fill"), "REC")),
         TrayMark::Awake => Some((ns_string!("cup.and.saucer.fill"), "AWAKE")),
+        TrayMark::Warning => Some((ns_string!("exclamationmark.triangle.fill"), "WARN")),
+        TrayMark::Error => Some((ns_string!("xmark.circle.fill"), "ERROR")),
         TrayMark::Timer(_) => None,
     }
 }

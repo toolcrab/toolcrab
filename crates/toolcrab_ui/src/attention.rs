@@ -3,13 +3,28 @@
 //! One button lists them all (in the open island, the popover and the main window); its look
 //! and the look of each row come from the item's `Tone`.
 
-use gpui::{App, ElementId, Styled};
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Sizable};
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{App, SharedString, Window, div, px};
+use gpui_component::button::Button;
+use gpui_component::{ActiveTheme, Icon, Sizable, h_flex};
 
 pub use toolcrab_core::notice::{Target, Tone};
 
-use crate::Lucide;
+use crate::{Lucide, key, t, tokens};
+
+/// The key of the label of an item without an action of its own: it opens its `target`.
+pub const OPEN: &str = key!("attention.action.open");
+
+/// The main button of an item's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Action {
+    /// The key of its label.
+    pub label: &'static str,
+    /// The command it runs as the user's click; `None`: it opens the item's `target`.
+    pub command: Option<&'static str>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -28,6 +43,15 @@ pub struct Item {
     /// In the current language; the items are made again for each draw (`current`).
     pub text: String,
     pub target: Target,
+    /// The island activity that shows the same cause with an attention of its own; while it
+    /// does, the island's attention mark leaves this item out (`Item::shown_by`).
+    pub activity: Option<&'static str>,
+    /// Its row's button; `None`: "Open", which runs `target`.
+    pub action: Option<Action>,
+    /// Its row offers Dismiss; a dismissed item comes back when its `count` or `version` changes.
+    pub dismissible: bool,
+    /// What besides `count` brings a dismissed item back when it changes (the offered version).
+    pub version: Option<String>,
 }
 
 /// What tells an item apart from the others across draws: its source and id.
@@ -36,6 +60,19 @@ pub type Key = (&'static str, &'static str);
 impl Item {
     pub fn key(&self) -> Key {
         (self.source, self.id)
+    }
+
+    /// Its row's button: its own action, else "Open".
+    pub fn action(&self) -> Action {
+        self.action.unwrap_or(Action {
+            label: OPEN,
+            command: None,
+        })
+    }
+
+    /// Whether one of `activities` (the ids of those that show an attention now) shows its cause.
+    pub fn shown_by(&self, activities: &[&str]) -> bool {
+        self.activity.is_some_and(|id| activities.contains(&id))
     }
 }
 
@@ -63,6 +100,11 @@ impl Attention {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Keeps only the items `keep` says yes to, in their order.
+    pub fn retain(&mut self, keep: impl FnMut(&Item) -> bool) {
+        self.items.retain(keep);
     }
 
     pub fn count(&self) -> usize {
@@ -104,16 +146,54 @@ pub fn unseen_errors(items: &[Item], seen: &[Key]) -> Vec<Item> {
         .collect()
 }
 
-/// One item as a row: its tone's icon and its text in the tone's colour; the caller adds the
-/// click.
-pub fn row(id: impl Into<ElementId>, item: &Item, cx: &App) -> Button {
-    Button::new(id)
-        .icon(icon(item.tone))
-        .label(item.text.clone())
-        .ghost()
-        .small()
-        .text_color(colour(item.tone, cx))
-        .tab_stop(true)
+/// What a click in a row asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// The item's action (`Item::action`).
+    Act,
+    Dismiss,
+}
+
+/// Takes the clicks of a row.
+pub type OnChoice = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
+
+/// One item as a row, `tokens::ICON_BUTTON` tall: its tone's icon and its text in the tone's
+/// colour, then its action as a button and, when it is dismissible, Dismiss at the edge.
+pub fn row(prefix: &'static str, index: usize, item: &Item, on: OnChoice, cx: &App) -> gpui::Div {
+    let tone = colour(item.tone, cx);
+    let id = |part: &str| (SharedString::from(format!("{prefix}-{part}")), index);
+    let act = on.clone();
+    h_flex()
+        .w_full()
+        .h(px(tokens::ICON_BUTTON))
+        .gap_1()
+        .child(Icon::from(icon(item.tone)).small().text_color(tone))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(tone)
+                .child(item.text.clone()),
+        )
+        .child(
+            Button::new(id("act"))
+                .label(t!(item.action().label))
+                .outline()
+                .xsmall()
+                .flex_none()
+                .tab_stop(true)
+                .on_click(move |_, window, cx| act(Choice::Act, window, cx)),
+        )
+        .when(item.dismissible, |row| {
+            row.child(
+                crate::icon_button(id("dismiss"), Lucide::X, t!("attention.action.dismiss"))
+                    .flex_none()
+                    .tab_stop(true)
+                    .on_click(move |_, window, cx| on(Choice::Dismiss, window, cx)),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -130,7 +210,73 @@ mod tests {
             tone,
             text: id.into(),
             target: Target::Tool(source),
+            activity: None,
+            action: None,
+            dismissible: false,
+            version: None,
         }
+    }
+
+    #[test]
+    fn an_item_without_an_action_of_its_own_opens_its_target() {
+        let plain = item("a", "1", Tone::Info);
+        assert_eq!(
+            plain.action(),
+            Action {
+                label: OPEN,
+                command: None
+            }
+        );
+        let resume = Action {
+            label: "attention.action.resume",
+            command: Some("dictation.resume"),
+        };
+        let own = Item {
+            action: Some(resume),
+            ..plain
+        };
+        assert_eq!(own.action(), resume);
+        for language in crate::i18n::LANGUAGES {
+            for key in [
+                OPEN,
+                "attention.action.resume",
+                "attention.action.open_homebrew",
+                "settings.permissions.open_settings",
+                "attention.action.dismiss",
+            ] {
+                let text = crate::i18n::text_in(language.code, key, &[]);
+                assert!(!text.is_empty() && text != key, "{} {key}", language.code);
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_is_shown_by_its_activity_only_while_that_one_shows_an_attention() {
+        let plain = item("dictation", "dictation.paused", Tone::Warning);
+        assert!(!plain.shown_by(&[]));
+        assert!(!plain.shown_by(&["dictation.recording"]), "names none");
+        let paused = Item {
+            activity: Some("dictation.recording"),
+            ..plain
+        };
+        assert!(!paused.shown_by(&[]), "the activity shows no attention");
+        assert!(!paused.shown_by(&["timer.running"]));
+        assert!(paused.shown_by(&["timer.running", "dictation.recording"]));
+    }
+
+    #[test]
+    fn retain_keeps_the_order_of_the_items_left() {
+        let mut attention = model(&[
+            item("a", "1", Tone::Info),
+            item("b", "2", Tone::Error),
+            item("c", "3", Tone::Warning),
+        ]);
+        attention.retain(|item| item.id != "2");
+        let ids: Vec<_> = attention.items().iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["1", "3"]);
+        assert_eq!(attention.highest(), Some(Tone::Warning));
+        attention.retain(|_| false);
+        assert_eq!(attention, Attention::default());
     }
 
     fn model(items: &[Item]) -> Attention {

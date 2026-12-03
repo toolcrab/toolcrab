@@ -195,6 +195,10 @@ pub fn attention_items(waiting: &[&'static str]) -> Vec<Item> {
                 tone: Tone::Warning,
                 text,
                 target: Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0),
+                activity: None,
+                action: None,
+                dismissible: false,
+                version: None,
             }
         })
         .collect()

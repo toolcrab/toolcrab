@@ -140,6 +140,7 @@ fn main() {
             toolcrab_platform::give_back_app_volumes();
             tray::start(cx);
             attention::watch_permission(cx);
+            attention::watch(cx);
             start_menus(cx);
             start_reopen(cx);
             login_item::apply_at_start(cx);

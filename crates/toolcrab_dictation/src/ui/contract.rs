@@ -21,7 +21,7 @@ use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
-use toolcrab_ui::attention::{self, Item, Target, Tone};
+use toolcrab_ui::attention::{self, Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, icon_button, key, t};
@@ -107,6 +107,10 @@ pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
         tone,
         text,
         target: Target::Tool(ID),
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     }]
 }
 
@@ -125,6 +129,10 @@ pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
             language = language_name(hint.code)
         ),
         target: Target::Tool(ID),
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     })
     .into_iter()
     .collect()
@@ -142,6 +150,13 @@ pub fn paused_attention(paused: bool) -> Vec<Item> {
             tone: Tone::Warning,
             text: t!("attention.dictation.paused"),
             target: Target::Tool(ID),
+            activity: Some(crate::service::ACTIVITY),
+            action: Some(Action {
+                label: key!("attention.action.resume"),
+                command: Some(crate::commands::RESUME),
+            }),
+            dismissible: false,
+            version: None,
         })
         .into_iter()
         .collect()
@@ -1240,6 +1255,10 @@ mod tests {
                 tone: Tone::Warning,
                 text: "Dictation: Українська is not among your languages".into(),
                 target: Target::Tool(ID),
+                activity: None,
+                action: None,
+                dismissible: false,
+                version: None,
             }]
         );
     }
@@ -1258,6 +1277,13 @@ mod tests {
                 tone: Tone::Warning,
                 text: "Dictation is paused".into(),
                 target: Target::Tool(ID),
+                activity: Some(service::ACTIVITY),
+                action: Some(Action {
+                    label: "attention.action.resume",
+                    command: Some("dictation.resume"),
+                }),
+                dismissible: false,
+                version: None,
             }]
         );
     }
@@ -1276,6 +1302,10 @@ mod tests {
                 tone: Tone::Warning,
                 text: "Dictation: download the speech model".into(),
                 target: Target::Tool(ID),
+                activity: None,
+                action: None,
+                dismissible: false,
+                version: None,
             }]
         );
         let failure = |cause, detail: &str| {

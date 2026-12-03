@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use toolcrab_ui::attention::{Item, Target, Tone};
+use toolcrab_ui::attention::{self, Item, Target, Tone};
 use toolcrab_ui::{i18n, key, t};
 use toolcrab_update::install::PageReason;
 use toolcrab_update::machine::{Notice, State};
@@ -45,7 +45,11 @@ impl Action {
     }
 
     pub fn label(self) -> String {
-        t!(match self {
+        t!(self.label_key())
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
             Action::Update => key!("settings.about.update"),
             Action::OpenPage => key!("settings.about.open_page"),
             Action::Later => key!("settings.about.later"),
@@ -53,7 +57,7 @@ impl Action {
             Action::Cancel => key!("settings.about.cancel"),
             Action::Restart => key!("settings.about.restart"),
             Action::TryAgain => key!("settings.about.try_again"),
-        })
+        }
     }
 }
 
@@ -264,9 +268,10 @@ pub fn page_key(reason: PageReason) -> &'static str {
 /// a downloaded one waiting for the restart (not put off), and a failure whose notice is newer
 /// than `seen`, the last notice the user saw. A failed timed check gives no notice, so no item.
 pub fn attention_items(status: Option<&Status>, managed: bool, seen: u64) -> Vec<Item> {
-    let Some((text, id, tone)) = wanted(status, managed, seen) else {
+    let (Some((text, id, tone)), Some(status)) = (wanted(status, managed, seen), status) else {
         return Vec::new();
     };
+    let failed = tone == Tone::Error;
     vec![Item {
         source: SOURCE,
         id,
@@ -276,7 +281,44 @@ pub fn attention_items(status: Option<&Status>, managed: bool, seen: u64) -> Vec
         tone,
         text: t!(text),
         target: Target::SettingsPage(PAGE),
+        activity: None,
+        action: item_action(status, failed),
+        dismissible: !failed,
+        version: (!failed).then(|| state_version(&status.state)).flatten(),
     }]
+}
+
+/// The button of the update's item in `status`: the panel's own first action (Update, Restart,
+/// Try again: a failed check or install checks again); none where the panel only opens the page.
+fn item_action(status: &Status, failed: bool) -> Option<attention::Action> {
+    let (action, command) = match &status.state {
+        State::DownloadFailed { .. } if failed && status.offer.is_some() => {
+            (Action::TryAgain, super::INSTALL)
+        }
+        _ if failed => (Action::TryAgain, super::CHECK),
+        State::Available { .. } if status.page_only.is_none() => (Action::Update, super::INSTALL),
+        State::Ready { .. } => (Action::Restart, super::RESTART),
+        _ => return None,
+    };
+    Some(attention::Action {
+        label: action.label_key(),
+        command: Some(command),
+    })
+}
+
+/// The version `state` is about, if any.
+fn state_version(state: &State) -> Option<String> {
+    match state {
+        State::Available { version }
+        | State::Downloading { version, .. }
+        | State::Ready { version }
+        | State::DownloadFailed { version }
+        | State::Installing { version }
+        | State::Pending { version }
+        | State::Updated { version }
+        | State::InstallFailed { version } => Some(version.to_string()),
+        State::Idle | State::Checking { .. } | State::UpToDate | State::CheckFailed => None,
+    }
 }
 
 /// The text key, the id and the tone of the update's attention item now, if any.

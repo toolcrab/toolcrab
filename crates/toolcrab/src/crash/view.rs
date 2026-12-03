@@ -90,6 +90,10 @@ pub fn attention_items(reports: &[Report], seen: Option<&str>) -> Vec<Item> {
         tone: Tone::Warning,
         text: t!(key!("attention.crash.found")),
         target: Target::SettingsPage(crate::update::view::PAGE),
+        activity: None,
+        action: None,
+        dismissible: true,
+        version: None,
     }]
 }
 

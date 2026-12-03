@@ -937,6 +937,11 @@ popover:
     open_in_window: "Pencerede aç"
 
 attention:
+  action:
+    open: "Aç"
+    open_homebrew: "Homebrew’i aç"
+    resume: "Sürdür"
+    dismiss: "Gizle"
   microphone:
     missing: "Mikrofon erişimi kapalı (dikte)"
   launch_at_login:

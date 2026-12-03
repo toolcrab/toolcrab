@@ -180,6 +180,10 @@ pub enum TrayMark {
     Timer(u8),
     /// The machine is kept awake.
     Awake,
+    /// Something wants the user's attention (the highest is a warning).
+    Warning,
+    /// Something went wrong and wants the user's attention.
+    Error,
 }
 
 /// How many steps a timer's remaining part is quantised to, so the icon redraws at most this

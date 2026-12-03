@@ -958,6 +958,11 @@ popover:
     open_in_window: "Ouvrir dans une fenêtre"
 
 attention:
+  action:
+    open: "Ouvrir"
+    open_homebrew: "Ouvrir Homebrew"
+    resume: "Reprendre"
+    dismiss: "Ignorer"
   microphone:
     missing: "L’accès au micro est désactivé (dictée)"
   launch_at_login:

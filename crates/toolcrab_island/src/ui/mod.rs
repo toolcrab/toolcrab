@@ -28,7 +28,7 @@ use toolcrab_core::notice::{
     Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Target, Tone,
 };
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
-use toolcrab_ui::attention::{Item as AttentionItem, Key};
+use toolcrab_ui::attention::{Choice, Item as AttentionItem, Key};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection,
@@ -81,10 +81,11 @@ pub type OpenSettings = Rc<dyn Fn(&mut App)>;
 /// Opens the section with this feature id in the app's main window.
 pub type OpenInWindow = Rc<dyn Fn(&'static str, &mut App)>;
 
-/// Runs what an error row leads to that the island cannot show itself (`row_click`).
-pub type RunTarget = Rc<dyn Fn(Target, &mut App)>;
+/// Does what a click in an error row asks for that the island cannot do itself: an action
+/// other than showing one of its tabs (`row_click`), or Dismiss.
+pub type RunChoice = Rc<dyn Fn(AttentionItem, Choice, &mut App)>;
 
-/// The app's attention items now; asked at each frame.
+/// The app's attention items now; asked again only after `Island::redraw` (or a new source).
 pub type AttentionSource = Rc<dyn Fn(&App) -> toolcrab_ui::attention::Attention>;
 
 /// Asked before hover may open the island (false while the tray popover is open).
@@ -284,11 +285,11 @@ impl Island {
         });
     }
 
-    /// Runs the targets of the error rows that lead out of the island.
-    pub fn set_target_runner(&self, run: RunTarget, cx: &mut App) {
+    /// Runs the clicks of the error rows that lead out of the island.
+    pub fn set_attention_runner(&self, run: RunChoice, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
-            let _ = view.update(cx, |view, _| view.run_target = Some(run));
+            let _ = view.update(cx, |view, _| view.run_choice = Some(run));
         });
     }
 
@@ -299,6 +300,7 @@ impl Island {
         let _ = self.window.update(cx, |_, _, cx| {
             let _ = view.update(cx, |view, cx| {
                 view.attention_source = Some(source);
+                view.attention = None;
                 cx.notify();
             });
         });
@@ -398,11 +400,15 @@ impl Island {
         });
     }
 
-    /// Draws the island again (a tab's warning mark may have changed).
+    /// Draws the island again with the attention items asked anew (a tab's warning mark or an
+    /// item may have changed).
     pub fn redraw(&self, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
-            let _ = view.update(cx, |_, cx| cx.notify());
+            let _ = view.update(cx, |view, cx| {
+                view.attention = None;
+                cx.notify();
+            });
         });
     }
 
@@ -633,8 +639,10 @@ pub struct IslandView {
     build_quick: Option<BuildQuick>,
     build_panel: Option<BuildPanel>,
     open_in_window: Option<OpenInWindow>,
-    run_target: Option<RunTarget>,
+    run_choice: Option<RunChoice>,
     attention_source: Option<AttentionSource>,
+    /// The source's items, kept between frames; `None`: ask it again.
+    attention: Option<toolcrab_ui::attention::Attention>,
     /// The items the mark showed last, so a new one pulses it again.
     mark_items: Vec<Key>,
     /// The errors present at the last opening: seen, so not shown as rows again.
@@ -768,8 +776,9 @@ impl IslandView {
             build_quick: None,
             build_panel: None,
             open_in_window: None,
-            run_target: None,
+            run_choice: None,
             attention_source: None,
+            attention: None,
             mark_items: Vec::new(),
             seen_errors: Vec::new(),
             error_rows: Vec::new(),
@@ -1531,38 +1540,43 @@ impl IslandView {
             .into_any_element()
     }
 
-    /// The error rows of this opening (`toolcrab_ui::attention::row`, as on Home), each leading
-    /// to its target on a click; `None` without any.
+    /// The error rows of this opening (`toolcrab_ui::attention::row`, as everywhere); `None`
+    /// without any.
     fn render_error_rows(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         if self.error_rows.is_empty() {
             return None;
         }
         let rows = self.error_rows.iter().enumerate().map(|(index, item)| {
-            let (entity, target) = (cx.entity(), item.target);
-            toolcrab_ui::attention::row(("island-error", index), item, cx)
-                .h(px(tokens::ICON_BUTTON))
-                .on_click(move |_, window, cx| {
-                    entity.update(cx, |view, cx| view.open_target(target, window, cx));
-                })
+            let (entity, item_clicked) = (cx.entity(), item.clone());
+            let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, window, cx| {
+                let item = item_clicked.clone();
+                entity.update(cx, |view, cx| view.choose(item, choice, window, cx));
+            });
+            toolcrab_ui::attention::row("island-error", index, item, on, cx)
         });
         Some(
             v_flex()
                 .flex_none()
-                .items_start()
+                .w_full()
                 .gap(px(tokens::ROW_GAP))
                 .children(rows)
                 .into_any_element(),
         )
     }
 
+    /// The source's items, asked again only when the kept ones were dropped.
+    fn ask_attention(&mut self, cx: &App) {
+        if self.attention.is_none() {
+            self.attention = self.attention_source.as_ref().map(|source| source(cx));
+        }
+    }
+
     /// At an opening: the errors not seen yet become its rows, and every error now counts as
     /// seen (one that goes and comes back is new again).
     fn open_errors(&mut self, cx: &App) {
-        let model = self
-            .attention_source
-            .as_ref()
-            .map(|source| source(cx))
-            .unwrap_or_default();
+        self.attention = None;
+        self.ask_attention(cx);
+        let model = self.attention.clone().unwrap_or_default();
         self.error_rows = toolcrab_ui::attention::unseen_errors(model.items(), &self.seen_errors);
         self.seen_errors = model
             .items()
@@ -1575,24 +1589,28 @@ impl IslandView {
     /// Keeps the mark of the app's attention items on the board (`attention::mark`), pulsing it
     /// again for a new item.
     fn sync_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.attention_source.clone() else {
+        self.ask_attention(cx);
+        let Some(model) = &self.attention else {
             return;
         };
-        let model = source(cx);
-        let items: Vec<Key> = model.items().iter().map(AttentionItem::key).collect();
+        let shown: Vec<&'static str> = self
+            .board
+            .activities()
+            .iter()
+            .filter(|activity| {
+                activity.id != attention::MARK && activity.shown_attention().is_some()
+            })
+            .map(|activity| activity.id)
+            .collect();
+        let items: Vec<Key> = attention::marked_items(model, &shown)
+            .into_iter()
+            .map(AttentionItem::key)
+            .collect();
         if attention::has_new(&self.mark_items, &items) {
             self.pulses.restart(Source::Activity(attention::MARK));
         }
         self.mark_items = items;
-        let raised: Vec<Tone> = self
-            .board
-            .activities()
-            .iter()
-            .filter(|activity| activity.id != attention::MARK)
-            .filter_map(|activity| activity.shown_attention())
-            .map(|attention| attention.tone)
-            .collect();
-        let wanted = attention::mark(&model, &raised);
+        let wanted = attention::mark(model, &shown);
         let shown = self
             .board
             .activities()
@@ -1607,19 +1625,40 @@ impl IslandView {
         }
     }
 
-    /// Does what a click on an error row leads to (`row_click`).
-    fn open_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+    /// Does what a click in an error row asks for: its action shows one of the island's tabs
+    /// (`row_click`) or closes the island and goes to the app; Dismiss takes the row away.
+    fn choose(
+        &mut self,
+        item: AttentionItem,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let run = self.run_choice.clone();
+        // Deferred: the app may open or update windows, this one included.
+        let hand_on = move |item, cx: &mut Context<Self>| {
+            if let Some(run) = run {
+                cx.defer(move |cx| run(item, choice, cx));
+            }
+        };
+        if choice == Choice::Dismiss {
+            self.error_rows.retain(|row| row.key() != item.key());
+            hand_on(item, cx);
+            cx.notify();
+            return;
+        }
         let shown: Vec<&str> = self.sections.iter().map(|section| section.id).collect();
-        match row_click(target, &shown) {
+        let click = match item.action().command {
+            Some(_) => RowClick::Run(item.target),
+            None => row_click(item.target, &shown),
+        };
+        match click {
             RowClick::ShowTab(index) => self.show(index, window, cx),
-            RowClick::Run(target) => {
+            RowClick::Run(_) => {
                 let before = self.machine.phase();
                 let effect = self.machine.close();
                 self.after_step(before, effect, window, cx);
-                if let Some(run) = self.run_target.clone() {
-                    // Deferred: it may open or update windows, this one included.
-                    cx.defer(move |cx| run(target, cx));
-                }
+                hand_on(item, cx);
             }
         }
     }
@@ -1657,7 +1696,7 @@ pub fn island_inner_width(width: f32) -> f32 {
 enum RowClick {
     /// Shows the island's tab at this index.
     ShowTab(usize),
-    /// Closes the island and hands the target to the app (`RunTarget`).
+    /// Closes the island and hands the click to the app (`RunChoice`).
     Run(Target),
 }
 

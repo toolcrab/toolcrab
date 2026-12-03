@@ -156,6 +156,10 @@ pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
         tone: Tone::Warning,
         text: tn!("attention.clipboard.likely_passwords", likely as u64),
         target: Target::Tool(ID),
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     }]
 }
 
@@ -186,6 +190,10 @@ pub fn agent_delete_items(count: usize, agent: &str, name: Option<&str>) -> Vec<
         tone: Tone::Warning,
         text,
         target: Target::Tool(ID),
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     }]
 }
 
@@ -590,6 +598,10 @@ mod tests {
             tone: Tone::Warning,
             text: String::new(),
             target: Target::Tool("homebrew"),
+            activity: None,
+            action: None,
+            dismissible: false,
+            version: None,
         };
         attention.set("homebrew", vec![other]);
         attention.set(ID, clipboard_items(1, true));

@@ -186,17 +186,20 @@ impl HomeView {
 
     /// The attention items, each a button to what it leads to; nothing without items.
     fn render_attention(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let current = attention::current(cx);
+        let current = attention::shown(cx);
         if current.count() == 0 {
             return None;
         }
         let rows = current.items().iter().enumerate().map(|(index, item)| {
-            let target = item.target;
-            toolcrab_ui::attention::row(("home-attention", index), item, cx)
+            let item_clicked = item.clone();
+            let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, _, cx| {
+                let item = item_clicked.clone();
                 // Deferred: opening a tool updates this window, which is busy with the click.
-                .on_click(move |_, _, cx| cx.defer(move |cx| attention::run(target, cx)))
+                cx.defer(move |cx| attention::choose(item, choice, cx));
+            });
+            toolcrab_ui::attention::row("home-attention", index, item, on, cx)
         });
-        Some(v_flex().items_start().gap_1().children(rows))
+        Some(v_flex().w_full().gap_1().children(rows))
     }
 }
 

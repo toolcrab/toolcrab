@@ -196,17 +196,29 @@ impl PulseClock {
     }
 }
 
-/// The closed island's mark for the app's attention `model`: none without items; else, pulsing
-/// once, the icon and colour of the highest tone of the items and of the attentions the other
-/// activities `raised`, with the count as its text.
-pub fn mark(model: &items::Attention, raised: &[Tone]) -> Option<Activity> {
-    let tone = raised.iter().copied().fold(model.highest()?, Tone::max);
+/// The items of `model` the closed island's mark stands for: those whose cause no activity
+/// with an attention of its own shows (`shown`: the ids of those activities).
+pub fn marked_items<'a>(model: &'a items::Attention, shown: &[&str]) -> Vec<&'a items::Item> {
+    model
+        .items()
+        .iter()
+        .filter(|item| !item.shown_by(shown))
+        .collect()
+}
+
+/// The closed island's mark for the app's attention `model`, `shown` being the ids of the other
+/// activities that show an attention: none without items they leave (`marked_items`); else,
+/// pulsing once, the icon and colour of the highest tone of those items, with their count as
+/// its text.
+pub fn mark(model: &items::Attention, shown: &[&str]) -> Option<Activity> {
+    let marked = marked_items(model, shown);
+    let tone = marked.iter().map(|item| item.tone).max()?;
     Some(Activity {
         id: MARK,
         glyph: Glyph::Attention(tone),
         text: Some(Label::plural(
             "attention.button.tooltip",
-            model.count() as u64,
+            marked.len() as u64,
         )),
         priority: Priority::Low,
         left: None,
@@ -546,14 +558,21 @@ mod tests {
                 tone,
                 text: id.into(),
                 target: items::Target::Tool(source),
+                // The paused recording's item, as dictation gives it.
+                activity: (id == "dictation.paused").then_some(RECORDING),
+                action: None,
+                dismissible: false,
+                version: None,
             });
             model.set(source, of);
         }
         model
     }
 
-    fn marked(model: &items::Attention, raised: &[Tone]) -> Option<(Glyph, Tone, Pulse, Label)> {
-        mark(model, raised).map(|mark| {
+    const RECORDING: &str = "dictation.recording";
+
+    fn marked(model: &items::Attention, shown: &[&str]) -> Option<(Glyph, Tone, Pulse, Label)> {
+        mark(model, shown).map(|mark| {
             let attention = mark.shown_attention().expect("explained by its text");
             (
                 mark.glyph,
@@ -565,9 +584,9 @@ mod tests {
     }
 
     #[test]
-    fn without_items_there_is_no_mark_whatever_the_activities_raise() {
+    fn without_items_there_is_no_mark_whatever_the_activities_show() {
         assert_eq!(marked(&model(&[]), &[]), None);
-        assert_eq!(marked(&model(&[]), &[Tone::Error]), None);
+        assert_eq!(marked(&model(&[]), &[RECORDING]), None);
     }
 
     #[test]
@@ -582,27 +601,65 @@ mod tests {
         );
         let warning = model(&[
             ("homebrew", "homebrew.updates", Info),
-            ("dictation", "dictation.paused", Warning),
+            ("clipboard", "clipboard.likely_passwords", Warning),
         ]);
         assert_eq!(
             marked(&warning, &[]),
             Some((Glyph::Attention(Warning), Warning, Pulse::Once, count(2)))
         );
         let error = model(&[
-            ("dictation", "dictation.paused", Warning),
+            ("clipboard", "clipboard.likely_passwords", Warning),
             ("update", "update.failed", Error),
             ("homebrew", "homebrew.updates", Info),
         ]);
         assert_eq!(
-            marked(&error, &[Warning]),
+            marked(&error, &[]),
             Some((Glyph::Attention(Error), Error, Pulse::Once, count(3)))
         );
         assert_eq!(
-            marked(&info, &[Warning]).map(|mark| mark.1),
-            Some(Warning),
-            "an activity's attention raises the tone"
+            marked(&info, &[RECORDING, "timer.running"]).map(|mark| mark.1),
+            Some(Info),
+            "another activity's attention does not raise the tone"
         );
-        assert_eq!(marked(&warning, &[Info]).map(|mark| mark.1), Some(Warning));
+    }
+
+    #[test]
+    fn one_cause_gives_one_mark_the_activity_that_shows_it() {
+        use Tone::*;
+        let count = |n| Label::plural("attention.button.tooltip", n);
+        let paused = model(&[("dictation", "dictation.paused", Warning)]);
+        assert_eq!(marked(&paused, &[RECORDING]), None, "the mic alone");
+        assert_eq!(
+            marked(&paused, &[]),
+            Some((Glyph::Attention(Warning), Warning, Pulse::Once, count(1))),
+            "the activity shows no attention (hidden, or gone a frame before the item)"
+        );
+        let with_info = model(&[
+            ("dictation", "dictation.paused", Warning),
+            ("homebrew", "homebrew.updates", Info),
+        ]);
+        assert_eq!(
+            marked(&with_info, &[RECORDING]),
+            Some((Glyph::Attention(Info), Info, Pulse::Once, count(1))),
+            "the mic, and the mark for Homebrew alone"
+        );
+        let with_error = model(&[
+            ("dictation", "dictation.paused", Warning),
+            ("update", "update.failed", Error),
+        ]);
+        assert_eq!(
+            marked(&with_error, &[RECORDING]),
+            Some((Glyph::Attention(Error), Error, Pulse::Once, count(1)))
+        );
+        let ids = |shown: &[&str]| -> Vec<&str> {
+            marked_items(&with_error, shown)
+                .iter()
+                .map(|item| item.id)
+                .collect()
+        };
+        assert_eq!(ids(&[RECORDING]), ["update.failed"]);
+        assert_eq!(ids(&[]), ["dictation.paused", "update.failed"]);
+        assert_eq!(with_error.count(), 2, "the button still counts both");
     }
 
     #[test]

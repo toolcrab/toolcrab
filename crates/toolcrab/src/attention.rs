@@ -8,10 +8,10 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{Anchor, App, Context, Subscription, Window, px};
+use gpui::{Anchor, App, Context, SharedString, Subscription, Window, px};
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::{Icon, Sizable};
+use gpui_component::popover::Popover;
+use gpui_component::{Sizable, v_flex};
 use toolcrab_clipboard::ui::contract::AGENT_DELETE_ITEM;
 use toolcrab_core::Caller;
 use toolcrab_ui::feature::UiRegistry;
@@ -31,8 +31,19 @@ const CRASH_RANK: u32 = 70;
 pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
 pub const ROW_HEIGHT: f32 = tokens::ICON_BUTTON;
+/// The width of the button's list of rows: inside the narrowest panel with the list's padding.
+const LIST_WIDTH: f32 = 280.0;
 
-pub use toolcrab_ui::attention::{Attention, Item, Target, Tone};
+pub use toolcrab_ui::attention::{Action, Attention, Choice, Item, Target, Tone};
+
+/// The button of a missing permission's item.
+const OPEN_SETTINGS: Action = Action {
+    label: toolcrab_ui::key!("settings.permissions.open_settings"),
+    command: None,
+};
+/// How often the items are asked again for a change no source tells of (a permission given in
+/// the system's settings, an update's state), so the closed island and the tray follow it.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The Accessibility item: while it is not granted and a feature that needs it is on.
 pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
@@ -48,6 +59,10 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
         tone: Tone::Warning,
         text: t!("attention.accessibility.missing"),
         target: Target::RequestAccessibility,
+        activity: None,
+        action: Some(OPEN_SETTINGS),
+        dismissible: false,
+        version: None,
     }]
 }
 
@@ -76,6 +91,10 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
                 tone: Tone::Warning,
                 text,
                 target: Target::RequestPermission(entry.need.id()),
+                activity: None,
+                action: Some(OPEN_SETTINGS),
+                dismissible: false,
+                version: None,
             })
         })
         .collect()
@@ -128,6 +147,10 @@ fn copy_item(
         file: Some(file),
         agent: None,
         target,
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     }]
 }
 
@@ -158,6 +181,10 @@ pub fn once_items(waiting: &[once::Request]) -> Vec<Item> {
         tone: Tone::Warning,
         text,
         target: Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0),
+        activity: None,
+        action: None,
+        dismissible: false,
+        version: None,
     }]
 }
 
@@ -199,6 +226,134 @@ pub fn current(cx: &App) -> Attention {
         attention.set(source, items);
     }
     attention
+}
+
+/// What a Dismiss hid: the item and what it said then, so it comes back when that changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dismissed {
+    key: toolcrab_ui::attention::Key,
+    count: Option<u64>,
+    version: Option<String>,
+}
+
+impl Dismissed {
+    pub fn of(item: &Item) -> Self {
+        Dismissed {
+            key: item.key(),
+            count: item.count,
+            version: item.version.clone(),
+        }
+    }
+
+    fn hides(&self, item: &Item) -> bool {
+        item.dismissible && *self == Dismissed::of(item)
+    }
+}
+
+/// The items of `attention` that `dismissed` does not hide, in their order: an item not
+/// dismissible always shows, a dismissed one again once its count or version changed.
+pub fn visible(attention: &Attention, dismissed: &[Dismissed]) -> Attention {
+    let mut shown = attention.clone();
+    shown.retain(|item| !dismissed.iter().any(|d| d.hides(item)));
+    shown
+}
+
+/// The app's attention layer: what was dismissed (in memory: back after a restart) and the
+/// visible items last told to the island and the tray.
+#[derive(Default)]
+struct Layer {
+    dismissed: Vec<Dismissed>,
+    told: Attention,
+}
+
+impl gpui::Global for Layer {}
+
+/// The items every surface shows now: `current` less the dismissed ones (`visible`).
+pub fn shown(cx: &App) -> Attention {
+    let all = current(cx);
+    match cx.try_global::<Layer>() {
+        Some(layer) => visible(&all, &layer.dismissed),
+        None => all,
+    }
+}
+
+/// Takes a fresh look at the items: when the visible ones changed, the island asks again and
+/// the tray follows. A dismissal whose item went or changed is forgotten.
+pub fn refresh(cx: &mut App) {
+    let all = current(cx);
+    let layer = cx.default_global::<Layer>();
+    layer
+        .dismissed
+        .retain(|d| all.items().iter().any(|item| d.hides(item)));
+    let now = visible(&all, &layer.dismissed);
+    if now == layer.told {
+        return;
+    }
+    layer.told = now;
+    // Deferred: a change may come from a click in the island, whose window is busy with it.
+    cx.defer(|cx| {
+        if let Some(island) = crate::island::window(cx) {
+            island.redraw(cx);
+        }
+    });
+    crate::tray::update_mark(cx);
+}
+
+/// The highest tone of the visible items last told (`refresh`), for the tray.
+pub fn told_tone(cx: &App) -> Option<Tone> {
+    cx.try_global::<Layer>()
+        .and_then(|layer| layer.told.highest())
+}
+
+/// Follows the items: at once, on every feature's change, and every `RECHECK` for the sources
+/// that tell of none.
+pub fn watch(cx: &mut App) {
+    let uis = cx.global::<UiRegistry>().clone();
+    let follow: Vec<Subscription> = uis
+        .iter()
+        .filter_map(|ui| ui.observe_attention(Rc::new(refresh), cx))
+        .collect();
+    cx.spawn(async move |cx| {
+        let _follow = follow;
+        loop {
+            cx.background_executor().timer(RECHECK).await;
+            cx.update(refresh);
+        }
+    })
+    .detach();
+    refresh(cx);
+}
+
+/// Does what a click in an item's row asks for, as the user's own click.
+pub fn choose(item: Item, choice: Choice, cx: &mut App) {
+    match choice {
+        Choice::Act => match item.action().command {
+            Some(name) => run_command(name, cx),
+            None => run(item.target, cx),
+        },
+        Choice::Dismiss if item.source == crate::crash::view::SOURCE => {
+            crate::crash::see();
+        }
+        Choice::Dismiss => cx
+            .default_global::<Layer>()
+            .dismissed
+            .push(Dismissed::of(&item)),
+    }
+    refresh(cx);
+    cx.refresh_windows();
+}
+
+/// Runs command `name` of an item's action: the update's commands go to the update, the others
+/// to their feature.
+fn run_command(name: &'static str, cx: &mut App) {
+    let command = toolcrab_core::Command::new(name, serde_json::json!({}));
+    if crate::update::handles(name) {
+        if let Err(error) = crate::update::run(&command, cx) {
+            log::warn!("{name}: {}", error.message);
+        }
+    } else {
+        crate::features::dispatch(command, cx);
+    }
 }
 
 /// Starts what pasting needs (`prepare_paste`) and redraws every window when the permission
@@ -258,7 +413,8 @@ pub fn text_in(item: &Item, locale: &str) -> String {
 }
 
 /// `attention.list`: every item with its id, source, severity (its tone: `info`, `warning`,
-/// `error`), count and English text, in the indicator's order.
+/// `error`), count, English text, its row's action (English label, command or null) and
+/// whether the user may dismiss it, in the indicator's order; dismissed ones too.
 pub fn listing(attention: &Attention) -> serde_json::Value {
     let items: Vec<serde_json::Value> = attention
         .items()
@@ -274,6 +430,11 @@ pub fn listing(attention: &Attention) -> serde_json::Value {
                 },
                 "count": item.count,
                 "text": text_in(item, i18n::SOURCE),
+                "action": {
+                    "label": i18n::text_in(i18n::SOURCE, item.action().label, &[]),
+                    "command": item.action().command,
+                },
+                "dismissible": item.dismissible,
             })
         })
         .collect();
@@ -357,8 +518,9 @@ fn tooltip(count: usize) -> String {
 pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The icon of the highest tone with the count in its colour, `height` points tall and `width`
-/// wide (`None`: as needed); a click lists the items, each with its tone's icon, choosing one
-/// runs it.
+/// wide (`None`: as needed); a click lists the items as rows (`toolcrab_ui::attention::row`),
+/// redrawn while open so a dismissed one leaves; an action, or dismissing the last row, closes
+/// the list (`done` runs after an action).
 pub fn button(
     id: &'static str,
     attention: &Attention,
@@ -368,8 +530,7 @@ pub fn button(
 ) -> impl IntoElement + use<> {
     let tone = attention.highest().unwrap_or(Tone::Warning);
     let count = attention.count();
-    let items = attention.items().to_vec();
-    Button::new(id)
+    let trigger = Button::new(id)
         .icon(toolcrab_ui::attention::icon(tone))
         .label(i18n::count(count as u64))
         .ghost()
@@ -378,20 +539,37 @@ pub fn button(
         .when_some(width, |button, width| button.w(px(width)))
         .text_color(toolcrab_ui::attention::colour(tone, cx))
         .tab_stop(true)
-        .tooltip(toolcrab_ui::tooltip::text(tooltip(count)))
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-            items.iter().fold(menu, |menu, item| {
-                let target = item.target;
-                let done = done.clone();
-                let icon = Icon::from(toolcrab_ui::attention::icon(item.tone))
-                    .text_color(toolcrab_ui::attention::colour(item.tone, cx));
-                menu.item(PopupMenuItem::new(item.text.clone()).icon(icon).on_click(
-                    move |_, window, cx| {
-                        run(target, cx);
-                        done(window, cx);
-                    },
-                ))
-            })
+        .tooltip(toolcrab_ui::tooltip::text(tooltip(count)));
+    Popover::new(SharedString::from(format!("{id}-list")))
+        .anchor(Anchor::TopRight)
+        .trigger(trigger)
+        .content(move |_, _, cx| {
+            let list = cx.entity();
+            let attention = shown(cx);
+            let last = attention.count() == 1;
+            let rows = attention.items().iter().enumerate().map(|(index, item)| {
+                let (list, done, item_clicked) = (list.clone(), done.clone(), item.clone());
+                let on: toolcrab_ui::attention::OnChoice = Rc::new(move |choice, window, cx| {
+                    let item = item_clicked.clone();
+                    // Deferred: the action may open or update windows, this one included.
+                    cx.defer(move |cx| choose(item, choice, cx));
+                    match choice {
+                        Choice::Act => {
+                            list.update(cx, |list, cx| list.dismiss(window, cx));
+                            done(window, cx);
+                        }
+                        Choice::Dismiss if last => {
+                            list.update(cx, |list, cx| list.dismiss(window, cx));
+                        }
+                        Choice::Dismiss => list.update(cx, |_, cx| cx.notify()),
+                    }
+                });
+                toolcrab_ui::attention::row(id, index, item, on, cx)
+            });
+            v_flex()
+                .w(px(LIST_WIDTH))
+                .gap(px(tokens::ROW_GAP))
+                .children(rows)
         })
 }
 
@@ -417,7 +595,7 @@ struct QuickButton;
 
 impl Render for QuickButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let attention = current(cx);
+        let attention = shown(cx);
         button(
             "island-attention",
             &attention,
@@ -462,6 +640,8 @@ mod tests {
                 "severity": "info",
                 "count": 1,
                 "text": "1 Homebrew update",
+                "action": { "label": "Open Homebrew", "command": null },
+                "dismissible": true,
             }])
         );
 
@@ -546,6 +726,10 @@ mod tests {
             tone,
             text: text.into(),
             target: Target::Tool(source),
+            activity: None,
+            action: None,
+            dismissible: false,
+            version: None,
         }
     }
 
@@ -941,6 +1125,140 @@ mod tests {
         }
         attention.set(SETTINGS, migrated_items(None));
         assert_eq!(attention.count(), 1, "seen: only Homebrew is left");
+    }
+
+    fn ids(attention: &Attention) -> Vec<&'static str> {
+        attention.items().iter().map(|item| item.id).collect()
+    }
+
+    /// Homebrew's `count` updates, a paused recording and, when `version` is given, an update
+    /// to it.
+    fn several(count: usize, version: Option<&str>) -> Attention {
+        let mut attention = Attention::default();
+        attention.set(HOMEBREW, homebrew_items(Some(count), false, true));
+        attention.set(
+            "dictation",
+            toolcrab_dictation::ui::contract::paused_attention(true),
+        );
+        if let Some(version) = version {
+            let update = Item {
+                source: crate::update::view::SOURCE,
+                id: "update.available",
+                dismissible: true,
+                version: Some(version.into()),
+                ..item(crate::update::view::SOURCE, "update", Tone::Info)
+            };
+            attention.set(crate::update::view::SOURCE, vec![update]);
+        }
+        attention
+    }
+
+    #[test]
+    fn a_dismissed_item_hides_until_its_count_or_version_changes() {
+        let all = several(3, Some("1.2.0"));
+        assert_eq!(visible(&all, &[]), all, "nothing dismissed");
+        let homebrew = Dismissed::of(&all.items()[0]);
+        let update = Dismissed::of(&all.items()[2]);
+        assert_eq!(
+            ids(&visible(&all, std::slice::from_ref(&homebrew))),
+            ["dictation.paused", "update.available"]
+        );
+        assert_eq!(
+            ids(&visible(
+                &several(4, Some("1.2.0")),
+                std::slice::from_ref(&homebrew)
+            )),
+            ["homebrew.updates", "dictation.paused", "update.available"],
+            "one more update: back"
+        );
+        assert_eq!(
+            ids(&visible(&several(2, None), std::slice::from_ref(&homebrew))),
+            ["homebrew.updates", "dictation.paused"],
+            "one fewer: back too"
+        );
+        let both = [homebrew, update];
+        assert_eq!(ids(&visible(&all, &both)), ["dictation.paused"]);
+        assert_eq!(
+            ids(&visible(&several(3, Some("1.3.0")), &both)),
+            ["dictation.paused", "update.available"],
+            "a newer version: back"
+        );
+    }
+
+    #[test]
+    fn an_item_that_is_not_dismissible_is_never_hidden() {
+        let all = several(1, None);
+        let paused = &all.items()[1];
+        assert!(!paused.dismissible, "its cause is live");
+        let forged = Dismissed::of(paused);
+        assert_eq!(visible(&all, &[forged]), all);
+        let failed = homebrew_items(Some(1), true, true);
+        assert!(!failed[0].dismissible, "an error is not dismissed");
+    }
+
+    #[test]
+    fn the_button_count_and_the_tray_follow_the_visible_items() {
+        let all = several(5, Some("2.0.0"));
+        let dismissed = [
+            Dismissed::of(&all.items()[0]),
+            Dismissed::of(&all.items()[2]),
+        ];
+        let shown = visible(&all, &dismissed);
+        assert_eq!((all.count(), shown.count()), (3, 1));
+        assert_eq!(shown.highest(), Some(Tone::Warning));
+        let mut info = several(5, Some("2.0.0"));
+        info.set("dictation", Vec::new());
+        assert_eq!(info.highest(), Some(Tone::Info));
+        let hidden = visible(&info, &dismissed);
+        assert_eq!(
+            (hidden.count(), hidden.highest()),
+            (0, None),
+            "all dismissed"
+        );
+    }
+
+    #[test]
+    fn each_item_has_one_action_and_permissions_open_the_settings() {
+        let paused = &toolcrab_dictation::ui::contract::paused_attention(true)[0];
+        assert_eq!(
+            paused.action(),
+            Action {
+                label: "attention.action.resume",
+                command: Some("dictation.resume"),
+            }
+        );
+        assert_eq!(paused.activity, Some("dictation.recording"));
+        let homebrew = &homebrew_items(Some(2), false, true)[0];
+        assert_eq!(
+            (homebrew.action().label, homebrew.action().command),
+            ("attention.action.open_homebrew", None)
+        );
+        assert!(homebrew.dismissible);
+        let accessibility = &accessibility_items(false, true)[0];
+        assert_eq!(accessibility.action(), OPEN_SETTINGS);
+        assert!(!accessibility.dismissible);
+        use crate::permissions::{Entry, Need};
+        let microphone = &permission_items(&[Entry {
+            need: Need::Microphone,
+            state: toolcrab_platform::Permission::Missing { can_request: true },
+            needed: true,
+        }])[0];
+        assert_eq!(
+            (microphone.action(), microphone.dismissible),
+            (OPEN_SETTINGS, false)
+        );
+        let config = &config_items(Some(std::path::Path::new("/c/config.toml.broken")))[0];
+        assert_eq!(
+            config.action().label,
+            toolcrab_ui::attention::OPEN,
+            "anything else opens its target"
+        );
+        let listed = listing(&several(1, None));
+        assert_eq!(
+            listed["items"][1]["action"],
+            serde_json::json!({ "label": "Resume", "command": "dictation.resume" })
+        );
+        assert_eq!(listed["items"][1]["dismissible"], false);
     }
 
     #[test]
