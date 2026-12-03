@@ -66,7 +66,7 @@ fn paste_mode_never_opens_a_review() {
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
     assert_eq!(review(&handle), None);
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
     assert_eq!(
         handle.review_close(&id, None),
         Err(Error::NoReview(id.clone()))
@@ -136,7 +136,7 @@ fn a_paste_activates_the_app_then_pastes_and_ends_the_review_as_a_prompt() {
     );
     assert_eq!(
         rig.outlet.calls(),
-        [Out::Copy("w1.".into()), Out::Activate(term())]
+        [Out::CopyKeeping("w1.".into()), Out::Activate(term())]
     );
     tick(&rig, &handle, PASTE_DELAY_MS);
     assert_eq!(
@@ -161,7 +161,7 @@ fn send_presses_enter_only_after_the_paste_and_its_delay() {
     wait_state(&handle, &id, State::Done);
     // Still in the terminal (the panel never took the keyboard): no activation needed.
     handle.review_paste(&id, None, true).unwrap();
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
     tick(&rig, &handle, PASTE_DELAY_MS);
     assert_eq!(rig.outlet.calls()[1..], [Out::Paste]);
     assert_eq!(state(&handle), Some(ReviewState::Pasting { send: true }));
@@ -216,7 +216,7 @@ fn an_edited_text_is_saved_as_an_edit_and_pasted_an_unchanged_one_is_no_edit() {
     assert!(
         rig.outlet
             .calls()
-            .contains(&Out::Copy("Mine, corrected.".into()))
+            .contains(&Out::CopyKeeping("Mine, corrected.".into()))
     );
     handle.shutdown();
 }
@@ -236,7 +236,7 @@ fn a_gone_app_fails_with_the_text_on_the_clipboard_and_pastes_nowhere() {
     tick(&rig, &handle, ACTIVATE_WAIT_MS + SEND_DELAY_MS);
     assert_eq!(
         rig.outlet.calls(),
-        [Out::Copy("w1.".into())],
+        [Out::CopyKeeping("w1.".into())],
         "no paste, no Enter"
     );
 
@@ -391,7 +391,10 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     wait_state(&handle, &id, State::Done);
     assert_eq!(review(&handle), None);
     sync(&rig, PASTE_DELAY_MS);
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into()), Out::Paste]);
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1.".into()), Out::Paste]
+    );
     sync(&rig, SEND_DELAY_MS - 1);
     assert_eq!(rig.outlet.calls().len(), 2);
     sync(&rig, 1);
@@ -426,7 +429,7 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     sync(&rig, PASTE_DELAY_MS + SEND_DELAY_MS * 2);
     assert_eq!(
         rig.outlet.calls()[5..],
-        [Out::Copy("w1.".into()), Out::Paste]
+        [Out::CopyKeeping("w1.".into()), Out::Paste]
     );
     handle.shutdown();
 }
@@ -481,7 +484,7 @@ fn a_second_paste_while_one_is_under_way_is_refused_and_the_text_goes_in_once() 
     assert_eq!(
         rig.outlet.calls(),
         [
-            Out::Copy("Mine.".into()),
+            Out::CopyKeeping("Mine.".into()),
             Out::Activate(term()),
             Out::Paste,
             Out::Enter
@@ -552,7 +555,7 @@ fn a_dictation_started_in_another_app_with_toolcrab_in_the_back_pastes_as_set() 
     assert_eq!(review(&handle), None);
     wait_state(&handle, &id, State::Done);
     assert_eq!(find(&handle, &id).app, Some(term()));
-    assert_eq!(rig.outlet.calls(), [Out::Copy("w1.".into())]);
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
     handle.shutdown();
 }
 

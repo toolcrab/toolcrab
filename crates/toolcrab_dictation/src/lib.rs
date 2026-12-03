@@ -322,7 +322,8 @@ pub fn settings() -> Vec<SettingSpec> {
             "Copy the text",
             Kind::Bool,
             json!(defaults.copy),
-            "A finished dictation puts its text on the clipboard.",
+            "A finished dictation puts its text on the clipboard. Once the text is pasted, the \
+             clipboard gets back what it held before; a text only copied stays there.",
         ),
         spec(
             "auto_paste",
@@ -330,7 +331,8 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(defaults.auto_paste),
             "Also paste the copied text when the app that was in front at the start still is \
-             (needs Accessibility).",
+             (needs Accessibility). A second after the paste, the clipboard gets back what it \
+             held before the dictation.",
         ),
         spec(
             "panel_place",
