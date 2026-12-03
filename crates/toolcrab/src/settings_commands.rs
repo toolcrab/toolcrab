@@ -1023,6 +1023,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("island", "hover_modifier") => island::apply_hover_modifier,
         ("island", "show_activities" | "activities_in") => island::apply_show_activities,
         ("island", "strip_thickness") => island::apply_strip_thickness,
+        ("island", "pulse_for_attention") => island::apply_pulse_for_attention,
         ("island", "sections" | "quick") => island::reload,
         ("island", "widgets" | "wide_widgets") => {
             |cx| crate::widgets::apply(crate::widgets::Place::Island, cx)

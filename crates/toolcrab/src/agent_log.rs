@@ -1761,6 +1761,10 @@ dictation.stop: changed | dictation.stop quiet=true ending=review
 dictation.stop odd: dictation.stop quiet=<quiet> ending=<ending> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.discard: changed | dictation.discard
 dictation.discard odd: dictation.discard x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.pause: changed | dictation.pause
+dictation.pause odd: dictation.pause x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+dictation.resume: changed | dictation.resume
+dictation.resume odd: dictation.resume x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.note_close: changed | dictation.note_close
 dictation.note_close odd: dictation.note_close x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.copy: changed | dictation.copy id=<id>

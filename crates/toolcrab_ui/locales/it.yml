@@ -161,6 +161,8 @@ settings:
         label: "Attività"
       activities_in:
         label: "Mostra le attività in corso in"
+      pulse_for_attention:
+        label: "Pulsa per richiamare l'attenzione"
       strip_thickness:
         label: "Spessore della striscia"
       quick:
@@ -248,6 +250,10 @@ settings:
         label: "Mostra il testo prima dell'invio"
       saved_note_seconds:
         label: "Mostra che Esc ha tenuto la registrazione"
+      pause_reminder_minutes:
+        label: "Ricorda che la registrazione è in pausa"
+      pause_sound:
+        label: "Suono se parli durante la pausa"
     timer:
       sound:
         label: "Suono alla fine"
@@ -446,6 +452,7 @@ settings:
     notify_copy_description: Mostra “Copiato” e il tipo (Testo, Immagine, file) quando un'altra app copia, mai il contenuto.
     notify_volume_description: "Mostra il volume di sistema quando cambia o cambia il muto. L'indicatore del volume di %{os} appare comunque."
     show_activities_description: Piccole icone che restano finché qualcosa è in corso, come Mantieni attivo.
+    pulse_for_attention_description: "Un segno sull'isola chiusa pulsa quando qualcosa ha bisogno di te, come una dettatura in pausa che sente parlare. Disattivato: prende solo il suo colore."
     activities_in_description:
       macos: "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone della barra dei menu. Gli avvisi brevi compaiono sempre nell'isola."
       others: "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone nella %{tray}. Gli avvisi brevi compaiono sempre nell'isola."
@@ -600,6 +607,10 @@ settings:
     action_lang_hint: "{LANG} indica la lingua in cui detti."
     action_reset: "Ripristina l’originale"
     action_add: "Aggiungi azione"
+    pause_reminder_description: "Mentre una registrazione è in pausa, un avviso lo ricorda dopo questo tempo e poi di nuovo allo stesso intervallo. Il microfono resta acceso durante la pausa."
+    pause_reminder_off: "No"
+    pause_reminder_minutes: "%{minutes} min"
+    pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi. L’isola pulsa comunque."
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.
@@ -1418,6 +1429,9 @@ dictation:
     not_pasted_access: "Non incollato: incollare non è ancora consentito"
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
     not_pasted_gone: "Non incollato: l’app non è più aperta"
+    still_paused: "La dettatura è ancora in pausa"
+  island:
+    paused: "In pausa"
   panel:
     stop: "Stop"
     cancel: "Annulla"
@@ -1474,6 +1488,9 @@ dictation:
     dont_send_tooltip: "Ferma il conto alla rovescia e tieni qui il testo per modificarlo"
     send_now: "Invia ora"
     send_now_tooltip: "Incolla il testo e invialo ora"
+    pause_tooltip: "Metti in pausa la registrazione; il microfono resta acceso"
+    resume_tooltip: "Riprendi la registrazione nella stessa dettatura"
+    paused: "In pausa · %{time}"
   language_hint:
     only: "Sembra %{language}. La dettatura è impostata solo su %{chosen}."
     several: "Sembra %{language}. %{language} non è tra le tue lingue di dettatura."
@@ -1588,6 +1605,7 @@ island:
     empty: Non è ancora stato scelto nulla per l'isola.
     choose: Scegli cosa mostra l'isola…
     open_in_window: Apri in finestra
+    dismiss: "Ignora"
 
 monitor:
   section:

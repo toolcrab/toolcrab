@@ -504,10 +504,37 @@ impl FakeGlances {
             })
             .collect()
     }
+
+    /// The tones of the notices, in order.
+    fn tones(&self) -> Vec<Option<Tone>> {
+        lock(&self.0)
+            .iter()
+            .filter_map(|glance| match glance {
+                Glance::Notice(notice) => Some(notice.tone),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Default)]
 struct FakeAwake(Arc<Mutex<Vec<bool>>>);
+
+/// How many sounds played.
+#[derive(Clone, Default)]
+pub(crate) struct FakeSounder(Arc<AtomicUsize>);
+
+impl Sounder for FakeSounder {
+    fn play(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl FakeSounder {
+    pub(crate) fn played(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 impl KeepAwake for FakeAwake {
     fn hold(&self, on: bool) {
@@ -525,6 +552,7 @@ pub(crate) struct Rig {
     outlet: FakeOutlet,
     glances: FakeGlances,
     awake: FakeAwake,
+    pub(crate) sounds: FakeSounder,
     randoms: Arc<Mutex<VecDeque<u16>>>,
     pub(crate) rewrite: Arc<rewrite::fake::Script>,
     pub(crate) text: Arc<Holder<toolcrab_llm::fake::FakeEngine>>,
@@ -549,6 +577,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         outlet: FakeOutlet::default(),
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
+        sounds: FakeSounder::default(),
         randoms: Arc::default(),
         rewrite: Arc::default(),
         text: Holder::start(
@@ -613,6 +642,7 @@ impl Rig {
             }),
             glances: Box::new(self.glances.clone()),
             keep_awake: Box::new(self.awake.clone()),
+            sounder: Box::new(self.sounds.clone()),
             rewriter: Arc::new(rewrite::fake::FakeRewriter {
                 script: self.rewrite.clone(),
                 clock: self.clock.clone(),
@@ -784,6 +814,7 @@ fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
             text: None,
             priority: Priority::High,
             left: None,
+            attention: None,
         })]
     );
     handle.stop().unwrap();
@@ -2721,6 +2752,11 @@ fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does
     wait_for("the notice", || {
         rig.glances.notices() == [PASTE_FAILED, COPIED]
     });
+    assert_eq!(
+        rig.glances.tones(),
+        [Some(Tone::Error), None],
+        "a failure is an error, a copy is no attention"
+    );
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     assert!(labels(&handle, &copied).is_empty(), "only copied");
@@ -3282,6 +3318,7 @@ mod auto_actions;
 mod builtin;
 mod continuation;
 mod own_commands;
+mod pause;
 mod probe;
 mod quiet_stop;
 mod review;

@@ -477,7 +477,13 @@ pub(super) fn island_groups(
                 ),
             )
             .description(Text::Key(key!("settings.island.activities_in_description"))),
-        );
+        )
+        .row(closed_switch(
+            "island.pulse_for_attention",
+            |settings| settings.pulse_for_attention,
+            key!("settings.island.pulse_for_attention_description"),
+            None,
+        ));
     if strip {
         let thicknesses = toolcrab_island::service::tuning::STRIP_THICKNESS_CHOICES
             .into_iter()

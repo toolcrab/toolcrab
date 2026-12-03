@@ -1592,6 +1592,22 @@ pub fn play_system_sound(name: &str) -> bool {
     }
 }
 
+/// Plays one sound (a fake in tests, so they never play it).
+pub trait Sounder: Send + Sync {
+    fn play(&self);
+}
+
+/// Plays the system sound it names (`play_system_sound`); logs when that cannot.
+pub struct SystemSounder(pub &'static str);
+
+impl Sounder for SystemSounder {
+    fn play(&self) {
+        if !play_system_sound(self.0) {
+            log::warn!("the system sound {} could not play", self.0);
+        }
+    }
+}
+
 /// What the colour loupe gives: the picked colour as sRGB components from 0 to 1, `None` when
 /// the user cancelled (Esc or the desktop's dialog), or why the picker failed after it started
 /// (a portal that refused or broke, a hook that could not be set).

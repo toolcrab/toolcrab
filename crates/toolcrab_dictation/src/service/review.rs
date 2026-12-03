@@ -3,7 +3,7 @@
 //! word, copies it, closes, or records more words into it (a continuation). The words, the
 //! rule of a lost review and the controller's steps.
 
-use toolcrab_core::notice::{Glyph, Label, Notice};
+use toolcrab_core::notice::{Glyph, Label, Notice, Tone};
 use toolcrab_platform::AppId;
 use toolcrab_speech::wav::{self, WavSink};
 
@@ -378,6 +378,7 @@ impl Controller {
             ReviewFailure::Failed(reason) => {
                 Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
                     .detail(reason.clone())
+                    .tone(Tone::Error)
             }
         };
         self.glances.notice(notice);

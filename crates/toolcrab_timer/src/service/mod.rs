@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
 use toolcrab_core::notice::{Activity, Glyph, Label, Notice, Notifier, Priority};
-use toolcrab_platform::TrayMark;
+use toolcrab_platform::{Sounder, TrayMark};
 
 use store::Store;
 use timers::{Timer, Timers};
@@ -37,21 +37,6 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> SystemTime {
         SystemTime::now()
-    }
-}
-
-/// Plays the end sound (a fake in tests, so they never play it).
-pub trait Sounder: Send + Sync {
-    fn play(&self);
-}
-
-pub struct SystemSounder;
-
-impl Sounder for SystemSounder {
-    fn play(&self) {
-        if !toolcrab_platform::play_system_sound(DONE_SOUND) {
-            log::warn!("the timer sound could not play");
-        }
     }
 }
 
@@ -145,6 +130,7 @@ impl Shared {
                     text: Some(duration::format_remaining(timer.remaining(now)).into()),
                     priority: Priority::High,
                     left: Some(timer.left(now)),
+                    attention: None,
                 });
                 true
             }

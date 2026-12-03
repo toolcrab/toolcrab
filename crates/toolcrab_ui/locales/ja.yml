@@ -149,6 +149,8 @@ settings:
         label: "アクティビティ"
       activities_in:
         label: "実行中のアクティビティの表示先"
+      pulse_for_attention:
+        label: "注意を促すときに点滅"
       strip_thickness:
         label: "ストリップの太さ"
       quick:
@@ -236,6 +238,10 @@ settings:
         label: "送信前にテキストを表示"
       saved_note_seconds:
         label: "Esc で録音を残したことを表示"
+      pause_reminder_minutes:
+        label: "録音の一時停止中に通知"
+      pause_sound:
+        label: "一時停止中に話すと音を鳴らす"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -432,6 +438,7 @@ settings:
     notify_copy_description: "ほかのアプリがコピーしたときに、「コピー済み」と種類（テキスト、画像、ファイル）を表示します。内容は表示しません。"
     notify_volume_description: "システムの音量や消音が変わったときに、その音量を表示します。%{os}の音量表示も引き続き表示されます。"
     show_activities_description: "何かが動作している間表示される小さなアイコンです（「スリープさせない」など）。"
+    pulse_for_attention_description: "何かがあなたを必要としているとき（一時停止中の音声入力が話し声を聞いたときなど）、閉じたアイランドのマークが脈打ちます。オフ：色が変わるだけです。"
     activities_in_description:
       macos: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューやメニューバーのアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
       others: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューや%{tray}のアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
@@ -586,6 +593,10 @@ settings:
     action_lang_hint: "{LANG} は、ディクテーションする言語を表します。"
     action_reset: "元に戻す"
     action_add: "操作を追加"
+    pause_reminder_description: "録音を一時停止している間、この時間が経つと通知し、その後も同じ間隔で通知します。一時停止中もマイクはオンのままです。"
+    pause_reminder_off: "オフ"
+    pause_reminder_minutes: "%{minutes} 分"
+    pause_sound_description: "録音の一時停止中に話すと短い音が鳴ります（30 秒に 1 回まで）。アイランドはどちらの場合も点滅します。"
   timer:
     sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
@@ -1345,6 +1356,9 @@ dictation:
     not_pasted_access: "ペーストされませんでした：ペーストがまだ許可されていません"
     not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
     not_pasted_gone: "ペーストされませんでした：アプリはもう開いていません"
+    still_paused: "音声入力はまだ一時停止中です"
+  island:
+    paused: "一時停止中"
   panel:
     stop: "停止"
     cancel: "キャンセル"
@@ -1401,6 +1415,9 @@ dictation:
     dont_send_tooltip: "カウントダウンを止めて、ここでテキストを編集する"
     send_now: "今すぐ送信"
     send_now_tooltip: "テキストを貼り付けて今すぐ送信する"
+    pause_tooltip: "録音を一時停止します。マイクはオンのままです"
+    resume_tooltip: "同じ音声入力に録音を再開します"
+    paused: "一時停止中 · %{time}"
   language_hint:
     only: "%{language} のようです。音声入力は %{chosen} のみに設定されています。"
     several: "%{language} のようです。%{language} は音声入力の言語に含まれていません。"
@@ -1509,6 +1526,7 @@ island:
     empty: "アイランドに表示する項目がまだ選ばれていません。"
     choose: "アイランドに表示する項目を選択…"
     open_in_window: "ウインドウで開く"
+    dismiss: "破棄"
 
 monitor:
   section:

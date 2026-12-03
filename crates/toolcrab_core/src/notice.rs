@@ -4,6 +4,7 @@
 //! A notice names the `[island]` switch that gates it, so the island knows no notice kinds.
 //! Pure and thread-safe: features post from their own threads. A text is a `Label`: a UI text
 //! key looked up in the user's language where the island draws it, or plain text.
+//! Either can ask for the user's eye with an `Attention` (a notice with a `Tone`).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -129,6 +130,10 @@ pub struct Notice {
     /// The `[island]` switch (a boolean key, e.g. `"notify_copy"`) that must be on for the
     /// notice to show; `None`: it always shows.
     pub island_switch: Option<&'static str>,
+    /// `None`: the usual look. Else the notice's glyph takes the tone's colour and breathes a
+    /// few times; it shows only with a non-empty `text` (see `shown_tone`), and the open island
+    /// keeps listing the notice until it was opened once.
+    pub tone: Option<Tone>,
 }
 
 impl Notice {
@@ -142,7 +147,19 @@ impl Notice {
             priority: Priority::Normal,
             duration: DEFAULT_NOTICE_DURATION,
             island_switch: None,
+            tone: None,
         }
+    }
+
+    /// Draws the notice's mark in `tone` (see `tone`).
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    /// The `tone` the island shows: none without a non-empty `text` to explain it.
+    pub fn shown_tone(&self) -> Option<Tone> {
+        self.tone.filter(|_| !self.text.is_empty())
     }
 
     /// Shows the notice only while `[island] key` is on.
@@ -180,6 +197,45 @@ pub struct Activity {
     /// The part still to go, 0–1, of something that runs out (a timer); `None` for one that
     /// just holds (keep awake).
     pub left: Option<f32>,
+    /// `None`: the activity's usual look. It shows only with a non-empty `text`, which the open
+    /// island lists as the reason (see `shown_attention`).
+    pub attention: Option<Attention>,
+}
+
+impl Activity {
+    /// The `attention` the island shows: none without a non-empty `text` to explain it.
+    pub fn shown_attention(&self) -> Option<Attention> {
+        self.attention
+            .filter(|_| self.text.as_ref().is_some_and(|text| !text.is_empty()))
+    }
+}
+
+/// A mark on the closed island that asks for the user's eye: its colour (`tone`) and how it
+/// moves (`pulse`). The open island lists the item with its text, so the mark is explained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attention {
+    pub tone: Tone,
+    pub pulse: Pulse,
+}
+
+/// The colour of an attention, from the theme: information, a warning, an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tone {
+    Info,
+    Warning,
+    Error,
+}
+
+/// How an attention moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pulse {
+    /// No motion: a lasting state (a paused recording nobody speaks into).
+    Steady,
+    /// A few breaths when it first shows, then `Steady`: something that just arrived.
+    Once,
+    /// Breathes until it is cleared: only while the user must act now. An `Error` never
+    /// breathes for ever; the island draws it as `Once`.
+    Continuous,
 }
 
 /// What travels from a `Notifier` to the island.
@@ -294,6 +350,7 @@ mod tests {
             text: None,
             priority: Priority::Normal,
             left: None,
+            attention: None,
         }
     }
 
@@ -418,6 +475,36 @@ mod tests {
         );
         assert_eq!(DEFAULT_NOTICE_DURATION, Duration::from_millis(1500));
         assert!(Priority::Low < Priority::Normal && Priority::Normal < Priority::High);
+    }
+
+    #[test]
+    fn an_attention_or_a_tone_shows_only_with_a_text_that_explains_it() {
+        let warning = Attention {
+            tone: Tone::Warning,
+            pulse: Pulse::Continuous,
+        };
+        let with = |text: Option<Label>| Activity {
+            text,
+            attention: Some(warning),
+            ..coffee("a")
+        };
+        assert_eq!(
+            with(Some(Label::key("x.paused"))).shown_attention(),
+            Some(warning)
+        );
+        assert_eq!(with(Some(" ".into())).shown_attention(), Some(warning));
+        assert_eq!(with(Some("".into())).shown_attention(), None, "empty text");
+        assert_eq!(with(None).shown_attention(), None, "icon only");
+        assert_eq!(coffee("a").shown_attention(), None, "none raised");
+        let notice = |text: &str| Notice::new("x", Glyph::Dictation, text);
+        assert_eq!(notice("Failed").tone, None, "no tone by default");
+        assert_eq!(
+            notice("Failed").tone(Tone::Error).shown_tone(),
+            Some(Tone::Error)
+        );
+        assert_eq!(notice("").tone(Tone::Error).shown_tone(), None);
+        assert_eq!(notice("Failed").shown_tone(), None);
+        assert!(Tone::Info < Tone::Warning && Tone::Warning < Tone::Error);
     }
 
     #[test]

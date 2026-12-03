@@ -155,6 +155,8 @@ settings:
         label: "Etkinlikler"
       activities_in:
         label: "Çalışan etkinlikleri şurada göster"
+      pulse_for_attention:
+        label: "Dikkat için titreş"
       strip_thickness:
         label: "Şerit kalınlığı"
       quick:
@@ -242,6 +244,10 @@ settings:
         label: "Göndermeden önce metni göster"
       saved_note_seconds:
         label: "Escape'in kaydı tuttuğunu göster"
+      pause_reminder_minutes:
+        label: "Kaydın duraklatıldığını hatırlat"
+      pause_sound:
+        label: "Duraklatılmışken konuşunca ses çal"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -439,6 +445,7 @@ settings:
     notify_copy_description: "Başka bir uygulama kopyaladığında “Kopyalandı” yazısını ve türünü (Metin, Görüntü, dosyalar) gösterir; içeriği asla göstermez."
     notify_volume_description: "Sistem ses düzeyi veya sessiz durumu değiştiğinde ses düzeyini gösterir. %{os} ses göstergesi yine görünür."
     show_activities_description: "Bir şey çalışırken duran küçük simgeler; örneğin uyanık tutma."
+    pulse_for_attention_description: "Bir şey size ihtiyaç duyduğunda kapalı adadaki işaret titreşir; örneğin konuşma duyan duraklatılmış bir dikte. Kapalı: yalnızca rengini alır."
     activities_in_description:
       macos: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve menü çubuğu simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
       others: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve %{tray} simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
@@ -593,6 +600,10 @@ settings:
     action_lang_hint: "{LANG}, dikte ettiğiniz dil anlamına gelir."
     action_reset: "Orijinali geri yükle"
     action_add: "Eylem ekle"
+    pause_reminder_description: "Bir kayıt duraklatılmışken bu süreden sonra ve ardından aynı aralıkla bir bildirim bunu hatırlatır. Duraklatma sırasında mikrofon açık kalır."
+    pause_reminder_off: "Kapalı"
+    pause_reminder_minutes: "%{minutes} dk"
+    pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir. Ada her durumda yanıp söner."
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
@@ -1380,6 +1391,9 @@ dictation:
     not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
     not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
+    still_paused: "Dikte hâlâ duraklatılmış durumda"
+  island:
+    paused: "Duraklatıldı"
   panel:
     stop: "Durdur"
     cancel: "İptal"
@@ -1436,6 +1450,9 @@ dictation:
     dont_send_tooltip: "Geri sayımı durdur ve metni düzenlemek için burada tut"
     send_now: "Şimdi gönder"
     send_now_tooltip: "Metni yapıştır ve hemen gönder"
+    pause_tooltip: "Kaydı duraklat; mikrofon açık kalır"
+    resume_tooltip: "Kaydı aynı dikteye sürdür"
+    paused: "Duraklatıldı · %{time}"
   language_hint:
     only: "%{language} gibi görünüyor. Dikte yalnızca %{chosen} için ayarlı."
     several: "%{language} gibi görünüyor. %{language} dikte dilleriniz arasında değil."
@@ -1547,6 +1564,7 @@ island:
     empty: "Ada için henüz bir şey seçilmedi."
     choose: "Adanın ne göstereceğini seçin…"
     open_in_window: "Pencerede aç"
+    dismiss: "Yok say"
 
 monitor:
   section:

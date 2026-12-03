@@ -296,11 +296,11 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("agents", 3),
             ("clipboard", 9),
             ("audio", 6),
-            ("island", 31),
+            ("island", 32),
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
-            ("dictation", 26),
+            ("dictation", 28),
             ("processes", 1),
             ("homebrew", 2),
             ("about", 8),
@@ -1724,6 +1724,11 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         ["audio.boost_above_100"].map(String::from).into(),
         "no boost at all: no switch for it either"
     );
+    assert_eq!(
+        hidden(Capability::SystemSound),
+        ["dictation.pause_sound"].map(String::from).into(),
+        "no system sound: no switch for the pause sound"
+    );
     let none = offered(&Capabilities::NONE);
     for kept in [
         "theme",
@@ -1776,6 +1781,7 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.languages",
             "dictation.live_draft",
             "dictation.model",
+            "dictation.pause_reminder_minutes",
             "dictation.prompt_days",
             "dictation.review_hotkey",
             "dictation.send_preview",

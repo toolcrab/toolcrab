@@ -31,6 +31,9 @@ pub const TOGGLE: &str = "dictation.toggle";
 pub const START: &str = "dictation.start";
 pub const STOP: &str = "dictation.stop";
 pub const DISCARD: &str = "dictation.discard";
+/// Pauses and resumes the dictation that records (`DictationHandle::pause`).
+pub const PAUSE: &str = "dictation.pause";
+pub const RESUME: &str = "dictation.resume";
 /// Closes the panel's line about the last quiet stop (`service::SavedNote`).
 pub const NOTE_CLOSE: &str = "dictation.note_close";
 pub const STATUS: &str = "dictation.status";
@@ -643,6 +646,19 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stop the dictation that records and delete it with its audio.",
             Effect::Changes,
         ),
+        plain(
+            PAUSE,
+            "Pause the dictation that records; the microphone stays on. Nothing is recorded until \
+             it is resumed; stop and discard work while paused.",
+            Effect::Idempotent,
+        ),
+        plain(
+            RESUME,
+            "Resume the paused dictation; the new words go into the same dictation. Only the \
+             user runs it; agents never record.",
+            Effect::Idempotent,
+        )
+        .user_only(),
         plain(
             NOTE_CLOSE,
             "Close the panel's note that a quietly stopped recording is kept. Only the user \
@@ -1513,14 +1529,21 @@ fn text_model_status(text: &TextModels) -> Value {
     })
 }
 
-/// `status`: what records for how long, the speech and the text model, the microphone and how
-/// many dictations.
-pub fn status(snapshot: &Snapshot, elapsed: Option<Duration>) -> Value {
+/// `status`: what records for how long (`elapsed`, without the pauses), whether and how long it
+/// is paused (`paused_for`), the speech and the text model, the microphone and how many
+/// dictations.
+pub fn status(
+    snapshot: &Snapshot,
+    elapsed: Option<Duration>,
+    paused_for: Option<Duration>,
+) -> Value {
     let mut model = model_state_word(&snapshot.model);
     model["id"] = json!(snapshot.model_id);
     json!({
         "recording": snapshot.recording,
         "recording_seconds": elapsed.map(|elapsed| elapsed.as_secs()),
+        "paused": paused_for.is_some(),
+        "paused_seconds": paused_for.map(|paused| paused.as_secs()),
         "model": model,
         "text_model": text_model_status(&snapshot.text_model),
         "microphone": snapshot.mic.as_ref().map(mic_word),
@@ -1665,6 +1688,8 @@ mod tests {
             (START, Effect::Changes, true, false, false),
             (STOP, Effect::Changes, false, false, false),
             (DISCARD, Effect::Changes, false, false, false),
+            (PAUSE, Effect::Idempotent, false, false, false),
+            (RESUME, Effect::Idempotent, true, false, false),
             (NOTE_CLOSE, Effect::Idempotent, true, false, false),
             (STATUS, Effect::ReadOnly, false, false, false),
             (LIST, Effect::ReadOnly, false, false, false),
@@ -1775,6 +1800,7 @@ mod tests {
         let user = [
             TOGGLE,
             START,
+            RESUME,
             NOTE_CLOSE,
             PROBE_START,
             PROBE_STOP,
@@ -1794,6 +1820,10 @@ mod tests {
         ];
         assert!(!offered.iter().any(|name| user.contains(&name.as_str())));
         assert_eq!(offered.len(), specs().len() - user.len());
+        assert!(
+            offered.iter().any(|name| name == PAUSE),
+            "a pause only stops writing"
+        );
     }
 
     #[test]
@@ -2018,7 +2048,7 @@ mod tests {
             ..Snapshot::default()
         };
         for answer in [
-            status(&snapshot, None),
+            status(&snapshot, None, None),
             list(&snapshot, &json!({})).unwrap(),
         ] {
             let text = answer.to_string();
@@ -2031,7 +2061,7 @@ mod tests {
         assert_eq!(listed["has_text"], true);
         assert_eq!(listed["chunks"], 1);
         assert_eq!(listed["state"], "done");
-        let status = status(&snapshot, Some(Duration::from_millis(2_999)));
+        let status = status(&snapshot, Some(Duration::from_millis(2_999)), None);
         assert_eq!(status["recording_seconds"], 2);
         assert_eq!(
             status["model"],
@@ -2043,11 +2073,53 @@ mod tests {
             language_hint: Some(LangCode("de".into())),
             ..snapshot.clone()
         };
-        assert_eq!(super::status(&hinted, None)["language_hint"], "de");
+        assert_eq!(super::status(&hinted, None, None)["language_hint"], "de");
         let got = text(&snapshot, "20261126-101500-1a2b").unwrap();
         assert_eq!(got["text"], "the secret words");
         let missing = text(&snapshot, "nope").unwrap_err();
         assert!(missing.contains("nope") && missing.contains("dictation.list"));
+    }
+
+    #[test]
+    fn status_says_whether_and_how_long_the_recording_is_paused() {
+        let words = |answer: Value| {
+            (
+                answer["recording_seconds"].clone(),
+                answer["paused"].clone(),
+                answer["paused_seconds"].clone(),
+            )
+        };
+        let recording = Snapshot {
+            recording: Some("20261203-101500-1a2b".into()),
+            ..Snapshot::default()
+        };
+        let elapsed = Some(Duration::from_millis(61_500));
+        assert_eq!(
+            words(status(&recording, elapsed, None)),
+            (json!(61), json!(false), Value::Null),
+            "writing"
+        );
+        assert_eq!(
+            words(status(
+                &recording,
+                elapsed,
+                Some(Duration::from_millis(999))
+            )),
+            (json!(61), json!(true), json!(0)),
+            "just paused"
+        );
+        assert_eq!(
+            words(status(&recording, elapsed, Some(Duration::from_secs(600)))),
+            (json!(61), json!(true), json!(600)),
+            "paused long; the recording time stands still"
+        );
+        let idle = status(&Snapshot::default(), None, None);
+        assert_eq!(idle["recording"], Value::Null);
+        assert_eq!(
+            words(idle),
+            (Value::Null, json!(false), Value::Null),
+            "nothing records"
+        );
     }
 
     #[test]

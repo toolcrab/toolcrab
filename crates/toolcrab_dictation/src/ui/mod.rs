@@ -185,6 +185,8 @@ pub fn model_view_with(
 pub struct DictationModel {
     pub recording: bool,
     pub phase: panel::Phase,
+    /// The recording is paused (`Snapshot::paused`).
+    pub paused: bool,
     /// `None` while the service does not run.
     pub model: Option<ModelState>,
     /// The microphone's last problem.
@@ -249,6 +251,7 @@ impl DictationModel {
             let mut model = Self {
                 recording: false,
                 phase: panel::Phase::Idle,
+                paused: false,
                 model: None,
                 mic: None,
                 playing: None,
@@ -312,6 +315,9 @@ impl DictationModel {
             })
             .flatten();
         let review = shared.read_snapshot(panel::reviewed).flatten();
+        let paused = shared
+            .read_snapshot(|s| s.paused.is_some())
+            .unwrap_or(false);
         let revision = self.revision;
         let rows = shared
             .read_snapshot(|s| {
@@ -338,6 +344,7 @@ impl DictationModel {
             changed = true;
         }
         if self.recording != recording
+            || self.paused != paused
             || self.model != state
             || self.mic != mic
             || self.draft != draft
@@ -348,7 +355,7 @@ impl DictationModel {
         {
             changed = true;
         }
-        (self.language_hint, self.review) = (language_hint, review);
+        (self.language_hint, self.review, self.paused) = (language_hint, review, paused);
         (self.playing, self.speaker) = (playing, speaker);
         (self.recording, self.phase, self.model, self.mic, self.draft) =
             (recording, phase, state, mic, draft);

@@ -1,0 +1,521 @@
+//! How the island draws an `Attention`: the theme colour of its tone, which one mark pulses,
+//! when a `Once` pulse began, and the order of the open island's list. Pure; the caller
+//! passes the animation clock (seconds).
+
+use std::cmp::Reverse;
+
+use toolcrab_core::notice::{Attention, Pulse, Tone};
+
+/// One breath, in seconds of the animation clock.
+pub const BREATH: f32 = 1.8;
+/// The breaths of a `Once` pulse.
+pub const ONCE_BREATHS: f32 = 3.0;
+/// The share of the tone at the dim end of a breath; the rest is the background.
+pub const DIM: f32 = 0.4;
+/// The opacity of the glow at the dim and at the bright end of a breath.
+pub const GLOW: (f32, f32) = (0.25, 0.8);
+
+/// The theme's colours of the tones (`info`, `warning`, `danger`).
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub info: gpui::Hsla,
+    pub warning: gpui::Hsla,
+    pub error: gpui::Hsla,
+}
+
+impl Palette {
+    pub fn of(&self, tone: Tone) -> gpui::Hsla {
+        match tone {
+            Tone::Info => self.info,
+            Tone::Warning => self.warning,
+            Tone::Error => self.error,
+        }
+    }
+}
+
+/// What a mark shows: an activity's id or a notice's kind, which keys its `Once` pulse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Activity(&'static str),
+    Notice(&'static str),
+}
+
+/// How a mark (an ear glyph, a strip segment) draws.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkLook {
+    pub colour: gpui::Hsla,
+    /// The glow around it; fully transparent for none.
+    pub glow: gpui::Hsla,
+}
+
+/// How a mark with an attention moves now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Breath {
+    /// Its tone, no glow.
+    Still,
+    /// Pulsing without motion (reduce motion, or `[island] pulse_for_attention` off): its full
+    /// tone with the bright glow.
+    Glowing,
+    /// Pulsing, this many seconds into its pulse.
+    At(f32),
+}
+
+/// The pulse the island draws for `attention`: an `Error` never pulses for ever.
+pub fn drawn_pulse(attention: Attention) -> Pulse {
+    match attention {
+        Attention {
+            tone: Tone::Error,
+            pulse: Pulse::Continuous,
+        } => Pulse::Once,
+        Attention { pulse, .. } => pulse,
+    }
+}
+
+/// Whether `attention`, whose pulse began `since` seconds ago, still pulses.
+pub fn pulses(attention: Attention, since: f32) -> bool {
+    match drawn_pulse(attention) {
+        Pulse::Steady => false,
+        Pulse::Once => since < ONCE_BREATHS * BREATH,
+        Pulse::Continuous => true,
+    }
+}
+
+/// The one mark that may pulse among `marks` (the tone of each that pulses now, `None` for the
+/// others), in the order drawn: the highest tone, among equals the first.
+pub fn pulsing_mark(marks: &[Option<Tone>]) -> Option<usize> {
+    marks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, tone)| tone.map(|tone| (index, tone)))
+        .min_by_key(|(index, tone)| (Reverse(*tone), *index))
+        .map(|(index, _)| index)
+}
+
+/// How a mark with `attention`, `since` seconds into its pulse, moves: only the `chosen` one
+/// (`pulsing_mark`) while its pulse lasts; without `motion` it glows instead of breathing.
+pub fn breath(attention: Attention, since: f32, chosen: bool, motion: bool) -> Breath {
+    if !chosen || !pulses(attention, since) {
+        Breath::Still
+    } else if motion {
+        Breath::At(since)
+    } else {
+        Breath::Glowing
+    }
+}
+
+/// The look of a mark over `background`: without a tone its own `active` colour without glow;
+/// with one the tone's colour, which while breathing goes, eased, from the tone mixed toward
+/// `background` (at the start of each breath) to the full tone (half a breath in), its glow in
+/// step.
+pub fn mark_look(
+    tone: Option<Tone>,
+    breath: Breath,
+    active: gpui::Hsla,
+    palette: &Palette,
+    background: gpui::Hsla,
+) -> MarkLook {
+    let Some(tone) = tone else {
+        return MarkLook {
+            colour: active,
+            glow: gpui::transparent_black(),
+        };
+    };
+    let colour = palette.of(tone);
+    let depth = match breath {
+        Breath::Still => {
+            return MarkLook {
+                colour,
+                glow: gpui::transparent_black(),
+            };
+        }
+        Breath::Glowing => 1.0,
+        Breath::At(since) => 0.5 - 0.5 * (since * std::f32::consts::TAU / BREATH).cos(),
+    };
+    let share = DIM + (1.0 - DIM) * depth;
+    MarkLook {
+        colour: background.blend(colour.opacity(share)),
+        glow: colour.opacity(GLOW.0 + (GLOW.1 - GLOW.0) * depth),
+    }
+}
+
+/// When each pulse began, by the mark that shows it and its attention, in seconds of the
+/// animation clock.
+#[derive(Debug, Default)]
+pub struct PulseClock {
+    started: Vec<(Source, Attention, f32)>,
+}
+
+impl PulseClock {
+    /// Forgets each pulse whose attention is no longer `raised` (cleared or changed), then starts
+    /// at `now` each raised one `drawn` for the first time. A raised one that is not drawn (the
+    /// island is open, the activities are hidden) keeps its start.
+    pub fn sync(
+        &mut self,
+        raised: &[(Source, Attention)],
+        drawn: &[(Source, Attention)],
+        now: f32,
+    ) {
+        self.started
+            .retain(|(source, attention, _)| raised.contains(&(*source, *attention)));
+        for mark in drawn {
+            let known = self
+                .started
+                .iter()
+                .any(|(source, attention, _)| (*source, *attention) == *mark);
+            if !known && raised.contains(mark) {
+                self.started.push((mark.0, mark.1, now));
+            }
+        }
+    }
+
+    /// Seconds since the pulse of `source` with `attention` began; `None` before it is drawn.
+    pub fn since(&self, source: Source, attention: Attention, now: f32) -> Option<f32> {
+        self.started
+            .iter()
+            .find(|(s, a, _)| (*s, *a) == (source, attention))
+            .map(|(_, _, at)| (now - at).max(0.0))
+    }
+
+    /// When the earliest `Once` pulse still running ends; `None` when none runs.
+    pub fn next_once_end(&self, now: f32) -> Option<f32> {
+        self.started
+            .iter()
+            .filter(|(_, attention, _)| drawn_pulse(*attention) == Pulse::Once)
+            .map(|(_, _, at)| at + ONCE_BREATHS * BREATH)
+            .filter(|end| *end > now)
+            .reduce(f32::min)
+    }
+}
+
+/// Sorts the open island's attention list in place: the highest tone first; equals keep their
+/// order.
+pub fn order_rows<T>(rows: &mut [T], tone: impl Fn(&T) -> Tone) {
+    rows.sort_by_key(|row| Reverse(tone(row)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PALETTE: Palette = Palette {
+        info: gpui::Hsla {
+            h: 212.0 / 360.0,
+            s: 0.9,
+            l: 0.55,
+            a: 1.0,
+        },
+        warning: gpui::Hsla {
+            h: 40.0 / 360.0,
+            s: 0.9,
+            l: 0.5,
+            a: 1.0,
+        },
+        error: gpui::Hsla {
+            h: 0.0,
+            s: 0.85,
+            l: 0.5,
+            a: 1.0,
+        },
+    };
+    const TONES: [Tone; 3] = [Tone::Info, Tone::Warning, Tone::Error];
+    const PULSES: [Pulse; 3] = [Pulse::Steady, Pulse::Once, Pulse::Continuous];
+    const ONCE_END: f32 = ONCE_BREATHS * BREATH;
+
+    fn attention(tone: Tone, pulse: Pulse) -> Attention {
+        Attention { tone, pulse }
+    }
+
+    fn close(a: gpui::Hsla, b: gpui::Hsla) -> bool {
+        let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+        [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+            .iter()
+            .all(|(x, y)| (x - y).abs() < 1e-3)
+    }
+
+    /// The look of the only mark, `attention`, `since` seconds into its pulse.
+    fn alone(attention: Attention, since: f32, motion: bool) -> MarkLook {
+        let breath = breath(attention, since, true, motion);
+        mark_look(
+            Some(attention.tone),
+            breath,
+            gpui::white(),
+            &PALETTE,
+            gpui::black(),
+        )
+    }
+
+    fn steady(tone: Tone) -> MarkLook {
+        MarkLook {
+            colour: PALETTE.of(tone),
+            glow: gpui::transparent_black(),
+        }
+    }
+
+    #[test]
+    fn no_attention_keeps_the_marks_own_colour_whatever_the_breath() {
+        for breath in [Breath::Still, Breath::Glowing, Breath::At(0.9)] {
+            for active in [gpui::white(), gpui::red(), PALETTE.info] {
+                let look = mark_look(None, breath, active, &PALETTE, gpui::black());
+                assert_eq!(look.colour, active, "{breath:?}");
+                assert_eq!(look.glow.a, 0.0, "{breath:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_tone_takes_its_theme_colour() {
+        assert_eq!(PALETTE.of(Tone::Info), PALETTE.info);
+        assert_eq!(PALETTE.of(Tone::Warning), PALETTE.warning);
+        assert_eq!(PALETTE.of(Tone::Error), PALETTE.error);
+    }
+
+    #[test]
+    fn steady_is_the_tone_without_motion_or_glow_at_any_time() {
+        for tone in TONES {
+            for since in [0.0, BREATH / 4.0, BREATH / 2.0, ONCE_END, 100.0] {
+                assert_eq!(
+                    alone(attention(tone, Pulse::Steady), since, true),
+                    steady(tone),
+                    "{tone:?} at {since}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pulse_breathes_from_dim_through_the_middle_to_the_full_tone_with_its_glow() {
+        for tone in TONES {
+            for pulse in [Pulse::Once, Pulse::Continuous] {
+                let at = |since| alone(attention(tone, pulse), since, true);
+                let colour = PALETTE.of(tone);
+                let dim = at(0.0);
+                assert!(
+                    close(dim.colour, gpui::black().blend(colour.opacity(DIM))),
+                    "{tone:?} {pulse:?} starts dim"
+                );
+                assert!((dim.glow.a - GLOW.0).abs() < 1e-4);
+                let middle = at(BREATH / 4.0);
+                let middle_colour = gpui::black().blend(colour.opacity((1.0 + DIM) / 2.0));
+                assert!(close(middle.colour, middle_colour), "{tone:?} {pulse:?}");
+                assert!((middle.glow.a - (GLOW.0 + GLOW.1) / 2.0).abs() < 1e-3);
+                let bright = at(BREATH / 2.0);
+                assert!(close(bright.colour, colour), "{tone:?} {pulse:?} bright");
+                assert!((bright.glow.a - GLOW.1).abs() < 1e-4);
+                assert_eq!(
+                    (bright.glow.h, bright.glow.s, bright.glow.l),
+                    (colour.h, colour.s, colour.l),
+                    "the glow is the tone"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn once_breathes_three_times_and_then_is_exactly_steady() {
+        for tone in [Tone::Info, Tone::Warning] {
+            let once = attention(tone, Pulse::Once);
+            let last = ONCE_END - 1.0 / 120.0;
+            assert!(
+                pulses(once, last),
+                "{tone:?}: the last frame of the third breath"
+            );
+            assert_ne!(alone(once, last, true), steady(tone));
+            assert!(
+                pulses(once, 2.0 * BREATH + BREATH / 2.0),
+                "the third breath"
+            );
+            assert!(
+                !pulses(once, ONCE_END),
+                "{tone:?}: the first frame after it"
+            );
+            assert_eq!(breath(once, ONCE_END, true, true), Breath::Still);
+            assert_eq!(alone(once, ONCE_END, true), steady(tone));
+            assert_eq!(alone(once, 1000.0, true), steady(tone));
+        }
+        let continuous = attention(Tone::Warning, Pulse::Continuous);
+        assert!(pulses(continuous, ONCE_END) && pulses(continuous, 1000.0));
+    }
+
+    #[test]
+    fn an_error_never_pulses_for_ever() {
+        let error = attention(Tone::Error, Pulse::Continuous);
+        assert_eq!(drawn_pulse(error), Pulse::Once);
+        assert!(pulses(error, ONCE_END - 0.01));
+        assert!(!pulses(error, ONCE_END));
+        assert_eq!(alone(error, 1000.0, true), steady(Tone::Error));
+        for tone in TONES {
+            for pulse in PULSES {
+                let drawn = drawn_pulse(attention(tone, pulse));
+                if (tone, pulse) != (Tone::Error, Pulse::Continuous) {
+                    assert_eq!(drawn, pulse, "{tone:?} {pulse:?} unchanged");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn without_motion_a_pulse_is_the_full_tone_with_the_steady_glow() {
+        for tone in TONES {
+            for pulse in [Pulse::Once, Pulse::Continuous] {
+                for since in [0.0, BREATH / 4.0, BREATH / 2.0, 3.3] {
+                    let look = alone(attention(tone, pulse), since, false);
+                    assert!(close(look.colour, PALETTE.of(tone)), "{tone:?} {pulse:?}");
+                    assert!((look.glow.a - GLOW.1).abs() < 1e-4, "{since}");
+                }
+            }
+            assert_eq!(
+                alone(attention(tone, Pulse::Once), ONCE_END, false),
+                steady(tone),
+                "the glow ends with the pulse"
+            );
+            assert_eq!(
+                alone(attention(tone, Pulse::Steady), 0.0, false),
+                steady(tone)
+            );
+        }
+    }
+
+    #[test]
+    fn at_most_one_mark_pulses_the_highest_tone_and_among_equals_the_first() {
+        use Tone::*;
+        assert_eq!(pulsing_mark(&[]), None);
+        assert_eq!(pulsing_mark(&[None, None]), None, "none pulses");
+        assert_eq!(pulsing_mark(&[None, Some(Info)]), Some(1), "a single one");
+        assert_eq!(
+            pulsing_mark(&[Some(Info), Some(Warning), Some(Error)]),
+            Some(2)
+        );
+        assert_eq!(
+            pulsing_mark(&[Some(Error), Some(Info), Some(Warning)]),
+            Some(0)
+        );
+        assert_eq!(
+            pulsing_mark(&[Some(Info), Some(Warning), None, Some(Warning)]),
+            Some(1),
+            "a tie: the first"
+        );
+        assert_eq!(pulsing_mark(&[Some(Info), Some(Info)]), Some(0));
+    }
+
+    #[test]
+    fn a_mark_not_chosen_stays_still_in_its_own_tone() {
+        let warning = attention(Tone::Warning, Pulse::Continuous);
+        assert_eq!(breath(warning, 0.4, false, true), Breath::Still);
+        assert_eq!(breath(warning, 0.4, false, false), Breath::Still);
+        let look = mark_look(
+            Some(Tone::Warning),
+            Breath::Still,
+            gpui::white(),
+            &PALETTE,
+            gpui::black(),
+        );
+        assert_eq!(look, steady(Tone::Warning));
+    }
+
+    const A: Source = Source::Activity("dictation.recording");
+    const N: Source = Source::Notice("dictation");
+
+    #[test]
+    fn a_once_pulse_starts_when_first_drawn_and_keeps_its_start_while_raised() {
+        let info = attention(Tone::Info, Pulse::Once);
+        let mut clock = PulseClock::default();
+        clock.sync(&[(A, info)], &[], 1.0);
+        assert_eq!(clock.since(A, info, 1.0), None, "raised but not drawn yet");
+        clock.sync(&[(A, info)], &[(A, info)], 2.0);
+        assert_eq!(clock.since(A, info, 2.0), Some(0.0));
+        clock.sync(&[(A, info)], &[(A, info)], 4.0);
+        assert_eq!(
+            clock.since(A, info, 4.0),
+            Some(2.0),
+            "raised again: not restarted"
+        );
+        clock.sync(&[(A, info)], &[], 5.0);
+        clock.sync(&[(A, info)], &[(A, info)], 6.0);
+        assert_eq!(
+            clock.since(A, info, 6.0),
+            Some(4.0),
+            "hidden a while (the island open): not restarted"
+        );
+    }
+
+    #[test]
+    fn a_cleared_or_changed_attention_starts_again() {
+        let info = attention(Tone::Info, Pulse::Once);
+        let warning = attention(Tone::Warning, Pulse::Once);
+        let mut clock = PulseClock::default();
+        clock.sync(&[(A, info)], &[(A, info)], 1.0);
+        clock.sync(&[], &[], 2.0);
+        assert_eq!(clock.since(A, info, 2.0), None, "cleared");
+        clock.sync(&[(A, info)], &[(A, info)], 3.0);
+        assert_eq!(
+            clock.since(A, info, 3.0),
+            Some(0.0),
+            "raised again: restarted"
+        );
+        clock.sync(&[(A, warning)], &[(A, warning)], 5.0);
+        assert_eq!(clock.since(A, info, 5.0), None);
+        assert_eq!(
+            clock.since(A, warning, 5.0),
+            Some(0.0),
+            "another tone: restarted"
+        );
+        let steady = attention(Tone::Warning, Pulse::Steady);
+        clock.sync(&[(A, steady)], &[(A, steady)], 6.0);
+        assert_eq!(clock.since(A, steady, 6.0), Some(0.0), "another pulse too");
+    }
+
+    #[test]
+    fn a_mark_drawn_but_no_longer_raised_does_not_start_and_sources_are_apart() {
+        let error = attention(Tone::Error, Pulse::Once);
+        let mut clock = PulseClock::default();
+        clock.sync(&[], &[(N, error)], 1.0);
+        assert_eq!(clock.since(N, error, 1.0), None, "fading out after it went");
+        clock.sync(&[(N, error), (A, error)], &[(N, error)], 2.0);
+        assert_eq!(clock.since(N, error, 2.0), Some(0.0));
+        assert_eq!(
+            clock.since(A, error, 2.0),
+            None,
+            "an activity is not the notice"
+        );
+    }
+
+    #[test]
+    fn the_next_once_end_is_the_earliest_running_one() {
+        let once = attention(Tone::Info, Pulse::Once);
+        let error = attention(Tone::Error, Pulse::Continuous);
+        let continuous = attention(Tone::Warning, Pulse::Continuous);
+        let mut clock = PulseClock::default();
+        assert_eq!(clock.next_once_end(0.0), None);
+        let raised = [(A, continuous), (N, once)];
+        clock.sync(&raised, &raised, 1.0);
+        assert_eq!(clock.next_once_end(1.0), Some(1.0 + ONCE_END));
+        assert_eq!(clock.next_once_end(1.0 + ONCE_END), None, "over");
+        let raised = [(A, error), (N, once)];
+        clock.sync(&raised, &raised, 3.0);
+        assert_eq!(
+            clock.next_once_end(3.0),
+            Some(1.0 + ONCE_END),
+            "an error counts as once"
+        );
+    }
+
+    #[test]
+    fn the_list_puts_errors_then_warnings_then_information_and_keeps_ties_in_order() {
+        use Tone::*;
+        let mut rows = [
+            ("a", Info),
+            ("b", Warning),
+            ("c", Error),
+            ("d", Warning),
+            ("e", Info),
+        ];
+        order_rows(&mut rows, |row| row.1);
+        let ids: Vec<_> = rows.iter().map(|row| row.0).collect();
+        assert_eq!(ids, ["c", "b", "d", "a", "e"]);
+        let mut one = [("x", Info)];
+        order_rows(&mut one, |row| row.1);
+        assert_eq!(one, [("x", Info)]);
+        let mut none: [(&str, Tone); 0] = [];
+        order_rows(&mut none, |row| row.1);
+    }
+}

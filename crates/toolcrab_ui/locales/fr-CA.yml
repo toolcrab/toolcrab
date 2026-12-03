@@ -161,6 +161,8 @@ settings:
         label: "Activités"
       activities_in:
         label: "Afficher les activités en cours dans"
+      pulse_for_attention:
+        label: "Pulser pour attirer l’attention"
       strip_thickness:
         label: "Épaisseur de la bande"
       quick:
@@ -248,6 +250,10 @@ settings:
         label: "Afficher le texte avant l’envoi"
       saved_note_seconds:
         label: "Indiquer qu’Échap a gardé l’enregistrement"
+      pause_reminder_minutes:
+        label: "Rappeler que l’enregistrement est en pause"
+      pause_sound:
+        label: "Son quand vous parlez pendant la pause"
     timer:
       sound:
         label: "Son à la fin"
@@ -446,6 +452,7 @@ settings:
     notify_copy_description: "Affiche « Copié » et le type (Texte, Image, fichiers) quand une autre app copie, jamais le contenu."
     notify_volume_description: "Affiche le volume du système quand il change ou que le son est coupé ou rétabli. L’affichage du volume de %{os} apparaît quand même."
     show_activities_description: "De petites icônes qui restent tant qu’une activité est en cours, comme Garder éveillé."
+    pulse_for_attention_description: "Une marque sur l’îlot fermé pulse quand quelque chose a besoin de vous, comme une dictée en pause qui entend parler. Désactivé : elle prend seulement sa couleur."
     activities_in_description:
       macos: "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la barre des menus. Les notifications brèves s’affichent toujours dans l’îlot."
       others: "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la %{tray}. Les notifications brèves s’affichent toujours dans l’îlot."
@@ -600,6 +607,10 @@ settings:
     action_lang_hint: "{LANG} désigne la langue dans laquelle vous dictez."
     action_reset: "Rétablir l’original"
     action_add: "Ajouter une action"
+    pause_reminder_description: "Quand un enregistrement est en pause, une alerte le rappelle après ce délai, puis de nouveau au même intervalle. Le micro reste allumé pendant la pause."
+    pause_reminder_off: "Désactivé"
+    pause_reminder_minutes: "%{minutes} min"
+    pause_sound_description: "Un son bref quand vous parlez pendant que l’enregistrement est en pause, au plus une fois toutes les 30 secondes. L’îlot pulse dans tous les cas."
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes; le bouton de la barre rapide démarre cette durée quand aucune minuterie n’est en cours."
@@ -1415,6 +1426,9 @@ dictation:
     not_pasted_access: "Pas collé : coller n'est pas encore autorisé"
     not_pasted_app: "Pas collé : une autre app est au premier plan"
     not_pasted_gone: "Pas collé : l’app n’est plus ouverte"
+    still_paused: "La dictée est toujours en pause"
+  island:
+    paused: "En pause"
   panel:
     stop: "Arrêter"
     cancel: "Annuler"
@@ -1471,6 +1485,9 @@ dictation:
     dont_send_tooltip: "Arrêter le compte à rebours et garder le texte ici pour le modifier"
     send_now: "Envoyer maintenant"
     send_now_tooltip: "Coller le texte et l'envoyer maintenant"
+    pause_tooltip: "Mettre l’enregistrement en pause; le micro reste allumé"
+    resume_tooltip: "Reprendre l’enregistrement dans la même dictée"
+    paused: "En pause · %{time}"
   language_hint:
     only: "On dirait la langue « %{language} ». La dictée est réglée sur « %{chosen} » seulement."
     several: "On dirait la langue « %{language} ». Elle ne fait pas partie de vos langues de dictée."
@@ -1585,6 +1602,7 @@ island:
     empty: "Rien n’est encore choisi pour l’îlot."
     choose: "Choisir ce qu’affiche l’îlot…"
     open_in_window: "Ouvrir dans une fenêtre"
+    dismiss: "Ignorer"
 
 monitor:
   section:

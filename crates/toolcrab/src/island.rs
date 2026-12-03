@@ -139,6 +139,7 @@ pub fn sync(cx: &mut App) {
                         settings.activities_in_island(),
                         cx,
                     );
+                    island.set_pulse_for_attention(settings.pulse_for_attention, cx);
                     island.set_order_savers(
                         Rc::new(|order, cx| save_section_order(&order, cx)),
                         Rc::new(|order, cx| quick::set_order(quick::Place::Island, &order, cx)),
@@ -308,6 +309,15 @@ pub fn apply_strip_thickness(cx: &mut App) {
     if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
         let island = island.clone();
         island.set_strip_thickness(points, cx);
+    }
+}
+
+/// Gives an open island the saved `pulse_for_attention`.
+pub fn apply_pulse_for_attention(cx: &mut App) {
+    let on = island_settings(cx).pulse_for_attention;
+    if let Some(island) = cx.try_global::<IslandUi>().and_then(|ui| ui.0.as_ref()) {
+        let island = island.clone();
+        island.set_pulse_for_attention(on, cx);
     }
 }
 

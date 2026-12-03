@@ -161,6 +161,8 @@ settings:
         label: "Actividades"
       activities_in:
         label: "Mostrar actividades en curso en"
+      pulse_for_attention:
+        label: "Pulsar para avisar"
       strip_thickness:
         label: "Grosor de la franja"
       quick:
@@ -248,6 +250,10 @@ settings:
         label: "Mostrar el texto antes de enviar"
       saved_note_seconds:
         label: "Mostrar que Escape guardó la grabación"
+      pause_reminder_minutes:
+        label: "Recordar que la grabación está en pausa"
+      pause_sound:
+        label: "Sonido al hablar en pausa"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -446,6 +452,7 @@ settings:
     notify_copy_description: "Muestra “Copiado” y el tipo (Texto, Imagen, archivos) cuando otra app copia algo, nunca el contenido."
     notify_volume_description: "Muestra el volumen del sistema cuando cambia o se silencia. El indicador de volumen de %{os} sigue apareciendo."
     show_activities_description: "Íconos pequeños que permanecen mientras algo está en curso, como Mantener activa."
+    pulse_for_attention_description: "Una marca en la isla cerrada pulsa cuando algo te necesita, como un dictado en pausa que oye voz. Desactivado: solo toma su color."
     activities_in_description:
       macos: "Dónde se muestran un temporizador en marcha y Mantener activa. En la isla pueden tapar los menús de una app y los íconos de la barra de menús. Los avisos breves siempre se muestran en la isla."
       others: "Dónde se muestran un temporizador en marcha y Mantener activa. En la isla pueden tapar los menús de una app y los íconos de la %{tray}. Los avisos breves siempre se muestran en la isla."
@@ -600,6 +607,10 @@ settings:
     action_lang_hint: "{LANG} representa el idioma en que dictas."
     action_reset: "Restaurar el original"
     action_add: "Agregar acción"
+    pause_reminder_description: "Mientras una grabación está en pausa, un aviso lo recuerda después de este tiempo y luego con el mismo intervalo. El micrófono sigue encendido durante la pausa."
+    pause_reminder_off: "Desactivado"
+    pause_reminder_minutes: "%{minutes} min"
+    pause_sound_description: "Un sonido breve cuando hablas mientras la grabación está en pausa, como máximo una vez cada 30 segundos. La isla pulsa de todos modos."
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
@@ -1415,6 +1426,9 @@ dictation:
     not_pasted_access: "No se pegó: pegar aún no está permitido"
     not_pasted_app: "No se pegó: hay otra app al frente"
     not_pasted_gone: "No se pegó: la app ya no está abierta"
+    still_paused: "El dictado sigue en pausa"
+  island:
+    paused: "En pausa"
   panel:
     stop: "Detener"
     cancel: "Cancelar"
@@ -1471,6 +1485,9 @@ dictation:
     dont_send_tooltip: "Detener la cuenta regresiva y dejar el texto aquí para editarlo"
     send_now: "Enviar ahora"
     send_now_tooltip: "Pegar el texto y enviarlo ahora"
+    pause_tooltip: "Pausar la grabación; el micrófono sigue encendido"
+    resume_tooltip: "Reanudar la grabación en el mismo dictado"
+    paused: "En pausa · %{time}"
   language_hint:
     only: "Parece %{language}. El dictado está configurado solo en %{chosen}."
     several: "Parece %{language}. %{language} no está entre tus idiomas de dictado."
@@ -1585,6 +1602,7 @@ island:
     empty: "Aún no se eligió nada para la isla."
     choose: "Elegir qué muestra la isla…"
     open_in_window: "Abrir en ventana"
+    dismiss: "Descartar"
 
 monitor:
   section:

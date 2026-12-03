@@ -24,7 +24,9 @@ use gpui::{
 };
 use gpui_component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
-use toolcrab_core::notice::{Detail, Glance, Glyph, Label, Notice, Notifier};
+use toolcrab_core::notice::{
+    Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Tone,
+};
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
@@ -42,6 +44,9 @@ use crate::service::geometry::{
 use crate::service::machine::{Effect, Event, Machine, Phase};
 use crate::service::spring::{Animated, Motion, Spring};
 use crate::service::tuning::*;
+use attention::{Breath, MarkLook, Palette, PulseClock, Source};
+
+mod attention;
 
 const CONTEXT: &str = "Island";
 
@@ -327,6 +332,17 @@ impl Island {
         });
     }
 
+    /// Applies `[island] pulse_for_attention` at once.
+    pub fn set_pulse_for_attention(&self, on: bool, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.pulse_for_attention = on;
+                cx.notify();
+            });
+        });
+    }
+
     /// Applies `[island] strip_thickness` (points, see `clamp_strip_thickness`) at once.
     pub fn set_strip_thickness(&self, points: f32, cx: &mut App) {
         let view = self.view.clone();
@@ -542,6 +558,9 @@ struct EarGlyph {
     /// The part still to go (0–1) of an activity that runs out: it shows as a ring, not as its
     /// icon.
     left: Option<f32>,
+    /// What the glyph shows, and the attention it raises (drawn as `attention::mark_look` says).
+    source: Source,
+    attention: Option<Attention>,
 }
 
 /// A notice's detail with its text looked up.
@@ -603,6 +622,10 @@ pub struct IslandView {
     /// The clock of the animations: seconds since `epoch`, divided by the slow factor.
     epoch: Instant,
     reduce_motion: bool,
+    /// `[island] pulse_for_attention`: off draws a pulsing attention without motion.
+    pulse_for_attention: bool,
+    /// When the closed island's pulses began.
+    pulses: PulseClock,
     /// The system reports the pointer everywhere (`GlobalPointer`); else the window's own
     /// mouse events do, on its input zone.
     global_pointer: bool,
@@ -636,6 +659,8 @@ pub struct IslandView {
     allow_notice: Option<AllowNotice>,
     sender: mpsc::UnboundedSender<Signal>,
     _notice_deadline: Option<Task<()>>,
+    /// Draws again when a `Once` pulse that glows without motion ends.
+    _pulse_end: Option<Task<()>>,
     _deadline: Option<Task<()>>,
     _signals: Task<()>,
     _pointer: Option<Box<dyn PointerWatch>>,
@@ -717,6 +742,8 @@ impl IslandView {
             content_height: Animated::at(0.0),
             epoch: Instant::now(),
             reduce_motion: toolcrab_platform::reduce_motion(),
+            pulse_for_attention: true,
+            pulses: PulseClock::default(),
             global_pointer,
             input_zone: None,
             takes_keys: true,
@@ -737,6 +764,7 @@ impl IslandView {
             allow_notice: None,
             sender: own_sender,
             _notice_deadline: None,
+            _pulse_end: None,
             _deadline: None,
             _signals: signal_task,
             _pointer: pointer,
@@ -1112,6 +1140,10 @@ impl IslandView {
         if phase != before {
             if opened {
                 self.board.dismiss();
+            } else if matches!(before, Phase::Expanded { .. })
+                && !matches!(phase, Phase::Expanded { .. })
+            {
+                self.board.forget_kept();
             }
             self.refresh_ears(window, cx);
         }
@@ -1227,9 +1259,12 @@ impl IslandView {
         }
     }
 
-    /// The tab strip (with more than one section) plus the shown section, or the empty state.
+    /// The attention list, the tab strip (with more than one section) plus the shown section, or
+    /// the empty state.
     fn wanted_content_height(&self, cx: &App) -> f32 {
-        let quick = self.quick_height(cx) + self.panel.as_ref().map_or(0.0, |panel| panel.height);
+        let quick = attention_rows_height(attention_rows(&self.board).len())
+            + self.quick_height(cx)
+            + self.panel.as_ref().map_or(0.0, |panel| panel.height);
         if self.sections.is_empty() {
             return quick + EMPTY_HEIGHT + 2.0 * CARD_PADDING;
         }
@@ -1307,6 +1342,18 @@ impl IslandView {
         }));
     }
 
+    /// Draws again when the next `Once` pulse ends (`now` on the animation clock): without
+    /// motion no frame follows that would end its glow.
+    fn schedule_pulse_end(&mut self, now: f32, cx: &mut Context<Self>) {
+        self._pulse_end = self.pulses.next_once_end(now).map(|end| {
+            let wait = std::time::Duration::from_secs_f32((end - now) * slow_factor());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
+    }
+
     fn close_action(&mut self, _: &CloseIsland, window: &mut Window, cx: &mut Context<Self>) {
         self.handle(Event::Escape, window, cx);
     }
@@ -1348,11 +1395,13 @@ impl IslandView {
                 .h(px(panel.height - tokens::GAP))
                 .child(panel.view.clone())
         });
+        let rows = self.render_attention_rows(cx);
         let Some(section) = self.sections.get(self.active) else {
             let open_settings = self.open_settings.clone();
             return v_flex()
                 .size_full()
                 .gap(px(tokens::GAP))
+                .children(rows)
                 .children(quick)
                 .children(panel)
                 .child(
@@ -1431,11 +1480,66 @@ impl IslandView {
         v_flex()
             .size_full()
             .gap(px(tokens::GAP))
+            .children(rows)
             .children(quick)
             .children(panel)
             .children(tabs)
             .child(div().flex_1().min_h_0().child(section.view.clone()))
             .into_any_element()
+    }
+
+    /// The list that explains the closed island's attentions, each row in its tone's colour; a
+    /// kept notice with a button that dismisses it. `None` without any.
+    fn render_attention_rows(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let rows = attention_rows(&self.board);
+        if rows.is_empty() {
+            return None;
+        }
+        let palette = Palette {
+            info: cx.theme().info,
+            warning: cx.theme().warning,
+            error: cx.theme().danger,
+        };
+        let rows = rows.into_iter().map(|row| {
+            let colour = palette.of(row.tone);
+            let dismiss = row.kept.map(|kind| {
+                let entity = cx.entity();
+                toolcrab_ui::icon_button(
+                    gpui::SharedString::from(format!("island-dismiss-{kind}")),
+                    Lucide::X,
+                    toolcrab_ui::t!("island.panel.dismiss"),
+                )
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |view, cx| {
+                        view.board.dismiss_kept(kind);
+                        cx.notify();
+                    });
+                })
+            });
+            h_flex()
+                .h(px(tokens::ICON_BUTTON))
+                .flex_none()
+                .gap(px(GLYPH_GAP))
+                .items_center()
+                .child(glyph_element(row.glyph, colour))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(tokens::TEXT_BODY))
+                        .text_color(colour)
+                        .child(label_text(&row.text).replace(['\n', '\r'], " ")),
+                )
+                .children(dismiss)
+        });
+        Some(
+            v_flex()
+                .flex_none()
+                .gap(px(tokens::ROW_GAP))
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1466,12 +1570,63 @@ pub fn island_inner_width(width: f32) -> f32 {
     width - 2.0 * CARD_PADDING
 }
 
+/// A row of the open island's attention list.
+#[derive(Debug, Clone, PartialEq)]
+struct AttentionRow {
+    glyph: Glyph,
+    /// What happened: the activity's or the notice's text.
+    text: Label,
+    tone: Tone,
+    /// A kept notice's kind, which the user can dismiss; `None` for an activity.
+    kept: Option<&'static str>,
+}
+
+/// The open island's attention list: the activities that raise one (shown or hidden, in the
+/// order set), then the kept notices with a tone; errors first, then warnings, then
+/// information, equals in that order.
+fn attention_rows(board: &Board) -> Vec<AttentionRow> {
+    let activities = board.activities().iter().filter_map(|activity| {
+        let attention = activity.shown_attention()?;
+        Some(AttentionRow {
+            glyph: activity.glyph,
+            text: activity.text.clone()?,
+            tone: attention.tone,
+            kept: None,
+        })
+    });
+    let notices = board.kept().iter().filter_map(|notice| {
+        Some(AttentionRow {
+            glyph: notice.glyph,
+            text: notice.text.clone(),
+            tone: notice.shown_tone()?,
+            kept: Some(notice.kind),
+        })
+    });
+    let mut rows: Vec<_> = activities.chain(notices).collect();
+    attention::order_rows(&mut rows, |row| row.tone);
+    rows
+}
+
+/// The height of an attention list of `rows`, with the gap below it (none without rows).
+fn attention_rows_height(rows: usize) -> f32 {
+    if rows == 0 {
+        return 0.0;
+    }
+    let rows = rows as f32;
+    rows * tokens::ICON_BUTTON + (rows - 1.0) * tokens::ROW_GAP + tokens::GAP
+}
+
 impl Render for IslandView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = self.now();
         let progress = self.progress.value(now);
         let peek = self.peek.value(now).max(0.0);
         let danger = cx.theme().danger;
+        let palette = Palette {
+            info: cx.theme().info,
+            warning: cx.theme().warning,
+            error: danger,
+        };
         if self.built {
             let (width, height) = (self.wanted_width(cx), self.wanted_content_height(cx));
             if (width - self.content_width.target()).abs() > 0.5
@@ -1546,15 +1701,58 @@ impl Render for IslandView {
                     .unwrap_or_else(|error| format!("{error:#}"))
             );
         }
+        let (held, left) = if frame.strip.is_some() {
+            self.board.strip_activities()
+        } else {
+            (Vec::new(), None)
+        };
+        // The ear glyphs, then the strip's segments: the order in which a tie picks the pulse.
+        let ear_marks = self.ear_item.iter().flat_map(|item| {
+            item.glyphs.iter().map(|glyph| {
+                let active = if glyph.recording {
+                    danger
+                } else {
+                    gpui::white()
+                };
+                (glyph.source, glyph.attention, active)
+            })
+        });
+        let strip_marks_drawn = held.iter().map(|activity| {
+            (
+                Source::Activity(activity.id),
+                activity.shown_attention(),
+                strip_mark_colour(activity.glyph, danger),
+            )
+        });
+        let marks: Vec<_> = ear_marks.chain(strip_marks_drawn).collect();
+        let raised = raised_attentions(&self.board, Instant::now());
+        let drawn: Vec<_> = marks
+            .iter()
+            .filter_map(|(source, attention, _)| attention.map(|attention| (*source, attention)))
+            .collect();
+        self.pulses.sync(&raised, &drawn, now);
+        let motion = self.pulse_for_attention && !self.reduce_motion;
+        let (mut looks, breathing) = mark_looks(&marks, &self.pulses, now, motion, &palette);
+        let strip_looks = looks.split_off(looks.len() - held.len());
+        let ear_looks = looks;
         let strip = frame.strip.map(|(line, alpha)| {
-            let (held, left) = self.board.strip_activities();
             let marks = strip_marks(line, held.len(), left);
-            let held: Vec<_> = marks
-                .held
+            // Dimmed toward the island's black, as on the ears, not toward the strip.
+            let looks: Vec<_> = marks.held.iter().copied().zip(strip_looks).collect();
+            let glows = looks
                 .iter()
-                .zip(&held)
-                .map(|(rect, activity)| (*rect, strip_mark_colour(activity.glyph, danger)))
-                .collect();
+                .filter(|(_, look)| look.glow.a > 0.0)
+                .map(|(rect, look)| {
+                    let glow = Rect {
+                        x: rect.x - STRIP_GLOW,
+                        y: rect.y - STRIP_GLOW,
+                        width: rect.width + 2.0 * STRIP_GLOW,
+                        height: rect.height + 2.0 * STRIP_GLOW,
+                    };
+                    (glow, look.glow)
+                });
+            let held = looks.iter().map(|(rect, look)| (*rect, look.colour));
+            let held: Vec<_> = glows.chain(held).collect();
             let track = if self.hovered() {
                 STRIP_HOVERED
             } else {
@@ -1568,6 +1766,12 @@ impl Render for IslandView {
                 .map(|(rect, colour)| (rect, colour.opacity(alpha)))
                 .collect::<Vec<(Rect, gpui::Hsla)>>()
         });
+        if breathing {
+            window.request_animation_frame();
+            self._pulse_end = None;
+        } else {
+            self.schedule_pulse_end(now, cx);
+        }
         // gpui-component has one app-wide theme, so the island cannot force a dark look; the
         // content sits on a card in the app's colours to stay readable.
         let card = frame.content.map(|(rect, opacity)| {
@@ -1726,7 +1930,7 @@ impl Render for IslandView {
         let ears = frame
             .ear_content
             .zip(self.ear_item.as_ref())
-            .map(|((layout, opacity), item)| render_ears(item, layout, opacity, danger));
+            .map(|((layout, opacity), item)| render_ears(item, layout, opacity, &ear_looks));
 
         div()
             .key_context(CONTEXT)
@@ -1790,6 +1994,76 @@ fn strip_mark_colour(glyph: Glyph, danger: gpui::Hsla) -> gpui::Hsla {
     }
 }
 
+/// How far a mark's glow reaches past it on the strip.
+const STRIP_GLOW: f32 = 2.0;
+/// The blur of the glow around an ear glyph.
+const EAR_GLOW_BLUR: f32 = 6.0;
+
+/// The look of each of `marks` (what it shows, its attention, its own colour) at `now`: at
+/// most one pulses (`attention::pulsing_mark`), the others keep their tone still. True when one
+/// breathes, so the next frame differs.
+fn mark_looks(
+    marks: &[(Source, Option<Attention>, gpui::Hsla)],
+    pulses: &PulseClock,
+    now: f32,
+    motion: bool,
+    palette: &Palette,
+) -> (Vec<MarkLook>, bool) {
+    let since = |source, attention| pulses.since(source, attention, now);
+    let pulsing: Vec<Option<Tone>> = marks
+        .iter()
+        .map(|(source, attention, _)| {
+            let attention = (*attention)?;
+            since(*source, attention)
+                .filter(|since| attention::pulses(attention, *since))
+                .map(|_| attention.tone)
+        })
+        .collect();
+    let chosen = attention::pulsing_mark(&pulsing);
+    let mut breathing = false;
+    let looks = marks
+        .iter()
+        .enumerate()
+        .map(|(index, (source, attention, active))| {
+            let breath = attention.map_or(Breath::Still, |attention| {
+                let since = since(*source, attention).unwrap_or(0.0);
+                attention::breath(attention, since, chosen == Some(index), motion)
+            });
+            breathing |= matches!(breath, Breath::At(_));
+            attention::mark_look(
+                attention.map(|attention| attention.tone),
+                breath,
+                *active,
+                palette,
+                gpui::black(),
+            )
+        })
+        .collect();
+    (looks, breathing)
+}
+
+/// The attentions raised now that show on the closed island: those of the activities, shown
+/// or hidden, and of the notice that shows (a notice pulses `Once`).
+fn raised_attentions(board: &Board, now: Instant) -> Vec<(Source, Attention)> {
+    let activities = board.activities().iter().filter_map(|activity| {
+        activity
+            .shown_attention()
+            .map(|attention| (Source::Activity(activity.id), attention))
+    });
+    let notice = board.notice(now).and_then(|notice| {
+        notice.shown_tone().map(|tone| {
+            (
+                Source::Notice(notice.kind),
+                Attention {
+                    tone,
+                    pulse: Pulse::Once,
+                },
+            )
+        })
+    });
+    activities.chain(notice).collect()
+}
+
 /// What the ears show for `item`.
 fn ear_item(item: &Item<'_>) -> EarItem {
     let clean = |label: &Label| -> Option<gpui::SharedString> {
@@ -1802,6 +2076,11 @@ fn ear_item(item: &Item<'_>) -> EarItem {
                 glyph: notice.glyph,
                 recording: false,
                 left: None,
+                source: Source::Notice(notice.kind),
+                attention: notice.shown_tone().map(|tone| Attention {
+                    tone,
+                    pulse: Pulse::Once,
+                }),
             }],
             text: clean(&notice.text),
             detail: notice.detail.as_ref().map(|detail| match detail {
@@ -1816,6 +2095,8 @@ fn ear_item(item: &Item<'_>) -> EarItem {
                     glyph: activity.glyph,
                     recording: activity.glyph == Glyph::Dictation,
                     left: activity.left,
+                    source: Source::Activity(activity.id),
+                    attention: activity.shown_attention(),
                 })
                 .collect(),
             text: row
@@ -1920,24 +2201,41 @@ fn ring_element(left: f32, foreground: gpui::Hsla) -> gpui::AnyElement {
     .into_any_element()
 }
 
-/// The icons and text (left part) and the detail or meter (right part) of an ear item; a
-/// recording's glyph in `danger`.
+/// The icons and text (left part) and the detail or meter (right part) of an ear item; each
+/// glyph as its look in `looks` (one per glyph, in order) says.
 fn render_ears(
     item: &EarItem,
     layout: EarLayout,
     opacity: f32,
-    danger: gpui::Hsla,
+    looks: &[MarkLook],
 ) -> gpui::AnyElement {
     let foreground = gpui::white();
     let icons: Vec<_> = item
         .glyphs
         .iter()
-        .map(|glyph| match glyph.left {
-            Some(left) => ring_element(left, foreground),
-            None => glyph_element(
-                glyph.glyph,
-                if glyph.recording { danger } else { foreground },
-            ),
+        .zip(looks)
+        .map(|(glyph, look)| {
+            let mark = match glyph.left {
+                Some(left) => ring_element(left, look.colour),
+                None => glyph_element(glyph.glyph, look.colour),
+            };
+            if look.glow.a <= 0.0 {
+                return mark;
+            }
+            // A shadow paints outside the glyph's box, so the row keeps its layout.
+            div()
+                .flex_none()
+                .size(px(GLYPH_SIZE))
+                .rounded_full()
+                .shadow(vec![gpui::BoxShadow {
+                    color: look.glow,
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(EAR_GLOW_BLUR),
+                    spread_radius: px(1.0),
+                    inset: false,
+                }])
+                .child(mark)
+                .into_any_element()
         })
         .collect();
     let text = item.text.clone().map(|text| {
@@ -2013,6 +2311,7 @@ mod tests {
             text: None,
             priority: Priority::High,
             left: None,
+            attention: None,
         };
         let recording = activity(Glyph::Dictation);
         let recording_of =
@@ -2029,6 +2328,222 @@ mod tests {
         assert_eq!(strip_mark_colour(Glyph::Dictation, danger), danger);
         assert_ne!(strip_mark_colour(Glyph::Coffee, danger), danger);
         assert_ne!(strip_mark_colour(Glyph::Timer, danger), danger);
+    }
+
+    #[test]
+    fn an_ear_glyph_carries_its_explained_attention_and_a_notice_its_tone_as_once() {
+        use toolcrab_core::notice::{Activity, Priority};
+        let warning = Attention {
+            tone: Tone::Warning,
+            pulse: Pulse::Continuous,
+        };
+        let paused = Activity {
+            id: "a",
+            glyph: Glyph::Dictation,
+            text: Some("Paused".into()),
+            priority: Priority::High,
+            left: None,
+            attention: Some(warning),
+        };
+        let glyph = &ear_item(&Item::Activities(vec![&paused])).glyphs[0];
+        assert_eq!(glyph.attention, Some(warning));
+        assert_eq!(glyph.source, Source::Activity("a"));
+        assert!(
+            glyph.recording,
+            "a paused recording keeps the microphone open"
+        );
+        let unexplained = Activity {
+            text: None,
+            ..paused.clone()
+        };
+        assert_eq!(
+            ear_item(&Item::Activities(vec![&unexplained])).glyphs[0].attention,
+            None,
+            "no text, no attention"
+        );
+        let copied = Notice::new("dictation.done", Glyph::Dictation, "Copied");
+        assert_eq!(ear_item(&Item::Notice(&copied)).glyphs[0].attention, None);
+        let failed = Notice::new("dictation.done", Glyph::Dictation, "Failed").tone(Tone::Error);
+        let glyph = &ear_item(&Item::Notice(&failed)).glyphs[0];
+        assert_eq!(
+            glyph.attention,
+            Some(Attention {
+                tone: Tone::Error,
+                pulse: Pulse::Once,
+            })
+        );
+        assert_eq!(glyph.source, Source::Notice("dictation.done"));
+    }
+
+    fn palette() -> Palette {
+        Palette {
+            info: gpui::blue(),
+            warning: gpui::yellow(),
+            error: gpui::red(),
+        }
+    }
+
+    fn raising(id: &'static str, tone: Tone, pulse: Pulse) -> toolcrab_core::notice::Activity {
+        toolcrab_core::notice::Activity {
+            id,
+            glyph: Glyph::Coffee,
+            text: Some(id.into()),
+            priority: toolcrab_core::notice::Priority::Normal,
+            left: None,
+            attention: Some(Attention { tone, pulse }),
+        }
+    }
+
+    #[test]
+    fn of_several_pulsing_marks_only_the_highest_breathes_and_each_keeps_its_tone() {
+        let marks: Vec<_> = [
+            ("info", Tone::Info),
+            ("warning", Tone::Warning),
+            ("error", Tone::Error),
+        ]
+        .into_iter()
+        .map(|(id, tone)| {
+            (
+                Source::Activity(id),
+                Some(Attention {
+                    tone,
+                    pulse: Pulse::Continuous,
+                }),
+                gpui::white(),
+            )
+        })
+        .chain([(Source::Activity("plain"), None, gpui::white())])
+        .collect();
+        let drawn: Vec<_> = marks
+            .iter()
+            .filter_map(|(source, attention, _)| attention.map(|a| (*source, a)))
+            .collect();
+        let mut clock = PulseClock::default();
+        clock.sync(&drawn, &drawn, 0.0);
+        let at = attention::BREATH / 4.0;
+        let (looks, breathing) = mark_looks(&marks, &clock, at, true, &palette());
+        assert!(breathing);
+        assert_eq!(looks[0].colour, gpui::blue(), "info: still");
+        assert_eq!(looks[1].colour, gpui::yellow(), "warning: still");
+        assert_ne!(looks[2].colour, gpui::red(), "the error breathes");
+        assert!(looks[2].glow.a > 0.0);
+        assert_eq!(looks[0].glow.a + looks[1].glow.a, 0.0);
+        assert_eq!(looks[3].colour, gpui::white(), "no attention");
+        let ended = attention::ONCE_BREATHS * attention::BREATH;
+        let (looks, breathing) = mark_looks(&marks, &clock, ended, true, &palette());
+        assert!(
+            breathing,
+            "the error's pulse ended: the warning takes the turn"
+        );
+        assert_eq!(looks[2].colour, gpui::red());
+        assert_eq!(looks[2].glow.a, 0.0);
+        assert!(looks[1].glow.a > 0.0);
+        assert_eq!(looks[0].colour, gpui::blue(), "info: still");
+        let (looks, breathing) = mark_looks(&marks, &clock, at, false, &palette());
+        assert!(!breathing, "no motion");
+        assert_eq!(looks[2].colour, gpui::red());
+        assert!(looks[2].glow.a > 0.0, "it glows instead");
+        assert_eq!(looks[1].glow.a, 0.0);
+    }
+
+    #[test]
+    fn a_once_pulse_that_ended_no_longer_takes_the_turn_from_a_lower_one() {
+        let error = (
+            Source::Notice("n"),
+            Some(Attention {
+                tone: Tone::Error,
+                pulse: Pulse::Once,
+            }),
+            gpui::white(),
+        );
+        let warning = (
+            Source::Activity("a"),
+            Some(Attention {
+                tone: Tone::Warning,
+                pulse: Pulse::Continuous,
+            }),
+            gpui::white(),
+        );
+        let marks = [error, warning];
+        let raised: Vec<_> = marks.iter().map(|m| (m.0, m.1.unwrap())).collect();
+        let mut clock = PulseClock::default();
+        clock.sync(&raised, &raised, 0.0);
+        let later = attention::ONCE_BREATHS * attention::BREATH + attention::BREATH / 2.0;
+        let (looks, breathing) = mark_looks(&marks, &clock, later, true, &palette());
+        assert!(breathing);
+        assert_eq!(looks[0].colour, gpui::red());
+        assert_eq!(looks[1].colour, gpui::yellow(), "bright end of its breath");
+        assert!(looks[1].glow.a > 0.0);
+    }
+
+    #[test]
+    fn the_raised_attentions_are_the_explained_activities_and_the_shown_notice() {
+        let now = Instant::now();
+        let mut board = Board::default();
+        assert!(raised_attentions(&board, now).is_empty());
+        board.set_activity(raising("a", Tone::Warning, Pulse::Steady));
+        board.set_activity(toolcrab_core::notice::Activity {
+            text: None,
+            ..raising("b", Tone::Error, Pulse::Once)
+        });
+        board.set_show_activities(false);
+        board.post(
+            Notice::new("n", Glyph::Dictation, "Failed").tone(Tone::Info),
+            now,
+            false,
+        );
+        let info_once = Attention {
+            tone: Tone::Info,
+            pulse: Pulse::Once,
+        };
+        assert_eq!(
+            raised_attentions(&board, now),
+            [
+                (
+                    Source::Activity("a"),
+                    Attention {
+                        tone: Tone::Warning,
+                        pulse: Pulse::Steady,
+                    }
+                ),
+                (Source::Notice("n"), info_once),
+            ],
+            "hidden activities count, an unexplained one does not"
+        );
+        board.expire(now + std::time::Duration::from_secs(60));
+        assert_eq!(raised_attentions(&board, now).len(), 1, "the notice went");
+    }
+
+    #[test]
+    fn the_open_list_explains_each_attention_errors_first_and_keeps_ties_in_order() {
+        let now = Instant::now();
+        let mut board = Board::default();
+        assert!(attention_rows(&board).is_empty());
+        assert_eq!(attention_rows_height(0), 0.0);
+        board.set_activity(raising("info", Tone::Info, Pulse::Once));
+        board.set_activity(toolcrab_core::notice::Activity {
+            attention: None,
+            ..raising("plain", Tone::Info, Pulse::Once)
+        });
+        board.set_activity(raising("warning", Tone::Warning, Pulse::Continuous));
+        board.set_activity(raising("warning2", Tone::Warning, Pulse::Steady));
+        board.post(
+            Notice::new("failed", Glyph::Dictation, "Failed").tone(Tone::Error),
+            now,
+            false,
+        );
+        let rows = attention_rows(&board);
+        let texts: Vec<String> = rows.iter().map(|row| label_text(&row.text)).collect();
+        assert_eq!(texts, ["Failed", "warning", "warning2", "info"]);
+        assert_eq!(rows[0].kept, Some("failed"), "a notice can be dismissed");
+        assert_eq!(rows[1].kept, None, "an activity goes with its cause");
+        assert_eq!(rows[0].glyph, Glyph::Dictation);
+        assert_eq!(
+            attention_rows_height(4),
+            4.0 * tokens::ICON_BUTTON + 3.0 * tokens::ROW_GAP + tokens::GAP
+        );
+        board.dismiss_kept("failed");
+        assert_eq!(attention_rows(&board).len(), 3);
     }
 
     #[test]

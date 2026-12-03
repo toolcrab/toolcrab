@@ -44,8 +44,9 @@ use crate::service::{
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
-/// The texts of the service's notices; the service names them by these keys.
-pub const NOTICE_TEXTS: [&str; 9] = [
+/// The texts of the service's notices and of its island activity; the service names them by
+/// these keys.
+pub const NOTICE_TEXTS: [&str; 11] = [
     key!("dictation.notice.copied"),
     key!("dictation.notice.saved"),
     key!("dictation.notice.empty"),
@@ -55,6 +56,8 @@ pub const NOTICE_TEXTS: [&str; 9] = [
     key!("dictation.notice.not_pasted_access"),
     key!("dictation.notice.not_pasted_app"),
     key!("dictation.notice.not_pasted_gone"),
+    key!("dictation.notice.still_paused"),
+    key!("dictation.island.paused"),
 ];
 
 /// Whether a dictation records, as a GPUI entity.
@@ -336,7 +339,9 @@ impl FeatureUi for DictationFeatureUi {
             | "auto_actions"
             | "translate_to"
             | "send_preview"
-            | "saved_note_seconds" => apply,
+            | "saved_note_seconds"
+            | "pause_reminder_minutes"
+            | "pause_sound" => apply,
             _ => return None,
         })
     }
@@ -887,6 +892,57 @@ fn panel_group(current: &DictationSettings) -> Group {
     }
 }
 
+/// How often a paused recording says so, and the sound for speech while paused where the
+/// system can play one.
+fn pause_group() -> Group {
+    let options = crate::PAUSE_REMINDER_CHOICES
+        .into_iter()
+        .map(|minutes| {
+            (
+                SharedString::from(minutes.to_string()),
+                reminder_label(minutes).into(),
+            )
+        })
+        .collect();
+    let reminder = Control::integers("dictation.pause_reminder_minutes", options, |cx| {
+        SharedString::from((dictation_settings(cx).pause_reminder_ms() / 60_000).to_string())
+    });
+    Group::new()
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.pause_reminder_minutes"),
+                reminder,
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.pause_reminder_description"
+            ))),
+        )
+        .row(
+            Row::new(
+                Text::SettingLabel("dictation.pause_sound"),
+                Control::switch("dictation.pause_sound", |cx| {
+                    dictation_settings(cx).pause_sound
+                }),
+            )
+            .description(Text::Key(key!(
+                "settings.dictation.pause_sound_description"
+            )))
+            .needs(Some(Capability::SystemSound)),
+        )
+}
+
+/// The label of a `pause_reminder_minutes` choice.
+fn reminder_label(minutes: i64) -> String {
+    if minutes == 0 {
+        t!("settings.dictation.pause_reminder_off")
+    } else {
+        t!(
+            "settings.dictation.pause_reminder_minutes",
+            minutes = minutes
+        )
+    }
+}
+
 /// The label of a `saved_note_seconds` choice.
 fn note_label(seconds: i64) -> String {
     if seconds == 0 {
@@ -1129,6 +1185,7 @@ fn page_groups(
         delivery,
         text_actions_group(&current, rewriter),
         panel_group(&current),
+        pause_group(),
         Group::new()
             .row(
                 Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
@@ -1317,7 +1374,9 @@ mod tests {
                 service::PASTE_FAILED,
                 service::NOT_PASTED_ACCESS,
                 service::NOT_PASTED_APP,
-                service::NOT_PASTED_GONE
+                service::NOT_PASTED_GONE,
+                service::STILL_PAUSED,
+                service::PAUSED
             ]
         );
     }
@@ -1786,6 +1845,63 @@ mod tests {
     }
 
     #[test]
+    fn the_pause_sound_is_offered_only_where_a_system_sound_plays() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let offered = |capabilities: &Capabilities| -> Vec<String> {
+            page.offered(&Settings::default(), capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .filter_map(|row| row.setting().map(String::from))
+                .filter(|setting| setting.starts_with("dictation.pause"))
+                .collect()
+        };
+        assert_eq!(
+            offered(&Capabilities::ALL),
+            ["dictation.pause_reminder_minutes", "dictation.pause_sound"]
+        );
+        let silent =
+            Capabilities::ALL.with(Capability::SystemSound, toolcrab_platform::Support::Absent);
+        assert_eq!(
+            offered(&silent),
+            ["dictation.pause_reminder_minutes"],
+            "hidden, not a dead switch"
+        );
+    }
+
+    #[test]
+    fn the_pause_reminder_offers_its_choices_with_off_first() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let options = page
+            .offered(&Settings::default(), &Capabilities::ALL)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find_map(|row| match row.control {
+                Control::Dropdown {
+                    setting: "dictation.pause_reminder_minutes",
+                    options,
+                    ..
+                } => Some(options),
+                _ => None,
+            })
+            .unwrap();
+        let options: Vec<(String, String)> = options
+            .into_iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("0", "Off"),
+                ("2", "2 min"),
+                ("5", "5 min"),
+                ("10", "10 min"),
+                ("15", "15 min")
+            ]
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+        );
+    }
+
+    #[test]
     fn paste_and_send_is_offered_only_with_the_paste_keys_and_declared_everywhere() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
         let without = Capabilities::ALL.with(
@@ -2214,6 +2330,8 @@ mod tests {
                 Some("dictation.live_draft"),
                 Some("dictation.panel_place"),
                 Some("dictation.saved_note_seconds"),
+                Some("dictation.pause_reminder_minutes"),
+                Some("dictation.pause_sound"),
                 Some("dictation.audio_days"),
                 Some("dictation.prompt_days"),
             ],

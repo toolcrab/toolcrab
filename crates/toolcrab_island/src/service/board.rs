@@ -11,6 +11,9 @@
 //! - Activities stay until their feature clears them. All show, the highest priority nearest
 //!   the notch (last); among equals, the one set first is nearest. A notice covers them; they
 //!   return afterwards.
+//! - A notice with a tone is also kept for the open island's list, even when it was dropped,
+//!   until the island was opened and closed again or the user dismissed it.
+//! - An attention or a tone without a text to explain it is not shown (logged once per item).
 
 use std::time::Instant;
 
@@ -54,6 +57,10 @@ pub struct Board {
     show_activities: bool,
     /// Whether the ears show the activities (`[island] activities_in`); a strip always does.
     in_ears: bool,
+    /// The notices with a tone the open island lists, in the order posted, one per kind.
+    kept: Vec<Notice>,
+    /// The activity ids and notice kinds already logged for an attention without a text.
+    warned: Vec<&'static str>,
 }
 
 impl Default for Board {
@@ -63,6 +70,8 @@ impl Default for Board {
             activities: Vec::new(),
             show_activities: true,
             in_ears: true,
+            kept: Vec::new(),
+            warned: Vec::new(),
         }
     }
 }
@@ -70,6 +79,12 @@ impl Default for Board {
 impl Board {
     /// Offers `notice` at `now`; `open` says whether the island is open.
     pub fn post(&mut self, notice: Notice, now: Instant, open: bool) -> Posted {
+        if notice.shown_tone().is_some() {
+            self.kept.retain(|kept| kept.kind != notice.kind);
+            self.kept.push(notice.clone());
+        } else if notice.tone.is_some() {
+            self.warn_unexplained(notice.kind);
+        }
         if open {
             return Posted::Dropped;
         }
@@ -86,6 +101,9 @@ impl Board {
 
     /// Sets the activity `activity.id`, or replaces it keeping its place.
     pub fn set_activity(&mut self, activity: Activity) {
+        if activity.attention.is_some() && activity.shown_attention().is_none() {
+            self.warn_unexplained(activity.id);
+        }
         match self.activities.iter_mut().find(|old| old.id == activity.id) {
             Some(old) => *old = activity,
             None => self.activities.push(activity),
@@ -180,6 +198,34 @@ impl Board {
         (held, left)
     }
 
+    /// Logs once per `id` that its attention is not shown for want of a text.
+    fn warn_unexplained(&mut self, id: &'static str) {
+        if !self.warned.contains(&id) {
+            self.warned.push(id);
+            log::warn!("{id}: an attention without a text to explain it is not shown");
+        }
+    }
+
+    /// Every activity set, in the order first set, whether shown or hidden.
+    pub fn activities(&self) -> &[Activity] {
+        &self.activities
+    }
+
+    /// The notices with a tone kept for the open island, in the order posted.
+    pub fn kept(&self) -> &[Notice] {
+        &self.kept
+    }
+
+    /// Forgets the kept notices: the island was open, so the user saw them.
+    pub fn forget_kept(&mut self) {
+        self.kept.clear();
+    }
+
+    /// Forgets the kept notice of `kind` (the user dismissed it).
+    pub fn dismiss_kept(&mut self, kind: &str) {
+        self.kept.retain(|kept| kept.kind != kind);
+    }
+
     /// When the notice that shows ends.
     pub fn deadline(&self) -> Option<Instant> {
         self.notice.as_ref().map(|(_, until)| *until)
@@ -190,7 +236,7 @@ impl Board {
 mod tests {
     use super::*;
     use std::time::Duration;
-    use toolcrab_core::notice::{Glyph, Priority};
+    use toolcrab_core::notice::{Attention, Glyph, Priority, Pulse, Tone};
 
     const MS: Duration = Duration::from_millis(1);
 
@@ -208,6 +254,7 @@ mod tests {
             text: None,
             priority,
             left: None,
+            attention: None,
         }
     }
 
@@ -527,5 +574,106 @@ mod tests {
         board.dismiss();
         assert_eq!(row(&board, start + MS), ["awake.keep"]);
         assert_eq!(board.deadline(), None);
+    }
+
+    fn kinds(notices: &[Notice]) -> Vec<&'static str> {
+        notices.iter().map(|notice| notice.kind).collect()
+    }
+
+    #[test]
+    fn a_notice_with_a_tone_stays_listed_after_it_expires_until_the_island_was_opened() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let failed = notice("dictation", Priority::Normal).tone(Tone::Error);
+        let end = start + failed.duration;
+        board.post(failed, start, false);
+        board.post(notice("copy", Priority::Normal), start + MS, false);
+        assert_eq!(
+            kinds(board.kept()),
+            ["dictation"],
+            "a plain notice is not kept"
+        );
+        assert!(board.expire(end + MS));
+        assert_eq!(
+            board.current(end + MS),
+            None,
+            "it leaves the closed island as usual"
+        );
+        assert_eq!(kinds(board.kept()), ["dictation"], "but stays listed");
+        board.dismiss();
+        assert_eq!(kinds(board.kept()), ["dictation"], "opening alone keeps it");
+        board.forget_kept();
+        assert!(
+            board.kept().is_empty(),
+            "gone once the opened island closed"
+        );
+    }
+
+    #[test]
+    fn a_kept_notice_goes_when_dismissed_and_a_newer_one_of_its_kind_replaces_it() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        board.post(
+            notice("a", Priority::Normal).tone(Tone::Warning),
+            start,
+            false,
+        );
+        board.post(notice("b", Priority::Normal).tone(Tone::Info), start, false);
+        let mut again = notice("a", Priority::Normal).tone(Tone::Error);
+        again.text = "again".into();
+        board.post(again, start + MS, false);
+        assert_eq!(kinds(board.kept()), ["b", "a"], "the newer one, last");
+        assert_eq!(board.kept()[1].tone, Some(Tone::Error));
+        assert_eq!(board.kept()[1].text, "again");
+        board.dismiss_kept("a");
+        board.dismiss_kept("unknown");
+        assert_eq!(kinds(board.kept()), ["b"]);
+    }
+
+    #[test]
+    fn a_notice_with_a_tone_dropped_while_open_or_by_priority_is_still_kept() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        assert_eq!(
+            board.post(notice("open", Priority::Low).tone(Tone::Error), start, true),
+            Posted::Dropped
+        );
+        board.post(notice("alarm", Priority::High), start, false);
+        assert_eq!(
+            board.post(
+                notice("low", Priority::Low).tone(Tone::Warning),
+                start,
+                false
+            ),
+            Posted::Dropped
+        );
+        assert_eq!(kinds(board.kept()), ["open", "low"]);
+    }
+
+    #[test]
+    fn an_attention_without_a_text_is_set_but_neither_kept_nor_shown() {
+        let start = Instant::now();
+        let mut board = Board::default();
+        let mut silent = notice("silent", Priority::Normal).tone(Tone::Error);
+        silent.text = "".into();
+        board.post(silent.clone(), start, false);
+        board.post(silent, start, false);
+        assert!(board.kept().is_empty());
+        assert_eq!(
+            key(&board, start),
+            Some("silent"),
+            "it shows as a plain notice"
+        );
+        let raised = Activity {
+            attention: Some(Attention {
+                tone: Tone::Warning,
+                pulse: Pulse::Continuous,
+            }),
+            ..activity("a", Priority::Normal)
+        };
+        board.set_activity(raised.clone());
+        board.set_activity(raised);
+        assert_eq!(board.activities()[0].shown_attention(), None);
+        assert_eq!(board.warned, ["silent", "a"], "each logged once");
     }
 }

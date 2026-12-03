@@ -80,6 +80,8 @@ pub struct Capabilities {
     pub caret_position: Support,
     /// Bringing another app to the front (`activate_app`).
     pub app_activation: Support,
+    /// Playing a named system sound (`play_system_sound`).
+    pub system_sound: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -114,11 +116,12 @@ pub enum Capability {
     OutputChoice,
     CaretPosition,
     AppActivation,
+    SystemSound,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 28] = [
+    pub const ALL: [Capability; 29] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -147,6 +150,7 @@ impl Capability {
         Capability::OutputChoice,
         Capability::CaretPosition,
         Capability::AppActivation,
+        Capability::SystemSound,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -180,6 +184,7 @@ impl Capability {
             Capability::OutputChoice => "output_choice",
             Capability::CaretPosition => "caret_position",
             Capability::AppActivation => "app_activation",
+            Capability::SystemSound => "system_sound",
         }
     }
 
@@ -301,6 +306,7 @@ fn probe() -> Capabilities {
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
             app_activation: crate::linux::activation_support(),
+            system_sound: Support::Available,
             ..Capabilities::NONE
         }
     };
@@ -376,6 +382,7 @@ impl Capabilities {
             output_choice: support,
             caret_position: support,
             app_activation: support,
+            system_sound: support,
         }
     }
 
@@ -410,6 +417,7 @@ impl Capabilities {
             Capability::OutputChoice => self.output_choice,
             Capability::CaretPosition => self.caret_position,
             Capability::AppActivation => self.app_activation,
+            Capability::SystemSound => self.system_sound,
         }
     }
 
@@ -453,13 +461,14 @@ impl Capabilities {
             Capability::OutputChoice => &mut self.output_choice,
             Capability::CaretPosition => &mut self.caret_position,
             Capability::AppActivation => &mut self.app_activation,
+            Capability::SystemSound => &mut self.system_sound,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 28] {
+    pub fn entries(&self) -> [(&'static str, Support); 29] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -490,6 +499,7 @@ impl Capabilities {
             output_choice,
             caret_position,
             app_activation,
+            system_sound,
         } = *self;
         [
             ("tray", tray),
@@ -520,6 +530,7 @@ impl Capabilities {
             ("output_choice", output_choice),
             ("caret_position", caret_position),
             ("app_activation", app_activation),
+            ("system_sound", system_sound),
         ]
     }
 }
@@ -731,6 +742,17 @@ mod tests {
     }
 
     #[test]
+    fn a_system_sound_plays_on_macos_and_linux_and_not_on_windows() {
+        let expected = if cfg!(any(target_os = "macos", target_os = "linux")) {
+            Support::Available
+        } else {
+            Support::Absent
+        };
+        assert_eq!(capabilities().system_sound, expected);
+        assert_eq!(Capability::SystemSound.requires(), None);
+    }
+
+    #[test]
     fn windows_test_build_offers_its_functions_but_no_watch_awake_gpu_login_or_media() {
         if !cfg!(target_os = "windows") {
             return;
@@ -925,6 +947,7 @@ mod tests {
                 homebrew: Support::Absent,
                 caret_position: Support::Absent,
                 app_activation: Support::Absent,
+                system_sound: Support::Absent,
                 ..capabilities()
             };
             assert_eq!(rest, Capabilities::NONE, "no other function yet");

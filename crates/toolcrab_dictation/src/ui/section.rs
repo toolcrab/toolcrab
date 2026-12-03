@@ -735,8 +735,8 @@ impl DictationSection {
         toggle_from(self.presentation, self.model.clone(), cx);
     }
 
-    fn meter(&self, cx: &App) -> gpui::Div {
-        let meter = level_meter(&self.levels, cx);
+    fn meter(&self, paused: bool, cx: &App) -> gpui::Div {
+        let meter = level_meter(&self.levels, paused, cx);
         let time = div()
             .min_w(px(44.0))
             .text_size(px(tokens::TEXT_BODY))
@@ -774,11 +774,25 @@ impl DictationSection {
                 .disabled(true),
         }
         .on_click(cx.listener(|view, _, _, cx| view.press(cx)));
+        let paused = model.paused;
+        let recording = state == MainButton::Stop;
+        let pause = recording.then(|| {
+            let (icon, tooltip, command) = panel::pause_control(paused);
+            let from = self.presentation;
+            Button::new("dictation-pause")
+                .large()
+                .h(px(logic::BUTTON_HEIGHT))
+                .w(px(logic::BUTTON_HEIGHT))
+                .icon(icon)
+                .tooltip(toolcrab_ui::tooltip::text(t!(tooltip)))
+                .on_click(move |_, _, cx| dispatch_with(from, command, json!({}), cx))
+        });
         let row = h_flex()
             .gap(px(tokens::GAP))
             .items_center()
             .child(button)
-            .when(state == MainButton::Stop, |row| row.child(self.meter(cx)));
+            .children(pause)
+            .when(recording, |row| row.child(self.meter(paused, cx)));
         let theme = cx.theme();
         let small = |text: String, color| {
             div()
@@ -792,6 +806,9 @@ impl DictationSection {
         } = state
         {
             block = block.child(small(blocker_text(blocker), theme.warning));
+        } else if let Some(paused_for) = paused.then(|| self.shared.paused_for()).flatten() {
+            // In the hint's place, so the section keeps its height.
+            block = block.child(small(panel::paused_text(paused_for), theme.warning));
         } else {
             let settings = dictation_settings(cx);
             let delivery = logic::delivery(
