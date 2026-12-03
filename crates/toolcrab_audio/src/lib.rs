@@ -1025,6 +1025,8 @@ pub(crate) mod tests {
         mic_tries: usize,
         /// What the microphone permission reads (`None`: not needed).
         mic_permission: Option<toolcrab_platform::Permission>,
+        /// Runs once, on the controller thread, when the next tap has started.
+        on_start: Option<Box<dyn FnOnce() + Send>>,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -1284,6 +1286,10 @@ pub(crate) mod tests {
             state
                 .taps
                 .push((raw(pids), meter.clone(), output.to_string()));
+            if let Some(on_start) = state.on_start.take() {
+                drop(state);
+                on_start();
+            }
             Ok(Box::new(FakeTap {
                 state: self.0.clone(),
                 meter,
@@ -2588,6 +2594,52 @@ pub(crate) mod tests {
             "same tap, new gain"
         );
         assert_eq!(setup.source.started().len(), 1);
+    }
+
+    #[test]
+    fn a_change_for_an_app_that_stops_playing_meanwhile_is_kept_and_reported() {
+        let cases = [
+            (
+                SET,
+                json!({ "app": "Music", "volume": 50 }),
+                "volume",
+                json!(50),
+            ),
+            (MUTE, json!({ "app": "Music" }), "muted", json!(true)),
+            (
+                BALANCE,
+                json!({ "app": "Music", "balance": -40 }),
+                "balance",
+                json!(-40),
+            ),
+        ];
+        for (name, args, field, value) in cases {
+            let mut setup = setup(&format!("au-gone-{field}"));
+            started(&mut setup);
+            // Music's stream closes while the command waits for its tap.
+            let shared = setup.handle.shared.clone();
+            setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+                let rows = shared.rows().into_iter();
+                shared.replace_rows(rows.filter(|row| row.name != "Music").collect());
+            }));
+            let changed = run(&mut setup.registry, name, args.clone()).unwrap();
+            assert_eq!(
+                (&changed["name"], &changed[field], &changed["playing"]),
+                (&json!("Music"), &value, &json!(false)),
+                "{name}"
+            );
+            let error = run(&mut setup.registry, name, args).unwrap_err();
+            assert_eq!(
+                error.message, "no app `Music` uses audio now; apps: Browser, zoom.us",
+                "{name}: an app that is gone is not changed again"
+            );
+            setup.source.emit(scene(), Some("speakers"));
+            wait_until("Music back with its setting", || {
+                let apps = setup.handle.apps();
+                let music = apps.iter().find(|app| app.name == "Music");
+                music.is_some_and(|music| app_json(music, None)[field] == value)
+            });
+        }
     }
 
     #[test]

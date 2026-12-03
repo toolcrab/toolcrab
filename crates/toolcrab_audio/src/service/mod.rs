@@ -379,7 +379,16 @@ impl Shared {
 
     /// Every app with its volume state; empty while the service is stopped.
     pub fn apps(&self) -> Vec<AudioApp> {
-        let rows = self.rows();
+        self.apps_of(self.rows())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_rows(&self, rows: Vec<AppRow>) {
+        *lock(&self.rows) = rows;
+    }
+
+    /// `rows` with their volume state.
+    fn apps_of(&self, rows: Vec<AppRow>) -> Vec<AudioApp> {
         let settings = lock(&self.settings).clone();
         let mut meters = lock(&self.passive).clone();
         let taps = lock(&self.meters).clone();
@@ -1126,11 +1135,20 @@ impl Shared {
         let outcome = self.reconcile(Some(key.clone()), needs_new_tap && apply == Apply::Wait);
         self.notify();
         outcome?;
-        Ok(self
+        let current = self
             .apps()
             .into_iter()
-            .find(|app| app.key().as_deref() == Some(key.as_str()))
-            .expect("the app was just resolved"))
+            .find(|app| app.key().as_deref() == Some(key.as_str()));
+        // The controller may have dropped the app's row meanwhile (its stream closed); the
+        // setting is applied and kept, so report it on the row resolved above.
+        let gone = || {
+            let mut app = self.apps_of(vec![row.clone()]).pop()?;
+            app.playing = false;
+            Some(app)
+        };
+        current
+            .or_else(gone)
+            .ok_or_else(|| format!("{} stopped using audio", row.name))
     }
 
     /// Sets `app` back to 100 % and unmuted, or every app when `app` is `None`. An app that
