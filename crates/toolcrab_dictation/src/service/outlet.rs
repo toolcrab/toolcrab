@@ -131,7 +131,7 @@ impl Keeper {
             return Ok(());
         }
         match &kept.earlier {
-            Some((content, rich)) => pasteboard.write(content, rich, true)?,
+            Some((content, rich)) => pasteboard.put_back(content, rich)?,
             None => pasteboard.clear()?,
         }
         self.last_put_back = Some(Kept {
@@ -265,6 +265,8 @@ mod fake {
         held: Mutex<Option<(PasteboardContent, bool)>>,
         writes: Mutex<Vec<(PasteboardContent, RichText, bool)>>,
         pub(crate) failing: Mutex<bool>,
+        /// The last `put_back`: the change count right after it and its content.
+        put_back: Mutex<Option<(i64, PasteboardContent)>>,
     }
 
     impl Board {
@@ -337,6 +339,21 @@ mod fake {
             *self.now.lock().unwrap() = None;
             *self.held.lock().unwrap() = None;
             Ok(())
+        }
+
+        /// Recorded in this board only, so tests running at once never share it.
+        fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
+            self.write(content, rich, true)?;
+            *self.put_back.lock().unwrap() = Some((self.change_count(), content.clone()));
+            Ok(())
+        }
+
+        fn put_back_content(&self, count: i64) -> Option<PasteboardContent> {
+            let put_back = self.put_back.lock().unwrap();
+            put_back
+                .as_ref()
+                .filter(|(at, _)| *at == count)
+                .map(|(_, content)| content.clone())
         }
     }
 

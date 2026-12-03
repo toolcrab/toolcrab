@@ -106,7 +106,17 @@ fn a_paste_puts_the_clipboard_back_at_the_delay_and_after_the_enter() {
         h.tick(&rig, 1);
         want.push(Out::PutBack(Some(mine.clone())));
         assert_eq!(rig.outlet.calls(), want, "{after:?}: at the delay");
-        assert_eq!(rig.outlet.board.held(), Some((mine, true)), "{after:?}");
+        assert_eq!(
+            rig.outlet.board.held(),
+            Some((mine.clone(), true)),
+            "{after:?}"
+        );
+        let board = &rig.outlet.board;
+        assert_eq!(
+            board.put_back_content(board.change_count()),
+            Some(mine),
+            "{after:?}: the clipboard can tell it is Toolcrab's own put-back"
+        );
         h.tick(&rig, RESTORE_DELAY_MS * 3);
         assert_eq!(rig.outlet.calls().len(), want.len(), "{after:?}: once");
         assert!(

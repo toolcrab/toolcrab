@@ -66,8 +66,8 @@ pub struct Selection<'a> {
 pub struct Current {
     /// It holds the selected text already.
     pub same_text: bool,
-    /// The history kept its content (false for a concealed copy or one from a `Never` app,
-    /// which a selection copy must not overwrite).
+    /// The history kept its content (false for another app's concealed copy or one from a
+    /// `Never` app, which a selection copy must not overwrite).
     pub kept: bool,
 }
 

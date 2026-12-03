@@ -29,6 +29,8 @@ struct Log {
     /// What `frontmost_app` answers, and the steps it takes next (see `polls`).
     front: Option<AppId>,
     steps: VecDeque<(Option<AppId>, Option<PasteboardRead>)>,
+    /// The last `put_back`: the change count right after it and its content.
+    put_back: Option<(i64, PasteboardContent)>,
 }
 
 impl FakePasteboard {
@@ -170,6 +172,21 @@ impl Pasteboard for FakePasteboard {
             rich,
         });
         Ok(())
+    }
+
+    /// Like the system's, recorded in this fake only, so tests running at once never share it.
+    fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
+        self.write(content, rich, true)?;
+        self.1.lock().unwrap().put_back = Some((self.change_count(), content.clone()));
+        Ok(())
+    }
+
+    fn put_back_content(&self, count: i64) -> Option<PasteboardContent> {
+        let log = self.1.lock().unwrap();
+        log.put_back
+            .as_ref()
+            .filter(|(at, _)| *at == count)
+            .map(|(_, content)| content.clone())
     }
 }
 

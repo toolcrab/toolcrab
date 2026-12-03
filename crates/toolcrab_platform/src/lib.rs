@@ -426,6 +426,33 @@ pub trait Pasteboard: Send {
     fn clear(&self) -> Result<()> {
         anyhow::bail!("this pasteboard cannot be cleared")
     }
+
+    /// Writes `content` back, concealed, as what the user had on the pasteboard before
+    /// Toolcrab's own momentary copy; `put_back_content` tells it while it is still there.
+    fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
+        self.write(content, rich, true)?;
+        *lock_put_back() = Some((self.change_count(), content.clone()));
+        Ok(())
+    }
+
+    /// What `put_back` wrote last, while the change count is still `count` (the one right after
+    /// it); `None` for any other concealed content, such as a password manager's.
+    fn put_back_content(&self, count: i64) -> Option<PasteboardContent> {
+        lock_put_back()
+            .as_ref()
+            .filter(|(at, _)| *at == count)
+            .map(|(_, content)| content.clone())
+    }
+}
+
+/// The last `Pasteboard::put_back` on the system clipboard: the change count right after it and
+/// its content. Process-wide, as every system pasteboard handle shares the one clipboard.
+static PUT_BACK: std::sync::Mutex<Option<(i64, PasteboardContent)>> = std::sync::Mutex::new(None);
+
+fn lock_put_back() -> std::sync::MutexGuard<'static, Option<(i64, PasteboardContent)>> {
+    PUT_BACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The system's general pasteboard.
@@ -2317,6 +2344,40 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pasteboard that only counts its writes.
+    struct Counting(std::sync::atomic::AtomicI64);
+
+    impl Pasteboard for Counting {
+        fn change_count(&self) -> i64 {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn read(&self) -> Result<PasteboardRead> {
+            Ok(PasteboardRead::Concealed)
+        }
+
+        fn write(&self, _: &PasteboardContent, _: &RichText, concealed: bool) -> Result<()> {
+            assert!(concealed, "a put-back is concealed");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_put_back_is_told_only_while_the_pasteboard_still_holds_it() {
+        let board = Counting(std::sync::atomic::AtomicI64::new(41));
+        assert_eq!(board.put_back_content(41), None, "nothing put back yet");
+        let first = PasteboardContent::Text("earlier".into());
+        board.put_back(&first, &RichText::default()).unwrap();
+        assert_eq!(board.put_back_content(42), Some(first), "right after it");
+        assert_eq!(board.put_back_content(41), None, "before it");
+        assert_eq!(board.put_back_content(43), None, "another copy since");
+        let second = PasteboardContent::Files(vec!["/tmp/a".into()]);
+        board.put_back(&second, &RichText::default()).unwrap();
+        assert_eq!(board.put_back_content(43), Some(second), "the newest one");
+        assert_eq!(board.put_back_content(42), None, "the older one is gone");
+    }
 
     #[test]
     fn copy_on_select_is_offered_exactly_where_the_system_selections_can_be_read() {
