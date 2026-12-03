@@ -412,6 +412,7 @@ Capabilities:
   caret_position    available
   app_activation    available
   system_sound      available
+  selection_copy    available
 
 Permissions (of this process):
   accessibility     missing
@@ -473,6 +474,7 @@ Directories:
                     "caret_position": "available",
                     "app_activation": "available",
                     "system_sound": "available",
+                    "selection_copy": "available",
                 },
                 "permissions": {
                     "accessibility": "missing",
@@ -512,7 +514,7 @@ Directories:
         ];
         assert!(
             text(&facts).contains(
-                "  system_sound      available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
+                "  selection_copy    available\n  default_device    absent (IPolicyConfig: no interface)\n  app_device        available (IAudioPolicyConfig 21H2)\n\nPermissions"
             ),
             "{}",
             text(&facts)

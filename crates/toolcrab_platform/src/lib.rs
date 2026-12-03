@@ -34,6 +34,7 @@ mod own_program;
 pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
+mod select_gesture;
 pub mod sizes;
 pub mod spectrum;
 pub mod tray_mark;
@@ -82,6 +83,7 @@ pub use own_program::{appimage_program, lasting_program};
 pub use process::{
     ForceNeeded, Pid, StopMode, app_label, listen_address, nul_separated, walk_to_app,
 };
+pub use select_gesture::{DRAG_MIN, GestureInput, SETTLE, SelectGesture, pump_gestures};
 
 /// Mouse button that clicked the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1139,6 +1141,132 @@ pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<d
     }
 }
 
+/// Whether selected text can be edited where it is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Editability {
+    /// A text field: an input, an editor, a document being edited.
+    Editable,
+    /// Text that cannot be edited: a web page, a message, a read-only document.
+    ReadOnly,
+    /// The system does not tell; treated as a text field.
+    Unknown,
+}
+
+/// The user finished a selection gesture in some app (`SelectionSource::watch`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SelectionEnd {
+    /// Where the mouse button went up, in global screen points (top-left origin, y down);
+    /// `None` where the system tells only that the selection changed (X11's PRIMARY).
+    pub at: Option<(f64, f64)>,
+}
+
+/// Text selected in another app (`SelectionSource::read`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectionRead {
+    /// As the app gives it, untrimmed; never empty.
+    pub text: String,
+    /// The app the text is selected in; `None` when unknown.
+    pub app: Option<AppId>,
+    pub editability: Editability,
+}
+
+/// An active selection watch; dropping it stops it.
+pub trait SelectionWatch {}
+
+/// Text selections in other apps, for copy on select: when the user finished one and what it
+/// holds. Never sends a copy key press. Offered where `selection_copy` is.
+pub trait SelectionSource: Send + Sync {
+    /// Calls `on_end`, on a thread of the watch's own, after each finished selection gesture
+    /// (a drag, a double or triple click, a Shift-click: `SelectGesture`; X11: a new PRIMARY
+    /// selection) once the app had time to update it. An end need not have text behind it.
+    /// Main thread only.
+    fn watch(&self, on_end: Box<dyn Fn(SelectionEnd) + Send>) -> Result<Box<dyn SelectionWatch>>;
+
+    /// The text selected now, looked up from `end` (the focused element, else the one at
+    /// `end.at`); `Ok(None)` when nothing is selected or the text is in a password field,
+    /// which is never read. Asks the app, which may hang: blocks up to about half a second,
+    /// never on the main thread.
+    fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>>;
+}
+
+/// This system's selections; `Unsupported` where `selection_copy` is absent.
+pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
+    Err(Unsupported("reading the selection in other apps").into())
+}
+
+/// A `SelectionSource` a test drives: `end` reaches the live watch, `read` answers what
+/// `select` set and logs the end it was asked with. Clones share one state.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Default)]
+pub struct FakeSelection(std::sync::Arc<std::sync::Mutex<FakeSelectionState>>);
+
+#[cfg(any(test, feature = "test-support"))]
+type OnSelectionEnd = std::sync::Arc<std::sync::Mutex<Box<dyn Fn(SelectionEnd) + Send>>>;
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct FakeSelectionState {
+    watch: Option<OnSelectionEnd>,
+    selected: Option<SelectionRead>,
+    reads: Vec<SelectionEnd>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FakeSelection {
+    /// What `read` answers from now on.
+    pub fn select(&self, selected: Option<SelectionRead>) {
+        self.0.lock().unwrap().selected = selected;
+    }
+
+    /// Ends a gesture: calls the live watch's `on_end`, if there is one (`true`).
+    pub fn end(&self, end: SelectionEnd) -> bool {
+        // Called unlocked, so `on_end` may read.
+        let watch = self.0.lock().unwrap().watch.clone();
+        watch.map(|on_end| (on_end.lock().unwrap())(end)).is_some()
+    }
+
+    /// The ends `read` was asked with, oldest first.
+    pub fn reads(&self) -> Vec<SelectionEnd> {
+        self.0.lock().unwrap().reads.clone()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct FakeSelectionWatch(FakeSelection, OnSelectionEnd);
+
+#[cfg(any(test, feature = "test-support"))]
+impl SelectionWatch for FakeSelectionWatch {}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for FakeSelectionWatch {
+    fn drop(&mut self) {
+        let mut state = self.0.0.lock().unwrap();
+        if state
+            .watch
+            .as_ref()
+            .is_some_and(|live| std::sync::Arc::ptr_eq(live, &self.1))
+        {
+            state.watch = None;
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl SelectionSource for FakeSelection {
+    /// Replaces an earlier watch.
+    fn watch(&self, on_end: Box<dyn Fn(SelectionEnd) + Send>) -> Result<Box<dyn SelectionWatch>> {
+        let on_end: OnSelectionEnd = std::sync::Arc::new(std::sync::Mutex::new(on_end));
+        self.0.lock().unwrap().watch = Some(on_end.clone());
+        Ok(Box::new(FakeSelectionWatch(self.clone(), on_end)))
+    }
+
+    fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>> {
+        let mut state = self.0.lock().unwrap();
+        state.reads.push(end);
+        Ok(state.selected.clone())
+    }
+}
+
 /// Calls `on_change` when screens or their resolution change: on the main thread (macOS) or
 /// on a watcher thread (X11; Windows, which also notices work area and scale changes and hides
 /// the overlay window while a full-screen window covers the primary monitor). Main thread only.
@@ -2118,6 +2246,58 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_on_select_is_offered_exactly_where_the_system_selections_can_be_read() {
+        let offered = capabilities().selection_copy.usable();
+        match system_selection() {
+            Ok(_) => assert!(offered, "a reader with the capability absent"),
+            Err(error) => {
+                assert!(!offered, "the capability without a reader");
+                assert!(is_unsupported(&error), "{error:#}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_fake_selection_reaches_only_the_live_watch_and_logs_its_reads() {
+        let fake = FakeSelection::default();
+        let end = SelectionEnd {
+            at: Some((3.0, 4.0)),
+        };
+        assert!(!fake.end(end), "no watch yet");
+        assert_eq!(fake.read(end).unwrap(), None, "nothing selected");
+        let selected = SelectionRead {
+            text: "two words".into(),
+            app: None,
+            editability: Editability::ReadOnly,
+        };
+        fake.select(Some(selected.clone()));
+        let (sent, ended) = std::sync::mpsc::channel();
+        let reader = fake.clone();
+        let first = fake
+            .watch(Box::new(move |end| {
+                sent.send((end, reader.read(end).unwrap())).unwrap();
+            }))
+            .unwrap();
+        assert!(fake.end(end));
+        assert_eq!(ended.try_recv().unwrap(), (end, Some(selected)));
+        let (later, later_ended) = std::sync::mpsc::channel();
+        let second = fake
+            .watch(Box::new(move |end| later.send(end).unwrap()))
+            .unwrap();
+        drop(first);
+        let none = SelectionEnd { at: None };
+        assert!(
+            fake.end(none),
+            "dropping a replaced watch keeps the newer one"
+        );
+        assert_eq!(later_ended.try_recv().unwrap(), none);
+        assert!(ended.try_recv().is_err());
+        drop(second);
+        assert!(!fake.end(end), "stopped");
+        assert_eq!(fake.reads(), vec![end, end]);
+    }
 
     #[test]
     fn a_timer_mark_is_quantised_to_the_steps() {

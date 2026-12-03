@@ -82,6 +82,9 @@ pub struct Capabilities {
     pub app_activation: Support,
     /// Playing a named system sound (`play_system_sound`).
     pub system_sound: Support,
+    /// Noticing a finished text selection in another app and reading its text
+    /// (`system_selection`): copy on select.
+    pub selection_copy: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -117,11 +120,12 @@ pub enum Capability {
     CaretPosition,
     AppActivation,
     SystemSound,
+    SelectionCopy,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 29] = [
+    pub const ALL: [Capability; 30] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -151,6 +155,7 @@ impl Capability {
         Capability::CaretPosition,
         Capability::AppActivation,
         Capability::SystemSound,
+        Capability::SelectionCopy,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -185,6 +190,7 @@ impl Capability {
             Capability::CaretPosition => "caret_position",
             Capability::AppActivation => "app_activation",
             Capability::SystemSound => "system_sound",
+            Capability::SelectionCopy => "selection_copy",
         }
     }
 
@@ -274,6 +280,7 @@ fn probe() -> Capabilities {
         .with(Capability::PerAppPlayback, Support::Absent)
         .with(Capability::OutputLevel, Support::Absent)
         .with(Capability::DelayedBoost, Support::Absent)
+        .with(Capability::SelectionCopy, Support::Absent)
         .with(Capability::LaunchAtLogin, crate::login_item::support());
 
     #[cfg(target_os = "linux")]
@@ -383,6 +390,7 @@ impl Capabilities {
             caret_position: support,
             app_activation: support,
             system_sound: support,
+            selection_copy: support,
         }
     }
 
@@ -418,6 +426,7 @@ impl Capabilities {
             Capability::CaretPosition => self.caret_position,
             Capability::AppActivation => self.app_activation,
             Capability::SystemSound => self.system_sound,
+            Capability::SelectionCopy => self.selection_copy,
         }
     }
 
@@ -462,13 +471,14 @@ impl Capabilities {
             Capability::CaretPosition => &mut self.caret_position,
             Capability::AppActivation => &mut self.app_activation,
             Capability::SystemSound => &mut self.system_sound,
+            Capability::SelectionCopy => &mut self.selection_copy,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 29] {
+    pub fn entries(&self) -> [(&'static str, Support); 30] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -500,6 +510,7 @@ impl Capabilities {
             caret_position,
             app_activation,
             system_sound,
+            selection_copy,
         } = *self;
         [
             ("tray", tray),
@@ -531,6 +542,7 @@ impl Capabilities {
             ("caret_position", caret_position),
             ("app_activation", app_activation),
             ("system_sound", system_sound),
+            ("selection_copy", selection_copy),
         ]
     }
 }
@@ -911,9 +923,11 @@ mod tests {
                     .with(Capability::PerAppPlayback, Support::Absent)
                     .with(Capability::OutputLevel, Support::Absent)
                     .with(Capability::DelayedBoost, Support::Absent)
+                    .with(Capability::SelectionCopy, Support::Absent)
                     .with(Capability::LaunchAtLogin, Support::Absent),
                 "macOS offers every function but commanding one app's player, the output level, \
-                 a boost behind a switch and, in a test build, launch at login"
+                 a boost behind a switch, copy on select (no selection reader yet) and, in a \
+                 test build, launch at login"
             );
         } else {
             // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker

@@ -3,22 +3,12 @@
 
 use std::collections::BTreeMap;
 
+pub use toolcrab_platform::Editability;
 use toolcrab_platform::{AppId, OsWords};
 
 use super::apps::{self, AppRule, AppRules};
 use super::content::MAX_TEXT_CHARS;
 use super::{PasswordMode, looks_secret};
-
-/// Whether the selected text can be edited where it was selected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Editability {
-    /// A text field: an input, an editor, a document being edited.
-    Editable,
-    /// Text that cannot be edited: a web page, a message, a read-only document.
-    ReadOnly,
-    /// The system does not tell; treated as a text field.
-    Unknown,
-}
 
 /// One app's entry in `[clipboard] select_apps`. Written in the config as a lowercase word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
