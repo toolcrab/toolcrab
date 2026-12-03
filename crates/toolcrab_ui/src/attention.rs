@@ -1,29 +1,12 @@
 //! The attention model: things the user should act on, from several producers. Unlike the
-//! island's notices, they stay until their cause is gone and lead somewhere (`Target`).
+//! island's notices, they stay until their cause is gone and always lead somewhere (`Target`).
+
+pub use toolcrab_core::notice::Target;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
     Warning,
     Error,
-}
-
-/// What choosing an item does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    /// Opens a tool (a feature id) in the main window.
-    Tool(&'static str),
-    /// Shows the system's Accessibility prompt.
-    RequestAccessibility,
-    /// Asks for the app's permission with this id (`permissions::Need::id`): its prompt, else
-    /// its settings.
-    RequestPermission(&'static str),
-    /// Shows the copy of the config file that failed to load in Finder; the item goes away.
-    RevealConfigCopy,
-    /// Shows the copy kept of the config file before a migration in Finder; the item goes away.
-    RevealMigratedCopy,
-    /// Opens the Settings page with this id (`window.open --page`), such as `agents`, where the
-    /// user answers an agent's question.
-    SettingsPage(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

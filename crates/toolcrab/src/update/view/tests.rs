@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use toolcrab_core::notice::{Glyph, Label, Priority, Pulse, Tone};
 use toolcrab_ui::i18n::{LANGUAGES, text_in};
 use toolcrab_update::install::PageReason;
 use toolcrab_update::machine::{Notice, State};
@@ -450,6 +451,110 @@ fn a_copy_that_does_not_update_has_no_items() {
     ready.notice = Some((1, Notice::Ready(v("0.2.0"))));
     assert!(ids(&ready, false, 0).is_empty());
     assert!(attention_items(None, true, 0).is_empty());
+}
+
+/// The tone, the pulse and the text key of the island's activity for `status`.
+fn raised(status: &Status, managed: bool, seen: u64) -> Option<(Tone, Pulse, Label)> {
+    activity(Some(status), managed, seen).map(|activity| {
+        let attention = activity.attention.unwrap();
+        (attention.tone, attention.pulse, activity.text.unwrap())
+    })
+}
+
+#[test]
+fn the_island_activity_follows_the_attention_item_with_its_text_tone_and_target() {
+    let mut available = status(State::Available {
+        version: v("0.2.0"),
+    });
+    let shown = activity(Some(&available), true, 0).unwrap();
+    assert_eq!(
+        (shown.id, shown.glyph, shown.left, shown.priority),
+        (ACTIVITY, Glyph::Update, None, Priority::Low)
+    );
+    let item = &attention_items(Some(&available), true, 0)[0];
+    assert_eq!(shown.target, Some(item.target), "the quick strip's target");
+    assert_eq!(
+        toolcrab_island::ui::label_text(shown.text.as_ref().unwrap()),
+        item.text,
+        "the item's own text"
+    );
+    assert!(shown.shown_attention().is_some(), "explained by its text");
+    assert_eq!(
+        raised(&available, true, 0),
+        Some((
+            Tone::Info,
+            Pulse::Once,
+            Label::key("attention.update.available")
+        ))
+    );
+    let ready = status(State::Ready {
+        version: v("0.2.0"),
+    });
+    assert_eq!(
+        raised(&ready, true, 0),
+        Some((
+            Tone::Info,
+            Pulse::Once,
+            Label::key("attention.update.ready")
+        ))
+    );
+    let mut failed = status(State::DownloadFailed {
+        version: v("0.2.0"),
+    });
+    failed.notice = Some((1, Notice::DownloadFailed(v("0.2.0"))));
+    assert_eq!(
+        raised(&failed, true, 0),
+        Some((
+            Tone::Error,
+            Pulse::Once,
+            Label::key("attention.update.failed")
+        )),
+        "the state changed: another tone"
+    );
+    assert_eq!(raised(&failed, true, 1), None, "the failure was seen");
+    available.snoozed = true;
+    assert_eq!(raised(&available, true, 0), None, "put off");
+    assert_eq!(
+        raised(&ready, false, 0),
+        None,
+        "a copy that does not update"
+    );
+    assert!(activity(None, true, 0).is_none(), "no worker");
+}
+
+#[test]
+fn there_is_an_island_activity_exactly_when_there_is_an_item() {
+    let mut raised = 0;
+    for state in every_state() {
+        for (notice, seen) in [(None, 0), (Some(1), 0), (Some(1), 1)] {
+            let mut status = status(state.clone());
+            status.notice = notice.map(|number| {
+                let notice = match &state {
+                    State::CheckFailed => Notice::CheckFailed,
+                    State::DownloadFailed { version } => Notice::DownloadFailed(version.clone()),
+                    State::InstallFailed { version } => Notice::InstallFailed(version.clone()),
+                    _ => Notice::Available(v("0.2.0")),
+                };
+                (number, notice)
+            });
+            for snoozed in [false, true] {
+                status.snoozed = snoozed;
+                let items = attention_items(Some(&status), true, seen);
+                let shown = activity(Some(&status), true, seen);
+                assert_eq!(items.len(), usize::from(shown.is_some()), "{state:?}");
+                if let (Some(item), Some(shown)) = (items.first(), shown) {
+                    let tone = shown.attention.unwrap().tone;
+                    let error = item.severity == Severity::Error;
+                    assert_eq!(tone == Tone::Error, error, "{state:?}");
+                    raised += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        raised, 12,
+        "available and ready not put off, with each notice case; each failure unseen, put off or not"
+    );
 }
 
 #[test]

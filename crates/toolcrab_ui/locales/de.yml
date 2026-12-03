@@ -603,7 +603,7 @@ settings:
     pause_reminder_description: "Ist eine Aufnahme pausiert, erinnert ein Hinweis nach dieser Zeit daran und dann im selben Abstand wieder. Das Mikrofon bleibt in der Pause an."
     pause_reminder_off: "Aus"
     pause_reminder_minutes: "%{minutes} Min."
-    pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden. Die Island pulsiert in jedem Fall."
+    pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden."
   timer:
     sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."

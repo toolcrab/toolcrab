@@ -610,7 +610,7 @@ settings:
     pause_reminder_description: "Mentre una registrazione è in pausa, un avviso lo ricorda dopo questo tempo e poi di nuovo allo stesso intervallo. Il microfono resta acceso durante la pausa."
     pause_reminder_off: "No"
     pause_reminder_minutes: "%{minutes} min"
-    pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi. L’isola pulsa comunque."
+    pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi."
   timer:
     sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.

@@ -603,7 +603,7 @@ settings:
     pause_reminder_description: "Bir kayıt duraklatılmışken bu süreden sonra ve ardından aynı aralıkla bir bildirim bunu hatırlatır. Duraklatma sırasında mikrofon açık kalır."
     pause_reminder_off: "Kapalı"
     pause_reminder_minutes: "%{minutes} dk"
-    pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir. Ada her durumda yanıp söner."
+    pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
   timer:
     sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."

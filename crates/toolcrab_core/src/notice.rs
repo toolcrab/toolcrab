@@ -4,7 +4,8 @@
 //! A notice names the `[island]` switch that gates it, so the island knows no notice kinds.
 //! Pure and thread-safe: features post from their own threads. A text is a `Label`: a UI text
 //! key looked up in the user's language where the island draws it, or plain text.
-//! Either can ask for the user's eye with an `Attention` (a notice with a `Tone`).
+//! Either can ask for the user's eye with an `Attention` (a notice with a `Tone`), and lead
+//! somewhere with a `Target`, the place an attention item of the app leads to.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -30,6 +31,8 @@ pub enum Glyph {
     Dictation,
     /// The colour picker, when there is no colour to show.
     Pipette,
+    /// A new version of the app.
+    Update,
     /// A small square of the colour `0xRRGGBB`.
     Swatch(u32),
 }
@@ -134,6 +137,8 @@ pub struct Notice {
     /// few times; it shows only with a non-empty `text` (see `shown_tone`), and the open island
     /// keeps listing the notice until it was opened once.
     pub tone: Option<Tone>,
+    /// Where a click on its row in the open island's list leads; `None`: the row is plain.
+    pub target: Option<Target>,
 }
 
 impl Notice {
@@ -148,7 +153,14 @@ impl Notice {
             duration: DEFAULT_NOTICE_DURATION,
             island_switch: None,
             tone: None,
+            target: None,
         }
+    }
+
+    /// Leads a click on the notice's row in the open island's list to `target`.
+    pub fn target(mut self, target: Target) -> Self {
+        self.target = Some(target);
+        self
     }
 
     /// Draws the notice's mark in `tone` (see `tone`).
@@ -200,6 +212,8 @@ pub struct Activity {
     /// `None`: the activity's usual look. It shows only with a non-empty `text`, which the open
     /// island lists as the reason (see `shown_attention`).
     pub attention: Option<Attention>,
+    /// Where a click on its row in the open island's list leads; `None`: the row is plain.
+    pub target: Option<Target>,
 }
 
 impl Activity {
@@ -236,6 +250,26 @@ pub enum Pulse {
     /// Breathes until it is cleared: only while the user must act now. An `Error` never
     /// breathes for ever; the island draws it as `Once`.
     Continuous,
+}
+
+/// Where an attention item leads (an item of the app's attention list, or an activity's or a
+/// notice's row in the open island's list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// Opens a tool (a feature id): in the main window, or the island's tab of that id.
+    Tool(&'static str),
+    /// Shows the system's Accessibility prompt.
+    RequestAccessibility,
+    /// Asks for the app's permission with this id (`permissions::Need::id`): its prompt, else
+    /// its settings.
+    RequestPermission(&'static str),
+    /// Shows the copy of the config file that failed to load in Finder; the item goes away.
+    RevealConfigCopy,
+    /// Shows the copy kept of the config file before a migration in Finder; the item goes away.
+    RevealMigratedCopy,
+    /// Opens the Settings page with this id (`window.open --page`), such as `agents`, where the
+    /// user answers an agent's question.
+    SettingsPage(&'static str),
 }
 
 /// What travels from a `Notifier` to the island.
@@ -351,6 +385,7 @@ mod tests {
             priority: Priority::Normal,
             left: None,
             attention: None,
+            target: None,
         }
     }
 

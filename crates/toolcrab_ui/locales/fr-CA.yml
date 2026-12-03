@@ -610,7 +610,7 @@ settings:
     pause_reminder_description: "Quand un enregistrement est en pause, une alerte le rappelle après ce délai, puis de nouveau au même intervalle. Le micro reste allumé pendant la pause."
     pause_reminder_off: "Désactivé"
     pause_reminder_minutes: "%{minutes} min"
-    pause_sound_description: "Un son bref quand vous parlez pendant que l’enregistrement est en pause, au plus une fois toutes les 30 secondes. L’îlot pulse dans tous les cas."
+    pause_sound_description: "Un son bref quand vous parlez pendant que l’enregistrement est en pause, au plus une fois toutes les 30 secondes."
   timer:
     sound_description: "Joue une fois le son système « Verre », au volume du système."
     default_minutes_description: "En minutes; le bouton de la barre rapide démarre cette durée quand aucune minuterie n’est en cours."

@@ -610,7 +610,7 @@ settings:
     pause_reminder_description: "Mientras una grabación está en pausa, un aviso lo recuerda después de este tiempo y luego con el mismo intervalo. El micrófono sigue encendido durante la pausa."
     pause_reminder_off: "Desactivado"
     pause_reminder_minutes: "%{minutes} min"
-    pause_sound_description: "Un sonido breve cuando hablas mientras la grabación está en pausa, como máximo una vez cada 30 segundos. La isla pulsa de todos modos."
+    pause_sound_description: "Un sonido breve cuando hablas mientras la grabación está en pausa, como máximo una vez cada 30 segundos."
   timer:
     sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."

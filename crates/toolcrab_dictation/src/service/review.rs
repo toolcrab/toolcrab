@@ -3,7 +3,7 @@
 //! word, copies it, closes, or records more words into it (a continuation). The words, the
 //! rule of a lost review and the controller's steps.
 
-use toolcrab_core::notice::{Glyph, Label, Notice, Tone};
+use toolcrab_core::notice::{Glyph, Label, Notice};
 use toolcrab_platform::AppId;
 use toolcrab_speech::wav::{self, WavSink};
 
@@ -382,11 +382,7 @@ impl Controller {
             ReviewFailure::NoAccess => self.copied(Some(NOT_PASTED_ACCESS)),
             ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
             ReviewFailure::NotInFront => self.copied(Some(NOT_PASTED_APP)),
-            ReviewFailure::Failed(reason) => {
-                Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
-                    .detail(reason.clone())
-                    .tone(Tone::Error)
-            }
+            ReviewFailure::Failed(reason) => super::failure_notice(PASTE_FAILED, reason.clone()),
         };
         self.glances.notice(notice);
         if let Some(review) = &mut self.review {

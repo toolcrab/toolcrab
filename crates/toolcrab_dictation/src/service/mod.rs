@@ -62,7 +62,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use toolcrab_core::notice::{
-    Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
+    Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Target, Tone,
 };
 use toolcrab_platform::Sounder;
 use toolcrab_speech::capture::Capture;
@@ -3739,10 +3739,7 @@ impl Controller {
         }
         let why = error.clone();
         if self.change(id, |d| d.fail(why)).is_ok() {
-            let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(FAILED))
-                .detail(error)
-                .tone(Tone::Error);
-            self.glances.notice(notice);
+            self.glances.notice(failure_notice(FAILED, error));
         }
     }
 
@@ -3872,9 +3869,7 @@ impl Controller {
                 }
                 Err(error) => {
                     self.not_pasted();
-                    let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
-                        .detail(format!("{error:#}"))
-                        .tone(Tone::Error);
+                    let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
                     self.glances.notice(notice);
                 }
             }
@@ -3882,9 +3877,7 @@ impl Controller {
         if self.send_at.is_some_and(|at| at <= now) {
             self.send_at = None;
             if let Err(error) = self.outlet.press_enter() {
-                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(PASTE_FAILED))
-                    .detail(format!("{error:#}"))
-                    .tone(Tone::Error);
+                let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
                 self.glances.notice(notice);
             }
         }
@@ -4132,7 +4125,8 @@ impl Controller {
 }
 
 /// `ACTIVITY`: recording, or paused with `Some(heard)`: a steady warning, pulsing while speech
-/// is heard (the user should resume or stop).
+/// is heard (the user should resume or stop), whose row in the open island opens the dictation
+/// section with Resume.
 fn recording_activity(paused: Option<bool>) -> Activity {
     Activity {
         id: ACTIVITY,
@@ -4148,7 +4142,17 @@ fn recording_activity(paused: Option<bool>) -> Activity {
                 Pulse::Steady
             },
         }),
+        target: paused.map(|_| Target::Tool(crate::ID)),
     }
+}
+
+/// `NOTICE` for the failure `key` with its `detail`: an error whose row in the open island
+/// opens the dictations.
+fn failure_notice(key: &'static str, detail: String) -> Notice {
+    Notice::new(NOTICE, Glyph::Dictation, Label::key(key))
+        .detail(detail)
+        .tone(Tone::Error)
+        .target(Target::Tool(crate::ID))
 }
 
 fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<dyn FnOnce()> {

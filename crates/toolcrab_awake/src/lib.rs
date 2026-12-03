@@ -165,6 +165,7 @@ impl AwakeHandle {
                 priority: Priority::Normal,
                 left: None,
                 attention: None,
+                target: None,
             });
         } else {
             self.notifier.clear_activity(ACTIVITY);

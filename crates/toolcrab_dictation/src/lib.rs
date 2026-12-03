@@ -487,7 +487,7 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(defaults.pause_sound),
             "A short system sound when speech is heard while the recording is paused, at most \
-             once in 30 seconds; the island pulses either way.",
+             once in 30 seconds.",
         ),
     ]
 }

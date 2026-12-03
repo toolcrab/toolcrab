@@ -610,7 +610,7 @@ settings:
     pause_reminder_description: "Enquanto uma gravação está pausada, um aviso lembra disso depois desse tempo e de novo no mesmo intervalo. O microfone continua ligado durante a pausa."
     pause_reminder_off: "Desativado"
     pause_reminder_minutes: "%{minutes} min"
-    pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos. A ilha pulsa de qualquer forma."
+    pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos."
   timer:
     sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."

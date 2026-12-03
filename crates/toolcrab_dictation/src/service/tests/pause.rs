@@ -35,7 +35,8 @@ fn activities(rig: &Rig) -> Vec<Activity> {
         .collect()
 }
 
-/// Paused: a steady warning while quiet, a continuous one while speech is `heard`.
+/// Paused: a steady warning while quiet, a continuous one while speech is `heard`; its row
+/// opens the dictation section.
 fn held(heard: bool) -> Activity {
     Activity {
         id: ACTIVITY,
@@ -51,13 +52,16 @@ fn held(heard: bool) -> Activity {
                 Pulse::Steady
             },
         }),
+        target: Some(Target::Tool(crate::ID)),
     }
 }
 
+/// Recording: no attention, so no row and no target.
 fn active() -> Activity {
     Activity {
         text: None,
         attention: None,
+        target: None,
         ..held(false)
     }
 }

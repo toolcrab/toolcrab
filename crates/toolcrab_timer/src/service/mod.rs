@@ -131,6 +131,7 @@ impl Shared {
                     priority: Priority::High,
                     left: Some(timer.left(now)),
                     attention: None,
+                    target: None,
                 });
                 true
             }

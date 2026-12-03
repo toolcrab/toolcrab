@@ -255,6 +255,7 @@ mod tests {
             priority,
             left: None,
             attention: None,
+            target: None,
         }
     }
 

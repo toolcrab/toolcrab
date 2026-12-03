@@ -25,7 +25,7 @@ use gpui::{
 use gpui_component::button::{ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Root, Sizable, h_flex, v_flex};
 use toolcrab_core::notice::{
-    Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Tone,
+    Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Target, Tone,
 };
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
 use toolcrab_ui::sortable::{Sortable, arrange};
@@ -79,6 +79,9 @@ pub type OpenSettings = Rc<dyn Fn(&mut App)>;
 
 /// Opens the section with this feature id in the app's main window.
 pub type OpenInWindow = Rc<dyn Fn(&'static str, &mut App)>;
+
+/// Runs what an attention row leads to that the island cannot show itself (`row_click`).
+pub type RunTarget = Rc<dyn Fn(Target, &mut App)>;
 
 /// Asked before hover may open the island (false while the tray popover is open).
 pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
@@ -274,6 +277,14 @@ impl Island {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
             let _ = view.update(cx, |view, _| view.open_in_window = Some(open));
+        });
+    }
+
+    /// Runs the targets of the attention rows that lead out of the island.
+    pub fn set_target_runner(&self, run: RunTarget, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, _| view.run_target = Some(run));
         });
     }
 
@@ -606,6 +617,7 @@ pub struct IslandView {
     build_quick: Option<BuildQuick>,
     build_panel: Option<BuildPanel>,
     open_in_window: Option<OpenInWindow>,
+    run_target: Option<RunTarget>,
     /// Save the tab order and the quick-strip order after a drag.
     save_orders: Option<(SaveOrder, SaveOrder)>,
     /// The quick strip of this opening (empty: no strip).
@@ -733,6 +745,7 @@ impl IslandView {
             build_quick: None,
             build_panel: None,
             open_in_window: None,
+            run_target: None,
             save_orders: None,
             quick: Vec::new(),
             panel: None,
@@ -1489,7 +1502,8 @@ impl IslandView {
     }
 
     /// The list that explains the closed island's attentions, each row in its tone's colour; a
-    /// kept notice with a button that dismisses it. `None` without any.
+    /// row with a target opens it on a click; a kept notice with a button that dismisses it.
+    /// `None` without any.
     fn render_attention_rows(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
         let rows = attention_rows(&self.board);
         if rows.is_empty() {
@@ -1500,7 +1514,8 @@ impl IslandView {
             warning: cx.theme().warning,
             error: cx.theme().danger,
         };
-        let rows = rows.into_iter().map(|row| {
+        let (hover, radius) = (cx.theme().list_hover, cx.theme().radius);
+        let rows = rows.into_iter().enumerate().map(|(index, row)| {
             let colour = palette.of(row.tone);
             let dismiss = row.kept.map(|kind| {
                 let entity = cx.entity();
@@ -1510,13 +1525,24 @@ impl IslandView {
                     toolcrab_ui::t!("island.panel.dismiss"),
                 )
                 .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     entity.update(cx, |view, cx| {
                         view.board.dismiss_kept(kind);
                         cx.notify();
                     });
                 })
             });
+            let entity = cx.entity();
             h_flex()
+                .id(("island-attention", index))
+                .when_some(row.target, |row, target| {
+                    row.cursor_pointer()
+                        .rounded(radius)
+                        .hover(move |style| style.bg(hover))
+                        .on_click(move |_, window, cx| {
+                            entity.update(cx, |view, cx| view.open_target(target, window, cx));
+                        })
+                })
                 .h(px(tokens::ICON_BUTTON))
                 .flex_none()
                 .gap(px(GLYPH_GAP))
@@ -1540,6 +1566,23 @@ impl IslandView {
                 .children(rows)
                 .into_any_element(),
         )
+    }
+
+    /// Does what a click on an attention row leads to (`row_click`).
+    fn open_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<&str> = self.sections.iter().map(|section| section.id).collect();
+        match row_click(target, &shown) {
+            RowClick::ShowTab(index) => self.show(index, window, cx),
+            RowClick::Run(target) => {
+                let before = self.machine.phase();
+                let effect = self.machine.close();
+                self.after_step(before, effect, window, cx);
+                if let Some(run) = self.run_target.clone() {
+                    // Deferred: it may open or update windows, this one included.
+                    cx.defer(move |cx| run(target, cx));
+                }
+            }
+        }
     }
 
     fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1579,6 +1622,27 @@ struct AttentionRow {
     tone: Tone,
     /// A kept notice's kind, which the user can dismiss; `None` for an activity.
     kept: Option<&'static str>,
+    /// Where a click on the row leads; `None`: a plain row.
+    target: Option<Target>,
+}
+
+/// What a click on an attention row does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowClick {
+    /// Shows the island's tab at this index.
+    ShowTab(usize),
+    /// Closes the island and hands the target to the app (`RunTarget`).
+    Run(Target),
+}
+
+/// What a click on a row leading to `target` does while the island shows the tabs `shown`: a
+/// tool it has a tab for opens there, anything else is run by the app.
+fn row_click(target: Target, shown: &[&str]) -> RowClick {
+    let tab = match target {
+        Target::Tool(id) => shown.iter().position(|shown| *shown == id),
+        _ => None,
+    };
+    tab.map_or(RowClick::Run(target), RowClick::ShowTab)
 }
 
 /// The open island's attention list: the activities that raise one (shown or hidden, in the
@@ -1592,6 +1656,7 @@ fn attention_rows(board: &Board) -> Vec<AttentionRow> {
             text: activity.text.clone()?,
             tone: attention.tone,
             kept: None,
+            target: activity.target,
         })
     });
     let notices = board.kept().iter().filter_map(|notice| {
@@ -1600,6 +1665,7 @@ fn attention_rows(board: &Board) -> Vec<AttentionRow> {
             text: notice.text.clone(),
             tone: notice.shown_tone()?,
             kept: Some(notice.kind),
+            target: notice.target,
         })
     });
     let mut rows: Vec<_> = activities.chain(notices).collect();
@@ -2142,6 +2208,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Agent => Some(Lucide::Bot),
         Glyph::Dictation => Some(Lucide::MicAudioLines),
         Glyph::Pipette => Some(Lucide::Pipette),
+        Glyph::Update => Some(Lucide::CircleArrowUp),
         Glyph::Swatch(_) => None,
     }
 }
@@ -2312,6 +2379,7 @@ mod tests {
             priority: Priority::High,
             left: None,
             attention: None,
+            target: None,
         };
         let recording = activity(Glyph::Dictation);
         let recording_of =
@@ -2344,6 +2412,7 @@ mod tests {
             priority: Priority::High,
             left: None,
             attention: Some(warning),
+            target: None,
         };
         let glyph = &ear_item(&Item::Activities(vec![&paused])).glyphs[0];
         assert_eq!(glyph.attention, Some(warning));
@@ -2391,6 +2460,7 @@ mod tests {
             priority: toolcrab_core::notice::Priority::Normal,
             left: None,
             attention: Some(Attention { tone, pulse }),
+            target: None,
         }
     }
 
@@ -2544,6 +2614,106 @@ mod tests {
         );
         board.dismiss_kept("failed");
         assert_eq!(attention_rows(&board).len(), 3);
+    }
+
+    #[test]
+    fn a_row_carries_the_target_of_its_activity_or_notice_and_none_stays_plain() {
+        let now = Instant::now();
+        let mut board = Board::default();
+        let paused = Target::Tool("dictation");
+        let update = Target::SettingsPage("about");
+        board.set_activity(toolcrab_core::notice::Activity {
+            target: Some(paused),
+            ..raising("paused", Tone::Warning, Pulse::Steady)
+        });
+        board.set_activity(raising("plain", Tone::Info, Pulse::Once));
+        board.set_activity(toolcrab_core::notice::Activity {
+            target: Some(update),
+            ..raising("update", Tone::Info, Pulse::Once)
+        });
+        board.post(
+            Notice::new("failed", Glyph::Dictation, "Failed")
+                .tone(Tone::Error)
+                .target(paused),
+            now,
+            false,
+        );
+        board.post(
+            Notice::new("other", Glyph::Agent, "Other").tone(Tone::Warning),
+            now,
+            false,
+        );
+        let rows: Vec<(String, Option<Target>)> = attention_rows(&board)
+            .iter()
+            .map(|row| (label_text(&row.text), row.target))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Failed".into(), Some(paused)),
+                ("paused".into(), Some(paused)),
+                ("Other".into(), None),
+                ("plain".into(), None),
+                ("update".into(), Some(update)),
+            ]
+        );
+        board.set_activity(toolcrab_core::notice::Activity {
+            target: Some(update),
+            attention: None,
+            ..raising("hidden", Tone::Error, Pulse::Once)
+        });
+        assert_eq!(
+            attention_rows(&board).len(),
+            5,
+            "a target without an attention makes no row"
+        );
+    }
+
+    #[test]
+    fn a_row_click_shows_the_island_tab_of_its_tool_and_hands_anything_else_to_the_app() {
+        let tabs = ["clipboard", "dictation", "audio"];
+        assert_eq!(
+            row_click(Target::Tool("dictation"), &tabs),
+            RowClick::ShowTab(1)
+        );
+        assert_eq!(
+            row_click(Target::Tool("clipboard"), &tabs),
+            RowClick::ShowTab(0),
+            "the first tab"
+        );
+        assert_eq!(
+            row_click(Target::Tool("audio"), &tabs),
+            RowClick::ShowTab(2),
+            "the last tab"
+        );
+        assert_eq!(
+            row_click(Target::Tool("dictation"), &["clipboard"]),
+            RowClick::Run(Target::Tool("dictation")),
+            "no tab for it: the main window"
+        );
+        assert_eq!(
+            row_click(Target::Tool("dictation"), &[]),
+            RowClick::Run(Target::Tool("dictation")),
+            "no tabs at all"
+        );
+        for target in [
+            Target::SettingsPage("about"),
+            Target::RequestAccessibility,
+            Target::RequestPermission("microphone"),
+            Target::RevealConfigCopy,
+            Target::RevealMigratedCopy,
+        ] {
+            assert_eq!(
+                row_click(target, &tabs),
+                RowClick::Run(target),
+                "{target:?}"
+            );
+        }
+        assert_eq!(
+            row_click(Target::SettingsPage("dictation"), &tabs),
+            RowClick::Run(Target::SettingsPage("dictation")),
+            "a settings page is no tab, even with a tab's id"
+        );
     }
 
     #[test]

@@ -613,7 +613,8 @@ gpui_kit_assets::icon_assets!(
         ClipboardPaste,
         SendHorizontal,
         WandSparkles,
-        Trash
+        Trash,
+        CircleArrowUp
     ]
 );
 

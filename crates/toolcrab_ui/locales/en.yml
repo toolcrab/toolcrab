@@ -612,7 +612,7 @@ settings:
     pause_reminder_description: "While a recording is paused, a notice says so after this long and again at the same interval. The microphone stays on while paused."
     pause_reminder_off: "Off"
     pause_reminder_minutes: "%{minutes} min"
-    pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds. The island pulses either way."
+    pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
   timer:
     sound_description: Plays the system sound “Glass” once, at the system volume.
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.

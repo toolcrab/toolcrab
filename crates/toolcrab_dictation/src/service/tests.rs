@@ -515,6 +515,16 @@ impl FakeGlances {
             })
             .collect()
     }
+
+    fn targets(&self) -> Vec<Option<Target>> {
+        lock(&self.0)
+            .iter()
+            .filter_map(|glance| match glance {
+                Glance::Notice(notice) => Some(notice.target),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -815,6 +825,7 @@ fn recording_holds_the_activity_keep_awake_and_the_live_numbers() {
             priority: Priority::High,
             left: None,
             attention: None,
+            target: None,
         })]
     );
     handle.stop().unwrap();
@@ -2761,6 +2772,11 @@ fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does
         [Some(Tone::Error), None],
         "a failure is an error, a copy is no attention"
     );
+    assert_eq!(
+        rig.glances.targets(),
+        [Some(Target::Tool(crate::ID)), None],
+        "only the failure's row leads to the dictations"
+    );
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     assert!(labels(&handle, &copied).is_empty(), "only copied");
@@ -3316,6 +3332,20 @@ fn pairs(handle: &DictationHandle) -> Vec<(String, String)> {
         .into_iter()
         .map(|e| (e.heard, e.written))
         .collect()
+}
+
+#[test]
+fn a_failure_notice_is_an_error_whose_row_opens_the_dictations() {
+    for key in [FAILED, PASTE_FAILED] {
+        let notice = failure_notice(key, "why".into());
+        assert_eq!(
+            (notice.kind, notice.tone, notice.target),
+            (NOTICE, Some(Tone::Error), Some(Target::Tool(crate::ID))),
+            "{key}"
+        );
+        assert_eq!(notice.text, Label::key(key));
+        assert_eq!(notice.detail, Some(Detail::Text("why".into())));
+    }
 }
 
 mod auto_actions;
