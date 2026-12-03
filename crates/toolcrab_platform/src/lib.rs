@@ -1184,13 +1184,18 @@ pub trait SelectionSource: Send + Sync {
 
     /// The text selected now, looked up from `end` (the focused element, else the one at
     /// `end.at`); `Ok(None)` when nothing is selected or the text is in a password field,
-    /// which is never read. Asks the app, which may hang: blocks up to about half a second,
-    /// never on the main thread.
+    /// which is never read; an error without the permission it needs (macOS: `accessibility`).
+    /// Asks the app, which may hang: blocks up to about half a second, never on the main
+    /// thread.
     fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>>;
 }
 
 /// This system's selections; `Unsupported` where `selection_copy` is absent.
 pub fn system_selection() -> Result<Box<dyn SelectionSource>> {
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(macos::MacSelection::default()));
+
+    #[cfg(not(target_os = "macos"))]
     Err(Unsupported("reading the selection in other apps").into())
 }
 

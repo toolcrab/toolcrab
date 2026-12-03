@@ -280,7 +280,6 @@ fn probe() -> Capabilities {
         .with(Capability::PerAppPlayback, Support::Absent)
         .with(Capability::OutputLevel, Support::Absent)
         .with(Capability::DelayedBoost, Support::Absent)
-        .with(Capability::SelectionCopy, Support::Absent)
         .with(Capability::LaunchAtLogin, crate::login_item::support());
 
     #[cfg(target_os = "linux")]
@@ -923,11 +922,9 @@ mod tests {
                     .with(Capability::PerAppPlayback, Support::Absent)
                     .with(Capability::OutputLevel, Support::Absent)
                     .with(Capability::DelayedBoost, Support::Absent)
-                    .with(Capability::SelectionCopy, Support::Absent)
                     .with(Capability::LaunchAtLogin, Support::Absent),
                 "macOS offers every function but commanding one app's player, the output level, \
-                 a boost behind a switch, copy on select (no selection reader yet) and, in a \
-                 test build, launch at login"
+                 a boost behind a switch and, in a test build, launch at login"
             );
         } else {
             // The tray, the hotkeys, pasting, the media keys, per-app playback, keep awake and the colour picker

@@ -25,6 +25,7 @@ mod about;
 pub(crate) mod app_bundle;
 mod audio;
 mod awake;
+mod ax;
 mod backup;
 mod balance;
 mod caret;
@@ -45,6 +46,7 @@ mod owner;
 mod paste;
 mod pasteboard;
 mod processes;
+mod selection;
 mod sound;
 mod tap;
 mod thumbnail;
@@ -76,6 +78,7 @@ pub(crate) use paste::{
 };
 pub(crate) use pasteboard::MacPasteboard;
 pub(crate) use processes::{listening_ports, process, process_args, user_processes, working_dir};
+pub(crate) use selection::MacSelection;
 pub(crate) use sound::play_system_sound;
 pub(crate) use thumbnail::file_thumbnail;
 
