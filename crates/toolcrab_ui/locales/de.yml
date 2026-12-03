@@ -155,6 +155,10 @@ settings:
         label: "Aktivitäten"
       activities_in:
         label: "Laufende Aktivitäten anzeigen in"
+      tray_attention:
+        label:
+          macos: "Hinweiszeichen neben dem Menüleistensymbol zeigen"
+          others: "Hinweiszeichen neben dem Symbol in der %{tray} zeigen"
       pulse_for_attention:
         label: "Pulsieren bei Hinweisen"
       strip_thickness:
@@ -467,6 +471,7 @@ settings:
     activities_in_description:
       macos: "Wo ein laufender Timer und „Wach halten“ angezeigt werden. In der Island können sie die Menüs einer App und die Symbole in der Menüleiste verdecken. Kurze Hinweise erscheinen immer in der Island."
       others: "Wo ein laufender Timer und „Wach halten“ angezeigt werden. In der Island können sie die Menüs einer App und die Symbole in der %{tray} verdecken. Kurze Hinweise erscheinen immer in der Island."
+    tray_attention_description: "Ein Info-, Warn- oder Fehlerzeichen neben dem Symbol, solange etwas deine Aufmerksamkeit braucht."
     activities_in:
       tray:
         macos: "Symbol in der Menüleiste"

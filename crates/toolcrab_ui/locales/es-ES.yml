@@ -161,6 +161,10 @@ settings:
         label: "Actividades"
       activities_in:
         label: "Mostrar actividades en curso en"
+      tray_attention:
+        label:
+          macos: "Mostrar un aviso junto al icono de la barra de menús"
+          others: "Mostrar un aviso junto al icono de la %{tray}"
       pulse_for_attention:
         label: "Pulsar para avisar"
       strip_thickness:
@@ -474,6 +478,7 @@ settings:
     activities_in_description:
       macos: "Dónde se muestran un temporizador en marcha y Mantener activo. En la isla pueden tapar los menús de una app y los iconos de la barra de menús. Los avisos breves siempre se muestran en la isla."
       others: "Dónde se muestran un temporizador en marcha y Mantener activo. En la isla pueden tapar los menús de una app y los iconos de la %{tray}. Los avisos breves siempre se muestran en la isla."
+    tray_attention_description: "Un signo de información, advertencia o error junto al icono mientras algo requiere tu atención."
     activities_in:
       tray:
         macos: "Icono en la barra de menús"

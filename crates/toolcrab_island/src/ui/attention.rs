@@ -237,10 +237,19 @@ pub fn mark(model: &items::Attention, shown: &[&str]) -> Option<Activity> {
     })
 }
 
-/// Whether `now` holds an item `before` did not (by `Item::state`), for which the mark pulses
-/// again.
+/// Whether `now` holds an item `before` did not (by `Item::state`), for which the mark shows
+/// and pulses again.
 pub fn has_new(before: &[State], now: &[State]) -> bool {
     now.iter().any(|state| !before.contains(state))
+}
+
+/// How long the closed island shows its mark after a new item, in seconds: one `Once` pulse.
+pub const MARK_SHOWN: f32 = ONCE_BREATHS * BREATH;
+
+/// Whether the closed island shows its mark at `now`, the last new item having come at `new`
+/// (both on the animation clock); never before a new item.
+pub fn mark_shown(new: Option<f32>, now: f32) -> bool {
+    new.is_some_and(|at| now - at < MARK_SHOWN)
 }
 
 #[cfg(test)]
@@ -669,6 +678,34 @@ mod tests {
         assert_eq!(ids(&[RECORDING]), ["update.failed"]);
         assert_eq!(ids(&[]), ["dictation.paused", "update.failed"]);
         assert_eq!(with_error.count(), 2, "the button still counts both");
+    }
+
+    #[test]
+    fn the_mark_shows_for_one_once_pulse_after_a_new_item() {
+        assert!(!mark_shown(None, 0.0), "items but nothing new");
+        assert!(!mark_shown(None, 100.0));
+        assert!(mark_shown(Some(10.0), 10.0), "at once");
+        assert!(
+            mark_shown(Some(10.0), 10.0 + MARK_SHOWN / 2.0),
+            "in the middle"
+        );
+        assert!(
+            mark_shown(Some(10.0), 10.0 + MARK_SHOWN - 0.01),
+            "just before the end"
+        );
+        assert!(!mark_shown(Some(10.0), 10.0 + MARK_SHOWN), "at the end");
+        assert!(
+            !mark_shown(Some(10.0), 10.0 + MARK_SHOWN + 0.01),
+            "after it"
+        );
+        let again = 10.0 + MARK_SHOWN - 1.0;
+        assert!(
+            mark_shown(Some(again), 10.0 + MARK_SHOWN + 1.0),
+            "a second new item while shown restarts the time"
+        );
+        assert!(!mark_shown(Some(again), again + MARK_SHOWN));
+        assert_eq!(MARK_SHOWN, 3.0 * 1.8);
+        assert_eq!(mark(&model(&[]), &[]), None, "no items: nothing to show");
     }
 
     #[test]

@@ -161,6 +161,10 @@ settings:
         label: "Activités"
       activities_in:
         label: "Afficher les activités en cours dans"
+      tray_attention:
+        label:
+          macos: "Afficher un signe d’attention à côté de l’icône de la barre des menus"
+          others: "Afficher un signe d’attention à côté de l’icône de la %{tray}"
       pulse_for_attention:
         label: "Pulser pour attirer l’attention"
       strip_thickness:
@@ -474,6 +478,7 @@ settings:
     activities_in_description:
       macos: "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la barre des menus. Les notifications brèves s’affichent toujours dans l’îlot."
       others: "Où s’affichent une minuterie en cours et Garder éveillé. Dans l’îlot, ils peuvent masquer les menus d’une app et les icônes de la %{tray}. Les notifications brèves s’affichent toujours dans l’îlot."
+    tray_attention_description: "Un signe d’information, d’avertissement ou d’erreur à côté de l’icône tant que quelque chose demande votre attention."
     activities_in:
       tray:
         macos: "Icône dans la barre des menus"

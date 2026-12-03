@@ -479,6 +479,12 @@ pub(super) fn island_groups(
             .description(Text::Key(key!("settings.island.activities_in_description"))),
         )
         .row(closed_switch(
+            "island.tray_attention",
+            |settings| settings.tray_attention,
+            key!("settings.island.tray_attention_description"),
+            None,
+        ))
+        .row(closed_switch(
             "island.pulse_for_attention",
             |settings| settings.pulse_for_attention,
             key!("settings.island.pulse_for_attention_description"),

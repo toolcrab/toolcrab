@@ -1022,6 +1022,7 @@ fn live(section: &str, key: &str) -> Option<fn(&mut App)> {
         ("island", "close_on_leave" | "close_delay_ms") => island::apply_close_on_leave,
         ("island", "hover_modifier") => island::apply_hover_modifier,
         ("island", "show_activities" | "activities_in") => island::apply_show_activities,
+        ("island", "tray_attention") => crate::tray::update_mark,
         ("island", "strip_thickness") => island::apply_strip_thickness,
         ("island", "pulse_for_attention") => island::apply_pulse_for_attention,
         ("island", "sections" | "quick") => island::reload,

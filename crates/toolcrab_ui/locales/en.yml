@@ -163,6 +163,10 @@ settings:
         label: "Activities"
       activities_in:
         label: "Show running activities in"
+      tray_attention:
+        label:
+          macos: "Show an attention sign beside the menu bar icon"
+          others: "Show an attention sign beside the %{tray} icon"
       pulse_for_attention:
         label: "Pulse for attention"
       strip_thickness:
@@ -475,6 +479,7 @@ settings:
     activities_in_description:
       macos: Where a running timer and keep awake show. In the island they can cover an app's menus and menu bar icons. Short notices always show in the island.
       others: "Where a running timer and keep awake show. In the island they can cover an app's menus and %{tray} icons. Short notices always show in the island."
+    tray_attention_description: "An info, warning or error sign beside the icon while something needs your attention."
     activities_in:
       tray:
         macos: Menu bar icon

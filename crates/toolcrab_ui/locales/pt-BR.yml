@@ -161,6 +161,10 @@ settings:
         label: "Atividades"
       activities_in:
         label: "Mostrar atividades em andamento em"
+      tray_attention:
+        label:
+          macos: "Mostrar um sinal de atenção ao lado do ícone da barra de menus"
+          others: "Mostrar um sinal de atenção ao lado do ícone da %{tray}"
       pulse_for_attention:
         label: "Pulsar para chamar atenção"
       strip_thickness:
@@ -474,6 +478,7 @@ settings:
     activities_in_description:
       macos: "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da barra de menus. Avisos curtos sempre aparecem na ilha."
       others: "Onde aparecem um timer em andamento e Manter ativo. Na ilha, eles podem cobrir os menus de um app e os ícones da %{tray}. Avisos curtos sempre aparecem na ilha."
+    tray_attention_description: "Um sinal de informação, aviso ou erro ao lado do ícone enquanto algo precisa da sua atenção."
     activities_in:
       tray:
         macos: "Ícone na barra de menus"

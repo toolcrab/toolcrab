@@ -223,6 +223,7 @@ fn mark_symbol(mark: TrayMark) -> Option<(&'static NSString, &'static str)> {
         TrayMark::Awake => Some((ns_string!("cup.and.saucer.fill"), "AWAKE")),
         TrayMark::Warning => Some((ns_string!("exclamationmark.triangle.fill"), "WARN")),
         TrayMark::Error => Some((ns_string!("xmark.circle.fill"), "ERROR")),
+        TrayMark::Info => Some((ns_string!("info.circle.fill"), "INFO")),
         TrayMark::Timer(_) => None,
     }
 }

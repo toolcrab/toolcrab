@@ -371,7 +371,10 @@ pub(crate) fn update_mark(cx: &mut App) {
         uis.iter()
             .filter(|ui| toolcrab_ui::host::is_running(cx, ui.id()))
             .filter_map(|ui| ui.tray_mark(cx))
-            .chain(attention_mark(crate::attention::told_tone(cx))),
+            .chain(attention_mark(
+                settings.tray_attention,
+                crate::attention::told_tone(cx),
+            )),
         activities,
     );
     let tray = cx.global_mut::<TrayIcon>();
@@ -400,26 +403,28 @@ fn activities_on_tray(settings: &toolcrab_island::IslandSettings, island_running
     settings.show_activities && (!settings.activities_in_island() || !island_running)
 }
 
-/// The tray's mark for the highest tone of the visible attention items: a warning or an error;
-/// information never interrupts, so it shows nothing.
-fn attention_mark(highest: Option<crate::attention::Tone>) -> Option<TrayMark> {
+/// The tray's mark for the highest tone of the visible attention items, with `[island]
+/// tray_attention` `on`; none without items or with it off.
+fn attention_mark(on: bool, highest: Option<crate::attention::Tone>) -> Option<TrayMark> {
     use crate::attention::Tone;
-    match highest? {
-        Tone::Info => None,
+    match highest.filter(|_| on)? {
+        Tone::Info => Some(TrayMark::Info),
         Tone::Warning => Some(TrayMark::Warning),
         Tone::Error => Some(TrayMark::Error),
     }
 }
 
 /// The marks the tray icon shows out of `marks` (the features' and the attention's): the
-/// recording, then the attention, then the timer, then keep awake; the last two only with
-/// `activities`. Where the icon has room for one mark, the first shows.
+/// recording, then an error or a warning, then the timer, then keep awake (these two only with
+/// `activities`), then information, which never hides an activity. Where the icon has room for
+/// one mark, the first shows.
 fn shown_marks(marks: impl IntoIterator<Item = TrayMark>, activities: bool) -> Vec<TrayMark> {
     let rank = |mark: &TrayMark| match mark {
         TrayMark::Recording => 0,
         TrayMark::Error | TrayMark::Warning => 1,
         TrayMark::Timer(_) => 2,
         TrayMark::Awake => 3,
+        TrayMark::Info => 4,
     };
     let mut shown: Vec<TrayMark> = marks
         .into_iter()
@@ -1136,18 +1141,37 @@ mod tests {
     }
 
     #[test]
-    fn the_tray_shows_a_warning_or_an_error_and_the_recording_keeps_the_first_place() {
+    fn the_tray_shows_the_attention_and_the_recording_keeps_the_first_place() {
         use crate::attention::Tone::{Error, Info, Warning};
         use TrayMark::{Awake, Recording, Timer};
         let with = |tone, features: &[TrayMark], activities| {
             shown_marks(
-                features.iter().copied().chain(attention_mark(tone)),
+                features.iter().copied().chain(attention_mark(true, tone)),
                 activities,
             )
         };
-        assert_eq!(attention_mark(None), None, "no items");
-        assert_eq!(attention_mark(Some(Info)), None, "information alone");
-        assert!(with(Some(Info), &[], true).is_empty());
+        assert_eq!(attention_mark(true, None), None, "no items");
+        assert_eq!(attention_mark(true, Some(Info)), Some(TrayMark::Info));
+        assert_eq!(attention_mark(true, Some(Warning)), Some(TrayMark::Warning));
+        assert_eq!(attention_mark(true, Some(Error)), Some(TrayMark::Error));
+        for tone in [None, Some(Info), Some(Warning), Some(Error)] {
+            assert_eq!(attention_mark(false, tone), None, "off: {tone:?}");
+        }
+        assert_eq!(with(Some(Info), &[], true), [TrayMark::Info]);
+        assert_eq!(
+            with(Some(Info), &[Timer(3), Awake], true),
+            [Timer(3), Awake, TrayMark::Info],
+            "information never hides an activity where one mark fits"
+        );
+        assert_eq!(
+            with(Some(Info), &[Timer(3)], false),
+            [TrayMark::Info],
+            "information shows whatever the activities setting says"
+        );
+        assert_eq!(
+            with(Some(Info), &[Recording], true),
+            [Recording, TrayMark::Info]
+        );
         assert_eq!(with(Some(Warning), &[], true), [TrayMark::Warning]);
         assert_eq!(with(Some(Error), &[], true), [TrayMark::Error]);
         assert_eq!(

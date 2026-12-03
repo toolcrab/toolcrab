@@ -186,6 +186,8 @@ pub enum TrayMark {
     Warning,
     /// Something went wrong and wants the user's attention.
     Error,
+    /// Something is there for the user (the highest is information).
+    Info,
 }
 
 /// How many steps a timer's remaining part is quantised to, so the icon redraws at most this

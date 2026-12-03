@@ -16,6 +16,8 @@ const ACTIVITY_BLUE: [u8; 3] = [0, 122, 255];
 /// The dot's colours for an attention: a warning, an error.
 const WARNING_YELLOW: [u8; 3] = [255, 204, 0];
 const ERROR_RED: [u8; 3] = RECORDING_RED;
+/// The dot's colour for information.
+const INFO_BLUE: [u8; 3] = [10, 132, 255];
 
 /// The order of a pixel's four bytes (straight alpha).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,7 @@ pub fn marked(pixels: &[u8], side: u32, order: PixelOrder, mark: Option<TrayMark
         TrayMark::Timer(_) | TrayMark::Awake => ACTIVITY_BLUE,
         TrayMark::Warning => WARNING_YELLOW,
         TrayMark::Error => ERROR_RED,
+        TrayMark::Info => INFO_BLUE,
     };
     let side_f = f64::from(side);
     let radius = side_f * DOT_RADIUS;
@@ -193,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn activities_draw_a_blue_dot_recording_and_errors_a_red_one_warnings_a_yellow_one() {
+    fn each_mark_draws_its_dot_colour() {
         let side = 32;
         let at = side - (f64::from(side) * DOT_RADIUS) as u32 - 1;
         for (mark, colour) in [
@@ -202,6 +205,7 @@ mod tests {
             (TrayMark::Awake, ACTIVITY_BLUE),
             (TrayMark::Warning, WARNING_YELLOW),
             (TrayMark::Error, ERROR_RED),
+            (TrayMark::Info, INFO_BLUE),
         ] {
             let out = marked(&filled(side, [0; 4]), side, PixelOrder::Argb, Some(mark));
             let [alpha, red, green, blue] = pixel(&out, side, at, at);

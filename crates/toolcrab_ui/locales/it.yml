@@ -161,6 +161,10 @@ settings:
         label: "Attività"
       activities_in:
         label: "Mostra le attività in corso in"
+      tray_attention:
+        label:
+          macos: "Mostra un segno di attenzione accanto all'icona della barra dei menu"
+          others: "Mostra un segno di attenzione accanto all'icona nella %{tray}"
       pulse_for_attention:
         label: "Pulsa per richiamare l'attenzione"
       strip_thickness:
@@ -474,6 +478,7 @@ settings:
     activities_in_description:
       macos: "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone della barra dei menu. Gli avvisi brevi compaiono sempre nell'isola."
       others: "Dove compaiono un timer in corso e Mantieni attivo. Nell'isola possono coprire i menu di un'app e le icone nella %{tray}. Gli avvisi brevi compaiono sempre nell'isola."
+    tray_attention_description: "Un segno di informazione, avviso o errore accanto all'icona finché qualcosa richiede la tua attenzione."
     activities_in:
       tray:
         macos: "Icona nella barra dei menu"

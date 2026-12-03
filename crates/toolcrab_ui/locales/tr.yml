@@ -155,6 +155,10 @@ settings:
         label: "Etkinlikler"
       activities_in:
         label: "Çalışan etkinlikleri şurada göster"
+      tray_attention:
+        label:
+          macos: "Menü çubuğu simgesinin yanında dikkat işareti göster"
+          others: "%{tray} simgesinin yanında dikkat işareti göster"
       pulse_for_attention:
         label: "Dikkat için titreş"
       strip_thickness:
@@ -467,6 +471,7 @@ settings:
     activities_in_description:
       macos: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve menü çubuğu simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
       others: "Çalışan bir zamanlayıcının ve uyanık tutmanın nerede görüneceği. Adada, bir uygulamanın menülerini ve %{tray} simgelerini kapatabilirler. Kısa bildirimler her zaman adada görünür."
+    tray_attention_description: "Bir şey dikkatinizi gerektirdiği sürece simgenin yanında bilgi, uyarı veya hata işareti."
     activities_in:
       tray:
         macos: "Menü çubuğunda simge"

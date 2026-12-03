@@ -149,6 +149,10 @@ settings:
         label: "アクティビティ"
       activities_in:
         label: "実行中のアクティビティの表示先"
+      tray_attention:
+        label:
+          macos: "メニューバーのアイコンの横に注意マークを表示"
+          others: "%{tray}のアイコンの横に注意マークを表示"
       pulse_for_attention:
         label: "注意を促すときに点滅"
       strip_thickness:
@@ -460,6 +464,7 @@ settings:
     activities_in_description:
       macos: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューやメニューバーのアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
       others: "実行中のタイマーと「スリープさせない」を表示する場所です。アイランドに表示すると、アプリのメニューや%{tray}のアイコンに重なることがあります。短い通知は常にアイランドに表示されます。"
+    tray_attention_description: "対応が必要なことがある間、アイコンの横に情報・警告・エラーのマークを表示します。"
     activities_in:
       tray:
         macos: "メニューバーのアイコン"

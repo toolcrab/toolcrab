@@ -643,8 +643,12 @@ pub struct IslandView {
     attention_source: Option<AttentionSource>,
     /// The source's items, kept between frames; `None`: ask it again.
     attention: Option<toolcrab_ui::attention::Attention>,
-    /// The items the mark showed last, so a new one pulses it again.
+    /// The items the mark showed last, so a new one shows and pulses it again.
     mark_items: Vec<State>,
+    /// When the last new item came, on the animation clock (`attention::mark_shown`).
+    mark_new: Option<f32>,
+    /// Draws again when the mark's time is over.
+    _mark_end: Option<Task<()>>,
     /// The errors present at the last opening: seen, so not shown as rows again.
     seen_errors: Vec<State>,
     /// The rows of this opening: the errors not seen before it.
@@ -780,6 +784,8 @@ impl IslandView {
             attention_source: None,
             attention: None,
             mark_items: Vec::new(),
+            mark_new: None,
+            _mark_end: None,
             seen_errors: Vec::new(),
             error_rows: Vec::new(),
             save_orders: None,
@@ -1586,8 +1592,8 @@ impl IslandView {
             .collect();
     }
 
-    /// Keeps the mark of the app's attention items on the board (`attention::mark`), pulsing it
-    /// again for a new item.
+    /// Puts the mark of the app's attention items on the board (`attention::mark`) for a while
+    /// after a new item (`attention::mark_shown`), and takes it away after.
     fn sync_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_attention(cx);
         let Some(model) = &self.attention else {
@@ -1598,11 +1604,21 @@ impl IslandView {
             .into_iter()
             .map(AttentionItem::state)
             .collect();
+        let now = self.now();
         if attention::has_new(&self.mark_items, &items) {
             self.pulses.restart(Source::Activity(attention::MARK));
+            self.mark_new = Some(now);
+            // A little past the end, so the frame it draws finds the time over.
+            let wait = std::time::Duration::from_secs_f32(attention::MARK_SHOWN * slow_factor())
+                + std::time::Duration::from_millis(50);
+            self._mark_end = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
         }
         self.mark_items = items;
-        let wanted = attention::mark(model, &shown);
+        let wanted =
+            attention::mark(model, &shown).filter(|_| attention::mark_shown(self.mark_new, now));
         let shown = self
             .board
             .activities()
