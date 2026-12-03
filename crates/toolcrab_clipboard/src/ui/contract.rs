@@ -774,30 +774,49 @@ mod tests {
 
     #[test]
     fn copy_on_select_shows_its_own_rows_only_while_it_is_on() {
+        let labels = |group: &Group| -> Vec<String> {
+            group.rows.iter().map(|row| row.label.text()).collect()
+        };
         let mut on = Settings::default();
         on.set_key(ID, "copy_on_select", true);
         let main = t!("settings.specs.clipboard.copy_on_select.label");
+        let tells = toolcrab_platform::selection_tells_editability();
         assert_eq!(rows(&Settings::default())[3], std::slice::from_ref(&main));
-        let mut expected = vec![
-            main,
-            t!("settings.specs.clipboard.select_read_only.label"),
-            t!("settings.specs.clipboard.select_fields.label"),
-            t!("settings.specs.clipboard.select_apps.label"),
-        ];
-        if toolcrab_platform::selection_needs_accessibility() {
-            expected.push(t!("settings.clipboard.permission"));
-        }
-        assert_eq!(rows(&on)[3], expected);
-        let group = &page_groups(&on)[3];
-        assert!(
-            group
-                .rows
-                .iter()
-                .all(|row| row.needs == Some(Capability::SelectionCopy)),
-            "hidden where selections cannot be read"
+        assert_eq!(
+            rows(&on)[3],
+            labels(&select_group(true, tells)),
+            "this system's"
         );
-        assert!(group.rows[3].vertical, "the app list is stacked");
-        assert_eq!(kinds(std::slice::from_ref(group))[3], "select-apps");
+        for tells in [true, false] {
+            assert_eq!(
+                labels(&select_group(false, tells)),
+                std::slice::from_ref(&main),
+                "off"
+            );
+            let group = select_group(true, tells);
+            let mut expected = vec![main.clone()];
+            if tells {
+                expected.push(t!("settings.specs.clipboard.select_read_only.label"));
+            }
+            expected.extend([
+                t!("settings.specs.clipboard.select_fields.label"),
+                t!("settings.specs.clipboard.select_apps.label"),
+            ]);
+            if toolcrab_platform::selection_needs_accessibility() {
+                expected.push(t!("settings.clipboard.permission"));
+            }
+            assert_eq!(labels(&group), expected, "tells editability: {tells}");
+            assert!(
+                group
+                    .rows
+                    .iter()
+                    .all(|row| row.needs == Some(Capability::SelectionCopy)),
+                "hidden where selections cannot be read"
+            );
+            let apps = usize::from(tells) + 2;
+            assert!(group.rows[apps].vertical, "the app list is stacked");
+            assert_eq!(kinds(std::slice::from_ref(&group))[apps], "select-apps");
+        }
     }
 
     #[test]

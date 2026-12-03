@@ -79,6 +79,9 @@ struct Ends {
     gestures: AtomicU64,
     /// Keyed per copier, so `Seen` tells nothing outside this run.
     hasher: RandomState,
+    /// How many ends the reading thread dealt with (read, then copied, skipped or pressed).
+    #[cfg(test)]
+    handled: AtomicU64,
 }
 
 /// The copier stopped (`Ends::next`).
@@ -251,6 +254,8 @@ impl SelectionCopier {
                     break;
                 }
                 awaited = handle(shared, pasteboard, reader, &waiting, end, read);
+                #[cfg(test)]
+                waiting.handled.fetch_add(1, Ordering::SeqCst);
             }
             if awaited.is_some() {
                 end_press(shared, None);
@@ -611,7 +616,7 @@ fn copy_by_menu(
         note("not pressed, the clipboard cannot be put back exactly");
         return Ok(None);
     };
-    let until = Instant::now() + PRESS_PENDING;
+    let until = shared.press_time() + PRESS_PENDING;
     {
         let mut own = lock(&shared.own_write);
         if pasteboard.change_count() != count || !alive() {
@@ -639,9 +644,9 @@ fn copy_by_menu(
         earlier,
         before,
     };
-    let deadline = Instant::now() + PRESS_WAIT;
+    let deadline = shared.press_time() + PRESS_WAIT;
     while pasteboard.change_count() == count {
-        if Instant::now() >= deadline {
+        if shared.press_time() >= deadline {
             note("pressed, nothing copied yet");
             return Ok(Some(press));
         }
@@ -661,7 +666,7 @@ fn await_press(
     press: Press,
 ) -> Option<Press> {
     if pasteboard.change_count() == press.count {
-        if Instant::now() < press.until && !ends.stopped() {
+        if shared.press_time() < press.until && !ends.stopped() {
             return Some(press);
         }
         end_press(shared, None);
@@ -1057,6 +1062,7 @@ mod tests {
 
     /// A running service on a fake pasteboard with a copier on a fake selection.
     struct Rig {
+        _real_time: RealTime,
         shared: Arc<Shared>,
         pasteboard: FakePasteboard,
         source: Source,
@@ -1113,6 +1119,7 @@ mod tests {
             );
             copier.set_watching(switches.on);
             Self {
+                _real_time: RealTime(shared.clone()),
                 shared,
                 pasteboard,
                 source,
@@ -1147,12 +1154,18 @@ mod tests {
             self.source.fake.end(end_at(10.0))
         }
 
-        /// Ends a gesture and waits until it was read and dealt with.
+        /// Ends a gesture and waits until it was dealt with (a press may still be awaited),
+        /// then lets the watcher poll.
         fn end_and_settle(&self) {
-            let reads = self.source.fake.reads().len();
+            let handled = self.handled();
             assert!(self.end(), "watching");
-            assert!(wait(|| self.source.fake.reads().len() > reads), "read");
+            assert!(wait(|| self.handled() > handled), "dealt with");
             std::thread::sleep(SETTLE);
+        }
+
+        /// How many ends the copier dealt with.
+        fn handled(&self) -> u64 {
+            self.copier.ends.handled.load(Ordering::SeqCst)
         }
 
         fn writes(&self) -> Vec<(PasteboardContent, bool)> {
@@ -1166,6 +1179,15 @@ mod tests {
                 .iter()
                 .map(|notice| notice.kind)
                 .collect()
+        }
+    }
+
+    /// Gives the real time back when dropped: a held time keeps a copier waiting for a press.
+    struct RealTime(Arc<Shared>);
+
+    impl Drop for RealTime {
+        fn drop(&mut self) {
+            self.0.hold_time(None);
         }
     }
 
@@ -2007,7 +2029,6 @@ mod tests {
         rig.user_copy("the user's copy");
         rig.offer(in_messages(), None);
         rig.end_and_settle();
-        std::thread::sleep(PRESS_WAIT);
         assert_eq!(rig.source.fake.presses(), 1);
         assert_eq!(rig.pasteboard.current(), plain_text("the user's copy"));
         assert!(rig.writes().is_empty());
@@ -2212,23 +2233,30 @@ mod tests {
     }
 
     impl Rig {
-        /// The app offers its Copy, which copies `copied` `after` the press, on its own thread.
-        fn offer_late(&self, offer: CopyOffer, copied: PasteboardRead, after: Duration) {
-            let board = self.pasteboard.clone();
-            self.source.fake.offer_copy(offer, move || {
-                let (board, copied) = (board.clone(), copied.clone());
-                std::thread::spawn(move || {
-                    std::thread::sleep(after);
-                    board.copy(copied);
-                });
-            });
+        /// Ends `end` and waits until it was dealt with.
+        fn end_with(&self, end: SelectionEnd) {
+            let handled = self.handled();
+            assert!(self.source.fake.end(end), "watching");
+            assert!(wait(|| self.handled() > handled), "dealt with");
         }
 
-        /// Ends `end` and waits until it was read.
-        fn end_with(&self, end: SelectionEnd) {
-            let reads = self.source.fake.reads().len();
-            assert!(self.source.fake.end(end), "watching");
-            assert!(wait(|| self.source.fake.reads().len() > reads), "read");
+        /// Holds the time at the press of the app's offered Copy, which copies nothing by
+        /// itself: ends a gesture and waits for the press. The time of the press.
+        fn end_and_press(&self) -> Instant {
+            let at = Instant::now();
+            self.shared.hold_time(Some(at));
+            let presses = self.source.fake.presses();
+            assert!(self.end(), "watching");
+            assert!(wait(|| self.source.fake.presses() > presses), "pressed");
+            at
+        }
+
+        /// Moves the held time to the end of the wait for the copy of the press made `at`,
+        /// and waits until the copier went on, the press still awaited.
+        fn past_the_wait(&self, at: Instant) {
+            let handled = self.handled();
+            self.shared.hold_time(Some(at + PRESS_WAIT));
+            assert!(wait(|| self.handled() > handled), "went on");
         }
     }
 
@@ -2243,15 +2271,24 @@ mod tests {
 
     #[test]
     fn a_copy_just_before_or_after_the_wait_is_judged_alike() {
-        for (index, after) in [299, 301].into_iter().enumerate() {
-            let after = Duration::from_millis(after);
-            let rig = Rig::new(&format!("menu-late-kept-{index}"), ON);
+        let late = |rig: &Rig, at: Instant, waited: bool| {
+            if waited {
+                rig.past_the_wait(at);
+            } else {
+                rig.shared
+                    .hold_time(Some(at + PRESS_WAIT - Duration::from_millis(1)));
+            }
+        };
+        for waited in [false, true] {
+            let rig = Rig::new(&format!("menu-late-kept-{waited}"), ON);
             rig.user_copy("the user's copy");
-            rig.offer_late(in_messages(), plain_text("chat words"), after);
-            rig.end_and_settle();
+            rig.offer(in_messages(), None);
+            let at = rig.end_and_press();
+            late(&rig, at, waited);
+            rig.pasteboard.copy(plain_text("chat words"));
             assert!(
                 wait(|| rig.shared.entries().len() == 2),
-                "{after:?}: recorded"
+                "waited {waited}: recorded"
             );
             std::thread::sleep(SETTLE);
             assert_eq!(
@@ -2260,38 +2297,41 @@ mod tests {
                     ("chat words".into(), Some(Origin::Selection)),
                     ("the user's copy".into(), None),
                 ],
-                "{after:?}: once, as a selection"
+                "waited {waited}: once, as a selection"
             );
             assert_eq!(
                 rig.notice_kinds(),
                 [COPIED_NOTICE, COPIED_NOTICE],
-                "{after:?}"
+                "waited {waited}"
             );
 
-            let rig = Rig::new(&format!("menu-late-undone-{index}"), ON);
+            let rig = Rig::new(&format!("menu-late-undone-{waited}"), ON);
             rig.user_copy("the user's copy");
-            rig.offer_late(in_messages(), files(), after);
-            rig.end_and_settle();
-            std::thread::sleep(after);
+            rig.offer(in_messages(), None);
+            let at = rig.end_and_press();
+            late(&rig, at, waited);
+            rig.pasteboard.copy(files());
             assert_eq!(
                 rig.put_back_now(),
                 Some(PasteboardContent::Text("the user's copy".into())),
-                "{after:?}: undone"
+                "waited {waited}: undone"
             );
             std::thread::sleep(SETTLE);
-            assert_eq!(rig.shared.entries().len(), 1, "{after:?}");
-            assert_eq!(rig.notice_kinds(), [COPIED_NOTICE], "{after:?}");
+            assert_eq!(rig.shared.entries().len(), 1, "waited {waited}");
+            assert_eq!(rig.notice_kinds(), [COPIED_NOTICE], "waited {waited}");
         }
     }
 
     #[test]
     fn a_copy_is_judged_only_inside_the_awaited_time() {
-        let margin = Duration::from_millis(150);
         let rig = Rig::new("menu-pending-inside", ON);
         rig.user_copy("the user's copy");
-        rig.offer_late(in_messages(), files(), PRESS_PENDING - margin);
-        rig.end_and_settle();
-        std::thread::sleep(PRESS_PENDING);
+        rig.offer(in_messages(), None);
+        let at = rig.end_and_press();
+        rig.past_the_wait(at);
+        rig.shared
+            .hold_time(Some(at + PRESS_PENDING - Duration::from_millis(1)));
+        rig.pasteboard.copy(files());
         assert_eq!(
             rig.put_back_now(),
             Some(PasteboardContent::Text("the user's copy".into())),
@@ -2302,9 +2342,15 @@ mod tests {
 
         let rig = Rig::new("menu-pending-outside", ON);
         rig.user_copy("the user's copy");
-        rig.offer_late(in_messages(), files(), PRESS_PENDING + margin);
-        rig.end_and_settle();
-        std::thread::sleep(PRESS_PENDING + margin);
+        rig.offer(in_messages(), None);
+        let at = rig.end_and_press();
+        rig.past_the_wait(at);
+        rig.shared.hold_time(Some(at + PRESS_PENDING));
+        assert!(
+            wait(|| lock(&rig.shared.own_write).press_until.is_none()),
+            "no longer awaited"
+        );
+        rig.pasteboard.copy(files());
         assert!(
             wait(|| rig.shared.entries().len() == 2),
             "just outside: the watcher records it"
@@ -2333,8 +2379,8 @@ mod tests {
             rig.user_copy("the user's copy");
             rig.source.fake.bring_to_front(Some(Pid(42)));
             rig.offer(in_messages(), None);
-            rig.end_and_settle();
-            std::thread::sleep(PRESS_WAIT);
+            let at = rig.end_and_press();
+            rig.past_the_wait(at);
             sign(&rig);
             rig.pasteboard.copy(files());
             assert!(
@@ -2351,8 +2397,8 @@ mod tests {
         rig.user_copy("the user's copy");
         rig.source.fake.bring_to_front(Some(Pid(42)));
         rig.offer(in_messages(), None);
-        rig.end_and_settle();
-        std::thread::sleep(PRESS_WAIT);
+        let at = rig.end_and_press();
+        rig.past_the_wait(at);
         rig.pasteboard.copy(files());
         assert_eq!(
             rig.put_back_now(),
@@ -2365,13 +2411,19 @@ mod tests {
         let rig = Rig::new("menu-own-while-awaited", ON);
         rig.user_copy("the user's copy");
         rig.offer(in_messages(), None);
-        rig.end_and_settle();
-        let started = Instant::now();
-        rig.shared.own_write(&rig.pasteboard, || {
-            rig.pasteboard.copy_text("an entry chosen in the history");
+        let at = rig.end_and_press();
+        rig.past_the_wait(at);
+        let (shared, board) = (rig.shared.clone(), rig.pasteboard.clone());
+        let written = Arc::new(AtomicBool::new(false));
+        let done = written.clone();
+        std::thread::spawn(move || {
+            shared.own_write(&board, || {
+                board.copy_text("an entry chosen in the history");
+            });
+            done.store(true, Ordering::SeqCst);
         });
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            wait(|| written.load(Ordering::SeqCst)),
             "the lock is free while the press is awaited"
         );
         assert!(wait(|| rig.shared.entries().len() == 2), "recorded as own");

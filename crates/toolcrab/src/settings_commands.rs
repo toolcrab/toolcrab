@@ -1684,11 +1684,15 @@ pub(crate) mod tests {
             "rows of no registry setting: {unknown:?}"
         );
         let without: BTreeSet<String> = registry.difference(&shown).cloned().collect();
+        // Its row is left out where the system never tells it apart: no dead switch there.
+        let hidden_here = (!toolcrab_platform::selection_tells_editability())
+            .then_some("clipboard.select_read_only");
         assert_eq!(
             without,
             NO_SETTINGS_CONTROL
-                .iter()
-                .map(|name| name.to_string())
+                .into_iter()
+                .chain(hidden_here)
+                .map(String::from)
                 .collect(),
             "a new setting needs a row on its feature's page, or a place in NO_SETTINGS_CONTROL"
         );

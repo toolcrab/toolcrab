@@ -226,6 +226,9 @@ pub struct Shared {
     /// Apart from `pending`, so neither undo ends the other.
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
+    /// The time `press_time` answers while a test holds it.
+    #[cfg(test)]
+    held_time: Mutex<Option<Instant>>,
 }
 
 /// What the watcher leaves alone, as Toolcrab caused it.
@@ -374,6 +377,21 @@ impl Shared {
             .last
             .filter(|own| own.count == count)
             .map(|own| own.recorded)
+    }
+
+    /// The time an app's pressed Copy is awaited by: now, or what a test set (`hold_time`).
+    fn press_time(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(held) = *lock(&self.held_time) {
+            return held;
+        }
+        Instant::now()
+    }
+
+    /// Makes `press_time` answer `at` until a later call (`None`: the real time again).
+    #[cfg(test)]
+    fn hold_time(&self, at: Option<Instant>) {
+        *lock(&self.held_time) = at;
     }
 
     /// Whether a change seen `now` is left to the copier, which awaits a pressed Copy.
@@ -1045,7 +1063,7 @@ impl Worker {
                 continue;
             }
             // Seen again once the copier is done, as its own write or as the user's copy.
-            if self.shared.press_awaited(Instant::now()) {
+            if self.shared.press_awaited(self.shared.press_time()) {
                 continue;
             }
             last_count = count;
