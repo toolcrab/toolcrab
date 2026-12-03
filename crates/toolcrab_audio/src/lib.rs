@@ -990,6 +990,8 @@ pub(crate) mod tests {
         started: Vec<Vec<u32>>,
         started_at: Vec<std::time::Instant>,
         fail_with: Option<TapError>,
+        /// A device every tap towards fails on.
+        fail_on: Option<String>,
         /// Live passive meters: pids → meter.
         meters: Vec<(Vec<u32>, Arc<TapMeter>)>,
         fail_meters: bool,
@@ -1274,6 +1276,9 @@ pub(crate) mod tests {
             state.started_at.push(std::time::Instant::now());
             if let Some(error) = &state.fail_with {
                 return Err(error.clone());
+            }
+            if state.fail_on.as_deref() == Some(output) {
+                return Err(TapError::NoOutputDevice);
             }
             let meter = Arc::new(TapMeter::new(gain));
             state
@@ -2250,6 +2255,30 @@ pub(crate) mod tests {
             setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
         });
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
+    }
+
+    #[test]
+    fn a_route_that_fails_twice_plays_on_the_default_with_its_volume() {
+        let mut setup = with_devices("au-route-fails");
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "Music", "device": "desk" }),
+        )
+        .unwrap();
+        // The retry comes after the backoff; the fallback right after it, with no new snapshot.
+        wait_until("on the default", || {
+            setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
+        });
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
+        assert_eq!(starts_on(&setup, &[200]), 4, "set, desk twice, default");
     }
 
     #[test]

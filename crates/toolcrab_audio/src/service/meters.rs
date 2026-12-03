@@ -66,6 +66,27 @@ pub fn waiting_targets(
         .collect()
 }
 
+/// Keeps only the failures whose target is still the one `wanted` for that app. A plan never
+/// retries any other, so its retry time, once past, would wake the controller at once forever.
+pub fn keep_wanted<'a>(
+    failed: &mut BTreeMap<String, FailedStart>,
+    wanted: impl Fn(&str) -> Option<&'a TapTarget>,
+) {
+    failed.retain(|app, failed| wanted(app) == Some(&failed.target));
+}
+
+/// How long until the first of `failed` may be tried again (zero when one is due already);
+/// `None` without any.
+pub fn next_retry<'a>(
+    failed: impl IntoIterator<Item = &'a FailedStart>,
+    now: Instant,
+) -> Option<Duration> {
+    failed
+        .into_iter()
+        .map(|failed| failed.retry_at.saturating_duration_since(now))
+        .min()
+}
+
 /// One step to bring the meters in line with what is wanted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MeterAction {
@@ -89,46 +110,55 @@ pub fn plan_meters(
     metering: bool,
     output: Option<&str>,
 ) -> Vec<MeterAction> {
-    let target_of = |app: &str| -> Option<TapTarget> {
-        if !metering || volume_taps.contains(app) {
-            return None;
-        }
-        let pids = playing.get(app).filter(|pids| !pids.is_empty())?;
-        Some(TapTarget {
-            pids: pids.clone(),
-            output: output?.to_string(),
-            routed: false,
-        })
-    };
+    let wanted = wanted_meters(playing, volume_taps, metering, output);
     let mut actions = Vec::new();
     for (app, target) in current {
-        let wanted = target_of(app);
-        if wanted.as_ref() != Some(target) {
+        let wanted = wanted.get(app);
+        if wanted != Some(target) {
             actions.push(MeterAction::Destroy { app: app.clone() });
             if let Some(target) = wanted
-                && failed.get(app) != Some(&target)
+                && failed.get(app) != Some(target)
             {
                 actions.push(MeterAction::Create {
                     app: app.clone(),
-                    target,
+                    target: target.clone(),
                 });
             }
         }
     }
-    for app in playing.keys() {
-        if current.contains_key(app) {
-            continue;
-        }
-        if let Some(target) = target_of(app)
-            && failed.get(app) != Some(&target)
-        {
+    for (app, target) in &wanted {
+        if !current.contains_key(app) && failed.get(app) != Some(target) {
             actions.push(MeterAction::Create {
                 app: app.clone(),
-                target,
+                target: target.clone(),
             });
         }
     }
     actions
+}
+
+/// The meter each app should have now (see `plan_meters` for the arguments).
+pub fn wanted_meters(
+    playing: &BTreeMap<String, Vec<toolcrab_platform::Pid>>,
+    volume_taps: &BTreeSet<String>,
+    metering: bool,
+    output: Option<&str>,
+) -> BTreeMap<String, TapTarget> {
+    let Some(output) = output.filter(|_| metering) else {
+        return BTreeMap::new();
+    };
+    playing
+        .iter()
+        .filter(|(app, pids)| !pids.is_empty() && !volume_taps.contains(*app))
+        .map(|(app, pids)| {
+            let target = TapTarget {
+                pids: pids.clone(),
+                output: output.to_string(),
+                routed: false,
+            };
+            (app.clone(), target)
+        })
+        .collect()
 }
 
 /// A peak (1.0 = full scale) on a 0–1 scale that follows loudness: decibels from
@@ -683,6 +713,87 @@ mod tests {
         assert_eq!(
             plan_meters(&apps, NONE, &none, &due, true, Some("speakers")),
             [create("a", &[1])]
+        );
+    }
+
+    /// Meter failures on `[1]` for "a" and "b" recorded at `now`, kept as
+    /// `Controller::reconcile_meters` keeps them afterwards.
+    fn kept_meters(
+        playing: &BTreeMap<String, Vec<Pid>>,
+        volume_taps: &BTreeSet<String>,
+        metering: bool,
+        now: Instant,
+    ) -> BTreeMap<String, FailedStart> {
+        let mut failed = ["a", "b"]
+            .map(|app| (app.to_string(), record_failure(None, target(&[1]), now)))
+            .into();
+        let wanted = wanted_meters(playing, volume_taps, metering, Some("speakers"));
+        keep_wanted(&mut failed, |app| wanted.get(app));
+        failed
+    }
+
+    #[test]
+    fn a_failed_meter_of_an_app_that_went_quiet_is_dropped_and_wakes_nothing() {
+        let now = Instant::now();
+        let left = kept_meters(&playing(&[("a", &[1])]), NONE, true, now);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["a"], "b stopped playing");
+        let none = kept_meters(&BTreeMap::new(), NONE, true, now);
+        assert_eq!(next_retry(none.values(), now + RETRY_MAX), None);
+    }
+
+    #[test]
+    fn failed_meters_go_when_the_mixer_closes_or_a_volume_tap_takes_over() {
+        let now = Instant::now();
+        let both = playing(&[("a", &[1]), ("b", &[1])]);
+        assert!(kept_meters(&both, NONE, false, now).is_empty(), "closed");
+        let volume = BTreeSet::from(["a".to_string()]);
+        let left = kept_meters(&both, &volume, true, now);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["b"]);
+        let moved = playing(&[("a", &[1, 2]), ("b", &[1])]);
+        let left = kept_meters(&moved, NONE, true, now);
+        assert_eq!(
+            left.keys().collect::<Vec<_>>(),
+            ["b"],
+            "a new target is planned at once, not waited for"
+        );
+    }
+
+    #[test]
+    fn a_still_wanted_failed_meter_stays_until_its_retry_time() {
+        let now = Instant::now();
+        let both = playing(&[("a", &[1]), ("b", &[1])]);
+        let left = kept_meters(&both, NONE, true, now);
+        assert_eq!(left.len(), 2);
+        assert_eq!(next_retry(left.values(), now), Some(RETRY_FIRST));
+        let due = waiting_targets(&left, now + RETRY_FIRST);
+        assert_eq!(
+            plan_meters(&both, NONE, &BTreeMap::new(), &due, true, Some("speakers")),
+            [create("a", &[1]), create("b", &[1])]
+        );
+    }
+
+    #[test]
+    fn the_next_retry_is_the_earliest_and_zero_once_due() {
+        let now = Instant::now();
+        assert_eq!(next_retry([], now), None, "nothing to retry: no wake-up");
+        let first = record_failure(None, target(&[1]), now);
+        let third = record_failure(
+            Some(&record_failure(Some(&first), target(&[1]), now)),
+            target(&[1]),
+            now,
+        );
+        assert_eq!(next_retry([&third], now), Some(Duration::from_secs(4)));
+        assert_eq!(next_retry([&third, &first], now), Some(RETRY_FIRST));
+        let almost = now + RETRY_FIRST - Duration::from_millis(1);
+        assert_eq!(next_retry([&first], almost), Some(Duration::from_millis(1)));
+        assert_eq!(
+            next_retry([&first], now + RETRY_FIRST),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            next_retry([&first], now + RETRY_MAX),
+            Some(Duration::ZERO),
+            "overdue"
         );
     }
 

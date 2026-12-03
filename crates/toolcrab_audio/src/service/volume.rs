@@ -489,69 +489,64 @@ pub fn plan(
     failed: &BTreeMap<String, TapTarget>,
     output: Option<&str>,
 ) -> Vec<Action> {
-    let target_of = |app: &str| -> Option<TapTarget> {
-        let pids = apps.get(app).filter(|pids| !pids.is_empty())?;
-        let route = routes.get(app);
-        let output = route.map(String::as_str).or(output)?;
-        Some(TapTarget {
-            pids: pids.clone(),
-            output: output.to_string(),
-            routed: route.is_some(),
-        })
-    };
-    let default_setting = Setting::default();
-    let wanted = |app: &str| {
-        settings
-            .get(app)
-            .filter(|setting| !setting.is_default())
-            .or_else(|| routes.contains_key(app).then_some(&default_setting))
-    };
-
+    let wanted = wanted_taps(apps, settings, routes, output);
     let mut actions = Vec::new();
     for (app, current) in taps {
-        match (wanted(app), target_of(app)) {
-            (Some(setting), Some(target)) if target == *current => {
+        match wanted.get(app) {
+            Some((target, setting)) if target == current => {
                 actions.push(Action::Gain {
                     app: app.clone(),
                     gain: setting.gain(),
                 });
             }
-            (Some(setting), Some(target)) => {
+            Some((target, setting)) => {
                 actions.push(Action::Rebuild {
                     app: app.clone(),
-                    target,
+                    target: target.clone(),
                     gain: setting.gain(),
                 });
             }
-            _ => actions.push(Action::Destroy { app: app.clone() }),
+            None => actions.push(Action::Destroy { app: app.clone() }),
         }
     }
-    let candidates: Vec<(&String, Setting)> = settings
-        .iter()
-        .filter(|(_, setting)| !setting.is_default())
-        .map(|(app, setting)| (app, *setting))
-        .chain(
-            routes
-                .keys()
-                .filter(|app| settings.get(*app).is_none_or(Setting::is_default))
-                .map(|app| (app, default_setting)),
-        )
-        .collect();
-    for (app, setting) in candidates {
-        if taps.contains_key(app) {
-            continue;
-        }
-        if let Some(target) = target_of(app)
-            && failed.get(app) != Some(&target)
-        {
+    for (app, (target, setting)) in &wanted {
+        if !taps.contains_key(app) && failed.get(app) != Some(target) {
             actions.push(Action::Create {
                 app: app.clone(),
-                target,
+                target: target.clone(),
                 gain: setting.gain(),
             });
         }
     }
     actions
+}
+
+/// The tap each app should have now, with its setting: apps with a volume other than the
+/// default and routed ones (at 100 %), while they run and have a device to play to (see `plan`
+/// for the arguments).
+pub fn wanted_taps(
+    apps: &BTreeMap<String, Vec<Pid>>,
+    settings: &BTreeMap<String, Setting>,
+    routes: &BTreeMap<String, String>,
+    output: Option<&str>,
+) -> BTreeMap<String, (TapTarget, Setting)> {
+    apps.iter()
+        .filter(|(_, pids)| !pids.is_empty())
+        .filter_map(|(app, pids)| {
+            let setting = match settings.get(app) {
+                Some(setting) if !setting.is_default() => *setting,
+                _ if routes.contains_key(app) => Setting::default(),
+                _ => return None,
+            };
+            let route = routes.get(app);
+            let target = TapTarget {
+                pids: pids.clone(),
+                output: route.map(String::as_str).or(output)?.to_string(),
+                routed: route.is_some(),
+            };
+            Some((app.clone(), (target, setting)))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1648,5 +1643,140 @@ mod tests {
                 },
             ]
         );
+    }
+
+    use super::super::meters::{
+        FailedStart, RETRY_FIRST, keep_wanted, next_retry, record_failure, waiting_targets,
+    };
+    use std::time::{Duration, Instant};
+
+    /// Failures recorded at `now`, kept as `Controller::reconcile` keeps them afterwards.
+    fn kept(
+        failed: &[(&str, TapTarget)],
+        apps: &BTreeMap<String, Vec<Pid>>,
+        settings: &BTreeMap<String, Setting>,
+        routes: &BTreeMap<String, String>,
+        now: Instant,
+    ) -> BTreeMap<String, FailedStart> {
+        let mut failed = failed
+            .iter()
+            .map(|(app, target)| (app.to_string(), record_failure(None, target.clone(), now)))
+            .collect();
+        let wanted = wanted_taps(apps, settings, routes, Some("out"));
+        keep_wanted(&mut failed, |app| wanted.get(app).map(|(target, _)| target));
+        failed
+    }
+
+    #[test]
+    fn the_failure_of_an_app_that_left_is_dropped_and_wakes_nothing() {
+        let now = Instant::now();
+        let settings = map(&[("a", Setting::new(50, false))]);
+        let failed = [("a", target(&[1], "out"))];
+        for apps in [BTreeMap::new(), map(&[("a", Vec::<Pid>::new())])] {
+            let left = kept(&failed, &apps, &settings, &BTreeMap::new(), now);
+            assert!(left.is_empty(), "{apps:?}");
+            assert_eq!(next_retry(left.values(), now + RETRY_FIRST * 10), None);
+        }
+    }
+
+    #[test]
+    fn a_failure_whose_change_was_put_back_to_100_percent_is_dropped() {
+        let now = Instant::now();
+        let apps = map(&[("a", pids_of(&[1]))]);
+        let failed = [("a", target(&[1], "out"))];
+        let put_back = map(&[("a", Setting::default())]);
+        assert!(kept(&failed, &apps, &put_back, &BTreeMap::new(), now).is_empty());
+        assert!(kept(&failed, &apps, &BTreeMap::new(), &BTreeMap::new(), now).is_empty());
+    }
+
+    #[test]
+    fn a_route_that_failed_twice_drops_its_failure() {
+        let now = Instant::now();
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
+        let failed = [("a", routed(&[1], "desk")), ("b", routed(&[2], "desk"))];
+        let saved = map(&[("a", route("desk")), ("b", route("desk"))]);
+        let devices = [device("out", "Out"), device("desk", "Desk")];
+        let gave_up = map(&[("a", "desk".to_string()), ("b", "desk".to_string())]);
+        let routes = active_routes(&saved, &devices, Some("out"), &gave_up);
+        assert!(routes.is_empty());
+        let settings = map(&[("b", Setting::new(50, false))]);
+        let left = kept(&failed, &apps, &settings, &routes, now);
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(
+            plan(
+                &apps,
+                &settings,
+                &routes,
+                &BTreeMap::new(),
+                &waiting_targets(&left, now),
+                Some("out")
+            ),
+            [Action::Create {
+                app: "b".into(),
+                target: target(&[2], "out"),
+                gain: 0.25
+            }],
+            "100 %: no tap; a volume plays on the default at once"
+        );
+    }
+
+    #[test]
+    fn a_wanted_failure_stays_and_is_retried_at_its_time() {
+        let now = Instant::now();
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
+        let settings = map(&[("a", Setting::new(50, false))]);
+        let routes = map(&[("b", "desk".to_string())]);
+        let failed = [("a", target(&[1], "out")), ("b", routed(&[2], "desk"))];
+        let left = kept(&failed, &apps, &settings, &routes, now);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(next_retry(left.values(), now), Some(RETRY_FIRST));
+        let plan_at = |at| {
+            plan(
+                &apps,
+                &settings,
+                &routes,
+                &BTreeMap::new(),
+                &waiting_targets(&left, at),
+                Some("out"),
+            )
+        };
+        assert!(plan_at(now + RETRY_FIRST - Duration::from_millis(1)).is_empty());
+        assert_eq!(
+            plan_at(now + RETRY_FIRST).len(),
+            2,
+            "both due at their time"
+        );
+    }
+
+    #[test]
+    fn wanted_taps_need_pids_and_a_device_and_a_reason() {
+        let apps = map(&[
+            ("muted", pids_of(&[1])),
+            ("plain", pids_of(&[2])),
+            ("gone", Vec::<Pid>::new()),
+            ("routed", pids_of(&[3])),
+        ]);
+        let settings = map(&[
+            ("muted", Setting::new(100, true)),
+            ("plain", Setting::default()),
+            ("gone", Setting::new(50, false)),
+        ]);
+        let routes = map(&[("routed", "desk".to_string())]);
+        let wanted = wanted_taps(&apps, &settings, &routes, Some("out"));
+        assert_eq!(
+            wanted.keys().collect::<Vec<_>>(),
+            ["muted", "routed"],
+            "muted at 100 % needs a tap; 100 % unmuted and no pids do not"
+        );
+        let without_output = wanted_taps(&apps, &settings, &routes, None);
+        assert_eq!(
+            without_output.into_iter().collect::<Vec<_>>(),
+            [(
+                "routed".to_string(),
+                (routed(&[3], "desk"), Setting::default())
+            )],
+            "a route needs no default device"
+        );
+        assert!(wanted_taps(&BTreeMap::new(), &settings, &routes, Some("out")).is_empty());
     }
 }
