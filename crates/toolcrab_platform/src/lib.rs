@@ -431,7 +431,7 @@ pub trait Pasteboard: Send {
     /// Toolcrab's own momentary copy; `put_back_content` tells it while it is still there.
     fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
         self.write(content, rich, true)?;
-        *lock_put_back() = Some((self.change_count(), content.clone()));
+        *lock_put_back() = Some((self.change_count(), content.clone(), rich.clone()));
         Ok(())
     }
 
@@ -453,19 +453,20 @@ pub trait Pasteboard: Send {
     }
 
     /// What `put_back` wrote last, while the change count is still `count` (the one right after
-    /// it); `None` for any other concealed content, such as a password manager's.
-    fn put_back_content(&self, count: i64) -> Option<PasteboardContent> {
+    /// it), with its formatting; `None` for any other concealed content, such as a password
+    /// manager's.
+    fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
         lock_put_back()
             .as_ref()
-            .filter(|(at, _)| *at == count)
-            .map(|(_, content)| content.clone())
+            .filter(|(at, ..)| *at == count)
+            .map(|(_, content, rich)| (content.clone(), rich.clone()))
     }
 
     /// Writes what `put_back` wrote back as a plain copy while it is still on the pasteboard,
     /// for when this process ends: no later run tells it from another app's concealed copy.
     fn release_put_back(&self) -> Result<()> {
         match self.put_back_content(self.change_count()) {
-            Some(content) => self.write(&content, &RichText::default(), false),
+            Some((content, rich)) => self.write(&content, &rich, false),
             None => Ok(()),
         }
     }
@@ -473,9 +474,12 @@ pub trait Pasteboard: Send {
 
 /// The last `Pasteboard::put_back` on the system clipboard: the change count right after it and
 /// its content. Process-wide, as every system pasteboard handle shares the one clipboard.
-static PUT_BACK: std::sync::Mutex<Option<(i64, PasteboardContent)>> = std::sync::Mutex::new(None);
+static PUT_BACK: std::sync::Mutex<Option<PutBack>> = std::sync::Mutex::new(None);
 
-fn lock_put_back() -> std::sync::MutexGuard<'static, Option<(i64, PasteboardContent)>> {
+/// The change count right after a `Pasteboard::put_back`, and what it wrote.
+type PutBack = (i64, PasteboardContent, RichText);
+
+fn lock_put_back() -> std::sync::MutexGuard<'static, Option<PutBack>> {
     PUT_BACK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1333,6 +1337,15 @@ pub trait SelectionSource: Send + Sync {
     fn warming(&self) -> Option<(Pid, Duration)> {
         None
     }
+}
+
+/// At quit, after every selection watch stopped: waits up to `within` for what they still undo
+/// in other apps (macOS: the Accessibility tree flags), so it is done before the process ends.
+pub fn finish_selection_work(within: Duration) {
+    #[cfg(target_os = "macos")]
+    macos::finish_tree_work(within);
+    #[cfg(not(target_os = "macos"))]
+    let _ = within;
 }
 
 /// This system's selections; `Unsupported` where `selection_copy` is absent.
@@ -2452,8 +2465,17 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The change count, the last put-back and every write with whether it was concealed.
+    type PutBackState = (i64, Option<PutBack>, Vec<(RichText, bool)>);
+
     #[derive(Default)]
-    struct PutBackBoard(std::sync::Mutex<(i64, Option<i64>, Vec<bool>)>);
+    struct PutBackBoard(std::sync::Mutex<PutBackState>);
+
+    impl PutBackBoard {
+        fn writes(&self) -> Vec<(RichText, bool)> {
+            self.0.lock().unwrap().2.clone()
+        }
+    }
 
     impl Pasteboard for PutBackBoard {
         fn change_count(&self) -> i64 {
@@ -2464,22 +2486,34 @@ mod tests {
             Ok(PasteboardRead::Empty)
         }
 
-        fn write(&self, _: &PasteboardContent, _: &RichText, concealed: bool) -> Result<()> {
+        fn write(&self, _: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
             let mut state = self.0.lock().unwrap();
             state.0 += 1;
-            state.2.push(concealed);
+            state.2.push((rich.clone(), concealed));
             Ok(())
         }
 
         fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
             self.write(content, rich, true)?;
             let mut state = self.0.lock().unwrap();
-            state.1 = Some(state.0);
+            state.1 = Some((state.0, content.clone(), rich.clone()));
             Ok(())
         }
 
-        fn put_back_content(&self, count: i64) -> Option<PasteboardContent> {
-            (self.0.lock().unwrap().1 == Some(count)).then(|| PasteboardContent::Text("x".into()))
+        fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
+            let state = self.0.lock().unwrap();
+            state
+                .1
+                .as_ref()
+                .filter(|(at, ..)| *at == count)
+                .map(|(_, content, rich)| (content.clone(), rich.clone()))
+        }
+    }
+
+    fn bold() -> RichText {
+        RichText {
+            rtf: Some(b"{\\rtf1 \\b x}".to_vec()),
+            html: Some(b"<b>x</b>".to_vec()),
         }
     }
 
@@ -2487,18 +2521,15 @@ mod tests {
     fn a_restore_puts_back_or_empties_only_while_the_count_is_unchanged() {
         let board = PutBackBoard::default();
         let text = PasteboardContent::Text("earlier".into());
-        let rich = RichText::default();
+        let rich = bold();
         assert!(
             !board.restore(Some((&text, &rich)), 5).unwrap(),
             "changed since"
         );
-        assert!(board.0.lock().unwrap().2.is_empty(), "nothing written");
+        assert!(board.writes().is_empty(), "nothing written");
         assert!(board.restore(Some((&text, &rich)), 0).unwrap());
-        assert_eq!(board.0.lock().unwrap().2, [true], "put back, concealed");
-        assert_eq!(
-            board.put_back_content(1),
-            Some(PasteboardContent::Text("x".into()))
-        );
+        assert_eq!(board.writes(), [(bold(), true)], "put back, concealed");
+        assert_eq!(board.put_back_content(1), Some((text, bold())));
         assert!(
             board.restore(None, 1).is_err(),
             "nothing to put back: emptied, which this board cannot"
@@ -2506,24 +2537,20 @@ mod tests {
     }
 
     #[test]
-    fn a_put_back_still_held_is_released_as_a_plain_copy_once() {
+    fn a_put_back_still_held_is_released_as_a_plain_copy_with_its_formatting_once() {
         let board = PutBackBoard::default();
         board.release_put_back().unwrap();
-        assert!(board.0.lock().unwrap().2.is_empty(), "nothing was put back");
+        assert!(board.writes().is_empty(), "nothing was put back");
         let text = PasteboardContent::Text("x".into());
-        board.put_back(&text, &RichText::default()).unwrap();
+        board.put_back(&text, &bold()).unwrap();
         board.release_put_back().unwrap();
-        assert_eq!(board.0.lock().unwrap().2, [true, false]);
+        assert_eq!(board.writes(), [(bold(), true), (bold(), false)]);
         board.release_put_back().unwrap();
-        assert_eq!(
-            board.0.lock().unwrap().2.len(),
-            2,
-            "its own release is no put-back"
-        );
+        assert_eq!(board.writes().len(), 2, "its own release is no put-back");
         board.put_back(&text, &RichText::default()).unwrap();
         board.write(&text, &RichText::default(), true).unwrap();
         board.release_put_back().unwrap();
-        assert_eq!(board.0.lock().unwrap().2.len(), 4, "copied over since");
+        assert_eq!(board.writes().len(), 4, "copied over since");
     }
 
     use super::*;
@@ -2552,13 +2579,21 @@ mod tests {
         let board = Counting(std::sync::atomic::AtomicI64::new(41));
         assert_eq!(board.put_back_content(41), None, "nothing put back yet");
         let first = PasteboardContent::Text("earlier".into());
-        board.put_back(&first, &RichText::default()).unwrap();
-        assert_eq!(board.put_back_content(42), Some(first), "right after it");
+        board.put_back(&first, &bold()).unwrap();
+        assert_eq!(
+            board.put_back_content(42),
+            Some((first, bold())),
+            "right after it, formatting too"
+        );
         assert_eq!(board.put_back_content(41), None, "before it");
         assert_eq!(board.put_back_content(43), None, "another copy since");
         let second = PasteboardContent::Files(vec!["/tmp/a".into()]);
         board.put_back(&second, &RichText::default()).unwrap();
-        assert_eq!(board.put_back_content(43), Some(second), "the newest one");
+        assert_eq!(
+            board.put_back_content(43),
+            Some((second, RichText::default())),
+            "the newest one"
+        );
         assert_eq!(board.put_back_content(42), None, "the older one is gone");
     }
 

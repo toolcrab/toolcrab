@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,8 @@ static LAST_READ: Mutex<LastRead> = Mutex::new(LastRead::Unknown);
 static OWNER: OnceLock<Result<Owner, String>> = OnceLock::new();
 /// The owner thread's window, 0 while there is none: the watcher skips its owner changes.
 static OWN_WINDOW: AtomicU32 = AtomicU32::new(0);
+/// The owner thread's last claim offers nothing (a `clear`).
+static OWN_EMPTY: AtomicBool = AtomicBool::new(false);
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -143,7 +145,10 @@ impl Pasteboard for X11Clipboard {
             let clipboard = conn.intern_atom(false, b"CLIPBOARD")?.reply()?.atom;
             Ok(conn.get_selection_owner(clipboard)?.reply()?.owner)
         };
-        owner().is_ok_and(|owner| owner == x11rb::NONE)
+        owner().is_ok_and(|owner| {
+            let own = OWN_WINDOW.load(Ordering::SeqCst);
+            selection::holds_nothing(owner, own, OWN_EMPTY.load(Ordering::SeqCst))
+        })
     }
 
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()> {
@@ -155,7 +160,8 @@ impl Pasteboard for X11Clipboard {
             .claim(OwnOffer::new(content, rich, concealed))
     }
 
-    // X11 has no empty CLIPBOARD to take: owning it with nothing on offer reads as empty.
+    // X11 has no empty CLIPBOARD to take: owning it with nothing on offer reads as empty, and
+    // `is_empty` tells it from a copy Toolcrab cannot read.
     fn clear(&self) -> Result<()> {
         OWNER
             .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))
@@ -507,6 +513,7 @@ impl Serving {
             let _counting = lock(&COUNTING);
             let outcome = self.own(time);
             if outcome.is_ok() {
+                OWN_EMPTY.store(claim.offer.is_empty(), Ordering::SeqCst);
                 CHANGES.fetch_add(1, Ordering::SeqCst);
             }
             outcome

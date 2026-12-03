@@ -2934,6 +2934,16 @@ impl Controller {
         self.put_back_at = self.kept.as_ref().map(|_| now + RESTORE_DELAY_MS);
     }
 
+    /// What the pasteboard held before the pasted copy goes back now (or it is cleared).
+    fn put_back(&mut self) {
+        self.put_back_at = None;
+        if let Some(kept) = self.kept.take()
+            && let Err(error) = self.outlet.put_back(kept)
+        {
+            log::warn!("the clipboard is not put back after the paste: {error:#}");
+        }
+    }
+
     /// No paste follows the copy: its text stays on the pasteboard as a plain copy.
     fn not_pasted(&mut self) {
         self.put_back_at = None;
@@ -3982,12 +3992,7 @@ impl Controller {
             }
         }
         if self.put_back_at.is_some_and(|at| at <= now) {
-            self.put_back_at = None;
-            if let Some(kept) = self.kept.take()
-                && let Err(error) = self.outlet.put_back(kept)
-            {
-                log::warn!("the clipboard is not put back after the paste: {error:#}");
-            }
+            self.put_back();
         }
         if self.review_step.as_ref().is_some_and(|(at, _)| *at <= now) {
             self.review_due(now);
@@ -4214,6 +4219,12 @@ impl Controller {
         self.end_recording();
         self.probe_cancel();
         self.stop_playback();
+        // No timer runs after this: a pasted copy goes back early rather than never.
+        if self.put_back_at.is_some() {
+            self.put_back();
+        } else {
+            self.not_pasted();
+        }
         self.worker = None;
         if let Some(rewriting) = self.rewriting.take() {
             rewriting.end();

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -177,8 +177,62 @@ impl Trees {
 
 type SharedTrees = Arc<Mutex<Trees>>;
 
-fn lock(trees: &Mutex<Trees>) -> std::sync::MutexGuard<'_, Trees> {
-    trees.lock().unwrap_or_else(|poison| poison.into_inner())
+/// Tree flags being switched in other apps, which `finish_tree_work` waits out.
+static TREE_WORK: Pending = Pending::new();
+
+/// Jobs in flight that can be waited out.
+struct Pending {
+    count: Mutex<usize>,
+    idle: Condvar,
+}
+
+/// One job of a `Pending`, done when dropped.
+struct Busy(&'static Pending);
+
+impl Pending {
+    const fn new() -> Self {
+        Self {
+            count: Mutex::new(0),
+            idle: Condvar::new(),
+        }
+    }
+
+    fn begin(&'static self) -> Busy {
+        *lock(&self.count) += 1;
+        Busy(self)
+    }
+
+    /// Waits up to `within` for every job to end; whether they all did.
+    fn wait(&self, within: Duration) -> bool {
+        let count = lock(&self.count);
+        let (count, _) = self
+            .idle
+            .wait_timeout_while(count, within, |count| *count > 0)
+            .unwrap_or_else(|poison| poison.into_inner());
+        *count == 0
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut count = lock(&self.0.count);
+        *count -= 1;
+        if *count == 0 {
+            self.0.idle.notify_all();
+        }
+    }
+}
+
+/// Waits up to `within` for the tree flags still being switched in other apps, so none stays on
+/// when the process exits.
+pub(crate) fn finish_tree_work(within: Duration) {
+    if !TREE_WORK.wait(within) {
+        log::warn!("copy on select: a tree flag may stay on in an app that did not answer");
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// The system's selections through Accessibility; reading needs the Accessibility permission.
@@ -221,9 +275,11 @@ impl Drop for MacSelectionWatch {
         }
         // Off the main thread: a hung app holds each set up to its timeout.
         let trees = self.trees.clone();
+        let busy = TREE_WORK.begin();
         let _ = std::thread::Builder::new()
             .name("selection tree off".into())
             .spawn(move || {
+                let _busy = busy;
                 for (pid, flag) in switched {
                     switch_off(pid, flag);
                     lock(&trees).switched_off(pid, flag);
@@ -428,6 +484,7 @@ impl MacSelection {
         let Some((pid, flag)) = frontmost() else {
             return false;
         };
+        let _busy = TREE_WORK.begin();
         lock(&self.0).ask(pid, Instant::now())
             && switch_on(&self.0, pid, flag)
             && flag == TreeFlag::Manual
@@ -457,9 +514,11 @@ fn warm_up(trees: &SharedTrees) {
         return;
     }
     let trees = trees.clone();
+    let busy = TREE_WORK.begin();
     let _ = std::thread::Builder::new()
         .name("selection tree".into())
         .spawn(move || {
+            let _busy = busy;
             if to_warm(&trees, pid, flag, || has_focus(pid), Instant::now()) {
                 switch_on(&trees, pid, flag);
             }
@@ -756,6 +815,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pending_work_is_waited_out_only_up_to_the_limit() {
+        let pending: &'static Pending = Box::leak(Box::new(Pending::new()));
+        assert!(pending.wait(Duration::ZERO), "nothing in flight");
+        let busy = pending.begin();
+        let other = pending.begin();
+        let started = Instant::now();
+        assert!(!pending.wait(Duration::from_millis(20)), "still busy");
+        assert!(started.elapsed() >= Duration::from_millis(20));
+        drop(other);
+        assert!(!pending.wait(Duration::ZERO), "one job left");
+        let finisher = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(busy);
+        });
+        let started = Instant::now();
+        assert!(pending.wait(Duration::from_secs(5)), "done meanwhile");
+        assert!(started.elapsed() < Duration::from_secs(5), "back once done");
+        finisher.join().unwrap();
+        assert!(pending.wait(Duration::ZERO));
+    }
     #[test]
     fn text_roles_are_fields_even_when_their_value_cannot_be_set() {
         assert_eq!(

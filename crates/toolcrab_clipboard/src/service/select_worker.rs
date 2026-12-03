@@ -408,17 +408,14 @@ fn copy(
 /// the user's earlier copy, not a secret.
 fn read_clipboard(pasteboard: &dyn Pasteboard, count: i64) -> Result<PasteboardRead> {
     Ok(match pasteboard.read()? {
-        PasteboardRead::Concealed => {
-            pasteboard
-                .put_back_content(count)
-                .map_or(PasteboardRead::Concealed, |content| {
-                    PasteboardRead::Content {
-                        content,
-                        source_app: None,
-                        rich: RichText::default(),
-                    }
-                })
-        }
+        PasteboardRead::Concealed => pasteboard.put_back_content(count).map_or(
+            PasteboardRead::Concealed,
+            |(content, rich)| PasteboardRead::Content {
+                content,
+                source_app: None,
+                rich,
+            },
+        ),
         read => read,
     })
 }
@@ -794,7 +791,7 @@ mod tests {
             Ok(())
         }
 
-        fn put_back_content(&self, count: i64) -> Option<PasteboardContent> {
+        fn put_back_content(&self, count: i64) -> Option<(PasteboardContent, RichText)> {
             self.fake.put_back_content(count)
         }
     }
@@ -1168,6 +1165,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_put_back_reads_as_the_earlier_copy_with_its_formatting_only_while_it_is_there() {
+        let board = crate::test_support::FakePasteboard::new();
+        let earlier = PasteboardContent::Text("earlier".into());
+        let rich = RichText {
+            rtf: Some(b"{\\rtf1 \\b earlier}".to_vec()),
+            html: Some(b"<b>earlier</b>".to_vec()),
+        };
+        board.put_back(&earlier, &rich).unwrap();
+        let count = board.change_count();
+        assert_eq!(
+            read_clipboard(&board, count).unwrap(),
+            PasteboardRead::Content {
+                content: earlier.clone(),
+                source_app: None,
+                rich: rich.clone(),
+            }
+        );
+        assert_eq!(
+            read_clipboard(&board, count - 1).unwrap(),
+            PasteboardRead::Concealed,
+            "a count before the put-back"
+        );
+        board.copy(PasteboardRead::Concealed);
+        assert_eq!(
+            read_clipboard(&board, board.change_count()).unwrap(),
+            PasteboardRead::Concealed,
+            "another app's secret copy since"
+        );
     }
 
     #[test]
@@ -1651,6 +1679,7 @@ mod tests {
             ));
             self.pasteboard
                 .put_back_content(self.pasteboard.change_count())
+                .map(|(content, _)| content)
         }
     }
 

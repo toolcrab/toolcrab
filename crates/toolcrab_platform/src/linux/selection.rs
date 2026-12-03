@@ -616,6 +616,11 @@ impl OwnOffer {
     pub fn served(&self, target: &str) -> Option<&Served> {
         self.served.iter().find(|served| served.target == target)
     }
+
+    /// No data target at all: the offer of a `clear`.
+    pub fn is_empty(&self) -> bool {
+        self.served.is_empty()
+    }
 }
 
 /// ICCCM's `STRING`: Latin-1, a character outside it as `?`.
@@ -719,6 +724,12 @@ impl Outgoing {
 /// Whether an owner change names Toolcrab's own clipboard owner window `own` (0: none yet).
 pub fn is_own_owner(owner: u32, own: u32) -> bool {
     own != 0 && owner == own
+}
+
+/// Whether the CLIPBOARD owned by `owner` holds nothing: no owner, or Toolcrab's window `own`
+/// with an empty offer (`own_empty`), as a `clear` leaves it.
+pub fn holds_nothing(owner: u32, own: u32, own_empty: bool) -> bool {
+    owner == 0 || (own_empty && is_own_owner(owner, own))
 }
 
 /// Whether a `SelectionClear` stamped `clear` is about an ownership taken before Toolcrab's
@@ -1892,6 +1903,36 @@ mod tests {
         assert!(!clear_is_stale(101, 100));
         assert!(!clear_is_stale(5, u32::MAX - 5), "after the wrap");
         assert!(clear_is_stale(u32::MAX - 5, 5), "before the wrap");
+    }
+
+    #[test]
+    fn the_clipboard_holds_nothing_without_an_owner_or_with_toolcrabs_empty_offer() {
+        const OWN: u32 = 0x0060_0001;
+        const OTHER: u32 = 0x0040_0007;
+        assert!(holds_nothing(0, OWN, false), "no owner");
+        assert!(
+            holds_nothing(0, 0, false),
+            "no owner, no window of ours yet"
+        );
+        assert!(holds_nothing(OWN, OWN, true), "cleared by Toolcrab");
+        assert!(!holds_nothing(OWN, OWN, false), "Toolcrab's own copy");
+        assert!(
+            !holds_nothing(OTHER, OWN, true),
+            "another app copied since the clear"
+        );
+        assert!(!holds_nothing(OTHER, 0, true), "no window of ours");
+        assert!(OwnOffer::default().is_empty());
+        for concealed in [false, true] {
+            let offer = own_offer(
+                PasteboardContent::Text(String::new()),
+                RichText::default(),
+                concealed,
+            );
+            assert!(
+                !offer.is_empty(),
+                "empty text is still text, concealed {concealed}"
+            );
+        }
     }
 
     #[test]

@@ -114,7 +114,7 @@ fn a_paste_puts_the_clipboard_back_at_the_delay_and_after_the_enter() {
         let board = &rig.outlet.board;
         assert_eq!(
             board.put_back_content(board.change_count()),
-            Some(mine),
+            Some((mine, RichText::default())),
             "{after:?}: the clipboard can tell it is Toolcrab's own put-back"
         );
         h.tick(&rig, RESTORE_DELAY_MS * 3);
@@ -427,4 +427,56 @@ fn a_paste_from_the_list_leaves_nothing_on_the_clipboard() {
         "the Copy button leaves a plain copy"
     );
     h.handle.shutdown();
+}
+
+#[test]
+fn a_shutdown_puts_back_a_pasted_copy_at_once_and_leaves_one_not_pasted_plain() {
+    // (case, ms from the paste to the shutdown, `None`: before the paste; the user copied)
+    let cases = [
+        ("not pasted", None, false),
+        ("pasted", Some(0), false),
+        (
+            "just before the put-back",
+            Some(RESTORE_DELAY_MS - 1),
+            false,
+        ),
+        ("put back already", Some(RESTORE_DELAY_MS), false),
+        ("copied since", Some(RESTORE_DELAY_MS / 2), true),
+    ];
+    for (case, since_paste, user) in cases {
+        for mine in [Some(text("Mine.")), None] {
+            let read = mine.clone().map_or(PasteboardRead::Empty, copied);
+            let slug = case.replace(' ', "-");
+            let name = format!("put-back-shutdown-{slug}-{}", mine.is_some());
+            let (rig, h) = started_over(&name, with(AfterStop::Paste), read);
+            delivered(&rig, &h, 1);
+            if let Some(ms) = since_paste {
+                h.tick(&rig, PASTE_DELAY_MS);
+                h.tick(&rig, ms);
+            }
+            let user_copy = copied(text("Copied by the user."));
+            if user {
+                rig.outlet.board.copy_elsewhere(user_copy.clone());
+            }
+            h.handle.shutdown();
+            let case = format!("{case}, {mine:?}");
+            let board = &rig.outlet.board;
+            assert_eq!(
+                put_backs(&rig),
+                usize::from(since_paste.is_some()),
+                "{case}: once"
+            );
+            if user {
+                assert_eq!(board.read().unwrap(), user_copy, "{case}: untouched");
+            } else if since_paste.is_none() {
+                assert_eq!(
+                    board.held(),
+                    Some((text("w1."), false)),
+                    "{case}: a plain copy"
+                );
+            } else {
+                assert_eq!(board.held(), mine.map(|mine| (mine, true)), "{case}");
+            }
+        }
+    }
 }

@@ -78,7 +78,7 @@ pub(crate) use paste::{
 };
 pub(crate) use pasteboard::MacPasteboard;
 pub(crate) use processes::{listening_ports, process, process_args, user_processes, working_dir};
-pub(crate) use selection::MacSelection;
+pub(crate) use selection::{MacSelection, finish_tree_work};
 pub(crate) use sound::play_system_sound;
 pub(crate) use thumbnail::file_thumbnail;
 
