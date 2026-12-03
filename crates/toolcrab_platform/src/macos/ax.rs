@@ -41,6 +41,29 @@ unsafe extern "C" {
         y: f32,
         found: *mut CFTypeRef,
     ) -> AXError;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: CFTypeRef,
+        attribute: CFTypeRef,
+        parameter: CFTypeRef,
+        value: *mut CFTypeRef,
+    ) -> AXError;
+    fn AXUIElementPerformAction(element: CFTypeRef, action: CFTypeRef) -> AXError;
+    fn AXValueGetTypeID() -> usize;
+    fn AXValueGetType(value: CFTypeRef) -> u32;
+    fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> u8;
+    fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
+}
+
+/// `kAXValueCFRangeType`.
+const CF_RANGE_TYPE: u32 = 4;
+/// `kCFNumberSInt64Type`.
+const SINT64_TYPE: isize = 4;
+
+#[repr(C)]
+#[derive(Default)]
+struct CFRange {
+    location: isize,
+    length: isize,
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -48,6 +71,12 @@ unsafe extern "C" {
     fn CFGetTypeID(object: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
     fn CFRelease(object: CFTypeRef);
+    fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+    fn CFArrayGetTypeID() -> usize;
+    fn CFArrayGetCount(array: CFTypeRef) -> isize;
+    fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFNumberGetValue(number: CFTypeRef, kind: isize, out: *mut c_void) -> u8;
     static kCFBooleanTrue: CFTypeRef;
     static kCFBooleanFalse: CFTypeRef;
 }
@@ -85,6 +114,13 @@ impl Owned {
         }
         // SAFETY: a CFString is toll-free bridged to NSString and lives as long as `self`.
         Some(unsafe { &*self.0.cast::<NSString>() }.to_string())
+    }
+}
+
+impl Clone for Owned {
+    fn clone(&self) -> Self {
+        // SAFETY: `self.0` is a live CF object; the new reference is ours.
+        Self(unsafe { CFRetain(self.0) })
     }
 }
 
@@ -169,6 +205,80 @@ pub(super) fn element_at(system: &Owned, at: (f64, f64)) -> Option<Owned> {
     (error == AX_SUCCESS).then_some(found)?.element()
 }
 
+/// Parameterized attribute `name` of `element` for `parameter`, which we then own.
+pub(super) fn parameterized(
+    element: &Owned,
+    name: &'static NSString,
+    parameter: &Owned,
+) -> Option<Owned> {
+    let mut out: CFTypeRef = ptr::null();
+    // SAFETY: as in `attribute`; `parameter` is a live CF object the call only reads.
+    let error = unsafe {
+        AXUIElementCopyParameterizedAttributeValue(element.0, key(name), parameter.0, &raw mut out)
+    };
+    let value = Owned::new(out)?;
+    (error == AX_SUCCESS).then_some(value)
+}
+
+/// Performs action `name` (such as `AXPress`) on `element`; whether the app took it.
+pub(super) fn perform(element: &Owned, name: &'static NSString) -> bool {
+    // SAFETY: `element` is a live AXUIElement and `name` a live CFString.
+    unsafe { AXUIElementPerformAction(element.0, key(name)) == AX_SUCCESS }
+}
+
+/// The location and length `value` holds when it is a range `AXValue`.
+pub(super) fn range(value: &Owned) -> Option<(isize, isize)> {
+    // SAFETY: reads a constant.
+    if value.type_id() != unsafe { AXValueGetTypeID() } {
+        return None;
+    }
+    let mut range = CFRange::default();
+    // SAFETY: `value` is a live AXValue (checked above); `range` is a live `CFRange` slot,
+    // filled only when the value is of that type.
+    let read = unsafe {
+        AXValueGetType(value.0) == CF_RANGE_TYPE
+            && AXValueGetValue(value.0, CF_RANGE_TYPE, (&raw mut range).cast()) != 0
+    };
+    read.then_some((range.location, range.length))
+}
+
+/// A range `AXValue`, as a parameter.
+pub(super) fn range_value(location: isize, length: isize) -> Option<Owned> {
+    let range = CFRange { location, length };
+    // SAFETY: the call copies the live `CFRange` and returns a new reference we own.
+    Owned::new(unsafe { AXValueCreate(CF_RANGE_TYPE, (&raw const range).cast()) })
+}
+
+/// The integer `value` holds when it is a CFNumber.
+pub(super) fn number(value: &Owned) -> Option<i64> {
+    // SAFETY: reads a constant.
+    if value.type_id() != unsafe { CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut out = 0i64;
+    // SAFETY: `value` is a live CFNumber and `out` a live 64-bit slot.
+    let exact = unsafe { CFNumberGetValue(value.0, SINT64_TYPE, (&raw mut out).cast()) != 0 };
+    exact.then_some(out)
+}
+
+/// `element`'s children that are elements.
+pub(super) fn children(element: &Owned) -> Vec<Owned> {
+    let Some(array) = attribute(element, ns_string!("AXChildren")) else {
+        return Vec::new();
+    };
+    // SAFETY: reads a constant.
+    if array.type_id() != unsafe { CFArrayGetTypeID() } {
+        return Vec::new();
+    }
+    // SAFETY: `array` is a live CFArray.
+    let count = unsafe { CFArrayGetCount(array.0) };
+    (0..count)
+        // SAFETY: the index is in bounds; the array keeps its value alive, which we retain.
+        .filter_map(|index| Owned::new(unsafe { CFRetain(CFArrayGetValueAtIndex(array.0, index)) }))
+        .filter_map(Owned::element)
+        .collect()
+}
+
 /// The process `element` belongs to.
 pub(super) fn pid(element: &Owned) -> Option<i32> {
     let mut pid = 0;
@@ -217,8 +327,23 @@ mod tests {
         assert!(pid(&system).is_none(), "it belongs to no process");
     }
 
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFRetain(object: CFTypeRef) -> CFTypeRef;
+    #[test]
+    fn a_range_value_reads_back_and_nothing_else_is_a_range() {
+        let value = range_value(3, 7).expect("a range value");
+        assert_eq!(range(&value), Some((3, 7)));
+        assert!(number(&value).is_none());
+        // SAFETY: retains a live, toll-free bridged string we then own a reference to.
+        let text = Owned::new(unsafe { CFRetain(key(ns_string!("12"))) }).unwrap();
+        assert_eq!(range(&text), None);
+        assert_eq!(number(&text), None);
+        let copy = value.clone();
+        assert_eq!(range(&copy), Some((3, 7)), "a clone holds the same object");
+    }
+
+    #[test]
+    fn the_system_wide_element_has_no_children_nor_a_menu_item_to_press() {
+        let system = system_wide().expect("the system-wide element");
+        assert!(children(&system).is_empty());
+        assert!(!perform(&system, ns_string!("AXPress")));
     }
 }

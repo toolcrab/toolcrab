@@ -127,12 +127,9 @@ impl Keeper {
     }
 
     fn put_back(&mut self, pasteboard: &dyn Pasteboard, kept: Kept) -> Result<()> {
-        if pasteboard.change_count() != kept.count {
+        let earlier = kept.earlier.as_ref().map(|(content, rich)| (content, rich));
+        if !pasteboard.restore(earlier, kept.count)? {
             return Ok(());
-        }
-        match &kept.earlier {
-            Some((content, rich)) => pasteboard.put_back(content, rich)?,
-            None => pasteboard.clear()?,
         }
         self.last_put_back = Some(Kept {
             count: pasteboard.change_count(),

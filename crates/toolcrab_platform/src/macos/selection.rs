@@ -1,8 +1,9 @@
 //! Copy on select on macOS: a global monitor of the left mouse button feeds `pump_gestures`
 //! (no permission), and `read` asks the Accessibility API (`ax`) for the selected text of the
-//! focused element, else of the element under the release point. Apps that show no tree to
-//! a reader get the switch that builds it (`TreeFlag`) while a watch is alive, as soon as they
-//! come to the front.
+//! focused element, else of the element under the release point: its `AXSelectedText`, else the
+//! string of its selected range or text markers; else whether the app's own Copy menu item is
+//! enabled, which `press_copy` presses. Apps that show no tree to a reader get the switch that
+//! builds it (`TreeFlag`) while a watch is alive, as soon as they come to the front.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -27,8 +28,8 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 use super::ax::{self, Owned};
 use super::primary_height;
 use crate::{
-    Editability, GestureInput, Pid, SelectionEnd, SelectionGesture, SelectionRead, SelectionSource,
-    SelectionWatch, pump_gestures,
+    CopyOffer, Editability, GestureInput, Pid, Selected, SelectionEnd, SelectionGesture,
+    SelectionRead, SelectionSource, SelectionWatch, pump_gestures,
 };
 
 /// How many parents of the element under the pointer are asked for a selection.
@@ -99,7 +100,15 @@ struct Trees {
     switched: Vec<(i32, TreeFlag)>,
     /// Handed out by `stop` and not yet switched off (`switched_off`).
     stopping: Vec<(i32, TreeFlag)>,
+    /// Each app's Copy menu item found while a watch is alive.
+    copy_items: HashMap<i32, MenuItem>,
 }
+
+/// A menu item of another app.
+struct MenuItem(Owned);
+
+// SAFETY: an Accessibility element is an immutable CF object, used from any thread.
+unsafe impl Send for MenuItem {}
 
 impl Trees {
     fn start(&mut self) {
@@ -159,6 +168,7 @@ impl Trees {
         }
         self.asked.clear();
         self.since.clear();
+        self.copy_items.clear();
         let switched = std::mem::take(&mut self.switched);
         self.stopping.extend(&switched);
         switched
@@ -283,7 +293,7 @@ impl SelectionSource for MacSelection {
         }))
     }
 
-    fn read(&self, end: SelectionEnd) -> Result<Option<SelectionRead>> {
+    fn read(&self, end: SelectionEnd) -> Result<Option<Selected>> {
         if !super::paste::accessibility_granted() {
             bail!("reading the selection needs the Accessibility permission");
         }
@@ -298,18 +308,45 @@ impl SelectionSource for MacSelection {
             if let Some(focused) = &focused {
                 match selection_in(focused, 0, deadline) {
                     Found::Secure => return Ok(None),
-                    Found::Text(read) => return Ok(Some(read)),
+                    Found::Text(read) => return Ok(Some(Selected::Text(read))),
                     Found::Nothing => {}
                 }
             }
             let under = end.at.and_then(|at| ax::element_at(&system, at));
-            Ok(
-                match under.map(|under| selection_in(&under, MAX_PARENTS, deadline)) {
-                    Some(Found::Text(read)) => Some(read),
-                    _ => None,
-                },
-            )
+            match under
+                .as_ref()
+                .map(|under| selection_in(under, MAX_PARENTS, deadline))
+            {
+                Some(Found::Text(read)) => return Ok(Some(Selected::Text(read))),
+                Some(Found::Secure) => return Ok(None),
+                _ => {}
+            }
+            Ok(self
+                .copy_offer(focused.as_ref(), under.as_ref(), deadline)
+                .map(Selected::CanCopy))
         })
+    }
+
+    fn press_copy(&self, offer: &CopyOffer) -> Result<bool> {
+        if !super::paste::accessibility_granted() {
+            bail!("pressing Copy needs the Accessibility permission");
+        }
+        let pid = offer.pid.0 as i32;
+        if frontmost().map(|(front, _)| front) != Some(pid) || pid == std::process::id() as i32 {
+            return Ok(false);
+        }
+        let Some(item) = lock(&self.0)
+            .copy_items
+            .get(&pid)
+            .map(|item| item.0.clone())
+        else {
+            return Ok(false);
+        };
+        let pressed = autoreleasepool(|_| ax::perform(&item, ns_string!("AXPress")));
+        if !pressed {
+            lock(&self.0).copy_items.remove(&pid);
+        }
+        Ok(pressed)
     }
 
     fn warming(&self) -> Option<(Pid, Duration)> {
@@ -320,6 +357,64 @@ impl SelectionSource for MacSelection {
 }
 
 impl MacSelection {
+    /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
+    /// the gesture) is that app's: never Toolcrab's. Logs why not at debug.
+    fn copy_offer(
+        &self,
+        focused: Option<&Owned>,
+        under: Option<&Owned>,
+        deadline: Instant,
+    ) -> Option<CopyOffer> {
+        let (pid, _) = frontmost()?;
+        if pid == std::process::id() as i32 {
+            return None;
+        }
+        let app = app_name(pid);
+        if under.and_then(ax::pid) != Some(pid) {
+            log::debug!("copy on select: menu not asked, the gesture ended outside {app}");
+            return None;
+        }
+        let Some(enabled) = self.copy_enabled(pid, deadline) else {
+            log::debug!("copy on select: menu has no Copy item in {app}");
+            return None;
+        };
+        if !enabled {
+            log::debug!("copy on select: menu Copy not enabled in {app}");
+            return None;
+        }
+        let (focus, focus_empty) = focused
+            .filter(|focused| ax::pid(focused) == Some(pid))
+            .map_or((Editability::Unknown, false), focus_facts);
+        Some(CopyOffer {
+            app: super::owning_app(Pid(pid as u32)).and_then(|app| app.app_id),
+            pid: Pid(pid as u32),
+            focus,
+            focus_empty,
+        })
+    }
+
+    /// Whether the Copy menu item of `pid` is enabled; `None` without one. The item is looked
+    /// up once per watch and again when it no longer answers.
+    fn copy_enabled(&self, pid: i32, deadline: Instant) -> Option<bool> {
+        let cached = lock(&self.0)
+            .copy_items
+            .get(&pid)
+            .map(|item| item.0.clone());
+        if let Some(item) = cached {
+            if let Some(enabled) = ax::attribute(&item, ns_string!("AXEnabled")) {
+                return Some(ax::is_true(&enabled));
+            }
+            lock(&self.0).copy_items.remove(&pid);
+        }
+        let item = find_copy_item(pid, deadline)?;
+        let enabled = ax::attribute(&item, ns_string!("AXEnabled"))?;
+        let mut trees = lock(&self.0);
+        if trees.watches > 0 {
+            trees.copy_items.insert(pid, MenuItem(item));
+        }
+        Some(ax::is_true(&enabled))
+    }
+
     /// Switches the tree flag on in the frontmost app, once per process while a watch is
     /// alive; whether an Electron app just took it, so its tree is worth waiting for (a
     /// browser's takes about 2 s).
@@ -383,6 +478,56 @@ fn has_focus(pid: i32) -> bool {
     ax::application(pid)
         .and_then(|app| ax::element_attribute(&app, ns_string!("AXFocusedUIElement")))
         .is_some()
+}
+
+/// The menu item of app `pid` whose key equivalent is Command-C alone (titles are translated),
+/// looked for in the menus of its menu bar until `deadline`.
+fn find_copy_item(pid: i32, deadline: Instant) -> Option<Owned> {
+    let app = ax::application(pid)?;
+    let bar = ax::element_attribute(&app, ns_string!("AXMenuBar"))?;
+    for menu in ax::children(&bar).iter().flat_map(ax::children) {
+        for item in ax::children(&menu) {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let key = ax::string_attribute(&item, ns_string!("AXMenuItemCmdChar"));
+            if !key.as_deref().is_some_and(is_copy_key) {
+                continue;
+            }
+            let modifiers = ax::attribute(&item, ns_string!("AXMenuItemCmdModifiers"))
+                .and_then(|modifiers| ax::number(&modifiers));
+            if modifiers == Some(0) {
+                return Some(item);
+            }
+        }
+    }
+    None
+}
+
+/// Whether a menu item's `AXMenuItemCmdChar` is the C key (shown upper case).
+fn is_copy_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("c")
+}
+
+/// Whether the focused element can be edited, and whether it tells that nothing is selected
+/// in it (an empty selected range or selected text).
+fn focus_facts(focused: &Owned) -> (Editability, bool) {
+    let role = ax::string_attribute(focused, ns_string!("AXRole"));
+    let subrole = ax::string_attribute(focused, ns_string!("AXSubrole"));
+    let editability = editability(Traits {
+        role: role.as_deref(),
+        subrole: subrole.as_deref(),
+        value_settable: ax::settable(focused, ns_string!("AXValue")),
+        editable_ancestor: ax::attribute(focused, ns_string!("AXEditableAncestor")).is_some(),
+    });
+    let empty = match ax::attribute(focused, ns_string!("AXSelectedTextRange"))
+        .and_then(|range| ax::range(&range))
+    {
+        Some((_, length)) => length == 0,
+        None => ax::string_attribute(focused, ns_string!("AXSelectedText"))
+            .is_some_and(|text| text.is_empty()),
+    };
+    (editability, empty)
 }
 
 /// Switches `flag` on in `pid` unless it is on already (set by VoiceOver or another tool,
@@ -462,9 +607,7 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
         if is_secure(subrole.as_deref()) {
             return Found::Secure;
         }
-        if let Some(text) = ax::string_attribute(element, ns_string!("AXSelectedText"))
-            .filter(|text| !text.is_empty())
-        {
+        if let Some((text, route)) = selected_text(element) {
             let role = ax::string_attribute(element, ns_string!("AXRole"));
             let traits = Traits {
                 role: role.as_deref(),
@@ -476,6 +619,12 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
             let app = ax::pid(element)
                 .and_then(|pid| super::owning_app(Pid(pid as u32)))
                 .and_then(|app| app.app_id);
+            log::debug!(
+                "copy on select: read by {route} in {} ({} chars)",
+                app.as_ref()
+                    .map_or_else(|| "an unknown app".into(), ToString::to_string),
+                text.chars().count()
+            );
             return Found::Text(SelectionRead {
                 text,
                 app,
@@ -486,6 +635,45 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
         parent = next;
     }
     Found::Nothing
+}
+
+/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`, else
+/// the string of its `AXSelectedTextRange`, else of its WebKit `AXSelectedTextMarkerRange`.
+fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
+    let found = |text: Option<String>| text.filter(|text| !text.is_empty());
+    if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
+        return Some((text, "text"));
+    }
+    let by_range = || {
+        let range = ax::range(&ax::attribute(element, ns_string!("AXSelectedTextRange"))?)?;
+        let total = ax::attribute(element, ns_string!("AXNumberOfCharacters"))
+            .and_then(|total| ax::number(&total));
+        let (location, length) = readable_range(range, total)?;
+        let range = ax::range_value(location, length)?;
+        ax::parameterized(element, ns_string!("AXStringForRange"), &range)?.string()
+    };
+    if let Some(text) = found(by_range()) {
+        return Some((text, "range"));
+    }
+    let by_markers = || {
+        let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
+        ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
+    };
+    found(by_markers()).map(|text| (text, "text markers"))
+}
+
+/// The part of selected range `(location, length)` worth asking the string of, within the
+/// element's `total` characters when it tells them; `None` for an empty or invalid range.
+fn readable_range(range: (isize, isize), total: Option<i64>) -> Option<(isize, isize)> {
+    let (location, length) = range;
+    if location < 0 || length <= 0 {
+        return None;
+    }
+    let Some(total) = total else {
+        return Some(range);
+    };
+    let left = isize::try_from(total).ok()?.checked_sub(location)?;
+    (left > 0).then_some((location, length.min(left)))
 }
 
 /// What an element tells about itself, as Accessibility names it.
@@ -849,6 +1037,59 @@ mod tests {
             "stopped"
         );
         assert_eq!(lock(&trees).since(5), None);
+    }
+
+    #[test]
+    fn only_a_non_empty_range_inside_the_text_is_read() {
+        assert_eq!(readable_range((0, 5), Some(10)), Some((0, 5)), "inside");
+        assert_eq!(readable_range((3, 7), Some(10)), Some((3, 7)), "to the end");
+        assert_eq!(readable_range((3, 0), Some(10)), None, "a caret");
+        assert_eq!(readable_range((0, 0), None), None, "a caret, no total");
+        assert_eq!(readable_range((2, -1), Some(10)), None, "a negative length");
+        assert_eq!(readable_range((-1, 4), Some(10)), None, "before the text");
+        // `NSNotFound`, as a view with no selection tells it.
+        assert_eq!(readable_range((isize::MAX, 0), Some(10)), None);
+        assert_eq!(readable_range((isize::MAX, 3), Some(10)), None, "not found");
+        assert_eq!(
+            readable_range((8, 5), Some(10)),
+            Some((8, 2)),
+            "cut at the end"
+        );
+        assert_eq!(
+            readable_range((10, 1), Some(10)),
+            None,
+            "right past the end"
+        );
+        assert_eq!(readable_range((12, 3), Some(10)), None, "beyond the text");
+        assert_eq!(readable_range((0, 3), Some(0)), None, "no text at all");
+        assert_eq!(readable_range((0, 3), Some(-5)), None, "a nonsense total");
+        assert_eq!(
+            readable_range((4, 6), None),
+            Some((4, 6)),
+            "asked as it is when the total is not told"
+        );
+    }
+
+    #[test]
+    fn only_the_c_key_is_the_copy_key() {
+        assert!(is_copy_key("C"));
+        assert!(is_copy_key("c"));
+        for other in ["", "V", "X", "CC", " C", "С", "⌘C"] {
+            assert!(!is_copy_key(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_menu_cache_is_forgotten_with_the_last_watch() {
+        let mut trees = Trees::default();
+        trees.start();
+        let system = ax::system_wide().expect("the system-wide element");
+        trees.copy_items.insert(5, MenuItem(system));
+        trees.start();
+        assert!(trees.stop().is_empty());
+        assert!(trees.copy_items.contains_key(&5), "a watch is still alive");
+        trees.stop();
+        assert!(trees.copy_items.is_empty());
     }
 
     #[test]

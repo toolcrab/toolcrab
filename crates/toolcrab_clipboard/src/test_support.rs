@@ -174,6 +174,11 @@ impl Pasteboard for FakePasteboard {
         Ok(())
     }
 
+    fn clear(&self) -> Result<()> {
+        self.copy(PasteboardRead::Empty);
+        Ok(())
+    }
+
     /// Like the system's, recorded in this fake only, so tests running at once never share it.
     fn put_back(&self, content: &PasteboardContent, rich: &RichText) -> Result<()> {
         self.write(content, rich, true)?;

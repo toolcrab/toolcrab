@@ -128,20 +128,10 @@ pub fn decide(
     current: Current,
 ) -> Verdict {
     let skip = Verdict::Skip;
-    if !switches.on {
-        return skip(Skip::FeatureOff);
-    }
-    if selection.app.is_some_and(apps::is_own_app) {
-        return skip(Skip::OwnApp);
-    }
-    let rule = selection.app.and_then(|app| select_rules.get(app)).copied();
-    if rule == Some(SelectAppRule::Off) {
-        return skip(Skip::AppOff);
-    }
-    // Not knowing the app fails closed, as for a copy whose app the system cannot tell.
-    if apps::rule_for_copy(clip_rules, &[selection.app], false) == Some(AppRule::Never) {
-        return skip(Skip::ClipboardNever);
-    }
+    let rule = match app_gate(switches, select_rules, clip_rules, selection.app) {
+        Ok(rule) => rule,
+        Err(why) => return skip(why),
+    };
     let text = selection.text;
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -159,20 +149,85 @@ pub fn decide(
     if !current.kept {
         return skip(Skip::ClipboardNotKept);
     }
-    let everywhere = rule == Some(SelectAppRule::Everywhere);
-    match selection.editability {
-        Editability::Editable | Editability::Unknown
-            if !switches.fields_everywhere && !everywhere =>
-        {
-            return skip(Skip::Field);
-        }
-        Editability::ReadOnly if !switches.read_only && !everywhere => {
-            return skip(Skip::ReadOnlyOff);
-        }
-        _ => {}
+    if let Some(why) = place_gate(switches, rule, selection.editability) {
+        return skip(why);
     }
     Verdict::Copy {
         keep_out_of_history: password_mode != PasswordMode::Off && looks_secret(text),
+    }
+}
+
+/// Whether the app's own Copy may be pressed for a selection Toolcrab cannot read (`None`, else
+/// why not): `decide` for what can be known before its text, in the same order without the
+/// text's checks; `kept` as `Current::kept`.
+pub fn may_press(
+    switches: SelectSwitches,
+    select_rules: &SelectAppRules,
+    clip_rules: &AppRules,
+    app: Option<&AppId>,
+    editability: Editability,
+    kept: bool,
+) -> Option<Skip> {
+    let rule = match app_gate(switches, select_rules, clip_rules, app) {
+        Ok(rule) => rule,
+        Err(why) => return Some(why),
+    };
+    if !kept {
+        return Some(Skip::ClipboardNotKept);
+    }
+    place_gate(switches, rule, editability)
+}
+
+/// Where a selection Toolcrab cannot read is, from the focused element of the app that offers
+/// its Copy: an editable one that tells it has nothing selected holds the focus while the
+/// selection is elsewhere, in text that cannot be edited; anything else is not known.
+pub fn offered_editability(focus: Editability, focus_empty: bool) -> Editability {
+    if focus == Editability::Editable && focus_empty {
+        Editability::ReadOnly
+    } else {
+        Editability::Unknown
+    }
+}
+
+/// `decide`'s first checks, on the app alone: the app's `select_apps` rule when they pass.
+fn app_gate(
+    switches: SelectSwitches,
+    select_rules: &SelectAppRules,
+    clip_rules: &AppRules,
+    app: Option<&AppId>,
+) -> Result<Option<SelectAppRule>, Skip> {
+    if !switches.on {
+        return Err(Skip::FeatureOff);
+    }
+    if app.is_some_and(apps::is_own_app) {
+        return Err(Skip::OwnApp);
+    }
+    let rule = app.and_then(|app| select_rules.get(app)).copied();
+    if rule == Some(SelectAppRule::Off) {
+        return Err(Skip::AppOff);
+    }
+    // Not knowing the app fails closed, as for a copy whose app the system cannot tell.
+    if apps::rule_for_copy(clip_rules, &[app], false) == Some(AppRule::Never) {
+        return Err(Skip::ClipboardNever);
+    }
+    Ok(rule)
+}
+
+/// `decide`'s last check: where the text was selected, under the app's `rule`.
+fn place_gate(
+    switches: SelectSwitches,
+    rule: Option<SelectAppRule>,
+    editability: Editability,
+) -> Option<Skip> {
+    let everywhere = rule == Some(SelectAppRule::Everywhere);
+    match editability {
+        Editability::Editable | Editability::Unknown
+            if !switches.fields_everywhere && !everywhere =>
+        {
+            Some(Skip::Field)
+        }
+        Editability::ReadOnly if !switches.read_only && !everywhere => Some(Skip::ReadOnlyOff),
+        _ => None,
     }
 }
 
@@ -429,6 +484,106 @@ mod tests {
             case.check();
         }
         assert_eq!(plain("some text", on(), FREE), COPY, "the base copies");
+    }
+
+    #[test]
+    fn copy_is_pressed_only_where_decide_would_copy_whatever_the_text() {
+        use Editability::*;
+        let app = id("com.example.Chat");
+        let own = id("org.toolcrab.Toolcrab");
+        let (none, no_clip) = (SelectAppRules::new(), AppRules::new());
+        let off_rule = SelectAppRules::from([(app.clone(), SelectAppRule::Off)]);
+        let everywhere = SelectAppRules::from([(app.clone(), SelectAppRule::Everywhere)]);
+        let never = AppRules::from([(app.clone(), AppRule::Never)]);
+        let fields = SelectSwitches {
+            fields_everywhere: true,
+            ..on()
+        };
+        let no_read_only = SelectSwitches {
+            read_only: false,
+            ..on()
+        };
+        let off = SelectSwitches { on: false, ..on() };
+        let press = |switches, select, clip, app: Option<&AppId>, editability, kept| {
+            may_press(switches, select, clip, app, editability, kept)
+        };
+        let a = Some(&app);
+        assert_eq!(press(on(), &none, &no_clip, a, ReadOnly, true), None);
+        assert_eq!(
+            press(off, &none, &no_clip, a, ReadOnly, true),
+            Some(Skip::FeatureOff)
+        );
+        assert_eq!(
+            press(on(), &none, &no_clip, Some(&own), ReadOnly, true),
+            Some(Skip::OwnApp)
+        );
+        assert_eq!(
+            press(on(), &off_rule, &no_clip, a, ReadOnly, true),
+            Some(Skip::AppOff)
+        );
+        assert_eq!(
+            press(on(), &none, &never, a, ReadOnly, true),
+            Some(Skip::ClipboardNever)
+        );
+        assert_eq!(
+            press(on(), &none, &never, None, ReadOnly, true),
+            Some(Skip::ClipboardNever),
+            "an unknown app fails closed"
+        );
+        assert_eq!(
+            press(on(), &none, &no_clip, a, ReadOnly, false),
+            Some(Skip::ClipboardNotKept),
+            "never over what the history did not keep"
+        );
+        assert_eq!(
+            press(on(), &off_rule, &no_clip, a, ReadOnly, false),
+            Some(Skip::AppOff),
+            "the first reason wins"
+        );
+        for editability in [Unknown, Editable] {
+            assert_eq!(
+                press(on(), &none, &no_clip, a, editability, true),
+                Some(Skip::Field),
+                "{editability:?}: by default not where it may be a field"
+            );
+            assert_eq!(press(fields, &none, &no_clip, a, editability, true), None);
+            assert_eq!(
+                press(on(), &everywhere, &no_clip, a, editability, true),
+                None
+            );
+        }
+        assert_eq!(
+            press(no_read_only, &none, &no_clip, a, ReadOnly, true),
+            Some(Skip::ReadOnlyOff)
+        );
+        assert_eq!(
+            press(no_read_only, &everywhere, &no_clip, a, ReadOnly, true),
+            None
+        );
+    }
+
+    #[test]
+    fn a_selection_not_read_is_read_only_only_when_the_focus_is_an_empty_field() {
+        use Editability::*;
+        assert_eq!(
+            offered_editability(Editable, true),
+            ReadOnly,
+            "focus in an empty input, selection in the chat"
+        );
+        assert_eq!(
+            offered_editability(Editable, false),
+            Unknown,
+            "the field may hold the selection"
+        );
+        for focus in [ReadOnly, Unknown] {
+            for empty in [true, false] {
+                assert_eq!(
+                    offered_editability(focus, empty),
+                    Unknown,
+                    "{focus:?} {empty}"
+                );
+            }
+        }
     }
 
     #[test]

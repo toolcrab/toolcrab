@@ -19,8 +19,8 @@ use x11rb::rust_connection::RustConnection;
 use super::clipboard::{Reader, next_event, owner_watch};
 use super::selection::{self, Burst};
 use crate::{
-    AppId, AppIdKind, Editability, SelectionEnd, SelectionGesture, SelectionRead, SelectionSource,
-    SelectionWatch,
+    AppId, AppIdKind, Editability, Selected, SelectionEnd, SelectionGesture, SelectionRead,
+    SelectionSource, SelectionWatch,
 };
 
 /// The longest one read takes, every transfer included.
@@ -45,7 +45,7 @@ impl SelectionSource for X11Selection {
         Ok(Box::new(Watch { conn, window, stop }))
     }
 
-    fn read(&self, _end: SelectionEnd) -> Result<Option<SelectionRead>> {
+    fn read(&self, _end: SelectionEnd) -> Result<Option<Selected>> {
         let reader = Reader::new(b"PRIMARY", Instant::now() + READ_TIMEOUT)?;
         let Some(text) = reader.text(&reader.targets()) else {
             return Ok(None);
@@ -54,11 +54,11 @@ impl SelectionSource for X11Selection {
             return Ok(None);
         }
         let own = AppId::new(AppIdKind::Desktop, crate::APP_ID);
-        Ok(Some(SelectionRead {
+        Ok(Some(Selected::Text(SelectionRead {
             text,
             app: reader.source_app(Some(&own)),
             editability: Editability::Unknown,
-        }))
+        })))
     }
 }
 
