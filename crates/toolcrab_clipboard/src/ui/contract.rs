@@ -10,7 +10,7 @@ use gpui::{App, Entity, Global, SharedString, Subscription, Window, div};
 use gpui_component::button::Button;
 use gpui_component::{Disableable, Sizable, v_flex};
 use toolcrab_core::Settings;
-use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::capture::{CaptureMode, mode_of};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
@@ -153,7 +153,7 @@ pub fn clipboard_items(likely: usize, signal: bool) -> Vec<Item> {
         count: Some(likely as u64),
         file: None,
         agent: None,
-        severity: Severity::Warning,
+        tone: Tone::Warning,
         text: tn!("attention.clipboard.likely_passwords", likely as u64),
         target: Target::Tool(ID),
     }]
@@ -183,7 +183,7 @@ pub fn agent_delete_items(count: usize, agent: &str, name: Option<&str>) -> Vec<
         count: Some(count),
         file: None,
         agent: name.map(|_| agent.to_string()),
-        severity: Severity::Warning,
+        tone: Tone::Warning,
         text,
         target: Target::Tool(ID),
     }]
@@ -532,8 +532,8 @@ mod tests {
         let one = clipboard_items(1, true);
         assert_eq!(one.len(), 1);
         assert_eq!(
-            (one[0].source, one[0].severity, one[0].target),
-            (ID, Severity::Warning, Target::Tool(ID))
+            (one[0].source, one[0].tone, one[0].target),
+            (ID, Tone::Warning, Target::Tool(ID))
         );
         assert_eq!(
             (one[0].id, one[0].count, one[0].file.as_deref()),
@@ -587,7 +587,7 @@ mod tests {
             count: Some(2),
             file: None,
             agent: None,
-            severity: Severity::Warning,
+            tone: Tone::Warning,
             text: String::new(),
             target: Target::Tool("homebrew"),
         };

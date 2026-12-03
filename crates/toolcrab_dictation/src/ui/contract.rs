@@ -1,6 +1,6 @@
 //! The dictation's `FeatureUi`: its section (a tab in the popover and the island, a tool in the
-//! main window), its quick-strip button, the attention items while the speech model is missing
-//! and while a language heard waits to be added, its `[dictation]` settings and their page, the global hotkey that toggles a recording and the
+//! main window), its quick-strip button, the attention items while a recording is paused, while
+//! the speech model is missing and while a language heard waits to be added, its `[dictation]` settings and their page, the global hotkey that toggles a recording and the
 //! tray mark while one records. It has no widget.
 
 use std::rc::Rc;
@@ -14,14 +14,14 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{Disableable, Icon, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
-use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::attention::{self, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, icon_button, key, t};
@@ -85,15 +85,15 @@ impl HasUi for DictationFeature {
 /// The attention item for the chosen model in `state` (`None`: the service does not run, as
 /// while the feature is off): one while it is missing or its download failed.
 pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
-    let (id, severity, text) = match state {
+    let (id, tone, text) = match state {
         Some(ModelState::Missing) => (
             "dictation.model_missing",
-            Severity::Warning,
+            Tone::Warning,
             t!("attention.dictation.model_missing"),
         ),
         Some(ModelState::Failed(_)) => (
             "dictation.model_failed",
-            Severity::Error,
+            Tone::Error,
             t!("attention.dictation.model_failed"),
         ),
         _ => return Vec::new(),
@@ -104,7 +104,7 @@ pub fn model_attention(state: Option<&ModelState>) -> Vec<Item> {
         count: None,
         file: None,
         agent: None,
-        severity,
+        tone,
         text,
         target: Target::Tool(ID),
     }]
@@ -119,7 +119,7 @@ pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
         count: None,
         file: None,
         agent: None,
-        severity: Severity::Warning,
+        tone: Tone::Warning,
         text: t!(
             "attention.dictation.language_hint",
             language = language_name(hint.code)
@@ -128,6 +128,23 @@ pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
     })
     .into_iter()
     .collect()
+}
+
+/// The item while the recording is `paused`, leading to the section with Resume.
+pub fn paused_attention(paused: bool) -> Vec<Item> {
+    paused
+        .then(|| Item {
+            source: ID,
+            id: "dictation.paused",
+            count: None,
+            file: None,
+            agent: None,
+            tone: Tone::Warning,
+            text: t!("attention.dictation.paused"),
+            target: Target::Tool(ID),
+        })
+        .into_iter()
+        .collect()
 }
 
 /// Why a model download failed, in the user's language, for the `%{reason}` of
@@ -257,10 +274,11 @@ impl FeatureUi for DictationFeatureUi {
     }
 
     fn attention(&self, cx: &App) -> Vec<Item> {
-        let state = cx
-            .try_global::<DictationUi>()
-            .and_then(|ui| ui.0.read(cx).model.clone());
-        let mut items = model_attention(state.as_ref());
+        let model = cx.try_global::<DictationUi>().map(|ui| ui.0.read(cx));
+        let mut items = paused_attention(model.is_some_and(|model| model.paused));
+        items.extend(model_attention(
+            model.and_then(|model| model.model.as_ref()),
+        ));
         items.extend(hint_attention(super::section::language_hint(cx).as_ref()));
         items
     }
@@ -535,11 +553,9 @@ fn state_row(
                 .value(fraction * 100.0),
         );
     }
-    let theme = cx.theme();
-    let alert = view.alert.map(|severity| match severity {
-        Severity::Warning => (IconName::TriangleAlert, theme.warning),
-        Severity::Error => (IconName::CircleAlert, theme.danger),
-    });
+    let alert = view
+        .alert
+        .map(|tone| (attention::icon(tone), attention::colour(tone, cx)));
     let mut text = div().text_xs().whitespace_nowrap();
     text = if view.shortens {
         text.min_w_0().truncate()
@@ -1221,8 +1237,26 @@ mod tests {
                 count: None,
                 file: None,
                 agent: None,
-                severity: Severity::Warning,
+                tone: Tone::Warning,
                 text: "Dictation: Українська is not among your languages".into(),
+                target: Target::Tool(ID),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_paused_recording_is_a_warning_that_leads_to_the_section_and_goes_with_the_pause() {
+        assert_eq!(paused_attention(false), [], "recording or idle");
+        assert_eq!(
+            paused_attention(true),
+            [Item {
+                source: ID,
+                id: "dictation.paused",
+                count: None,
+                file: None,
+                agent: None,
+                tone: Tone::Warning,
+                text: "Dictation is paused".into(),
                 target: Target::Tool(ID),
             }]
         );
@@ -1239,7 +1273,7 @@ mod tests {
                 count: None,
                 file: None,
                 agent: None,
-                severity: Severity::Warning,
+                tone: Tone::Warning,
                 text: "Dictation: download the speech model".into(),
                 target: Target::Tool(ID),
             }]
@@ -1253,8 +1287,8 @@ mod tests {
         let failed = model_attention(Some(&failure(FailureCause::Server(404), "HTTP status 404")));
         assert_eq!(failed.len(), 1);
         assert_eq!(
-            (failed[0].id, failed[0].severity, failed[0].target),
-            ("dictation.model_failed", Severity::Error, Target::Tool(ID))
+            (failed[0].id, failed[0].tone, failed[0].target),
+            ("dictation.model_failed", Tone::Error, Target::Tool(ID))
         );
         assert_eq!(failed[0].text, "Dictation: the model download failed");
         assert_eq!(

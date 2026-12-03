@@ -143,7 +143,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
                     "id": item.id,
                     "count": item.count,
                     "file": item.file,
-                    "severity": format!("{:?}", item.severity),
+                    "severity": format!("{:?}", item.tone),
                     "target": format!("{:?}", item.target),
                     "text": item.text,
                 })

@@ -1,8 +1,9 @@
 //! Things that want the user's attention: the features' items (`FeatureUi::attention`, by
 //! `attention_rank`) and the app's own (a config file that could not be read, a missing
-//! permission, agents' questions, the update, an error report), merged into the model `toolcrab_ui::attention::Attention`, and
-//! the small warning button with a count that lists them in a menu (in the popover's header
-//! row and the island's quick strip).
+//! permission, agents' questions, the update, an error report), merged into the model
+//! `toolcrab_ui::attention::Attention`, and the button with a count that lists them in a menu
+//! (in the popover's header row and the island's quick strip), in the look of their highest
+//! tone.
 
 use std::rc::Rc;
 
@@ -10,7 +11,7 @@ use gpui::prelude::*;
 use gpui::{Anchor, App, Context, Subscription, Window, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme, IconName, Sizable};
+use gpui_component::{Icon, Sizable};
 use toolcrab_clipboard::ui::contract::AGENT_DELETE_ITEM;
 use toolcrab_core::Caller;
 use toolcrab_ui::feature::UiRegistry;
@@ -31,7 +32,7 @@ pub const QUICK_ID: &str = "attention";
 /// The popover's header row while there are items.
 pub const ROW_HEIGHT: f32 = tokens::ICON_BUTTON;
 
-pub use toolcrab_ui::attention::{Attention, Item, Severity, Target};
+pub use toolcrab_ui::attention::{Attention, Item, Target, Tone};
 
 /// The Accessibility item: while it is not granted and a feature that needs it is on.
 pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
@@ -44,7 +45,7 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
         count: None,
         file: None,
         agent: None,
-        severity: Severity::Warning,
+        tone: Tone::Warning,
         text: t!("attention.accessibility.missing"),
         target: Target::RequestAccessibility,
     }]
@@ -72,7 +73,7 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
                 count: None,
                 file: None,
                 agent: None,
-                severity: Severity::Warning,
+                tone: Tone::Warning,
                 text,
                 target: Target::RequestPermission(entry.need.id()),
             })
@@ -86,7 +87,7 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     copy_item(
         copy,
         "settings.config_broken",
-        Severity::Error,
+        Tone::Error,
         Target::RevealConfigCopy,
         |file| t!("attention.settings.config_broken", file = file),
     )
@@ -98,7 +99,7 @@ pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     copy_item(
         copy,
         "settings.config_migrated",
-        Severity::Warning,
+        Tone::Warning,
         Target::RevealMigratedCopy,
         |file| t!("attention.settings.config_migrated", file = file),
     )
@@ -107,7 +108,7 @@ pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
 fn copy_item(
     copy: Option<&std::path::Path>,
     id: &'static str,
-    severity: Severity,
+    tone: Tone,
     target: Target,
     text: impl FnOnce(&str) -> String,
 ) -> Vec<Item> {
@@ -122,7 +123,7 @@ fn copy_item(
         source: SETTINGS,
         id,
         count: None,
-        severity,
+        tone,
         text: text(&file),
         file: Some(file),
         agent: None,
@@ -154,7 +155,7 @@ pub fn once_items(waiting: &[once::Request]) -> Vec<Item> {
         count: Some(count),
         file: None,
         agent,
-        severity: Severity::Warning,
+        tone: Tone::Warning,
         text,
         target: Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0),
     }]
@@ -256,8 +257,8 @@ pub fn text_in(item: &Item, locale: &str) -> String {
     }
 }
 
-/// `attention.list`: every item with its id, source, severity, count and English text, in the
-/// indicator's order.
+/// `attention.list`: every item with its id, source, severity (its tone: `info`, `warning`,
+/// `error`), count and English text, in the indicator's order.
 pub fn listing(attention: &Attention) -> serde_json::Value {
     let items: Vec<serde_json::Value> = attention
         .items()
@@ -266,9 +267,10 @@ pub fn listing(attention: &Attention) -> serde_json::Value {
             serde_json::json!({
                 "id": item.id,
                 "source": item.source,
-                "severity": match item.severity {
-                    Severity::Warning => "warning",
-                    Severity::Error => "error",
+                "severity": match item.tone {
+                    Tone::Info => "info",
+                    Tone::Warning => "warning",
+                    Tone::Error => "error",
                 },
                 "count": item.count,
                 "text": text_in(item, i18n::SOURCE),
@@ -335,9 +337,11 @@ pub fn run(target: Target, cx: &mut App) {
             crate::settings::forget_migrated_copy(cx);
         }
         Target::SettingsPage(page) => {
-            if page == crate::update::view::PAGE {
-                crate::update::see_notice(cx);
-                crate::crash::see();
+            // Non-short-circuit `|`: both are seen. The redraw takes their items off the island.
+            if page == crate::update::view::PAGE
+                && (crate::update::see_notice(cx) | crate::crash::see())
+            {
+                cx.refresh_windows();
             }
             crate::main_window::show_settings(crate::settings_window::SettingsPage(page), cx);
         }
@@ -352,8 +356,9 @@ fn tooltip(count: usize) -> String {
 /// Closes the panel the button sits in after a choice.
 pub type Done = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The warning icon with the count, `height` points tall and `width` wide (`None`: as needed);
-/// a click lists the items, choosing one runs it.
+/// The icon of the highest tone with the count in its colour, `height` points tall and `width`
+/// wide (`None`: as needed); a click lists the items, each with its tone's icon, choosing one
+/// runs it.
 pub fn button(
     id: &'static str,
     attention: &Attention,
@@ -361,31 +366,25 @@ pub fn button(
     done: Done,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let color = match attention.worst() {
-        Some(Severity::Error) => theme.danger,
-        _ => theme.warning,
-    };
+    let tone = attention.highest().unwrap_or(Tone::Warning);
     let count = attention.count();
     let items = attention.items().to_vec();
     Button::new(id)
-        .icon(IconName::TriangleAlert)
+        .icon(toolcrab_ui::attention::icon(tone))
         .label(i18n::count(count as u64))
         .ghost()
         .xsmall()
         .h(px(height))
         .when_some(width, |button, width| button.w(px(width)))
-        .text_color(color)
+        .text_color(toolcrab_ui::attention::colour(tone, cx))
         .tab_stop(true)
         .tooltip(toolcrab_ui::tooltip::text(tooltip(count)))
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             items.iter().fold(menu, |menu, item| {
                 let target = item.target;
                 let done = done.clone();
-                let icon = match item.severity {
-                    Severity::Warning => IconName::TriangleAlert,
-                    Severity::Error => IconName::CircleAlert,
-                };
+                let icon = Icon::from(toolcrab_ui::attention::icon(item.tone))
+                    .text_color(toolcrab_ui::attention::colour(item.tone, cx));
                 menu.item(PopupMenuItem::new(item.text.clone()).icon(icon).on_click(
                     move |_, window, cx| {
                         run(target, cx);
@@ -460,7 +459,7 @@ mod tests {
             serde_json::json!([{
                 "id": "homebrew.updates",
                 "source": "homebrew",
-                "severity": "warning",
+                "severity": "info",
                 "count": 1,
                 "text": "1 Homebrew update",
             }])
@@ -537,14 +536,14 @@ mod tests {
         }
     }
 
-    fn item(source: &'static str, text: &str, severity: Severity) -> Item {
+    fn item(source: &'static str, text: &str, tone: Tone) -> Item {
         Item {
             source,
             id: "test",
             count: None,
             file: None,
             agent: None,
-            severity,
+            tone,
             text: text.into(),
             target: Target::Tool(source),
         }
@@ -557,13 +556,13 @@ mod tests {
     #[test]
     fn sources_merge_in_the_order_they_first_gave_items() {
         let mut attention = Attention::default();
-        assert_eq!((attention.count(), attention.worst()), (0, None));
-        attention.set("a", vec![item("a", "a1", Severity::Warning)]);
+        assert_eq!((attention.count(), attention.highest()), (0, None));
+        attention.set("a", vec![item("a", "a1", Tone::Warning)]);
         attention.set(
             "b",
             vec![
-                item("b", "b1", Severity::Warning),
-                item("b", "b2", Severity::Warning),
+                item("b", "b1", Tone::Warning),
+                item("b", "b2", Tone::Warning),
             ],
         );
         assert_eq!(texts(&attention), ["a1", "b1", "b2"]);
@@ -573,28 +572,25 @@ mod tests {
     #[test]
     fn a_source_replaces_its_items_in_place() {
         let mut attention = Attention::default();
-        attention.set("a", vec![item("a", "a1", Severity::Warning)]);
-        attention.set("b", vec![item("b", "b1", Severity::Warning)]);
-        attention.set("c", vec![item("c", "c1", Severity::Warning)]);
+        attention.set("a", vec![item("a", "a1", Tone::Warning)]);
+        attention.set("b", vec![item("b", "b1", Tone::Warning)]);
+        attention.set("c", vec![item("c", "c1", Tone::Warning)]);
         attention.set(
             "b",
-            vec![
-                item("b", "b2", Severity::Error),
-                item("b", "b3", Severity::Warning),
-            ],
+            vec![item("b", "b2", Tone::Error), item("b", "b3", Tone::Warning)],
         );
         assert_eq!(
             texts(&attention),
             ["a1", "b2", "b3", "c1"],
             "b keeps its place"
         );
-        attention.set("a", vec![item("a", "a2", Severity::Warning)]);
+        attention.set("a", vec![item("a", "a2", Tone::Warning)]);
         assert_eq!(
             texts(&attention),
             ["a2", "b2", "b3", "c1"],
             "the first place"
         );
-        attention.set("c", vec![item("c", "c2", Severity::Warning)]);
+        attention.set("c", vec![item("c", "c2", Tone::Warning)]);
         assert_eq!(
             texts(&attention),
             ["a2", "b2", "b3", "c2"],
@@ -605,14 +601,14 @@ mod tests {
     #[test]
     fn a_source_with_nothing_left_disappears_and_others_stay() {
         let mut attention = Attention::default();
-        attention.set("a", vec![item("a", "a1", Severity::Error)]);
-        attention.set("b", vec![item("b", "b1", Severity::Warning)]);
-        assert_eq!(attention.worst(), Some(Severity::Error));
+        attention.set("a", vec![item("a", "a1", Tone::Error)]);
+        attention.set("b", vec![item("b", "b1", Tone::Warning)]);
+        assert_eq!(attention.highest(), Some(Tone::Error));
         attention.set("a", Vec::new());
         assert_eq!(texts(&attention), ["b1"]);
         assert_eq!(
-            attention.worst(),
-            Some(Severity::Warning),
+            attention.highest(),
+            Some(Tone::Warning),
             "the error went with it"
         );
         attention.set("never", Vec::new());
@@ -623,8 +619,8 @@ mod tests {
     #[test]
     fn a_source_cannot_set_the_items_of_another() {
         let mut attention = Attention::default();
-        attention.set("b", vec![item("b", "b1", Severity::Warning)]);
-        attention.set("a", vec![item("b", "forged", Severity::Error)]);
+        attention.set("b", vec![item("b", "b1", Tone::Warning)]);
+        attention.set("a", vec![item("b", "forged", Tone::Error)]);
         assert_eq!(texts(&attention), ["b1"]);
     }
 
@@ -648,12 +644,9 @@ mod tests {
         );
         let failed = homebrew_items(Some(3), true, false);
         assert_eq!(failed.len(), 1, "the error shows even with updates hidden");
-        assert_eq!(failed[0].severity, Severity::Error);
+        assert_eq!(failed[0].tone, Tone::Error);
         assert_eq!(failed[0].target, Target::Tool(HOMEBREW));
-        assert_eq!(
-            homebrew_items(Some(2), false, true)[0].severity,
-            Severity::Warning
-        );
+        assert_eq!(homebrew_items(Some(2), false, true)[0].tone, Tone::Info);
         assert_eq!(failed[0].text, "The Homebrew check failed");
     }
 
@@ -686,8 +679,8 @@ mod tests {
         let items = accessibility_items(false, true);
         assert_eq!(items.len(), 1);
         assert_eq!(
-            (items[0].severity, items[0].target),
-            (Severity::Warning, Target::RequestAccessibility)
+            (items[0].tone, items[0].target),
+            (Tone::Warning, Target::RequestAccessibility)
         );
         assert_eq!(
             items[0].text,
@@ -726,7 +719,7 @@ mod tests {
             ],
             "Accessibility keeps its own item"
         );
-        assert_eq!(items[0].severity, Severity::Warning);
+        assert_eq!(items[0].tone, Tone::Warning);
         assert_eq!(items[0].text, "Microphone access is off (dictation)");
         assert_eq!(
             permission_items(&[entry(Need::Microphone, blocked, true)]).len(),
@@ -752,8 +745,8 @@ mod tests {
         let one = clipboard_items(1, true);
         assert_eq!(one.len(), 1);
         assert_eq!(
-            (one[0].source, one[0].severity, one[0].target),
-            (CLIPBOARD, Severity::Warning, Target::Tool(CLIPBOARD))
+            (one[0].source, one[0].tone, one[0].target),
+            (CLIPBOARD, Tone::Warning, Target::Tool(CLIPBOARD))
         );
         assert_eq!(one[0].text, "1 copy looks like a password");
         for count in [2, 5, 21] {
@@ -878,8 +871,8 @@ mod tests {
         let items = config_items(Some(copy));
         assert_eq!(items.len(), 1);
         assert_eq!(
-            (items[0].source, items[0].severity, items[0].target),
-            (SETTINGS, Severity::Error, Target::RevealConfigCopy)
+            (items[0].source, items[0].tone, items[0].target),
+            (SETTINGS, Tone::Error, Target::RevealConfigCopy)
         );
         assert_eq!(
             items[0].text,
@@ -919,8 +912,8 @@ mod tests {
         let items = migrated_items(Some(copy));
         assert_eq!(items.len(), 1);
         assert_eq!(
-            (items[0].source, items[0].severity, items[0].target),
-            (SETTINGS, Severity::Warning, Target::RevealMigratedCopy)
+            (items[0].source, items[0].tone, items[0].target),
+            (SETTINGS, Tone::Warning, Target::RevealMigratedCopy)
         );
         assert_eq!(
             items[0].text,
@@ -994,7 +987,7 @@ mod tests {
                 item.target,
                 Target::SettingsPage(crate::settings_window::SettingsPage::AGENTS.0)
             );
-            assert_eq!(item.severity, Severity::Warning);
+            assert_eq!(item.tone, Tone::Warning);
         }
     }
 

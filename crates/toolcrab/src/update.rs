@@ -11,7 +11,6 @@ use futures::channel::mpsc;
 use gpui::{App, Global};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use toolcrab_core::notice::Activity;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{
     Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs, validate_args,
@@ -208,34 +207,7 @@ pub fn see_notice(cx: &mut App) -> bool {
     let update = cx.global_mut::<Update>();
     let changed = update.seen_notice < number;
     update.seen_notice = update.seen_notice.max(number);
-    if changed {
-        show_on_island(cx);
-    }
     changed
-}
-
-/// Raises the closed island's update activity while there is an attention item
-/// (`view::activity`), and clears it when the item goes.
-fn show_on_island(cx: &App) {
-    let Some(notices) = cx.try_global::<crate::island::Notices>() else {
-        return;
-    };
-    let seen = cx
-        .try_global::<Update>()
-        .map_or(0, |update| update.seen_notice);
-    raise(&notices.0, view::activity(status(cx), managed(cx), seen));
-}
-
-/// Sets `activity` on `notifier` when it changed, or clears the update's activity for `None`.
-fn raise(notifier: &toolcrab_core::notice::Notifier, activity: Option<Activity>) {
-    match activity {
-        // A download reports often: only a change goes to the island.
-        Some(activity) if !notifier.activities().contains(&activity) => {
-            notifier.set_activity(activity);
-        }
-        Some(_) => {}
-        None => notifier.clear_activity(view::ACTIVITY),
-    }
 }
 
 /// Hands `request` to the worker when it fits the status (the buttons and the commands alike);
@@ -292,7 +264,6 @@ pub fn start(cx: &mut App) {
         restart_asked: false,
         seen_notice: 0,
     });
-    show_on_island(cx);
     cx.spawn(async move |cx| {
         while changes.next().await.is_some() {
             // A download reports often; one look at the newest status covers them all.
@@ -322,7 +293,6 @@ fn changed(cx: &mut App) {
     if before != Some(now) {
         crate::events::update_changed(now, cx);
     }
-    show_on_island(cx);
     cx.refresh_windows();
     if quit {
         cx.quit();

@@ -1,11 +1,9 @@
-//! What the update shows to people: the About page's update panel, the attention items and the
-//! closed island's activity, as pure functions of the worker's `Status`, so every state is
-//! testable without a window.
+//! What the update shows to people: the About page's update panel and the attention items, as
+//! pure functions of the worker's `Status`, so every state is testable without a window.
 
 use std::sync::Arc;
 
-use toolcrab_core::notice::{Activity, Attention, Glyph, Label, Priority, Pulse, Tone};
-use toolcrab_ui::attention::{Item, Severity, Target};
+use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::{i18n, key, t};
 use toolcrab_update::install::PageReason;
 use toolcrab_update::machine::{Notice, State};
@@ -18,8 +16,6 @@ use super::fits;
 pub const SOURCE: &str = "update";
 /// The Settings page the update lives on.
 pub const PAGE: &str = "about";
-/// The id of the update's activity on the closed island.
-pub const ACTIVITY: &str = "update";
 
 /// A button of the update panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,7 +264,7 @@ pub fn page_key(reason: PageReason) -> &'static str {
 /// a downloaded one waiting for the restart (not put off), and a failure whose notice is newer
 /// than `seen`, the last notice the user saw. A failed timed check gives no notice, so no item.
 pub fn attention_items(status: Option<&Status>, managed: bool, seen: u64) -> Vec<Item> {
-    let Some((text, id, severity)) = wanted(status, managed, seen) else {
+    let Some((text, id, tone)) = wanted(status, managed, seen) else {
         return Vec::new();
     };
     vec![Item {
@@ -277,40 +273,18 @@ pub fn attention_items(status: Option<&Status>, managed: bool, seen: u64) -> Vec
         count: None,
         file: None,
         agent: None,
-        severity,
+        tone,
         text: t!(text),
         target: Target::SettingsPage(PAGE),
     }]
 }
 
-/// The closed island's activity while there is an attention item (`attention_items`), with its
-/// text and target: a new or downloaded version as information, a failure as an error, each
-/// pulsing once.
-pub fn activity(status: Option<&Status>, managed: bool, seen: u64) -> Option<Activity> {
-    let (text, _, severity) = wanted(status, managed, seen)?;
-    Some(Activity {
-        id: ACTIVITY,
-        glyph: Glyph::Update,
-        text: Some(Label::key(text)),
-        priority: Priority::Low,
-        left: None,
-        attention: Some(Attention {
-            tone: match severity {
-                Severity::Error => Tone::Error,
-                Severity::Warning => Tone::Info,
-            },
-            pulse: Pulse::Once,
-        }),
-        target: Some(Target::SettingsPage(PAGE)),
-    })
-}
-
-/// The text key, the id and the severity of the update's attention item now, if any.
+/// The text key, the id and the tone of the update's attention item now, if any.
 fn wanted(
     status: Option<&Status>,
     managed: bool,
     seen: u64,
-) -> Option<(&'static str, &'static str, Severity)> {
+) -> Option<(&'static str, &'static str, Tone)> {
     let status = status.filter(|_| managed)?;
     let unseen_failure = status.notice.as_ref().is_some_and(|(number, notice)| {
         *number > seen
@@ -325,17 +299,15 @@ fn wanted(
         State::Available { .. } if status.offer.is_some() && !status.snoozed => Some((
             key!("attention.update.available"),
             "update.available",
-            Severity::Warning,
+            Tone::Info,
         )),
-        State::Ready { .. } if !status.snoozed => Some((
-            key!("attention.update.ready"),
-            "update.ready",
-            Severity::Warning,
-        )),
+        State::Ready { .. } if !status.snoozed => {
+            Some((key!("attention.update.ready"), "update.ready", Tone::Info))
+        }
         _ if unseen_failure => Some((
             key!("attention.update.failed"),
             "update.failed",
-            Severity::Error,
+            Tone::Error,
         )),
         _ => None,
     }

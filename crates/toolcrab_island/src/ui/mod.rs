@@ -28,6 +28,7 @@ use toolcrab_core::notice::{
     Attention, Detail, Glance, Glyph, Label, Notice, Notifier, Pulse, Target, Tone,
 };
 use toolcrab_platform::{ModifierKey, PointerEvent, PointerWatch, ScreenWatch, is_unsupported};
+use toolcrab_ui::attention::{Item as AttentionItem, Key};
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, QuickItem, QuickShape, Section, ShowSection,
@@ -80,8 +81,11 @@ pub type OpenSettings = Rc<dyn Fn(&mut App)>;
 /// Opens the section with this feature id in the app's main window.
 pub type OpenInWindow = Rc<dyn Fn(&'static str, &mut App)>;
 
-/// Runs what an attention row leads to that the island cannot show itself (`row_click`).
+/// Runs what an error row leads to that the island cannot show itself (`row_click`).
 pub type RunTarget = Rc<dyn Fn(Target, &mut App)>;
+
+/// The app's attention items now; asked at each frame.
+pub type AttentionSource = Rc<dyn Fn(&App) -> toolcrab_ui::attention::Attention>;
 
 /// Asked before hover may open the island (false while the tray popover is open).
 pub type HoverAllowed = Rc<dyn Fn(&App) -> bool>;
@@ -280,11 +284,23 @@ impl Island {
         });
     }
 
-    /// Runs the targets of the attention rows that lead out of the island.
+    /// Runs the targets of the error rows that lead out of the island.
     pub fn set_target_runner(&self, run: RunTarget, cx: &mut App) {
         let view = self.view.clone();
         let _ = self.window.update(cx, |_, _, cx| {
             let _ = view.update(cx, |view, _| view.run_target = Some(run));
+        });
+    }
+
+    /// Gives the island the app's attention items: their mark on the closed island
+    /// (`attention::mark`) and, at an opening, the rows of the errors not seen yet.
+    pub fn set_attention_source(&self, source: AttentionSource, cx: &mut App) {
+        let view = self.view.clone();
+        let _ = self.window.update(cx, |_, _, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.attention_source = Some(source);
+                cx.notify();
+            });
         });
     }
 
@@ -618,6 +634,13 @@ pub struct IslandView {
     build_panel: Option<BuildPanel>,
     open_in_window: Option<OpenInWindow>,
     run_target: Option<RunTarget>,
+    attention_source: Option<AttentionSource>,
+    /// The items the mark showed last, so a new one pulses it again.
+    mark_items: Vec<Key>,
+    /// The errors present at the last opening: seen, so not shown as rows again.
+    seen_errors: Vec<Key>,
+    /// The rows of this opening: the errors not seen before it.
+    error_rows: Vec<AttentionItem>,
     /// Save the tab order and the quick-strip order after a drag.
     save_orders: Option<(SaveOrder, SaveOrder)>,
     /// The quick strip of this opening (empty: no strip).
@@ -746,6 +769,10 @@ impl IslandView {
             build_panel: None,
             open_in_window: None,
             run_target: None,
+            attention_source: None,
+            mark_items: Vec::new(),
+            seen_errors: Vec::new(),
+            error_rows: Vec::new(),
             save_orders: None,
             quick: Vec::new(),
             panel: None,
@@ -1147,6 +1174,9 @@ impl IslandView {
         if opened && let Some(on_open) = self.on_open.clone() {
             on_open(cx);
         }
+        if opened {
+            self.open_errors(cx);
+        }
         if matches!(phase, Phase::Expanded { .. }) && !self.built {
             self.build(window, cx);
         }
@@ -1156,7 +1186,7 @@ impl IslandView {
             } else if matches!(before, Phase::Expanded { .. })
                 && !matches!(phase, Phase::Expanded { .. })
             {
-                self.board.forget_kept();
+                self.error_rows.clear();
             }
             self.refresh_ears(window, cx);
         }
@@ -1272,10 +1302,10 @@ impl IslandView {
         }
     }
 
-    /// The attention list, the tab strip (with more than one section) plus the shown section, or
-    /// the empty state.
+    /// The error rows, the tab strip (with more than one section) plus the shown section, or the
+    /// empty state.
     fn wanted_content_height(&self, cx: &App) -> f32 {
-        let quick = attention_rows_height(attention_rows(&self.board).len())
+        let quick = error_rows_height(self.error_rows.len())
             + self.quick_height(cx)
             + self.panel.as_ref().map_or(0.0, |panel| panel.height);
         if self.sections.is_empty() {
@@ -1408,7 +1438,7 @@ impl IslandView {
                 .h(px(panel.height - tokens::GAP))
                 .child(panel.view.clone())
         });
-        let rows = self.render_attention_rows(cx);
+        let rows = self.render_error_rows(cx);
         let Some(section) = self.sections.get(self.active) else {
             let open_settings = self.open_settings.clone();
             return v_flex()
@@ -1501,74 +1531,83 @@ impl IslandView {
             .into_any_element()
     }
 
-    /// The list that explains the closed island's attentions, each row in its tone's colour; a
-    /// row with a target opens it on a click; a kept notice with a button that dismisses it.
-    /// `None` without any.
-    fn render_attention_rows(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
-        let rows = attention_rows(&self.board);
-        if rows.is_empty() {
+    /// The error rows of this opening (`toolcrab_ui::attention::row`, as on Home), each leading
+    /// to its target on a click; `None` without any.
+    fn render_error_rows(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        if self.error_rows.is_empty() {
             return None;
         }
-        let palette = Palette {
-            info: cx.theme().info,
-            warning: cx.theme().warning,
-            error: cx.theme().danger,
-        };
-        let (hover, radius) = (cx.theme().list_hover, cx.theme().radius);
-        let rows = rows.into_iter().enumerate().map(|(index, row)| {
-            let colour = palette.of(row.tone);
-            let dismiss = row.kept.map(|kind| {
-                let entity = cx.entity();
-                toolcrab_ui::icon_button(
-                    gpui::SharedString::from(format!("island-dismiss-{kind}")),
-                    Lucide::X,
-                    toolcrab_ui::t!("island.panel.dismiss"),
-                )
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    entity.update(cx, |view, cx| {
-                        view.board.dismiss_kept(kind);
-                        cx.notify();
-                    });
-                })
-            });
-            let entity = cx.entity();
-            h_flex()
-                .id(("island-attention", index))
-                .when_some(row.target, |row, target| {
-                    row.cursor_pointer()
-                        .rounded(radius)
-                        .hover(move |style| style.bg(hover))
-                        .on_click(move |_, window, cx| {
-                            entity.update(cx, |view, cx| view.open_target(target, window, cx));
-                        })
-                })
+        let rows = self.error_rows.iter().enumerate().map(|(index, item)| {
+            let (entity, target) = (cx.entity(), item.target);
+            toolcrab_ui::attention::row(("island-error", index), item, cx)
                 .h(px(tokens::ICON_BUTTON))
-                .flex_none()
-                .gap(px(GLYPH_GAP))
-                .items_center()
-                .child(glyph_element(row.glyph, colour))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(tokens::TEXT_BODY))
-                        .text_color(colour)
-                        .child(label_text(&row.text).replace(['\n', '\r'], " ")),
-                )
-                .children(dismiss)
+                .on_click(move |_, window, cx| {
+                    entity.update(cx, |view, cx| view.open_target(target, window, cx));
+                })
         });
         Some(
             v_flex()
                 .flex_none()
+                .items_start()
                 .gap(px(tokens::ROW_GAP))
                 .children(rows)
                 .into_any_element(),
         )
     }
 
-    /// Does what a click on an attention row leads to (`row_click`).
+    /// At an opening: the errors not seen yet become its rows, and every error now counts as
+    /// seen (one that goes and comes back is new again).
+    fn open_errors(&mut self, cx: &App) {
+        let model = self
+            .attention_source
+            .as_ref()
+            .map(|source| source(cx))
+            .unwrap_or_default();
+        self.error_rows = toolcrab_ui::attention::unseen_errors(model.items(), &self.seen_errors);
+        self.seen_errors = model
+            .items()
+            .iter()
+            .filter(|item| item.tone == Tone::Error)
+            .map(AttentionItem::key)
+            .collect();
+    }
+
+    /// Keeps the mark of the app's attention items on the board (`attention::mark`), pulsing it
+    /// again for a new item.
+    fn sync_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.attention_source.clone() else {
+            return;
+        };
+        let model = source(cx);
+        let items: Vec<Key> = model.items().iter().map(AttentionItem::key).collect();
+        if attention::has_new(&self.mark_items, &items) {
+            self.pulses.restart(Source::Activity(attention::MARK));
+        }
+        self.mark_items = items;
+        let raised: Vec<Tone> = self
+            .board
+            .activities()
+            .iter()
+            .filter(|activity| activity.id != attention::MARK)
+            .filter_map(|activity| activity.shown_attention())
+            .map(|attention| attention.tone)
+            .collect();
+        let wanted = attention::mark(&model, &raised);
+        let shown = self
+            .board
+            .activities()
+            .iter()
+            .find(|activity| activity.id == attention::MARK);
+        if shown != wanted.as_ref() {
+            match wanted {
+                Some(mark) => self.board.set_activity(mark),
+                None => self.board.clear_activity(attention::MARK),
+            }
+            self.refresh_ears(window, cx);
+        }
+    }
+
+    /// Does what a click on an error row leads to (`row_click`).
     fn open_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let shown: Vec<&str> = self.sections.iter().map(|section| section.id).collect();
         match row_click(target, &shown) {
@@ -1613,20 +1652,7 @@ pub fn island_inner_width(width: f32) -> f32 {
     width - 2.0 * CARD_PADDING
 }
 
-/// A row of the open island's attention list.
-#[derive(Debug, Clone, PartialEq)]
-struct AttentionRow {
-    glyph: Glyph,
-    /// What happened: the activity's or the notice's text.
-    text: Label,
-    tone: Tone,
-    /// A kept notice's kind, which the user can dismiss; `None` for an activity.
-    kept: Option<&'static str>,
-    /// Where a click on the row leads; `None`: a plain row.
-    target: Option<Target>,
-}
-
-/// What a click on an attention row does.
+/// What a click on an error row does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowClick {
     /// Shows the island's tab at this index.
@@ -1645,36 +1671,8 @@ fn row_click(target: Target, shown: &[&str]) -> RowClick {
     tab.map_or(RowClick::Run(target), RowClick::ShowTab)
 }
 
-/// The open island's attention list: the activities that raise one (shown or hidden, in the
-/// order set), then the kept notices with a tone; errors first, then warnings, then
-/// information, equals in that order.
-fn attention_rows(board: &Board) -> Vec<AttentionRow> {
-    let activities = board.activities().iter().filter_map(|activity| {
-        let attention = activity.shown_attention()?;
-        Some(AttentionRow {
-            glyph: activity.glyph,
-            text: activity.text.clone()?,
-            tone: attention.tone,
-            kept: None,
-            target: activity.target,
-        })
-    });
-    let notices = board.kept().iter().filter_map(|notice| {
-        Some(AttentionRow {
-            glyph: notice.glyph,
-            text: notice.text.clone(),
-            tone: notice.shown_tone()?,
-            kept: Some(notice.kind),
-            target: notice.target,
-        })
-    });
-    let mut rows: Vec<_> = activities.chain(notices).collect();
-    attention::order_rows(&mut rows, |row| row.tone);
-    rows
-}
-
-/// The height of an attention list of `rows`, with the gap below it (none without rows).
-fn attention_rows_height(rows: usize) -> f32 {
+/// The height of `rows` error rows, with the gap below them (none without rows).
+fn error_rows_height(rows: usize) -> f32 {
     if rows == 0 {
         return 0.0;
     }
@@ -1684,6 +1682,7 @@ fn attention_rows_height(rows: usize) -> f32 {
 
 impl Render for IslandView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_mark(window, cx);
         let now = self.now();
         let progress = self.progress.value(now);
         let peek = self.peek.value(now).max(0.0);
@@ -2208,7 +2207,7 @@ fn glyph_icon(glyph: Glyph) -> Option<Lucide> {
         Glyph::Agent => Some(Lucide::Bot),
         Glyph::Dictation => Some(Lucide::MicAudioLines),
         Glyph::Pipette => Some(Lucide::Pipette),
-        Glyph::Update => Some(Lucide::CircleArrowUp),
+        Glyph::Attention(tone) => Some(toolcrab_ui::attention::icon(tone)),
         Glyph::Swatch(_) => None,
     }
 }
@@ -2379,7 +2378,6 @@ mod tests {
             priority: Priority::High,
             left: None,
             attention: None,
-            target: None,
         };
         let recording = activity(Glyph::Dictation);
         let recording_of =
@@ -2412,7 +2410,6 @@ mod tests {
             priority: Priority::High,
             left: None,
             attention: Some(warning),
-            target: None,
         };
         let glyph = &ear_item(&Item::Activities(vec![&paused])).glyphs[0];
         assert_eq!(glyph.attention, Some(warning));
@@ -2460,7 +2457,6 @@ mod tests {
             priority: toolcrab_core::notice::Priority::Normal,
             left: None,
             attention: Some(Attention { tone, pulse }),
-            target: None,
         }
     }
 
@@ -2585,87 +2581,12 @@ mod tests {
     }
 
     #[test]
-    fn the_open_list_explains_each_attention_errors_first_and_keeps_ties_in_order() {
-        let now = Instant::now();
-        let mut board = Board::default();
-        assert!(attention_rows(&board).is_empty());
-        assert_eq!(attention_rows_height(0), 0.0);
-        board.set_activity(raising("info", Tone::Info, Pulse::Once));
-        board.set_activity(toolcrab_core::notice::Activity {
-            attention: None,
-            ..raising("plain", Tone::Info, Pulse::Once)
-        });
-        board.set_activity(raising("warning", Tone::Warning, Pulse::Continuous));
-        board.set_activity(raising("warning2", Tone::Warning, Pulse::Steady));
-        board.post(
-            Notice::new("failed", Glyph::Dictation, "Failed").tone(Tone::Error),
-            now,
-            false,
-        );
-        let rows = attention_rows(&board);
-        let texts: Vec<String> = rows.iter().map(|row| label_text(&row.text)).collect();
-        assert_eq!(texts, ["Failed", "warning", "warning2", "info"]);
-        assert_eq!(rows[0].kept, Some("failed"), "a notice can be dismissed");
-        assert_eq!(rows[1].kept, None, "an activity goes with its cause");
-        assert_eq!(rows[0].glyph, Glyph::Dictation);
+    fn the_error_rows_take_their_height_and_none_take_none() {
+        assert_eq!(error_rows_height(0), 0.0);
+        assert_eq!(error_rows_height(1), tokens::ICON_BUTTON + tokens::GAP);
         assert_eq!(
-            attention_rows_height(4),
+            error_rows_height(4),
             4.0 * tokens::ICON_BUTTON + 3.0 * tokens::ROW_GAP + tokens::GAP
-        );
-        board.dismiss_kept("failed");
-        assert_eq!(attention_rows(&board).len(), 3);
-    }
-
-    #[test]
-    fn a_row_carries_the_target_of_its_activity_or_notice_and_none_stays_plain() {
-        let now = Instant::now();
-        let mut board = Board::default();
-        let paused = Target::Tool("dictation");
-        let update = Target::SettingsPage("about");
-        board.set_activity(toolcrab_core::notice::Activity {
-            target: Some(paused),
-            ..raising("paused", Tone::Warning, Pulse::Steady)
-        });
-        board.set_activity(raising("plain", Tone::Info, Pulse::Once));
-        board.set_activity(toolcrab_core::notice::Activity {
-            target: Some(update),
-            ..raising("update", Tone::Info, Pulse::Once)
-        });
-        board.post(
-            Notice::new("failed", Glyph::Dictation, "Failed")
-                .tone(Tone::Error)
-                .target(paused),
-            now,
-            false,
-        );
-        board.post(
-            Notice::new("other", Glyph::Agent, "Other").tone(Tone::Warning),
-            now,
-            false,
-        );
-        let rows: Vec<(String, Option<Target>)> = attention_rows(&board)
-            .iter()
-            .map(|row| (label_text(&row.text), row.target))
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                ("Failed".into(), Some(paused)),
-                ("paused".into(), Some(paused)),
-                ("Other".into(), None),
-                ("plain".into(), None),
-                ("update".into(), Some(update)),
-            ]
-        );
-        board.set_activity(toolcrab_core::notice::Activity {
-            target: Some(update),
-            attention: None,
-            ..raising("hidden", Tone::Error, Pulse::Once)
-        });
-        assert_eq!(
-            attention_rows(&board).len(),
-            5,
-            "a target without an attention makes no row"
         );
     }
 

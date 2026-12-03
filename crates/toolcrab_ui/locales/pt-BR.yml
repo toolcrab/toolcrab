@@ -622,8 +622,8 @@ settings:
   homebrew:
     check_description: "Executa `brew outdated` em segundo plano (somente leitura, sem `brew update`). A lista também é lida quando você a abre e ao verificar novamente."
     attention_description:
-      macos: "O ícone de aviso no topo do painel da barra de menus as conta. Uma verificação que falhou aparece lá de qualquer forma."
-      others: "O ícone de aviso no topo do painel da %{tray} as conta. Uma verificação que falhou aparece lá de qualquer forma."
+      macos: "O indicador de atenção no topo do painel da barra de menus as conta. Uma verificação que falhou aparece lá de qualquer forma."
+      others: "O indicador de atenção no topo do painel da %{tray} as conta. Uma verificação que falhou aparece lá de qualquer forma."
     check_off: "Desativado"
     check_hourly: "A cada hora"
     check_every:
@@ -989,6 +989,7 @@ attention:
         many: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
         other: "%{agent} apagou %{count} itens da área de transferência — você pode recuperá-los"
   dictation:
+    paused: "O ditado está pausado"
     model_missing: "Ditado: baixe o modelo de voz"
     model_failed: "Ditado: o download do modelo falhou"
     language_hint: "Ditado: %{language} não está entre seus idiomas"
@@ -1602,7 +1603,6 @@ island:
     empty: "Nada foi escolhido para a ilha ainda."
     choose: "Escolher o que a ilha mostra…"
     open_in_window: "Abrir em janela"
-    dismiss: "Descartar"
 
 monitor:
   section:

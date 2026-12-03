@@ -622,8 +622,8 @@ settings:
   homebrew:
     check_description: Esegue `brew outdated` in background (sola lettura, nessun `brew update`). L'elenco viene letto anche quando lo apri e con Aggiorna.
     attention_description:
-      macos: L'icona di avviso in cima al pannello della barra dei menu li conta. Un controllo non riuscito appare lì in ogni caso.
-      others: "L'icona di avviso in cima al pannello della %{tray} li conta. Un controllo non riuscito appare lì in ogni caso."
+      macos: L'indicatore di attenzione in cima al pannello della barra dei menu li conta. Un controllo non riuscito appare lì in ogni caso.
+      others: "L'indicatore di attenzione in cima al pannello della %{tray} li conta. Un controllo non riuscito appare lì in ogni caso."
     check_off: "No"
     check_hourly: Ogni ora
     check_every:
@@ -989,6 +989,7 @@ attention:
         many: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
         other: "%{agent} ha eliminato %{count} voci degli appunti: puoi recuperarle"
   dictation:
+    paused: "La dettatura è in pausa"
     model_missing: "Dettatura: scarica il modello vocale"
     model_failed: "Dettatura: il download del modello non è riuscito"
     language_hint: "Dettatura: %{language} non è tra le tue lingue"
@@ -1605,7 +1606,6 @@ island:
     empty: Non è ancora stato scelto nulla per l'isola.
     choose: Scegli cosa mostra l'isola…
     open_in_window: Apri in finestra
-    dismiss: "Ignora"
 
 monitor:
   section:

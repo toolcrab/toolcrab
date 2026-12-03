@@ -68,8 +68,8 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(defaults.attention),
             toolcrab_ui::i18n::english(
-                "Count the updates in the warning icon of the menu-bar panel.",
-                "Count the updates in the warning icon of the %{tray} panel.",
+                "Count the updates in the attention indicator of the menu-bar panel.",
+                "Count the updates in the attention indicator of the %{tray} panel.",
             ),
         )
         .page("Homebrew"),

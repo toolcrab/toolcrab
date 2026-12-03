@@ -615,8 +615,8 @@ settings:
   homebrew:
     check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma, `brew update` yok). Liste, açtığınızda ve Yenile ile de okunur."
     attention_description:
-      macos: "Menü çubuğu panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
-      others: "%{tray} panelinin üstündeki uyarı simgesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
+      macos: "Menü çubuğu panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
+      others: "%{tray} panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
     check_off: "Kapalı"
     check_hourly: "Her saat"
     check_every:
@@ -963,6 +963,7 @@ attention:
         one: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
         other: "%{agent} panodan %{count} öğeyi sildi — geri getirebilirsin"
   dictation:
+    paused: "Dikte duraklatıldı"
     model_missing: "Dikte: konuşma modelini indirin"
     model_failed: "Dikte: model indirilemedi"
     language_hint: "Dikte: %{language} dilleriniz arasında değil"
@@ -1564,7 +1565,6 @@ island:
     empty: "Ada için henüz bir şey seçilmedi."
     choose: "Adanın ne göstereceğini seçin…"
     open_in_window: "Pencerede aç"
-    dismiss: "Yok say"
 
 monitor:
   section:

@@ -608,8 +608,8 @@ settings:
   homebrew:
     check_description: "バックグラウンドで`brew outdated`を実行します（読み取りのみで、`brew update`は実行しません）。リストを開いたときと再読み込みしたときにも読み込みます。"
     attention_description:
-      macos: "メニューバーパネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
-      others: "%{tray}パネル上部の警告アイコンにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
+      macos: "メニューバーパネル上部の注意インジケータにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
+      others: "%{tray}パネル上部の注意インジケータにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
     check_off: "オフ"
     check_hourly: "1時間ごと"
     check_every:
@@ -937,6 +937,7 @@ attention:
       agent:
         other: "%{agent} がクリップボードの項目%{count}件を削除しました — 元に戻せます"
   dictation:
+    paused: "音声入力は一時停止中です"
     model_missing: "音声入力: 音声モデルをダウンロードしてください"
     model_failed: "音声入力: モデルのダウンロードに失敗しました"
     language_hint: "音声入力: %{language} は選択した言語に含まれていません"
@@ -1526,7 +1527,6 @@ island:
     empty: "アイランドに表示する項目がまだ選ばれていません。"
     choose: "アイランドに表示する項目を選択…"
     open_in_window: "ウインドウで開く"
-    dismiss: "破棄"
 
 monitor:
   section:

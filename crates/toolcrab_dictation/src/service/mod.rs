@@ -62,7 +62,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use toolcrab_core::notice::{
-    Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Target, Tone,
+    Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
 };
 use toolcrab_platform::Sounder;
 use toolcrab_speech::capture::Capture;
@@ -4125,8 +4125,7 @@ impl Controller {
 }
 
 /// `ACTIVITY`: recording, or paused with `Some(heard)`: a steady warning, pulsing while speech
-/// is heard (the user should resume or stop), whose row in the open island opens the dictation
-/// section with Resume.
+/// is heard (the user should resume or stop).
 fn recording_activity(paused: Option<bool>) -> Activity {
     Activity {
         id: ACTIVITY,
@@ -4142,17 +4141,14 @@ fn recording_activity(paused: Option<bool>) -> Activity {
                 Pulse::Steady
             },
         }),
-        target: paused.map(|_| Target::Tool(crate::ID)),
     }
 }
 
-/// `NOTICE` for the failure `key` with its `detail`: an error whose row in the open island
-/// opens the dictations.
+/// `NOTICE` for the failure `key` with its `detail`, as an error.
 fn failure_notice(key: &'static str, detail: String) -> Notice {
     Notice::new(NOTICE, Glyph::Dictation, Label::key(key))
         .detail(detail)
         .tone(Tone::Error)
-        .target(Target::Tool(crate::ID))
 }
 
 fn answer<T: Send + 'static>(reply: Reply<T>, result: Result<T, Error>) -> Box<dyn FnOnce()> {

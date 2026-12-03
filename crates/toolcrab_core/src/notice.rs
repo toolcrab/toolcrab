@@ -4,8 +4,8 @@
 //! A notice names the `[island]` switch that gates it, so the island knows no notice kinds.
 //! Pure and thread-safe: features post from their own threads. A text is a `Label`: a UI text
 //! key looked up in the user's language where the island draws it, or plain text.
-//! Either can ask for the user's eye with an `Attention` (a notice with a `Tone`), and lead
-//! somewhere with a `Target`, the place an attention item of the app leads to.
+//! Either can ask for the user's eye with an `Attention` (a notice with a `Tone`). `Tone` and
+//! `Target` are shared with the app's attention items (`toolcrab_ui::attention`).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -31,8 +31,8 @@ pub enum Glyph {
     Dictation,
     /// The colour picker, when there is no colour to show.
     Pipette,
-    /// A new version of the app.
-    Update,
+    /// The app's attention items: the icon of their highest tone.
+    Attention(Tone),
     /// A small square of the colour `0xRRGGBB`.
     Swatch(u32),
 }
@@ -134,11 +134,8 @@ pub struct Notice {
     /// notice to show; `None`: it always shows.
     pub island_switch: Option<&'static str>,
     /// `None`: the usual look. Else the notice's glyph takes the tone's colour and breathes a
-    /// few times; it shows only with a non-empty `text` (see `shown_tone`), and the open island
-    /// keeps listing the notice until it was opened once.
+    /// few times; it shows only with a non-empty `text` (see `shown_tone`).
     pub tone: Option<Tone>,
-    /// Where a click on its row in the open island's list leads; `None`: the row is plain.
-    pub target: Option<Target>,
 }
 
 impl Notice {
@@ -153,14 +150,7 @@ impl Notice {
             duration: DEFAULT_NOTICE_DURATION,
             island_switch: None,
             tone: None,
-            target: None,
         }
-    }
-
-    /// Leads a click on the notice's row in the open island's list to `target`.
-    pub fn target(mut self, target: Target) -> Self {
-        self.target = Some(target);
-        self
     }
 
     /// Draws the notice's mark in `tone` (see `tone`).
@@ -209,11 +199,9 @@ pub struct Activity {
     /// The part still to go, 0–1, of something that runs out (a timer); `None` for one that
     /// just holds (keep awake).
     pub left: Option<f32>,
-    /// `None`: the activity's usual look. It shows only with a non-empty `text`, which the open
-    /// island lists as the reason (see `shown_attention`).
+    /// `None`: the activity's usual look. It shows only with a non-empty `text`, which the ears
+    /// show as the reason (see `shown_attention`).
     pub attention: Option<Attention>,
-    /// Where a click on its row in the open island's list leads; `None`: the row is plain.
-    pub target: Option<Target>,
 }
 
 impl Activity {
@@ -225,14 +213,15 @@ impl Activity {
 }
 
 /// A mark on the closed island that asks for the user's eye: its colour (`tone`) and how it
-/// moves (`pulse`). The open island lists the item with its text, so the mark is explained.
+/// moves (`pulse`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attention {
     pub tone: Tone,
     pub pulse: Pulse,
 }
 
-/// The colour of an attention, from the theme: information, a warning, an error.
+/// How much an attention (or an attention item of the app) matters, lowest first: information,
+/// a warning, an error; each takes its theme colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tone {
     Info,
@@ -252,8 +241,7 @@ pub enum Pulse {
     Continuous,
 }
 
-/// Where an attention item leads (an item of the app's attention list, or an activity's or a
-/// notice's row in the open island's list).
+/// Where an item of the app's attention list leads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     /// Opens a tool (a feature id): in the main window, or the island's tab of that id.
@@ -385,7 +373,6 @@ mod tests {
             priority: Priority::Normal,
             left: None,
             attention: None,
-            target: None,
         }
     }
 

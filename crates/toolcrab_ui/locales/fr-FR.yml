@@ -622,8 +622,8 @@ settings:
   homebrew:
     check_description: "Exécute `brew outdated` en arrière-plan (lecture seule, sans `brew update`). La liste est aussi lue quand vous l’ouvrez et avec Actualiser."
     attention_description:
-      macos: "L’icône d’avertissement en haut du panneau de la barre des menus les compte. Une vérification échouée s’y affiche dans tous les cas."
-      others: "L’icône d’avertissement en haut du panneau de la %{tray} les compte. Une vérification échouée s’y affiche dans tous les cas."
+      macos: "L’indicateur d’attention en haut du panneau de la barre des menus les compte. Une vérification échouée s’y affiche dans tous les cas."
+      others: "L’indicateur d’attention en haut du panneau de la %{tray} les compte. Une vérification échouée s’y affiche dans tous les cas."
     check_off: "Désactivé"
     check_hourly: "Toutes les heures"
     check_every:
@@ -989,6 +989,7 @@ attention:
         many: "%{agent} a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
         other: "%{agent} a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
   dictation:
+    paused: "La dictée est en pause"
     model_missing: "Dictée : téléchargez le modèle vocal"
     model_failed: "Dictée : le téléchargement du modèle a échoué"
     language_hint: "Dictée : la langue « %{language} » ne fait pas partie de vos langues"
@@ -1602,7 +1603,6 @@ island:
     empty: "Rien n’est encore choisi pour l’îlot."
     choose: "Choisir ce qu’affiche l’îlot…"
     open_in_window: "Ouvrir dans une fenêtre"
-    dismiss: "Ignorer"
 
 monitor:
   section:

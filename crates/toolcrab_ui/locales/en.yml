@@ -624,8 +624,8 @@ settings:
   homebrew:
     check_description: Runs `brew outdated` in the background (read only, no `brew update`). The list is also read when you open it and with Refresh.
     attention_description:
-      macos: The warning icon at the top of the menu-bar panel counts them. A failed check shows there either way.
-      others: "The warning icon at the top of the %{tray} panel counts them. A failed check shows there either way."
+      macos: The attention indicator at the top of the menu-bar panel counts them. A failed check shows there either way.
+      others: "The attention indicator at the top of the %{tray} panel counts them. A failed check shows there either way."
     check_off: "Off"
     check_hourly: Every hour
     # Above one hour; the count is the number of hours.
@@ -984,6 +984,7 @@ attention:
         one: "%{agent} deleted %{count} clipboard entry — you can bring it back"
         other: "%{agent} deleted %{count} clipboard entries — you can bring them back"
   dictation:
+    paused: "Dictation is paused"
     model_missing: "Dictation: download the speech model"
     model_failed: "Dictation: the model download failed"
     language_hint: "Dictation: %{language} is not among your languages"
@@ -1590,7 +1591,6 @@ island:
     empty: Nothing is chosen for the island yet.
     choose: Choose what the island shows…
     open_in_window: Open in window
-    dismiss: "Dismiss"
 
 monitor:
   section:

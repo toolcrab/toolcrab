@@ -622,8 +622,8 @@ settings:
   homebrew:
     check_description: "Ejecuta `brew outdated` en segundo plano (solo lectura, sin `brew update`). La lista también se lee al abrirla y con el botón de actualizar."
     attention_description:
-      macos: "El icono de advertencia en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
-      others: "El icono de advertencia en la parte superior del panel de la %{tray} las cuenta. Una comprobación fallida se muestra ahí de todos modos."
+      macos: "El indicador de atención en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
+      others: "El indicador de atención en la parte superior del panel de la %{tray} las cuenta. Una comprobación fallida se muestra ahí de todos modos."
     check_off: "Desactivado"
     check_hourly: "Cada hora"
     check_every:
@@ -989,6 +989,7 @@ attention:
         many: "%{agent} ha eliminado %{count} entradas del portapapeles: puedes recuperarlas"
         other: "%{agent} ha eliminado %{count} entradas del portapapeles: puedes recuperarlas"
   dictation:
+    paused: "El dictado está en pausa"
     model_missing: "Dictado: descarga el modelo de voz"
     model_failed: "Dictado: no se ha podido descargar el modelo"
     language_hint: "Dictado: %{language} no está entre tus idiomas"
@@ -1602,7 +1603,6 @@ island:
     empty: "Aún no se ha elegido nada para la isla."
     choose: "Elegir qué muestra la isla…"
     open_in_window: "Abrir en ventana"
-    dismiss: "Descartar"
 
 monitor:
   section:

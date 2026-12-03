@@ -7,14 +7,13 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use gpui::prelude::*;
-use gpui::{AnyView, App, Context, SharedString, Window, div, px};
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
+use gpui::{AnyView, App, Context, Window, div, px};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 use toolcrab_platform::MachineFacts;
 use toolcrab_ui::layout::Span;
 use toolcrab_ui::{ShowSection, t, tn, tokens};
 
-use crate::attention::{self, Severity};
+use crate::attention;
 use crate::widgets::{self, Place, Widget};
 
 /// Its id in the main window's tool list; no feature has it.
@@ -191,20 +190,9 @@ impl HomeView {
         if current.count() == 0 {
             return None;
         }
-        let theme = cx.theme();
         let rows = current.items().iter().enumerate().map(|(index, item)| {
             let target = item.target;
-            let (icon, color) = match item.severity {
-                Severity::Warning => (IconName::TriangleAlert, theme.warning),
-                Severity::Error => (IconName::CircleAlert, theme.danger),
-            };
-            Button::new(SharedString::from(format!("home-attention-{index}")))
-                .icon(icon)
-                .label(item.text.clone())
-                .ghost()
-                .small()
-                .text_color(color)
-                .tab_stop(true)
+            toolcrab_ui::attention::row(("home-attention", index), item, cx)
                 // Deferred: opening a tool updates this window, which is busy with the click.
                 .on_click(move |_, _, cx| cx.defer(move |cx| attention::run(target, cx)))
         });

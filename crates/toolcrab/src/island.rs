@@ -117,6 +117,7 @@ pub fn sync(cx: &mut App) {
                     island.set_panel_builder(Rc::new(widgets::panel), cx);
                     island.set_open_in_window(Rc::new(main_window::show_tool), cx);
                     island.set_target_runner(Rc::new(crate::attention::run), cx);
+                    island.set_attention_source(Rc::new(crate::attention::current), cx);
                     let mut follow = follow_quick(island.clone(), built, cx);
                     follow.push(follow_features(island.clone(), built_for, cx));
                     // The island lives while its feature runs, often without any other window,
@@ -188,7 +189,7 @@ fn strip_ids(cx: &App) -> Vec<&'static str> {
 
 /// Rebuilds the open island's quick strip when a feature's change may alter its items (its
 /// automatic items or their shapes, its attention items); other changes cost a comparison. An
-/// attention change also redraws the tabs, whose warning marks follow it.
+/// attention change also redraws the island, whose tab marks and attention mark follow it.
 fn follow_quick(island: Island, built: Built, cx: &mut App) -> Vec<Subscription> {
     let marked = island.clone();
     let check = Rc::new(move |cx: &mut App| {

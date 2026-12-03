@@ -1,10 +1,14 @@
 //! How the island draws an `Attention`: the theme colour of its tone, which one mark pulses,
-//! when a `Once` pulse began, and the order of the open island's list. Pure; the caller
+//! when a `Once` pulse began, and the mark of the app's attention items. Pure; the caller
 //! passes the animation clock (seconds).
 
 use std::cmp::Reverse;
 
-use toolcrab_core::notice::{Attention, Pulse, Tone};
+use toolcrab_core::notice::{Activity, Attention, Glyph, Label, Priority, Pulse, Tone};
+use toolcrab_ui::attention::{self as items, Key};
+
+/// The id of the mark of the app's attention items (`mark`).
+pub const MARK: &str = "attention";
 
 /// One breath, in seconds of the animation clock.
 pub const BREATH: f32 = 1.8;
@@ -168,6 +172,11 @@ impl PulseClock {
         }
     }
 
+    /// Forgets the pulse of `source`, so it starts again when next drawn.
+    pub fn restart(&mut self, source: Source) {
+        self.started.retain(|(started, _, _)| *started != source);
+    }
+
     /// Seconds since the pulse of `source` with `attention` began; `None` before it is drawn.
     pub fn since(&self, source: Source, attention: Attention, now: f32) -> Option<f32> {
         self.started
@@ -187,10 +196,30 @@ impl PulseClock {
     }
 }
 
-/// Sorts the open island's attention list in place: the highest tone first; equals keep their
-/// order.
-pub fn order_rows<T>(rows: &mut [T], tone: impl Fn(&T) -> Tone) {
-    rows.sort_by_key(|row| Reverse(tone(row)));
+/// The closed island's mark for the app's attention `model`: none without items; else, pulsing
+/// once, the icon and colour of the highest tone of the items and of the attentions the other
+/// activities `raised`, with the count as its text.
+pub fn mark(model: &items::Attention, raised: &[Tone]) -> Option<Activity> {
+    let tone = raised.iter().copied().fold(model.highest()?, Tone::max);
+    Some(Activity {
+        id: MARK,
+        glyph: Glyph::Attention(tone),
+        text: Some(Label::plural(
+            "attention.button.tooltip",
+            model.count() as u64,
+        )),
+        priority: Priority::Low,
+        left: None,
+        attention: Some(Attention {
+            tone,
+            pulse: Pulse::Once,
+        }),
+    })
+}
+
+/// Whether `now` holds an item `before` did not, for which the mark pulses again.
+pub fn has_new(before: &[Key], now: &[Key]) -> bool {
+    now.iter().any(|key| !before.contains(key))
 }
 
 #[cfg(test)]
@@ -499,23 +528,111 @@ mod tests {
         );
     }
 
+    fn model(tones: &[(&'static str, &'static str, Tone)]) -> items::Attention {
+        let mut model = items::Attention::default();
+        for &(source, id, tone) in tones {
+            let mut of: Vec<items::Item> = model
+                .items()
+                .iter()
+                .filter(|item| item.source == source)
+                .cloned()
+                .collect();
+            of.push(items::Item {
+                source,
+                id,
+                count: None,
+                file: None,
+                agent: None,
+                tone,
+                text: id.into(),
+                target: items::Target::Tool(source),
+            });
+            model.set(source, of);
+        }
+        model
+    }
+
+    fn marked(model: &items::Attention, raised: &[Tone]) -> Option<(Glyph, Tone, Pulse, Label)> {
+        mark(model, raised).map(|mark| {
+            let attention = mark.shown_attention().expect("explained by its text");
+            (
+                mark.glyph,
+                attention.tone,
+                attention.pulse,
+                mark.text.unwrap(),
+            )
+        })
+    }
+
     #[test]
-    fn the_list_puts_errors_then_warnings_then_information_and_keeps_ties_in_order() {
+    fn without_items_there_is_no_mark_whatever_the_activities_raise() {
+        assert_eq!(marked(&model(&[]), &[]), None);
+        assert_eq!(marked(&model(&[]), &[Tone::Error]), None);
+    }
+
+    #[test]
+    fn the_mark_takes_the_highest_tone_and_counts_the_items_of_every_source() {
         use Tone::*;
-        let mut rows = [
-            ("a", Info),
-            ("b", Warning),
-            ("c", Error),
-            ("d", Warning),
-            ("e", Info),
-        ];
-        order_rows(&mut rows, |row| row.1);
-        let ids: Vec<_> = rows.iter().map(|row| row.0).collect();
-        assert_eq!(ids, ["c", "b", "d", "a", "e"]);
-        let mut one = [("x", Info)];
-        order_rows(&mut one, |row| row.1);
-        assert_eq!(one, [("x", Info)]);
-        let mut none: [(&str, Tone); 0] = [];
-        order_rows(&mut none, |row| row.1);
+        let count = |n| Label::plural("attention.button.tooltip", n);
+        let info = model(&[("homebrew", "homebrew.updates", Info)]);
+        assert_eq!(
+            marked(&info, &[]),
+            Some((Glyph::Attention(Info), Info, Pulse::Once, count(1))),
+            "information alone only pulses once"
+        );
+        let warning = model(&[
+            ("homebrew", "homebrew.updates", Info),
+            ("dictation", "dictation.paused", Warning),
+        ]);
+        assert_eq!(
+            marked(&warning, &[]),
+            Some((Glyph::Attention(Warning), Warning, Pulse::Once, count(2)))
+        );
+        let error = model(&[
+            ("dictation", "dictation.paused", Warning),
+            ("update", "update.failed", Error),
+            ("homebrew", "homebrew.updates", Info),
+        ]);
+        assert_eq!(
+            marked(&error, &[Warning]),
+            Some((Glyph::Attention(Error), Error, Pulse::Once, count(3)))
+        );
+        assert_eq!(
+            marked(&info, &[Warning]).map(|mark| mark.1),
+            Some(Warning),
+            "an activity's attention raises the tone"
+        );
+        assert_eq!(marked(&warning, &[Info]).map(|mark| mark.1), Some(Warning));
+    }
+
+    #[test]
+    fn the_mark_pulses_again_only_for_an_item_not_there_before() {
+        let a = ("dictation", "dictation.paused");
+        let b = ("update", "update.available");
+        assert!(!has_new(&[], &[]));
+        assert!(has_new(&[], &[a]), "the first item");
+        assert!(!has_new(&[a], &[a]), "the same item again");
+        assert!(!has_new(&[a, b], &[b]), "one went");
+        assert!(!has_new(&[a], &[]), "all went");
+        assert!(has_new(&[a], &[a, b]), "one more");
+        assert!(has_new(&[b], &[a]), "another in its place");
+        assert!(
+            has_new(&[a], &[("other", "dictation.paused")]),
+            "the same id of another source"
+        );
+    }
+
+    #[test]
+    fn a_restarted_pulse_starts_again_when_next_drawn() {
+        let once = attention(Tone::Info, Pulse::Once);
+        let mut clock = PulseClock::default();
+        clock.sync(&[(A, once), (N, once)], &[(A, once), (N, once)], 1.0);
+        clock.restart(A);
+        assert_eq!(clock.since(A, once, 9.0), None);
+        assert_eq!(clock.since(N, once, 9.0), Some(8.0), "only that source");
+        clock.sync(&[(A, once), (N, once)], &[(N, once)], 9.0);
+        assert_eq!(clock.since(A, once, 9.0), None, "not drawn yet");
+        clock.sync(&[(A, once), (N, once)], &[(A, once), (N, once)], 10.0);
+        assert_eq!(clock.since(A, once, 10.0), Some(0.0));
     }
 }

@@ -615,8 +615,8 @@ settings:
   homebrew:
     check_description: "Führt `brew outdated` im Hintergrund aus (nur lesend, kein `brew update`). Die Liste wird auch beim Öffnen und mit „Neu laden“ gelesen."
     attention_description:
-      macos: "Das Warnsymbol oben im Menüleisten-Panel zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
-      others: "Das Warnsymbol oben im Panel der %{tray} zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
+      macos: "Die Hinweisanzeige oben im Menüleisten-Panel zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
+      others: "Die Hinweisanzeige oben im Panel der %{tray} zählt sie. Eine fehlgeschlagene Prüfung erscheint dort in jedem Fall."
     check_off: "Aus"
     check_hourly: "Stündlich"
     check_every:
@@ -963,6 +963,7 @@ attention:
         one: "%{agent} hat %{count} Eintrag aus der Zwischenablage gelöscht – du kannst ihn zurückholen"
         other: "%{agent} hat %{count} Einträge aus der Zwischenablage gelöscht – du kannst sie zurückholen"
   dictation:
+    paused: "Das Diktat ist pausiert"
     model_missing: "Diktat: Lade das Sprachmodell herunter"
     model_failed: "Diktat: Der Download des Modells ist fehlgeschlagen"
     language_hint: "Diktat: %{language} gehört nicht zu Ihren Sprachen"
@@ -1564,7 +1565,6 @@ island:
     empty: "Für die Island ist noch nichts gewählt."
     choose: "Inhalt der Island wählen …"
     open_in_window: "In Fenster öffnen"
-    dismiss: "Verwerfen"
 
 monitor:
   section:

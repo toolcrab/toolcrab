@@ -22,7 +22,7 @@ use futures::StreamExt;
 use gpui::{App, AppContext, Entity, SharedString};
 use toolcrab_platform::TrayMark;
 use toolcrab_speech::LangCode;
-use toolcrab_ui::attention::Severity;
+use toolcrab_ui::attention::Tone;
 use toolcrab_ui::i18n::{bytes, percent};
 use toolcrab_ui::{key, t};
 
@@ -106,7 +106,7 @@ pub struct ModelView {
     /// The button's text and the command it dispatches.
     pub button: Option<(String, &'static str)>,
     /// Set while the model cannot be used: the row is marked and its button made primary.
-    pub alert: Option<Severity>,
+    pub alert: Option<Tone>,
     /// The text may be cut short with an ellipsis (a failure's reason has no length limit);
     /// else it keeps its whole width on one line and the row's label gives way.
     pub shortens: bool,
@@ -133,7 +133,7 @@ pub fn model_view_with(
             text: t!("settings.dictation.model_missing", size = bytes(size)),
             fraction: None,
             button: button(key!("settings.dictation.model_download"), download),
-            alert: Some(Severity::Warning),
+            alert: Some(Tone::Warning),
             shortens: false,
             detail: None,
         },
@@ -173,7 +173,7 @@ pub fn model_view_with(
             ),
             fraction: None,
             button: button(key!("settings.dictation.model_retry"), download),
-            alert: Some(Severity::Error),
+            alert: Some(Tone::Error),
             shortens: true,
             detail: Some(why.detail.clone()),
         },
@@ -465,7 +465,7 @@ mod tests {
                 text: "Not downloaded · 574 MB".into(),
                 fraction: None,
                 button: button("Download", MODEL_DOWNLOAD),
-                alert: Some(Severity::Warning),
+                alert: Some(Tone::Warning),
                 shortens: false,
                 detail: None,
             }
@@ -500,7 +500,7 @@ mod tests {
                 text: "Download failed: the server answered with error 404".into(),
                 fraction: None,
                 button: button("Try again", MODEL_DOWNLOAD),
-                alert: Some(Severity::Error),
+                alert: Some(Tone::Error),
                 shortens: true,
                 detail: Some("HTTP status 404".into()),
             }
