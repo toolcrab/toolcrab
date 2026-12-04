@@ -43,6 +43,10 @@ impl Spring {
     }
 }
 
+/// A moment on the animation clock, in seconds. f64 keeps millisecond steps over months of
+/// uptime, where f32 is down to 31 ms after three days; only differences become f32.
+pub type Time = f64;
+
 /// How an `Animated` value moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Motion {
@@ -57,7 +61,7 @@ pub struct Animated {
     from: f32,
     velocity: f32,
     to: f32,
-    started: f32,
+    started: Time,
     motion: Motion,
 }
 
@@ -78,8 +82,8 @@ impl Animated {
     }
 
     /// Position and speed at time `now`.
-    pub fn sample(&self, now: f32) -> (f32, f32) {
-        let t = (now - self.started).max(0.0);
+    pub fn sample(&self, now: Time) -> (f32, f32) {
+        let t = (now - self.started).max(0.0) as f32;
         match self.motion {
             Motion::Spring(spring) => spring.sample(self.from, self.velocity, self.to, t),
             Motion::Fade => {
@@ -98,7 +102,7 @@ impl Animated {
 
     /// The value at `now`; exactly the target once settled, so a spring's residue never
     /// reads as "still a little out".
-    pub fn value(&self, now: f32) -> f32 {
+    pub fn value(&self, now: Time) -> f32 {
         let (position, speed) = self.sample(now);
         if self.at_rest(position, speed) {
             self.to
@@ -108,7 +112,7 @@ impl Animated {
     }
 
     /// True when the value is at its target and at rest.
-    pub fn settled(&self, now: f32) -> bool {
+    pub fn settled(&self, now: Time) -> bool {
         let (position, speed) = self.sample(now);
         self.at_rest(position, speed)
     }
@@ -118,7 +122,7 @@ impl Animated {
     }
 
     /// Moves towards `to` from where the value is now, keeping its speed (no jump).
-    pub fn retarget(&mut self, to: f32, motion: Motion, now: f32) {
+    pub fn retarget(&mut self, to: f32, motion: Motion, now: Time) {
         if to == self.to && motion == self.motion {
             return;
         }
@@ -236,19 +240,16 @@ mod tests {
 
     #[test]
     fn reduced_motion_fades_linearly_in_the_fade_time() {
+        let fade = Time::from(REDUCED_FADE);
         let mut value = Animated::at(0.0);
         value.retarget(1.0, Motion::Fade, 1.0);
         assert_eq!(value.value(1.0), 0.0);
-        assert!((value.value(1.0 + REDUCED_FADE / 2.0) - 0.5).abs() < 1e-5);
-        assert_eq!(value.value(1.0 + REDUCED_FADE), 1.0);
-        assert!(value.settled(1.0 + REDUCED_FADE));
-        assert!(!value.settled(1.0 + REDUCED_FADE * 0.9));
-        value.retarget(0.0, Motion::Fade, 1.0 + REDUCED_FADE);
-        assert_eq!(
-            value.value(1.0 + 2.0 * REDUCED_FADE),
-            0.0,
-            "and back the same way"
-        );
+        assert!((value.value(1.0 + fade / 2.0) - 0.5).abs() < 1e-5);
+        assert_eq!(value.value(1.0 + fade), 1.0);
+        assert!(value.settled(1.0 + fade));
+        assert!(!value.settled(1.0 + fade * 0.9));
+        value.retarget(0.0, Motion::Fade, 1.0 + fade);
+        assert_eq!(value.value(1.0 + 2.0 * fade), 0.0, "and back the same way");
     }
 
     #[test]
@@ -262,7 +263,7 @@ mod tests {
         assert!(!height.settled(1.0), "a new target is not settled at once");
         let mut last = 300.0;
         for frame in 1..=12 {
-            let value = height.value(1.0 + frame as f32 / 60.0);
+            let value = height.value(1.0 + Time::from(frame) / 60.0);
             assert!(value < last, "frame {frame}: keeps shrinking");
             assert!(
                 value > 200.0 && value < 300.0,
@@ -289,7 +290,7 @@ mod tests {
     fn a_settled_spring_reads_exactly_its_target_and_a_moving_one_does_not_snap() {
         let mut value = Animated::at(1.0);
         value.retarget(0.0, Motion::Spring(EXPAND), 0.0);
-        let frames: Vec<f32> = (0..=180).map(|frame| frame as f32 / 60.0).collect();
+        let frames: Vec<Time> = (0..=180).map(|frame| Time::from(frame) / 60.0).collect();
         let first_settled = frames
             .iter()
             .copied()
@@ -308,6 +309,27 @@ mod tests {
             .rfind(|now| *now < first_settled)
             .unwrap();
         assert!(value.value(last_moving) != 0.0, "just before, still moving");
+    }
+
+    #[test]
+    fn a_motion_after_weeks_of_uptime_moves_each_frame_as_one_at_the_start() {
+        let frames = |start: Time| {
+            let mut value = Animated::at(0.0);
+            value.retarget(1.0, Motion::Spring(EXPAND), start);
+            (0..=30)
+                .map(|frame| value.value(start + Time::from(frame) / 120.0))
+                .collect::<Vec<_>>()
+        };
+        let fresh = frames(0.0);
+        for days in [3.0, 30.0, 365.0] {
+            let late = frames(days * 86_400.0);
+            for (frame, (a, b)) in fresh.iter().zip(&late).enumerate() {
+                assert!(
+                    (a - b).abs() < 1e-4,
+                    "{days} days, frame {frame}: {a} vs {b}"
+                );
+            }
+        }
     }
 
     #[test]

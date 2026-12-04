@@ -4,6 +4,8 @@
 
 use std::cmp::Reverse;
 
+use crate::service::spring::Time;
+
 use toolcrab_core::notice::{Activity, Attention, Glyph, Label, Priority, Pulse, Tone};
 use toolcrab_ui::attention::{self as items, State};
 
@@ -146,7 +148,7 @@ pub fn mark_look(
 /// animation clock.
 #[derive(Debug, Default)]
 pub struct PulseClock {
-    started: Vec<(Source, Attention, f32)>,
+    started: Vec<(Source, Attention, Time)>,
 }
 
 impl PulseClock {
@@ -158,7 +160,7 @@ impl PulseClock {
         &mut self,
         raised: &[(Source, Attention)],
         drawn: &[(Source, Attention)],
-        now: f32,
+        now: Time,
     ) {
         self.started.retain_mut(|(source, attention, _)| {
             let still = raised
@@ -186,21 +188,21 @@ impl PulseClock {
     }
 
     /// Seconds since the pulse of `source` with `attention` began; `None` before it is drawn.
-    pub fn since(&self, source: Source, attention: Attention, now: f32) -> Option<f32> {
+    pub fn since(&self, source: Source, attention: Attention, now: Time) -> Option<f32> {
         self.started
             .iter()
             .find(|(s, a, _)| (*s, *a) == (source, attention))
-            .map(|(_, _, at)| (now - at).max(0.0))
+            .map(|(_, _, at)| (now - at).max(0.0) as f32)
     }
 
     /// When the earliest `Once` pulse still running ends; `None` when none runs.
-    pub fn next_once_end(&self, now: f32) -> Option<f32> {
+    pub fn next_once_end(&self, now: Time) -> Option<Time> {
         self.started
             .iter()
             .filter(|(_, attention, _)| drawn_pulse(*attention) == Pulse::Once)
-            .map(|(_, _, at)| at + ONCE_BREATHS * BREATH)
+            .map(|(_, _, at)| at + f64::from(ONCE_BREATHS * BREATH))
             .filter(|end| *end > now)
-            .reduce(f32::min)
+            .reduce(f64::min)
     }
 }
 
@@ -248,8 +250,8 @@ pub const MARK_SHOWN: f32 = ONCE_BREATHS * BREATH;
 
 /// Whether the closed island shows its mark at `now`, the last new item having come at `new`
 /// (both on the animation clock); never before a new item.
-pub fn mark_shown(new: Option<f32>, now: f32) -> bool {
-    new.is_some_and(|at| now - at < MARK_SHOWN)
+pub fn mark_shown(new: Option<Time>, now: Time) -> bool {
+    new.is_some_and(|at| now - at < f64::from(MARK_SHOWN))
 }
 
 #[cfg(test)]
@@ -547,13 +549,14 @@ mod tests {
         assert_eq!(clock.next_once_end(0.0), None);
         let raised = [(A, continuous), (N, once)];
         clock.sync(&raised, &raised, 1.0);
-        assert_eq!(clock.next_once_end(1.0), Some(1.0 + ONCE_END));
-        assert_eq!(clock.next_once_end(1.0 + ONCE_END), None, "over");
+        let end = 1.0 + Time::from(ONCE_END);
+        assert_eq!(clock.next_once_end(1.0), Some(end));
+        assert_eq!(clock.next_once_end(end), None, "over");
         let raised = [(A, error), (N, once)];
         clock.sync(&raised, &raised, 3.0);
         assert_eq!(
             clock.next_once_end(3.0),
-            Some(1.0 + ONCE_END),
+            Some(end),
             "an error counts as once"
         );
     }
@@ -682,28 +685,23 @@ mod tests {
 
     #[test]
     fn the_mark_shows_for_one_once_pulse_after_a_new_item() {
+        let shown = Time::from(MARK_SHOWN);
         assert!(!mark_shown(None, 0.0), "items but nothing new");
         assert!(!mark_shown(None, 100.0));
         assert!(mark_shown(Some(10.0), 10.0), "at once");
+        assert!(mark_shown(Some(10.0), 10.0 + shown / 2.0), "in the middle");
         assert!(
-            mark_shown(Some(10.0), 10.0 + MARK_SHOWN / 2.0),
-            "in the middle"
-        );
-        assert!(
-            mark_shown(Some(10.0), 10.0 + MARK_SHOWN - 0.01),
+            mark_shown(Some(10.0), 10.0 + shown - 0.01),
             "just before the end"
         );
-        assert!(!mark_shown(Some(10.0), 10.0 + MARK_SHOWN), "at the end");
+        assert!(!mark_shown(Some(10.0), 10.0 + shown), "at the end");
+        assert!(!mark_shown(Some(10.0), 10.0 + shown + 0.01), "after it");
+        let again = 10.0 + shown - 1.0;
         assert!(
-            !mark_shown(Some(10.0), 10.0 + MARK_SHOWN + 0.01),
-            "after it"
-        );
-        let again = 10.0 + MARK_SHOWN - 1.0;
-        assert!(
-            mark_shown(Some(again), 10.0 + MARK_SHOWN + 1.0),
+            mark_shown(Some(again), 10.0 + shown + 1.0),
             "a second new item while shown restarts the time"
         );
-        assert!(!mark_shown(Some(again), again + MARK_SHOWN));
+        assert!(!mark_shown(Some(again), again + shown));
         assert_eq!(MARK_SHOWN, 3.0 * 1.8);
         assert_eq!(mark(&model(&[]), &[]), None, "no items: nothing to show");
     }
