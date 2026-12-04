@@ -345,8 +345,12 @@ fn show(system: WindowAppearance, cx: &mut App) {
 }
 
 /// Keeps the theme in step with system light / dark changes while the setting is `System`.
-/// Every window calls this once and keeps the subscription.
-pub fn follow_system(window: &mut Window) -> Subscription {
+/// Every window calls this once when it opens and keeps the subscription.
+pub fn follow_system(window: &mut Window, cx: &mut App) -> Subscription {
+    // The system may have switched while no window was open to observe it.
+    if settings::get(cx).theme == ThemeMode::System {
+        show(window.appearance(), cx);
+    }
     window.observe_window_appearance(|window, cx| {
         if settings::get(cx).theme == ThemeMode::System {
             show(window.appearance(), cx);

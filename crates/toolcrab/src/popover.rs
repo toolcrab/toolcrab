@@ -423,7 +423,7 @@ impl Popover {
             _activation: activation,
             _presses: watch,
             _close_on_press: close_on_press,
-            _appearance: theme::follow_system(window),
+            _appearance: theme::follow_system(window, cx),
             _remember: remember,
             _attention: crate::attention::observe(cx),
             _features: cx.observe_global_in::<Features>(window, |popover, window, cx| {

@@ -375,7 +375,7 @@ pub struct MainWindow {
 impl MainWindow {
     fn new(nav: Nav, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
-            theme::follow_system(window),
+            theme::follow_system(window, cx),
             // The Accessibility state is read on every redraw; coming back from System Settings
             // activates this window, which redraws it. Coming back may also follow a restart of
             // Claude Desktop that the Agents page and tab ask for.

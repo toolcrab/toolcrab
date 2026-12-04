@@ -124,7 +124,7 @@ pub fn sync(cx: &mut App) {
                     // so its window keeps a `System` theme in step with macOS.
                     let opened = cx.windows().into_iter().find(|w| !before.contains(w));
                     if let Some(appearance) = opened.and_then(|w| {
-                        w.update(cx, |_, window, _| theme::follow_system(window))
+                        w.update(cx, |_, window, cx| theme::follow_system(window, cx))
                             .ok()
                     }) {
                         follow.push(appearance);

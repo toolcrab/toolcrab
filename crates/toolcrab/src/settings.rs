@@ -903,6 +903,42 @@ count = \"x\"
         }
 
         #[gpui::test]
+        fn a_window_that_opens_shows_the_system_look_it_opens_in(cx: &mut TestAppContext) {
+            let dir = TempDir::new("app-settings-system-theme");
+            fs::write(dir.join("config.toml"), "theme = \"system\"\n").unwrap();
+            start_in(&dir, cx);
+            let window = cx.add_empty_window();
+            let system = window.update(|window, _| window.appearance());
+            let (system_mode, other) = match system {
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
+                    (Mode::Dark, Mode::Light)
+                }
+                _ => (Mode::Light, Mode::Dark),
+            };
+            // The system switched while no window was open: the theme still shows the old look.
+            window.update(|_, cx| Theme::change(other, None, cx));
+            let _follow = window.update(crate::theme::follow_system);
+            assert_eq!(shown(window).0, system_mode);
+        }
+
+        #[gpui::test]
+        fn a_window_that_opens_keeps_a_chosen_look(cx: &mut TestAppContext) {
+            let dir = TempDir::new("app-settings-chosen-theme");
+            let window = cx.add_empty_window();
+            let system = window.update(|window, _| window.appearance());
+            let (config, chosen) = match system {
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => {
+                    ("theme = \"light\"\n", Mode::Light)
+                }
+                _ => ("theme = \"dark\"\n", Mode::Dark),
+            };
+            fs::write(dir.join("config.toml"), config).unwrap();
+            start_in(&dir, window);
+            let _follow = window.update(crate::theme::follow_system);
+            assert_eq!(shown(window).0, chosen);
+        }
+
+        #[gpui::test]
         fn a_saved_user_theme_shows_from_the_start_and_stays(cx: &mut TestAppContext) {
             let dir = TempDir::new("app-settings-user-theme");
             let config = "theme = \"dark\"\n[general]\ntheme_dark = \"Mine Dark\"\n";
