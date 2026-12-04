@@ -981,13 +981,15 @@ impl ClipboardCards {
         let look = content_look(privacy, hovered, likely, !self.masked(entry));
         let masked = look == ContentLook::Masked;
         let content = card_content(entry, !masked);
-        let ring = theme.ring;
         let warning = theme.warning;
-        let border = match (selected, likely) {
-            (true, _) => ring,
-            (false, true) => warning,
-            (false, false) => theme.border,
+        let color = |border| match border {
+            CardBorder::Selected => theme.ring,
+            CardBorder::Hovered => theme.muted_foreground,
+            CardBorder::Secret => warning,
+            CardBorder::Plain => theme.border,
         };
+        let border = color(card_border(selected, likely, false));
+        let hover_border = color(card_border(selected, likely, true));
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let fade_color = theme.secondary;
@@ -1253,7 +1255,7 @@ impl ClipboardCards {
             .bg(theme.secondary)
             .overflow_hidden()
             .cursor_pointer()
-            .hover(move |style| style.border_color(ring))
+            .hover(move |style| style.border_color(hover_border))
             .on_click(move |event, _, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&choose_model, &choose_dispatch, true, choice, cx);
@@ -1287,9 +1289,41 @@ impl ClipboardCards {
     }
 }
 
+/// What a card's outline shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardBorder {
+    /// The keyboard selection.
+    Selected,
+    /// Under the pointer: neutral, so it is never taken for the selection.
+    Hovered,
+    /// A likely secret.
+    Secret,
+    Plain,
+}
+
+fn card_border(selected: bool, likely_secret: bool, hovered: bool) -> CardBorder {
+    match (selected, hovered, likely_secret) {
+        (true, _, _) => CardBorder::Selected,
+        (false, true, _) => CardBorder::Hovered,
+        (false, false, true) => CardBorder::Secret,
+        (false, false, false) => CardBorder::Plain,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_card_under_the_pointer_is_outlined_unlike_the_selected_one() {
+        for likely in [false, true] {
+            assert_eq!(card_border(false, likely, true), CardBorder::Hovered);
+            assert_eq!(card_border(true, likely, true), CardBorder::Selected);
+            assert_eq!(card_border(true, likely, false), CardBorder::Selected);
+        }
+        assert_eq!(card_border(false, true, false), CardBorder::Secret);
+        assert_eq!(card_border(false, false, false), CardBorder::Plain);
+    }
 
     #[test]
     fn a_scroll_line_names_both_axes_and_the_unit() {
