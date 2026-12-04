@@ -207,6 +207,37 @@ pub fn retries(state: &HotkeysState) -> bool {
     matches!(state, HotkeysState::Failed(_) | HotkeysState::Unsupported)
 }
 
+/// A sign from the session bus that the portal's hotkeys may have stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortalSign {
+    /// The portal's bus name has a new owner, empty when the portal is gone.
+    OwnerChanged { new_owner: String },
+    /// The portal closed a session of the hotkeys' connection.
+    SessionClosed,
+    /// The connection's signals ended: it broke.
+    SignalsEnded,
+}
+
+/// Whether `sign` means the hotkeys bound on the current connection no longer work, so it is
+/// opened and bound anew. `current`: the sign came from the current connection, not one
+/// already replaced; `owner`: the portal that connection talks to; `session_open`: it holds a
+/// session. A restarted portal forgets every session, so any other owner counts.
+pub fn hotkeys_lost(
+    sign: &PortalSign,
+    current: bool,
+    owner: Option<&str>,
+    session_open: bool,
+) -> bool {
+    if !current {
+        return false;
+    }
+    match sign {
+        PortalSign::OwnerChanged { new_owner } => owner != Some(new_owner.as_str()),
+        PortalSign::SessionClosed => session_open,
+        PortalSign::SignalsEnded => true,
+    }
+}
+
 /// Where the user changes the keys the desktop assigned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotkeySetup {
@@ -247,6 +278,53 @@ pub fn hotkey_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restarted_or_vanished_portal_loses_the_hotkeys() {
+        let owner = Some(":1.40");
+        let to = |new_owner: &str| PortalSign::OwnerChanged {
+            new_owner: new_owner.to_owned(),
+        };
+        assert!(hotkeys_lost(&to(""), true, owner, true), "gone");
+        assert!(hotkeys_lost(&to(":1.77"), true, owner, true), "restarted");
+        assert!(
+            hotkeys_lost(&to(":1.77"), true, None, false),
+            "owner unknown"
+        );
+        assert!(
+            !hotkeys_lost(&to(":1.40"), true, owner, true),
+            "the same portal keeps its sessions"
+        );
+    }
+
+    #[test]
+    fn a_closed_session_loses_the_hotkeys_only_while_one_is_open() {
+        assert!(hotkeys_lost(&PortalSign::SessionClosed, true, None, true));
+        assert!(!hotkeys_lost(&PortalSign::SessionClosed, true, None, false));
+    }
+
+    #[test]
+    fn a_broken_connection_loses_the_hotkeys() {
+        assert!(hotkeys_lost(
+            &PortalSign::SignalsEnded,
+            true,
+            Some(":1.4"),
+            false
+        ));
+    }
+
+    #[test]
+    fn signs_of_a_replaced_connection_change_nothing() {
+        for sign in [
+            PortalSign::OwnerChanged {
+                new_owner: String::new(),
+            },
+            PortalSign::SessionClosed,
+            PortalSign::SignalsEnded,
+        ] {
+            assert!(!hotkeys_lost(&sign, false, Some(":1.4"), true), "{sign:?}");
+        }
+    }
 
     fn trigger(text: &str) -> String {
         preferred_trigger(&Hotkey::parse(text).unwrap().unwrap()).unwrap()
