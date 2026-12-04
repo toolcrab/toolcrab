@@ -42,7 +42,7 @@ pub(crate) fn send_strokes(strokes: &[KeyStroke], what: &str) -> anyhow::Result<
 }
 
 /// Whether `key` is down now (the state's top bit).
-fn is_down(key: u16) -> bool {
+pub(super) fn is_down(key: u16) -> bool {
     // SAFETY: reads one key's state; any virtual-key code is valid.
     let state = unsafe { GetAsyncKeyState(i32::from(key)) };
     state < 0

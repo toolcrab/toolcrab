@@ -5,7 +5,7 @@
 use anyhow::anyhow;
 
 use crate::hotkey::{Hotkey, Key, Modifiers};
-use crate::{KeySide, ModifierKey, TapInput};
+use crate::{KeySide, ModifierKey, TapInput, TapKey};
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -88,6 +88,27 @@ pub fn tap_input(key: u16, up: bool) -> Option<TapInput> {
     } else {
         TapInput::Down(modifier)
     })
+}
+
+/// The virtual keys any of which is down while `key` (as `tap_input` names it) is down; none
+/// for Fn.
+pub fn tap_key_codes((key, side): TapKey) -> &'static [u16] {
+    match (key, side) {
+        (ModifierKey::Shift, None) => &[VK_SHIFT],
+        (ModifierKey::Shift, Some(KeySide::Left)) => &[VK_LSHIFT],
+        (ModifierKey::Shift, Some(KeySide::Right)) => &[VK_RSHIFT],
+        (ModifierKey::Control, None) => &[VK_CONTROL],
+        (ModifierKey::Control, Some(KeySide::Left)) => &[VK_LCONTROL],
+        (ModifierKey::Control, Some(KeySide::Right)) => &[VK_RCONTROL],
+        (ModifierKey::Option, None) => &[VK_MENU],
+        (ModifierKey::Option, Some(KeySide::Left)) => &[VK_LMENU],
+        (ModifierKey::Option, Some(KeySide::Right)) => &[VK_RMENU],
+        (ModifierKey::Command, None) => &[VK_LWIN, VK_RWIN],
+        (ModifierKey::Command, Some(KeySide::Left)) => &[VK_LWIN],
+        (ModifierKey::Command, Some(KeySide::Right)) => &[VK_RWIN],
+        // Handled by the keyboard itself: Windows never reports it.
+        (ModifierKey::Fn, _) => &[],
+    }
 }
 
 /// `RegisterHotKey`'s modifier flags and virtual key for `hotkey`.
@@ -300,7 +321,13 @@ mod tests {
                 "{code:#x}"
             );
             assert_eq!(tap_input(code, true), Some(TapInput::Up(key)), "{code:#x}");
+            assert!(tap_key_codes(key).contains(&code), "{code:#x} reads back");
         }
+        assert_eq!(
+            tap_key_codes((ModifierKey::Command, None)),
+            [VK_LWIN, VK_RWIN],
+            "Windows has no unsided Win key"
+        );
         for code in [
             0x00, 0x0F, 0x13, 0x41, VK_SPACE, VK_F1, 0x5D, 0x9F, 0xA6, VK_MASK, 0xFF,
         ] {

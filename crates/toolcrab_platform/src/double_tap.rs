@@ -98,6 +98,17 @@ impl DoubleTap {
         }
     }
 
+    /// Forgets each held key `down` says is up, except `input`'s own key. A release the feed
+    /// never got (one on the secure desktop) would otherwise leave the key held, and no later
+    /// press would count as alone.
+    pub fn forget_released(&mut self, input: TapInput, down: impl Fn(TapKey) -> bool) {
+        let own = match input {
+            TapInput::Down(key) | TapInput::Up(key) => Some(self.seen(key)),
+            TapInput::Other => None,
+        };
+        self.held.retain(|&key| Some(key) == own || down(key));
+    }
+
     /// Takes the modifier keys `held` at `at` as the presses and releases since the last call
     /// (releases first, the watched key's press last: keys that went down together are not a
     /// tap); `true` when they complete a double tap.
@@ -155,6 +166,71 @@ mod tests {
             (Up((key, None)), 1000 + press),
             (Down((key, None)), 1000 + press + gap),
             (Up((key, None)), 1000 + press + gap + 50),
+        ]
+    }
+
+    #[test]
+    fn a_release_never_fed_is_forgotten_once_the_key_is_seen_up() {
+        let win = (Command, Some(KeySide::Left));
+        let lost_release = || {
+            let mut tap = DoubleTap::new(Control, None);
+            assert!(
+                !tap.feed(Down(win), ms(0)),
+                "Win down; its up goes to the lock screen"
+            );
+            tap
+        };
+        let mut stuck = lost_release();
+        assert!(
+            fires(&mut stuck, &double(Control, 80, 120)).is_empty(),
+            "without a re-sync no tap is alone"
+        );
+        let mut tap = lost_release();
+        let fed = double(Control, 80, 120);
+        let fired: Vec<u64> = fed
+            .iter()
+            .filter(|(input, at)| {
+                tap.forget_released(*input, |key| key.0 == Control);
+                tap.feed(*input, ms(*at))
+            })
+            .map(|(_, at)| *at)
+            .collect();
+        assert_eq!(fired, [1200], "Win seen up, Control is alone");
+    }
+
+    #[test]
+    fn a_held_key_still_down_or_being_fed_is_kept() {
+        let mut tap = DoubleTap::new(Control, None);
+        tap.feed(Down((Shift, None)), ms(0));
+        tap.forget_released(Other, |key| key.0 == Shift);
+        assert!(
+            fires(&mut tap, &double(Control, 80, 120)).is_empty(),
+            "Shift really held: Control is not alone"
+        );
+        let mut tap = DoubleTap::new(Control, None);
+        tap.feed(Down((Control, None)), ms(0));
+        tap.forget_released(Down((Control, Some(KeySide::Right))), |_| false);
+        assert!(
+            !tap.feed(Down((Control, None)), ms(100)),
+            "the key being fed stays held, so its repeat stays a repeat"
+        );
+        let mut tap = DoubleTap::new(Control, Some(KeySide::Left));
+        tap.feed(Down((Control, Some(KeySide::Right))), ms(0));
+        tap.forget_released(Down((Control, Some(KeySide::Left))), |_| false);
+        assert_eq!(
+            fires(&mut tap, &double_side(Control, KeySide::Left)),
+            [1200],
+            "the other side, seen up, is forgotten"
+        );
+    }
+
+    fn double_side(key: ModifierKey, side: KeySide) -> Vec<(TapInput, u64)> {
+        let key = (key, Some(side));
+        vec![
+            (Down(key), 1000),
+            (Up(key), 1080),
+            (Down(key), 1200),
+            (Up(key), 1250),
         ]
     }
 
