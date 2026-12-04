@@ -190,9 +190,11 @@ fn is_credential_key(key: &str) -> bool {
 }
 
 /// A template stand-in rather than a value: `<password>`, `{{token}}`, `{password}`, `${VAR}`,
-/// `${db.pass}`, `$VAR`, `%VAR%`, `%s`, `****`, `xxx`. Only a plain name counts inside brackets:
-/// `${VAR:-default}`, `<b>…</b>` and `{"k":"v"}` hold real values.
+/// `${db.pass}`, `${{secrets.X}}`, `$VAR`, `%VAR%`, `%s`, `****`, `xxx`. Only a plain name counts
+/// inside brackets: `${VAR:-default}`, `<b>…</b>` and `{"k":"v"}` hold real values. Closing
+/// brackets the value does not open belong to a mapping around it and are ignored.
 fn is_placeholder(value: &str) -> bool {
+    let value = drop_unopened_closers(value);
     let inner = |open: &str, close: &str| value.strip_prefix(open)?.strip_suffix(close);
     let plain_name = |name: &str, extra: &str| {
         name.chars().any(char::is_alphanumeric)
@@ -208,15 +210,31 @@ fn is_placeholder(value: &str) -> bool {
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
     };
     let bracket_name = |name: &str| plain_name(name, "-. ");
-    inner("<", ">").is_some_and(bracket_name)
+    value.is_empty()
+        || inner("<", ">").is_some_and(bracket_name)
         || inner("{{", "}}").is_some_and(bracket_name)
         || inner("{", "}").is_some_and(bracket_name)
+        || inner("${{", "}}").is_some_and(|name| plain_name(name, "."))
         || inner("${", "}").is_some_and(|name| plain_name(name, "."))
         || value.strip_prefix('$').is_some_and(env_name)
         || inner("%", "%").is_some_and(env_name)
         || value == "%s"
         || (!value.is_empty() && value.chars().all(|c| c == '*'))
         || (value.len() >= 3 && value.chars().all(|c| matches!(c, 'x' | 'X')))
+}
+
+/// `value` without the trailing `}` / `]` it does not open, and the quotes before them: the end
+/// of a one-line mapping such as `{"token": "{{token}}"}`.
+fn drop_unopened_closers(mut value: &str) -> &str {
+    loop {
+        let unopened = |open: char, close: char| {
+            value.ends_with(close) && value.matches(close).count() > value.matches(open).count()
+        };
+        if !(unopened('{', '}') || unopened('[', ']')) {
+            return value;
+        }
+        value = value[..value.len() - 1].trim_end_matches(['"', '\'']);
+    }
 }
 
 /// Credentials in the first `scheme://` link of `word`: `user:password@` or a token as the

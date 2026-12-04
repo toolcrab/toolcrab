@@ -939,6 +939,36 @@ fn a_plain_name_in_brackets_stays_a_placeholder() {
 }
 
 #[test]
+fn a_placeholder_inside_a_one_line_mapping_stays_a_placeholder() {
+    assert_no(&[
+        r#"{"api_key": "${API_KEY}"}"#,
+        r#"{"token": "{{token}}"}"#,
+        "env: {DB_PASSWORD: ${DB_PASSWORD}}",
+        "[password: ${DB_PASS}]",
+        "password: ${{secrets.DB_PASSWORD}}",
+        "token: ${{github.token}}",
+        // Only stray closers, or one more than the value opens.
+        "password=}",
+        "password=\"}",
+        "password={{a}}}",
+        "password={name}",
+    ]);
+    for input in [
+        r#"{"api_key": "sk-live-9f8a7b6c5d4e3f2a1b0c"}"#,
+        r#"{"password": "hunter2secret"}"#,
+        "password=${VAR:default}",
+        "password=<b>x</b>",
+        // A colon inside `${…}` is a default or a scheme, so it is no plain name; accepted.
+        "password=${env:DB_PASSWORD}",
+        "password={}",
+        "password=${}}",
+        "password=abc}",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+}
+
+#[test]
 fn a_bare_variable_needs_a_letter() {
     for input in [
         "password=$_",
