@@ -11,6 +11,10 @@ use toolcrab_platform::{
     RichText,
 };
 
+/// How long a test waits for something it expects before it fails: reached only by a hang,
+/// never by a slow or loaded machine.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+
 /// A pasteboard the test controls. Clones share the same state: (change count, content), and
 /// the log of reads and writes.
 #[derive(Clone)]
@@ -95,9 +99,9 @@ impl FakePasteboard {
         self.0.lock().unwrap().0 = count;
     }
 
-    /// Waits (2 s at most) until the current copy has been read; false when it was not.
+    /// Waits (`PATIENCE` at most) until the current copy has been read; false when it was not.
     pub(crate) fn wait_read(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let count = self.0.lock().unwrap().0;
             if self.1.lock().unwrap().read_at == Some(count) {
@@ -110,13 +114,13 @@ impl FakePasteboard {
         }
     }
 
-    /// Waits (30 s at most) until the watcher finished a whole poll begun after this call, so
-    /// it dealt with what the pasteboard holds now; false when it did not.
+    /// Waits (`PATIENCE` at most) until the watcher finished a whole poll begun after this
+    /// call, so it dealt with what the pasteboard holds now; false when it did not.
     pub(crate) fn wait_poll(&self) -> bool {
         let asked = || self.1.lock().unwrap().fronts_asked;
         // The first ask may precede the watcher's first poll; a poll is over once the next began.
         let enough = asked() + 3;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + PATIENCE;
         while asked() < enough {
             if Instant::now() > deadline {
                 return false;
@@ -143,9 +147,9 @@ impl FakePasteboard {
         );
     }
 
-    /// Waits (2 s at most) until every scripted step was taken and its copy read.
+    /// Waits (`PATIENCE` at most) until every scripted step was taken and its copy read.
     pub(crate) fn wait_polls(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while !self.1.lock().unwrap().steps.is_empty() {
             if Instant::now() > deadline {
                 return false;

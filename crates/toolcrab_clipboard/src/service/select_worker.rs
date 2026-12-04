@@ -884,7 +884,7 @@ mod tests {
         SecretSettings, english,
     };
     use crate::test_dir;
-    use crate::test_support::{FakePasteboard, excluded, text_from};
+    use crate::test_support::{FakePasteboard, PATIENCE, excluded, text_from};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
     use toolcrab_core::notice::{Glance, Notice, Notifier};
@@ -1211,9 +1211,9 @@ mod tests {
         }
     }
 
-    /// Waits for `done`; the deadline is reached only by a hang, never by a slow machine.
+    /// Waits (`PATIENCE` at most) for `done`.
     fn wait(done: impl Fn() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + PATIENCE;
         while !done() {
             if Instant::now() > deadline {
                 return false;
