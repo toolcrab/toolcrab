@@ -107,6 +107,13 @@ pub fn pointer_events(
     events
 }
 
+/// The poll the first one after a full-screen cover is compared with, `last` being the one before
+/// it: a held button's, so a release during the cover still comes as one `Up` and a button held
+/// through it brings no second `Down`; otherwise none, so the pointer is reported where it is.
+pub fn kept_through_cover(last: Option<Sample>) -> Option<Sample> {
+    last.filter(|sample| sample.pressed)
+}
+
 /// How long to wait before the next poll: fast while the pointer moved within `REST` or a button
 /// is held, slow while it rests.
 pub fn poll_interval(still_for: Duration, pressed: bool) -> Duration {
@@ -385,6 +392,116 @@ mod tests {
             pointer_events(Some(held), held, true).is_empty(),
             "a held button is no new click"
         );
+    }
+
+    /// The events of polls `before` a cover, of the polls while covered (none reported), then of
+    /// `after` it.
+    fn across_a_cover(
+        before: &[Sample],
+        covered_polls: usize,
+        after: &[Sample],
+    ) -> Vec<PointerEvent> {
+        let mut events = Vec::new();
+        let mut last = None;
+        for &now in before {
+            events.extend(pointer_events(last, now, false));
+            last = Some(now);
+        }
+        for _ in 0..covered_polls {
+            last = kept_through_cover(last);
+        }
+        for &now in after {
+            events.extend(pointer_events(last, now, false));
+            last = Some(now);
+        }
+        events
+    }
+
+    fn count(events: &[PointerEvent], wanted: fn(&PointerEvent) -> bool) -> usize {
+        events.iter().filter(|event| wanted(event)).count()
+    }
+
+    #[test]
+    fn a_release_while_covered_comes_as_one_release_after_the_cover() {
+        for covered_polls in [1, 5] {
+            let events = across_a_cover(
+                &[sample(320.0, 20.0, false), sample(320.0, 20.0, true)],
+                covered_polls,
+                &[sample(200.0, 20.0, false), sample(200.0, 20.0, false)],
+            );
+            assert_eq!(
+                events,
+                vec![
+                    PointerEvent::Moved(320.0, 20.0),
+                    PointerEvent::Down(320.0, 20.0),
+                    PointerEvent::Moved(200.0, 20.0),
+                    PointerEvent::Up(200.0, 20.0),
+                ],
+                "{covered_polls} polls covered"
+            );
+        }
+        // Released where it was pressed: the release alone.
+        let still = sample(5.0, 5.0, true);
+        assert_eq!(
+            across_a_cover(
+                &[still],
+                1,
+                &[Sample {
+                    pressed: false,
+                    ..still
+                }]
+            ),
+            vec![
+                PointerEvent::Moved(5.0, 5.0),
+                PointerEvent::Down(5.0, 5.0),
+                PointerEvent::Up(5.0, 5.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_button_held_through_a_cover_is_pressed_once_and_released_once() {
+        let events = across_a_cover(
+            &[sample(1.0, 1.0, false), sample(1.0, 1.0, true)],
+            3,
+            &[
+                sample(1.0, 1.0, true),
+                sample(9.0, 9.0, true),
+                sample(9.0, 9.0, false),
+                sample(9.0, 9.0, false),
+            ],
+        );
+        assert_eq!(
+            count(&events, |e| matches!(e, PointerEvent::Down(..))),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            count(&events, |e| matches!(e, PointerEvent::Up(..))),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(events.last(), Some(&PointerEvent::Up(9.0, 9.0)));
+    }
+
+    #[test]
+    fn a_cover_without_a_button_held_reports_only_where_the_pointer_is() {
+        let events = across_a_cover(&[sample(1.0, 1.0, false)], 2, &[sample(4.0, 4.0, false)]);
+        assert_eq!(
+            events,
+            vec![PointerEvent::Moved(1.0, 1.0), PointerEvent::Moved(4.0, 4.0)]
+        );
+        // A press begun while covered lands where the pointer is, not where it was before.
+        let events = across_a_cover(&[sample(1.0, 1.0, false)], 2, &[sample(4.0, 4.0, true)]);
+        assert_eq!(
+            events,
+            vec![
+                PointerEvent::Moved(1.0, 1.0),
+                PointerEvent::Moved(4.0, 4.0),
+                PointerEvent::Down(4.0, 4.0)
+            ]
+        );
+        assert_eq!(kept_through_cover(None), None);
     }
 
     #[test]
