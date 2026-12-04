@@ -411,6 +411,16 @@ pub struct ThumbnailKey {
     pub modified: Option<u64>,
 }
 
+/// The preview key of the file at `path`; `None` when it is gone. Reads the file system, so it
+/// runs off the main thread.
+pub fn file_key(path: std::path::PathBuf) -> Option<ThumbnailKey> {
+    let modified = std::fs::metadata(&path).ok()?.modified().ok();
+    let modified = modified
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|age| age.as_secs());
+    Some(ThumbnailKey { path, modified })
+}
+
 /// Where a file card's preview stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilePreview {
@@ -525,6 +535,22 @@ pub fn placeholder_bars(kind: &EntryKind, lines: usize) -> Vec<f32> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_file_key_holds_the_modification_time_and_a_gone_file_has_none() {
+        let dir = std::env::temp_dir().join(format!("toolcrab-file-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let key = file_key(file.clone()).expect("the file is there");
+        assert_eq!(key.path, file);
+        assert!(key.modified.is_some_and(|secs| secs > 0));
+        // A folder is a file entry too.
+        assert_eq!(file_key(dir.clone()).map(|key| key.path), Some(dir.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(file_key(file), None);
+        assert_eq!(file_key(PathBuf::new()), None);
+    }
 
     #[test]
     fn placeholder_bars_depend_on_the_kind_and_the_room_never_on_the_content() {

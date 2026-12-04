@@ -23,10 +23,10 @@ use super::cards_logic::card_lines_styled;
 use super::cards_logic::{
     CardContent, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
     THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, can_page, card_content,
-    card_picture_box, card_picture_size, card_under, click_hint, edge_fades, file_preview,
-    island_height, max_scroll, notch_step, open_target, open_tooltip, page_size, pinned_first,
-    pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show, step_target,
-    target_missing, thumbnail_file,
+    card_picture_box, card_picture_size, card_under, click_hint, edge_fades, file_key,
+    file_preview, island_height, max_scroll, notch_step, open_target, open_tooltip, page_size,
+    pinned_first, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
+    step_target, target_missing, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
@@ -136,6 +136,8 @@ pub struct ClipboardCards {
     thumbnails: HashMap<ThumbnailKey, Thumbnail>,
     /// The preview key of each file entry seen (`None`: its first file is gone).
     keys: HashMap<String, Option<ThumbnailKey>>,
+    /// File entries whose key is being read.
+    reading_keys: BTreeSet<String>,
     /// Formatting spans of this opening, by HTML file name (`None` while it is read).
     formatting: HashMap<String, Option<Arc<Vec<Span>>>>,
     /// Likely passwords whose text this opening shows (in memory only).
@@ -198,6 +200,7 @@ impl ClipboardCards {
             thumbnails: HashMap::new(),
             formatting: HashMap::new(),
             keys: HashMap::new(),
+            reading_keys: BTreeSet::new(),
             revealed: BTreeSet::new(),
             clear,
             _preview_task: None,
@@ -251,16 +254,29 @@ impl ClipboardCards {
             let Some((path, _)) = thumbnail_file(entry) else {
                 continue;
             };
-            let key = self.keys.entry(entry.id.clone()).or_insert_with(|| {
-                // Read once per entry and opening, not per frame.
-                let modified = std::fs::metadata(&path).ok()?.modified().ok();
-                let modified = modified
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|age| age.as_secs());
-                Some(ThumbnailKey { path, modified })
-            });
-            let Some(key) = key.clone() else {
-                continue;
+            let key = match self.keys.get(&entry.id) {
+                Some(Some(key)) => key.clone(),
+                Some(None) => continue,
+                None => {
+                    // A hung network mount must not freeze the app: the file is looked at off
+                    // the main thread, once per entry and opening.
+                    if self.reading_keys.insert(entry.id.clone()) {
+                        let id = entry.id.clone();
+                        cx.spawn(async move |this, cx| {
+                            let key = cx
+                                .background_executor()
+                                .spawn(async move { file_key(path) })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.reading_keys.remove(&id);
+                                this.keys.insert(id, key);
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    continue;
+                }
             };
             if self.thumbnails.contains_key(&key) || self.thumbnails.len() >= THUMBNAIL_CAP {
                 continue;
