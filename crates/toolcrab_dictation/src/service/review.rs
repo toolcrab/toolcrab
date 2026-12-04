@@ -382,9 +382,14 @@ impl Controller {
         };
         match pending.phase {
             Phase::Answer { enter } => {
-                self.answer = None;
-                let none = anyhow::anyhow!("the system did not say whether the keys were sent");
-                self.keys_answered(pending, enter, Err(none), now);
+                // The answer may have come before its wake-up was handled.
+                let result = match self.answer.take().map(|a| a.try_recv()) {
+                    Some(Ok(result)) => result,
+                    _ => Err(anyhow::anyhow!(
+                        "the system did not say whether the keys were sent"
+                    )),
+                };
+                self.keys_answered(pending, enter, result, now);
             }
             Phase::Activating { since } => {
                 if pending

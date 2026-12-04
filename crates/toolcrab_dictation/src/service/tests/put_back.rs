@@ -719,6 +719,32 @@ fn a_paste_answered_later_is_pasted_and_sent_only_from_its_answer_on() {
 }
 
 #[test]
+fn an_answer_that_came_just_as_its_time_ran_out_still_counts() {
+    let (rig, h) = started(
+        "answer-at-limit",
+        with(AfterStop::PasteAndSend),
+        text("Mine."),
+    );
+    *lock(&rig.outlet.answer_later) = true;
+    let id = delivered(&rig, &h, 1);
+    h.tick(&rig, PASTE_DELAY_MS);
+    h.tick(&rig, KEYS_ANSWER_MS - 1);
+    *lock(&rig.outlet.answer_on_look) = Some(Ok(()));
+    h.tick(&rig, 1);
+    assert!(rig.glances.notices().is_empty(), "pasted, not failed");
+    h.tick(&rig, SEND_DELAY_MS);
+    answer(&rig, &h, Out::Enter, Ok(()));
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1.".into()), Out::Paste, Out::Enter]
+    );
+    assert!(prompt(&h, &id));
+    h.tick(&rig, RESTORE_AFTER_SEND_MS);
+    assert_eq!(put_backs(&rig), 1);
+    h.handle.shutdown();
+}
+
+#[test]
 fn a_paste_dropped_or_unanswered_is_not_a_prompt_sends_no_enter_and_stays_copied() {
     for case in ["dropped", "unanswered"] {
         let name = format!("answer-{case}");

@@ -188,12 +188,11 @@ fn serve(app_id: &str, queued: &mpsc::Receiver<Job>, on_change: &dyn Fn()) {
     while let Ok(mut job) = queued.recv() {
         let grant = matches!(job, Job::Grant);
         let before = granted().load(Ordering::Relaxed);
-        let (after, keys) = zbus::block_on(run(app_id, &mut portal, store.as_mut(), &job));
-        if let Job::Keys { done, .. } = &mut job
-            && let Some(done) = done.take()
-        {
-            done(keys);
-        }
+        let done = match &mut job {
+            Job::Keys { done, .. } => done.take(),
+            Job::Grant => None,
+        };
+        let after = zbus::block_on(run(app_id, &mut portal, store.as_mut(), &job, done));
         granted().store(after, Ordering::Relaxed);
         if grant {
             GRANTING.store(false, Ordering::Relaxed);
@@ -205,17 +204,19 @@ fn serve(app_id: &str, queued: &mpsc::Receiver<Job>, on_change: &dyn Fn()) {
 }
 
 /// Runs `job` on `portal` (connected first when `None`, dropped after a failure so the next job
-/// connects again). Whether a token is held afterwards, and whether the keys of a `Keys` job
-/// went out.
+/// connects again), telling `done` whether the keys of a `Keys` job went out. Whether a token is
+/// held afterwards.
 async fn run(
     app_id: &str,
     portal: &mut Option<RemoteDesktop>,
     store: Option<&mut TokenStore>,
     job: &Job,
-) -> (bool, anyhow::Result<()>) {
+    done: Option<KeysDone>,
+) -> bool {
     let Some(store) = store else {
         log::error!("cannot paste: no folder for the app's state");
-        return (false, Err(anyhow::anyhow!("no folder for the app's state")));
+        tell(done, Err(anyhow::anyhow!("no folder for the app's state")));
+        return false;
     };
     let token = match job {
         Job::Grant => None,
@@ -224,7 +225,8 @@ async fn run(
             // Without a token the portal would ask; a paste never shows its dialog.
             None => {
                 let why = "sending keys is not allowed at the portal yet";
-                return (false, Err(anyhow::anyhow!(why)));
+                tell(done, Err(anyhow::anyhow!(why)));
+                return false;
             }
         },
     };
@@ -234,14 +236,23 @@ async fn run(
             Err(error) => log::error!("cannot reach the RemoteDesktop portal: {error:#}"),
         }
     }
-    let (outcome, keys) = match portal.as_ref() {
-        Some(proxy) => session(proxy, token.as_deref(), job).await,
-        None => (Outcome::Unreached, unsent(&Outcome::Unreached)),
+    let outcome = match portal.as_ref() {
+        Some(proxy) => session(proxy, token.as_deref(), job, done).await,
+        None => {
+            tell(done, unsent(&Outcome::Unreached));
+            Outcome::Unreached
+        }
     };
     if outcome == Outcome::Unreached {
         *portal = None;
     }
-    (store.apply(rules::token_change(outcome)), keys)
+    store.apply(rules::token_change(outcome))
+}
+
+fn tell(done: Option<KeysDone>, keys: anyhow::Result<()>) {
+    if let Some(done) = done {
+        done(keys);
+    }
 }
 
 /// The keys of a session that ended as `outcome` did not go out: why.
@@ -274,22 +285,25 @@ async fn connect(app_id: &str) -> anyhow::Result<RemoteDesktop> {
 }
 
 /// One session: created, its keyboard selected (restored with `token`), started; for a paste
-/// that started quickly the keys are sent; then closed, on every path. Its outcome and whether
-/// the keys went out.
+/// that started quickly the keys are sent; then closed, on every path. `done` is told whether
+/// the keys went out before the close, which may take long. Its outcome.
 async fn session(
     proxy: &RemoteDesktop,
     token: Option<&str>,
     job: &Job,
-) -> (Outcome, anyhow::Result<()>) {
+    done: Option<KeysDone>,
+) -> Outcome {
     let started = Instant::now();
     let session = match proxy.create_session(Default::default()).await {
         Ok(session) => session,
         Err(error) => {
             log::error!("cannot open a RemoteDesktop session: {error}");
-            return (Outcome::Unreached, unsent(&Outcome::Unreached));
+            tell(done, unsent(&Outcome::Unreached));
+            return Outcome::Unreached;
         }
     };
     let (outcome, keys) = in_session(proxy, &session, token, job).await;
+    tell(done, keys);
     if let Err(error) = session.close().await {
         log::warn!("cannot close the RemoteDesktop session: {error}");
     }
@@ -313,7 +327,7 @@ async fn session(
             started.elapsed().as_millis()
         );
     }
-    (outcome, keys)
+    outcome
 }
 
 async fn in_session(

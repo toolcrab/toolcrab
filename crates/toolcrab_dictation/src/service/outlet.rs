@@ -382,6 +382,9 @@ mod fake {
         pub calls: Arc<Mutex<Vec<Call>>>,
         /// The keys are answered later, by `answer`, while set (the Linux portal); else at once.
         pub answer_later: Arc<Mutex<bool>>,
+        /// Given as `answer` the next time the front app is asked for, while set: the answer
+        /// comes just as the controller looks at a step that is due.
+        pub answer_on_look: Arc<Mutex<Option<Result<()>>>>,
         /// The answers still to give, oldest first.
         answers: Arc<Mutex<Vec<KeysDone>>>,
     }
@@ -422,6 +425,9 @@ mod fake {
 
     impl Outlet for FakeOutlet {
         fn frontmost(&self) -> Option<AppId> {
+            if let Some(result) = self.answer_on_look.lock().unwrap().take() {
+                self.answer(result);
+            }
             self.frontmost.lock().unwrap().clone()
         }
 
