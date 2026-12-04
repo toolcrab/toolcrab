@@ -392,6 +392,24 @@ pub enum PasteboardRead {
     },
 }
 
+/// The error of a `Pasteboard` call that found the clipboard held by another app: worth trying
+/// again shortly, unlike other failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteboardBusy;
+
+impl std::fmt::Display for PasteboardBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another app holds the clipboard")
+    }
+}
+
+impl std::error::Error for PasteboardBusy {}
+
+/// Whether `error` is, or was caused by, `PasteboardBusy`.
+pub fn is_pasteboard_busy(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<PasteboardBusy>())
+}
+
 /// The system clipboard. Safe to use from a background thread.
 pub trait Pasteboard: Send {
     /// A number that changes whenever the pasteboard content changes. It can also go down
