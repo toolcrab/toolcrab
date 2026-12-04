@@ -41,9 +41,15 @@ pub fn shows_clipboard(section: Option<&str>) -> bool {
     })
 }
 
-/// The capture flag last given to one window; the platform is called only on a change.
+/// The capture flag one window has; the platform is called only on a change, and again on the
+/// next draw after a call that failed.
 #[derive(Debug, Default)]
-pub struct Flag(Option<bool>);
+pub struct Flag {
+    /// The value the platform took.
+    applied: Option<bool>,
+    /// The value whose call failed last, so a failure that repeats is logged once.
+    failed: Option<bool>,
+}
 
 impl Flag {
     /// Hides `window` from capture when `mode` says so for `clipboard_visible`. Main thread
@@ -53,19 +59,29 @@ impl Flag {
         if !toolcrab_platform::capabilities().capture_hiding.usable() {
             return;
         }
-        let hidden = mode.hides(clipboard_visible);
-        if self.changes_to(hidden)
-            && let Err(error) = toolcrab_platform::set_window_capture_hidden(window, hidden)
-        {
-            log::warn!("capture hiding: {error:#}");
-        }
+        self.sync(mode.hides(clipboard_visible), |hidden| {
+            toolcrab_platform::set_window_capture_hidden(window, hidden)
+        });
     }
 
-    /// Records `hidden`; true when it differs from the last value (or there was none).
-    fn changes_to(&mut self, hidden: bool) -> bool {
-        let changed = self.0 != Some(hidden);
-        self.0 = Some(hidden);
-        changed
+    /// Gives `hidden` to `set` unless the platform already took it; it counts as taken only
+    /// when `set` returned Ok.
+    fn sync(&mut self, hidden: bool, set: impl FnOnce(bool) -> anyhow::Result<()>) {
+        if self.applied == Some(hidden) {
+            return;
+        }
+        match set(hidden) {
+            Ok(()) => {
+                self.applied = Some(hidden);
+                self.failed = None;
+            }
+            Err(error) => {
+                if self.failed != Some(hidden) {
+                    log::warn!("capture hiding: {error:#}");
+                }
+                self.failed = Some(hidden);
+            }
+        }
     }
 }
 
@@ -150,15 +166,52 @@ mod tests {
         }
     }
 
+    /// Syncs `hidden` with a platform call that returns `result`; the values the call got.
+    fn sync(flag: &mut Flag, hidden: bool, result: anyhow::Result<()>) -> Vec<bool> {
+        let mut calls = Vec::new();
+        flag.sync(hidden, |value| {
+            calls.push(value);
+            result
+        });
+        calls
+    }
+
     #[test]
-    fn the_flag_reports_only_changes() {
+    fn the_flag_calls_the_platform_only_on_changes() {
         let mut flag = Flag::default();
-        assert!(flag.changes_to(false), "the first value is always given");
-        assert!(!flag.changes_to(false));
-        assert!(flag.changes_to(true));
-        assert!(!flag.changes_to(true));
-        assert!(flag.changes_to(false));
+        assert_eq!(
+            sync(&mut flag, false, Ok(())),
+            [false],
+            "the first value is given"
+        );
+        assert_eq!(sync(&mut flag, false, Ok(())), [] as [bool; 0]);
+        assert_eq!(sync(&mut flag, true, Ok(())), [true]);
+        assert_eq!(sync(&mut flag, true, Ok(())), [] as [bool; 0]);
+        assert_eq!(sync(&mut flag, false, Ok(())), [false]);
         let mut hidden_first = Flag::default();
-        assert!(hidden_first.changes_to(true));
+        assert_eq!(sync(&mut hidden_first, true, Ok(())), [true]);
+    }
+
+    #[test]
+    fn a_failed_call_is_tried_again_until_it_works() {
+        let mut flag = Flag::default();
+        assert_eq!(sync(&mut flag, true, Err(anyhow::anyhow!("no"))), [true]);
+        assert_eq!(sync(&mut flag, true, Err(anyhow::anyhow!("no"))), [true]);
+        assert_eq!(flag.failed, Some(true), "a repeated failure is logged once");
+        assert_eq!(sync(&mut flag, true, Ok(())), [true]);
+        assert_eq!(sync(&mut flag, true, Ok(())), [] as [bool; 0]);
+        assert_eq!(flag.failed, None);
+    }
+
+    #[test]
+    fn a_failed_change_keeps_the_value_the_platform_has() {
+        let mut flag = Flag::default();
+        sync(&mut flag, false, Ok(()));
+        assert_eq!(sync(&mut flag, true, Err(anyhow::anyhow!("no"))), [true]);
+        assert_eq!(flag.applied, Some(false));
+        // Back to what the window already has: nothing to call.
+        assert_eq!(sync(&mut flag, false, Ok(())), [] as [bool; 0]);
+        assert_eq!(sync(&mut flag, true, Ok(())), [true]);
+        assert_eq!(flag.applied, Some(true));
     }
 }

@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use toolcrab_core::lease::{Lease, SamplerThread};
+use toolcrab_core::lease::{Lease, SamplerThread, Warmup, stale};
 use toolcrab_platform::{CpuTicks, SystemSample};
 
 use history::{Histories, Metric};
@@ -67,6 +67,8 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct State {
     snapshot: Option<Snapshot>,
+    /// When `snapshot` was stored.
+    taken: Option<Instant>,
     histories: Histories,
 }
 
@@ -75,6 +77,7 @@ pub struct Shared {
     state: Mutex<State>,
     lease: Arc<Lease>,
     source: Box<dyn Source>,
+    warmup: Warmup,
     models: AtomicBool,
     /// The card order and the full-width cards (`[monitor] cards`, `wide`).
     layout: Mutex<(Vec<CardId>, Vec<CardId>)>,
@@ -93,6 +96,7 @@ impl Shared {
             state: Mutex::default(),
             lease: Arc::new(Lease::new(LEASE)),
             source,
+            warmup: Warmup::default(),
             models: AtomicBool::new(true),
             layout: Mutex::new((CardId::ALL.to_vec(), CardId::DEFAULT_WIDE.to_vec())),
             on_change: Mutex::new(None),
@@ -138,6 +142,31 @@ impl Shared {
         lock(&self.state).snapshot.clone()
     }
 
+    /// Whether a command can answer with the stored snapshot instead of sampling: the sampler
+    /// runs, or the snapshot is fresh (`lease::FRESH`).
+    pub fn is_ready(&self) -> bool {
+        let sampling = self.is_sampling();
+        let state = lock(&self.state);
+        state.snapshot.is_some() && (sampling || !stale(state.taken, Instant::now()))
+    }
+
+    /// The snapshot a command answers with without sampling (`is_ready`).
+    pub fn ready(&self) -> Option<Snapshot> {
+        self.is_ready().then(|| self.snapshot()).flatten()
+    }
+
+    /// For a worker before a command: samples unless a snapshot is ready, one warm-up at a time.
+    pub fn warm(&self) {
+        self.warmup.run(
+            || !self.is_ready(),
+            || {
+                if let Err(error) = self.sample_now() {
+                    log::warn!("cannot read the system load: {error:#}");
+                }
+            },
+        );
+    }
+
     /// The newest `count` values of `metric`, oldest first.
     pub fn history(&self, metric: Metric, count: usize) -> Vec<f64> {
         lock(&self.state).histories.ring(metric).latest(count)
@@ -181,6 +210,7 @@ impl Shared {
             let memory = snapshot.memory_percent();
             state.histories.ring_mut(Metric::Memory).push(memory);
             state.snapshot = Some(snapshot);
+            state.taken = Some(Instant::now());
         }
         self.notify();
     }
@@ -243,6 +273,7 @@ impl Drop for Sampler {
         {
             let mut state = lock(&self.shared.state);
             state.snapshot = None;
+            state.taken = None;
             state.histories.clear();
         }
         self.shared.lease.end();
@@ -262,10 +293,28 @@ pub(crate) mod tests {
     pub(crate) struct FakeSource {
         pub reads: AtomicUsize,
         pub model_reads: AtomicUsize,
+        /// The thread of each system reading.
+        pub threads: Mutex<Vec<thread::ThreadId>>,
+    }
+
+    impl FakeSource {
+        pub(crate) fn reads_on(&self, thread: thread::ThreadId) -> usize {
+            lock(&self.threads)
+                .iter()
+                .filter(|&&on| on == thread)
+                .count()
+        }
+    }
+
+    /// Makes the stored snapshot `by` older.
+    pub(crate) fn age(shared: &Shared, by: Duration) {
+        let mut state = lock(&shared.state);
+        state.taken = state.taken.and_then(|taken| taken.checked_sub(by));
     }
 
     impl Source for Arc<FakeSource> {
         fn system(&self) -> Result<SystemSample> {
+            lock(&self.threads).push(thread::current().id());
             let reads = self.reads.fetch_add(1, Ordering::SeqCst) as u64 + 1;
             Ok(SystemSample {
                 cpu: CpuTicks {

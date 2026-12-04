@@ -1404,6 +1404,8 @@ impl Drop for AudioService {
         lock(&self.shared.device_errors).clear();
         lock(&self.shared.volumes).clear();
         lock(&self.shared.mute_sent).clear();
+        lock(&self.shared.devices).clear();
+        *lock(&self.shared.default_output) = None;
         lock(&self.shared.inputs).clear();
         *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
@@ -1435,7 +1437,7 @@ struct Controller {
     output: Option<String>,
     /// The default output device whose balance was read last (`Some(None)`: no device).
     balance_read_for: Option<Option<String>>,
-    /// The system output of the last snapshot, for the volume notice.
+    /// The last known system output (`system::known_after`), for the volume notice.
     system: Option<SystemOutput>,
     /// The device volumes of the last snapshot, shown again when a change of them fails.
     device_volumes: BTreeMap<AudioSide, f32>,
@@ -1518,9 +1520,13 @@ impl Controller {
                         volume: snapshot.output_volume,
                     };
                     if let Some(notice) = volume_notice(self.system.as_ref(), &system) {
+                        log::info!(
+                            "{}",
+                            system::volume_notice_line(self.system.as_ref(), &system)
+                        );
                         lock(&self.shared.notifier).notice(notice);
                     }
-                    self.system = Some(system);
+                    self.system = Some(system::known_after(self.system.as_ref(), &system));
                     let devices_changed = *lock(&self.shared.devices) != snapshot.outputs;
                     if devices_changed {
                         // A device came or went: failed routes may work now.

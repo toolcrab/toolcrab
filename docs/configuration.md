@@ -104,7 +104,8 @@ quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
 [island]
 hotkey = "ctrl+opt+cmd+i"      # none by default
 sections = ["audio", "clipboard"]   # the island's tabs in this order, not [general]
-                                    # tab_order; absent: dictation, clipboard and audio
+                                    # tab_order; absent: dictation, agent_hub, clipboard
+                                    # and audio
                                     # (those that run; none of them: the first tab)
 quick = ["audio.output_mute", "monitor.gpu"]
 widgets = ["cpu", "memory", "media", "timer"]
@@ -113,6 +114,11 @@ activities_in = "tray"         # where a running timer and keep awake show: "tra
                                # menu bar icon) or "island" (beside the notch)
 tray_attention = false         # true: an info, warning or error sign beside the tray icon
                                # while something needs attention
+
+[agent_hub]
+claude_usage = true            # Claude Code's usage limits and sessions in the Agents tab,
+                               # through a status line and hooks in Claude Code's settings
+try_asking = false             # hide the example requests under a connected agent's card
 
 [window]
 home_widgets = ["cpu", "gpu", "memory", "media"]   # absent: cpu, gpu, memory; [] for none
@@ -156,6 +162,9 @@ languages = ["en", "uk"]       # the languages you dictate in (default: en)
 model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"
 after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
+prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and
+                               # deleted whole, text included, after "1", "7", "30" days;
+                               # "forever" keeps it
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
 auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions)
 ```
@@ -198,7 +207,7 @@ one wins.
 
 | Used in | Ids |
 | --- | --- |
-| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `timer`, `media` |
+| `[features]` | `clipboard`, `audio`, `island`, `awake`, `color`, `monitor`, `processes`, `homebrew`, `dictation`, `agent_hub`, `timer`, `media` |
 | `[popover] quick`, `[island] quick` | `audio.output_mute`, `audio.mic_mute`, `awake.keep`, `color.pick`, `monitor.gpu`, `monitor.memory`, `timer`, `media`, `audio.output`, `clipboard.privacy`, `dictation.dictate` |
 | `[island] widgets`, `[window] home_widgets` | `cpu`, `gpu`, `memory`, `media`, `timer`, `output` |
 

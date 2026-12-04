@@ -19,7 +19,8 @@ use super::restore::StateFile;
 use super::server::{
     self, Call, Recorded, Server, ServerInfo, Sink, Source, Stream, Subscription, spread_volume,
 };
-use super::source::{Backoff, PulseAudioSource, lock};
+use super::source::{PulseAudioSource, lock};
+use crate::linux::restart::Backoff;
 use crate::{AudioSource, Support};
 
 /// How long one request may take; a stuck server must not stall the watcher.

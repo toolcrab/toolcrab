@@ -5,7 +5,7 @@
 use anyhow::anyhow;
 
 use crate::hotkey::{Hotkey, Key, Modifiers};
-use crate::{KeySide, ModifierKey, TapInput};
+use crate::{KeySide, ModifierKey, TapInput, TapKey};
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -88,6 +88,27 @@ pub fn tap_input(key: u16, up: bool) -> Option<TapInput> {
     } else {
         TapInput::Down(modifier)
     })
+}
+
+/// The virtual keys any of which is down while `key` (as `tap_input` names it) is down; none
+/// for Fn.
+pub fn tap_key_codes((key, side): TapKey) -> &'static [u16] {
+    match (key, side) {
+        (ModifierKey::Shift, None) => &[VK_SHIFT],
+        (ModifierKey::Shift, Some(KeySide::Left)) => &[VK_LSHIFT],
+        (ModifierKey::Shift, Some(KeySide::Right)) => &[VK_RSHIFT],
+        (ModifierKey::Control, None) => &[VK_CONTROL],
+        (ModifierKey::Control, Some(KeySide::Left)) => &[VK_LCONTROL],
+        (ModifierKey::Control, Some(KeySide::Right)) => &[VK_RCONTROL],
+        (ModifierKey::Option, None) => &[VK_MENU],
+        (ModifierKey::Option, Some(KeySide::Left)) => &[VK_LMENU],
+        (ModifierKey::Option, Some(KeySide::Right)) => &[VK_RMENU],
+        (ModifierKey::Command, None) => &[VK_LWIN, VK_RWIN],
+        (ModifierKey::Command, Some(KeySide::Left)) => &[VK_LWIN],
+        (ModifierKey::Command, Some(KeySide::Right)) => &[VK_RWIN],
+        // Handled by the keyboard itself: Windows never reports it.
+        (ModifierKey::Fn, _) => &[],
+    }
 }
 
 /// `RegisterHotKey`'s modifier flags and virtual key for `hotkey`.
@@ -201,9 +222,57 @@ pub fn focus_is_ours(foreground_pid: Option<u32>, own_pid: u32) -> bool {
     foreground_pid.is_none_or(|pid| pid == own_pid)
 }
 
+/// What a process's token says of its elevation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Token {
+    Elevated(bool),
+    /// The token is closed to us, as a higher integrity level's is.
+    Closed,
+}
+
+/// Whether Windows would drop our synthetic keys for the foreground process (`target`, `None`
+/// when it cannot be opened): it runs elevated, or keeps its token from us, while we (`ours`)
+/// are known not to. Anything unknown is tried.
+pub fn keys_dropped(ours: Option<Token>, target: Option<Token>) -> bool {
+    ours == Some(Token::Elevated(false))
+        && matches!(target, Some(Token::Elevated(true) | Token::Closed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_dropped_only_from_a_known_unelevated_app_into_a_higher_one() {
+        use Token::{Closed, Elevated};
+        let plain = Some(Elevated(false));
+        assert!(
+            keys_dropped(plain, Some(Elevated(true))),
+            "into an elevated app"
+        );
+        assert!(keys_dropped(plain, Some(Closed)), "into a closed token");
+        assert!(
+            !keys_dropped(plain, Some(Elevated(false))),
+            "between plain apps"
+        );
+        assert!(
+            !keys_dropped(plain, None),
+            "a target we cannot open is tried"
+        );
+        for target in [
+            Some(Elevated(true)),
+            Some(Closed),
+            Some(Elevated(false)),
+            None,
+        ] {
+            assert!(
+                !keys_dropped(Some(Elevated(true)), target),
+                "an elevated Toolcrab reaches {target:?}"
+            );
+            assert!(!keys_dropped(Some(Closed), target), "our own token unread");
+            assert!(!keys_dropped(None, target), "our own token unknown");
+        }
+    }
 
     fn hotkey(text: &str) -> Hotkey {
         Hotkey::parse(text).unwrap().unwrap()
@@ -300,7 +369,13 @@ mod tests {
                 "{code:#x}"
             );
             assert_eq!(tap_input(code, true), Some(TapInput::Up(key)), "{code:#x}");
+            assert!(tap_key_codes(key).contains(&code), "{code:#x} reads back");
         }
+        assert_eq!(
+            tap_key_codes((ModifierKey::Command, None)),
+            [VK_LWIN, VK_RWIN],
+            "Windows has no unsided Win key"
+        );
         for code in [
             0x00, 0x0F, 0x13, 0x41, VK_SPACE, VK_F1, 0x5D, 0x9F, 0xA6, VK_MASK, 0xFF,
         ] {

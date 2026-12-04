@@ -43,7 +43,7 @@ use crate::service::geometry::{
     window_frame,
 };
 use crate::service::machine::{Effect, Event, Machine, Phase};
-use crate::service::spring::{Animated, Motion, Spring};
+use crate::service::spring::{Animated, Motion, Spring, Time};
 use crate::service::tuning::*;
 use attention::{Breath, MarkLook, Palette, PulseClock, Source};
 
@@ -646,7 +646,7 @@ pub struct IslandView {
     /// The items the mark showed last, so a new one shows and pulses it again.
     mark_items: Vec<State>,
     /// When the last new item came, on the animation clock (`attention::mark_shown`).
-    mark_new: Option<f32>,
+    mark_new: Option<Time>,
     /// Draws again when the mark's time is over.
     _mark_end: Option<Task<()>>,
     /// The errors present at the last opening: seen, so not shown as rows again.
@@ -827,8 +827,8 @@ impl IslandView {
         }
     }
 
-    fn now(&self) -> f32 {
-        self.epoch.elapsed().as_secs_f32() / slow_factor()
+    fn now(&self) -> Time {
+        self.epoch.elapsed().as_secs_f64() / f64::from(slow_factor())
     }
 
     /// Puts the window at its place with the input zone of the pointer being off the island.
@@ -931,7 +931,7 @@ impl IslandView {
                 if debug_island() {
                     log::info!(
                         "island: {:.3} s notice {kind}: {posted:?}",
-                        self.epoch.elapsed().as_secs_f32()
+                        self.epoch.elapsed().as_secs_f64()
                     );
                 }
             }
@@ -993,7 +993,7 @@ impl IslandView {
         if debug_island() {
             log::info!(
                 "island: {:.3} s ears → left {:.1}, right {:.1}, alpha {} ({})",
-                self.epoch.elapsed().as_secs_f32(),
+                self.epoch.elapsed().as_secs_f64(),
                 target.sides.left,
                 target.sides.right,
                 target.alpha,
@@ -1187,7 +1187,7 @@ impl IslandView {
         if phase != before && debug_island() {
             log::info!(
                 "island: {:.3} s {before:?} → {phase:?}",
-                self.epoch.elapsed().as_secs_f32()
+                self.epoch.elapsed().as_secs_f64()
             );
         }
         let opened =
@@ -1250,7 +1250,7 @@ impl IslandView {
         let epoch = self.epoch;
         let debug: Option<DebugLog> = debug_island().then(|| {
             Rc::new(move |line: &str| {
-                log::info!("island: {:.3} s {line}", epoch.elapsed().as_secs_f32())
+                log::info!("island: {:.3} s {line}", epoch.elapsed().as_secs_f64())
             }) as DebugLog
         });
         self.sections = (self.build_sections)(close, debug, window, cx);
@@ -1408,9 +1408,9 @@ impl IslandView {
 
     /// Draws again when the next `Once` pulse ends (`now` on the animation clock): without
     /// motion no frame follows that would end its glow.
-    fn schedule_pulse_end(&mut self, now: f32, cx: &mut Context<Self>) {
+    fn schedule_pulse_end(&mut self, now: Time, cx: &mut Context<Self>) {
         self._pulse_end = self.pulses.next_once_end(now).map(|end| {
-            let wait = std::time::Duration::from_secs_f32((end - now) * slow_factor());
+            let wait = std::time::Duration::from_secs_f64((end - now) * f64::from(slow_factor()));
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -2123,7 +2123,7 @@ const EAR_GLOW_BLUR: f32 = 6.0;
 fn mark_looks(
     marks: &[(Source, Option<Attention>, gpui::Hsla)],
     pulses: &PulseClock,
-    now: f32,
+    now: Time,
     motion: bool,
     palette: &Palette,
 ) -> (Vec<MarkLook>, bool) {
@@ -2609,7 +2609,7 @@ mod tests {
             .collect();
         let mut clock = PulseClock::default();
         clock.sync(&drawn, &drawn, 0.0);
-        let at = attention::BREATH / 4.0;
+        let at = Time::from(attention::BREATH / 4.0);
         let (looks, breathing) = mark_looks(&marks, &clock, at, true, &palette());
         assert!(breathing);
         assert_eq!(looks[0].colour, gpui::blue(), "info: still");
@@ -2618,7 +2618,7 @@ mod tests {
         assert!(looks[2].glow.a > 0.0);
         assert_eq!(looks[0].glow.a + looks[1].glow.a, 0.0);
         assert_eq!(looks[3].colour, gpui::white(), "no attention");
-        let ended = attention::ONCE_BREATHS * attention::BREATH;
+        let ended = Time::from(attention::ONCE_BREATHS * attention::BREATH);
         let (looks, breathing) = mark_looks(&marks, &clock, ended, true, &palette());
         assert!(
             breathing,
@@ -2657,7 +2657,8 @@ mod tests {
         let raised: Vec<_> = marks.iter().map(|m| (m.0, m.1.unwrap())).collect();
         let mut clock = PulseClock::default();
         clock.sync(&raised, &raised, 0.0);
-        let later = attention::ONCE_BREATHS * attention::BREATH + attention::BREATH / 2.0;
+        let later =
+            Time::from(attention::ONCE_BREATHS * attention::BREATH + attention::BREATH / 2.0);
         let (looks, breathing) = mark_looks(&marks, &clock, later, true, &palette());
         assert!(breathing);
         assert_eq!(looks[0].colour, gpui::red());

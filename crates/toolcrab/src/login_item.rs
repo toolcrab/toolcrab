@@ -360,11 +360,14 @@ mod tests {
         stored: Option<&str>,
         appimage: &str,
     ) -> (Status, Option<LoginEntry>, usize) {
-        let program =
-            toolcrab_platform::appimage_program(true, Some(std::ffi::OsStr::new(appimage)), |_| {
-                true
-            })
-            .unwrap();
+        let program = toolcrab_platform::appimage_program(
+            true,
+            Some(std::ffi::OsStr::new(appimage)),
+            Some(std::ffi::OsStr::new("/tmp/.mount_ToolcrXyz")),
+            Path::new("/tmp/.mount_ToolcrXyz/usr/bin/toolcrab"),
+            |_| true,
+        )
+        .unwrap();
         let entry = |program: &str| LoginEntry {
             command: LoginCommand {
                 program: program.into(),

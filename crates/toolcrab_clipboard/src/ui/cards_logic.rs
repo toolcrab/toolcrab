@@ -352,13 +352,25 @@ impl Glide {
 pub enum OpenTarget {
     /// Open one file in its default app (an image entry's stored PNG, or the one copied file).
     Open(std::path::PathBuf),
-    /// Show several copied files in Finder.
+    /// Show several copied files in the file manager.
     Reveal(Vec<std::path::PathBuf>),
 }
 
 /// The Open action of `entry` (`image_path` is its stored PNG); `None` for text and links,
-/// and for an image without a stored file.
+/// for an image without a stored file, and where this OS opens no files.
 pub fn open_target(entry: &Entry, image_path: Option<std::path::PathBuf>) -> Option<OpenTarget> {
+    open_target_where(toolcrab_platform::REVEALS_FILES, entry, image_path)
+}
+
+/// `open_target` on an OS that opens and shows files (`opens`) or not.
+fn open_target_where(
+    opens: bool,
+    entry: &Entry,
+    image_path: Option<std::path::PathBuf>,
+) -> Option<OpenTarget> {
+    if !opens {
+        return None;
+    }
     match &entry.kind {
         EntryKind::Text { .. } | EntryKind::Link { .. } => None,
         EntryKind::Image { .. } => image_path.map(OpenTarget::Open),
@@ -375,6 +387,61 @@ pub fn target_missing(target: &OpenTarget, exists: impl Fn(&std::path::Path) -> 
     match target {
         OpenTarget::Open(path) => !exists(path),
         OpenTarget::Reveal(paths) => !paths.iter().any(|path| exists(path)),
+    }
+}
+
+/// An answer of [`FileChecks`] older than this is looked at again when its file is drawn.
+pub const FILE_CHECK_FRESH: Duration = Duration::from_secs(5);
+
+/// Whether files are there, as far as looked: a draw reads only what is known (a hung network
+/// mount must not freeze it), and looks happen off the main thread.
+#[derive(Debug, Default)]
+pub struct FileChecks {
+    /// The last answer per file and when it came.
+    known: std::collections::HashMap<std::path::PathBuf, (bool, Instant)>,
+    asked: std::collections::BTreeSet<std::path::PathBuf>,
+}
+
+impl FileChecks {
+    /// Whether `target` is missing as far as known; a file not looked at yet counts as there.
+    /// An old answer holds until the new one comes.
+    pub fn missing(&self, target: &OpenTarget) -> bool {
+        target_missing(target, |path| {
+            self.known.get(path).is_none_or(|&(exists, _)| exists)
+        })
+    }
+
+    /// Marks `path` as being looked at; false when it is being looked at already or its answer
+    /// is at most [`FILE_CHECK_FRESH`] old at `now`.
+    pub fn ask(&mut self, path: &std::path::Path, now: Instant) -> bool {
+        let fresh = self
+            .known
+            .get(path)
+            .is_some_and(|&(_, at)| now.saturating_duration_since(at) <= FILE_CHECK_FRESH);
+        !fresh && self.asked.insert(path.to_path_buf())
+    }
+
+    /// The files of `target` to look at at `now`, marked as being looked at.
+    pub fn to_look_at(&mut self, target: &OpenTarget, now: Instant) -> Vec<std::path::PathBuf> {
+        let paths = match target {
+            OpenTarget::Open(path) => std::slice::from_ref(path),
+            OpenTarget::Reveal(paths) => paths.as_slice(),
+        };
+        paths
+            .iter()
+            .filter(|path| self.ask(path, now))
+            .cloned()
+            .collect()
+    }
+
+    /// What a look found, at `now`; whether it differs from the answer before (a first answer
+    /// does). Only then is a redraw due: one for an unchanged answer would start the looks of
+    /// other stale files, and two slow ones would keep each other going.
+    pub fn found(&mut self, path: std::path::PathBuf, exists: bool, now: Instant) -> bool {
+        self.asked.remove(&path);
+        self.known
+            .insert(path, (exists, now))
+            .is_none_or(|(was, _)| was != exists)
     }
 }
 
@@ -409,6 +476,19 @@ pub fn badge(extra: usize) -> Option<String> {
 pub struct ThumbnailKey {
     pub path: std::path::PathBuf,
     pub modified: Option<u64>,
+}
+
+/// The preview key of the file at `path` from its `metadata`; `None` when it is gone.
+pub fn file_key(
+    path: std::path::PathBuf,
+    metadata: Option<std::fs::Metadata>,
+) -> Option<ThumbnailKey> {
+    let modified = metadata?
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|age| age.as_secs());
+    Some(ThumbnailKey { path, modified })
 }
 
 /// Where a file card's preview stands.
@@ -525,6 +605,23 @@ pub fn placeholder_bars(kind: &EntryKind, lines: usize) -> Vec<f32> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_file_key_holds_the_modification_time_and_a_gone_file_has_none() {
+        let dir = std::env::temp_dir().join(format!("toolcrab-file-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let file_key = |path: PathBuf| file_key(path.clone(), std::fs::metadata(path).ok());
+        let key = file_key(file.clone()).expect("the file is there");
+        assert_eq!(key.path, file);
+        assert!(key.modified.is_some_and(|secs| secs > 0));
+        // A folder is a file entry too.
+        assert_eq!(file_key(dir.clone()).map(|key| key.path), Some(dir.clone()));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(file_key(file), None);
+        assert_eq!(file_key(PathBuf::new()), None);
+    }
 
     #[test]
     fn placeholder_bars_depend_on_the_kind_and_the_room_never_on_the_content() {
@@ -1225,7 +1322,7 @@ mod tests {
         let png = PathBuf::from("/data/images/x.png");
         assert_eq!(
             open_target(&image("i"), Some(png.clone())),
-            Some(OpenTarget::Open(png))
+            Some(OpenTarget::Open(png.clone()))
         );
         assert_eq!(open_target(&image("i"), None), None, "no stored file");
         let one = entry(
@@ -1249,6 +1346,170 @@ mod tests {
         );
         let none = entry("h", EntryKind::Files { paths: vec![] }, false);
         assert_eq!(open_target(&none, None), None);
+        for (entry, image) in [(&image("i"), Some(png)), (&one, None), (&two, None)] {
+            assert!(open_target_where(true, entry, image.clone()).is_some());
+            assert_eq!(
+                open_target_where(false, entry, image),
+                None,
+                "no Open where the OS opens no files"
+            );
+        }
+    }
+
+    #[test]
+    fn open_stays_on_until_a_look_finds_the_files_gone_and_each_is_looked_at_once() {
+        let now = Instant::now();
+        let open = OpenTarget::Open("/a".into());
+        let reveal = OpenTarget::Reveal(vec!["/a".into(), "/b".into()]);
+        let mut checks = FileChecks::default();
+        assert!(!checks.missing(&open), "not looked at yet");
+        assert_eq!(checks.to_look_at(&open, now), [PathBuf::from("/a")]);
+        assert_eq!(
+            checks.to_look_at(&open, now),
+            Vec::<PathBuf>::new(),
+            "already asked"
+        );
+        assert_eq!(checks.to_look_at(&reveal, now), [PathBuf::from("/b")]);
+        checks.found("/a".into(), false, now);
+        assert!(checks.missing(&open));
+        assert!(!checks.missing(&reveal), "/b is not known yet");
+        assert!(!checks.ask(std::path::Path::new("/a"), now), "known");
+        checks.found("/b".into(), false, now);
+        assert!(checks.missing(&reveal), "all gone");
+        checks.found("/b".into(), true, now);
+        assert!(!checks.missing(&reveal), "one is enough");
+        assert!(checks.to_look_at(&reveal, now).is_empty());
+        let empty = OpenTarget::Reveal(Vec::new());
+        assert!(checks.missing(&empty), "no file is no file there");
+    }
+
+    /// Checks that know `/a` as `exists`, answered at `at`.
+    fn answered(exists: bool, at: Instant) -> FileChecks {
+        let mut checks = FileChecks::default();
+        assert!(checks.ask(std::path::Path::new("/a"), at));
+        checks.found("/a".into(), exists, at);
+        checks
+    }
+
+    #[test]
+    fn a_fresh_answer_is_not_looked_at_again() {
+        let at = Instant::now();
+        let open = OpenTarget::Open("/a".into());
+        let mut checks = answered(true, at);
+        assert!(checks.to_look_at(&open, at).is_empty());
+        assert!(
+            checks
+                .to_look_at(&open, at + FILE_CHECK_FRESH / 2)
+                .is_empty()
+        );
+        // A clock read before the answer came (another view's) is not a stale answer.
+        assert!(checks.to_look_at(&open, at - FILE_CHECK_FRESH).is_empty());
+    }
+
+    #[test]
+    fn an_answer_exactly_at_the_limit_is_still_fresh() {
+        let at = Instant::now();
+        let mut checks = answered(true, at);
+        let open = OpenTarget::Open("/a".into());
+        assert!(checks.to_look_at(&open, at + FILE_CHECK_FRESH).is_empty());
+        assert_eq!(
+            checks.to_look_at(&open, at + FILE_CHECK_FRESH + Duration::from_nanos(1)),
+            [PathBuf::from("/a")]
+        );
+    }
+
+    #[test]
+    fn a_stale_answer_is_looked_at_again_and_shown_until_the_new_one_comes() {
+        let at = Instant::now();
+        let later = at + FILE_CHECK_FRESH * 3;
+        let open = OpenTarget::Open("/a".into());
+        // A file deleted since.
+        let mut checks = answered(true, at);
+        assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
+        assert!(!checks.missing(&open), "the old answer holds meanwhile");
+        checks.found("/a".into(), false, later);
+        assert!(checks.missing(&open));
+        // A drive plugged back.
+        let mut checks = answered(false, at);
+        assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
+        assert!(checks.missing(&open), "the old answer holds meanwhile");
+        checks.found("/a".into(), true, later);
+        assert!(!checks.missing(&open));
+        assert!(checks.to_look_at(&open, later).is_empty(), "fresh again");
+    }
+
+    #[test]
+    fn a_stale_answer_being_looked_at_is_not_asked_again() {
+        let at = Instant::now();
+        let later = at + FILE_CHECK_FRESH * 3;
+        let open = OpenTarget::Open("/a".into());
+        let mut checks = answered(false, at);
+        assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
+        assert!(checks.to_look_at(&open, later).is_empty());
+        assert!(
+            checks
+                .to_look_at(&open, later + FILE_CHECK_FRESH * 100)
+                .is_empty(),
+            "a hung look is never queued again"
+        );
+        assert!(checks.missing(&open));
+    }
+
+    #[test]
+    fn only_a_first_or_changed_answer_asks_for_a_redraw() {
+        let at = Instant::now();
+        let later = at + FILE_CHECK_FRESH * 2;
+        let mut checks = FileChecks::default();
+        assert!(checks.ask(std::path::Path::new("/a"), at));
+        assert!(checks.found("/a".into(), true, at), "the first answer");
+        assert!(checks.ask(std::path::Path::new("/a"), later));
+        assert!(!checks.found("/a".into(), true, later), "the same answer");
+        assert!(
+            checks
+                .to_look_at(&OpenTarget::Open("/a".into()), later)
+                .is_empty()
+        );
+        assert!(checks.found("/a".into(), false, later), "deleted since");
+        assert!(!checks.found("/a".into(), false, later));
+        assert!(checks.found("/a".into(), true, later), "plugged back");
+        assert!(
+            checks.found("/b".into(), false, at),
+            "a first answer of another file"
+        );
+    }
+
+    #[test]
+    fn two_slow_looks_do_not_keep_each_other_going() {
+        let slow = FILE_CHECK_FRESH + Duration::from_secs(1);
+        let start = Instant::now();
+        let paths = [PathBuf::from("/a"), PathBuf::from("/b")];
+        let targets = paths.clone().map(OpenTarget::Open);
+        let mut checks = FileChecks::default();
+        let mut now = start;
+        // The draw that opened the view looks at both.
+        let mut running: Vec<(PathBuf, Instant)> = targets
+            .iter()
+            .flat_map(|target| checks.to_look_at(target, now))
+            .map(|path| (path, now + slow))
+            .collect();
+        // The second answer comes when the first is stale already.
+        running[1].1 += slow;
+        let mut redraws = 0;
+        while let Some(index) = (0..running.len()).min_by_key(|&i| running[i].1) {
+            let (path, at) = running.remove(index);
+            now = at;
+            if checks.found(path, true, now) {
+                redraws += 1;
+                running.extend(
+                    targets
+                        .iter()
+                        .flat_map(|target| checks.to_look_at(target, now))
+                        .map(|path| (path, now + slow)),
+                );
+            }
+            assert!(now < start + slow * 10, "looks without end");
+        }
+        assert_eq!(redraws, 2, "one per first answer");
     }
 
     #[test]

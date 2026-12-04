@@ -22,6 +22,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, Section, icon_button, t, tokens};
 
 use crate::HomebrewHandle;
@@ -502,7 +503,7 @@ impl HomebrewSection {
                     .id("homebrew-log-lines")
                     .h(px(LOG_HEIGHT))
                     .p_2()
-                    .overflow_y_scroll()
+                    .overflow_y_chained()
                     .rounded(px(tokens::RADIUS_CONTROL))
                     .border_1()
                     .border_color(theme.border)
@@ -779,7 +780,7 @@ impl Render for HomebrewSection {
             .flex()
             .flex_col()
             .gap(px(tokens::ROW_GAP))
-            .overflow_y_scroll()
+            .overflow_y_chained()
             .children(rows)
             .children(empty);
         root.child(self.render_header(&state, cx))

@@ -1047,6 +1047,7 @@ impl Worker {
 
         let mut last_count = start_count;
         let mut last_front = self.pasteboard.frontmost_app();
+        let mut busy = BusyRetries::default();
         loop {
             match stopped.recv_timeout(poll_interval) {
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1067,7 +1068,7 @@ impl Worker {
             if self.shared.press_awaited(self.shared.now()) {
                 continue;
             }
-            last_count = count;
+            let unread_count = std::mem::replace(&mut last_count, count);
             let own = match self.shared.own_write_at(count) {
                 Some(true) => continue,
                 own => own.is_some(),
@@ -1083,6 +1084,12 @@ impl Worker {
                     }
                 }
                 Ok(None) => {}
+                Err(error)
+                    if toolcrab_platform::is_pasteboard_busy(&error) && busy.retry(count) =>
+                {
+                    log::debug!("clipboard copy read again at the next poll: {error:#}");
+                    last_count = unread_count;
+                }
                 Err(error) => log::error!("clipboard copy not recorded: {error:#}"),
             }
         }
@@ -1286,6 +1293,30 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
+}
+
+/// How many polls in a row read a copy again while another app holds the clipboard.
+const BUSY_RETRIES: u32 = 5;
+
+/// The busy reads of the latest copy that met one.
+#[derive(Default)]
+struct BusyRetries {
+    count: Option<i64>,
+    tries: u32,
+}
+
+impl BusyRetries {
+    /// Whether the copy at change count `count`, just found busy, is read again at the next poll.
+    fn retry(&mut self, count: i64) -> bool {
+        if self.count != Some(count) {
+            *self = Self {
+                count: Some(count),
+                tries: 0,
+            };
+        }
+        self.tries += 1;
+        self.tries <= BUSY_RETRIES
+    }
 }
 
 /// Whether this OS tells which app made a copy; its own tests run on any OS, with fakes.
@@ -3087,6 +3118,120 @@ mod tests {
             loaded + 1,
             "no Likely entry: no wake-up"
         );
+    }
+
+    #[test]
+    fn a_busy_copy_is_read_again_a_bounded_number_of_polls() {
+        let mut busy = BusyRetries::default();
+        for try_ in 1..=BUSY_RETRIES {
+            assert!(busy.retry(7), "try {try_} of copy 7");
+        }
+        assert!(!busy.retry(7), "one past the bound");
+        assert!(!busy.retry(7), "and after it");
+        assert!(busy.retry(8), "a new copy starts over");
+        assert!(busy.retry(7), "so does an older count seen again");
+    }
+
+    /// A pasteboard whose next `busy` reads find it held by another app.
+    struct Held {
+        pasteboard: FakePasteboard,
+        busy: Arc<std::sync::atomic::AtomicU32>,
+        reads: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Pasteboard for Held {
+        fn change_count(&self) -> i64 {
+            self.pasteboard.change_count()
+        }
+
+        fn read(&self) -> anyhow::Result<PasteboardRead> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let held = self
+                .busy
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok();
+            if held {
+                return Err(anyhow::Error::from(toolcrab_platform::PasteboardBusy)
+                    .context("opening the clipboard"));
+            }
+            self.pasteboard.read()
+        }
+
+        fn frontmost_app(&self) -> Option<AppId> {
+            self.pasteboard.frontmost_app()
+        }
+
+        fn write(
+            &self,
+            content: &PasteboardContent,
+            rich: &RichText,
+            concealed: bool,
+        ) -> anyhow::Result<()> {
+            self.pasteboard.write(content, rich, concealed)
+        }
+    }
+
+    fn start_held(dir: &std::path::Path) -> (ClipboardService, Held) {
+        let pasteboard = FakePasteboard::new();
+        let probe = Held {
+            pasteboard: pasteboard.clone(),
+            busy: Arc::default(),
+            reads: Arc::default(),
+        };
+        let service = ClipboardService::start(
+            Box::new(Held {
+                pasteboard,
+                busy: probe.busy.clone(),
+                reads: probe.reads.clone(),
+            }),
+            dir.to_path_buf(),
+            POLL,
+            expiring(),
+            excluded,
+        );
+        settle(&probe.pasteboard);
+        (service, probe)
+    }
+
+    #[test]
+    fn a_copy_found_busy_is_recorded_once_the_clipboard_is_free() {
+        let dir = test_dir("svc-busy-then-free");
+        let (service, probe) = start_held(&dir);
+        probe.busy.store(BUSY_RETRIES, Ordering::SeqCst);
+        probe.pasteboard.copy_text("held for a moment");
+        let entries = wait_for(&service, |entries| !entries.is_empty());
+        assert_eq!(
+            texts(&entries),
+            ["held for a moment"],
+            "the last retry reads it"
+        );
+        settle(&probe.pasteboard);
+        assert_eq!(texts(&service.entries()), ["held for a moment"], "once");
+    }
+
+    #[test]
+    fn a_copy_busy_past_the_bound_is_given_up_and_the_next_copy_is_recorded() {
+        let dir = test_dir("svc-busy-for-good");
+        let (service, probe) = start_held(&dir);
+        let before = probe.reads.load(Ordering::SeqCst);
+        probe.busy.store(u32::MAX, Ordering::SeqCst);
+        probe.pasteboard.copy_text("never readable");
+        // Each settle spans at least one poll: more than enough for every retry.
+        for _ in 0..BUSY_RETRIES + 3 {
+            settle(&probe.pasteboard);
+        }
+        assert_eq!(
+            probe.reads.load(Ordering::SeqCst),
+            before + BUSY_RETRIES + 1,
+            "the first read and every retry, then no more"
+        );
+        assert!(service.entries().is_empty());
+        probe.busy.store(0, Ordering::SeqCst);
+        probe.pasteboard.copy_text("the next copy");
+        let entries = wait_for(&service, |entries| !entries.is_empty());
+        assert_eq!(texts(&entries), ["the next copy"]);
     }
 
     /// A pasteboard on which a user copy lands while the watcher reads it: `during_read` runs

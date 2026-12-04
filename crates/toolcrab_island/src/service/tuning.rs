@@ -89,11 +89,11 @@ pub const CLOSE_MARGIN: f32 = 12.0;
 pub const PEEK_DELAY: Duration = Duration::from_millis(120);
 /// Hovering this long in total opens the island (`open_delay_ms`, kept between the bounds),
 /// counted from the first touch, or from when hover was last unblocked.
-pub const DEFAULT_OPEN_DELAY: Duration = Duration::from_millis(500);
+pub const DEFAULT_OPEN_DELAY: Duration = Duration::from_millis(750);
 pub const MIN_OPEN_DELAY_MS: i64 = 100;
 pub const MAX_OPEN_DELAY_MS: i64 = 3000;
 /// The open delays the settings page offers, in milliseconds.
-pub const OPEN_DELAY_CHOICES: [i64; 4] = [250, 500, 800, 1200];
+pub const OPEN_DELAY_CHOICES: [i64; 5] = [250, 500, 750, 1000, 1200];
 /// With `[island] hover_modifier`, how often the held keys are read while the pointer rests
 /// on the closed island (no mouse event tells when a key goes down).
 pub const MODIFIER_POLL: Duration = Duration::from_millis(50);
@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn open_delay_is_clamped_on_both_sides() {
-        assert_eq!(clamp_open_delay(500), DEFAULT_OPEN_DELAY);
+        assert_eq!(clamp_open_delay(750), DEFAULT_OPEN_DELAY);
         assert_eq!(
             clamp_open_delay(MIN_OPEN_DELAY_MS),
             Duration::from_millis(100)
@@ -226,5 +226,15 @@ mod tests {
                 "offered values are allowed"
             );
         }
+    }
+
+    #[test]
+    fn the_default_open_delay_is_offered() {
+        let default = DEFAULT_OPEN_DELAY.as_millis() as i64;
+        assert!(OPEN_DELAY_CHOICES.contains(&default), "{default}");
+        assert!(
+            OPEN_DELAY_CHOICES.is_sorted(),
+            "the dropdown lists them in order"
+        );
     }
 }

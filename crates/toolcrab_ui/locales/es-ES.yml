@@ -635,7 +635,9 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un sonido breve cuando hablas mientras la grabación está en pausa, como máximo una vez cada 30 segundos."
   timer:
-    sound_description: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
+    sound_description:
+      macos: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."
+      others: "Reproduce una vez un breve sonido del sistema, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
     presets_description: "Minutos de los botones predefinidos, como 5, 10, 15, 25, 45 (1–1440, 8 como máximo)."
   processes:
@@ -660,6 +662,7 @@ settings:
     updates: "Actualizaciones"
     check_now: "Comprobar ahora"
     checked: "Última comprobación: %{ago}"
+    agents_warning: "Los agentes conectados pierden las herramientas de Toolcrab hasta que los reinicies."
     state:
       idle: "Toolcrab buscará una nueva versión en breve."
       idle_off: "Las comprobaciones periódicas están desactivadas; “Comprobar ahora” busca una vez."
@@ -1479,7 +1482,10 @@ dictation:
     paste_failed: "No se pudo pegar el dictado"
     not_pasted_access: "No se ha pegado: pegar aún no está permitido"
     not_pasted_app: "No se ha pegado: hay otra app delante"
+    not_pasted_elevated: "No se ha pegado: la app de delante se ejecuta como administrador"
     not_pasted_gone: "No se ha pegado: la app ya no está abierta"
+    not_sent: "Se ha pegado, no se ha enviado: hay otra app delante"
+    enter_failed: "Se ha pegado, no se ha enviado: no se ha podido pulsar Intro"
     still_paused: "El dictado sigue en pausa"
   island:
     paused: "En pausa"

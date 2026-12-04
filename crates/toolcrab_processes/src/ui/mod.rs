@@ -20,6 +20,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Section, icon_button, t, tokens};
 
 use crate::ProcessesHandle;
@@ -615,13 +616,13 @@ impl Render for ProcessesSection {
             .flex()
             .flex_col()
             .gap(px(tokens::ROW_GAP))
-            .overflow_y_scroll()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if this.hovered != *hovered {
                     this.hovered = *hovered;
                     cx.notify();
                 }
             }))
+            .overflow_y_chained()
             .children(rows)
             .children(empty);
         v_flex()

@@ -22,6 +22,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 use anyhow::Context;
 
 use super::keys;
+use super::paste::is_down;
 use crate::hotkey::bind_each;
 use crate::{DoubleTap, HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Key};
 
@@ -173,6 +174,9 @@ fn run(
                 let at = Duration::from_millis(message.lParam.0 as u64);
                 if let Some(input) = keys::tap_input(key, message.wParam.0 & UP_BIT != 0) {
                     for (tap, name) in &mut taps {
+                        tap.forget_released(input, |key| {
+                            keys::tap_key_codes(key).iter().any(|&code| is_down(code))
+                        });
                         if tap.feed(input, at) {
                             pressed.push(*name);
                         }

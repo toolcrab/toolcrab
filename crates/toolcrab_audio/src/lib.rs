@@ -2356,6 +2356,36 @@ pub(crate) mod tests {
         assert_eq!(notice.glyph, toolcrab_core::notice::Glyph::Headphones);
     }
 
+    #[test]
+    fn a_restart_on_another_default_output_posts_no_switch_notice() {
+        let (mut setup, got) = with_notices("au-output-restart");
+        setup.source.0.lock().unwrap().outputs =
+            vec![device("speakers", "Speakers"), device("desk", "Desk")];
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("the speakers", || {
+            setup.handle.outputs().1.as_deref() == Some("speakers")
+        });
+        setup.registry.sync(&|_| false);
+        assert_eq!(
+            setup.handle.outputs(),
+            (Vec::new(), None),
+            "forgotten while stopped"
+        );
+        // The default changed while the feature was off.
+        setup.source.0.lock().unwrap().snapshot.default_output = Some("desk".into());
+        start(&mut setup);
+        wait_until("the desk", || {
+            setup.handle.outputs().1.as_deref() == Some("desk")
+        });
+        assert!(
+            !got.lock()
+                .unwrap()
+                .iter()
+                .any(|notice| notice.kind == service::OUTPUT_NOTICE),
+            "the first reading after a start is no switch"
+        );
+    }
+
     /// A running feature on a device with mute and volume, whose notices are collected.
     fn with_notices(name: &str) -> (Setup, Arc<Mutex<Vec<toolcrab_core::notice::Notice>>>) {
         use toolcrab_core::notice::{Glance, Notifier};

@@ -7,18 +7,18 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, Subscription,
-    Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement, Styled, Subscription, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::setting::RenderOptions;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_ui::i18n::text_in;
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{host, key, t};
 
 use super::contract::{DictationUi, dictation_settings};
@@ -355,8 +355,7 @@ fn line(name: String) -> gpui::Div {
 }
 
 /// The lines as they are, or in one box that scrolls past `LIST_MAX_HEIGHT` when there are more
-/// than `UNBOXED`. As in `replacements`, only a scroll area of gpui-component sees the wheel
-/// inside the settings page.
+/// than `UNBOXED`.
 fn boxed(lines: Vec<AnyElement>, id: &'static str, cx: &App) -> Vec<AnyElement> {
     if lines.len() <= UNBOXED {
         return lines;
@@ -376,8 +375,9 @@ fn boxed(lines: Vec<AnyElement>, id: &'static str, cx: &App) -> Vec<AnyElement> 
                     .px_2()
                     .py_1()
                     .children(lines)
-                    .overflow_y_scrollbar()
-                    .id(id),
+                    .id(id)
+                    .overflow_y_chained()
+                    .scrollbar(),
             )
             .into_any_element(),
     ]

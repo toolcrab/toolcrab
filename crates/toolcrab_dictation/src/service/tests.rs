@@ -74,7 +74,10 @@ pub(crate) struct FakeMic {
 }
 
 impl FakeMic {
-    /// Pushes `samples`, waiting for the writer to make room.
+    /// Pushes `samples`, waiting for the writer to make room. What fits in the ring arrives in
+    /// one piece, so the writer flushes it at once: a draft is never asked part way through a
+    /// push, where the rest of it would end that draft (the final chunks it makes due) on a
+    /// slow machine only.
     pub(crate) fn push(&self, samples: &[f32]) {
         let mut at = 0;
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -83,10 +86,9 @@ impl FakeMic {
                 let mut ring = lock(&self.ring);
                 let ring = ring.as_mut().expect("a recording runs");
                 let n = ring.slots().min(samples.len() - at);
-                for &v in &samples[at..at + n] {
-                    ring.push(v).unwrap();
-                }
-                n
+                ring.write_chunk_uninit(n)
+                    .expect("the slots are free")
+                    .fill_from_iter(samples[at..at + n].iter().copied())
             };
             at += pushed;
             if pushed == 0 {

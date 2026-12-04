@@ -86,7 +86,7 @@
   "dict.cmd_new_line": "nova linha",
   "dict.cmd_stop": "parar gravação",
   "dict.p2_title": "Ações de texto com um modelo local",
-  "dict.p2": "“Limpar”, “Resumir” e “Como prompt” reescrevem um ditado com um modelo de linguagem local (llama.cpp). Mude-as ou adicione as suas.",
+  "dict.p2": "“Limpar”, “Resumir”, “Como prompt” e “Traduzir” reescrevem um ditado com um modelo de linguagem local (llama.cpp). Mude-as ou adicione as suas.",
   "dict.p3_title": "Substituições e uma lista com busca",
   "dict.p3": "As substituições (“ouvido → escrito”) corrigem palavras. A lista de ditados tem busca, tags, edição, “Tentar de novo” e a gravação para ouvir.",
   "dict.p4_title": "Baixado uma vez, depois offline",

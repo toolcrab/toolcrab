@@ -5,10 +5,12 @@
 //! first (an unsandboxed app has no id otherwise, and the portal refuses a session without one),
 //! and one session for the whole app that binds every hotkey in one request; a connection that
 //! failed is made anew when the app asks again. The portal's signals are read on
-//! `toolcrab-portal-signals`.
+//! `toolcrab-portal-signals`, its bus name's owner on `toolcrab-portal-owner`: when the portal
+//! restarts, closes the session or the connection breaks, a new connection binds the keys again
+//! if they were bound; a bind the user dismissed waits for the user to ask again.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::global_shortcuts::{
     Activated, BindShortcutsOptions, ConfigureShortcutsOptions, GlobalShortcuts, NewShortcut,
@@ -16,7 +18,8 @@ use ashpd::desktop::global_shortcuts::{
 };
 use ashpd::desktop::{CreateSessionOptions, Session};
 
-use super::shortcuts::{self, Failure, HotkeySetup, PortalSeen};
+use super::restart::Backoff;
+use super::shortcuts::{self, AfterSign, Failure, HotkeySetup, PortalSeen, PortalSign};
 use crate::{
     HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support, panic_text,
 };
@@ -183,14 +186,24 @@ enum Ask {
     Bind,
     /// The portal's dialog for the session's keys.
     Configure,
+    /// What the bus said, from the signal threads of connection number `.0`.
+    Sign(u64, PortalSign),
+    /// The handle is gone.
+    Stop,
 }
 
 struct PortalHotkeys {
     shared: Arc<Shared>,
     /// The id the desktop knows the app by, and its entry's name (`desktop_entry::install`).
     app_id: String,
-    /// Dropping it ends the portal thread.
+    /// Dropping the handle ends the portal thread.
     ask: mpsc::Sender<Ask>,
+}
+
+impl Drop for PortalHotkeys {
+    fn drop(&mut self) {
+        let _ = self.ask.send(Ask::Stop);
+    }
 }
 
 impl Hotkeys for PortalHotkeys {
@@ -264,11 +277,12 @@ pub(crate) fn register_hotkeys(
     if !ids.is_empty() {
         let thread_shared = shared.clone();
         let app_id = app_id.to_string();
+        let signs = ask.clone();
         let spawned = std::thread::Builder::new()
             .name("toolcrab-portal".into())
             .spawn(move || {
                 let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    serve(&app_id, &requests, &thread_shared, &asked)
+                    serve(&app_id, &requests, &thread_shared, &asked, &signs)
                 }));
                 if let Err(panic) = served {
                     let state = HotkeysState::Failed(format!(
@@ -290,73 +304,152 @@ pub(crate) fn register_hotkeys(
     })
 }
 
-/// The portal thread: connects, binds, binds again on each `asked`, and closes the session and
-/// the connection once the handle is gone.
+/// The portal thread: connects, binds, binds again on each `asked`, connects and binds anew
+/// after the hotkeys were lost (`signs` carries the bus's word of that), and closes the session
+/// and the connection once the handle is gone.
 fn serve(
     app_id: &str,
     requests: &[HotkeyRequest],
     shared: &Arc<Shared>,
     asked: &mpsc::Receiver<Ask>,
+    signs: &mpsc::Sender<Ask>,
 ) {
     let ids: Vec<&'static str> = requests.iter().map(|request| request.id).collect();
-    let (connection, portal) = loop {
-        let Some((connection, portal)) = connected(app_id, shared, asked) else {
+    let mut generation = 0;
+    let mut after_loss = false;
+    let mut pause = None;
+    loop {
+        generation += 1;
+        let Some((connection, portal)) = connected(app_id, shared, asked, after_loss) else {
             return;
         };
-        let Err(error) = listen(&connection, ids.clone(), shared.clone()) else {
-            break (connection, portal);
-        };
-        let state = HotkeysState::Failed(format!("cannot read the portal's signals: {error}"));
-        shared.change(|status| status.state = state);
-        let _ = zbus::block_on(connection.close());
-        if !asked_to_bind(asked) {
-            return;
-        }
-        shared.change(|status| status.state = HotkeysState::Pending);
-    };
-    *shared
-        .setup
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = setup_for(portal.version(), app_id);
-    let mut session = zbus::block_on(bind(&portal, requests, shared));
-    while let Ok(ask) = asked.recv() {
-        if let Ask::Configure = ask {
-            let shown = match &session {
-                Some(session) => zbus::block_on(portal.configure_shortcuts(
-                    session,
-                    None,
-                    ConfigureShortcutsOptions::default(),
-                ))
-                .map_err(|error| error.to_string()),
-                None => Err("no portal session".into()),
-            };
-            if let Err(error) = shown {
-                log::error!("cannot open the desktop's shortcut dialog: {error}");
+        if let Err(error) = listen(&connection, &ids, shared, signs, generation) {
+            let state = HotkeysState::Failed(format!("cannot read the portal's signals: {error}"));
+            shared.change(|status| status.state = state);
+            let _ = zbus::block_on(connection.close());
+            if !asked_to_bind(asked) {
+                return;
             }
+            shared.change(|status| status.state = HotkeysState::Pending);
+            after_loss = false;
             continue;
         }
-        if let Some(old) = session.take() {
-            let _ = zbus::block_on(old.close());
+        let owner = zbus::block_on(portal_owner(&connection));
+        *shared
+            .setup
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = setup_for(portal.version(), app_id);
+        let current = (generation, owner.as_deref());
+        let ended = serve_session(&portal, requests, shared, asked, current);
+        let _ = zbus::block_on(connection.close());
+        match ended {
+            Ended::Stopped => return,
+            Ended::Lost { worked } => {
+                shared.change(|status| status.state = HotkeysState::Pending);
+                let wait = Backoff::SERVER.next(pause, worked);
+                pause = Some(wait);
+                if !rest(asked, wait) {
+                    return;
+                }
+                after_loss = true;
+            }
+            Ended::Stale => {
+                if !asked_to_bind(asked) {
+                    return;
+                }
+                shared.change(|status| status.state = HotkeysState::Pending);
+                pause = None;
+                after_loss = false;
+            }
         }
-        shared.change(|status| status.state = HotkeysState::Pending);
-        session = zbus::block_on(bind(&portal, requests, shared));
     }
-    if let Some(session) = session {
+}
+
+/// How the session on one connection ended.
+enum Ended {
+    /// The handle is gone; the session was closed.
+    Stopped,
+    /// The bound hotkeys stopped after working for `worked`.
+    Lost { worked: Duration },
+    /// The connection is of no use any more, nothing bound on it (`shortcuts::AfterSign::Stale`).
+    Stale,
+}
+
+/// Binds on the `current` connection (its number and the portal it talks to) and answers the
+/// asks for that session until a sign or the handle's end stops it.
+fn serve_session(
+    portal: &GlobalShortcuts,
+    requests: &[HotkeyRequest],
+    shared: &Shared,
+    asked: &mpsc::Receiver<Ask>,
+    (generation, owner): (u64, Option<&str>),
+) -> Ended {
+    let ready_since = || matches!(shared.status().state, HotkeysState::Ready).then(Instant::now);
+    let mut session = zbus::block_on(bind(portal, requests, shared));
+    let mut bound_at = ready_since();
+    let ended = loop {
+        match asked.recv() {
+            Ok(Ask::Configure) => {
+                let shown = match &session {
+                    Some(session) => zbus::block_on(portal.configure_shortcuts(
+                        session,
+                        None,
+                        ConfigureShortcutsOptions::default(),
+                    ))
+                    .map_err(|error| error.to_string()),
+                    None => Err("no portal session".into()),
+                };
+                if let Err(error) = shown {
+                    log::error!("cannot open the desktop's shortcut dialog: {error}");
+                }
+            }
+            Ok(Ask::Bind) => {
+                if let Some(old) = session.take() {
+                    let _ = zbus::block_on(old.close());
+                }
+                shared.change(|status| status.state = HotkeysState::Pending);
+                session = zbus::block_on(bind(portal, requests, shared));
+                bound_at = ready_since();
+            }
+            Ok(Ask::Sign(from, sign)) => {
+                let last_bind = shared.status().state.clone();
+                match shortcuts::after_sign(&sign, from == generation, owner, &last_bind) {
+                    AfterSign::Keep => {}
+                    AfterSign::Lost => {
+                        log::warn!("the portal's hotkeys stopped ({sign:?}); binding them again");
+                        let worked = bound_at.map_or(Duration::ZERO, |at| at.elapsed());
+                        break Ended::Lost { worked };
+                    }
+                    AfterSign::Stale => {
+                        log::info!("the portal connection ended ({sign:?}); nothing was bound");
+                        break Ended::Stale;
+                    }
+                }
+            }
+            Ok(Ask::Stop) | Err(_) => break Ended::Stopped,
+        }
+    };
+    // Otherwise the session is closed already or unknown to the portal that is there now.
+    if let (Ended::Stopped, Some(session)) = (&ended, session) {
         let _ = zbus::block_on(session.close());
     }
-    let _ = zbus::block_on(connection.close());
+    ended
 }
 
 /// A connection to the portal, the status saying each failure. After one, the next
 /// `Ask::Bind` connects anew: the registration under `app_id` is a new connection's first call,
 /// so only a new one repeats it (after `desktop_entry::install`, with one more try a moment
-/// later while the desktop notices the new entry). `None` once the handle is gone.
+/// later while the desktop notices the new entry). `after_loss`: the hotkeys worked until the
+/// portal went away, so a failure that `shortcuts::retries` is tried again by itself, the
+/// pause growing. `None` once the handle is gone.
 fn connected(
     app_id: &str,
     shared: &Shared,
     asked: &mpsc::Receiver<Ask>,
+    after_loss: bool,
 ) -> Option<(zbus::Connection, GlobalShortcuts)> {
     let mut asked_again = false;
+    let mut pause = None;
     loop {
         let retries = |state: &HotkeysState| {
             shortcuts::retries(state)
@@ -369,14 +462,23 @@ fn connected(
             }
             attempt => attempt,
         };
-        match attempt {
+        let state = match attempt {
             Ok(connected) => return Some(connected),
-            Err(state) => shared.change(|status| status.state = state),
-        }
-        if !asked_to_bind(asked) {
+            Err(state) => state,
+        };
+        let again = after_loss && shortcuts::retries(&state);
+        shared.change(|status| status.state = state);
+        if again {
+            let wait = Backoff::SERVER.next(pause, Duration::ZERO);
+            pause = Some(wait);
+            if !rest(asked, wait) {
+                return None;
+            }
+        } else if asked_to_bind(asked) {
+            asked_again = true;
+        } else {
             return None;
         }
-        asked_again = true;
         shared.change(|status| status.state = HotkeysState::Pending);
     }
 }
@@ -386,10 +488,30 @@ fn asked_to_bind(asked: &mpsc::Receiver<Ask>) -> bool {
     loop {
         match asked.recv() {
             Ok(Ask::Bind) => return true,
-            Ok(Ask::Configure) => {}
-            Err(_) => return false,
+            Ok(Ask::Configure | Ask::Sign(..)) => {}
+            Ok(Ask::Stop) | Err(_) => return false,
         }
     }
+}
+
+/// Waits `pause`, cut short by an `Ask::Bind`; `false` once the handle is gone.
+fn rest(asked: &mpsc::Receiver<Ask>, pause: Duration) -> bool {
+    let until = Instant::now() + pause;
+    loop {
+        match asked.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(Ask::Bind) | Err(mpsc::RecvTimeoutError::Timeout) => return true,
+            Ok(Ask::Configure | Ask::Sign(..)) => {}
+            Ok(Ask::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
+/// The unique name of the portal `connection` talks to, `None` when the bus does not say.
+async fn portal_owner(connection: &zbus::Connection) -> Option<String> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await.ok()?;
+    let name = zbus::names::BusName::from_static_str(DESKTOP).ok()?;
+    let owner = bus.get_name_owner(name).await.ok()?;
+    Some(owner.to_string())
 }
 
 /// `shortcuts::hotkey_setup` in this session, for a portal of GlobalShortcuts `version`.
@@ -478,39 +600,70 @@ fn failure_state(error: &ashpd::Error) -> HotkeysState {
     }
 }
 
-/// Reads the portal's GlobalShortcuts signals on their own thread, which ends with the
-/// connection. Subscribed before the first bind, so no early signal is missed.
+/// Reads the portal's signals and its bus name's owner changes on their own threads, which end
+/// with the connection and tell `signs` of everything that can stop the hotkeys, as signs of
+/// connection `generation`. Subscribed before the first bind, so no early signal is missed.
 fn listen(
     connection: &zbus::Connection,
-    ids: Vec<&'static str>,
-    shared: Arc<Shared>,
+    ids: &[&'static str],
+    shared: &Arc<Shared>,
+    signs: &mpsc::Sender<Ask>,
+    generation: u64,
 ) -> zbus::Result<()> {
-    let rule = zbus::MatchRule::builder()
+    // The namespace also covers the session objects, whose `Closed` the portal sends.
+    let portal = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .path(DESKTOP_PATH)?
-        .interface(SHORTCUTS)?
+        .path_namespace(DESKTOP_PATH)?
+        .build();
+    let owner = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.DBus")?
+        .interface("org.freedesktop.DBus")?
+        .member("NameOwnerChanged")?
+        .arg(0, DESKTOP)?
         .build();
     let blocking = zbus::blocking::Connection::from(connection.clone());
-    let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &blocking, None)?;
+    let signals = zbus::blocking::MessageIterator::for_match_rule(portal, &blocking, None)?;
+    let owners = zbus::blocking::MessageIterator::for_match_rule(owner, &blocking, None)?;
+    let (ids, shared, sign) = (ids.to_vec(), shared.clone(), signs.clone());
     std::thread::Builder::new()
         .name("toolcrab-portal-signals".into())
         .spawn(move || {
             for message in signals.flatten() {
-                on_signal(&message, &ids, &shared);
+                if let Some(found) = on_signal(&message, &ids, &shared) {
+                    let _ = sign.send(Ask::Sign(generation, found));
+                }
+            }
+            let _ = sign.send(Ask::Sign(generation, PortalSign::SignalsEnded));
+        })?;
+    let sign = signs.clone();
+    std::thread::Builder::new()
+        .name("toolcrab-portal-owner".into())
+        .spawn(move || {
+            for message in owners.flatten() {
+                if let Ok((_, _, new_owner)) =
+                    message.body().deserialize::<(String, String, String)>()
+                {
+                    let _ = sign.send(Ask::Sign(
+                        generation,
+                        PortalSign::OwnerChanged { new_owner },
+                    ));
+                }
             }
         })?;
     Ok(())
 }
 
-fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) {
+/// Handles one of the portal's signals; the sign of a session it closed.
+fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) -> Option<PortalSign> {
     let header = message.header();
-    let Some(member) = header.member() else {
-        return;
-    };
-    match member.as_str() {
-        "Activated" => {
+    let interface = header.interface()?.as_str();
+    let member = header.member()?.as_str();
+    match (interface, member) {
+        ("org.freedesktop.portal.Session", "Closed") => return Some(PortalSign::SessionClosed),
+        (SHORTCUTS, "Activated") => {
             let Ok(activated) = message.body().deserialize::<Activated>() else {
-                return;
+                return None;
             };
             let id = ids
                 .iter()
@@ -520,9 +673,9 @@ fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) {
                 shared.pressed(id);
             }
         }
-        "ShortcutsChanged" => {
+        (SHORTCUTS, "ShortcutsChanged") => {
             let Ok(changed) = message.body().deserialize::<ShortcutsChanged>() else {
-                return;
+                return None;
             };
             let named: Vec<(&str, &str)> = changed
                 .shortcuts()
@@ -533,4 +686,5 @@ fn on_signal(message: &zbus::Message, ids: &[&'static str], shared: &Shared) {
         }
         _ => {}
     }
+    None
 }

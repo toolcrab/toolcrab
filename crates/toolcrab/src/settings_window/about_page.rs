@@ -9,10 +9,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, ClipboardItem, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use toolcrab_core::Settings;
 use toolcrab_ui::host::read_section;
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, i18n, key, t, tn};
 use toolcrab_update::notes::Line;
@@ -363,13 +363,15 @@ fn update_panel(cx: &mut App) -> AnyElement {
         return div().into_any_element();
     };
     let panel = view::panel(status, shown_settings(cx).check, now_unix());
+    let warns_agents = update::warns_agents(cx);
     if update::see_notice(cx) {
         cx.defer(|cx| cx.refresh_windows());
     }
-    draw_panel(panel, cx)
+    draw_panel(panel, warns_agents, cx)
 }
 
-fn draw_panel(panel: Panel, cx: &App) -> AnyElement {
+/// `warns_agents`: the state line is followed by `view::AGENTS_WARNING`.
+fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let failed = matches!(panel.detail, Some(view::Detail::Failure(_)));
     let state = v_flex()
@@ -379,6 +381,14 @@ fn draw_panel(panel: Panel, cx: &App) -> AnyElement {
         .when_some(panel.detail_text(), |this, detail| {
             let color = if failed { cx.theme().danger } else { muted };
             this.child(div().text_sm().text_color(color).child(detail))
+        })
+        .when(warns_agents, |this| {
+            this.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .child(t!(view::AGENTS_WARNING)),
+            )
         });
     let check = h_flex()
         .flex_none()
@@ -476,8 +486,9 @@ fn notes(lines: &[Line], muted: gpui::Hsla) -> impl IntoElement + use<> {
         .max_h(px(NOTES_MAX_HEIGHT))
         .gap_1()
         .children(rows)
-        .overflow_y_scrollbar()
         .id("about-update-notes")
+        .overflow_y_chained()
+        .scrollbar()
 }
 
 fn action_button(action: Action, first: bool, page_url: Option<String>) -> Button {
@@ -548,11 +559,16 @@ mod tests {
         assert_eq!(log_buttons(false, false), [OpenFolder]);
         assert_eq!(
             log_buttons(toolcrab_platform::REVEALS_FILES, false)[0],
-            if cfg!(target_os = "windows") {
-                OpenFolder
-            } else {
+            if cfg!(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            )) {
                 Reveal
-            }
+            } else {
+                OpenFolder
+            },
+            "Finder, the Linux file manager and Explorer select the log file"
         );
     }
 

@@ -31,6 +31,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::Capability;
 use toolcrab_ui::calendar;
 use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, permission, t, tokens};
 
 use super::DictationModel;
@@ -1059,7 +1060,7 @@ impl DictationSection {
                     block
                         .id(element("text"))
                         .max_h(px(logic::OPEN_TEXT_MAX_HEIGHT))
-                        .overflow_y_scroll()
+                        .overflow_y_chained()
                         .child(text)
                         .into_any_element()
                 } else {
@@ -1432,7 +1433,7 @@ impl DictationSection {
                 div()
                     .id(element("answer"))
                     .max_h(px(logic::OPEN_TEXT_MAX_HEIGHT))
-                    .overflow_y_scroll()
+                    .overflow_y_chained()
                     .text_size(px(tokens::TEXT_BODY))
                     .text_color(color)
                     .child(text)
@@ -1705,7 +1706,7 @@ impl DictationSection {
                     v_flex()
                         .id("dictation-tag-boxes")
                         .max_h(px(LIST_MAX_HEIGHT))
-                        .overflow_y_scroll()
+                        .overflow_y_chained()
                         .gap_1()
                         .children(boxes),
                 )
@@ -1887,7 +1888,7 @@ impl DictationSection {
             .id("dictation-tags-manage-list")
             .w(px(POPOVER_WIDTH))
             .max_h(px(LIST_MAX_HEIGHT))
-            .overflow_y_scroll()
+            .overflow_y_chained()
             .gap_1()
             .children(rows)
             .into_any_element()
@@ -2036,7 +2037,7 @@ impl DictationSection {
                     .flex_wrap()
                     .gap_1()
                     .max_h(px(2.0 * logic::CHIPS_HEIGHT + 4.0))
-                    .overflow_y_scroll()
+                    .overflow_y_chained()
                     .children(buttons),
             )
             .child(self.manage_popover(cx));
@@ -2145,7 +2146,7 @@ impl DictationSection {
             .flex()
             .flex_col()
             .gap(px(tokens::ROW_GAP))
-            .overflow_y_scroll()
+            .overflow_y_chained()
             .children(children)
             .into_any_element()
     }

@@ -628,7 +628,9 @@ settings:
     pause_reminder_minutes: "%{minutes} Min."
     pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden."
   timer:
-    sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
+    sound_description:
+      macos: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
+      others: "Spielt einmal einen kurzen Systemton in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
     presets_description: "Minuten für die Vorgabetasten, etwa 5, 10, 15, 25, 45 (1–1440, höchstens 8)."
   processes:
@@ -652,6 +654,7 @@ settings:
     updates: "Updates"
     check_now: "Jetzt prüfen"
     checked: "Zuletzt geprüft %{ago}"
+    agents_warning: "Verbundene Agenten verlieren die Werkzeuge von Toolcrab, bis du sie neu startest."
     state:
       idle: "Toolcrab sucht gleich nach einer neuen Version."
       idle_off: "Regelmäßige Prüfungen sind aus; „Jetzt prüfen“ sucht einmal."
@@ -1439,7 +1442,10 @@ dictation:
     paste_failed: "Diktat nicht eingefügt"
     not_pasted_access: "Nicht eingefügt: Einfügen ist noch nicht erlaubt"
     not_pasted_app: "Nicht eingefügt: eine andere App ist vorne"
+    not_pasted_elevated: "Nicht eingefügt: die App vorne läuft als Administrator"
     not_pasted_gone: "Nicht eingefügt: Die App ist nicht mehr geöffnet"
+    not_sent: "Eingefügt, nicht gesendet: eine andere App ist vorne"
+    enter_failed: "Eingefügt, nicht gesendet: Enter konnte nicht gedrückt werden"
     still_paused: "Das Diktat ist noch pausiert"
   island:
     paused: "Pausiert"

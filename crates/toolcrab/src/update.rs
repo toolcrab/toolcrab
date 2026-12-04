@@ -3,7 +3,6 @@
 //! the `update.*` commands, and the quit once a restart into the new version has begun. A
 //! development or source build (`Install::Unmanaged`) gets a worker that makes no request.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -55,6 +54,11 @@ const OS: Os = if cfg!(target_os = "macos") {
 } else {
     Os::Linux
 };
+
+/// Installing an update closes every running Toolcrab and starts only the app again: the
+/// Windows installer ends the agents' `toolcrab mcp` servers too (`CloseApplications=force`).
+/// On macOS and Linux the files are swapped under the running servers, which keep going.
+const ENDS_SERVERS: bool = matches!(OS, Os::Windows);
 
 const ARCH: Arch = if cfg!(target_arch = "aarch64") {
     Arch::Arm64
@@ -196,7 +200,19 @@ pub fn attention_items(cx: &App) -> Vec<toolcrab_ui::attention::Item> {
     let seen = cx
         .try_global::<Update>()
         .map_or(0, |update| update.seen_notice);
-    view::attention_items(status(cx), managed(cx), seen)
+    view::attention_items(status(cx), managed(cx), seen, warns_agents(cx))
+}
+
+/// Whether the update now warns that connected agents lose Toolcrab's tools
+/// (`view::warns_agents`); until the agents were checked it warns.
+pub fn warns_agents(cx: &App) -> bool {
+    status(cx).is_some_and(|status| {
+        view::warns_agents(
+            &status.state,
+            ENDS_SERVERS,
+            crate::agent_hub::agents_connected(cx),
+        )
+    })
 }
 
 /// Marks the latest notice as seen, so its attention item goes; true when that changed it.
@@ -289,9 +305,13 @@ fn changed(cx: &mut App) {
         .map(|status| state_name(&status.state));
     let now = state_name(&status.state);
     let quit = quits(update.restart_asked, &status.state);
+    let warns_unknown = view::warns_agents(&status.state, ENDS_SERVERS, None);
     cx.global_mut::<Update>().status = Some(status);
     if before != Some(now) {
         crate::events::update_changed(now, cx);
+    }
+    if warns_unknown {
+        crate::agent_hub::learn_agents(cx);
     }
     cx.refresh_windows();
     if quit {
@@ -338,7 +358,7 @@ fn facts(test_build: bool) -> ProgramFacts {
         debug_build,
         cargo_run,
         exe,
-        appimage: std::env::var_os("APPIMAGE").map(PathBuf::from),
+        appimage: toolcrab_platform::own_appimage(),
         uninstaller_beside_exe,
         bundle: (!debug_build && !cargo_run).then(bundle_facts).flatten(),
     }

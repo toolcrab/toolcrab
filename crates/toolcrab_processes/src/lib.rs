@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature, Gate, LogArgs, When};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, Gate, LogArgs, Prepare, When};
 
 use service::list::{Filter, Sort, filter_ports, rows, top};
 use service::stop::{Reason, Stopper, listener_on};
@@ -217,7 +217,7 @@ fn list_value(shared: &Shared, args: &Value) -> Result<Value> {
     };
     let limit = number(args, "limit")?.map_or(DEFAULT_LIMIT, |limit| limit.clamp(1, 500) as usize);
     let filter = Filter::parse(args["filter"].as_str().unwrap_or_default());
-    let snapshot = shared.current(sort == Sort::Cpu);
+    let snapshot = shared.recent(sort == Sort::Cpu);
     let rows = top(rows(&snapshot.processes, true), sort, &filter, limit);
     Ok(json!({
         "sort": sort.name(),
@@ -228,7 +228,7 @@ fn list_value(shared: &Shared, args: &Value) -> Result<Value> {
 
 fn ports_value(shared: &Shared, args: &Value) -> Value {
     let filter = Filter::parse(args["filter"].as_str().unwrap_or_default());
-    let snapshot = shared.current(false);
+    let snapshot = shared.recent(false);
     let ports: Vec<_> = filter_ports(&snapshot.ports, &filter)
         .into_iter()
         .cloned()
@@ -329,6 +329,23 @@ impl Feature for ProcessesFeature {
         specs()
     }
 
+    fn prepare(&self, command: &Command) -> Option<Prepare> {
+        let cpu = match command.name.as_str() {
+            LIST => match command.args["sort"].as_str() {
+                None => true,
+                Some(text) => Sort::parse(text)? == Sort::Cpu,
+            },
+            PORTS => false,
+            // A stop reads the lists as they are now, not a reading another call left.
+            _ => return None,
+        };
+        if self.sampler.is_none() || self.shared.is_ready(cpu) {
+            return None;
+        }
+        let shared = self.shared.clone();
+        Some(Box::new(move || shared.warm(cpu)))
+    }
+
     fn handle(&mut self, command: Command) -> Result<Value> {
         if self.sampler.is_none() {
             bail!("the processes feature is not running");
@@ -367,11 +384,79 @@ mod tests {
     use toolcrab_platform::{ListeningPort, Pid, StopMode};
 
     fn registry() -> (Registry, Arc<FakeSource>) {
+        let (registry, _, source) = running();
+        (registry, source)
+    }
+
+    fn running() -> (Registry, Arc<Shared>, Arc<FakeSource>) {
         let (shared, source) = service::tests::shared();
         let mut registry = Registry::default();
-        registry.register(Box::new(ProcessesFeature::with_shared(shared)));
+        registry.register(Box::new(ProcessesFeature::with_shared(shared.clone())));
         assert!(registry.sync(&|_| true).is_empty());
-        (registry, source)
+        (registry, shared, source)
+    }
+
+    fn reads(source: &FakeSource) -> usize {
+        source.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_list_prepared_on_a_worker_is_answered_without_reading_on_the_main_thread() {
+        let (mut registry, shared, source) = running();
+        let list = Command::new(LIST, json!({ "limit": 3 }));
+        let prepare = registry.prepare(&list).expect("cold: a warm-up");
+        std::thread::spawn(prepare).join().unwrap();
+        assert_eq!(reads(&source), 2, "two readings for CPU, on the worker");
+        assert!(!shared.is_sampling(), "the warm-up starts no sampler");
+        assert!(registry.prepare(&list).is_none(), "now fresh");
+
+        let started = std::time::Instant::now();
+        let listed = registry.dispatch(list).unwrap();
+        assert!(started.elapsed() < ONE_OFF, "no sleep");
+        assert_eq!(reads(&source), 2, "no reading on the main thread");
+        assert_eq!(listed["sort"], "cpu");
+        assert_eq!(listed["processes"].as_array().unwrap().len(), 3);
+        assert!(listed["processes"][0]["cpu_percent"].is_number());
+        assert!(listed["text"].is_string());
+
+        let ports = Command::new(PORTS, json!({}));
+        assert!(
+            registry.prepare(&ports).is_none(),
+            "the CPU reading serves ports too"
+        );
+        assert_eq!(
+            run(&mut registry, PORTS, json!({})).unwrap()["ports"][0]["port"],
+            3000
+        );
+        assert_eq!(reads(&source), 2);
+    }
+
+    /// The gap of a one-off CPU reading, which a main thread must no longer wait out.
+    const ONE_OFF: std::time::Duration = std::time::Duration::from_millis(100);
+
+    #[test]
+    fn which_calls_ask_for_a_warmup() {
+        let (registry, shared, _) = running();
+        let asks = |name: &str, args: Value| registry.prepare(&Command::new(name, args)).is_some();
+        assert!(asks(LIST, json!({})));
+        assert!(asks(LIST, json!({ "sort": "cpu" })));
+        assert!(asks(LIST, json!({ "sort": "memory" })));
+        assert!(!asks(LIST, json!({ "sort": "name" })), "refused anyway");
+        assert!(asks(PORTS, json!({ "filter": "30" })));
+        assert!(!asks(STOP, json!({ "port": 3000 })));
+        assert!(!asks(STOP, json!({ "pid": 11 })));
+
+        shared.recent(false);
+        assert!(!asks(PORTS, json!({})) && !asks(LIST, json!({ "sort": "memory" })));
+        assert!(asks(LIST, json!({})), "no CPU share yet");
+        service::tests::age(&shared, toolcrab_core::lease::FRESH * 2);
+        assert!(asks(PORTS, json!({})), "stale");
+        shared.keep_sampling();
+        assert!(!asks(LIST, json!({})), "the sampler runs");
+
+        let (shared, _) = service::tests::shared();
+        let stopped = ProcessesFeature::with_shared(shared);
+        assert!(stopped.prepare(&Command::new(LIST, json!({}))).is_none());
     }
 
     fn run(registry: &mut Registry, name: &str, args: Value) -> Result<Value, String> {

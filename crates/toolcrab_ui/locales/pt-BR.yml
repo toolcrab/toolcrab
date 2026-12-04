@@ -635,7 +635,9 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos."
   timer:
-    sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
+    sound_description:
+      macos: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
+      others: "Toca uma vez um som curto do sistema, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."
     presets_description: "Minutos dos botões de predefinição, como 5, 10, 15, 25, 45 (1–1440, no máximo 8)."
   processes:
@@ -660,6 +662,7 @@ settings:
     updates: "Atualizações"
     check_now: "Verificar agora"
     checked: "Última verificação: %{ago}"
+    agents_warning: "Os agentes conectados perdem as ferramentas do Toolcrab até você reiniciá-los."
     state:
       idle: "O Toolcrab vai procurar uma nova versão em breve."
       idle_off: "As verificações periódicas estão desativadas; “Verificar agora” procura uma vez."
@@ -1479,7 +1482,10 @@ dictation:
     paste_failed: "Não foi possível colar o ditado"
     not_pasted_access: "Não colado: colar ainda não é permitido"
     not_pasted_app: "Não colado: outro app está na frente"
+    not_pasted_elevated: "Não colado: o app na frente está rodando como administrador"
     not_pasted_gone: "Não colado: o app não está mais aberto"
+    not_sent: "Colado, não enviado: outro app está na frente"
+    enter_failed: "Colado, não enviado: não foi possível pressionar Enter"
     still_paused: "O ditado continua pausado"
   island:
     paused: "Pausado"

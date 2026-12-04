@@ -86,7 +86,7 @@
   "dict.cmd_new_line": "nuova riga",
   "dict.cmd_stop": "ferma registrazione",
   "dict.p2_title": "Azioni sul testo con un modello locale",
-  "dict.p2": "«Ripulisci», «Riassumi» e «Come prompt» riscrivono una dettatura con un modello linguistico locale (llama.cpp). Modificale o aggiungi le tue.",
+  "dict.p2": "«Ripulisci», «Riassumi», «Come prompt» e «Traduci» riscrivono una dettatura con un modello linguistico locale (llama.cpp). Modificale o aggiungi le tue.",
   "dict.p3_title": "Sostituzioni e un elenco con ricerca",
   "dict.p3": "Le sostituzioni («sentito → scritto») correggono le parole. L’elenco delle dettature ha ricerca, tag, modifica, «Riprova» e la registrazione da riascoltare.",
   "dict.p4_title": "Scaricato una volta, poi offline",

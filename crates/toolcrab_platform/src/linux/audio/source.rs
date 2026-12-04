@@ -10,10 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use pulse_native::Facility;
+
+use crate::linux::restart::Backoff;
 
 use super::balance;
 use super::meter::{Hears, Recorder};
@@ -25,31 +27,6 @@ use crate::audio::{
     AudioProcess, AudioSnapshot, AudioSource, AudioWatch, MAX_MERGE, MERGE_WINDOW, OnAudioUpdate,
     TapError, VolumeTap,
 };
-
-/// The pause before the subscription is started again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Backoff {
-    pub first: Duration,
-    pub max: Duration,
-    /// A subscription that ran this long was healthy: the next pause is `first` again.
-    pub healthy: Duration,
-}
-
-impl Backoff {
-    pub const SERVER: Self = Self {
-        first: Duration::from_secs(1),
-        max: Duration::from_secs(30),
-        healthy: Duration::from_secs(10),
-    };
-
-    /// The pause after a subscription that ran for `ran`, `previous` being the last pause.
-    pub fn next(&self, previous: Option<Duration>, ran: Duration) -> Duration {
-        match previous {
-            Some(previous) if ran < self.healthy => (previous * 2).clamp(self.first, self.max),
-            _ => self.first,
-        }
-    }
-}
 
 /// A plausible device name: not empty, not an option, no control characters.
 pub fn checked_name(name: &str) -> Result<&str> {
@@ -449,6 +426,7 @@ fn watch_loop(
 mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
 
     use super::*;
     use crate::Transport;
@@ -732,29 +710,6 @@ mod tests {
             Box::new(file),
             Arc::new(|_: &str| None),
         )
-    }
-
-    #[test]
-    fn backoff_doubles_up_to_the_most_and_resets_after_a_healthy_run() {
-        let backoff = Backoff::SERVER;
-        let quick = Duration::from_millis(5);
-        let mut pause = None;
-        let mut pauses = Vec::new();
-        for _ in 0..8 {
-            let next = backoff.next(pause, quick);
-            pauses.push(next.as_secs());
-            pause = Some(next);
-        }
-        assert_eq!(pauses, [1, 2, 4, 8, 16, 30, 30, 30]);
-        assert_eq!(
-            backoff.next(Some(Duration::from_secs(30)), Duration::from_secs(10)),
-            Duration::from_secs(1)
-        );
-        assert_eq!(
-            backoff.next(Some(Duration::from_secs(30)), Duration::from_secs(9)),
-            Duration::from_secs(30)
-        );
-        assert_eq!(backoff.next(None, Duration::ZERO), Duration::from_secs(1));
     }
 
     #[test]

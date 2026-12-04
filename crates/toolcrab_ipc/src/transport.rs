@@ -255,13 +255,7 @@ mod unix {
         // SAFETY: `geteuid` has no preconditions and cannot fail.
         let uid = unsafe { libc::geteuid() };
         let program = own_program();
-        let appimage = std::env::var_os("APPIMAGE");
-        let in_appimage = toolcrab_platform::appimage_program(
-            cfg!(target_os = "linux"),
-            appimage.as_deref(),
-            std::path::Path::is_file,
-        )
-        .is_some();
+        let in_appimage = toolcrab_platform::own_appimage().is_some();
         move |stream| {
             judge(
                 &peer(stream, uid, program.as_deref(), in_appimage),

@@ -337,7 +337,7 @@ fn the_last_check_reads_as_a_time_ago_and_never_in_the_future() {
 }
 
 fn ids(status: &Status, managed: bool, seen: u64) -> Vec<&'static str> {
-    attention_items(Some(status), managed, seen)
+    attention_items(Some(status), managed, seen, false)
         .iter()
         .map(|item| item.id)
         .collect()
@@ -348,7 +348,7 @@ fn an_offer_and_a_ready_update_ask_for_attention_until_put_off() {
     let mut available = status(State::Available {
         version: v("0.2.0"),
     });
-    let items = attention_items(Some(&available), true, 0);
+    let items = attention_items(Some(&available), true, 0, false);
     assert_eq!(items.len(), 1);
     let item = &items[0];
     assert_eq!(
@@ -404,7 +404,7 @@ fn a_failure_with_a_notice_shows_once_and_a_failed_timed_check_stays_silent() {
         "an older notice of another kind"
     );
     check.notice = Some((4, Notice::CheckFailed));
-    let items = attention_items(Some(&check), true, 3);
+    let items = attention_items(Some(&check), true, 3, false);
     assert_eq!(items.len(), 1);
     assert_eq!((items[0].id, items[0].tone), ("update.failed", Tone::Error));
     assert!(ids(&check, true, 4).is_empty(), "seen");
@@ -444,7 +444,7 @@ type Row = (
 
 /// The `Row` of the one item of `status` with notice 1 unseen.
 fn row(status: &Status) -> Row {
-    let item = attention_items(Some(status), true, 0).remove(0);
+    let item = attention_items(Some(status), true, 0, false).remove(0);
     let action = item.action.map(|action| (action.label, action.command));
     (action, item.dismissible, item.version)
 }
@@ -516,13 +516,88 @@ fn each_update_item_offers_the_panels_first_action_and_only_information_is_dismi
 }
 
 #[test]
+fn the_agents_warning_shows_only_while_an_update_is_pending_where_it_ends_their_servers() {
+    let pending = |state: &State| {
+        matches!(
+            state,
+            State::Available { .. }
+                | State::Downloading { .. }
+                | State::Ready { .. }
+                | State::DownloadFailed { .. }
+        )
+    };
+    let mut shown = 0;
+    for state in every_state() {
+        assert_eq!(
+            warns_agents(&state, true, Some(true)),
+            pending(&state),
+            "Windows, an agent connected: {state:?}"
+        );
+        assert_eq!(
+            warns_agents(&state, true, None),
+            pending(&state),
+            "Windows, not known yet: {state:?}"
+        );
+        assert!(
+            !warns_agents(&state, true, Some(false)),
+            "no agent: {state:?}"
+        );
+        for agents in [Some(true), None, Some(false)] {
+            assert!(
+                !warns_agents(&state, false, agents),
+                "macOS, Linux: {state:?} {agents:?}"
+            );
+        }
+        shown += usize::from(warns_agents(&state, true, Some(true)));
+    }
+    assert_eq!(shown, 4, "offered, downloading, ready, failed download");
+}
+
+#[test]
+fn with_the_agents_warning_a_ready_update_opens_the_about_page_instead_of_restarting() {
+    let item = |state: State, warns| {
+        let mut status = status(state);
+        status.notice = Some((1, Notice::DownloadFailed(v("0.2.0"))));
+        attention_items(Some(&status), true, 0, warns)
+            .remove(0)
+            .action
+            .map(|action| action.command)
+    };
+    let ready = || State::Ready {
+        version: v("0.2.0"),
+    };
+    assert_eq!(item(ready(), false), Some(Some(crate::update::RESTART)));
+    assert_eq!(
+        item(ready(), true),
+        None,
+        "Open: the About page warns first"
+    );
+    let available = || State::Available {
+        version: v("0.2.0"),
+    };
+    assert_eq!(
+        item(available(), true),
+        Some(Some(crate::update::INSTALL)),
+        "Update only downloads; the restart comes later"
+    );
+    let failed = || State::DownloadFailed {
+        version: v("0.2.0"),
+    };
+    assert_eq!(
+        item(failed(), true),
+        Some(Some(crate::update::INSTALL)),
+        "Try again only downloads"
+    );
+}
+
+#[test]
 fn a_copy_that_does_not_update_has_no_items() {
     let mut ready = status(State::Ready {
         version: v("0.2.0"),
     });
     ready.notice = Some((1, Notice::Ready(v("0.2.0"))));
     assert!(ids(&ready, false, 0).is_empty());
-    assert!(attention_items(None, true, 0).is_empty());
+    assert!(attention_items(None, true, 0, false).is_empty());
 }
 
 #[test]
@@ -542,7 +617,7 @@ fn an_offer_or_a_ready_update_is_information_and_only_a_failure_is_an_error() {
             });
             for snoozed in [false, true] {
                 status.snoozed = snoozed;
-                for item in attention_items(Some(&status), true, seen) {
+                for item in attention_items(Some(&status), true, seen, false) {
                     let failed = matches!(
                         state,
                         State::CheckFailed
@@ -597,6 +672,7 @@ fn every_update_text_reads_in_every_language() {
         .map(page_key),
     );
     keys.extend([
+        AGENTS_WARNING,
         "attention.update.available",
         "attention.update.ready",
         "attention.update.failed",

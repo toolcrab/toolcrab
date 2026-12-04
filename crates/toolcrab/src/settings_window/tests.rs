@@ -59,6 +59,7 @@ fn delay_labels_read_in_seconds() {
     assert_eq!(delay_label(2000), "2 s");
     assert_eq!(delay_label(250), "0.25 s");
     assert_eq!(delay_label(500), "0.5 s");
+    assert_eq!(delay_label(750), "0.75 s");
     assert_eq!(delay_label(800), "0.8 s");
     assert_eq!(delay_label(1200), "1.2 s");
     assert_eq!(delay_label(100), "0.1 s");
@@ -1726,8 +1727,10 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     );
     assert_eq!(
         hidden(Capability::SystemSound),
-        ["dictation.pause_sound"].map(String::from).into(),
-        "no system sound: no switch for the pause sound"
+        ["dictation.pause_sound", "timer.sound"]
+            .map(String::from)
+            .into(),
+        "no system sound: no switch for the pause sound or the timer's end sound"
     );
     let none = offered(&Capabilities::NONE);
     for kept in [
@@ -1804,7 +1807,6 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "theme",
             "timer.default_minutes",
             "timer.presets",
-            "timer.sound",
             "update.automatic",
             "update.check",
             "update.check_every_hours",
@@ -2387,4 +2389,120 @@ fn a_waiting_call_shows_the_entry_it_names_masked_as_the_clipboard_shows_it() {
         Some("The entry is no longer in the clipboard history, so this call cannot succeed.")
     );
     assert!(!gone.allowable, "Allow once cannot help");
+}
+
+#[test]
+fn a_verbatim_drive_or_share_path_loses_its_prefix() {
+    let cases = [
+        (
+            r"\\?\C:\Users\Ann\AppData\Local\Programs\Toolcrab\toolcrab.exe",
+            r"C:\Users\Ann\AppData\Local\Programs\Toolcrab\toolcrab.exe",
+        ),
+        (r"\\?\d:\Tools\toolcrab.exe", r"d:\Tools\toolcrab.exe"),
+        (r"\\?\C:\", r"C:\"),
+        (
+            r"\\?\UNC\server\share\Toolcrab\toolcrab.exe",
+            r"\\server\share\Toolcrab\toolcrab.exe",
+        ),
+        (r"\\?\UNC\server\share", r"\\server\share"),
+        // Near a reserved name or a special character, but read the same without the prefix.
+        (
+            r"\\?\C:\CONSOLE\COM10\COM\LPT\nullable\auxiliary.txt\com1x\.hidden\a b\tool.crab.exe",
+            r"C:\CONSOLE\COM10\COM\LPT\nullable\auxiliary.txt\com1x\.hidden\a b\tool.crab.exe",
+        ),
+        (
+            r"\\?\C:\Програмы\ツール\toolcrab.exe",
+            r"C:\Програмы\ツール\toolcrab.exe",
+        ),
+    ];
+    for (verbatim, plain) in cases {
+        assert_eq!(without_verbatim_prefix(verbatim), plain, "{verbatim}");
+    }
+}
+
+#[test]
+fn a_path_without_a_verbatim_drive_or_share_stays() {
+    for path in [
+        "toolcrab",
+        "",
+        "/Applications/Toolcrab.app/Contents/MacOS/toolcrab",
+        r"C:\Program Files\Toolcrab\toolcrab.exe",
+        r"\\server\share\toolcrab.exe",
+        r"\\.\C:\toolcrab.exe",
+        r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\toolcrab.exe",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume3\toolcrab.exe",
+        r"\\?\C:",
+        r"\\?\C:toolcrab.exe",
+        r"\\?\1:\toolcrab.exe",
+        r"\\?\",
+        r"\\?\UNC\",
+        r"\\?\UNC\server",
+        r"\\?\UNC\server\",
+        r"\\?\UNC\\share\toolcrab.exe",
+    ] {
+        assert_eq!(without_verbatim_prefix(path), path, "{path}");
+    }
+}
+
+#[test]
+fn a_name_windows_reads_otherwise_without_the_prefix_keeps_it() {
+    for name in [
+        "dir.",
+        "dir ",
+        ".",
+        "..",
+        "NUL",
+        "nul",
+        "nul.txt",
+        "aux .txt",
+        "Con",
+        "PRN.log",
+        "COM1",
+        "com9.exe",
+        "COM0",
+        "LPT1",
+        "lpt9.txt",
+        "COM¹",
+        "LPT³",
+        "CONIN$",
+        "conout$.x",
+        "a/b",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a\"b",
+        "a<b",
+        "a>b",
+        "a|b",
+        "a\tb",
+        "",
+    ] {
+        for path in [
+            format!(r"\\?\C:\Toolcrab\{name}\toolcrab.exe"),
+            format!(r"\\?\C:\Toolcrab\{name}"),
+            format!(r"\\?\UNC\server\{name}\toolcrab.exe"),
+        ] {
+            assert_eq!(without_verbatim_prefix(&path), path, "{name:?}");
+        }
+    }
+}
+
+#[test]
+fn a_path_of_max_path_or_longer_keeps_its_prefix() {
+    // 3 + folder + 13: the plain path is 259 long, MAX_PATH less its closing NUL.
+    let at = |folder: &str| format!(r"\\?\C:\{folder}\toolcrab.exe");
+    let fits = at(&"a".repeat(243));
+    assert_eq!(without_verbatim_prefix(&fits), &fits[4..]);
+    let long = at(&"a".repeat(244));
+    assert_eq!(without_verbatim_prefix(&long), long);
+    // One character outside the Basic Multilingual Plane counts two UTF-16 units.
+    let wide = at(&format!("{}𝄞", "a".repeat(242)));
+    assert_eq!(wide[4..].chars().count(), 259);
+    assert_eq!(without_verbatim_prefix(&wide), wide);
+    let share = |folder: &str| format!(r"\\?\UNC\server\share\{folder}\toolcrab.exe");
+    // `\\server\share\` is 15 long: 15 + 231 + 13 = 259.
+    let fits = share(&"a".repeat(231));
+    assert_eq!(without_verbatim_prefix(&fits), format!(r"\{}", &fits[7..]));
+    let long = share(&"a".repeat(232));
+    assert_eq!(without_verbatim_prefix(&long), long);
 }

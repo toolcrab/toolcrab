@@ -299,7 +299,7 @@ mod tests {
     fn rows_show_title_time_progress_and_age() {
         let mut timers = timers();
         let now = at(30);
-        let list = timers.sorted(now);
+        let list = timers.sorted();
         assert_eq!(
             (title(&list[0]), remaining_text(&list[0], now)),
             ("Timer".into(), "0:30".into())
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn the_table_and_the_height() {
         assert_eq!(table(&[], at(0)), "No timers.");
-        let text = table(&timers().sorted(at(0)), at(0));
+        let text = table(&timers().sorted(), at(0));
         assert!(
             text.lines().next().unwrap().contains("running") && text.contains("tea"),
             "{text}"

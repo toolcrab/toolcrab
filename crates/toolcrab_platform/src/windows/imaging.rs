@@ -17,7 +17,7 @@ use ::windows::Win32::System::Com::{
 use ::windows::Win32::UI::Shell::SHCreateMemStream;
 use anyhow::{Context, Result, ensure};
 
-use super::formats::{Bgra, MAX_PIXEL_BYTES};
+use super::formats::{Bgra, convertible, pixel_bytes};
 
 /// `image` (any format WIC reads) as PNG bytes.
 pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
@@ -25,6 +25,7 @@ pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
     let factory = factory()?;
     let source = decode(&factory, image)?;
     let (width, height) = size(&source)?;
+    ensure!(convertible(width, height), "the image is too large");
     // `image` outlives `source`, which reads from it.
     encode(&factory, &source, width, height)
 }
@@ -36,9 +37,7 @@ pub(crate) fn png_of_pixels(image: &Bgra) -> Result<Vec<u8>> {
         .checked_mul(4)
         .context("the image is too wide")?;
     ensure!(
-        image.width > 0
-            && image.height > 0
-            && (stride as usize).checked_mul(image.height as usize) == Some(image.pixels.len()),
+        pixel_bytes(image.width, image.height) == Some(image.pixels.len()),
         "the pixels do not fill the image"
     );
     let _com = Com::init()?;
@@ -92,10 +91,7 @@ pub(crate) fn bgra(png: &[u8]) -> Result<Bgra> {
     let source = decode(&factory, png)?;
     let (width, height) = size(&source)?;
     let stride = width.checked_mul(4).context("the image is too wide")?;
-    let len = (stride as usize)
-        .checked_mul(height as usize)
-        .filter(|&len| len <= MAX_PIXEL_BYTES)
-        .context("the image is too large")?;
+    let len = pixel_bytes(width, height).context("the image is too large")?;
     let mut pixels = vec![0; len];
     // SAFETY: `pixels` holds `height` rows of `stride` bytes; `png` outlives `source`.
     unsafe { source.CopyPixels(std::ptr::null(), stride, &mut pixels) }?;

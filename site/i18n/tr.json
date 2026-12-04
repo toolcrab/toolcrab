@@ -86,7 +86,7 @@
   "dict.cmd_new_line": "yeni satır",
   "dict.cmd_stop": "kaydı durdur",
   "dict.p2_title": "Yerel bir modelle metin eylemleri",
-  "dict.p2": "“Temizle”, “Özetle” ve “İstem olarak” bir dikteyi yerel bir dil modeliyle (llama.cpp) yeniden yazar. Bunları değiştirin ya da kendinizinkini ekleyin.",
+  "dict.p2": "“Temizle”, “Özetle”, “İstem olarak” ve “Çevir” bir dikteyi yerel bir dil modeliyle (llama.cpp) yeniden yazar. Bunları değiştirin ya da kendinizinkini ekleyin.",
   "dict.p3_title": "Değiştirmeler ve aranabilir bir liste",
   "dict.p3": "Değiştirmeler (“duyulan → yazılan”) sözcükleri düzeltir. Dikte listesinde arama, etiketler, düzenleme, “Yeniden dene” ve dinlenebilen kayıt vardır.",
   "dict.p4_title": "Bir kez indirilir, sonra çevrimdışı",

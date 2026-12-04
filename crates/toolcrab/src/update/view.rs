@@ -16,6 +16,8 @@ use super::fits;
 pub const SOURCE: &str = "update";
 /// The Settings page the update lives on.
 pub const PAGE: &str = "about";
+/// The sentence that warns that installing the update ends the agents' Toolcrab servers.
+pub const AGENTS_WARNING: &str = key!("settings.about.agents_warning");
 
 /// A button of the update panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,10 +266,33 @@ pub fn page_key(reason: PageReason) -> &'static str {
     }
 }
 
+/// Whether the update in `state` shows `AGENTS_WARNING`: a version is offered, downloading or
+/// downloaded, `ends_servers` (installing it closes every running Toolcrab, the agents'
+/// `toolcrab mcp` servers too, and starts only the app again) and `agents_connected`, which is
+/// `None` while not known: then it warns.
+pub fn warns_agents(state: &State, ends_servers: bool, agents_connected: Option<bool>) -> bool {
+    ends_servers
+        && agents_connected != Some(false)
+        && matches!(
+            state,
+            State::Available { .. }
+                | State::Downloading { .. }
+                | State::Ready { .. }
+                | State::DownloadFailed { .. }
+        )
+}
+
 /// The update's attention items for `status` on a `managed` copy: a new version (not put off),
 /// a downloaded one waiting for the restart (not put off), and a failure whose notice is newer
 /// than `seen`, the last notice the user saw. A failed timed check gives no notice, so no item.
-pub fn attention_items(status: Option<&Status>, managed: bool, seen: u64) -> Vec<Item> {
+/// With `warns_agents` (the update shows `AGENTS_WARNING`), the ready update's item opens the
+/// About page, which shows the warning, instead of restarting at once.
+pub fn attention_items(
+    status: Option<&Status>,
+    managed: bool,
+    seen: u64,
+    warns_agents: bool,
+) -> Vec<Item> {
     let (Some((text, id, tone)), Some(status)) = (wanted(status, managed, seen), status) else {
         return Vec::new();
     };
@@ -282,22 +307,23 @@ pub fn attention_items(status: Option<&Status>, managed: bool, seen: u64) -> Vec
         text: t!(text),
         target: Target::SettingsPage(PAGE),
         activity: None,
-        action: item_action(status, failed),
+        action: item_action(status, failed, warns_agents),
         dismissible: !failed,
         version: (!failed).then(|| state_version(&status.state)).flatten(),
     }]
 }
 
 /// The button of the update's item in `status`: the panel's own first action (Update, Restart,
-/// Try again: a failed check or install checks again); none where the panel only opens the page.
-fn item_action(status: &Status, failed: bool) -> Option<attention::Action> {
+/// Try again: a failed check or install checks again); none where the panel only opens the page
+/// or where a restart must first show `AGENTS_WARNING` there.
+fn item_action(status: &Status, failed: bool, warns_agents: bool) -> Option<attention::Action> {
     let (action, command) = match &status.state {
         State::DownloadFailed { .. } if failed && status.offer.is_some() => {
             (Action::TryAgain, super::INSTALL)
         }
         _ if failed => (Action::TryAgain, super::CHECK),
         State::Available { .. } if status.page_only.is_none() => (Action::Update, super::INSTALL),
-        State::Ready { .. } => (Action::Restart, super::RESTART),
+        State::Ready { .. } if !warns_agents => (Action::Restart, super::RESTART),
         _ => return None,
     };
     Some(attention::Action {

@@ -145,7 +145,7 @@ start.
 | `params` | A small JSON Schema subset (`string`, `integer`, `boolean`, `enum`, ranges, `required`) |
 | `effect` | `ReadOnly`, `Idempotent`, `Changes`, `Destructive`; MCP derives tool annotations from it |
 | `x-positional` | Parameters the CLI takes as plain words |
-| `x-open-world` | May reach outside the machine (MCP `openWorldHint`; only Homebrew's two reads) |
+| `x-open-world` | May reach outside the machine (MCP `openWorldHint`): the two Homebrew reads, `dictation.model_download`, `dictation.text_model_download`, `update.check`, `update.install` and `report.open` |
 | `x-private-flag` | A read that is private when that boolean argument is true (`clipboard.get --reveal`) |
 | `Rules` (never serialized) | `logs(LogArgs)` what the agent log shows; `gated(Gate)` a switch an agent's call needs; `reads_content` / `reads_content_with(param)`; `user_only`; `clears_screen(delay)` |
 
@@ -345,8 +345,9 @@ run.
 **Events** (`events.rs`). `events.list` is polled: the MCP server asks one request at a time,
 so nothing is pushed. A ring of the newest 200 events, in memory only, numbered per run. Each
 answer carries `run` (a new value means a restart: drop `since`), `next` and `missed`. Events:
-`feature.changed`, `timer.done`, `clipboard.changed` (at most one per second, the last of a
-burst kept). No event carries content. An agent without `clipboard_reads` gets no
+`timer.done` (id, the timer's label), `clipboard.changed` (at most one per second, the last
+of a burst kept), `feature.changed` (feature, on) and `update.changed` (state). No event
+carries clipboard content. An agent without `clipboard_reads` gets no
 `clipboard.changed`, and `missed` counts only what it may see.
 
 ### CLI and MCP clients
@@ -712,7 +713,7 @@ activity. Agents never record and never run text actions (section 5, step 3).
 | config | `~/Library/Application Support/toolcrab` | `$XDG_CONFIG_HOME/toolcrab` | `%APPDATA%\toolcrab` | `config.toml`, a broken config's copy (`config.toml.broken`) and the copies kept by a migration (`config.toml.v<n>`) |
 | data | same | `$XDG_DATA_HOME/toolcrab` | `%LOCALAPPDATA%\toolcrab` | `clipboard/`, `color/`, `dictation/`, `models/` (`models/text/`) |
 | state | same | `$XDG_STATE_HOME/toolcrab` | `…\toolcrab\state` | `audio/volumes.json`, `timer/timers.json`, `agents-log.jsonl` |
-| cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | nothing yet |
+| cache | same | `$XDG_CACHE_HOME/toolcrab` | `…\toolcrab\cache` | `updates/`: the downloaded Windows installer (see Update worker) |
 | runtime | same | `$XDG_RUNTIME_DIR/toolcrab` (else data) | none (named pipe) | `toolcrab.sock` |
 
 History and logs are data or state, never config.

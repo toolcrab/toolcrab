@@ -86,7 +86,7 @@
   "dict.cmd_new_line": "nouvelle ligne",
   "dict.cmd_stop": "arrêter l'enregistrement",
   "dict.p2_title": "Des actions sur le texte avec un modèle local",
-  "dict.p2": "« Nettoyer », « Résumer » et « En prompt » réécrivent une dictée avec un modèle de langage local (llama.cpp). Modifiez-les ou ajoutez les vôtres.",
+  "dict.p2": "« Nettoyer », « Résumer », « En prompt » et « Traduire » réécrivent une dictée avec un modèle de langage local (llama.cpp). Modifiez-les ou ajoutez les vôtres.",
   "dict.p3_title": "Remplacements et liste avec recherche",
   "dict.p3": "Les remplacements (« entendu → écrit ») corrigent des mots. La liste des dictées offre la recherche, les étiquettes, la modification, « Réessayer » et l’enregistrement à réécouter.",
   "dict.p4_title": "Téléchargé une fois, puis hors ligne",

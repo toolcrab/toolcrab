@@ -635,7 +635,9 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un son bref quand vous parlez pendant que l’enregistrement est en pause, au plus une fois toutes les 30 secondes."
   timer:
-    sound_description: "Joue une fois le son système « Verre », au volume du système."
+    sound_description:
+      macos: "Joue une fois le son système « Verre », au volume du système."
+      others: "Joue une fois un court son système, au volume du système."
     default_minutes_description: "En minutes ; le bouton de la barre rapide démarre cette durée quand aucun minuteur n’est en cours."
     presets_description: "Minutes des boutons de préréglage, par exemple 5, 10, 15, 25, 45 (1–1440, 8 au plus)."
   processes:
@@ -660,6 +662,7 @@ settings:
     updates: "Mises à jour"
     check_now: "Vérifier maintenant"
     checked: "Dernière vérification : %{ago}"
+    agents_warning: "Les agents connectés perdent les outils de Toolcrab jusqu’à ce que vous les redémarriez."
     state:
       idle: "Toolcrab va bientôt rechercher une nouvelle version."
       idle_off: "Les vérifications périodiques sont désactivées ; « Vérifier maintenant » vérifie une fois."
@@ -1479,7 +1482,10 @@ dictation:
     paste_failed: "Impossible de coller la dictée"
     not_pasted_access: "Non collé : le collage n'est pas encore autorisé"
     not_pasted_app: "Non collé : une autre app est au premier plan"
+    not_pasted_elevated: "Non collé : l'app au premier plan s'exécute en administrateur"
     not_pasted_gone: "Non collé : l’app n’est plus ouverte"
+    not_sent: "Collé, non envoyé : une autre app est au premier plan"
+    enter_failed: "Collé, non envoyé : impossible d’appuyer sur Entrée"
     still_paused: "La dictée est toujours en pause"
   island:
     paused: "En pause"

@@ -1,15 +1,19 @@
 //! Review after Stop (`[dictation] after_stop = review`): a stopped dictation is not delivered;
 //! the panel shows its text to edit, then pastes it into the app it started in on the user's
 //! word, copies it, closes, or records more words into it (a continuation). The words, the
-//! rule of a lost review and the controller's steps.
+//! rule of a lost review and the controller's steps, with those of every paste (`Pending`).
+
+use std::sync::mpsc;
 
 use toolcrab_core::notice::{Glyph, Label, Notice};
-use toolcrab_platform::AppId;
+use toolcrab_platform::{AppId, KeysDone};
 use toolcrab_speech::wav::{self, WavSink};
 
+use super::deliver::{self, Pending, Phase};
 use super::{
-    COPIED, Controller, Dictation, Error, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE,
-    NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal, State,
+    COPIED, Controller, Dictation, ENTER_FAILED, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
+    NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal,
+    State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -131,6 +135,8 @@ pub enum ReviewFailure {
     AppGone(String),
     /// The app did not come to the front within `ACTIVATE_WAIT_MS`.
     NotInFront,
+    /// The app runs as administrator and Toolcrab does not: it takes no keys from Toolcrab.
+    Elevated,
     /// The paste or the Enter could not be sent; the system's reason.
     Failed(String),
 }
@@ -140,6 +146,13 @@ pub const ACTIVATE_WAIT_MS: u64 = 1_000;
 /// From the paste keys to the Enter of a paste-and-send (review or `AfterStop::PasteAndSend`): 250 ms, so that the app has taken the
 /// pasted text (some read the clipboard asynchronously) before Enter sends it. Ours.
 pub const SEND_DELAY_MS: u64 = 250;
+/// How long the answer to sent keys may take before they count as not sent: the Linux portal's
+/// limit for sending them after the ask plus `KEYS_SEND_MS`, 3 s; the keys never go out later.
+pub const KEYS_ANSWER_MS: u64 =
+    toolcrab_platform::linux::remote_desktop::KEYS_LIMIT.as_millis() as u64 + KEYS_SEND_MS;
+/// From the portal's decision to send the keys to their answer here: the key presses and the
+/// wake-up. Ours.
+const KEYS_SEND_MS: u64 = 500;
 
 /// How long the result of the automatic actions is shown before a paste-and-send: 2 s. Ours.
 pub const SEND_PREVIEW_MS: u64 = 2_000;
@@ -152,17 +165,6 @@ pub fn lost(origin: Option<&AppId>, front: Option<&AppId>, toolcrab_active: bool
         (Some(origin), Some(front)) => !toolcrab_active && front != origin,
         _ => false,
     }
-}
-
-/// The next step of a paste from review.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReviewStep {
-    /// The app was asked at `since` to come to the front; looked at every `PASTE_DELAY_MS`.
-    Activating {
-        since: u64,
-    },
-    Paste,
-    Enter,
 }
 
 impl Controller {
@@ -315,62 +317,230 @@ impl Controller {
         }
         review.state = ReviewState::Pasting { send };
         let now = self.clock.now_ms();
-        let in_front = self.outlet.frontmost().as_ref() == Some(&app);
-        if in_front && !self.outlet.toolcrab_active() {
-            self.review_step = Some((now + PASTE_DELAY_MS, ReviewStep::Paste));
+        let mut pending = Pending {
+            at: now + PASTE_DELAY_MS,
+            phase: Phase::Paste,
+            target: Some(app.clone()),
+            dictation: Some(id.into()),
+            send,
+            review: true,
+        };
+        if self.takes_keys(&app) {
+            self.deliver_later(pending);
             return Ok(());
         }
         match self.outlet.activate(&app) {
             Ok(()) => {
-                let step = ReviewStep::Activating { since: now };
-                self.review_step = Some((now + PASTE_DELAY_MS, step));
+                pending.phase = Phase::Activating { since: now };
+                self.deliver_later(pending);
             }
             Err(error) => self.review_failed(ReviewFailure::AppGone(format!("{error:#}"))),
         }
         Ok(())
     }
 
-    /// Runs the step of the paste from review that is due at `now`.
-    pub(super) fn review_due(&mut self, now: u64) {
-        let Some((_, step)) = self.review_step.take() else {
+    /// `deliver::takes_keys` for `app` now.
+    fn takes_keys(&self, app: &AppId) -> bool {
+        let front = self.outlet.frontmost();
+        deliver::takes_keys(app, front.as_ref(), self.outlet.toolcrab_active())
+    }
+
+    /// Schedules `pending` in place of the paste under way; one from review it replaces leaves
+    /// that review open, not pasted.
+    pub(super) fn deliver_later(&mut self, pending: Pending) {
+        if self.pending.replace(pending).is_some_and(|old| old.review)
+            && let Some(review) = self.review.as_mut()
+            && matches!(review.state, ReviewState::Pasting { .. })
+        {
+            review.state = ReviewState::Open;
+            self.dirty = true;
+        }
+    }
+
+    /// Runs the step of the paste under way that is due at `now`. The keys go out only while
+    /// the target app still takes them (`deliver::turned_away`); else the text stays copied,
+    /// or, already pasted, stays unsent.
+    pub(super) fn delivery_due(&mut self, now: u64) {
+        let Some(pending) = self.pending.take() else {
             return;
         };
-        let Some(review) = &self.review else {
-            return;
+        if pending.review {
+            if self.review.is_none() {
+                return;
+            }
+            self.dirty = true;
+        }
+        let front = self.outlet.frontmost();
+        let away = deliver::turned_away(
+            pending.target.as_ref(),
+            front.as_ref(),
+            self.outlet.toolcrab_active(),
+        );
+        let next = |phase, at| Pending {
+            phase,
+            at,
+            ..pending.clone()
         };
-        self.dirty = true;
-        let send = review.state == ReviewState::Pasting { send: true };
-        match step {
-            ReviewStep::Activating { since } => {
-                let app = review.app.clone();
-                let in_front = app.is_some() && self.outlet.frontmost() == app;
-                if in_front && !self.outlet.toolcrab_active() {
-                    self.review_step = Some((now + PASTE_DELAY_MS, ReviewStep::Paste));
+        match pending.phase {
+            Phase::Answer { enter } => {
+                // The answer may have come before its wake-up was handled.
+                let result = match self.answer.take().map(|a| a.try_recv()) {
+                    Some(Ok(result)) => result,
+                    _ => Err(anyhow::anyhow!(
+                        "the system did not say whether the keys were sent"
+                    )),
+                };
+                self.keys_answered(pending, enter, result, now);
+            }
+            Phase::Activating { since } => {
+                if pending
+                    .target
+                    .as_ref()
+                    .is_some_and(|app| self.takes_keys(app))
+                {
+                    self.pending = Some(next(Phase::Paste, now + PASTE_DELAY_MS));
                 } else if now.saturating_sub(since) >= ACTIVATE_WAIT_MS {
                     self.review_failed(ReviewFailure::NotInFront);
                 } else {
-                    let step = ReviewStep::Activating { since };
-                    self.review_step = Some((now + PASTE_DELAY_MS, step));
+                    self.pending = Some(next(pending.phase, now + PASTE_DELAY_MS));
                 }
             }
-            ReviewStep::Paste => match self.outlet.paste() {
-                Ok(()) => {
-                    self.pasted(now);
-                    if send {
-                        self.review_step = Some((now + SEND_DELAY_MS, ReviewStep::Enter));
-                    } else {
-                        self.review_pasted();
-                    }
+            Phase::Paste if away => {
+                self.not_pasted();
+                if pending.review {
+                    self.review_failed(ReviewFailure::NotInFront);
+                } else {
+                    self.glances.notice(self.copied(Some(NOT_PASTED_APP)));
                 }
-                Err(error) => self.review_failed(ReviewFailure::Failed(format!("{error:#}"))),
+            }
+            Phase::Enter if away => {
+                self.delivered(&pending);
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(NOT_SENT));
+                self.glances.notice(notice);
+            }
+            Phase::Paste => self.send_keys(pending, false, now),
+            Phase::Enter => self.send_keys(pending, true, now),
+        }
+    }
+
+    /// Sends the paste keys, or the Enter when `enter`, of `pending`; their answer is taken at
+    /// once when given before the send returns, else awaited as `Phase::Answer`.
+    fn send_keys(&mut self, pending: Pending, enter: bool, now: u64) {
+        let (reply, answer) = mpsc::channel();
+        let wake = self.tx.clone();
+        let done: KeysDone = Box::new(move |result| {
+            if reply.send(result).is_ok() {
+                let _ = wake.send(Msg::KeysAnswered);
+            }
+        });
+        if enter {
+            self.outlet.press_enter(done);
+        } else {
+            self.outlet.paste(done);
+        }
+        match answer.try_recv() {
+            Ok(result) => self.keys_answered(pending, enter, result, now),
+            Err(_) => {
+                self.answer = Some(answer);
+                self.pending = Some(Pending {
+                    phase: Phase::Answer { enter },
+                    at: now + KEYS_ANSWER_MS,
+                    ..pending
+                });
+            }
+        }
+    }
+
+    /// Takes the answer to the keys of `Phase::Answer` when it came; one for keys no longer
+    /// awaited is dropped.
+    pub(super) fn keys_answer_came(&mut self) {
+        let Some(result) = self.answer.as_ref().and_then(|a| a.try_recv().ok()) else {
+            self.dirty = false;
+            return;
+        };
+        self.answer = None;
+        let awaited = self
+            .pending
+            .take_if(|p| matches!(p.phase, Phase::Answer { .. }));
+        let Some(
+            pending @ Pending {
+                phase: Phase::Answer { enter },
+                ..
             },
-            ReviewStep::Enter => match self.outlet.press_enter() {
-                Ok(()) => {
-                    self.sent(now);
-                    self.review_pasted();
+        ) = awaited
+        else {
+            return;
+        };
+        if pending.review && self.review.is_none() {
+            return;
+        }
+        let now = self.clock.now_ms();
+        self.keys_answered(pending, enter, result, now);
+    }
+
+    /// The keys of `pending`, its Enter when `enter`, went out at `now` or did not (`result`).
+    fn keys_answered(
+        &mut self,
+        pending: Pending,
+        enter: bool,
+        result: anyhow::Result<()>,
+        now: u64,
+    ) {
+        match (enter, result) {
+            (false, Ok(())) => {
+                self.pasted(now);
+                if pending.send {
+                    self.pending = Some(Pending {
+                        phase: Phase::Enter,
+                        at: now + SEND_DELAY_MS,
+                        ..pending
+                    });
+                } else {
+                    self.delivered(&pending);
                 }
-                Err(error) => self.review_failed(ReviewFailure::Failed(format!("{error:#}"))),
-            },
+            }
+            (false, Err(error)) if toolcrab_platform::is_paste_into_elevated(&error) => {
+                self.not_pasted();
+                if pending.review {
+                    self.review_failed(ReviewFailure::Elevated);
+                } else {
+                    self.glances.notice(self.copied(Some(NOT_PASTED_ELEVATED)));
+                }
+            }
+            (false, Err(error)) => {
+                self.not_pasted();
+                self.delivery_failed(&pending, format!("{error:#}"));
+            }
+            (true, Ok(())) => {
+                self.sent(now);
+                self.delivered(&pending);
+            }
+            // The text went in: a failed Enter must not offer a second paste.
+            (true, Err(error)) => {
+                self.delivered(&pending);
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ENTER_FAILED))
+                    .detail(format!("{error:#}"));
+                self.glances.notice(notice);
+            }
+        }
+    }
+
+    /// The paste, and its Enter when one was due, went out.
+    fn delivered(&mut self, pending: &Pending) {
+        if pending.review {
+            self.review_pasted();
+        } else if let Some(id) = &pending.dictation {
+            self.tag_prompt(id);
+        }
+    }
+
+    /// The paste could not be sent: `reason`, the system's.
+    fn delivery_failed(&mut self, pending: &Pending, reason: String) {
+        if pending.review {
+            self.review_failed(ReviewFailure::Failed(reason));
+        } else {
+            let notice = super::failure_notice(PASTE_FAILED, reason);
+            self.glances.notice(notice);
         }
     }
 
@@ -384,12 +554,13 @@ impl Controller {
 
     /// Keeps the review open as `Failed(why)` and says so beside the copy.
     fn review_failed(&mut self, why: ReviewFailure) {
-        self.review_step = None;
+        self.pending.take_if(|p| p.review);
         self.paste_stopped();
         let notice = match &why {
             ReviewFailure::NoAccess => self.copied(Some(NOT_PASTED_ACCESS)),
             ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
             ReviewFailure::NotInFront => self.copied(Some(NOT_PASTED_APP)),
+            ReviewFailure::Elevated => self.copied(Some(NOT_PASTED_ELEVATED)),
             ReviewFailure::Failed(reason) => super::failure_notice(PASTE_FAILED, reason.clone()),
         };
         self.glances.notice(notice);
@@ -464,7 +635,7 @@ impl Controller {
 
     /// Closes the review; a paste from it still under way is not sent.
     pub(super) fn end_review(&mut self) {
-        let step = self.review_step.take();
+        let step = self.pending.take_if(|p| p.review);
         if step.is_some() {
             self.paste_stopped();
         }

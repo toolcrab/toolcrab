@@ -10,12 +10,14 @@ pub mod cards;
 pub mod cards_logic;
 pub mod clear_logic;
 pub mod contract;
+mod file_look;
 pub mod paste;
 pub mod row;
 pub mod secret_logic;
 pub mod selection;
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -37,6 +39,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::AppId;
 
 use toolcrab_ui::paste::{effective_paste, paste_after_close};
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t,
     tokens,
@@ -49,7 +52,7 @@ use apps_logic::{
     shown_banner,
 };
 use cards_logic::placeholder_bars;
-use cards_logic::{OpenTarget, open_target, open_tooltip, target_missing};
+use cards_logic::{FileChecks, OpenTarget, open_target, open_tooltip};
 use clear_logic::{CONFIRM_WINDOW, ClearArm, ClearClick};
 use paste::{plain_tooltip, row_tooltip, shows_plain_button};
 use row::{Row, RowContent};
@@ -1002,6 +1005,8 @@ pub struct ClipboardSection {
     scroll: ScrollHandle,
     /// Likely passwords whose text this window shows (in memory, until it closes).
     revealed: BTreeSet<String>,
+    /// Whether the files the Open buttons point at are there.
+    files: FileChecks,
     /// The row under the pointer, which privacy mode shows.
     hovered: Option<String>,
     clear: Entity<ClearButton>,
@@ -1043,6 +1048,7 @@ impl ClipboardSection {
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
             revealed: BTreeSet::new(),
+            files: FileChecks::default(),
             hovered: None,
             clear,
             _subscriptions: subscriptions,
@@ -1152,9 +1158,27 @@ impl ClipboardSection {
     }
 }
 
-/// Copies the entry (the `clipboard.copy` command), closes the window (`close`) and, when
-/// pasting is on, sends ⌘V to the active app once the window gave up focus. Toolcrab is never
-/// activated on this path, so the app the user worked in stays the active one.
+/// Looks at whether `paths` are there off the main thread, records each answer in the view's
+/// `FileChecks` (`checks`) and draws the view again when the answer changed.
+fn look_at_files<V: 'static>(
+    paths: Vec<PathBuf>,
+    checks: fn(&mut V) -> &mut FileChecks,
+    cx: &mut Context<V>,
+) {
+    for path in paths {
+        let found = file_look::look(path.clone());
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = found.await else { return };
+            let _ = this.update(cx, |view, cx| {
+                if checks(view).found(path, found.is_some(), Instant::now()) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
 /// Opens an entry's file in its default app, or shows several files in the file manager.
 fn open_entry(target: &OpenTarget) {
     let result = match target {
@@ -1252,17 +1276,30 @@ impl Render for ClipboardSection {
         {
             self.hovered = None;
         }
+        let looks: Vec<PathBuf> = {
+            let model = self.model.read(cx);
+            visible
+                .iter()
+                .filter_map(|entry| open_target(entry, model.handle.image_path(entry)))
+                .flat_map(|target| self.files.to_look_at(&target, Instant::now()))
+                .collect()
+        };
+        look_at_files(looks, |this: &mut Self| &mut this.files, cx);
         let model = self.model.read(cx);
         let history_is_empty = model.entries.is_empty();
         let now = unix_now();
         let paste = model.pastes();
-        let rows: Vec<(Row, Option<OpenTarget>, &Entry)> = visible
+        let rows: Vec<_> = visible
             .iter()
             .map(|entry| {
                 let image = model.handle.image_path(entry);
+                let open = open_target(entry, image.clone()).map(|target| {
+                    let missing = self.files.missing(&target);
+                    (target, missing)
+                });
                 (
-                    row::row(entry, image.clone(), now, self.revealed.contains(&entry.id)),
-                    open_target(entry, image),
+                    row::row(entry, image, now, self.revealed.contains(&entry.id)),
+                    open,
                     entry,
                 )
             })
@@ -1310,7 +1347,7 @@ impl Render for ClipboardSection {
                     .flex()
                     .flex_col()
                     .gap(px(tokens::ROW_GAP))
-                    .overflow_y_scroll()
+                    .overflow_y_chained()
                     .track_scroll(&self.scroll)
                     .children(items)
                     .into_any_element()
@@ -1340,7 +1377,7 @@ impl ClipboardSection {
     fn render_row(
         &self,
         row: Row,
-        open: Option<OpenTarget>,
+        open: Option<(OpenTarget, bool)>,
         entry: &Entry,
         index: usize,
         selected: bool,
@@ -1610,8 +1647,7 @@ impl ClipboardSection {
                 .map(|button| quiet(group.clone(), selected).child(button)),
         )
         .children(
-            open.map(|target| {
-                let missing = target_missing(&target, |path| path.exists());
+            open.map(|(target, missing)| {
                 icon_button(
                     SharedString::from(format!("open-{open_id}")),
                     Lucide::ExternalLink,

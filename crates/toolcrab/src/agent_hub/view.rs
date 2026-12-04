@@ -13,6 +13,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, t, tokens};
 
 use super::live::{self, ClaudeLink};
@@ -540,7 +541,7 @@ impl Render for AgentHubView {
         v_flex()
             .id("agent-hub")
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_chained()
             .gap(px(tokens::GAP))
             .text_size(px(tokens::TEXT_BODY))
             .when(page.intro, |this| {

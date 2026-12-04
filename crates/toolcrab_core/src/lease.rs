@@ -1,6 +1,7 @@
 //! A watcher lease for a sampler thread: the thread reads only while someone holds the lease,
 //! which every draw of a view and every command renews, and sleeps without waking otherwise.
-//! `SamplerThread` runs such a thread and stops it at once.
+//! `SamplerThread` runs such a thread and stops it at once. `Warmup` runs a command's cold
+//! one-off reading on a worker, one at a time, and `stale` says when a reading is too old for it.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -9,6 +10,36 @@ use std::time::{Duration, Instant};
 /// True while a lease that ends at `until` covers `now`.
 pub fn lease_active(until: Option<Instant>, now: Instant) -> bool {
     until.is_some_and(|until| now < until)
+}
+
+/// How long a one-off reading still answers a command: long enough for one prepared on a
+/// worker just before the command, too short to pass off an old reading as now.
+pub const FRESH: Duration = Duration::from_secs(1);
+
+/// Whether a reading taken at `taken` (`None`: none yet) is too old to answer a command at
+/// `now`, so a warm-up must read again.
+pub fn stale(taken: Option<Instant>, now: Instant) -> bool {
+    taken.is_none_or(|taken| now.saturating_duration_since(taken) > FRESH)
+}
+
+/// One cold reading at a time for one feature's commands.
+#[derive(Default)]
+pub struct Warmup(Mutex<()>);
+
+impl Warmup {
+    /// Runs `read` when `needed()` still holds once any warm-up in progress has ended, so
+    /// requests that arrive together share one reading. True when `read` ran.
+    pub fn run(&self, needed: impl FnOnce() -> bool, read: impl FnOnce()) -> bool {
+        let _one = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !needed() {
+            return false;
+        }
+        read();
+        true
+    }
 }
 
 /// Where a lease reads the time (`Instant::now`, or a fake in tests).
@@ -180,6 +211,79 @@ mod tests {
     fn advance(now: &Mutex<Instant>, by: Duration) {
         let mut now = now.lock().unwrap();
         *now += by;
+    }
+
+    #[test]
+    fn a_reading_is_fresh_up_to_fresh_and_stale_after_or_without_one() {
+        let now = Instant::now();
+        assert!(stale(None, now), "none yet: warm up");
+        assert!(!stale(Some(now), now), "just taken");
+        assert!(!stale(Some(now - FRESH / 2), now));
+        assert!(
+            !stale(Some(now - FRESH), now),
+            "exactly FRESH old still answers"
+        );
+        assert!(stale(Some(now - FRESH - NS), now));
+        assert!(stale(Some(now - FRESH * 60), now));
+        assert!(
+            !stale(Some(now + NS), now),
+            "a clock step back is not stale"
+        );
+    }
+
+    #[test]
+    fn a_warmup_reads_only_when_needed() {
+        let warmup = Warmup::default();
+        let mut reads = 0;
+        assert!(!warmup.run(|| false, || reads += 1));
+        assert!(warmup.run(|| true, || reads += 1));
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn requests_arriving_during_a_warmup_share_its_reading() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let warmup = Arc::new(Warmup::default());
+        let fresh = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (started, wait_started) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel::<()>();
+        let first = {
+            let (warmup, fresh, reads) = (warmup.clone(), fresh.clone(), reads.clone());
+            thread::spawn(move || {
+                warmup.run(
+                    || !fresh.load(Ordering::SeqCst),
+                    || {
+                        started.send(()).unwrap();
+                        wait_release.recv().unwrap();
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        fresh.store(true, Ordering::SeqCst);
+                    },
+                )
+            })
+        };
+        wait_started.recv().unwrap();
+        let others: Vec<_> = (0..3)
+            .map(|_| {
+                let (warmup, fresh, reads) = (warmup.clone(), fresh.clone(), reads.clone());
+                thread::spawn(move || {
+                    warmup.run(
+                        || !fresh.load(Ordering::SeqCst),
+                        || {
+                            reads.fetch_add(1, Ordering::SeqCst);
+                        },
+                    )
+                })
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(20));
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "the others wait");
+        release.send(()).unwrap();
+        assert!(first.join().unwrap());
+        for other in others {
+            assert!(!other.join().unwrap(), "found the shared reading fresh");
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     #[test]

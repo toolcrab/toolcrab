@@ -21,12 +21,12 @@ use toolcrab_ui::{CloseSection, DebugLog, Lucide, Section, icon_button, t, token
 use super::apps_logic::banner_height;
 use super::cards_logic::card_lines_styled;
 use super::cards_logic::{
-    CardContent, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
-    THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, can_page, card_content,
-    card_picture_box, card_picture_size, card_under, click_hint, edge_fades, file_preview,
-    island_height, max_scroll, notch_step, open_target, open_tooltip, page_size, pinned_first,
-    pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show, step_target,
-    target_missing, thumbnail_file,
+    CardContent, FileChecks, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer,
+    THUMBNAIL_CAP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, can_page, card_content,
+    card_picture_box, card_picture_size, card_under, click_hint, edge_fades, file_key,
+    file_preview, island_height, max_scroll, notch_step, open_target, open_tooltip, page_size,
+    pinned_first, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
+    step_target, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
@@ -136,6 +136,10 @@ pub struct ClipboardCards {
     thumbnails: HashMap<ThumbnailKey, Thumbnail>,
     /// The preview key of each file entry seen (`None`: its first file is gone).
     keys: HashMap<String, Option<ThumbnailKey>>,
+    /// File entries whose key is being read.
+    reading_keys: BTreeSet<String>,
+    /// Whether the files the Open buttons point at are there.
+    files: FileChecks,
     /// Formatting spans of this opening, by HTML file name (`None` while it is read).
     formatting: HashMap<String, Option<Arc<Vec<Span>>>>,
     /// Likely passwords whose text this opening shows (in memory only).
@@ -198,6 +202,8 @@ impl ClipboardCards {
             thumbnails: HashMap::new(),
             formatting: HashMap::new(),
             keys: HashMap::new(),
+            reading_keys: BTreeSet::new(),
+            files: FileChecks::default(),
             revealed: BTreeSet::new(),
             clear,
             _preview_task: None,
@@ -251,16 +257,31 @@ impl ClipboardCards {
             let Some((path, _)) = thumbnail_file(entry) else {
                 continue;
             };
-            let key = self.keys.entry(entry.id.clone()).or_insert_with(|| {
-                // Read once per entry and opening, not per frame.
-                let modified = std::fs::metadata(&path).ok()?.modified().ok();
-                let modified = modified
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|age| age.as_secs());
-                Some(ThumbnailKey { path, modified })
-            });
-            let Some(key) = key.clone() else {
-                continue;
+            let key = match self.keys.get(&entry.id) {
+                Some(Some(key)) => key.clone(),
+                Some(None) => continue,
+                None => {
+                    // A hung network mount must not freeze the app: the file is looked at off
+                    // the main thread, once per entry and opening.
+                    if self.reading_keys.insert(entry.id.clone()) {
+                        let id = entry.id.clone();
+                        // The same look tells the Open button whether the file is there.
+                        self.files.ask(&path, Instant::now());
+                        let looked = path.clone();
+                        let found = super::file_look::look(path.clone());
+                        cx.spawn(async move |this, cx| {
+                            let key = file_key(path, found.await.ok().flatten());
+                            let _ = this.update(cx, |this, cx| {
+                                this.reading_keys.remove(&id);
+                                this.files.found(looked, key.is_some(), Instant::now());
+                                this.keys.insert(id, key);
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    continue;
+                }
             };
             if self.thumbnails.contains_key(&key) || self.thumbnails.len() >= THUMBNAIL_CAP {
                 continue;
@@ -630,6 +651,13 @@ impl Render for ClipboardCards {
             .collect();
         self.images.extend(image_paths.iter().flatten().cloned());
         let paste = model.pastes();
+        let looks: Vec<PathBuf> = visible
+            .iter()
+            .zip(&image_paths)
+            .filter_map(|(entry, image)| open_target(entry, image.clone()))
+            .flat_map(|target| self.files.to_look_at(&target, Instant::now()))
+            .collect();
+        super::look_at_files(looks, |this: &mut Self| &mut this.files, cx);
 
         let (can_back, can_on) = can_page(self.destination(), visible.len(), self.viewport());
         // The same "Clear all" as the popover's list, on the edge away from the paging arrows
@@ -981,13 +1009,15 @@ impl ClipboardCards {
         let look = content_look(privacy, hovered, likely, !self.masked(entry));
         let masked = look == ContentLook::Masked;
         let content = card_content(entry, !masked);
-        let ring = theme.ring;
         let warning = theme.warning;
-        let border = match (selected, likely) {
-            (true, _) => ring,
-            (false, true) => warning,
-            (false, false) => theme.border,
+        let color = |border| match border {
+            CardBorder::Selected => theme.ring,
+            CardBorder::Hovered => theme.muted_foreground,
+            CardBorder::Secret => warning,
+            CardBorder::Plain => theme.border,
         };
+        let border = color(card_border(selected, likely, false));
+        let hover_border = color(card_border(selected, likely, true));
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
         let fade_color = theme.secondary;
@@ -1169,7 +1199,7 @@ impl ClipboardCards {
         });
         let open_close = self.close.clone();
         let open_button = open.map(|target| {
-            let missing = target_missing(&target, |path| path.exists());
+            let missing = self.files.missing(&target);
             icon_button(
                 SharedString::from(format!("card-open-{open_id}")),
                 Lucide::ExternalLink,
@@ -1253,7 +1283,7 @@ impl ClipboardCards {
             .bg(theme.secondary)
             .overflow_hidden()
             .cursor_pointer()
-            .hover(move |style| style.border_color(ring))
+            .hover(move |style| style.border_color(hover_border))
             .on_click(move |event, _, cx| {
                 let choice = Choice::new(&id, event.modifiers().shift);
                 choose(&choose_model, &choose_dispatch, true, choice, cx);
@@ -1287,9 +1317,41 @@ impl ClipboardCards {
     }
 }
 
+/// What a card's outline shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardBorder {
+    /// The keyboard selection.
+    Selected,
+    /// Under the pointer: neutral, so it is never taken for the selection.
+    Hovered,
+    /// A likely secret.
+    Secret,
+    Plain,
+}
+
+fn card_border(selected: bool, likely_secret: bool, hovered: bool) -> CardBorder {
+    match (selected, hovered, likely_secret) {
+        (true, _, _) => CardBorder::Selected,
+        (false, true, _) => CardBorder::Hovered,
+        (false, false, true) => CardBorder::Secret,
+        (false, false, false) => CardBorder::Plain,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_card_under_the_pointer_is_outlined_unlike_the_selected_one() {
+        for likely in [false, true] {
+            assert_eq!(card_border(false, likely, true), CardBorder::Hovered);
+            assert_eq!(card_border(true, likely, true), CardBorder::Selected);
+            assert_eq!(card_border(true, likely, false), CardBorder::Selected);
+        }
+        assert_eq!(card_border(false, true, false), CardBorder::Secret);
+        assert_eq!(card_border(false, false, false), CardBorder::Plain);
+    }
 
     #[test]
     fn a_scroll_line_names_both_axes_and_the_unit() {

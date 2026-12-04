@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{AnyView, App, Entity, Global, SharedString, Subscription, Window};
 use serde_json::json;
 use toolcrab_core::setting::Kind;
-use toolcrab_platform::TrayMark;
+use toolcrab_platform::{Capability, TrayMark};
 use toolcrab_ui::feature::{
     Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec, WidgetSpec,
 };
@@ -288,7 +288,8 @@ fn page_groups() -> Vec<Group> {
                     Text::SettingLabel("timer.sound"),
                     Control::switch("timer.sound", |cx| timer_settings(cx).sound),
                 )
-                .description(Text::Key(key!("settings.timer.sound_description"))),
+                .description(Text::Key(key!("settings.timer.sound_description")))
+                .needs(Some(Capability::SystemSound)),
             )
             .row(
                 Row::new(Text::SettingLabel("timer.default_minutes"), default_field).description(

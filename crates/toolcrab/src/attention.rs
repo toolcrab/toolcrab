@@ -361,6 +361,7 @@ fn run_command(name: &'static str, cx: &mut App) {
 /// changes off a redraw (a grant at the portal), so the item and the settings row follow.
 pub fn watch_permission(cx: &mut App) {
     use futures::StreamExt;
+    toolcrab_ui::paste::report_closed_windows(cx);
     let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
     toolcrab_platform::prepare_paste(
         crate::APP_ID,
@@ -472,6 +473,27 @@ pub fn header_height(count: usize) -> f32 {
     }
 }
 
+/// Shows a kept config `copy` in the file manager; whether its item may go now.
+fn reveal_copy(copy: Option<std::path::PathBuf>) -> bool {
+    let Some(copy) = copy else {
+        return true;
+    };
+    let shown = toolcrab_platform::reveal_in_file_manager(&copy);
+    if let Err(error) = &shown {
+        log::warn!("cannot show {}: {error:#}", copy.display());
+    }
+    copy_seen(&shown)
+}
+
+/// Whether a reveal's `result` lets the copy's item go: it was shown, or this OS shows no files
+/// and the item's text, which names the file, is all the user gets. A failed reveal keeps it.
+fn copy_seen(result: &anyhow::Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => toolcrab_platform::is_unsupported(error),
+    }
+}
+
 /// Runs what an item leads to.
 pub fn run(target: Target, cx: &mut App) {
     match target {
@@ -483,20 +505,14 @@ pub fn run(target: Target, cx: &mut App) {
             }
         }
         Target::RevealConfigCopy => {
-            if let Some(copy) = crate::settings::broken_copy(cx)
-                && let Err(error) = toolcrab_platform::reveal_in_file_manager(&copy)
-            {
-                log::warn!("cannot show {}: {error:#}", copy.display());
+            if reveal_copy(crate::settings::broken_copy(cx)) {
+                crate::settings::forget_broken_copy(cx);
             }
-            crate::settings::forget_broken_copy(cx);
         }
         Target::RevealMigratedCopy => {
-            if let Some(copy) = crate::settings::migrated_copy(cx)
-                && let Err(error) = toolcrab_platform::reveal_in_file_manager(&copy)
-            {
-                log::warn!("cannot show {}: {error:#}", copy.display());
+            if reveal_copy(crate::settings::migrated_copy(cx)) {
+                crate::settings::forget_migrated_copy(cx);
             }
-            crate::settings::forget_migrated_copy(cx);
         }
         Target::SettingsPage(page) => {
             // Non-short-circuit `|`: both are seen. The redraw takes their items off the island.
@@ -618,6 +634,21 @@ mod tests {
     use super::*;
     use toolcrab_clipboard::ui::contract::clipboard_items;
     use toolcrab_homebrew::ui::contract::homebrew_items;
+
+    #[test]
+    fn a_config_copy_item_goes_only_once_the_copy_was_shown() {
+        assert!(copy_seen(&Ok(())), "shown");
+        assert!(
+            !copy_seen(&Err(anyhow::anyhow!("Explorer failed"))),
+            "a failed reveal keeps the item"
+        );
+        let unsupported: anyhow::Error = toolcrab_platform::Unsupported("revealing files").into();
+        assert!(
+            copy_seen(&Err(unsupported.context("cannot show"))),
+            "an OS that shows no files: the text is all there is"
+        );
+        assert!(reveal_copy(None), "no copy left: nothing to keep");
+    }
 
     const HOMEBREW: &str = toolcrab_homebrew::ID;
     const CLIPBOARD: &str = "clipboard";

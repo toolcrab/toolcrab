@@ -208,6 +208,28 @@ pub fn media_player(
     })
 }
 
+/// How a call to a player ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallEnd {
+    Answered,
+    /// Sent, but not answered within `CALL_TIMEOUT`.
+    Unanswered,
+    /// Not sent, or answered with an error: why.
+    Failed(String),
+}
+
+/// Whether a call to `player` that ended as `end` did what it asked. An unanswered one did:
+/// players answer once they acted, so a slow answer still follows the command.
+pub fn call_result(player: &str, end: CallEnd) -> Result<(), MediaKeyError> {
+    match end {
+        CallEnd::Answered | CallEnd::Unanswered => Ok(()),
+        CallEnd::Failed(why) => Err(MediaKeyError::Failed(format!(
+            "{}: {why}",
+            short_name(player)
+        ))),
+    }
+}
+
 /// How many more bus calls fit in `budget` after `elapsed`.
 pub fn calls_left(budget: Duration, elapsed: Duration) -> u32 {
     let left = budget.saturating_sub(elapsed).as_millis() / CALL_TIMEOUT.as_millis();
@@ -291,10 +313,15 @@ fn call(
     name: &str,
     method: &str,
 ) -> Result<(), MediaKeyError> {
-    connection
-        .call_method(Some(name), PATH, Some(PLAYER), method, &())
-        .map(drop)
-        .map_err(|error| failed(short_name(name), error))
+    let end = match connection.call_method(Some(name), PATH, Some(PLAYER), method, &()) {
+        Ok(_) => CallEnd::Answered,
+        // zbus times out only after the call was sent.
+        Err(zbus::Error::InputOutput(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
+            CallEnd::Unanswered
+        }
+        Err(error) => CallEnd::Failed(error.to_string()),
+    };
+    call_result(name, end)
 }
 
 #[cfg(target_os = "linux")]
@@ -854,6 +881,21 @@ mod tests {
         );
         assert!(LIST_BUDGET >= CALL_TIMEOUT * 3, "one player fits");
         assert!(LIST_BUDGET < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_command_answered_late_counts_as_done_and_only_an_error_fails() {
+        let name = "org.mpris.MediaPlayer2.spotify";
+        assert_eq!(call_result(name, CallEnd::Answered), Ok(()));
+        assert_eq!(
+            call_result(name, CallEnd::Unanswered),
+            Ok(()),
+            "sent, answered after the timeout"
+        );
+        assert_eq!(
+            call_result(name, CallEnd::Failed("NotSupported".into())),
+            Err(MediaKeyError::Failed("spotify: NotSupported".into()))
+        );
     }
 
     #[test]

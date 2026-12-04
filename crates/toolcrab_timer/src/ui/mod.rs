@@ -19,6 +19,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, t, tn, tokens};
 
 use crate::service::duration::{DurationError, parse_start};
@@ -475,7 +476,7 @@ impl Render for TimerSection {
                 .flex()
                 .flex_col()
                 .gap(px(tokens::ROW_GAP))
-                .overflow_y_scroll()
+                .overflow_y_chained()
                 .children(timers.iter().map(|timer| self.render_row(timer, cx)))
                 .into_any_element()
         };

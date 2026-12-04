@@ -628,7 +628,9 @@ settings:
     pause_reminder_minutes: "%{minutes} dk"
     pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
   timer:
-    sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
+    sound_description:
+      macos: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
+      others: "Kısa bir sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
     presets_description: "Hazır süre düğmeleri için dakikalar; örneğin 5, 10, 15, 25, 45 (1–1440, en çok 8)."
   processes:
@@ -652,6 +654,7 @@ settings:
     updates: "Güncellemeler"
     check_now: "Şimdi denetle"
     checked: "Son denetim: %{ago}"
+    agents_warning: "Bağlı ajanlar, siz onları yeniden başlatana kadar Toolcrab'ın araçlarını kaybeder."
     state:
       idle: "Toolcrab birazdan yeni bir sürüm arayacak."
       idle_off: "Zamanlanmış denetimler kapalı; “Şimdi denetle” bir kez arar."
@@ -1439,7 +1442,10 @@ dictation:
     paste_failed: "Dikte yapıştırılamadı"
     not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
+    not_pasted_elevated: "Yapıştırılmadı: öndeki uygulama yönetici olarak çalışıyor"
     not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
+    not_sent: "Yapıştırıldı, gönderilmedi: önde başka bir uygulama var"
+    enter_failed: "Yapıştırıldı, gönderilmedi: Enter'a basılamadı"
     still_paused: "Dikte hâlâ duraklatılmış durumda"
   island:
     paused: "Duraklatıldı"

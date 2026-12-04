@@ -31,6 +31,7 @@ mod macos;
 pub mod media;
 pub mod os_words;
 mod own_program;
+pub mod own_windows;
 pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
@@ -57,6 +58,7 @@ pub use audio::{
 
 pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
+    on_capabilities_changed,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};
@@ -73,13 +75,14 @@ pub use hotkey::{
 #[cfg(target_os = "windows")]
 pub use launch::no_console_window;
 pub use launch::{
-    ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap, spawn_detached,
+    ChildGuard, RevealTarget, files_by_folder, output_within, reveal_target, spawn_and_reap,
+    spawn_detached,
 };
 pub use login_item::{
     LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
 };
 pub use os_words::{OsWords, os_words};
-pub use own_program::{appimage_program, lasting_program};
+pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{
     ForceNeeded, Pid, StopMode, app_label, listen_address, nul_separated, walk_to_app,
 };
@@ -257,8 +260,13 @@ pub fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
     }
 }
 
-/// Whether `reveal_in_file_manager` works on this OS, so a button that calls it can be left out.
-pub const REVEALS_FILES: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+/// Whether `open_file`, `reveal_files` and `reveal_in_file_manager` work on this OS, so a
+/// control that calls them can be left out.
+pub const REVEALS_FILES: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 
 /// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
 /// exist yet.
@@ -269,7 +277,13 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::reveal_in_file_manager(path);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return match reveal_target(path, std::path::Path::exists)? {
+        RevealTarget::Select(path) => reveal_files(&[path.to_path_buf()]),
+        RevealTarget::OpenFolder(folder) => open_folder(folder),
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = path;
         Err(Unsupported("revealing files").into())
@@ -392,15 +406,71 @@ pub enum PasteboardRead {
     },
 }
 
+/// The error of a `Pasteboard` call that found the clipboard held by another app: worth trying
+/// again shortly, unlike other failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteboardBusy;
+
+impl std::fmt::Display for PasteboardBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another app holds the clipboard")
+    }
+}
+
+impl std::error::Error for PasteboardBusy {}
+
+/// Whether `error` is, or was caused by, `PasteboardBusy`.
+pub fn is_pasteboard_busy(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<PasteboardBusy>())
+}
+
+/// The error of `paste_into_frontmost` / `press_enter` when the app in front runs as
+/// administrator and Toolcrab does not: Windows would drop the keys without a word, so none are
+/// sent. What was copied stays on the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteIntoElevated;
+
+impl std::fmt::Display for PasteIntoElevated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the app in front runs as administrator, so it takes no keys from Toolcrab")
+    }
+}
+
+impl std::error::Error for PasteIntoElevated {}
+
+/// Whether `error` is, or was caused by, `PasteIntoElevated`.
+pub fn is_paste_into_elevated(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<PasteIntoElevated>())
+}
+
 /// The system clipboard. Safe to use from a background thread.
 pub trait Pasteboard: Send {
     /// A number that changes whenever the pasteboard content changes. It can also go down
     /// (for example when the pasteboard server restarts), so compare for inequality.
     fn change_count(&self) -> i64;
 
+    /// Another app's copy was seen that `change_count` does not count yet (X11 counts a copy
+    /// once its owner changes settle), or the watch is down and a copy could go uncounted;
+    /// false where every copy counts at once (the default).
+    fn change_pending(&self) -> bool {
+        false
+    }
+
+    /// The content changed since `count`, a `change_count` read earlier, or is changing now
+    /// (`change_pending`): nothing may be written over it.
+    fn changed_since(&self, count: i64) -> bool {
+        self.change_count() != count || self.change_pending()
+    }
+
     /// Reads the current content. When several forms are present, files win over an image and
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
+
+    /// `read`, given up after about the time given where the system lets a read wait on
+    /// another app (X11); elsewhere `read` itself (the default).
+    fn read_within(&self, _limit: Duration) -> Result<PasteboardRead> {
+        self.read()
+    }
 
     /// Whether the pasteboard holds nothing at all: no type of any kind (X11: no owner),
     /// unlike `PasteboardRead::Empty`, which also stands for content Toolcrab cannot read.
@@ -440,14 +510,14 @@ pub trait Pasteboard: Send {
         Ok(())
     }
 
-    /// Unless the pasteboard changed since `count`: writes `earlier` back as `put_back` does, or
-    /// empties it when `None`; whether it did.
+    /// Unless the pasteboard changed since `count` (`changed_since`): writes `earlier` back as
+    /// `put_back` does, or empties it when `None`; whether it did.
     fn restore(
         &self,
         earlier: Option<(&PasteboardContent, &RichText)>,
         count: i64,
     ) -> Result<bool> {
-        if self.change_count() != count {
+        if self.changed_since(count) {
             return Ok(false);
         }
         match earlier {
@@ -508,7 +578,7 @@ pub trait Pasteboard: Send {
         readable: Option<(&PasteboardContent, &RichText)>,
         count: i64,
     ) -> Result<bool> {
-        if self.change_count() != count {
+        if self.changed_since(count) {
             return Ok(false);
         }
         if earlier.items.is_empty() {
@@ -1009,6 +1079,13 @@ pub fn caret_needs_accessibility() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Tells `this_app_is_active` that this app's window `window` (an id unique among its open
+/// windows) gained the focus, or lost it or closed (`active` false). Read only on native
+/// Wayland, which does not tell which app's window is in front. Any thread.
+pub fn note_window_focus(window: u64, active: bool) {
+    own_windows::note(window, active);
+}
+
 /// True when Toolcrab itself is the active app (for example its settings window is in front).
 pub fn this_app_is_active() -> bool {
     #[cfg(target_os = "macos")]
@@ -1032,7 +1109,8 @@ pub const PASTE_DELAY: Duration = Duration::from_millis(80);
 /// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
 /// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On
 /// Linux it only queues the paste for the paste thread and returns; on Windows it first
-/// releases the modifiers still held. Any thread.
+/// releases the modifiers still held, and sends nothing (`PasteIntoElevated`) to an app that runs
+/// as administrator. Any thread.
 pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::paste_into_frontmost();
@@ -1045,6 +1123,29 @@ pub fn paste_into_frontmost() -> Result<()> {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     Err(Unsupported("pasting").into())
+}
+
+/// Told whether keys sent to the focused app went out (`paste_into_frontmost_then`).
+pub type KeysDone = Box<dyn FnOnce(Result<()>) + Send>;
+
+/// `paste_into_frontmost`, with `done` told whether the keys went out: before this returns
+/// where they are sent at once (macOS, Windows); on Linux by the paste thread once it tried
+/// them, or never should that thread stop. Any thread.
+pub fn paste_into_frontmost_then(done: KeysDone) {
+    #[cfg(target_os = "linux")]
+    linux::paste::paste_then(done);
+
+    #[cfg(not(target_os = "linux"))]
+    done(paste_into_frontmost());
+}
+
+/// `press_enter`, with `done` told as `paste_into_frontmost_then` tells it. Any thread.
+pub fn press_enter_then(done: KeysDone) {
+    #[cfg(target_os = "linux")]
+    linux::paste::enter_then(done);
+
+    #[cfg(not(target_os = "linux"))]
+    done(press_enter());
 }
 
 /// Sends Enter alone (no modifier, those still held released first on Windows) to the app that
@@ -2098,7 +2199,10 @@ pub fn play_system_sound(name: &str) -> bool {
     #[cfg(target_os = "linux")]
     return linux::sound::play_system_sound(name);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::play_system_sound(name);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = name;
         false
@@ -2182,7 +2286,10 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::open_file(path);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::files::open(path);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = path;
         Err(Unsupported("opening files").into())
@@ -2197,11 +2304,7 @@ pub fn open_folder(folder: &std::path::Path) -> Result<()> {
 
     // The shell's "open" of a folder is Explorer on it.
     #[cfg(target_os = "windows")]
-    return windows::open_url(
-        folder
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("{} is not valid Unicode", folder.display()))?,
-    );
+    return windows::files::open(folder);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -2218,7 +2321,10 @@ pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::reveal_files(paths);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::files::reveal(paths);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = paths;
         Err(Unsupported("revealing files").into())
@@ -2633,8 +2739,12 @@ mod tests {
         Vec<(RichText, bool)>,
     );
 
+    /// Its state, and whether another app's copy is still settling (`change_pending`).
     #[derive(Default)]
-    struct PutBackBoard(std::sync::Mutex<PutBackState>);
+    struct PutBackBoard(
+        std::sync::Mutex<PutBackState>,
+        std::sync::atomic::AtomicBool,
+    );
 
     impl PutBackBoard {
         fn writes(&self) -> Vec<(RichText, bool)> {
@@ -2645,6 +2755,10 @@ mod tests {
     impl Pasteboard for PutBackBoard {
         fn change_count(&self) -> i64 {
             self.0.lock().unwrap().0
+        }
+
+        fn change_pending(&self) -> bool {
+            self.1.load(std::sync::atomic::Ordering::SeqCst)
         }
 
         fn read(&self) -> Result<PasteboardRead> {
@@ -2699,6 +2813,22 @@ mod tests {
             board.restore(None, 1).is_err(),
             "nothing to put back: emptied, which this board cannot"
         );
+    }
+
+    #[test]
+    fn a_copy_still_settling_is_never_written_over_and_counts_as_a_change() {
+        let board = PutBackBoard::default();
+        let text = PasteboardContent::Text("earlier".into());
+        assert!(!board.changed_since(0), "same count, nothing pending");
+        assert!(board.changed_since(1), "another count");
+        board.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(board.changed_since(0), "same count, a copy pending");
+        assert!(!board.restore(Some((&text, &bold())), 0).unwrap());
+        assert!(!board.restore(None, 0).unwrap(), "not emptied either");
+        assert!(board.writes().is_empty(), "nothing written");
+        board.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(board.restore(Some((&text, &bold())), 0).unwrap(), "settled");
+        assert_eq!(board.writes(), [(bold(), true)]);
     }
 
     /// A pasteboard written only exactly: the change count (far from other tests' counts, as

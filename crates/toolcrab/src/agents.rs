@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use toolcrab_platform::{Pid, ProcessSample};
@@ -154,9 +155,15 @@ pub trait System {
     /// What `shell -lic script` prints on stdout, also when it exits with an error; `None` when
     /// it cannot start or does not end within `detect::SHELL_TIMEOUT`.
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String>;
+    /// An agent's `config_env` variable as the user's login shell exports it, for one this
+    /// process lacks (an app started from the Dock or a login item). Blocking: the first call
+    /// of a run may wait up to `detect::SHELL_TIMEOUT` for the shell. `None` when it is unset
+    /// there, is no `config_env` name or the shell fails.
+    fn shell_env(&self, name: &str) -> Option<String>;
     /// Runs `program` with `args` in `dir`: arguments as a list, no shell (on Windows a `.cmd` or
     /// `.bat` runs through `cmd.exe` with std's argument escaping), stdin closed, environment
-    /// inherited with `PATH` led by `run_path`'s folders. `Err` with the reason when it cannot
+    /// inherited with `PATH` led by `run_path`'s folders and the `shell_env` variables the
+    /// process lacks. `Err` with the reason when it cannot
     /// start or does not end within `timeout`.
     fn run(
         &self,
@@ -246,6 +253,23 @@ impl System for RealSystem {
         Some(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    fn shell_env(&self, name: &str) -> Option<String> {
+        static FOUND: OnceLock<Vec<(String, String)>> = OnceLock::new();
+        if !config_envs().any(|known| known == name) {
+            return None;
+        }
+        let found = FOUND.get_or_init(|| {
+            let missing: Vec<&str> = config_envs()
+                .filter(|name| std::env::var_os(name).is_none())
+                .collect();
+            detect::login_shell_env(Os::CURRENT, self, &missing)
+        });
+        found
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| value.clone())
+    }
+
     fn run(
         &self,
         program: &Path,
@@ -262,6 +286,11 @@ impl System for RealSystem {
         if let Some(inherited) = std::env::var_os("PATH").unwrap_or_default().to_str() {
             let known = detect::known_dirs(Os::CURRENT, self);
             command.env("PATH", run_path(Os::CURRENT, program, &known, inherited));
+        }
+        for name in config_envs().filter(|name| std::env::var_os(name).is_none()) {
+            if let Some(value) = self.shell_env(name) {
+                command.env(name, value);
+            }
         }
         #[cfg(windows)]
         toolcrab_platform::no_console_window(&mut command);
@@ -358,6 +387,22 @@ fn env_dir(system: &dyn System, os: Os, name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Every agent's `config_env` name.
+fn config_envs() -> impl Iterator<Item = &'static str> {
+    AGENTS.iter().filter_map(|agent| agent.config_env)
+}
+
+/// The folder in the config variable `name`: this process's, else the login shell's
+/// (`System::shell_env`); unset, empty or relative is `None`.
+fn config_env_dir(system: &dyn System, os: Os, name: &str) -> Option<PathBuf> {
+    env_dir(system, os, name).or_else(|| {
+        system
+            .shell_env(name)
+            .filter(|value| is_absolute(os, value))
+            .map(PathBuf::from)
+    })
+}
+
 /// The user's home folder: `HOME`, on Windows `USERPROFILE`.
 fn home(system: &dyn System, os: Os) -> Option<PathBuf> {
     env_dir(
@@ -396,7 +441,9 @@ impl Agent {
     /// `opencode.json`, or `opencode.jsonc` when only that one exists. `None` when the home
     /// folder (or on Windows `%APPDATA%` for Claude Desktop) is unknown.
     pub fn config_file(&self, os: Os, system: &dyn System) -> Option<PathBuf> {
-        let moved = self.config_env.and_then(|name| env_dir(system, os, name));
+        let moved = self
+            .config_env
+            .and_then(|name| config_env_dir(system, os, name));
         let in_home = |folder: &str| Some(home(system, os)?.join(folder));
         match self.id {
             AgentId::ClaudeCode => Some(moved.or_else(|| home(system, os))?.join(".claude.json")),
@@ -439,6 +486,8 @@ pub(crate) mod tests {
         pub programs: HashSet<PathBuf>,
         pub paths: HashSet<PathBuf>,
         pub shell_output: Option<String>,
+        /// What `shell_env` gives per name.
+        pub shell_env: HashMap<String, String>,
         /// Every `(shell, script)` the login shell was asked.
         pub shell_calls: RefCell<Vec<(PathBuf, String)>>,
         /// The answers to `run`, in order; a run with none left panics.
@@ -462,6 +511,11 @@ pub(crate) mod tests {
     impl FakeSystem {
         pub fn env(mut self, name: &str, value: &str) -> Self {
             self.env.insert(name.into(), value.into());
+            self
+        }
+
+        pub fn shell_var(mut self, name: &str, value: &str) -> Self {
+            self.shell_env.insert(name.into(), value.into());
             self
         }
 
@@ -509,6 +563,10 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push((shell.to_path_buf(), script.to_string()));
             self.shell_output.clone()
+        }
+
+        fn shell_env(&self, name: &str) -> Option<String> {
+            self.shell_env.get(name).cloned()
         }
 
         fn run(
@@ -767,6 +825,59 @@ pub(crate) mod tests {
             config(AgentId::Codex, Os::Windows, &windows),
             Some(under(r"C:\Users\me", &[".codex", "config.toml"]))
         );
+    }
+
+    #[test]
+    fn a_variable_only_the_login_shell_exports_moves_the_config() {
+        let shell = unix_home()
+            .shell_var("CLAUDE_CONFIG_DIR", "/s/claude")
+            .shell_var("CODEX_HOME", "/s/codex")
+            .shell_var("XDG_CONFIG_HOME", "/s/xdg")
+            .shell_var("HERMES_HOME", "/s/hermes");
+        let os = Os::Mac;
+        assert_eq!(
+            config(AgentId::ClaudeCode, os, &shell),
+            Some(under("/s/claude", &[".claude.json"]))
+        );
+        assert_eq!(
+            config(AgentId::Codex, os, &shell),
+            Some(under("/s/codex", &["config.toml"]))
+        );
+        assert_eq!(
+            config(AgentId::OpenCode, os, &shell),
+            Some(under("/s/xdg", &["opencode", "opencode.json"]))
+        );
+        assert_eq!(
+            config(AgentId::Hermes, os, &shell),
+            Some(under("/s/hermes", &["config.yaml"]))
+        );
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Linux, &shell),
+            Some(under(
+                "/home/me",
+                &[".config", "Claude", "claude_desktop_config.json"]
+            )),
+            "the desktop app does not start from the shell"
+        );
+    }
+
+    #[test]
+    fn the_process_variable_wins_and_a_bad_shell_value_is_ignored() {
+        let both = unix_home()
+            .env("CODEX_HOME", "/p/codex")
+            .shell_var("CODEX_HOME", "/s/codex");
+        assert_eq!(
+            config(AgentId::Codex, Os::Linux, &both),
+            Some(under("/p/codex", &["config.toml"]))
+        );
+        for value in ["", "relative/dir", "~/codex"] {
+            let system = unix_home().shell_var("CODEX_HOME", value);
+            assert_eq!(
+                config(AgentId::Codex, Os::Linux, &system),
+                Some(under("/home/me", &[".codex", "config.toml"])),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

@@ -637,7 +637,9 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
   timer:
-    sound_description: Plays the system sound “Glass” once, at the system volume.
+    sound_description:
+      macos: "Plays the system sound “Glass” once, at the system volume."
+      others: "Plays a short system sound once, at the system volume."
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
     presets_description: Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).
   processes:
@@ -662,6 +664,7 @@ settings:
     updates: Updates
     check_now: Check now
     checked: "Last checked %{ago}"
+    agents_warning: "Connected agents lose Toolcrab's tools until you restart them."
     state:
       idle: Toolcrab looks for a new version shortly.
       idle_off: "Timed checks are off; Check now looks once."
@@ -1465,7 +1468,10 @@ dictation:
     paste_failed: "Could not paste the dictation"
     not_pasted_access: "Not pasted: pasting is not allowed yet"
     not_pasted_app: "Not pasted: another app is in front"
+    not_pasted_elevated: "Not pasted: the app in front runs as administrator"
     not_pasted_gone: "Not pasted: the app is no longer open"
+    not_sent: "Pasted, not sent: another app is in front"
+    enter_failed: "Pasted, not sent: Enter could not be pressed"
     still_paused: "Dictation is still paused"
   island:
     paused: "Paused"

@@ -15,6 +15,25 @@ use crate::language::{Detected, pick};
 use crate::languages::LANGUAGES;
 use crate::{LangCode, SAMPLE_RATE, Span};
 
+/// The build decodes on the GPU (Metal); elsewhere whisper.cpp runs on the CPU alone.
+const GPU: bool = cfg!(target_os = "macos");
+
+/// `threads_of` this machine's logical cores.
+fn threads() -> usize {
+    let cores = std::thread::available_parallelism().ok().map(usize::from);
+    threads_of(cores, GPU)
+}
+
+/// Every one of `cores` (1 when unknown) with a `gpu` doing the heavy part; `cpu_threads` of
+/// them (taken as 4 when unknown) without one.
+fn threads_of(cores: Option<usize>, gpu: bool) -> usize {
+    if gpu {
+        cores.unwrap_or(1)
+    } else {
+        crate::cpu_threads(cores.unwrap_or(4))
+    }
+}
+
 /// Silero: silence that ends a speech span, in ms.
 pub const VAD_MIN_SILENCE_MS: i32 = 500;
 /// Silero: a shorter run of speech is no span, in ms; it counts in frames of 32 ms, so 80 keeps
@@ -93,7 +112,7 @@ impl Whisper {
             eot: ctx.token_eot(),
             state: ctx.create_state()?,
             narrowed: false,
-            threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            threads: threads(),
             prompt: None,
         })
     }
@@ -316,6 +335,24 @@ fn padded(audio: &[f32]) -> Cow<'_, [f32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_takes_every_core_only_with_a_gpu() {
+        for (cores, gpu, want) in [
+            (Some(1), true, 1),
+            (Some(10), true, 10),
+            (Some(32), true, 32),
+            (None, true, 1),
+            (Some(1), false, 1),
+            (Some(3), false, 2),
+            (Some(10), false, 5),
+            (Some(16), false, 8),
+            (Some(32), false, 8),
+            (None, false, 2),
+        ] {
+            assert_eq!(threads_of(cores, gpu), want, "{cores:?} cores, GPU {gpu}");
+        }
+    }
 
     #[test]
     fn short_audio_is_padded_to_the_minimum() {

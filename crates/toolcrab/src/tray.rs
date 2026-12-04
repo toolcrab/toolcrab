@@ -17,8 +17,8 @@ use serde_json::json;
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::{
-    Capability, Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeysState, HotkeysStatus,
-    ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
+    Capabilities, Capability, Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeysState,
+    HotkeysStatus, ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::t;
@@ -32,6 +32,8 @@ enum AppEvent {
     /// A press of the "open" hotkey (id `open`), the island's (`island`) or a feature's (its
     /// id: its section).
     Hotkeys(HotkeyEvent),
+    /// The capabilities changed while running.
+    Capabilities,
 }
 
 /// The id of the hotkey that toggles the popover as a tray click does.
@@ -146,8 +148,9 @@ pub fn has_icon(cx: &App) -> bool {
 /// starts a foreground task that toggles the popover on a left click or the "open" hotkey
 /// (last section shown) or a feature's hotkey press (its section, unless the feature handles
 /// the press itself: `FeatureUi::hotkey_action`). A tray that cannot be created is reported in
-/// one line and the app runs with its main window.
-pub fn start(cx: &mut App) {
+/// one line and the app runs with its main window. `seen`: the capabilities read before the
+/// features started; a change since is caught up with.
+pub fn start(seen: Capabilities, cx: &mut App) {
     // The tray and hotkey callbacks run inside OS event handling (or the tray's own thread),
     // where GPUI's `cx` is not available, so they travel to a GPUI task through a channel.
     let (sender, mut events) = mpsc::unbounded::<AppEvent>();
@@ -155,29 +158,23 @@ pub fn start(cx: &mut App) {
     bind_hotkeys(cx);
     // Without a tray the app runs with its main window (which every start opens) and hotkeys.
     if toolcrab_platform::capabilities().tray.usable() {
-        let tray_sender = sender.clone();
-        let created = toolcrab_platform::create_tray(
-            this_tray_menu(cx),
-            Box::new(move |event| {
-                let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
-            }),
-        );
-        match created {
-            Ok(tray) => {
-                cx.set_global(TrayIcon {
-                    tray,
-                    marks: Vec::new(),
-                    _follow: Vec::new(),
-                });
-                follow_marks(cx);
-            }
-            Err(error) => log::error!("no tray icon: {error:#}"),
-        }
+        create_icon(cx);
     }
+    let changed = sender.clone();
+    toolcrab_platform::on_capabilities_changed(
+        seen,
+        Box::new(move || {
+            let _ = changed.unbounded_send(AppEvent::Capabilities);
+        }),
+    );
 
     cx.spawn(async move |cx| {
         while let Some(event) = events.next().await {
             let (anchor, wanted) = match event {
+                AppEvent::Capabilities => {
+                    cx.update(capabilities_changed);
+                    continue;
+                }
                 AppEvent::Tray(TrayEvent::Click(click)) if click.button == TrayButton::Left => {
                     (click_frame(click), None)
                 }
@@ -231,6 +228,61 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn create_icon(cx: &mut App) {
+    let sender = cx.global::<HotkeyEvents>().0.clone();
+    let created = toolcrab_platform::create_tray(
+        this_tray_menu(cx),
+        Box::new(move |event| {
+            let _ = sender.unbounded_send(AppEvent::Tray(event));
+        }),
+    );
+    match created {
+        Ok(tray) => {
+            cx.set_global(TrayIcon {
+                tray,
+                marks: Vec::new(),
+                _follow: Vec::new(),
+            });
+            follow_marks(cx);
+        }
+        Err(error) => log::error!("no tray icon: {error:#}"),
+    }
+}
+
+/// Catches up with capabilities that came or went after the start (a session bus that answered
+/// late): the features, the tray icon and the hotkeys follow them.
+fn capabilities_changed(cx: &mut App) {
+    let now = toolcrab_platform::capabilities();
+    log::info!(
+        "capabilities changed: {}",
+        crate::app_log::capabilities_line(&now.entries())
+    );
+    crate::features::capabilities_changed(cx);
+    let (icon, hotkeys) = catch_up(
+        &now,
+        has_icon(cx),
+        toolcrab_ui::hotkeys::status(cx).is_some(),
+    );
+    if icon {
+        create_icon(cx);
+    }
+    if hotkeys {
+        bind_hotkeys(cx);
+    }
+    cx.refresh_windows();
+}
+
+/// What a change of the capabilities to `now` adds: (the tray icon, the hotkeys' registration),
+/// each only when offered and not there yet. By what is there, not by what the capabilities
+/// were: the start may have read the change already, and a second registration of desktop
+/// assigned keys would ask the user again.
+fn catch_up(now: &Capabilities, has_icon: bool, hotkeys_registered: bool) -> (bool, bool) {
+    (
+        now.tray.usable() && !has_icon,
+        now.global_hotkeys.usable() && !hotkeys_registered,
+    )
 }
 
 /// Where the hotkeys report their events, for each registration.
@@ -613,6 +665,36 @@ fn state_problem(state: &HotkeysState) -> Option<String> {
 mod tests {
     use super::*;
     use toolcrab_core::Registry;
+
+    #[test]
+    fn a_change_adds_only_what_is_offered_and_not_there_yet() {
+        let none = Capabilities::NONE;
+        let all = Capabilities::ALL;
+        assert_eq!(
+            catch_up(&none, false, false),
+            (false, false),
+            "nothing offered"
+        );
+        assert_eq!(catch_up(&all, false, false), (true, true), "both came late");
+        assert_eq!(
+            catch_up(&all, true, true),
+            (false, false),
+            "the start read the change already, or it is told twice"
+        );
+        assert_eq!(catch_up(&all, true, false), (false, true));
+        assert_eq!(catch_up(&all, false, true), (true, false));
+        let limited = none
+            .with(Capability::Tray, toolcrab_platform::Support::Limited("x"))
+            .with(
+                Capability::GlobalHotkeys,
+                toolcrab_platform::Support::Limited("x"),
+            );
+        assert_eq!(
+            catch_up(&limited, false, false),
+            (true, true),
+            "limited still counts"
+        );
+    }
 
     /// `super::duplicates` with every owner running, as on macOS and Windows, where a stopped
     /// one is not in the set.

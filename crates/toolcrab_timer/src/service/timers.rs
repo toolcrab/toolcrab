@@ -135,8 +135,9 @@ impl Timers {
         ended
     }
 
+    /// Pauses a running timer. The caller ends due timers first (`refresh`), so their ends
+    /// are announced and not taken here.
     pub fn pause(&mut self, id: u32, now: SystemTime) -> Result<(), String> {
-        self.refresh(now);
         let timer = self.find(id)?;
         match timer.state {
             State::Running { .. } => {
@@ -166,9 +167,9 @@ impl Timers {
     }
 
     /// Adds `delta` milliseconds (negative: less) to a running or paused timer; it never
-    /// drops below 1 s left. The total grows with it, so the progress stays right.
+    /// drops below 1 s left. The total grows with it, so the progress stays right. Like
+    /// `pause`, it leaves ending due timers to the caller.
     pub fn add(&mut self, id: u32, delta_ms: i64, now: SystemTime) -> Result<(), String> {
-        self.refresh(now);
         let timer = self.find(id)?;
         let floor = MIN_DURATION.as_millis() as i64;
         let remaining = timer.remaining(now).as_millis() as i64;
@@ -217,16 +218,10 @@ impl Timers {
         before - self.timers.len()
     }
 
-    /// The timers as shown: done ones first (newest end first), then running by nearest end,
-    /// then paused by least time left; ties by id.
-    pub fn sorted(&self, now: SystemTime) -> Vec<Timer> {
-        let mut timers = self.timers.clone();
-        timers.sort_by_key(|timer| match timer.state {
-            State::Done { ended_at } => (0, u64::MAX - ended_at, timer.id),
-            State::Running { .. } => (1, timer.remaining(now).as_millis() as u64, timer.id),
-            State::Paused { remaining_ms } => (2, remaining_ms, timer.id),
-        });
-        timers
+    /// The timers as shown: the newest added first, whatever their state. The list keeps the
+    /// order of adding (ids can wrap, so they do not tell it).
+    pub fn sorted(&self) -> Vec<Timer> {
+        self.timers.iter().rev().cloned().collect()
     }
 
     /// The running timer that ends first (the lowest id on a tie).
@@ -239,6 +234,21 @@ impl Timers {
             })
             .min_by_key(|(ends_at, id, _)| (*ends_at, *id))
             .map(|(_, _, timer)| timer)
+    }
+
+    /// The timer the tray mark follows: the nearest running one, else the paused one with the
+    /// least time left (the lowest id on a tie).
+    pub fn next_up(&self) -> Option<&Timer> {
+        self.nearest().or_else(|| {
+            self.timers
+                .iter()
+                .filter_map(|timer| match timer.state {
+                    State::Paused { remaining_ms } => Some((remaining_ms, timer.id, timer)),
+                    _ => None,
+                })
+                .min_by_key(|(remaining_ms, id, _)| (*remaining_ms, *id))
+                .map(|(_, _, timer)| timer)
+        })
     }
 
     /// When the next running timer ends.
@@ -411,7 +421,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_nearest_and_the_shown_order_with_ties() {
+    fn the_nearest_and_the_next_up_with_ties() {
         let mut timers = Timers::default();
         let late = timers.start(MIN * 10, None, at(0)).unwrap();
         let soon = timers.start(MIN, None, at(0)).unwrap();
@@ -423,12 +433,82 @@ pub(crate) mod tests {
             soon,
             "the lower id wins a tie"
         );
-        let done = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        assert_eq!(timers.next_up().unwrap().id, soon);
+        timers.start(Duration::from_secs(1), None, at(0)).unwrap();
         timers.refresh(at(1));
-        let order: Vec<u32> = timers.sorted(at(1)).iter().map(|timer| timer.id).collect();
-        assert_eq!(order, [done, soon, tie, late, paused]);
         assert_eq!(timers.next_end(), Some(at(60)));
+        for id in timers
+            .timers
+            .iter()
+            .map(|timer| timer.id)
+            .collect::<Vec<_>>()
+        {
+            if id != paused {
+                timers.pause(id, at(1)).ok();
+            }
+        }
+        let less_left = timers.start(MIN * 2, None, at(1)).unwrap();
+        timers.pause(less_left, at(1)).unwrap();
+        assert_eq!(timers.nearest(), None);
+        assert_eq!(
+            timers.next_up().unwrap().id,
+            soon,
+            "no running one: the paused one with the least left, the lower id on a tie"
+        );
+        timers.cancel(soon).unwrap();
+        timers.cancel(tie).unwrap();
+        assert_eq!(timers.next_up().unwrap().id, less_left);
+        timers.cancel(less_left).unwrap();
+        timers.cancel(paused).unwrap();
+        timers.cancel(late).unwrap();
+        assert_eq!(timers.next_up(), None, "only a done timer left");
         assert_eq!(Timers::default().nearest(), None);
+        assert_eq!(Timers::default().next_up(), None);
         assert_eq!(Timers::default().next_end(), None);
+    }
+
+    fn shown(timers: &Timers) -> Vec<u32> {
+        timers.sorted().iter().map(|timer| timer.id).collect()
+    }
+
+    #[test]
+    fn the_newest_timer_is_shown_first_whatever_its_state() {
+        let mut timers = Timers::default();
+        assert!(timers.sorted().is_empty());
+        let done = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        assert_eq!(shown(&timers), [done], "a single timer");
+        let paused = timers.start(MIN * 5, None, at(0)).unwrap();
+        timers.pause(paused, at(0)).unwrap();
+        let running = timers.start(MIN * 10, None, at(0)).unwrap();
+        timers.refresh(at(1));
+        assert!(timers.get(done).unwrap().is_done());
+        assert_eq!(shown(&timers), [running, paused, done]);
+        let newest = timers.start(MIN * 60, None, at(2)).unwrap();
+        assert_eq!(
+            shown(&timers),
+            [newest, running, paused, done],
+            "a new timer comes first, even when it ends last"
+        );
+        timers.restart(done, at(3)).unwrap();
+        timers.resume(paused, at(3)).unwrap();
+        assert_eq!(
+            shown(&timers),
+            [newest, running, paused, done],
+            "restarting or resuming does not move a timer"
+        );
+        timers.cancel(running).unwrap();
+        assert_eq!(shown(&timers), [newest, paused, done]);
+    }
+
+    #[test]
+    fn the_order_survives_ids_that_wrap() {
+        let mut timers = Timers {
+            next_id: u32::MAX,
+            ..Timers::default()
+        };
+        let before_wrap = timers.start(MIN, None, at(0)).unwrap();
+        let after_wrap = timers.start(MIN, None, at(0)).unwrap();
+        assert_eq!((before_wrap, after_wrap), (u32::MAX, 1));
+        assert_eq!(shown(&timers), [after_wrap, before_wrap]);
     }
 }

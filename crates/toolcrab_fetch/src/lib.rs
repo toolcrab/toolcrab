@@ -65,7 +65,9 @@ impl std::error::Error for DownloadError {}
 /// The bytes go to `<file>.part`, which a later call resumes. The file is renamed to its final
 /// name only when its size is `file.bytes` and its sha256 is `file.sha256`. A file already
 /// installed with the right size is returned without a request. `cancel` is checked between
-/// reads. `progress(done, total)` gets bytes on disk and `file.bytes`, never decreasing.
+/// reads, also while a `.part` is hashed before a resume. `progress(done, total)` gets bytes on
+/// disk (while resuming: bytes of the `.part` checked so far) and `file.bytes`, never decreasing
+/// except back to 0 when the server ignores the resume and sends the whole file again.
 pub fn download(
     file: &File,
     dir: &Path,
@@ -89,8 +91,22 @@ pub fn download(
         done = 0;
     }
     let mut hasher = Sha256::new();
+    let mut reported = None;
     if done > 0 {
-        hash_file(&part_path, &mut hasher).map_err(DownloadError::Disk)?;
+        let whole = hash_file(&part_path, &mut hasher, |hashed| {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
+            if hashed - reported.unwrap_or(0) >= PROGRESS_STEP || hashed == done {
+                progress(hashed, file.bytes);
+                reported = Some(hashed);
+            }
+            true
+        })
+        .map_err(DownloadError::Disk)?;
+        if !whole {
+            return Err(DownloadError::Cancelled);
+        }
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(DownloadError::Cancelled);
@@ -127,7 +143,9 @@ pub fn download(
     part.set_len(done).map_err(DownloadError::Disk)?;
     part.seek(SeekFrom::Start(done))
         .map_err(DownloadError::Disk)?;
-    progress(done, file.bytes);
+    if reported != Some(done) {
+        progress(done, file.bytes);
+    }
     let mut reported = done;
     let mut body = response.body;
     let mut buf = vec![0; BUF_SIZE];
@@ -170,7 +188,7 @@ pub fn matches(path: &Path, bytes: u64, sha256: &str) -> bool {
         return false;
     }
     let mut hasher = Sha256::new();
-    hash_file(path, &mut hasher).is_ok() && to_hex(hasher) == sha256
+    hash_file(path, &mut hasher, |_| true).is_ok() && to_hex(hasher) == sha256
 }
 
 fn to_hex(hasher: Sha256) -> String {
@@ -181,13 +199,26 @@ fn to_hex(hasher: Sha256) -> String {
         .collect()
 }
 
-fn hash_file(path: &Path, hasher: &mut Sha256) -> io::Result<()> {
+/// Feeds the file at `path` into `hasher`, calling `go_on` with the bytes read so far after each
+/// read; `Ok(false)` when `go_on` stopped it before the end.
+fn hash_file(
+    path: &Path,
+    hasher: &mut Sha256,
+    mut go_on: impl FnMut(u64) -> bool,
+) -> io::Result<bool> {
     let mut file = fs::File::open(path)?;
     let mut buf = vec![0; BUF_SIZE];
+    let mut read = 0;
     loop {
         match file.read(&mut buf) {
-            Ok(0) => return Ok(()),
-            Ok(n) => hasher.update(&buf[..n]),
+            Ok(0) => return Ok(true),
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                read += n as u64;
+                if !go_on(read) {
+                    return Ok(false);
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
@@ -721,6 +752,55 @@ mod tests {
         assert!(seen.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(seen.iter().all(|&(_, total)| total == LEN as u64));
         assert_eq!(seen.len(), 1 + (LEN - have) / PROGRESS_STEP as usize + 1);
+    }
+
+    #[test]
+    fn a_long_part_shows_progress_while_it_is_checked() {
+        let dir = TempDir::new("dl-progress-hash");
+        let bytes = data(LEN);
+        let have = 2 * PROGRESS_STEP as usize + 5;
+        fs::write(part(&dir), &bytes[..have]).unwrap();
+        let seen = RefCell::new(Vec::new());
+        let result = download(
+            &file_of(&bytes),
+            &dir.0,
+            &Server::new(bytes.clone()),
+            &AtomicBool::new(false),
+            &|done, _| seen.borrow_mut().push(done),
+        );
+        assert!(result.is_ok());
+        let seen = seen.into_inner();
+        let (step, have) = (PROGRESS_STEP, have as u64);
+        assert_eq!(
+            seen[..3],
+            [step, 2 * step, have],
+            "checked part, then the rest"
+        );
+        assert!(
+            seen.windows(2).all(|w| w[0] < w[1]),
+            "no repeat at the resume"
+        );
+        assert_eq!(seen.last(), Some(&(LEN as u64)));
+    }
+
+    #[test]
+    fn cancel_while_the_part_is_checked_stops_before_any_request() {
+        for have in [1, BUF_SIZE, PROGRESS_STEP as usize, LEN - 1] {
+            let dir = TempDir::new("dl-cancel-hash");
+            let bytes = data(LEN);
+            fs::write(part(&dir), &bytes[..have]).unwrap();
+            let server = Server::new(bytes.clone());
+            let cancel = AtomicBool::new(false);
+            let checked = RefCell::new(0);
+            let result = download(&file_of(&bytes), &dir.0, &server, &cancel, &|done, _| {
+                *checked.borrow_mut() = done;
+                cancel.store(true, Ordering::Relaxed);
+            });
+            assert!(matches!(result, Err(DownloadError::Cancelled)), "{have}");
+            assert!(server.calls().is_empty(), "{have}");
+            assert!(*checked.borrow() <= have as u64, "{have}");
+            assert_eq!(fs::read(part(&dir)).unwrap(), &bytes[..have], "part kept");
+        }
     }
 
     #[test]

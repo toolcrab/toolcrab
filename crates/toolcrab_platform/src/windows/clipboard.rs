@@ -23,7 +23,9 @@ use super::imaging;
 use crate::pasteboard_kind::{
     MAX_IMAGE_BYTES, MAX_RICH_BYTES, MAX_TEXT_BYTES, RawPasteboard, read_offer,
 };
-use crate::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText, Unsupported};
+use crate::{
+    AppId, Pasteboard, PasteboardBusy, PasteboardContent, PasteboardRead, RichText, Unsupported,
+};
 
 /// Another process often holds the clipboard for a moment; this many tries, this far apart.
 const OPEN_ATTEMPTS: u32 = 10;
@@ -105,7 +107,10 @@ impl Open {
                     attempt += 1;
                     std::thread::sleep(OPEN_RETRY);
                 }
-                Err(error) => return Err(error).context("opening the clipboard"),
+                Err(error) => {
+                    return Err(anyhow::Error::from(PasteboardBusy)
+                        .context(format!("opening the clipboard: {error}")));
+                }
             }
         }
     }

@@ -52,8 +52,29 @@ pub const KINDS: Kinds = Kinds {
 
 /// The most pixel bytes a DIB is read or built with: an 8K screen at 32 bits per pixel.
 pub const MAX_PIXEL_BYTES: usize = 128 * 1024 * 1024;
+/// The bytes of a 32-bit pixel buffer for a `width` by `height` image; `None` when empty or
+/// over `MAX_PIXEL_BYTES`. Checked before such a buffer is filled or built.
+pub fn pixel_bytes(width: u32, height: u32) -> Option<usize> {
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(4)?
+        .checked_mul(usize::try_from(height).ok()?)
+        .filter(|&len| len > 0 && len <= MAX_PIXEL_BYTES)
+}
 /// The largest `CF_DIB` / `CF_DIBV5` block read: the pixels, a header, masks and colour table.
 pub const MAX_DIB_BYTES: usize = MAX_PIXEL_BYTES + 2048;
+/// The most pixels a clipboard image is converted to PNG with: as many as a 24-bit DIB within
+/// `MAX_DIB_BYTES` holds (about 44.7 million: a 42 MP photo, an 8K screen). WIC converts in
+/// strips, so the cost grows with the pixels, not with a 32-bit buffer of them.
+pub const MAX_CONVERTED_PIXELS: u64 = MAX_DIB_BYTES as u64 / 3;
+
+/// Whether a `width` by `height` image is converted: not empty and within
+/// `MAX_CONVERTED_PIXELS`. Checked before any conversion, as a few header bytes can claim a size
+/// that takes minutes to convert.
+pub fn convertible(width: u32, height: u32) -> bool {
+    let pixels = u64::from(width) * u64::from(height);
+    pixels > 0 && pixels <= MAX_CONVERTED_PIXELS
+}
 /// The largest `CF_HDROP` block read.
 pub const MAX_DROPFILES_BYTES: usize = 4 * 1024 * 1024;
 
@@ -288,10 +309,10 @@ const LCS_GM_IMAGES: u32 = 4;
 /// large.
 pub fn encode_dib(image: &Bgra, v5: bool) -> Option<Vec<u8>> {
     let stride = usize::try_from(image.width).ok()?.checked_mul(4)?;
-    let size = stride.checked_mul(usize::try_from(image.height).ok()?)?;
+    let size = pixel_bytes(image.width, image.height)?;
     let width = i32::try_from(image.width).ok()?;
     let height = i32::try_from(image.height).ok()?;
-    if size == 0 || size != image.pixels.len() || size > MAX_PIXEL_BYTES {
+    if size != image.pixels.len() {
         return None;
     }
     let header_size = if v5 {
@@ -326,12 +347,18 @@ pub fn encode_dib(image: &Bgra, v5: bool) -> Option<Vec<u8>> {
 /// A BMP file of a `CF_DIB` / `CF_DIBV5` block, for an image decoder: the block behind a file
 /// header whose pixel offset skips the info header, the colour masks that follow a 40-byte
 /// header, and the colour table. 32-bit pixels whose alpha bytes are all 0 become opaque. `None`
-/// for an OS/2 header, a block too large, or one whose pixels would start at or past its end.
+/// for an OS/2 header, a block or a claimed size too large, or one whose pixels would start at or
+/// past its end.
 pub fn bmp_file(dib: &[u8]) -> Option<Vec<u8>> {
     if dib.len() > MAX_DIB_BYTES {
         return None;
     }
     let header_size = u32_at(dib, 0)?;
+    // A negative height is a top-down image.
+    let height = i32::from_le_bytes(u32_at(dib, 8)?.to_le_bytes()).unsigned_abs();
+    if !convertible(u32_at(dib, 4)?, height) {
+        return None;
+    }
     let bit_count = u16_at(dib, 14)?;
     let compression = u32_at(dib, 16)?;
     let colours_used = u32_at(dib, 32)?;
@@ -1081,6 +1108,93 @@ mod tests {
         let huge_table = info_header(40, 24, BI_RGB, u32::MAX);
         assert_eq!(bmp_file(&with_pixels(huge_table, 8)), None, "a huge table");
         assert_eq!(bmp_file(&vec![0; MAX_DIB_BYTES + 1]), None, "too large");
+    }
+
+    fn sized(width: i32, height: i32, bits: u16) -> Vec<u8> {
+        let mut dib = with_pixels(info_header(40, bits, BI_RGB, 0), 16);
+        dib[4..8].copy_from_slice(&width.to_le_bytes());
+        dib[8..12].copy_from_slice(&height.to_le_bytes());
+        dib
+    }
+
+    #[test]
+    fn pixel_bytes_stop_at_the_cap() {
+        let side = 4096u32;
+        let at_cap = (MAX_PIXEL_BYTES / 4) as u32 / side;
+        assert_eq!(pixel_bytes(1, 1), Some(4), "one pixel");
+        assert_eq!(
+            pixel_bytes(side, at_cap),
+            Some(MAX_PIXEL_BYTES),
+            "at the cap"
+        );
+        assert_eq!(pixel_bytes(side, at_cap + 1), None, "one row over");
+        assert_eq!(pixel_bytes(side + 1, at_cap), None, "one column over");
+        assert_eq!(pixel_bytes(0, 10), None, "no columns");
+        assert_eq!(pixel_bytes(10, 0), None, "no rows");
+        assert_eq!(pixel_bytes(u32::MAX, u32::MAX), None, "overflow");
+        assert!(pixel_bytes(7680, 4320).is_some(), "an 8K screen's buffer");
+    }
+
+    #[test]
+    fn every_24_bit_dib_the_block_cap_lets_in_is_converted() {
+        // The most pixels a 24-bit DIB fits in `MAX_DIB_BYTES`: rows of 4 pixels need no padding.
+        let (width, stride) = (4u32, 12usize);
+        let rows = (MAX_DIB_BYTES - 40) / stride;
+        assert!(convertible(width, u32::try_from(rows).unwrap()));
+        let at_cap = u32::try_from(MAX_CONVERTED_PIXELS).unwrap();
+        assert!(convertible(1, at_cap), "at the cap");
+        assert!(!convertible(1, at_cap + 1), "one pixel over");
+        assert!(!convertible(0, 10), "no columns");
+        assert!(!convertible(10, 0), "no rows");
+        assert!(!convertible(u32::MAX, u32::MAX), "no overflow");
+    }
+
+    #[test]
+    fn a_42_mp_photo_and_an_8k_screen_make_a_bmp() {
+        let (width, height) = (7952, 5304);
+        let stride = (width * 3usize).div_ceil(4) * 4;
+        assert!(
+            40 + stride * height <= MAX_DIB_BYTES,
+            "the 24-bit block is read"
+        );
+        assert!(
+            pixel_bytes(7952, 5304).is_none(),
+            "its 32-bit buffer would be over"
+        );
+        assert!(bmp_file(&sized(7952, 5304, 24)).is_some(), "24-bit photo");
+        assert!(
+            bmp_file(&sized(7952, -5304, 24)).is_some(),
+            "top-down photo"
+        );
+        assert!(bmp_file(&sized(7680, 4320, 32)).is_some(), "8K screen");
+    }
+
+    #[test]
+    fn a_small_dib_claiming_a_huge_image_makes_no_bmp() {
+        // A 1-bit block of a few bytes may claim far more pixels than it holds.
+        let at_cap = i32::try_from(MAX_CONVERTED_PIXELS).unwrap();
+        assert!(bmp_file(&sized(1, at_cap, 1)).is_some(), "at the cap");
+        assert!(
+            bmp_file(&sized(1, -at_cap, 1)).is_some(),
+            "top-down at the cap"
+        );
+        assert_eq!(bmp_file(&sized(1, at_cap + 1, 1)), None, "one pixel over");
+        assert_eq!(
+            bmp_file(&sized(1, -(at_cap + 1), 1)),
+            None,
+            "top-down, one pixel over"
+        );
+        assert_eq!(
+            bmp_file(&sized(32_000, 32_000, 1)),
+            None,
+            "a thousand million pixels"
+        );
+        assert_eq!(
+            bmp_file(&sized(4096, i32::MIN, 1)),
+            None,
+            "the lowest height"
+        );
+        assert_eq!(bmp_file(&sized(0, 1, 1)), None, "no columns");
     }
 
     fn bmp_pixels(header: Vec<u8>, pixels: &[u8]) -> Vec<u8> {

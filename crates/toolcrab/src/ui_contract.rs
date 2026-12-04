@@ -256,7 +256,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
         ),
     ];
     for (name, status) in &updates {
-        let shown = crate::update::view::attention_items(Some(status), true, 0);
+        let shown = crate::update::view::attention_items(Some(status), true, 0, false);
         items.push(json!({ "update": name, "items": row(&shown) }));
     }
     let reports = [crate::crash::Report {
@@ -285,7 +285,7 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     all.set(ATTENTION_ORDER[4], several);
     all.set(
         ATTENTION_ORDER[5],
-        crate::update::view::attention_items(Some(&updates[0].1), true, 0),
+        crate::update::view::attention_items(Some(&updates[0].1), true, 0, false),
     );
     all.set(ATTENTION_ORDER[6], crash_items(None));
     items.push(json!({ "listing": listing(&all) }));

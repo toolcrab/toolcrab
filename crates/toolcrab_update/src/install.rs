@@ -32,7 +32,7 @@ pub struct ProgramFacts {
     pub cargo_run: bool,
     /// The running executable.
     pub exe: PathBuf,
-    /// `$APPIMAGE`: the AppImage file this program runs from, if any.
+    /// The AppImage file this program runs from, if any (`toolcrab_platform::own_appimage`).
     pub appimage: Option<PathBuf>,
     /// The Windows installer's uninstaller (`unins000.exe`) is in the executable's folder.
     pub uninstaller_beside_exe: bool,

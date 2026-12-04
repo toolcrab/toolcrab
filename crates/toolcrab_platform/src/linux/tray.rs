@@ -3,6 +3,7 @@
 //! `on_event`. No host tells the icon's frame, only the click's point; GNOME opens the menu on
 //! a single click and activates the item on a double or middle click.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Whether this session can show a tray icon: a StatusNotifierWatcher owns its name on the
 /// session bus, or the screen is locked (GNOME stops every extension, the AppIndicator one
 /// with them, until the unlock; the icon registers once the watcher is back). Says in one line
-/// why there is none.
+/// why there is none; a watcher that comes later offers the tray then (`await_watcher`).
 pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
     let watcher = watcher_present(connection);
     let locked = matches!(watcher, Ok(false)) && screen_locked();
@@ -34,13 +35,64 @@ pub(super) fn support_on(connection: &zbus::blocking::Connection) -> Support {
     if support == Support::Absent {
         match watcher {
             Err(error) => log::warn!("no tray icon: cannot ask for {WATCHER}: {error}"),
-            Ok(_) => log::warn!(
-                "no tray icon: no {WATCHER} on the session bus (on GNOME: the \
-                 AppIndicator extension is off)"
-            ),
+            Ok(_) => {
+                log::warn!(
+                    "no tray icon for now: no {WATCHER} on the session bus (on GNOME: the \
+                     AppIndicator extension is off)"
+                );
+                await_watcher();
+            }
         }
     }
     support
+}
+
+/// Offers the tray once a StatusNotifierWatcher takes its name: a panel that starts after
+/// Toolcrab at login (XFCE, waybar), or GNOME's extension turned on later. One thread per
+/// process, idle until then.
+fn await_watcher() {
+    static AWAITING: AtomicBool = AtomicBool::new(false);
+    if AWAITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let wait = || -> zbus::Result<()> {
+        let connection = zbus::blocking::Connection::session()?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.DBus")?
+            .interface("org.freedesktop.DBus")?
+            .member("NameOwnerChanged")?
+            .arg(0, WATCHER)?
+            .build();
+        let changes = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)?;
+        // Subscribed first, so a watcher that started since the probe is not missed.
+        if watcher_present(&connection)? {
+            return Ok(());
+        }
+        for message in changes.flatten() {
+            let (_, _, new_owner): (String, String, String) = message.body().deserialize()?;
+            if !new_owner.is_empty() {
+                return Ok(());
+            }
+        }
+        Err(zbus::Error::Failure("the session bus closed".into()))
+    };
+    let spawned = std::thread::Builder::new()
+        .name("toolcrab-tray-watcher".into())
+        .spawn(move || match wait() {
+            Ok(()) => {
+                log::info!("{WATCHER} appeared: the tray icon is offered now");
+                let tray = super::BusSupport {
+                    tray: Support::Available,
+                    ..super::BusSupport::NONE
+                };
+                crate::capabilities::update_capabilities(|found| tray.apply(found));
+            }
+            Err(error) => log::warn!("no longer waiting for {WATCHER}: {error}"),
+        });
+    if let Err(error) = spawned {
+        log::warn!("cannot wait for {WATCHER}: {error}");
+    }
 }
 
 /// `Available` when the watcher was found, or is missing while the screen is `locked`; a failed

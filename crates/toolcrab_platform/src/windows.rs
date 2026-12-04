@@ -29,6 +29,8 @@ pub(crate) mod clipboard;
 #[cfg(target_os = "windows")]
 pub(crate) mod color;
 pub mod console;
+#[cfg(target_os = "windows")]
+pub(crate) mod files;
 pub mod formats;
 pub mod glyph;
 #[cfg(target_os = "windows")]
@@ -78,6 +80,49 @@ pub(crate) fn clipboard_support() -> crate::Support {
     }
 }
 
+/// Each system sound name the app passes (a macOS name), with the Windows sound event that
+/// sounds most like it; the user's sound scheme decides what it plays.
+pub const SOUND_EVENTS: [(&str, &str); 2] = [("Glass", "SystemNotification"), ("Tink", ".Default")];
+
+/// The Windows sound event for the system sound `name`.
+pub fn sound_event(name: &str) -> Option<&'static str> {
+    SOUND_EVENTS
+        .iter()
+        .find(|(sound, _)| *sound == name)
+        .map(|(_, event)| *event)
+}
+
+/// Starts the sound event for `name` without waiting for it; false for an unknown name or an
+/// event the scheme leaves silent.
+#[cfg(target_os = "windows")]
+pub(crate) fn play_system_sound(name: &str) -> bool {
+    use ::windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    let Some(event) = sound_event(name) else {
+        return false;
+    };
+    let wide: Vec<u16> = event.encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated string that outlives the call; with `SND_ALIAS` the
+    // sound is looked up by that name, and `SND_ASYNC` copies what it needs before returning.
+    unsafe {
+        PlaySoundW(
+            ::windows::core::PCWSTR(wide.as_ptr()),
+            None,
+            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+        )
+    }
+    .as_bool()
+}
+
+/// System sounds: always there, but never in a test build, so no test makes a sound.
+#[cfg(target_os = "windows")]
+pub(crate) fn sound_support() -> crate::Support {
+    if cfg!(any(test, feature = "test-support")) {
+        crate::Support::Absent
+    } else {
+        crate::Support::Available
+    }
+}
+
 /// Seconds east of UTC of a local time read at about the same moment as a UTC time, both as
 /// `[year, month, day, hour, minute, second]`; rounded to a quarter hour, as every time zone is,
 /// so a second that ticked between the two reads does not show.
@@ -110,37 +155,53 @@ pub(crate) fn utc_offset_now() -> i32 {
 /// this returns `Ok`.
 #[cfg(target_os = "windows")]
 pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
+    let target = url.to_owned();
+    on_shell_thread(url, move || shell_open(&target))
+}
+
+/// Runs `call` (a shell call named `what` in errors) on a thread of its own with COM, and waits
+/// up to about 2 s for its result; past that the shell is still at it and this returns `Ok`.
+#[cfg(target_os = "windows")]
+fn on_shell_thread(
+    what: &str,
+    call: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<()> {
+    use ::windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
     use std::sync::mpsc;
     use std::time::Duration;
     let (sender, receiver) = mpsc::channel();
-    let target = url.to_owned();
-    // `ShellExecuteExW` pumps window messages, which on the UI thread re-enters GPUI's window
-    // procedure while it is borrowed (a panic there aborts the app), so it runs on its own thread.
+    // Shell calls pump window messages, which on the UI thread re-enter GPUI's window procedure
+    // while it is borrowed (a panic there aborts the app), so they run on their own thread.
     std::thread::Builder::new()
         .name("toolcrab-open".into())
         .spawn(move || {
-            let _ = sender.send(shell_open(&target));
+            // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` below.
+            let com =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let _ = sender.send(call());
+            if com.is_ok() {
+                // SAFETY: balances the successful `CoInitializeEx` above on this thread.
+                unsafe { CoUninitialize() };
+            }
         })
-        .map_err(|error| anyhow::anyhow!("could not start opening {url}: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("could not start opening {what}: {error}"))?;
     match receiver.recv_timeout(Duration::from_secs(2)) {
         Ok(result) => result,
         Err(_) => Ok(()),
     }
 }
 
+/// The shell's "open" of `target` (a URL, a file or a folder) on this thread, which has COM.
 #[cfg(target_os = "windows")]
-fn shell_open(url: &str) -> anyhow::Result<()> {
-    use ::windows::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-    };
+fn shell_open(target: impl Into<::windows::core::HSTRING>) -> anyhow::Result<()> {
     use ::windows::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use ::windows::core::{HSTRING, PCWSTR, w};
-    // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` below.
-    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-    let target = HSTRING::from(url);
+    use ::windows::core::{PCWSTR, w};
+    let target = target.into();
     // NOASYNC: this thread exits right after the call; NO_UI: a missing handler fails fast
     // instead of opening a dialog that would block it.
     let mut info = SHELLEXECUTEINFOW {
@@ -152,17 +213,23 @@ fn shell_open(url: &str) -> anyhow::Result<()> {
         ..Default::default()
     };
     // SAFETY: `info` and its strings are live for the call, which keeps no pointer.
-    let opened = unsafe { ShellExecuteExW(&mut info) };
-    if com.is_ok() {
-        // SAFETY: balances the successful `CoInitializeEx` above on this thread.
-        unsafe { CoUninitialize() };
-    }
-    opened.map_err(|error| anyhow::anyhow!("could not open {url}: {error}"))
+    unsafe { ShellExecuteExW(&mut info) }
+        .map_err(|error| anyhow::anyhow!("could not open {target}: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::offset_between;
+    use super::{SOUND_EVENTS, offset_between, sound_event};
+
+    #[test]
+    fn each_sound_with_a_windows_event_is_a_known_system_sound() {
+        for (name, event) in SOUND_EVENTS {
+            assert!(crate::linux::sound::event_id(name).is_some(), "{name}");
+            assert_eq!(sound_event(name), Some(event));
+        }
+        assert_eq!(sound_event("Nope"), None);
+        assert_eq!(sound_event("glass"), None, "names are exact");
+    }
 
     #[test]
     fn the_offset_counts_the_day_boundary_and_hides_a_tick_between_the_reads() {

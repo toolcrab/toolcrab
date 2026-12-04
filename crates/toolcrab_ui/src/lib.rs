@@ -35,6 +35,7 @@ pub mod layout;
 pub mod paste;
 pub mod permission;
 pub mod playback;
+pub mod scroll;
 pub mod settings_page;
 pub mod sortable;
 pub mod tooltip;

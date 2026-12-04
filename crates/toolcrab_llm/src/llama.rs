@@ -34,11 +34,9 @@ fn backend() -> Result<&'static LlamaBackend> {
         .map_err(|why| Error::Engine(why.clone()))
 }
 
-/// Half the logical cores, up to 8: generation is bound by memory bandwidth, and more threads
-/// than performance cores slow it down.
+/// `toolcrab_speech::cpu_threads`, as llama.cpp takes it.
 fn threads() -> i32 {
-    let cores = std::thread::available_parallelism().map_or(4, usize::from);
-    i32::try_from(cores.div_ceil(2).clamp(1, 8)).unwrap_or(4)
+    i32::try_from(toolcrab_speech::cpu_threads_here()).unwrap_or(4)
 }
 
 /// The llama.cpp engine.

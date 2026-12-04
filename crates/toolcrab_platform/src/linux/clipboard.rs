@@ -1,5 +1,6 @@
 //! The X11 CLIPBOARD selection, also under XWayland (mutter bridges Wayland copies to it). One
-//! watcher thread per process counts owner changes through XFIXES; each read asks the owner on
+//! watcher thread per process counts owner changes through XFIXES, and opens its connection again
+//! after it breaks or fails to open; each read asks the owner on
 //! its own short connection, bounded by `READ_TIMEOUT`. A write hands its offer to one owner
 //! thread, which holds the CLIPBOARD with a hidden window on its own connection and serves it.
 //! The rules live in `selection.rs`; which app made a copy, in `source.rs`. The owner watch and
@@ -27,6 +28,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME};
 
+use super::restart::{self, Backoff};
 use super::selection::{
     self, Burst, Chunk, HTML, KINDS, LastRead, MAX_FILE_LIST_BYTES, MAX_IMAGE_BYTES,
     MAX_TARGETS_BYTES, MAX_TEXT_BYTES, OWN_TARGETS, Outgoing, OwnOffer, PNG, RTF, Reply, Reread,
@@ -52,7 +54,11 @@ static CHANGES: AtomicI64 = AtomicI64::new(0);
 static COUNTING: Mutex<()> = Mutex::new(());
 /// Every owner change, counted at once: a read checks it did not span one.
 static OWNER_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Another app's owner change is seen and its burst not settled yet, so `CHANGES` lags it.
+static BURST_OPEN: AtomicBool = AtomicBool::new(false);
 static WATCHER: OnceLock<Result<(), String>> = OnceLock::new();
+/// The watch's connection is open; while it is not, a copy can go uncounted.
+static WATCHING: AtomicBool = AtomicBool::new(false);
 /// The last kept read, which decides what a clipboard manager's restore of it reads as.
 static LAST_READ: Mutex<LastRead> = Mutex::new(LastRead::Unknown);
 static OWNER: OnceLock<Result<Owner, String>> = OnceLock::new();
@@ -98,7 +104,8 @@ pub(super) fn has_xfixes() -> bool {
     check().unwrap_or(false)
 }
 
-/// The clipboard, its watcher started at the first call.
+/// The clipboard, its watcher started at the first call; a watcher that cannot open its
+/// connection yet keeps trying in the background, `change_pending` true meanwhile.
 pub(crate) fn system_pasteboard() -> Result<Box<dyn Pasteboard>> {
     if !crate::capabilities().pasteboard_watch.usable() {
         return Err(Unsupported("the pasteboard").into());
@@ -118,10 +125,18 @@ impl Pasteboard for X11Clipboard {
         CHANGES.load(Ordering::SeqCst)
     }
 
+    fn change_pending(&self) -> bool {
+        BURST_OPEN.load(Ordering::SeqCst) || !WATCHING.load(Ordering::SeqCst)
+    }
+
     // `convert_selection` asks at CURRENT_TIME, so a copy landing mid-read answers the rest of
     // it, and `CHANGES` moves only once that copy's burst settles.
     fn read(&self) -> Result<PasteboardRead> {
-        let deadline = Instant::now() + READ_TIMEOUT;
+        self.read_within(READ_TIMEOUT)
+    }
+
+    fn read_within(&self, limit: Duration) -> Result<PasteboardRead> {
+        let deadline = Instant::now() + limit.min(READ_TIMEOUT);
         let last = last_read().clone();
         let mut rereads = 0;
         loop {
@@ -227,20 +242,49 @@ pub(super) fn next_event(
     }
 }
 
+/// Opens the watch's first connection here, so the first count already sees every copy, and
+/// leaves the rest to the watch thread.
 fn start_watcher() -> Result<()> {
+    let first = open_watch(false);
+    std::thread::Builder::new()
+        .name("clipboard watch".into())
+        .spawn(move || {
+            restart::keep_alive(
+                Backoff::SERVER,
+                first,
+                || open_watch(true),
+                |(conn, clipboard)| watch(&conn, clipboard),
+                |pause| {
+                    std::thread::sleep(pause);
+                    true
+                },
+            );
+        })?;
+    Ok(())
+}
+
+/// The watch's connection, `None` when it cannot open. `again`: a copy may have been made while
+/// there was none, so the open counts one change and the next poll reads the clipboard.
+fn open_watch(again: bool) -> Option<(RustConnection, Atom)> {
     let changes = SelectionEventMask::SET_SELECTION_OWNER
         | SelectionEventMask::SELECTION_WINDOW_DESTROY
         | SelectionEventMask::SELECTION_CLIENT_CLOSE;
-    let (conn, clipboard, _, _) = owner_watch(b"CLIPBOARD", changes)?;
-    std::thread::Builder::new()
-        .name("clipboard watch".into())
-        .spawn(move || watch(&conn, clipboard))?;
+    let (conn, clipboard, _, _) = owner_watch(b"CLIPBOARD", changes)
+        .inspect_err(|error| log::warn!("the clipboard watch cannot start: {error:#}"))
+        .ok()?;
     // Targets only, never data: a password copied before the start keeps its put-back concealed.
     let targets = Reader::new(b"CLIPBOARD", Instant::now() + PROBE_TIMEOUT)
         .ok()
         .and_then(|reader| reader.target_names());
     *last_read() = LastRead::at_start(targets.as_deref());
-    Ok(())
+    if again {
+        let _counting = lock(&COUNTING);
+        OWNER_EVENTS.fetch_add(1, Ordering::SeqCst);
+        CHANGES.fetch_add(1, Ordering::SeqCst);
+        log::info!("the clipboard watch started again");
+    }
+    WATCHING.store(true, Ordering::SeqCst);
+    Some((conn, clipboard))
 }
 
 /// Counts the owner changes until the connection breaks: blocked while no burst is open.
@@ -259,6 +303,8 @@ fn watch(conn: &RustConnection, clipboard: Atom) {
             Ok(_) => {}
             Err(error) => {
                 log::error!("the clipboard watch stopped: {error}");
+                WATCHING.store(false, Ordering::SeqCst);
+                BURST_OPEN.store(false, Ordering::SeqCst);
                 return;
             }
         }
@@ -279,6 +325,7 @@ fn watch(conn: &RustConnection, clipboard: Atom) {
         if burst.settled(Instant::now(), || own_holds() == Some(true)) {
             CHANGES.fetch_add(1, Ordering::SeqCst);
         }
+        BURST_OPEN.store(burst.is_open(), Ordering::SeqCst);
     }
 }
 

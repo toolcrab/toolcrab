@@ -26,6 +26,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::sortable::Sortable;
 use toolcrab_ui::{
     Lucide, QuickItem, QuickShape, Section, ShowSection, balance_icon, icon_button, t, tokens,
@@ -981,7 +982,7 @@ impl Render for MixerSection {
                 .flex()
                 .flex_col()
                 .gap(px(row_gap(layout)))
-                .overflow_y_scroll()
+                .overflow_y_chained()
                 .track_scroll(&self.scroll)
                 .children(rows)
                 .into_any_element()

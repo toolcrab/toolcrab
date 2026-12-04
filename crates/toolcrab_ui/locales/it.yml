@@ -635,7 +635,9 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi."
   timer:
-    sound_description: Riproduce una volta il suono di sistema “Vetro”, al volume di sistema.
+    sound_description:
+      macos: "Riproduce una volta il suono di sistema “Vetro”, al volume di sistema."
+      others: "Riproduce una volta un breve suono di sistema, al volume di sistema."
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.
     presets_description: Minuti per i pulsanti preimpostati, ad esempio 5, 10, 15, 25, 45 (1–1440, al massimo 8).
   processes:
@@ -660,6 +662,7 @@ settings:
     updates: "Aggiornamenti"
     check_now: "Controlla ora"
     checked: "Ultimo controllo: %{ago}"
+    agents_warning: "Gli agenti collegati perdono gli strumenti di Toolcrab finché non li riavvii."
     state:
       idle: "Toolcrab cercherà a breve una nuova versione."
       idle_off: "I controlli periodici sono disattivati; “Controlla ora” cerca una volta."
@@ -1482,7 +1485,10 @@ dictation:
     paste_failed: "Impossibile incollare la dettatura"
     not_pasted_access: "Non incollato: incollare non è ancora consentito"
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
+    not_pasted_elevated: "Non incollato: l'app in primo piano è eseguita come amministratore"
     not_pasted_gone: "Non incollato: l’app non è più aperta"
+    not_sent: "Incollato, non inviato: in primo piano c'è un'altra app"
+    enter_failed: "Incollato, non inviato: impossibile premere Invio"
     still_paused: "La dettatura è ancora in pausa"
   island:
     paused: "In pausa"

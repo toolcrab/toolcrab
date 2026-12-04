@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use super::config_file::{self, Change, FileError, checked_splice, lookup};
 use super::jsonc::{self, Json, Kind, Lookup, Value};
-use super::{AgentId, Os, System, env_dir, home};
+use super::{AgentId, Os, System, config_env_dir, home};
 use crate::settings_window::agent_rows::shell_quoted;
 
 /// The `toolcrab` subcommand Claude Code runs as its status line.
@@ -73,7 +73,7 @@ pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
     let moved = AgentId::ClaudeCode
         .agent()
         .config_env
-        .and_then(|name| env_dir(system, os, name));
+        .and_then(|name| config_env_dir(system, os, name));
     Some(
         moved
             .or_else(|| Some(home(system, os)?.join(".claude")))?

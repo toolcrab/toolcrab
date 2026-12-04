@@ -86,7 +86,7 @@
   "dict.cmd_new_line": "neue Zeile",
   "dict.cmd_stop": "Aufnahme beenden",
   "dict.p2_title": "Textaktionen mit einem lokalen Modell",
-  "dict.p2": "„Aufräumen“, „Zusammenfassen“ und „Als Prompt“ überarbeiten ein Diktat mit einem lokalen Sprachmodell (llama.cpp). Passe sie an oder lege eigene an.",
+  "dict.p2": "„Aufräumen“, „Zusammenfassen“, „Als Prompt“ und „Übersetzen“ überarbeiten ein Diktat mit einem lokalen Sprachmodell (llama.cpp). Passe sie an oder lege eigene an.",
   "dict.p3_title": "Ersetzungen und eine durchsuchbare Liste",
   "dict.p3": "Ersetzungen („gehört → geschrieben“) korrigieren Wörter. Die Liste der Diktate hat Suche, Tags, Bearbeiten, „Erneut versuchen“ und die Aufnahme zum Anhören.",
   "dict.p4_title": "Einmal laden, dann offline",

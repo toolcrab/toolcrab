@@ -1,31 +1,86 @@
 //! Pasting into the foreground app: a synthetic Ctrl+V (and an Enter) through `SendInput`, which
 //! needs no permission (Windows only drops it for a window of a higher integrity level).
 
+use ::windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE};
+use ::windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
+use ::windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
     VIRTUAL_KEY,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use ::windows::core::Owned;
 
-use super::keys::{self, KeyStroke};
+use super::keys::{self, KeyStroke, Token};
+use crate::PasteIntoElevated;
 
 pub(crate) fn this_app_is_active() -> bool {
+    keys::focus_is_ours(foreground_pid(), std::process::id())
+}
+
+/// The process of the foreground window; `None` without one.
+fn foreground_pid() -> Option<u32> {
     // SAFETY: takes nothing; the handle may be null.
     let window = unsafe { GetForegroundWindow() };
     let mut pid = 0u32;
     // SAFETY: `pid` is a live u32 the call writes once; a null or gone window returns 0.
     let thread = unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
-    let pid = (thread != 0).then_some(pid);
-    keys::focus_is_ours(pid, std::process::id())
+    (thread != 0).then_some(pid)
 }
 
 pub(crate) fn paste_into_frontmost() -> anyhow::Result<()> {
+    refuse_elevated_target()?;
     send_strokes(&keys::paste_strokes(is_down), "Ctrl+V")
 }
 
 pub(crate) fn press_enter() -> anyhow::Result<()> {
+    refuse_elevated_target()?;
     send_strokes(&keys::enter_strokes(is_down), "Enter")
+}
+
+/// `PasteIntoElevated` when Windows would drop our keys for the foreground app.
+fn refuse_elevated_target() -> anyhow::Result<()> {
+    let target = foreground_pid().and_then(|pid| {
+        // SAFETY: plain values.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        // SAFETY: the handle is this call's and is closed once.
+        let process = unsafe { Owned::new(process) };
+        token(*process)
+    });
+    // SAFETY: a pseudo handle that needs no closing.
+    let ours = token(unsafe { GetCurrentProcess() });
+    anyhow::ensure!(!keys::keys_dropped(ours, target), PasteIntoElevated);
+    Ok(())
+}
+
+/// The elevation `process`'s token tells; `None` when it cannot be read for another reason.
+fn token(process: HANDLE) -> Option<Token> {
+    let mut token = HANDLE::default();
+    // SAFETY: the token pointer is to a live local.
+    if let Err(error) = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } {
+        return (error.code() == E_ACCESSDENIED).then_some(Token::Closed);
+    }
+    // SAFETY: the token is this call's and is closed once.
+    let token = unsafe { Owned::new(token) };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    // SAFETY: `elevation` is a live struct of the size passed; `len` a live local.
+    unsafe {
+        GetTokenInformation(
+            *token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &raw mut len,
+        )
+    }
+    .ok()?;
+    Some(Token::Elevated(elevation.TokenIsElevated != 0))
 }
 
 /// Sends `strokes` as one `SendInput`; `what` names them in the error.
@@ -42,7 +97,7 @@ pub(crate) fn send_strokes(strokes: &[KeyStroke], what: &str) -> anyhow::Result<
 }
 
 /// Whether `key` is down now (the state's top bit).
-fn is_down(key: u16) -> bool {
+pub(super) fn is_down(key: u16) -> bool {
     // SAFETY: reads one key's state; any virtual-key code is valid.
     let state = unsafe { GetAsyncKeyState(i32::from(key)) };
     state < 0

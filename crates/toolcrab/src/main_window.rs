@@ -269,7 +269,10 @@ fn show(request: Request, cx: &mut App) {
     let opened = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| MainWindow::new(nav, window, cx));
         created = Some(view.downgrade());
-        cx.new(|cx| Root::new(view, window, cx))
+        cx.new(|cx| {
+            toolcrab_ui::paste::report_focus(window, cx);
+            Root::new(view, window, cx)
+        })
     });
     match (opened, created) {
         (Ok(window), Some(view)) => cx.set_global(OpenWindow(window, view)),
@@ -375,7 +378,7 @@ pub struct MainWindow {
 impl MainWindow {
     fn new(nav: Nav, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = vec![
-            theme::follow_system(window),
+            theme::follow_system(window, cx),
             // The Accessibility state is read on every redraw; coming back from System Settings
             // activates this window, which redraws it. Coming back may also follow a restart of
             // Claude Desktop that the Agents page and tab ask for.

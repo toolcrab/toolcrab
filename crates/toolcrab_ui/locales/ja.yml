@@ -621,7 +621,9 @@ settings:
     pause_reminder_minutes: "%{minutes} 分"
     pause_sound_description: "録音の一時停止中に話すと短い音が鳴ります（30 秒に 1 回まで）。"
   timer:
-    sound_description: "システムサウンド「Glass」を、システムの音量で1回再生します。"
+    sound_description:
+      macos: "システムサウンド「Glass」を、システムの音量で1回再生します。"
+      others: "短いシステムサウンドを、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
     presets_description: "プリセットボタンの分数です（例：5、10、15、25、45。1〜1440、最大8個）。"
   processes:
@@ -644,6 +646,7 @@ settings:
     updates: "アップデート"
     check_now: "今すぐ確認"
     checked: "最終確認: %{ago}"
+    agents_warning: "接続中のエージェントは、再起動するまでToolcrabのツールを使えなくなります。"
     state:
       idle: "まもなく新しいバージョンを確認します。"
       idle_off: "定期的な確認はオフです。「今すぐ確認」で1回だけ確認します。"
@@ -1399,7 +1402,10 @@ dictation:
     paste_failed: "音声入力をペーストできませんでした"
     not_pasted_access: "ペーストされませんでした：ペーストがまだ許可されていません"
     not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
+    not_pasted_elevated: "ペーストされませんでした：前面のアプリが管理者として実行されています"
     not_pasted_gone: "ペーストされませんでした：アプリはもう開いていません"
+    not_sent: "ペーストしましたが送信されませんでした：別のアプリが前面にあります"
+    enter_failed: "ペーストしましたが送信されませんでした：Enter を押せませんでした"
     still_paused: "音声入力はまだ一時停止中です"
   island:
     paused: "一時停止中"

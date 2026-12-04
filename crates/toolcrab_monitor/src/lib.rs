@@ -10,7 +10,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use toolcrab_core::setting::{Kind, SettingSpec};
-use toolcrab_core::{Command, CommandSpec, Effect, Feature};
+use toolcrab_core::{Command, CommandSpec, Effect, Feature, Prepare};
 
 use service::{Sampler, Shared, SystemSource};
 
@@ -200,15 +200,23 @@ impl Feature for MonitorFeature {
         )]
     }
 
+    fn prepare(&self, command: &Command) -> Option<Prepare> {
+        if command.name != STATUS || self.sampler.is_none() || self.shared.is_ready() {
+            return None;
+        }
+        let shared = self.shared.clone();
+        Some(Box::new(move || shared.warm()))
+    }
+
     fn handle(&mut self, command: Command) -> Result<Value> {
         if self.sampler.is_none() {
             bail!("the system monitor is not running");
         }
         match command.name.as_str() {
             STATUS => {
-                let sampling = self.shared.is_sampling();
+                let ready = self.shared.ready();
                 self.shared.keep_sampling();
-                let snapshot = match self.shared.snapshot().filter(|_| sampling) {
+                let snapshot = match ready {
                     Some(snapshot) => snapshot,
                     None => self.shared.sample_now()?,
                 };
@@ -223,6 +231,7 @@ impl Feature for MonitorFeature {
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
     use toolcrab_core::Registry;
 
     #[test]
@@ -245,6 +254,76 @@ mod tests {
             "{text}"
         );
         assert!(shared.is_sampling(), "the command renews the lease");
+    }
+
+    /// A started monitor in a registry, as the app runs it, with its fake source.
+    fn running() -> (Registry, Arc<Shared>, Arc<service::tests::FakeSource>) {
+        let (shared, source) = service::tests::shared();
+        let mut registry = Registry::default();
+        registry.register(Box::new(MonitorFeature::with_shared(shared.clone())));
+        assert!(registry.sync(&|_| true).is_empty());
+        (registry, shared, source)
+    }
+
+    fn status() -> Command {
+        Command::new(STATUS, serde_json::json!({}))
+    }
+
+    #[test]
+    fn a_status_prepared_on_a_worker_is_answered_without_sampling_on_the_main_thread() {
+        let (mut registry, shared, source) = running();
+        let prepare = registry.prepare(&status()).expect("cold: a warm-up");
+        let worker = std::thread::spawn(prepare);
+        let worker_id = worker.thread().id();
+        worker.join().unwrap();
+        assert_eq!(
+            source.reads_on(worker_id),
+            2,
+            "two CPU readings on the worker"
+        );
+        assert!(!shared.is_sampling(), "the warm-up starts no sampler");
+
+        let main = std::thread::current().id();
+        let started = std::time::Instant::now();
+        let status = registry.dispatch(status()).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(100), "no sleep");
+        assert_eq!(source.reads_on(main), 0, "no reading on the main thread");
+        assert_eq!(status["gpu_percent"], 37.0);
+        assert_eq!(status["cpu_percent"], 50.0, "the prepared CPU share");
+        assert_eq!(status["models"][0]["runner"], "ollama");
+        assert!(status["text"].as_str().unwrap().contains("GPU"));
+    }
+
+    #[test]
+    fn only_a_cold_status_asks_for_a_warmup() {
+        let (registry, shared, _) = running();
+        assert!(registry.prepare(&status()).is_some(), "no snapshot yet");
+        shared.sample_now().unwrap();
+        assert!(registry.prepare(&status()).is_none(), "fresh");
+        service::tests::age(
+            &shared,
+            toolcrab_core::lease::FRESH + Duration::from_millis(1),
+        );
+        assert!(registry.prepare(&status()).is_some(), "stale");
+        shared.keep_sampling();
+        assert!(registry.prepare(&status()).is_none(), "the sampler runs");
+
+        let (shared, _) = service::tests::shared();
+        let stopped = MonitorFeature::with_shared(shared);
+        assert!(stopped.prepare(&status()).is_none(), "not running");
+    }
+
+    #[test]
+    fn a_stale_snapshot_is_sampled_again() {
+        let (mut registry, shared, source) = running();
+        shared.sample_now().unwrap();
+        service::tests::age(&shared, toolcrab_core::lease::FRESH * 10);
+        registry.dispatch(status()).unwrap();
+        assert_eq!(
+            source.reads_on(std::thread::current().id()),
+            4,
+            "an unprepared cold call still answers now"
+        );
     }
 
     #[test]

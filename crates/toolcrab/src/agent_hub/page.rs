@@ -113,6 +113,23 @@ pub(crate) fn linked(state: &AgentState) -> bool {
     matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
 }
 
+/// Whether an agent is registered with Toolcrab (`linked`) or called it in this run; `None`
+/// while that is not known: before every agent was detected and every installed one's
+/// registration read, or when a read could not tell.
+pub(crate) fn connected(agents: &[AgentState]) -> Option<bool> {
+    if agents
+        .iter()
+        .any(|state| linked(state) || state.heard.is_some())
+    {
+        return Some(true);
+    }
+    let known = agents.iter().all(|state| {
+        state.detection.is_some()
+            && (!state.installed() || matches!(state.status, Some(Ok(Status::NotConnected))))
+    });
+    known.then_some(false)
+}
+
 /// Every detection and every installed agent's status is in.
 fn settled(agents: &[AgentState]) -> bool {
     agents
@@ -478,6 +495,102 @@ mod tests {
         assert!(page.rows[0].note.is_some(), "it says why");
         assert!(!page.rows[0].failed);
         assert!(wants_mark(&all), "nothing is known to be connected");
+    }
+
+    #[test]
+    fn an_agent_counts_as_connected_when_registered_or_heard_from_and_unknown_until_all_are_read() {
+        let fresh: Vec<AgentState> = AGENTS.iter().map(|a| AgentState::new(a.id)).collect();
+        assert_eq!(connected(&fresh), None, "nothing checked, nothing heard");
+        assert_eq!(connected(&agents(&[])), Some(false), "no agent installed");
+        assert_eq!(
+            connected(&agents(&[(AgentId::Codex, Some(Status::NotConnected))])),
+            Some(false)
+        );
+        assert_eq!(
+            connected(&agents(&[(AgentId::Codex, None)])),
+            None,
+            "still read"
+        );
+        assert_eq!(
+            connected(&agents(&[
+                (AgentId::Codex, Some(Status::NotConnected)),
+                (AgentId::OpenCode, Some(unknown())),
+            ])),
+            None,
+            "a read that could not tell"
+        );
+        let mut failed = agents(&[(AgentId::Codex, Some(Status::NotConnected))]);
+        for state in failed.iter_mut().filter(|state| state.installed()) {
+            state.status = Some(Err(crate::agents::connect::Error::CliUnknown));
+        }
+        assert_eq!(connected(&failed), None, "a read that failed");
+        let mut undetected = agents(&[]);
+        undetected[AGENTS.len() - 1].detection = None;
+        assert_eq!(connected(&undetected), None, "one not detected yet");
+        assert_eq!(
+            connected(&agents(&[(AgentId::Codex, Some(Status::Connected))])),
+            Some(true)
+        );
+        assert_eq!(
+            connected(&agents(&[
+                (AgentId::Codex, Some(Status::NotConnected)),
+                (AgentId::ClaudeCode, Some(Status::Stale)),
+                (AgentId::OpenCode, None),
+            ])),
+            Some(true),
+            "an old path still starts a server, whatever the others are"
+        );
+        let mut heard = fresh;
+        heard[AGENTS.len() - 1].heard = Some(std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            connected(&heard),
+            Some(true),
+            "a call this run, before any check"
+        );
+    }
+
+    #[test]
+    fn a_new_check_keeps_this_runs_calls_and_the_update_still_warns() {
+        let ready = toolcrab_update::machine::State::Ready {
+            version: toolcrab_update::version::Version::parse("0.2.0").unwrap(),
+        };
+        let warns = |agents: &[AgentState]| {
+            crate::update::view::warns_agents(&ready, true, connected(agents))
+        };
+        let call = Some(std::time::SystemTime::UNIX_EPOCH);
+        // What the check finds for Codex after the refresh, the others not installed.
+        let checks = [
+            (Some(Status::NotConnected), Some(false)),
+            (None, Some(false)),
+            (Some(Status::Connected), Some(true)),
+        ];
+        for (found, unheard) in checks {
+            let before = agents(&[(AgentId::Codex, Some(Status::Connected))]);
+            for heard in [call, None] {
+                let mut all = before.clone();
+                let codex = all.iter_mut().find(|s| s.id == AgentId::Codex).unwrap();
+                codex.heard = heard;
+                let mut all: Vec<_> = all.iter().map(AgentState::refreshed).collect();
+                assert!(
+                    all.iter()
+                        .all(|s| s.heard == heard.filter(|_| s.id == AgentId::Codex)
+                            && s.detection.is_none()
+                            && s.status.is_none()),
+                    "only the calls are kept: {found:?} {heard:?}"
+                );
+                let after = agents(&match found.clone() {
+                    Some(status) => vec![(AgentId::Codex, Some(status))],
+                    None => Vec::new(),
+                });
+                for (state, checked) in all.iter_mut().zip(after) {
+                    state.detection = checked.detection;
+                    state.status = checked.status;
+                }
+                let expected = if heard.is_some() { Some(true) } else { unheard };
+                assert_eq!(connected(&all), expected, "{found:?} {heard:?}");
+                assert_eq!(warns(&all), expected == Some(true), "{found:?} {heard:?}");
+            }
+        }
     }
 
     #[test]

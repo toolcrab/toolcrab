@@ -57,9 +57,9 @@ use crate::commands::{
     REVIEW_PASTE, STOP, TOGGLE, action_failure_text,
 };
 use crate::service::{
-    AfterStop, Audio, Dictation, EMPTY, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE,
-    NoteState, PASTE_FAILED, Review, ReviewFailure, ReviewHotkey, ReviewState, RewriterState,
-    Snapshot, State, dictation, review,
+    AfterStop, Audio, Dictation, EMPTY, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_ELEVATED,
+    NOT_PASTED_GONE, NoteState, PASTE_FAILED, Review, ReviewFailure, ReviewHotkey, ReviewState,
+    RewriterState, Snapshot, State, dictation, review,
 };
 use crate::{ID, Shared};
 
@@ -805,6 +805,7 @@ pub fn review_line(review: &Review) -> Option<&'static str> {
             ReviewFailure::NoAccess => NOT_PASTED_ACCESS,
             ReviewFailure::AppGone(_) => NOT_PASTED_GONE,
             ReviewFailure::NotInFront => NOT_PASTED_APP,
+            ReviewFailure::Elevated => NOT_PASTED_ELEVATED,
             ReviewFailure::Failed(_) => PASTE_FAILED,
         }),
         ReviewState::Sending { .. } => Some(SENDING_IN),
@@ -1467,7 +1468,10 @@ fn open_window(
     };
     let window = cx.open_window(options, |window, cx| {
         // The root paints the theme background over the whole window; the corners stay clear.
-        cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
+        cx.new(|cx| {
+            toolcrab_ui::paste::report_focus(window, cx);
+            Root::new(view, window, cx).bg(gpui::transparent_black())
+        })
     })?;
     if let Err(error) = put(window, frame, cx) {
         let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -4392,6 +4396,7 @@ mod tests {
             ReviewFailure::NoAccess,
             ReviewFailure::AppGone("quit".into()),
             ReviewFailure::NotInFront,
+            ReviewFailure::Elevated,
             ReviewFailure::Failed("keys".into()),
         ] {
             let again = all(ReviewState::Failed(why), true, text, true);
@@ -4409,6 +4414,7 @@ mod tests {
             Some(NOT_PASTED_GONE)
         );
         assert_eq!(failed(ReviewFailure::NotInFront), Some(NOT_PASTED_APP));
+        assert_eq!(failed(ReviewFailure::Elevated), Some(NOT_PASTED_ELEVATED));
         assert_eq!(
             failed(ReviewFailure::Failed("x".into())),
             Some(PASTE_FAILED)

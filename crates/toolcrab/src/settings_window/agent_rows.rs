@@ -72,6 +72,15 @@ impl AgentState {
         }
     }
 
+    /// Before a new check: nothing known again but this run's calls (`heard`), which a check
+    /// cannot see.
+    pub fn refreshed(&self) -> Self {
+        Self {
+            heard: self.heard,
+            ..Self::new(self.id)
+        }
+    }
+
     /// Installed per a finished detection.
     pub fn installed(&self) -> bool {
         self.detection

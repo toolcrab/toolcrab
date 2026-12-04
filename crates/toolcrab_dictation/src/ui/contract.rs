@@ -47,7 +47,7 @@ use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
 /// The texts of the service's notices and of its island activity; the service names them by
 /// these keys.
-pub const NOTICE_TEXTS: [&str; 11] = [
+pub const NOTICE_TEXTS: [&str; 14] = [
     key!("dictation.notice.copied"),
     key!("dictation.notice.saved"),
     key!("dictation.notice.empty"),
@@ -56,7 +56,10 @@ pub const NOTICE_TEXTS: [&str; 11] = [
     key!("dictation.notice.paste_failed"),
     key!("dictation.notice.not_pasted_access"),
     key!("dictation.notice.not_pasted_app"),
+    key!("dictation.notice.not_pasted_elevated"),
     key!("dictation.notice.not_pasted_gone"),
+    key!("dictation.notice.not_sent"),
+    key!("dictation.notice.enter_failed"),
     key!("dictation.notice.still_paused"),
     key!("dictation.island.paused"),
 ];
@@ -1593,7 +1596,10 @@ mod tests {
                 service::PASTE_FAILED,
                 service::NOT_PASTED_ACCESS,
                 service::NOT_PASTED_APP,
+                service::NOT_PASTED_ELEVATED,
                 service::NOT_PASTED_GONE,
+                service::NOT_SENT,
+                service::ENTER_FAILED,
                 service::STILL_PAUSED,
                 service::PAUSED
             ]
