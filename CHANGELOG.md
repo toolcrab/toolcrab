@@ -7,6 +7,82 @@ pre-release.
 
 ## [Unreleased]
 
+### Changed
+
+- Dictation (Windows and Linux): speech recognition now uses at most half the processor cores
+  (up to 8), so the computer stays responsive while a dictation is decoded.
+
+### Fixed
+
+- Dictation: a dictation now also stops when the speech model writes the stop phrase with
+  another word ending, such as «закончить записи» for «закончить запись».
+- Dictation: a paste, and the Enter of paste and send, no longer go to another app when you
+  switch apps in the moment before they are sent. The text stays copied instead. If only the
+  Enter is held back, the notice says "Pasted, not sent: another app is in front".
+- Dictation: when the Enter of paste and send cannot be pressed after the text went in, the
+  notice says "Pasted, not sent: Enter could not be pressed", and the clipboard gets back what
+  it held before.
+- Dictation (Windows): dictating into an app that runs as administrator now says why the text
+  was not pasted. The text is on the clipboard.
+- Dictation (Linux, Wayland): dictation no longer says it pasted, or sends the Enter, when the
+  desktop portal did not actually send the keys. A paste whose keys went out is no longer
+  reported as failed.
+- Dictation (Linux, X11): a copy you make just before Toolcrab puts the clipboard back after a
+  dictation paste is no longer overwritten.
+- Paste (Linux): on KDE and other native Wayland desktops, Toolcrab no longer pastes into its own
+  window when that window is in front.
+- Clipboard: file entries no longer freeze or slow down Toolcrab when their file sits on a
+  network drive that does not answer.
+- Clipboard: the Open button now notices within seconds when a file was deleted, or when the
+  drive that holds it is plugged back in.
+- Clipboard: the card under the pointer now has a grey outline, so it is no longer mistaken for
+  the selected card.
+- Clipboard (Windows): copying a broken or crafted image no longer freezes the clipboard history.
+- Clipboard (Windows): a copy made while another app briefly holds the clipboard is no longer
+  missing from the history.
+- Clipboard (Linux): the history keeps recording new copies after the connection to the X server
+  breaks or fails at start, instead of stopping until Toolcrab restarts.
+- Open on clipboard file and image cards, and the Show buttons in Settings, now open the file or
+  show it selected in Explorer on Windows. Where the system cannot show files, these buttons are
+  hidden.
+- Scrolling over a list or the release notes inside a page now moves the page on once the list
+  reaches its top or bottom. A sideways swipe over such a list no longer scrolls it up or down.
+- With the theme set to System, a window opened after a light/dark switch now shows the new look
+  right away.
+- If hiding a window from screen capture fails once, Toolcrab now tries again instead of leaving
+  the window capturable.
+- Timer: pausing or adding time to one timer no longer swallows the alert and sound of another
+  timer that has just ended.
+- Timer (Windows): the timer's end sound and the dictation pause sound now play. Where no system
+  sound can play, their switches are no longer shown.
+- Per-app audio: turning per-app audio off and on no longer shows a false "output switched"
+  notice.
+- Island: animations stay smooth after the app has run for days.
+- Hotkeys (Windows): the double-tap shortcut keeps working after locking the screen (Win+L) or a
+  UAC prompt.
+- Hotkeys (Linux): hotkeys start working again by themselves after the desktop portal
+  (xdg-desktop-portal) restarts, also when they could not be set up while the desktop was still
+  starting. Settings shows them as pending meanwhile.
+- Hotkeys (Linux): cancelling the desktop's shortcut dialog no longer reopens it again and again;
+  the hotkeys wait until you click Assign.
+- Linux: a session bus that answers slowly at login no longer hides the tray icon, hotkeys, media
+  keys, keep awake and the colour picker until a restart. They appear once the bus answers.
+- Linux: the tray icon now appears when the panel starts after Toolcrab at login (XFCE, waybar),
+  or when GNOME's AppIndicator extension is turned on later.
+- Media controls (Linux): a play, pause or skip that a slow media player carries out is no longer
+  reported as failed.
+- Homebrew (Linux): the open-in-terminal button now uses your `$TERMINAL` and finds common
+  terminal apps, so it also shows on Arch, Fedora and similar.
+- Updates (Linux): a Toolcrab started from inside another AppImage no longer offers an update
+  that would overwrite that other app.
+- Continuing a stopped download (an update or a dictation model) shows progress at once and can
+  be cancelled right away.
+- Agents (macOS and Linux): agent config folders set only in your shell profile (such as
+  `CLAUDE_CONFIG_DIR` in `~/.zshrc`) are now found when Toolcrab starts from the Dock, Finder or
+  at login.
+- A first `monitor.status`, `processes.list` or `processes.ports` from the CLI or an agent no
+  longer freezes the app for a moment.
+
 ## [0.1.11] - 2026-12-04
 
 ### Added
