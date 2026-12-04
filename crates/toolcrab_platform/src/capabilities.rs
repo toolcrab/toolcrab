@@ -248,22 +248,28 @@ pub fn capabilities() -> Capabilities {
 
 static PROBED: Mutex<Option<Capabilities>> = Mutex::new(None);
 
-type OnChange = Box<dyn Fn(Capabilities) + Send>;
+type OnChange = Box<dyn Fn() + Send>;
+/// Locked across each update and its calls, so a watcher registers either before an update
+/// (and is called) or after it (and compares).
 static ON_CHANGE: Mutex<Vec<OnChange>> = Mutex::new(Vec::new());
 
-/// Calls `on_change` with the capabilities before each later update of the probed ones (on
-/// Linux, a session bus that answers after a slow start), on the thread that found it.
-pub fn on_capabilities_changed(on_change: OnChange) {
-    ON_CHANGE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(on_change);
+/// Calls `on_change` after each later update of the probed capabilities (on Linux, a session
+/// bus that answers after a slow start), on the thread that found it. `seen`: the capabilities
+/// the caller started with; when they differ already, `on_change` runs at once, so an update
+/// between that read and this call is not missed.
+pub fn on_capabilities_changed(seen: Capabilities, on_change: OnChange) {
+    let mut watchers = ON_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
+    if capabilities() != seen {
+        on_change();
+    }
+    watchers.push(on_change);
 }
 
 /// Replaces the probed capabilities with `change` of them, and tells the watchers when that
 /// changed anything.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilities) {
+    let watchers = ON_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
     let before = capabilities();
     {
         let mut probed = PROBED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -271,12 +277,8 @@ pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilit
         *current = change(*current);
     }
     if capabilities() != before {
-        for on_change in ON_CHANGE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-        {
-            on_change(before);
+        for on_change in watchers.iter() {
+            on_change();
         }
     }
 }
@@ -952,6 +954,32 @@ mod tests {
             let error = crate::set_launch_at_login(enabled, &command).unwrap_err();
             assert!(is_unsupported(&error), "{error:#}");
         }
+    }
+
+    #[test]
+    fn a_watcher_that_started_with_older_capabilities_is_told_at_once() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        let register = |seen: Capabilities| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counted = calls.clone();
+            on_capabilities_changed(
+                seen,
+                Box::new(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+            calls.load(Ordering::SeqCst)
+        };
+        let now = capabilities();
+        assert_eq!(register(now), 0, "nothing changed since");
+        let older = now.with(Capability::Tray, Support::Absent);
+        let older = if older == now {
+            now.with(Capability::Tray, Support::Available)
+        } else {
+            older
+        };
+        assert_eq!(register(older), 1, "a change it did not see");
     }
 
     #[test]

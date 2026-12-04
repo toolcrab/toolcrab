@@ -135,10 +135,11 @@ fn main() {
                 std::process::exit(code);
             }
             settings::finish_start(cx);
+            let seen = toolcrab_platform::capabilities();
             start_features(cx);
             events::follow(cx);
             toolcrab_platform::give_back_app_volumes();
-            tray::start(cx);
+            tray::start(seen, cx);
             attention::watch_permission(cx);
             attention::watch(cx);
             start_menus(cx);
