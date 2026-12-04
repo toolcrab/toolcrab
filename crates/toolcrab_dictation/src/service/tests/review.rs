@@ -398,7 +398,7 @@ fn paste_and_send_presses_enter_once_after_a_paste_that_happened() {
     sync(&rig, SEND_DELAY_MS - 1);
     assert_eq!(rig.outlet.calls().len(), 2);
     sync(&rig, 1);
-    sync(&rig, SEND_DELAY_MS * 4);
+    sync(&rig, RESTORE_AFTER_SEND_MS);
     assert_eq!(
         rig.outlet.calls()[2..],
         [Out::Enter, Out::PutBack(None)],

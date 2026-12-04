@@ -354,12 +354,21 @@ impl Controller {
                 }
             }
             ReviewStep::Paste => match self.outlet.paste() {
-                Ok(()) if send => self.review_step = Some((now + SEND_DELAY_MS, ReviewStep::Enter)),
-                Ok(()) => self.review_pasted(),
+                Ok(()) => {
+                    self.pasted(now);
+                    if send {
+                        self.review_step = Some((now + SEND_DELAY_MS, ReviewStep::Enter));
+                    } else {
+                        self.review_pasted();
+                    }
+                }
                 Err(error) => self.review_failed(ReviewFailure::Failed(format!("{error:#}"))),
             },
             ReviewStep::Enter => match self.outlet.press_enter() {
-                Ok(()) => self.review_pasted(),
+                Ok(()) => {
+                    self.sent(now);
+                    self.review_pasted();
+                }
                 Err(error) => self.review_failed(ReviewFailure::Failed(format!("{error:#}"))),
             },
         }
@@ -367,7 +376,6 @@ impl Controller {
 
     /// The paste landed: the dictation went into another app, so it is a prompt.
     fn review_pasted(&mut self) {
-        self.pasted(self.clock.now_ms());
         if let Some(review) = self.review.take() {
             self.tag_prompt(&review.id);
         }
@@ -377,7 +385,7 @@ impl Controller {
     /// Keeps the review open as `Failed(why)` and says so beside the copy.
     fn review_failed(&mut self, why: ReviewFailure) {
         self.review_step = None;
-        self.not_pasted();
+        self.paste_stopped();
         let notice = match &why {
             ReviewFailure::NoAccess => self.copied(Some(NOT_PASTED_ACCESS)),
             ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
@@ -458,10 +466,18 @@ impl Controller {
     pub(super) fn end_review(&mut self) {
         let step = self.review_step.take();
         if step.is_some() {
-            self.not_pasted();
+            self.paste_stopped();
         }
         if self.review.take().is_some() || step.is_some() {
             self.dirty = true;
+        }
+    }
+
+    /// A paste from review stopped: before its keys the copy stays plain; after them (its Enter
+    /// not sent) what the pasteboard held still goes back at `put_back_at`.
+    fn paste_stopped(&mut self) {
+        if self.put_back_at.is_none() {
+            self.not_pasted();
         }
     }
 
