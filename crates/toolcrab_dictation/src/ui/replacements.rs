@@ -10,12 +10,12 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::setting::RenderOptions;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, host, icon_button, t};
 
 use super::contract::DictationUi;
@@ -205,8 +205,6 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
 }
 
 /// A box of rows that scrolls by itself past `LIST_MAX_HEIGHT`, so the page keeps its height.
-/// A plain `overflow_y_scroll` never sees the wheel here: the settings page's `ScrollBounce`
-/// takes it in the capture phase unless a scroll area inside claims it, as `Scrollable` does.
 fn bounded(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
     div()
         .w_full()
@@ -221,8 +219,9 @@ fn bounded(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
                 .px_2()
                 .py_1()
                 .children(rows)
-                .overflow_y_scrollbar()
-                .id("dictation-replacement-list"),
+                .id("dictation-replacement-list")
+                .overflow_y_chained()
+                .scrollbar(),
         )
         .into_any_element()
 }

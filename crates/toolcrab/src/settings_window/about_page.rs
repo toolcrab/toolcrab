@@ -9,10 +9,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, ClipboardItem, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use toolcrab_core::Settings;
 use toolcrab_ui::host::read_section;
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, capped};
 use toolcrab_ui::{Lucide, i18n, key, t, tn};
 use toolcrab_update::notes::Line;
@@ -476,8 +476,9 @@ fn notes(lines: &[Line], muted: gpui::Hsla) -> impl IntoElement + use<> {
         .max_h(px(NOTES_MAX_HEIGHT))
         .gap_1()
         .children(rows)
-        .overflow_y_scrollbar()
         .id("about-update-notes")
+        .overflow_y_chained()
+        .scrollbar()
 }
 
 fn action_button(action: Action, first: bool, page_url: Option<String>) -> Button {

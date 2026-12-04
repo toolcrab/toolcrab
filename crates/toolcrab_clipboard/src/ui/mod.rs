@@ -37,6 +37,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::AppId;
 
 use toolcrab_ui::paste::{effective_paste, paste_after_close};
+use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t,
     tokens,
@@ -1310,7 +1311,7 @@ impl Render for ClipboardSection {
                     .flex()
                     .flex_col()
                     .gap(px(tokens::ROW_GAP))
-                    .overflow_y_scroll()
+                    .overflow_y_chained()
                     .track_scroll(&self.scroll)
                     .children(items)
                     .into_any_element()
