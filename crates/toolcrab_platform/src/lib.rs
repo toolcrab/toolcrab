@@ -1650,7 +1650,8 @@ pub fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn ScreenWa
 
 /// Places an overlay window at `frame` (top-left coordinates) above the status bar and the
 /// desktop's panels, on every Space, without a shadow. On macOS the frame is applied on the next
-/// run-loop turn, and a window opened hidden is shown then. Main thread only.
+/// run-loop turn, and a window opened hidden is shown then; until GPUI draws the new size, the
+/// last frame stays unscaled at the window's top edge. Main thread only.
 pub fn set_overlay_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -1675,8 +1676,9 @@ pub fn set_overlay_frame(
 /// and on every Space, which never activates the app and never becomes the key window by a
 /// click, so the keyboard stays with the app that had it. Unlike `set_overlay_frame` it does
 /// not make the window the island overlay. Available where `overlay_windows` is usable. On macOS
-/// the frame is applied on the next run-loop turn, and a window opened hidden is shown then.
-/// Main thread only.
+/// the frame is applied on the next run-loop turn, and a window opened hidden is shown then;
+/// until GPUI draws the new size, the last frame stays unscaled at the window's bottom edge, so
+/// content laid out from the bottom keeps its place. Main thread only.
 pub fn set_panel_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
