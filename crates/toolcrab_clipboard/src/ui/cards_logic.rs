@@ -378,6 +378,45 @@ pub fn target_missing(target: &OpenTarget, exists: impl Fn(&std::path::Path) -> 
     }
 }
 
+/// Whether files are there, as far as this opening has looked: a draw reads only what is
+/// known (a hung network mount must not freeze it), and looks happen off the main thread.
+#[derive(Debug, Default)]
+pub struct FileChecks {
+    known: std::collections::HashMap<std::path::PathBuf, bool>,
+    asked: std::collections::BTreeSet<std::path::PathBuf>,
+}
+
+impl FileChecks {
+    /// Whether `target` is missing as far as known; a file not looked at yet counts as there.
+    pub fn missing(&self, target: &OpenTarget) -> bool {
+        target_missing(target, |path| self.known.get(path).copied().unwrap_or(true))
+    }
+
+    /// Marks `path` as being looked at; false when it is known or already being looked at.
+    pub fn ask(&mut self, path: &std::path::Path) -> bool {
+        !self.known.contains_key(path) && self.asked.insert(path.to_path_buf())
+    }
+
+    /// The files of `target` to look at now, marked as being looked at.
+    pub fn to_look_at(&mut self, target: &OpenTarget) -> Vec<std::path::PathBuf> {
+        let paths = match target {
+            OpenTarget::Open(path) => std::slice::from_ref(path),
+            OpenTarget::Reveal(paths) => paths.as_slice(),
+        };
+        paths
+            .iter()
+            .filter(|path| self.ask(path))
+            .cloned()
+            .collect()
+    }
+
+    /// What a look found.
+    pub fn found(&mut self, path: std::path::PathBuf, exists: bool) {
+        self.asked.remove(&path);
+        self.known.insert(path, exists);
+    }
+}
+
 /// File previews are made at this size (points; the large preview's box) and shown fitted in
 /// the card too, so one preview serves both.
 pub const THUMBNAIL_WIDTH: f32 = tokens::PREVIEW_MAX_WIDTH;
@@ -1275,6 +1314,32 @@ mod tests {
         );
         let none = entry("h", EntryKind::Files { paths: vec![] }, false);
         assert_eq!(open_target(&none, None), None);
+    }
+
+    #[test]
+    fn open_stays_on_until_a_look_finds_the_files_gone_and_each_is_looked_at_once() {
+        let open = OpenTarget::Open("/a".into());
+        let reveal = OpenTarget::Reveal(vec!["/a".into(), "/b".into()]);
+        let mut checks = FileChecks::default();
+        assert!(!checks.missing(&open), "not looked at yet");
+        assert_eq!(checks.to_look_at(&open), [PathBuf::from("/a")]);
+        assert_eq!(
+            checks.to_look_at(&open),
+            Vec::<PathBuf>::new(),
+            "already asked"
+        );
+        assert_eq!(checks.to_look_at(&reveal), [PathBuf::from("/b")]);
+        checks.found("/a".into(), false);
+        assert!(checks.missing(&open));
+        assert!(!checks.missing(&reveal), "/b is not known yet");
+        assert!(!checks.ask(std::path::Path::new("/a")), "known");
+        checks.found("/b".into(), false);
+        assert!(checks.missing(&reveal), "all gone");
+        checks.found("/b".into(), true);
+        assert!(!checks.missing(&reveal), "one is enough");
+        assert!(checks.to_look_at(&reveal).is_empty());
+        let empty = OpenTarget::Reveal(Vec::new());
+        assert!(checks.missing(&empty), "no file is no file there");
     }
 
     #[test]

@@ -21,12 +21,12 @@ use toolcrab_ui::{CloseSection, DebugLog, Lucide, Section, icon_button, t, token
 use super::apps_logic::banner_height;
 use super::cards_logic::card_lines_styled;
 use super::cards_logic::{
-    CardContent, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer, THUMBNAIL_CAP,
-    THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, can_page, card_content,
+    CardContent, FileChecks, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer,
+    THUMBNAIL_CAP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, can_page, card_content,
     card_picture_box, card_picture_size, card_under, click_hint, edge_fades, file_key,
     file_preview, island_height, max_scroll, notch_step, open_target, open_tooltip, page_size,
     pinned_first, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
-    step_target, target_missing, thumbnail_file,
+    step_target, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
 use super::row::relative_time;
@@ -138,6 +138,8 @@ pub struct ClipboardCards {
     keys: HashMap<String, Option<ThumbnailKey>>,
     /// File entries whose key is being read.
     reading_keys: BTreeSet<String>,
+    /// Whether the files the Open buttons point at are there.
+    files: FileChecks,
     /// Formatting spans of this opening, by HTML file name (`None` while it is read).
     formatting: HashMap<String, Option<Arc<Vec<Span>>>>,
     /// Likely passwords whose text this opening shows (in memory only).
@@ -201,6 +203,7 @@ impl ClipboardCards {
             formatting: HashMap::new(),
             keys: HashMap::new(),
             reading_keys: BTreeSet::new(),
+            files: FileChecks::default(),
             revealed: BTreeSet::new(),
             clear,
             _preview_task: None,
@@ -262,6 +265,9 @@ impl ClipboardCards {
                     // the main thread, once per entry and opening.
                     if self.reading_keys.insert(entry.id.clone()) {
                         let id = entry.id.clone();
+                        // The same look tells the Open button whether the file is there.
+                        self.files.ask(&path);
+                        let looked = path.clone();
                         cx.spawn(async move |this, cx| {
                             let key = cx
                                 .background_executor()
@@ -269,6 +275,7 @@ impl ClipboardCards {
                                 .await;
                             let _ = this.update(cx, |this, cx| {
                                 this.reading_keys.remove(&id);
+                                this.files.found(looked, key.is_some());
                                 this.keys.insert(id, key);
                                 cx.notify();
                             });
@@ -646,6 +653,13 @@ impl Render for ClipboardCards {
             .collect();
         self.images.extend(image_paths.iter().flatten().cloned());
         let paste = model.pastes();
+        let looks: Vec<PathBuf> = visible
+            .iter()
+            .zip(&image_paths)
+            .filter_map(|(entry, image)| open_target(entry, image.clone()))
+            .flat_map(|target| self.files.to_look_at(&target))
+            .collect();
+        super::look_at_files(looks, |this: &mut Self| &mut this.files, cx);
 
         let (can_back, can_on) = can_page(self.destination(), visible.len(), self.viewport());
         // The same "Clear all" as the popover's list, on the edge away from the paging arrows
@@ -1187,7 +1201,7 @@ impl ClipboardCards {
         });
         let open_close = self.close.clone();
         let open_button = open.map(|target| {
-            let missing = target_missing(&target, |path| path.exists());
+            let missing = self.files.missing(&target);
             icon_button(
                 SharedString::from(format!("card-open-{open_id}")),
                 Lucide::ExternalLink,
