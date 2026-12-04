@@ -1000,13 +1000,13 @@ mod tests {
     }
 
     #[test]
-    fn open_delay_defaults_to_0_8_seconds_and_clamps() {
+    fn open_delay_defaults_to_0_75_seconds_and_clamps() {
         let mut settings = toolcrab_core::Settings::default();
         let read = |settings: &toolcrab_core::Settings| settings.section::<IslandSettings>(ID);
-        assert_eq!(read(&settings).unwrap().open_delay_ms, 800);
+        assert_eq!(read(&settings).unwrap().open_delay_ms, 750);
         assert_eq!(
             read(&settings).unwrap().open_delay(),
-            std::time::Duration::from_millis(800)
+            std::time::Duration::from_millis(750)
         );
         for (ms, expected) in [
             (-1, 100),
@@ -1126,7 +1126,7 @@ mod tests {
         settings.set_key(ID, "hover_modifier", "shift");
         let section = read(&settings);
         assert!(section.open_on_hover, "other keys keep their defaults");
-        assert_eq!(section.open_delay_ms, 800);
+        assert_eq!(section.open_delay_ms, 750);
         assert_eq!(section.close_delay_ms, 1000);
         settings.set_key(ID, "hover_modifier", 1);
         assert!(

@@ -59,6 +59,7 @@ fn delay_labels_read_in_seconds() {
     assert_eq!(delay_label(2000), "2 s");
     assert_eq!(delay_label(250), "0.25 s");
     assert_eq!(delay_label(500), "0.5 s");
+    assert_eq!(delay_label(750), "0.75 s");
     assert_eq!(delay_label(800), "0.8 s");
     assert_eq!(delay_label(1200), "1.2 s");
     assert_eq!(delay_label(100), "0.1 s");
