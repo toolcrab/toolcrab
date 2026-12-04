@@ -82,7 +82,7 @@ pub use login_item::{
     LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
 };
 pub use os_words::{OsWords, os_words};
-pub use own_program::{appimage_program, lasting_program};
+pub use own_program::{appimage_program, lasting_program, own_appimage};
 pub use process::{
     ForceNeeded, Pid, StopMode, app_label, listen_address, nul_separated, walk_to_app,
 };

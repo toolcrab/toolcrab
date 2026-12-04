@@ -3,7 +3,6 @@
 //! the `update.*` commands, and the quit once a restart into the new version has begun. A
 //! development or source build (`Install::Unmanaged`) gets a worker that makes no request.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -338,7 +337,7 @@ fn facts(test_build: bool) -> ProgramFacts {
         debug_build,
         cargo_run,
         exe,
-        appimage: std::env::var_os("APPIMAGE").map(PathBuf::from),
+        appimage: toolcrab_platform::own_appimage(),
         uninstaller_beside_exe,
         bundle: (!debug_build && !cargo_run).then(bundle_facts).flatten(),
     }
