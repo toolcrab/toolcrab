@@ -19,7 +19,7 @@ These run without the app:
   page with this system's details), with the last lines of the log at the end; `--print`
   prints the report and the link instead.
 
-Add `--json` for the raw result.
+`doctor` and the app's commands take `--json` for the raw result.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -338,7 +338,8 @@ with the agent's text, this system's details and the last log lines.
 - **Events.** There is no push channel. An agent polls `events.list` with `since` set to the
   `next` of its last answer. The app keeps the newest 200 events of this run in memory:
   `timer.done` (id, label), `clipboard.changed` (at most one a second, no content; only for an
-  agent with `clipboard_reads`) and `feature.changed` (module id, on). `missed` says some were
+  agent with `clipboard_reads`), `feature.changed` (module id, on) and `update.changed` (state,
+  as `update.status` names it). `missed` says some were
   dropped. Each answer carries `run`; a new `run` means the app restarted, so start again
   without `since`.
 - **Results.** A successful call returns one JSON object as text. For clients on 2025-06-18 or

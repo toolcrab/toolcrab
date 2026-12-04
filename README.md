@@ -47,7 +47,8 @@ managers skip it.
 **Dictation.** Press the button or a hotkey, speak, stop. The text is copied, pasted into the
 app in front, pasted and sent with Enter, or first shown in a small panel to edit. The list of
 dictations has search, tags, editing, Try again and the recording to play back (kept 7 days by
-default; the text stays). Text actions such as "Clean up", "Summarize" and "Translate" rewrite
+default; the text stays). A dictation pasted into another app is tagged Prompt and deleted
+whole, text included, after 7 days, unless Settings → Dictation → Keep prompts says Forever. Text actions such as "Clean up", "Summarize" and "Translate" rewrite
 a dictation with a local language model (llama.cpp); you can change them and add your own.
 Replacements ("heard → written", with built-in spellings of product names) fix words. Voice
 commands such as "new line" or "stop recording" work in every dictation language out of the

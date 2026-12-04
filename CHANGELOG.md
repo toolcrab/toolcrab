@@ -89,7 +89,7 @@ pre-release.
   Automatic picks the first of your dictation languages that is not the language of the text,
   otherwise English). Translate can also run by itself after Stop, like the other text actions,
   and skips a text that is already in that language; Undo takes a translation back. It works with
-  every text model, the small one included. For agents and the CLI, `dictation.action_run` takes
+  every text model, the small one included. For the CLI, `dictation.action_run` takes
   the language as `to`.
 - Agents tab: a connected agent's card shows "Try asking" with example requests (what Toolcrab
   can do, your shortcuts, a timer). A click copies one to paste into the agent. The header opens

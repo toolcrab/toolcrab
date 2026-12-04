@@ -86,7 +86,7 @@
   "dict.cmd_new_line": "new line",
   "dict.cmd_stop": "stop recording",
   "dict.p2_title": "Text actions with a local model",
-  "dict.p2": "“Clean up”, “Summarize” and “As a prompt” rewrite a dictation with a local language model (llama.cpp). Change them or add your own.",
+  "dict.p2": "“Clean up”, “Summarize”, “As a prompt” and “Translate” rewrite a dictation with a local language model (llama.cpp). Change them or add your own.",
   "dict.p3_title": "Replacements and a searchable list",
   "dict.p3": "Replacements (“heard → written”) fix words. The list of dictations has search, tags, editing, Try again and the recording to play back.",
   "dict.p4_title": "Downloaded once, then offline",
