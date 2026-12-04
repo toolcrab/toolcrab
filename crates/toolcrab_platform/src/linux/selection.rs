@@ -288,6 +288,11 @@ impl Burst {
         self.last = None;
     }
 
+    /// A burst is open: an owner change waits to settle.
+    pub fn is_open(&self) -> bool {
+        self.last.is_some()
+    }
+
     /// How long until the current burst may settle; `None` while there is none.
     pub fn wait(&self, now: Instant) -> Option<Duration> {
         self.last
@@ -1832,6 +1837,29 @@ mod tests {
         assert!(!is_own_owner(0, 0x0060_0001), "no owner");
         assert!(!is_own_owner(0, 0), "no own window yet");
         assert!(!is_own_owner(0x0060_0001, 0));
+    }
+
+    #[test]
+    fn a_burst_is_open_from_its_first_owner_change_until_it_settles_or_an_own_claim() {
+        let start = Instant::now();
+        let mut burst = Burst::default();
+        assert!(!burst.is_open());
+        burst.owner_changed(start);
+        assert!(burst.is_open());
+        let just_before = start + Burst::QUIET - Duration::from_millis(1);
+        assert!(!burst.settled(just_before, foreign));
+        assert!(burst.is_open(), "still settling 1 ms before its quiet");
+        assert!(burst.settled(start + Burst::QUIET, foreign));
+        assert!(!burst.is_open(), "settled: counted");
+        burst.owner_changed(start + Burst::QUIET * 2);
+        burst.own_claim();
+        assert!(!burst.is_open(), "an own claim took the clipboard");
+        burst.owner_changed(start + Burst::QUIET * 3);
+        assert!(!burst.settled(start + Burst::QUIET * 4, || true));
+        assert!(
+            !burst.is_open(),
+            "overwritten by an own write: closed, not counted"
+        );
     }
 
     #[test]

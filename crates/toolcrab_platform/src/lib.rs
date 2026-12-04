@@ -398,6 +398,18 @@ pub trait Pasteboard: Send {
     /// (for example when the pasteboard server restarts), so compare for inequality.
     fn change_count(&self) -> i64;
 
+    /// Another app's copy was seen that `change_count` does not count yet (X11 counts a copy
+    /// once its owner changes settle); false where every copy counts at once (the default).
+    fn change_pending(&self) -> bool {
+        false
+    }
+
+    /// The content changed since `count`, a `change_count` read earlier, or is changing now
+    /// (`change_pending`): nothing may be written over it.
+    fn changed_since(&self, count: i64) -> bool {
+        self.change_count() != count || self.change_pending()
+    }
+
     /// Reads the current content. When several forms are present, files win over an image and
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
@@ -446,14 +458,14 @@ pub trait Pasteboard: Send {
         Ok(())
     }
 
-    /// Unless the pasteboard changed since `count`: writes `earlier` back as `put_back` does, or
-    /// empties it when `None`; whether it did.
+    /// Unless the pasteboard changed since `count` (`changed_since`): writes `earlier` back as
+    /// `put_back` does, or empties it when `None`; whether it did.
     fn restore(
         &self,
         earlier: Option<(&PasteboardContent, &RichText)>,
         count: i64,
     ) -> Result<bool> {
-        if self.change_count() != count {
+        if self.changed_since(count) {
             return Ok(false);
         }
         match earlier {
@@ -514,7 +526,7 @@ pub trait Pasteboard: Send {
         readable: Option<(&PasteboardContent, &RichText)>,
         count: i64,
     ) -> Result<bool> {
-        if self.change_count() != count {
+        if self.changed_since(count) {
             return Ok(false);
         }
         if earlier.items.is_empty() {
@@ -2639,8 +2651,12 @@ mod tests {
         Vec<(RichText, bool)>,
     );
 
+    /// Its state, and whether another app's copy is still settling (`change_pending`).
     #[derive(Default)]
-    struct PutBackBoard(std::sync::Mutex<PutBackState>);
+    struct PutBackBoard(
+        std::sync::Mutex<PutBackState>,
+        std::sync::atomic::AtomicBool,
+    );
 
     impl PutBackBoard {
         fn writes(&self) -> Vec<(RichText, bool)> {
@@ -2651,6 +2667,10 @@ mod tests {
     impl Pasteboard for PutBackBoard {
         fn change_count(&self) -> i64 {
             self.0.lock().unwrap().0
+        }
+
+        fn change_pending(&self) -> bool {
+            self.1.load(std::sync::atomic::Ordering::SeqCst)
         }
 
         fn read(&self) -> Result<PasteboardRead> {
@@ -2705,6 +2725,22 @@ mod tests {
             board.restore(None, 1).is_err(),
             "nothing to put back: emptied, which this board cannot"
         );
+    }
+
+    #[test]
+    fn a_copy_still_settling_is_never_written_over_and_counts_as_a_change() {
+        let board = PutBackBoard::default();
+        let text = PasteboardContent::Text("earlier".into());
+        assert!(!board.changed_since(0), "same count, nothing pending");
+        assert!(board.changed_since(1), "another count");
+        board.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(board.changed_since(0), "same count, a copy pending");
+        assert!(!board.restore(Some((&text, &bold())), 0).unwrap());
+        assert!(!board.restore(None, 0).unwrap(), "not emptied either");
+        assert!(board.writes().is_empty(), "nothing written");
+        board.1.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(board.restore(Some((&text, &bold())), 0).unwrap(), "settled");
+        assert_eq!(board.writes(), [(bold(), true)]);
     }
 
     /// A pasteboard written only exactly: the change count (far from other tests' counts, as

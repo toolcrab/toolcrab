@@ -124,7 +124,7 @@ fn put_back(pasteboard: &dyn Pasteboard, kept: &Kept) -> Result<()> {
 }
 
 fn unconceal(pasteboard: &dyn Pasteboard, kept: &Kept) -> Result<()> {
-    if pasteboard.change_count() != kept.count {
+    if pasteboard.changed_since(kept.count) {
         return Ok(());
     }
     write_text(pasteboard, &kept.text, false)
@@ -243,6 +243,8 @@ mod fake {
         put_back: Mutex<Option<(i64, PasteboardContent, RichText)>>,
         /// The limit of each read, `None` for an unbounded one.
         pub(crate) read_limits: Mutex<Vec<Option<Duration>>>,
+        /// Another app's copy is seen but not counted yet (`change_pending`).
+        pending: Mutex<bool>,
     }
 
     impl Board {
@@ -266,6 +268,13 @@ mod fake {
             }
         }
 
+        /// `copy_elsewhere` whose count is still to come (`change_pending`).
+        pub(crate) fn copy_settling(&self, read: PasteboardRead) {
+            *self.now.lock().unwrap() = Some(Ok(read));
+            *self.held.lock().unwrap() = None;
+            *self.pending.lock().unwrap() = true;
+        }
+
         pub(crate) fn writes(&self) -> Vec<(PasteboardContent, RichText, bool)> {
             self.writes.lock().unwrap().clone()
         }
@@ -279,6 +288,10 @@ mod fake {
     impl Pasteboard for Board {
         fn change_count(&self) -> i64 {
             *self.count.lock().unwrap()
+        }
+
+        fn change_pending(&self) -> bool {
+            *self.pending.lock().unwrap()
         }
 
         fn read(&self) -> Result<PasteboardRead> {
@@ -659,6 +672,30 @@ mod tests {
             secret.earlier, None,
             "another app's secret is not taken for ours"
         );
+    }
+
+    #[test]
+    fn a_copy_not_counted_yet_is_left_alone_by_the_put_back_and_the_plain_copy() {
+        for unconcealing in [false, true] {
+            let board = Board::holding(held(text("Mine"), rich()));
+            let got = copy_keeping(&board, "Dictated.").unwrap();
+            board.copy_settling(held(text("Copied just now."), RichText::default()));
+            if unconcealing {
+                unconceal(&board, &got).unwrap();
+            } else {
+                put_back(&board, &got).unwrap();
+            }
+            assert_eq!(board.writes(), [concealed("Dictated.")], "{unconcealing}");
+            assert_eq!(
+                board.read().unwrap(),
+                held(text("Copied just now."), RichText::default()),
+                "{unconcealing}"
+            );
+        }
+        let board = Board::holding(held(text("Mine"), rich()));
+        let got = copy_keeping(&board, "Dictated.").unwrap();
+        put_back(&board, &got).unwrap();
+        assert_eq!(board.writes().len(), 2, "nothing pending: put back");
     }
 
     #[test]

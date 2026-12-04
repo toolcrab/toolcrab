@@ -52,6 +52,8 @@ static CHANGES: AtomicI64 = AtomicI64::new(0);
 static COUNTING: Mutex<()> = Mutex::new(());
 /// Every owner change, counted at once: a read checks it did not span one.
 static OWNER_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Another app's owner change is seen and its burst not settled yet, so `CHANGES` lags it.
+static BURST_OPEN: AtomicBool = AtomicBool::new(false);
 static WATCHER: OnceLock<Result<(), String>> = OnceLock::new();
 /// The last kept read, which decides what a clipboard manager's restore of it reads as.
 static LAST_READ: Mutex<LastRead> = Mutex::new(LastRead::Unknown);
@@ -116,6 +118,10 @@ struct X11Clipboard;
 impl Pasteboard for X11Clipboard {
     fn change_count(&self) -> i64 {
         CHANGES.load(Ordering::SeqCst)
+    }
+
+    fn change_pending(&self) -> bool {
+        BURST_OPEN.load(Ordering::SeqCst)
     }
 
     // `convert_selection` asks at CURRENT_TIME, so a copy landing mid-read answers the rest of
@@ -263,6 +269,7 @@ fn watch(conn: &RustConnection, clipboard: Atom) {
             Ok(_) => {}
             Err(error) => {
                 log::error!("the clipboard watch stopped: {error}");
+                BURST_OPEN.store(false, Ordering::SeqCst);
                 return;
             }
         }
@@ -283,6 +290,7 @@ fn watch(conn: &RustConnection, clipboard: Atom) {
         if burst.settled(Instant::now(), || own_holds() == Some(true)) {
             CHANGES.fetch_add(1, Ordering::SeqCst);
         }
+        BURST_OPEN.store(burst.is_open(), Ordering::SeqCst);
     }
 }
 
