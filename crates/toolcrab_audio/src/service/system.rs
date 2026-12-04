@@ -19,10 +19,25 @@ pub struct SystemOutput {
     pub volume: Option<f32>,
 }
 
-/// The notice for the change from `before` to `now`; none for the first state seen, for a
-/// switch to another device, or when nothing the user hears changed. The mute and the volume
-/// count as changed only when both readings are known, so a reading that fails for a moment
-/// shows nothing. A device without a volume control shows the notice only for mute changes.
+/// What the next reading is compared with: `now`, each of its unknown values on the same device
+/// kept from `before`, so a reading that fails for a moment is not a base. Another device
+/// starts afresh.
+pub fn known_after(before: Option<&SystemOutput>, now: &SystemOutput) -> SystemOutput {
+    match before {
+        Some(before) if before.device == now.device => SystemOutput {
+            device: now.device.clone(),
+            muted: now.muted.or(before.muted),
+            volume: now.volume.or(before.volume),
+        },
+        _ => now.clone(),
+    }
+}
+
+/// The notice for the change from `before` (the last known state, `known_after`) to `now`;
+/// none for the first state seen, for a switch to another device, or when nothing the user
+/// hears changed. The mute and the volume count as changed only when both are known, so a
+/// reading that fails for a moment shows nothing. A device without a volume control shows the
+/// notice only for mute changes.
 pub fn volume_notice(before: Option<&SystemOutput>, now: &SystemOutput) -> Option<Notice> {
     let before = before?;
     if before.device != now.device || now.device.is_none() {
@@ -222,6 +237,150 @@ mod tests {
             volume_notice(Some(&before), &gained),
             None,
             "a volume that appears is not a change"
+        );
+    }
+
+    /// Feeds `readings` in as the service does: the log line of each notice shown, by step.
+    fn run(readings: &[SystemOutput]) -> Vec<Option<String>> {
+        let mut known: Option<SystemOutput> = None;
+        readings
+            .iter()
+            .map(|now| {
+                let line = volume_notice(known.as_ref(), now)
+                    .map(|_| volume_notice_line(known.as_ref(), now));
+                known = Some(known_after(known.as_ref(), now));
+                line
+            })
+            .collect()
+    }
+
+    fn on(device: &str, muted: Option<bool>, volume: Option<f32>) -> SystemOutput {
+        SystemOutput {
+            device: Some(device.into()),
+            muted,
+            volume,
+        }
+    }
+
+    #[test]
+    fn an_unknown_reading_keeps_the_last_known_mute_as_the_base() {
+        assert_eq!(
+            run(&[
+                output(Some(false), Some(0.5)),
+                output(None, Some(0.5)),
+                output(Some(true), Some(0.5)),
+            ]),
+            [
+                None,
+                None,
+                Some("volume notice: muted false -> true, volume 0.5000 -> 0.5000".into())
+            ],
+            "a real mute behind an unreadable moment shows once, against the known base"
+        );
+        assert_eq!(
+            run(&[
+                output(Some(false), Some(0.5)),
+                output(None, Some(0.5)),
+                output(None, Some(0.5)),
+                output(Some(false), Some(0.5)),
+            ]),
+            vec![None; 4]
+        );
+        assert_eq!(
+            run(&[
+                output(None, Some(0.5)),
+                output(None, Some(0.5)),
+                output(Some(true), Some(0.5)),
+                output(Some(true), Some(0.5)),
+            ]),
+            vec![None; 4],
+            "the first known mute is a base, not a change"
+        );
+        assert_eq!(
+            run(&[
+                output(Some(true), Some(0.5)),
+                output(None, Some(0.5)),
+                output(Some(false), Some(0.5)),
+                output(None, Some(0.5)),
+                output(Some(false), Some(0.5)),
+            ])
+            .iter()
+            .filter(|line| line.is_some())
+            .count(),
+            1,
+            "unmuting shows once"
+        );
+    }
+
+    #[test]
+    fn an_unknown_reading_keeps_the_last_known_volume_as_the_base() {
+        assert_eq!(
+            run(&[
+                output(Some(false), Some(0.5)),
+                output(Some(false), None),
+                output(Some(false), Some(0.7)),
+            ]),
+            [
+                None,
+                None,
+                Some("volume notice: muted false -> false, volume 0.5000 -> 0.7000".into())
+            ]
+        );
+        assert_eq!(
+            run(&[
+                output(Some(false), Some(0.5)),
+                output(None, None),
+                output(Some(false), Some(0.5)),
+            ]),
+            vec![None; 3],
+            "back to the same values"
+        );
+        assert_eq!(
+            run(&[
+                output(Some(false), None),
+                output(Some(false), None),
+                output(Some(false), Some(0.7)),
+                output(Some(true), None),
+            ])[2..],
+            [
+                None,
+                Some("volume notice: muted false -> true, volume 0.7000 -> unknown".into())
+            ],
+            "a volume that appears is a base; a mute still shows"
+        );
+    }
+
+    #[test]
+    fn another_device_in_between_resets_the_base() {
+        for between in [
+            on("headphones", Some(false), Some(0.2)),
+            on("headphones", None, None),
+            SystemOutput {
+                device: None,
+                muted: None,
+                volume: None,
+            },
+        ] {
+            assert_eq!(
+                run(&[
+                    output(Some(false), Some(0.5)),
+                    between.clone(),
+                    output(None, None),
+                    output(Some(true), Some(0.7)),
+                ]),
+                vec![None; 4],
+                "{between:?}"
+            );
+        }
+        assert_eq!(
+            run(&[
+                output(Some(false), Some(0.5)),
+                on("headphones", Some(false), Some(0.2)),
+                output(Some(false), Some(0.5)),
+                output(Some(true), Some(0.5)),
+            ])[3],
+            Some("volume notice: muted false -> true, volume 0.5000 -> 0.5000".into()),
+            "back on the first device, its first reading is the new base"
         );
     }
 

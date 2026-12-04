@@ -1437,7 +1437,7 @@ struct Controller {
     output: Option<String>,
     /// The default output device whose balance was read last (`Some(None)`: no device).
     balance_read_for: Option<Option<String>>,
-    /// The system output of the last snapshot, for the volume notice.
+    /// The last known system output (`system::known_after`), for the volume notice.
     system: Option<SystemOutput>,
     /// The device volumes of the last snapshot, shown again when a change of them fails.
     device_volumes: BTreeMap<AudioSide, f32>,
@@ -1526,7 +1526,7 @@ impl Controller {
                         );
                         lock(&self.shared.notifier).notice(notice);
                     }
-                    self.system = Some(system);
+                    self.system = Some(system::known_after(self.system.as_ref(), &system));
                     let devices_changed = *lock(&self.shared.devices) != snapshot.outputs;
                     if devices_changed {
                         // A device came or went: failed routes may work now.
