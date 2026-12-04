@@ -1,6 +1,8 @@
 //! `after_stop`: review after Stop (kept, edited, pasted into its app, copied, closed) and
 //! paste-and-send.
 
+use toolcrab_platform::PasteboardContent;
+
 use super::*;
 use crate::service::review::{ACTIVATE_WAIT_MS, SEND_DELAY_MS};
 
@@ -600,4 +602,136 @@ fn a_review_closed_before_its_text_delivers_nothing_once_the_text_comes() {
         );
         handle.shutdown();
     }
+}
+
+/// Where the front went between the copy and a key of the paste.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Turn {
+    Stays,
+    Safari,
+    Toolcrab,
+    Unknown,
+}
+
+fn turn(rig: &Rig, to: Turn) {
+    match to {
+        Turn::Stays => {}
+        Turn::Safari => *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.Safari")),
+        Turn::Toolcrab => *lock(&rig.outlet.toolcrab_active) = true,
+        Turn::Unknown => *lock(&rig.outlet.frontmost) = None,
+    }
+}
+
+#[test]
+fn a_paste_or_its_enter_goes_out_only_while_the_app_it_is_for_is_in_front() {
+    // (where the front goes, before the paste keys or else before the Enter)
+    for to in [Turn::Stays, Turn::Safari, Turn::Toolcrab, Turn::Unknown] {
+        for before_paste in [true, false] {
+            let name = format!("front-auto-{to:?}-{before_paste}");
+            let (rig, handle) = started(&name, AfterStop::PasteAndSend);
+            let sync = |ms| {
+                rig.clock.advance(ms);
+                handle
+                    .apply_settings(with(AfterStop::PasteAndSend))
+                    .unwrap();
+            };
+            let id = rig.dictate(&handle, &one(1));
+            wait_state(&handle, &id, State::Done);
+            if before_paste {
+                turn(&rig, to);
+            }
+            sync(PASTE_DELAY_MS);
+            if !before_paste {
+                turn(&rig, to);
+            }
+            sync(SEND_DELAY_MS);
+            sync(RESTORE_AFTER_SEND_MS);
+            let case = format!("{to:?}, before the paste {before_paste}");
+            let calls = rig.outlet.calls();
+            let goes = matches!(to, Turn::Stays | Turn::Unknown);
+            let mut want = vec![Out::CopyKeeping("w1.".into())];
+            if goes || !before_paste {
+                want.push(Out::Paste);
+            }
+            if goes {
+                want.extend([Out::Enter, Out::PutBack(None)]);
+                assert_eq!(labels(&handle, &id), [tags::PROMPT], "{case}");
+                assert!(rig.glances.notices().is_empty(), "{case}");
+            } else {
+                assert_eq!(
+                    rig.outlet.board.held(),
+                    Some((PasteboardContent::Text("w1.".into()), false)),
+                    "{case}: the text stays as a plain copy"
+                );
+                assert_eq!(last_notice(&rig), copied_because(NOT_PASTED_APP), "{case}");
+                assert!(labels(&handle, &id).is_empty(), "{case}: no prompt");
+            }
+            assert_eq!(calls, want, "{case}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_paste_from_review_or_its_enter_goes_out_only_while_its_app_is_in_front() {
+    for to in [Turn::Stays, Turn::Safari, Turn::Toolcrab, Turn::Unknown] {
+        for before_paste in [true, false] {
+            let name = format!("front-review-{to:?}-{before_paste}");
+            let (rig, handle) = started(&name, AfterStop::Review);
+            let id = in_review(&rig, &handle, 1);
+            handle.review_paste(&id, None, true).unwrap();
+            tick(&rig, &handle, PASTE_DELAY_MS);
+            assert_eq!(*lock(&rig.outlet.frontmost), Some(term()), "activated");
+            if before_paste {
+                turn(&rig, to);
+            }
+            tick(&rig, &handle, PASTE_DELAY_MS);
+            if !before_paste {
+                turn(&rig, to);
+            }
+            tick(&rig, &handle, SEND_DELAY_MS);
+            let case = format!("{to:?}, before the paste {before_paste}");
+            let calls = rig.outlet.calls();
+            let goes = matches!(to, Turn::Stays | Turn::Unknown);
+            let mut want = vec![Out::CopyKeeping("w1.".into()), Out::Activate(term())];
+            if goes || !before_paste {
+                want.push(Out::Paste);
+            }
+            if goes {
+                want.push(Out::Enter);
+                assert_eq!(review(&handle), None, "{case}: delivered");
+                assert_eq!(labels(&handle, &id), [tags::PROMPT], "{case}");
+            } else {
+                assert_eq!(
+                    state(&handle),
+                    Some(ReviewState::Failed(ReviewFailure::NotInFront)),
+                    "{case}"
+                );
+                assert_eq!(last_notice(&rig), copied_because(NOT_PASTED_APP), "{case}");
+                assert_eq!(
+                    rig.outlet.board.held(),
+                    Some((PasteboardContent::Text("w1.".into()), false)),
+                    "{case}: the text stays as a plain copy"
+                );
+                assert!(labels(&handle, &id).is_empty(), "{case}: no prompt");
+            }
+            assert_eq!(calls, want, "{case}");
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_paste_asked_for_by_hand_goes_to_whatever_app_is_in_front() {
+    let (rig, handle) = started("front-by-hand", AfterStop::Paste);
+    *lock(&rig.outlet.can_paste) = false;
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    *lock(&rig.outlet.can_paste) = true;
+    handle.paste(&id).unwrap();
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.Safari"));
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(with(AfterStop::Paste)).unwrap();
+    assert!(rig.outlet.calls().ends_with(&[Out::Paste]));
+    handle.shutdown();
 }

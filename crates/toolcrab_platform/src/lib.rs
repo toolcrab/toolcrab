@@ -402,6 +402,12 @@ pub trait Pasteboard: Send {
     /// an image wins over text (a Finder copy also carries the file names as text).
     fn read(&self) -> Result<PasteboardRead>;
 
+    /// `read`, given up after about the time given where the system lets a read wait on
+    /// another app (X11); elsewhere `read` itself (the default).
+    fn read_within(&self, _limit: Duration) -> Result<PasteboardRead> {
+        self.read()
+    }
+
     /// Whether the pasteboard holds nothing at all: no type of any kind (X11: no owner),
     /// unlike `PasteboardRead::Empty`, which also stands for content Toolcrab cannot read.
     /// False when the system cannot tell (the default).

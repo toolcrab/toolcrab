@@ -31,12 +31,51 @@ pub fn decide(dictation: &Dictation, copy: bool, auto_paste: bool, now: &Moment)
     if dictation.recovered || dictation.text.trim().is_empty() || !copy {
         return Delivery::Nothing;
     }
-    let same_app = dictation.app.is_some() && dictation.app == now.frontmost;
-    if auto_paste && now.can_paste && same_app && !now.toolcrab_active {
+    let front = now.frontmost.as_ref();
+    let takes = |app| takes_keys(app, front, now.toolcrab_active);
+    if auto_paste && now.can_paste && dictation.app.as_ref().is_some_and(takes) {
         Delivery::CopyAndPaste
     } else {
         Delivery::Copy
     }
+}
+
+/// `app` gets the keys sent now: it is in front, `front`, and Toolcrab is not active.
+pub fn takes_keys(app: &AppId, front: Option<&AppId>, toolcrab_active: bool) -> bool {
+    front == Some(app) && !toolcrab_active
+}
+
+/// The keys of a paste for `target` must not go out now (`takes_keys` says no). Never for no
+/// `target` (a paste into whatever is in front) nor for an unknown `front`, which some Wayland
+/// sessions never tell.
+pub fn turned_away(target: Option<&AppId>, front: Option<&AppId>, toolcrab_active: bool) -> bool {
+    target.is_some_and(|app| front.is_some() && !takes_keys(app, front, toolcrab_active))
+}
+
+/// A paste on its way, and the Enter of a paste-and-send after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    /// When `phase` is due.
+    pub at: u64,
+    pub phase: Phase,
+    /// The app the keys are for (`turned_away`); `None`: whatever app is in front.
+    pub target: Option<AppId>,
+    /// The dictation that gets `tags::PROMPT` once delivered; `None`: none does.
+    pub dictation: Option<String>,
+    /// An Enter follows the paste.
+    pub send: bool,
+    /// From review: how it ends shows there.
+    pub review: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// `target` was asked at `since` to come to the front; looked at every `PASTE_DELAY_MS`.
+    Activating {
+        since: u64,
+    },
+    Paste,
+    Enter,
 }
 
 /// Why a dictation was only copied although it was to be pasted.
@@ -163,6 +202,38 @@ mod tests {
         recovered.recovered = true;
         assert_eq!(decide(&recovered, true, true, &moment), Delivery::Nothing);
     }
+    #[test]
+    fn keys_for_an_app_are_turned_away_only_when_another_known_app_or_toolcrab_is_in_front() {
+        let (a, b) = (app("a"), app("b"));
+        for target in [None, a.as_ref()] {
+            for front in [None, a.as_ref(), b.as_ref()] {
+                for toolcrab_active in [false, true] {
+                    let away = turned_away(target, front, toolcrab_active);
+                    let want =
+                        target.is_some() && front.is_some() && (front != target || toolcrab_active);
+                    assert_eq!(away, want, "{target:?} {front:?} {toolcrab_active}");
+                }
+            }
+        }
+        assert!(
+            !turned_away(a.as_ref(), a.as_ref(), false),
+            "still in front"
+        );
+        assert!(turned_away(a.as_ref(), b.as_ref(), false), "another app");
+        assert!(
+            turned_away(a.as_ref(), a.as_ref(), true),
+            "Toolcrab came to the front"
+        );
+        assert!(
+            !turned_away(a.as_ref(), None, true),
+            "front unknown: as before"
+        );
+        assert!(
+            !turned_away(None, b.as_ref(), false),
+            "a paste into whatever is in front"
+        );
+    }
+
     #[test]
     fn a_wanted_paste_that_does_not_happen_has_a_reason() {
         let mut d = in_state(State::Done);

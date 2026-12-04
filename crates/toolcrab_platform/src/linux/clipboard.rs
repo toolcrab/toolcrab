@@ -121,7 +121,11 @@ impl Pasteboard for X11Clipboard {
     // `convert_selection` asks at CURRENT_TIME, so a copy landing mid-read answers the rest of
     // it, and `CHANGES` moves only once that copy's burst settles.
     fn read(&self) -> Result<PasteboardRead> {
-        let deadline = Instant::now() + READ_TIMEOUT;
+        self.read_within(READ_TIMEOUT)
+    }
+
+    fn read_within(&self, limit: Duration) -> Result<PasteboardRead> {
+        let deadline = Instant::now() + limit.min(READ_TIMEOUT);
         let last = last_read().clone();
         let mut rereads = 0;
         loop {

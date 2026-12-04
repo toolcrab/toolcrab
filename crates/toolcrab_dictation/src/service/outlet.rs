@@ -1,6 +1,8 @@
 //! Where a finished dictation's text goes: the system pasteboard and the app in front, behind
 //! a trait so the service is tested against `FakeOutlet`.
 
+use std::time::Duration;
+
 use anyhow::Result;
 use toolcrab_platform::{
     AppId, Capability, Pasteboard, PasteboardContent, PasteboardRead, RichText,
@@ -84,11 +86,15 @@ impl Kept {
     }
 }
 
+/// The longest the read of what the pasteboard held may hold up a paste: 500 ms. A slow
+/// owner on X11 could take 3 s, long after the user stopped. Ours.
+pub const KEEP_READ_LIMIT: Duration = Duration::from_millis(500);
+
 /// What the pasteboard holds before a copy for a paste, to put back after it. A put-back of
 /// Toolcrab's (this one's or copy on select's) reads as concealed: `put_back_content` tells it
 /// from another app's secret.
 fn earlier(pasteboard: &dyn Pasteboard, count: i64) -> Option<(PasteboardContent, RichText)> {
-    match pasteboard.read() {
+    match pasteboard.read_within(KEEP_READ_LIMIT) {
         Ok(PasteboardRead::Content { content, rich, .. }) => Some((content, rich)),
         Ok(PasteboardRead::Concealed) => pasteboard.put_back_content(count),
         Ok(_) => None,
@@ -204,6 +210,7 @@ pub(crate) use fake::{Board, Call, FakeOutlet};
 #[cfg(test)]
 mod fake {
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use anyhow::{Result, bail};
     use toolcrab_platform::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText};
@@ -234,6 +241,8 @@ mod fake {
         pub(crate) failing: Mutex<bool>,
         /// The last `put_back`: the change count right after it and its content.
         put_back: Mutex<Option<(i64, PasteboardContent, RichText)>>,
+        /// The limit of each read, `None` for an unbounded one.
+        pub(crate) read_limits: Mutex<Vec<Option<Duration>>>,
     }
 
     impl Board {
@@ -247,6 +256,14 @@ mod fake {
             *self.count.lock().unwrap() += 1;
             *self.now.lock().unwrap() = Some(Ok(read));
             *self.held.lock().unwrap() = None;
+        }
+
+        fn read_now(&self) -> Result<PasteboardRead> {
+            match self.now.lock().unwrap().clone() {
+                Some(Ok(read)) => Ok(read),
+                Some(Err(error)) => bail!(error),
+                None => Ok(PasteboardRead::Empty),
+            }
         }
 
         pub(crate) fn writes(&self) -> Vec<(PasteboardContent, RichText, bool)> {
@@ -265,11 +282,13 @@ mod fake {
         }
 
         fn read(&self) -> Result<PasteboardRead> {
-            match self.now.lock().unwrap().clone() {
-                Some(Ok(read)) => Ok(read),
-                Some(Err(error)) => bail!(error),
-                None => Ok(PasteboardRead::Empty),
-            }
+            self.read_limits.lock().unwrap().push(None);
+            self.read_now()
+        }
+
+        fn read_within(&self, limit: Duration) -> Result<PasteboardRead> {
+            self.read_limits.lock().unwrap().push(Some(limit));
+            self.read_now()
         }
 
         fn write(
@@ -517,6 +536,19 @@ mod tests {
             );
             assert_eq!(board.writes(), [concealed("Dictated.")]);
         }
+    }
+
+    #[test]
+    fn the_read_before_a_copy_for_a_paste_is_bounded_and_a_plain_copy_reads_nothing() {
+        let board = Board::holding(held(text("Mine."), RichText::default()));
+        copy_keeping(&board, "Dictated.").unwrap();
+        assert_eq!(*board.read_limits.lock().unwrap(), [Some(KEEP_READ_LIMIT)]);
+        assert!(
+            KEEP_READ_LIMIT <= Duration::from_millis(500),
+            "a few hundred ms"
+        );
+        write_text(&board, "Copied.", false).unwrap();
+        assert_eq!(board.read_limits.lock().unwrap().len(), 1);
     }
 
     #[test]

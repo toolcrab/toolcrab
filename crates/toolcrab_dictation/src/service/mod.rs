@@ -32,6 +32,7 @@ pub mod worker;
 
 pub use actions::{Action, ActionError, SavedActions};
 pub use deliver::{Delivery, Moment, NotPasted};
+use deliver::{Pending, Phase};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Version, Waiting};
 pub use filter::Filter;
 pub use holder::{Held, Holder, TextHolder};
@@ -85,7 +86,6 @@ use crate::DictationSettings;
 use drafts::{COMMAND_SILENCE, Drafts};
 use model_files::{Downloads, Slot};
 use recovery::Decision;
-use review::ReviewStep;
 use running::{RewriteEvent, Rewriting, Then};
 use store::Remembered;
 use voice::{Command, Does};
@@ -1040,14 +1040,10 @@ impl DictationHandle {
             playback: None,
             play_seq: 0,
             speaker_problem: None,
-            paste_at: None,
+            pending: None,
             kept: None,
             put_back_at: None,
-            paste_prompt: None,
-            paste_send: false,
-            send_at: None,
             review: None,
-            review_step: None,
             closed_early: Vec::new(),
             drop_if_empty: Vec::new(),
             saved_note: None,
@@ -1714,22 +1710,14 @@ struct Controller {
     playback: Option<Playback>,
     play_seq: u64,
     speaker_problem: Option<SpeakerProblem>,
-    paste_at: Option<u64>,
-    /// The dictation the paste at `paste_at` delivers on its own; it gets `tags::PROMPT` once
-    /// pasted.
-    paste_prompt: Option<String>,
-    /// The paste at `paste_at` is followed by an Enter (`AfterStop::PasteAndSend`).
-    paste_send: bool,
-    /// When that Enter is due.
-    send_at: Option<u64>,
+    /// The paste under way, from a stop, the paste command or review.
+    pending: Option<Pending>,
     /// The copy of the paste under way or just done, with what the pasteboard held before.
     kept: Option<Kept>,
     /// When `kept` goes back on the pasteboard (or it is cleared), once pasted.
     put_back_at: Option<u64>,
     /// `Snapshot::review`.
     review: Option<Review>,
-    /// The next step of a paste from review and when it is due.
-    review_step: Option<(u64, ReviewStep)>,
     /// Dictations whose review was closed before their text was done: never delivered.
     closed_early: Vec<String>,
     /// New dictations stopped quietly: deleted once done when no words were heard.
@@ -1761,10 +1749,8 @@ impl Controller {
             self.publish();
             let now = self.clock.now_ms();
             let next = [
-                self.paste_at,
-                self.send_at,
+                self.pending.as_ref().map(|p| p.at),
                 self.put_back_due(),
-                self.review_step.as_ref().map(|(at, _)| *at),
                 self.preview_due(),
                 self.note_until(),
                 self.rewriting.as_ref().and_then(Rewriting::due),
@@ -2081,9 +2067,14 @@ impl Controller {
             Call::Copy(id, reply) => answer(reply, self.copy(&id, false).map(drop)),
             Call::Paste(id, reply) => {
                 let result = self.copy(&id, true).map(|_| {
-                    self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
-                    self.paste_prompt = None;
-                    self.paste_send = false;
+                    self.deliver_later(Pending {
+                        at: self.clock.now_ms() + PASTE_DELAY_MS,
+                        phase: Phase::Paste,
+                        target: None,
+                        dictation: None,
+                        send: false,
+                        review: false,
+                    });
                 });
                 answer(reply, result)
             }
@@ -2946,8 +2937,10 @@ impl Controller {
     /// `put_back_at`, unless an Enter is still due after the paste: the put-back never goes
     /// before it.
     fn put_back_due(&self) -> Option<u64> {
-        let enter_due =
-            self.send_at.is_some() || matches!(self.review_step, Some((_, ReviewStep::Enter)));
+        let enter_due = self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.phase == Phase::Enter);
         self.put_back_at.filter(|_| !enter_due)
     }
 
@@ -3949,7 +3942,7 @@ impl Controller {
             self.glances.notice(notice(SAVED));
             return;
         }
-        let text = d.text.clone();
+        let (text, target) = (d.text.clone(), d.app.clone());
         let copied = self.put_text(&text, delivery == Delivery::CopyAndPaste);
         let Some(d) = self.index(id).map(|i| &self.list[i]) else {
             return;
@@ -3961,9 +3954,14 @@ impl Controller {
                     .notice(notice(COPY_FAILED).detail(format!("{error:#}")));
             }
             (Ok(()), Delivery::CopyAndPaste) => {
-                self.paste_at = Some(self.clock.now_ms() + PASTE_DELAY_MS);
-                self.paste_prompt = Some(id.into());
-                self.paste_send = send;
+                self.deliver_later(Pending {
+                    at: self.clock.now_ms() + PASTE_DELAY_MS,
+                    phase: Phase::Paste,
+                    target,
+                    dictation: Some(id.into()),
+                    send,
+                    review: false,
+                });
             }
             (Ok(()), _) => {
                 let wanted = self.settings.auto_paste && self.outlet.paste_offered();
@@ -3980,42 +3978,11 @@ impl Controller {
     fn due(&mut self) {
         let now = self.clock.now_ms();
         self.rewrite_due(now);
-        if self.paste_at.is_some_and(|at| at <= now) {
-            self.paste_at = None;
-            let prompt = self.paste_prompt.take();
-            let send = std::mem::take(&mut self.paste_send);
-            match self.outlet.paste() {
-                Ok(()) => {
-                    self.pasted(now);
-                    if let Some(id) = prompt {
-                        self.tag_prompt(&id);
-                    }
-                    if send {
-                        self.send_at = Some(now + review::SEND_DELAY_MS);
-                    }
-                }
-                Err(error) => {
-                    self.not_pasted();
-                    let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
-                    self.glances.notice(notice);
-                }
-            }
-        }
-        if self.send_at.is_some_and(|at| at <= now) {
-            self.send_at = None;
-            match self.outlet.press_enter() {
-                Ok(()) => self.sent(now),
-                Err(error) => {
-                    let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
-                    self.glances.notice(notice);
-                }
-            }
+        if self.pending.as_ref().is_some_and(|p| p.at <= now) {
+            self.delivery_due(now);
         }
         if self.put_back_due().is_some_and(|at| at <= now) {
             self.put_back();
-        }
-        if self.review_step.as_ref().is_some_and(|(at, _)| *at <= now) {
-            self.review_due(now);
         }
         self.preview_ended(now);
         self.note_due(now);
