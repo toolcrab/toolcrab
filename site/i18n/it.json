@@ -63,6 +63,8 @@
   "ag.resetw": "si azzera gio alle 09:00",
   "ag.session": "toolcrab · Opus · contesto 34% · 2 subagenti",
   "ag.call": "2 min fa · ok · timer.start",
+  "ag.try": "Prova a chiedere",
+  "ag.try_ex": "Cosa puoi fare con Toolcrab?",
   "ag.demo_alt": "Nell’animazione «Collega» aggiunge Claude Code insieme ai suoi limiti di 5 ore e settimanali e alle sessioni in corso. I riquadri degli altri agenti mostrano il loro stato e le ultime chiamate.",
   "ag.sample_note": "I numeri sono di esempio.",
 
@@ -94,6 +96,7 @@
   "act.clean_up": "Ripulisci",
   "act.summarize": "Riassumi",
   "act.as_prompt": "Come prompt",
+  "act.translate": "Traduci",
   "act.own": "+ le tue",
 
   "shot.mcp_alt": "La scheda Agenti di Toolcrab",
@@ -165,8 +168,11 @@
   "ui.copied": "Copiato",
   "ui.text": "Testo",
   "ui.stop": "Stop",
+  "ui.paused": "In pausa",
+  "ui.cancel": "Annulla",
   "ui.paste": "Incolla",
-  "ui.clipboard": "Cronologia appunti",
+  "ui.copy": "Copia",
+  "ui.search": "Cerca nella cronologia",
   "ui.mixer": "Mixer volume",
   "ui.gpu": "GPU",
   "ui.ram": "RAM",
@@ -177,7 +183,7 @@
   "mix.call": "Videochiamata",
   "mix.game": "Gioco",
 
-  "isl.alt": "Animazione: l’isola chiusa mostra l’avviso «Copiato», poi si apre con la sua barra rapida e si richiude.",
+  "isl.alt": "Animazione: l’isola chiusa mostra l’avviso «Copiato», poi una dettatura in pausa, poi si apre con la barra rapida, le schede e i riquadri degli appunti e si richiude.",
 
   "mix.alt": "Animazione: il mixer volume con quattro app e i loro livelli dal vivo; una viene silenziata."
 }

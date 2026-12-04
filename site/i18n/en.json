@@ -63,6 +63,8 @@
   "ag.resetw": "resets Thu 09:00",
   "ag.session": "toolcrab · Opus · context 34% · 2 subagents",
   "ag.call": "2 min ago · ok · timer.start",
+  "ag.try": "Try asking",
+  "ag.try_ex": "What can you do with Toolcrab?",
   "ag.demo_alt": "In the animation, Connect adds Claude Code together with its 5-hour and weekly limits and the running sessions. Other agents' cards show their state and last calls.",
   "ag.sample_note": "The numbers are sample data.",
 
@@ -94,6 +96,7 @@
   "act.clean_up": "Clean up",
   "act.summarize": "Summarize",
   "act.as_prompt": "As a prompt",
+  "act.translate": "Translate",
   "act.own": "+ your own",
 
   "shot.mcp_alt": "Toolcrab's Agents tab",
@@ -165,8 +168,11 @@
   "ui.copied": "Copied",
   "ui.text": "Text",
   "ui.stop": "Stop",
+  "ui.paused": "Paused",
+  "ui.cancel": "Cancel",
   "ui.paste": "Paste",
-  "ui.clipboard": "Clipboard history",
+  "ui.copy": "Copy",
+  "ui.search": "Search history",
   "ui.mixer": "Volume mixer",
   "ui.gpu": "GPU",
   "ui.ram": "RAM",
@@ -177,7 +183,7 @@
   "mix.call": "Video call",
   "mix.game": "Game",
 
-  "isl.alt": "Animation: the closed island shows the “Copied” notice, then opens into its quick strip and closes again.",
+  "isl.alt": "Animation: the closed island shows the “Copied” notice, then a paused dictation, then opens into its quick strip, tabs and clipboard cards and closes again.",
 
   "mix.alt": "Animation: the volume mixer with four apps and their live levels; one of them is muted."
 }

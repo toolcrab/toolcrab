@@ -63,6 +63,8 @@
   "ag.resetw": "zurückgesetzt Do 09:00",
   "ag.session": "toolcrab · Opus · Kontext 34 % · 2 Subagents",
   "ag.call": "vor 2 Min. · OK · timer.start",
+  "ag.try": "Frag doch mal",
+  "ag.try_ex": "Was kannst du mit Toolcrab alles machen?",
   "ag.demo_alt": "In der Animation fügt „Verbinden“ Claude Code hinzu und blendet gleich seine 5-Stunden- und Wochenlimits und die laufenden Sitzungen ein. Die Karten anderer Agenten zeigen ihren Status und die letzten Aufrufe.",
   "ag.sample_note": "Die Zahlen sind Beispielwerte.",
 
@@ -94,6 +96,7 @@
   "act.clean_up": "Aufräumen",
   "act.summarize": "Zusammenfassen",
   "act.as_prompt": "Als Prompt",
+  "act.translate": "Übersetzen",
   "act.own": "+ eigene",
 
   "shot.mcp_alt": "Der Tab Agenten in Toolcrab",
@@ -165,8 +168,11 @@
   "ui.copied": "Kopiert",
   "ui.text": "Text",
   "ui.stop": "Stopp",
+  "ui.paused": "Pausiert",
+  "ui.cancel": "Abbrechen",
   "ui.paste": "Einfügen",
-  "ui.clipboard": "Zwischenablage-Verlauf",
+  "ui.copy": "Kopieren",
+  "ui.search": "Verlauf durchsuchen",
   "ui.mixer": "Lautstärkemixer",
   "ui.gpu": "GPU",
   "ui.ram": "RAM",
@@ -177,7 +183,7 @@
   "mix.call": "Videoanruf",
   "mix.game": "Spiel",
 
-  "isl.alt": "Animation: Die geschlossene Insel zeigt die Meldung „Kopiert“, öffnet sich dann mit ihrer Schnellleiste und schließt sich wieder.",
+  "isl.alt": "Animation: Die geschlossene Insel zeigt die Meldung „Kopiert“, dann ein pausiertes Diktat, öffnet sich mit Schnellleiste, Tabs und Karten der Zwischenablage und schließt sich wieder.",
 
   "mix.alt": "Animation: Der Lautstärkemixer mit vier Apps und ihren Live-Pegeln; eine davon wird stummgeschaltet."
 }

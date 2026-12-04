@@ -63,6 +63,8 @@
   "ag.resetw": "réinitialisé jeu à 09:00",
   "ag.session": "toolcrab · Opus · contexte 34 % · 2 sous-agents",
   "ag.call": "il y a 2 min · réussi · timer.start",
+  "ag.try": "Essayez de demander",
+  "ag.try_ex": "Que peux-tu faire avec Toolcrab ?",
   "ag.demo_alt": "Dans l’animation, « Connecter » ajoute Claude Code avec ses limites sur 5 heures et sur la semaine ainsi que les sessions en cours. Les cartes des autres agents montrent leur état et leurs derniers appels.",
   "ag.sample_note": "Les chiffres sont des exemples.",
 
@@ -94,6 +96,7 @@
   "act.clean_up": "Nettoyer",
   "act.summarize": "Résumer",
   "act.as_prompt": "En prompt",
+  "act.translate": "Traduire",
   "act.own": "+ les vôtres",
 
   "shot.mcp_alt": "L’onglet Agents de Toolcrab",
@@ -165,8 +168,11 @@
   "ui.copied": "Copié",
   "ui.text": "Texte",
   "ui.stop": "Arrêter",
+  "ui.paused": "En pause",
+  "ui.cancel": "Annuler",
   "ui.paste": "Coller",
-  "ui.clipboard": "Historique du presse-papiers",
+  "ui.copy": "Copier",
+  "ui.search": "Rechercher dans l’historique",
   "ui.mixer": "Mélangeur de volume",
   "ui.gpu": "GPU",
   "ui.ram": "Mém.",
@@ -177,7 +183,7 @@
   "mix.call": "Appel vidéo",
   "mix.game": "Jeu",
 
-  "isl.alt": "Animation : l’île fermée affiche l’avis « Copié », puis s’ouvre sur sa barre rapide et se referme.",
+  "isl.alt": "Animation : l’île fermée affiche l’avis « Copié », puis une dictée en pause, puis s’ouvre sur sa barre rapide, ses onglets et les cartes du presse-papiers, et se referme.",
 
   "mix.alt": "Animation : le mélangeur de volume avec quatre apps et leurs niveaux en direct ; l’une d’elles est mise en sourdine."
 }

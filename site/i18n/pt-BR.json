@@ -63,6 +63,8 @@
   "ag.resetw": "reinicia qui às 09:00",
   "ag.session": "toolcrab · Opus · contexto 34% · 2 subagentes",
   "ag.call": "há 2 min · ok · timer.start",
+  "ag.try": "Experimente perguntar",
+  "ag.try_ex": "O que você consegue fazer com o Toolcrab?",
   "ag.demo_alt": "Na animação, “Conectar” adiciona o Claude Code junto com os limites de 5 horas e semanal e as sessões em andamento. Os cartões dos outros agentes mostram o estado e as últimas chamadas.",
   "ag.sample_note": "Os números são de exemplo.",
 
@@ -94,6 +96,7 @@
   "act.clean_up": "Limpar",
   "act.summarize": "Resumir",
   "act.as_prompt": "Como prompt",
+  "act.translate": "Traduzir",
   "act.own": "+ as suas",
 
   "shot.mcp_alt": "A aba Agentes do Toolcrab",
@@ -165,8 +168,11 @@
   "ui.copied": "Copiado",
   "ui.text": "Texto",
   "ui.stop": "Parar",
+  "ui.paused": "Pausado",
+  "ui.cancel": "Cancelar",
   "ui.paste": "Colar",
-  "ui.clipboard": "Histórico da Área de Transferência",
+  "ui.copy": "Copiar",
+  "ui.search": "Buscar no histórico",
   "ui.mixer": "Mixer de volume",
   "ui.gpu": "GPU",
   "ui.ram": "RAM",
@@ -177,7 +183,7 @@
   "mix.call": "Videochamada",
   "mix.game": "Jogo",
 
-  "isl.alt": "Animação: a ilha fechada mostra o aviso “Copiado”, depois se abre com sua barra rápida e fecha de novo.",
+  "isl.alt": "Animação: a ilha fechada mostra o aviso “Copiado”, depois um ditado pausado, depois se abre com sua barra rápida, as abas e os cartões da área de transferência e fecha de novo.",
 
   "mix.alt": "Animação: o mixer de volume com quatro apps e seus níveis ao vivo; um deles é silenciado."
 }
