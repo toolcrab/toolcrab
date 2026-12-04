@@ -304,6 +304,41 @@ impl Drop for MacPointerWatch {
     }
 }
 
+/// A mouse event as the pointer watch sorts it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MouseKind {
+    Down,
+    Up,
+    Moved,
+}
+
+/// The events to report for a `kind` event at `(x, y)`, with a press reported and not yet
+/// released (`held`) and the buttons down now (`pressed`, `pressedMouseButtons`' mask), and
+/// whether a press is held after. A second button neither starts nor ends the hold; a release a
+/// nested tracking loop kept from the monitors (the tray icon, a menu, a window dragged by its
+/// title bar) comes with the next move made, or press begun, with no other button down.
+fn mouse_reports(
+    kind: MouseKind,
+    held: bool,
+    pressed: usize,
+    (x, y): (f64, f64),
+) -> (Vec<PointerEvent>, bool) {
+    let (up, down, moved) = (
+        PointerEvent::Up(x, y),
+        PointerEvent::Down(x, y),
+        PointerEvent::Moved(x, y),
+    );
+    match kind {
+        MouseKind::Down if held && pressed.count_ones() > 1 => (vec![moved], true),
+        MouseKind::Down if held => (vec![up, down], true),
+        MouseKind::Down => (vec![down], true),
+        MouseKind::Up if pressed != 0 => (vec![moved], held),
+        MouseKind::Up => (vec![up], false),
+        MouseKind::Moved if held && pressed == 0 => (vec![up, moved], false),
+        MouseKind::Moved => (vec![moved], held),
+    }
+}
+
 /// Reports pointer moves and button presses anywhere on screen (other apps' windows through a
 /// global monitor, ours through a local one), on the main thread. Mouse monitors need no
 /// permission. Dropping the result stops them.
@@ -316,21 +351,22 @@ pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<d
         | NSEventMask::RightMouseDown
         | NSEventMask::RightMouseUp;
     let on_event = std::rc::Rc::new(on_event);
+    let held = std::rc::Rc::new(std::cell::Cell::new(false));
     let report = move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event for the duration of the handler.
-        let kind = unsafe { event.as_ref() }.r#type();
+        let kind = match unsafe { event.as_ref() }.r#type() {
+            NSEventType::LeftMouseDown | NSEventType::RightMouseDown => MouseKind::Down,
+            NSEventType::LeftMouseUp | NSEventType::RightMouseUp => MouseKind::Up,
+            _ => MouseKind::Moved,
+        };
         let location = NSEvent::mouseLocation();
-        let top = primary_height(mtm) - location.y;
-        let point = (location.x, top);
-        on_event(match kind {
-            NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
-                PointerEvent::Down(point.0, point.1)
-            }
-            NSEventType::LeftMouseUp | NSEventType::RightMouseUp => {
-                PointerEvent::Up(point.0, point.1)
-            }
-            _ => PointerEvent::Moved(point.0, point.1),
-        });
+        let point = (location.x, primary_height(mtm) - location.y);
+        let (events, still_held) =
+            mouse_reports(kind, held.get(), NSEvent::pressedMouseButtons(), point);
+        held.set(still_held);
+        for event in events {
+            on_event(event);
+        }
     };
     let global_report = report.clone();
     let global = RcBlock::new(move |event: NonNull<NSEvent>| global_report(event));
@@ -402,6 +438,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    const LEFT: usize = 1;
+    const RIGHT: usize = 2;
+    const AT: (f64, f64) = (3.0, 4.0);
+
+    /// Feeds `events` (kind, buttons down when the handler runs) from no press held; returns
+    /// every reported event and whether a press is held at the end.
+    fn reports(events: &[(MouseKind, usize)]) -> (Vec<PointerEvent>, bool) {
+        events
+            .iter()
+            .fold((Vec::new(), false), |(mut all, held), &(kind, pressed)| {
+                let (more, held) = mouse_reports(kind, held, pressed, AT);
+                all.extend(more);
+                (all, held)
+            })
+    }
+
+    use MouseKind::{Down, Moved, Up};
+    use PointerEvent::{Down as D, Moved as M, Up as U};
+
+    #[test]
+    fn a_click_and_a_drag_report_one_press_and_one_release() {
+        assert_eq!(
+            reports(&[(Moved, 0), (Down, LEFT), (Moved, LEFT), (Up, 0), (Moved, 0)]),
+            (
+                vec![
+                    M(3.0, 4.0),
+                    D(3.0, 4.0),
+                    M(3.0, 4.0),
+                    U(3.0, 4.0),
+                    M(3.0, 4.0)
+                ],
+                false
+            )
+        );
+        // A quick click: the buttons are read after the release already happened.
+        assert_eq!(
+            reports(&[(Down, 0), (Up, 0)]),
+            (vec![D(3.0, 4.0), U(3.0, 4.0)], false)
+        );
+    }
+
+    #[test]
+    fn a_release_kept_from_the_watch_comes_with_the_next_move_without_a_button() {
+        // The tray icon's tracking loop read the release: no `Up` event ever arrives.
+        let (events, held) = reports(&[(Down, LEFT)]);
+        assert_eq!((events, held), (vec![D(3.0, 4.0)], true));
+        assert_eq!(
+            mouse_reports(Moved, true, 0, AT),
+            (vec![U(3.0, 4.0), M(3.0, 4.0)], false)
+        );
+        // Still held (a drag the watch sees as moves): nothing is made up.
+        assert_eq!(
+            mouse_reports(Moved, true, LEFT, AT),
+            (vec![M(3.0, 4.0)], true)
+        );
+        // The next press with no move between: the lost release first, then the press.
+        assert_eq!(
+            mouse_reports(Down, true, LEFT, AT),
+            (vec![U(3.0, 4.0), D(3.0, 4.0)], true)
+        );
+        assert_eq!(
+            mouse_reports(Down, true, 0, AT),
+            (vec![U(3.0, 4.0), D(3.0, 4.0)], true),
+            "a quick click read after its release"
+        );
+    }
+
+    #[test]
+    fn a_second_button_neither_starts_nor_ends_the_hold() {
+        assert_eq!(
+            reports(&[
+                (Down, LEFT),
+                (Down, LEFT | RIGHT),
+                (Up, LEFT),
+                (Moved, LEFT),
+                (Up, 0),
+            ]),
+            (
+                vec![
+                    D(3.0, 4.0),
+                    M(3.0, 4.0),
+                    M(3.0, 4.0),
+                    M(3.0, 4.0),
+                    U(3.0, 4.0)
+                ],
+                false
+            )
+        );
+        // The first button released before the second: the hold ends with the last one.
+        let (events, held) = reports(&[(Down, LEFT), (Down, LEFT | RIGHT), (Up, RIGHT)]);
+        assert_eq!(events.last(), Some(&M(3.0, 4.0)));
+        assert!(held);
+        assert_eq!(mouse_reports(Up, true, 0, AT), (vec![U(3.0, 4.0)], false));
+    }
+
+    #[test]
+    fn a_release_without_a_reported_press_is_still_a_release() {
+        assert_eq!(reports(&[(Up, 0)]), (vec![U(3.0, 4.0)], false));
+        assert_eq!(reports(&[(Up, RIGHT)]), (vec![M(3.0, 4.0)], false));
+        assert_eq!(reports(&[(Moved, 0)]), (vec![M(3.0, 4.0)], false));
     }
 
     #[test]

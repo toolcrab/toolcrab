@@ -1279,6 +1279,8 @@ pub trait ScreenWatch {
 
 /// Calls `on_event` for pointer moves and presses anywhere on screen, in any app, without a
 /// permission: on the main thread (macOS) or on a polling thread (Windows). Main thread only.
+/// One `Down` when the first button goes down and one `Up` once none is held, also when the
+/// system kept the release from the watch (it then comes with the next move).
 pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<dyn PointerWatch>> {
     #[cfg(target_os = "macos")]
     return macos::watch_pointer(on_event);
