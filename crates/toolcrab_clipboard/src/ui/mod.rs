@@ -1159,7 +1159,7 @@ impl ClipboardSection {
 }
 
 /// Looks at whether `paths` are there off the main thread, records each answer in the view's
-/// `FileChecks` (`checks`) and draws the view again.
+/// `FileChecks` (`checks`) and draws the view again when the answer changed.
 fn look_at_files<V: 'static>(
     paths: Vec<PathBuf>,
     checks: fn(&mut V) -> &mut FileChecks,
@@ -1170,8 +1170,9 @@ fn look_at_files<V: 'static>(
         cx.spawn(async move |this, cx| {
             let Ok(found) = found.await else { return };
             let _ = this.update(cx, |view, cx| {
-                checks(view).found(path, found.is_some(), Instant::now());
-                cx.notify();
+                if checks(view).found(path, found.is_some(), Instant::now()) {
+                    cx.notify();
+                }
             });
         })
         .detach();

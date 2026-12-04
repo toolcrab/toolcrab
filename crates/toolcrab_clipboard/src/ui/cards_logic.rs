@@ -434,10 +434,14 @@ impl FileChecks {
             .collect()
     }
 
-    /// What a look found, at `now`.
-    pub fn found(&mut self, path: std::path::PathBuf, exists: bool, now: Instant) {
+    /// What a look found, at `now`; whether it differs from the answer before (a first answer
+    /// does). Only then is a redraw due: one for an unchanged answer would start the looks of
+    /// other stale files, and two slow ones would keep each other going.
+    pub fn found(&mut self, path: std::path::PathBuf, exists: bool, now: Instant) -> bool {
         self.asked.remove(&path);
-        self.known.insert(path, (exists, now));
+        self.known
+            .insert(path, (exists, now))
+            .is_none_or(|(was, _)| was != exists)
     }
 }
 
@@ -1449,6 +1453,63 @@ mod tests {
             "a hung look is never queued again"
         );
         assert!(checks.missing(&open));
+    }
+
+    #[test]
+    fn only_a_first_or_changed_answer_asks_for_a_redraw() {
+        let at = Instant::now();
+        let later = at + FILE_CHECK_FRESH * 2;
+        let mut checks = FileChecks::default();
+        assert!(checks.ask(std::path::Path::new("/a"), at));
+        assert!(checks.found("/a".into(), true, at), "the first answer");
+        assert!(checks.ask(std::path::Path::new("/a"), later));
+        assert!(!checks.found("/a".into(), true, later), "the same answer");
+        assert!(
+            checks
+                .to_look_at(&OpenTarget::Open("/a".into()), later)
+                .is_empty()
+        );
+        assert!(checks.found("/a".into(), false, later), "deleted since");
+        assert!(!checks.found("/a".into(), false, later));
+        assert!(checks.found("/a".into(), true, later), "plugged back");
+        assert!(
+            checks.found("/b".into(), false, at),
+            "a first answer of another file"
+        );
+    }
+
+    #[test]
+    fn two_slow_looks_do_not_keep_each_other_going() {
+        let slow = FILE_CHECK_FRESH + Duration::from_secs(1);
+        let start = Instant::now();
+        let paths = [PathBuf::from("/a"), PathBuf::from("/b")];
+        let targets = paths.clone().map(OpenTarget::Open);
+        let mut checks = FileChecks::default();
+        let mut now = start;
+        // The draw that opened the view looks at both.
+        let mut running: Vec<(PathBuf, Instant)> = targets
+            .iter()
+            .flat_map(|target| checks.to_look_at(target, now))
+            .map(|path| (path, now + slow))
+            .collect();
+        // The second answer comes when the first is stale already.
+        running[1].1 += slow;
+        let mut redraws = 0;
+        while let Some(index) = (0..running.len()).min_by_key(|&i| running[i].1) {
+            let (path, at) = running.remove(index);
+            now = at;
+            if checks.found(path, true, now) {
+                redraws += 1;
+                running.extend(
+                    targets
+                        .iter()
+                        .flat_map(|target| checks.to_look_at(target, now))
+                        .map(|path| (path, now + slow)),
+                );
+            }
+            assert!(now < start + slow * 10, "looks without end");
+        }
+        assert_eq!(redraws, 2, "one per first answer");
     }
 
     #[test]
