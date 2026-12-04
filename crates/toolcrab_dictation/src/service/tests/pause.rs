@@ -455,6 +455,7 @@ fn heard(handle: &DictationHandle, on: bool) -> Option<bool> {
 #[test]
 fn the_heard_sound_has_a_linux_sound() {
     assert!(toolcrab_platform::linux::sound::event_id(HEARD_SOUND).is_some());
+    assert!(toolcrab_platform::windows::sound_event(HEARD_SOUND).is_some());
 }
 
 #[test]

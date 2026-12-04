@@ -333,8 +333,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_end_sound_has_a_linux_sound() {
+    fn the_end_sound_has_a_linux_and_a_windows_sound() {
         assert!(toolcrab_platform::linux::sound::event_id(DONE_SOUND).is_some());
+        assert!(toolcrab_platform::windows::sound_event(DONE_SOUND).is_some());
     }
 
     #[derive(Clone, Default)]

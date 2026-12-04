@@ -637,7 +637,9 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
   timer:
-    sound_description: Plays the system sound “Glass” once, at the system volume.
+    sound_description:
+      macos: "Plays the system sound “Glass” once, at the system volume."
+      others: "Plays a short system sound once, at the system volume."
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
     presets_description: Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).
   processes:

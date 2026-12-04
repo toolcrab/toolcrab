@@ -346,6 +346,7 @@ fn probe() -> Capabilities {
         capture_hiding: crate::windows::overlay::capture_support(),
         caret_position: Support::Available,
         app_activation: crate::windows::clipboard_support(),
+        system_sound: crate::windows::sound_support(),
         ..Capabilities::NONE
     };
 
@@ -754,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn a_system_sound_plays_on_macos_on_linux_with_a_player_and_not_on_windows() {
+    fn a_system_sound_plays_on_macos_on_linux_with_a_player_and_not_in_a_windows_test_build() {
         #[cfg(target_os = "linux")]
         let expected = crate::linux::sound::system_sound_support();
         #[cfg(not(target_os = "linux"))]

@@ -78,6 +78,49 @@ pub(crate) fn clipboard_support() -> crate::Support {
     }
 }
 
+/// Each system sound name the app passes (a macOS name), with the Windows sound event that
+/// sounds most like it; the user's sound scheme decides what it plays.
+pub const SOUND_EVENTS: [(&str, &str); 2] = [("Glass", "SystemNotification"), ("Tink", ".Default")];
+
+/// The Windows sound event for the system sound `name`.
+pub fn sound_event(name: &str) -> Option<&'static str> {
+    SOUND_EVENTS
+        .iter()
+        .find(|(sound, _)| *sound == name)
+        .map(|(_, event)| *event)
+}
+
+/// Starts the sound event for `name` without waiting for it; false for an unknown name or an
+/// event the scheme leaves silent.
+#[cfg(target_os = "windows")]
+pub(crate) fn play_system_sound(name: &str) -> bool {
+    use ::windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    let Some(event) = sound_event(name) else {
+        return false;
+    };
+    let wide: Vec<u16> = event.encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated string that outlives the call; with `SND_ALIAS` the
+    // sound is looked up by that name, and `SND_ASYNC` copies what it needs before returning.
+    unsafe {
+        PlaySoundW(
+            ::windows::core::PCWSTR(wide.as_ptr()),
+            None,
+            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+        )
+    }
+    .as_bool()
+}
+
+/// System sounds: always there, but never in a test build, so no test makes a sound.
+#[cfg(target_os = "windows")]
+pub(crate) fn sound_support() -> crate::Support {
+    if cfg!(any(test, feature = "test-support")) {
+        crate::Support::Absent
+    } else {
+        crate::Support::Available
+    }
+}
+
 /// Seconds east of UTC of a local time read at about the same moment as a UTC time, both as
 /// `[year, month, day, hour, minute, second]`; rounded to a quarter hour, as every time zone is,
 /// so a second that ticked between the two reads does not show.
@@ -162,7 +205,17 @@ fn shell_open(url: &str) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::offset_between;
+    use super::{SOUND_EVENTS, offset_between, sound_event};
+
+    #[test]
+    fn each_sound_with_a_windows_event_is_a_known_system_sound() {
+        for (name, event) in SOUND_EVENTS {
+            assert!(crate::linux::sound::event_id(name).is_some(), "{name}");
+            assert_eq!(sound_event(name), Some(event));
+        }
+        assert_eq!(sound_event("Nope"), None);
+        assert_eq!(sound_event("glass"), None, "names are exact");
+    }
 
     #[test]
     fn the_offset_counts_the_day_boundary_and_hides_a_tick_between_the_reads() {

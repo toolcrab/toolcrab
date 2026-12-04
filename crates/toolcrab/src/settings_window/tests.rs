@@ -1726,8 +1726,10 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
     );
     assert_eq!(
         hidden(Capability::SystemSound),
-        ["dictation.pause_sound"].map(String::from).into(),
-        "no system sound: no switch for the pause sound"
+        ["dictation.pause_sound", "timer.sound"]
+            .map(String::from)
+            .into(),
+        "no system sound: no switch for the pause sound or the timer's end sound"
     );
     let none = offered(&Capabilities::NONE);
     for kept in [
@@ -1804,7 +1806,6 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "theme",
             "timer.default_minutes",
             "timer.presets",
-            "timer.sound",
             "update.automatic",
             "update.check",
             "update.check_every_hours",

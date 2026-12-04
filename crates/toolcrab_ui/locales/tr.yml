@@ -628,7 +628,9 @@ settings:
     pause_reminder_minutes: "%{minutes} dk"
     pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
   timer:
-    sound_description: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
+    sound_description:
+      macos: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."
+      others: "Kısa bir sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
     presets_description: "Hazır süre düğmeleri için dakikalar; örneğin 5, 10, 15, 25, 45 (1–1440, en çok 8)."
   processes:

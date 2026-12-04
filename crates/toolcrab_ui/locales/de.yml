@@ -628,7 +628,9 @@ settings:
     pause_reminder_minutes: "%{minutes} Min."
     pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden."
   timer:
-    sound_description: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
+    sound_description:
+      macos: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
+      others: "Spielt einmal einen kurzen Systemton in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
     presets_description: "Minuten für die Vorgabetasten, etwa 5, 10, 15, 25, 45 (1–1440, höchstens 8)."
   processes:

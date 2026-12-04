@@ -635,7 +635,9 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos."
   timer:
-    sound_description: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
+    sound_description:
+      macos: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
+      others: "Toca uma vez um som curto do sistema, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."
     presets_description: "Minutos dos botões de predefinição, como 5, 10, 15, 25, 45 (1–1440, no máximo 8)."
   processes:
