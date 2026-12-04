@@ -150,7 +150,7 @@ impl AgentsModel {
         self.started = true;
         crate::agent_hub::recheck_bridge(cx);
         for state in &mut self.agents {
-            *state = AgentState::new(state.id);
+            *state = state.refreshed();
         }
         cx.notify();
         cx.spawn(async move |model, cx| {

@@ -550,6 +550,50 @@ mod tests {
     }
 
     #[test]
+    fn a_new_check_keeps_this_runs_calls_and_the_update_still_warns() {
+        let ready = toolcrab_update::machine::State::Ready {
+            version: toolcrab_update::version::Version::parse("0.2.0").unwrap(),
+        };
+        let warns = |agents: &[AgentState]| {
+            crate::update::view::warns_agents(&ready, true, connected(agents))
+        };
+        let call = Some(std::time::SystemTime::UNIX_EPOCH);
+        // What the check finds for Codex after the refresh, the others not installed.
+        let checks = [
+            (Some(Status::NotConnected), Some(false)),
+            (None, Some(false)),
+            (Some(Status::Connected), Some(true)),
+        ];
+        for (found, unheard) in checks {
+            let before = agents(&[(AgentId::Codex, Some(Status::Connected))]);
+            for heard in [call, None] {
+                let mut all = before.clone();
+                let codex = all.iter_mut().find(|s| s.id == AgentId::Codex).unwrap();
+                codex.heard = heard;
+                let mut all: Vec<_> = all.iter().map(AgentState::refreshed).collect();
+                assert!(
+                    all.iter()
+                        .all(|s| s.heard == heard.filter(|_| s.id == AgentId::Codex)
+                            && s.detection.is_none()
+                            && s.status.is_none()),
+                    "only the calls are kept: {found:?} {heard:?}"
+                );
+                let after = agents(&match found.clone() {
+                    Some(status) => vec![(AgentId::Codex, Some(status))],
+                    None => Vec::new(),
+                });
+                for (state, checked) in all.iter_mut().zip(after) {
+                    state.detection = checked.detection;
+                    state.status = checked.status;
+                }
+                let expected = if heard.is_some() { Some(true) } else { unheard };
+                assert_eq!(connected(&all), expected, "{found:?} {heard:?}");
+                assert_eq!(warns(&all), expected == Some(true), "{found:?} {heard:?}");
+            }
+        }
+    }
+
+    #[test]
     fn without_any_agent_the_page_says_so_lists_all_disabled_and_shows_no_mark() {
         let all = agents(&[]);
         let page = page_of(&all);
