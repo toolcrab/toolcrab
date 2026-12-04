@@ -268,7 +268,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .b-list b{display:block;font-family:var(--disp);font-weight:650;letter-spacing:-.01em}
 .b-list span{display:block;margin-top:2px;font-size:.93rem;color:var(--muted)}
 @media (min-width:720px){.bento{grid-template-columns:repeat(6,minmax(0,1fr))}.bento>*{grid-column:span 3}.bento>.b-c3{grid-column:span 2}.b-mix{grid-column:span 6}.b-list{grid-column:span 6;grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (min-width:1040px){.b-mix{grid-column:span 4;grid-row:span 2}.b-clip,.b-isl{grid-column:span 2}.b-list{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (min-width:1040px){.b-mix{grid-column:span 4;grid-row:span 2}.b-clip,.b-isl{grid-column:span 2}.b-list{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .more-sec .note{margin-top:28px;font-size:1rem}
 
 .mx{border-radius:var(--r2);background:var(--ui);color:var(--ui-text);box-shadow:inset 0 0 0 1px var(--ui-line),0 30px 60px -36px rgba(40,20,10,.45);padding:18px 20px 12px;font-size:.95rem}
@@ -483,6 +483,7 @@ footer .support .note{margin-top:10px}
         <div class="rv"><h3>{{dict.p2_title}}</h3><p>{{dict.p2}}</p><div class="chips"><span>{{act.clean_up}}</span><span>{{act.summarize}}</span><span>{{act.as_prompt}}</span><span>{{act.own}}</span></div></div>
         <div class="rv"><h3>{{dict.p3_title}}</h3><p>{{dict.p3}}</p></div>
         <div class="rv"><h3>{{dict.p4_title}}</h3><p>{{dict.p4}}</p></div>
+        <div class="rv"><h3>{{dict.p5_title}}</h3><p>{{dict.p5}}</p></div>
       </div>
     </div>
     <div class="flow">
@@ -613,6 +614,8 @@ footer .support .note{margin-top:10px}
         <li><b>{{f.media}}</b><span>{{f.media_d}}</span></li>
         <li><b>{{f.processes}}</b><span>{{f.processes_d}}</span></li>
         <li><b>{{f.homebrew}}</b><span>{{f.homebrew_d}}</span></li>
+        <li><b>{{f.select}}</b><span>{{f.select_d}}</span></li>
+        <li><b>{{f.attention}}</b><span>{{f.attention_d}}</span></li>
       </ul>
     </div>
     <p class="note"><a href="{{@repo}}#what-differs-per-os">{{more.os_link}}</a></p>
