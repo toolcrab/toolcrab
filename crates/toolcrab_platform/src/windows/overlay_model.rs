@@ -74,26 +74,35 @@ pub struct Sample {
 }
 
 /// The events between poll `before` (`None`: the first) and `now`; `clicked_between`: a button
-/// went down and up again between them, which the two polls cannot see.
+/// went down and up again between them, which the two polls cannot see. A press found by a poll
+/// is placed where `before` saw the pointer with no button down, and the move follows it: the
+/// overlay took clicks there, not where the pointer went with the button held.
 pub fn pointer_events(
     before: Option<Sample>,
     now: Sample,
     clicked_between: bool,
 ) -> Vec<PointerEvent> {
     let (x, y) = (now.x, now.y);
-    let mut events = Vec::new();
-    if before.is_none_or(|before| (before.x, before.y) != (x, y)) {
+    let Some(before) = before else {
+        let mut events = vec![PointerEvent::Moved(x, y)];
+        if now.pressed {
+            events.push(PointerEvent::Down(x, y));
+        }
+        return events;
+    };
+    let (bx, by) = (before.x, before.y);
+    let mut events = match (before.pressed, now.pressed) {
+        (false, true) => vec![PointerEvent::Down(bx, by)],
+        (false, false) if clicked_between => {
+            vec![PointerEvent::Down(bx, by), PointerEvent::Up(bx, by)]
+        }
+        _ => Vec::new(),
+    };
+    if (bx, by) != (x, y) {
         events.push(PointerEvent::Moved(x, y));
     }
-    let was_pressed = before.is_some_and(|before| before.pressed);
-    match (was_pressed, now.pressed) {
-        (false, true) => events.push(PointerEvent::Down(x, y)),
-        (true, false) => events.push(PointerEvent::Up(x, y)),
-        (false, false) if clicked_between => {
-            events.push(PointerEvent::Down(x, y));
-            events.push(PointerEvent::Up(x, y));
-        }
-        _ => {}
+    if before.pressed && !now.pressed {
+        events.push(PointerEvent::Up(x, y));
     }
     events
 }
@@ -284,15 +293,75 @@ mod tests {
     }
 
     #[test]
-    fn a_move_comes_before_the_press_or_release_at_the_new_place() {
+    fn a_press_lands_where_the_pointer_was_and_a_release_where_it_is() {
         assert_eq!(
             pointer_events(Some(sample(0.0, 0.0, false)), sample(3.0, 4.0, true), false),
-            vec![PointerEvent::Moved(3.0, 4.0), PointerEvent::Down(3.0, 4.0)]
+            vec![PointerEvent::Down(0.0, 0.0), PointerEvent::Moved(3.0, 4.0)]
         );
         assert_eq!(
             pointer_events(Some(sample(3.0, 4.0, true)), sample(3.0, 4.0, false), false),
             vec![PointerEvent::Up(3.0, 4.0)]
         );
+        assert_eq!(
+            pointer_events(Some(sample(3.0, 4.0, true)), sample(9.0, 1.0, false), false),
+            vec![PointerEvent::Moved(9.0, 1.0), PointerEvent::Up(9.0, 1.0)]
+        );
+        assert_eq!(
+            pointer_events(Some(sample(3.0, 4.0, true)), sample(9.0, 1.0, true), false),
+            vec![PointerEvent::Moved(9.0, 1.0)],
+            "a drag moves"
+        );
+    }
+
+    /// The island's zone in these tests: x in 100..300, y in 0..40.
+    fn on_island(event: &PointerEvent) -> bool {
+        let (PointerEvent::Moved(x, y) | PointerEvent::Down(x, y) | PointerEvent::Up(x, y)) =
+            *event;
+        (100.0..300.0).contains(&x) && (0.0..40.0).contains(&y)
+    }
+
+    fn press_of(events: &[PointerEvent]) -> &PointerEvent {
+        events
+            .iter()
+            .find(|event| matches!(event, PointerEvent::Down(..)))
+            .expect("a press")
+    }
+
+    #[test]
+    fn a_press_beside_the_island_then_moved_onto_it_within_one_slow_poll_is_off_it() {
+        let resting = sample(320.0, 20.0, false);
+        let events = pointer_events(Some(resting), sample(200.0, 20.0, true), false);
+        assert!(!on_island(press_of(&events)), "{events:?}");
+        assert_eq!(events.last(), Some(&PointerEvent::Moved(200.0, 20.0)));
+        assert!(on_island(events.last().expect("the move")));
+        // Just past the zone's edge counts as beside it too.
+        let events = pointer_events(
+            Some(sample(300.0, 39.0, false)),
+            sample(299.0, 39.0, true),
+            false,
+        );
+        assert!(!on_island(press_of(&events)));
+    }
+
+    #[test]
+    fn a_press_on_the_island_stays_on_it_wherever_the_drag_went() {
+        for resting in [
+            sample(100.0, 0.0, false),
+            sample(200.0, 20.0, false),
+            sample(299.0, 39.0, false),
+        ] {
+            let events = pointer_events(Some(resting), sample(500.0, 400.0, true), false);
+            assert!(on_island(press_of(&events)), "{resting:?}: {events:?}");
+            let events = pointer_events(
+                Some(resting),
+                Sample {
+                    pressed: true,
+                    ..resting
+                },
+                false,
+            );
+            assert_eq!(events, vec![PointerEvent::Down(resting.x, resting.y)]);
+        }
     }
 
     #[test]
@@ -301,6 +370,15 @@ mod tests {
         assert_eq!(
             pointer_events(Some(still), still, true),
             vec![PointerEvent::Down(7.0, 8.0), PointerEvent::Up(7.0, 8.0)]
+        );
+        assert_eq!(
+            pointer_events(Some(still), sample(9.0, 9.0, false), true),
+            vec![
+                PointerEvent::Down(7.0, 8.0),
+                PointerEvent::Up(7.0, 8.0),
+                PointerEvent::Moved(9.0, 9.0)
+            ],
+            "the click where the pointer last was, then the move"
         );
         let held = sample(7.0, 8.0, true);
         assert!(
