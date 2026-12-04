@@ -6,7 +6,8 @@
 //! and one session for the whole app that binds every hotkey in one request; a connection that
 //! failed is made anew when the app asks again. The portal's signals are read on
 //! `toolcrab-portal-signals`, its bus name's owner on `toolcrab-portal-owner`: when the portal
-//! restarts, closes the session or the connection breaks, a new connection binds again.
+//! restarts, closes the session or the connection breaks, a new connection binds the keys again
+//! if they were bound; a bind the user dismissed waits for the user to ask again.
 
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use ashpd::desktop::global_shortcuts::{
 use ashpd::desktop::{CreateSessionOptions, Session};
 
 use super::restart::Backoff;
-use super::shortcuts::{self, Failure, HotkeySetup, PortalSeen, PortalSign};
+use super::shortcuts::{self, AfterSign, Failure, HotkeySetup, PortalSeen, PortalSign};
 use crate::{
     HotkeyEvent, HotkeyRequest, Hotkeys, HotkeysState, HotkeysStatus, Support, panic_text,
 };
@@ -338,36 +339,55 @@ fn serve(
             .setup
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = setup_for(portal.version(), app_id);
-        let started = Instant::now();
-        let session = zbus::block_on(bind(&portal, requests, shared));
         let current = (generation, owner.as_deref());
-        let lost = serve_session(&portal, session, requests, shared, asked, current);
+        let ended = serve_session(&portal, requests, shared, asked, current);
         let _ = zbus::block_on(connection.close());
-        if !lost {
-            return;
+        match ended {
+            Ended::Stopped => return,
+            Ended::Lost { worked } => {
+                shared.change(|status| status.state = HotkeysState::Pending);
+                let wait = Backoff::SERVER.next(pause, worked);
+                pause = Some(wait);
+                if !rest(asked, wait) {
+                    return;
+                }
+                after_loss = true;
+            }
+            Ended::Stale => {
+                if !asked_to_bind(asked) {
+                    return;
+                }
+                shared.change(|status| status.state = HotkeysState::Pending);
+                pause = None;
+                after_loss = false;
+            }
         }
-        shared.change(|status| status.state = HotkeysState::Pending);
-        let wait = Backoff::SERVER.next(pause, started.elapsed());
-        pause = Some(wait);
-        if !rest(asked, wait) {
-            return;
-        }
-        after_loss = true;
     }
 }
 
-/// Answers the asks for the session bound on the `current` connection (its number and the
-/// portal it talks to): true once a sign of it lost the hotkeys, false once the handle is
-/// gone, the session then closed.
+/// How the session on one connection ended.
+enum Ended {
+    /// The handle is gone; the session was closed.
+    Stopped,
+    /// The bound hotkeys stopped after working for `worked`.
+    Lost { worked: Duration },
+    /// The connection is of no use any more, nothing bound on it (`shortcuts::AfterSign::Stale`).
+    Stale,
+}
+
+/// Binds on the `current` connection (its number and the portal it talks to) and answers the
+/// asks for that session until a sign or the handle's end stops it.
 fn serve_session(
     portal: &GlobalShortcuts,
-    mut session: Option<Session<GlobalShortcuts>>,
     requests: &[HotkeyRequest],
     shared: &Shared,
     asked: &mpsc::Receiver<Ask>,
     (generation, owner): (u64, Option<&str>),
-) -> bool {
-    let lost = loop {
+) -> Ended {
+    let ready_since = || matches!(shared.status().state, HotkeysState::Ready).then(Instant::now);
+    let mut session = zbus::block_on(bind(portal, requests, shared));
+    let mut bound_at = ready_since();
+    let ended = loop {
         match asked.recv() {
             Ok(Ask::Configure) => {
                 let shown = match &session {
@@ -389,21 +409,31 @@ fn serve_session(
                 }
                 shared.change(|status| status.state = HotkeysState::Pending);
                 session = zbus::block_on(bind(portal, requests, shared));
+                bound_at = ready_since();
             }
             Ok(Ask::Sign(from, sign)) => {
-                if shortcuts::hotkeys_lost(&sign, from == generation, owner, session.is_some()) {
-                    log::warn!("the portal's hotkeys stopped ({sign:?}); binding them again");
-                    break true;
+                let last_bind = shared.status().state.clone();
+                match shortcuts::after_sign(&sign, from == generation, owner, &last_bind) {
+                    AfterSign::Keep => {}
+                    AfterSign::Lost => {
+                        log::warn!("the portal's hotkeys stopped ({sign:?}); binding them again");
+                        let worked = bound_at.map_or(Duration::ZERO, |at| at.elapsed());
+                        break Ended::Lost { worked };
+                    }
+                    AfterSign::Stale => {
+                        log::info!("the portal connection ended ({sign:?}); nothing was bound");
+                        break Ended::Stale;
+                    }
                 }
             }
-            Ok(Ask::Stop) | Err(_) => break false,
+            Ok(Ask::Stop) | Err(_) => break Ended::Stopped,
         }
     };
-    // A lost session is closed already or unknown to the portal that is there now.
-    if let Some(session) = session.filter(|_| !lost) {
+    // Otherwise the session is closed already or unknown to the portal that is there now.
+    if let (Ended::Stopped, Some(session)) = (&ended, session) {
         let _ = zbus::block_on(session.close());
     }
-    lost
+    ended
 }
 
 /// A connection to the portal, the status saying each failure. After one, the next

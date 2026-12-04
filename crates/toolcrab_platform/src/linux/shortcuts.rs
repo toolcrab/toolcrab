@@ -218,23 +218,43 @@ pub enum PortalSign {
     SignalsEnded,
 }
 
-/// Whether `sign` means the hotkeys bound on the current connection no longer work, so it is
-/// opened and bound anew. `current`: the sign came from the current connection, not one
-/// already replaced; `owner`: the portal that connection talks to; `session_open`: it holds a
-/// session. A restarted portal forgets every session, so any other owner counts.
-pub fn hotkeys_lost(
+/// What a sign from the session bus does to the hotkeys of the current connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterSign {
+    Keep,
+    /// The bound hotkeys stopped: a new connection binds them again now.
+    Lost,
+    /// The connection broke or its portal is gone while nothing was bound: the state stays, and
+    /// the next bind the user asks for connects anew.
+    Stale,
+}
+
+/// What `sign` does to the hotkeys of the current connection. `current`: the sign came from
+/// the current connection, not one already replaced; `owner`: the portal that connection talks
+/// to; `last_bind`: the state its last bind ended in. A restarted portal forgets every session,
+/// so any other owner counts. Only hotkeys that were bound (`Ready`) are bound again by
+/// themselves: a dismissed or failed bind waits for the user, as the portal closing the
+/// session after a Cancel would otherwise reopen its dialog without end.
+pub fn after_sign(
     sign: &PortalSign,
     current: bool,
     owner: Option<&str>,
-    session_open: bool,
-) -> bool {
+    last_bind: &HotkeysState,
+) -> AfterSign {
     if !current {
-        return false;
+        return AfterSign::Keep;
     }
-    match sign {
+    let bound = matches!(last_bind, HotkeysState::Ready);
+    let connection_gone = match sign {
         PortalSign::OwnerChanged { new_owner } => owner != Some(new_owner.as_str()),
-        PortalSign::SessionClosed => session_open,
+        PortalSign::SessionClosed if bound => return AfterSign::Lost,
+        PortalSign::SessionClosed => return AfterSign::Keep,
         PortalSign::SignalsEnded => true,
+    };
+    match (connection_gone, bound) {
+        (false, _) => AfterSign::Keep,
+        (true, true) => AfterSign::Lost,
+        (true, false) => AfterSign::Stale,
     }
 }
 
@@ -279,50 +299,98 @@ pub fn hotkey_setup(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_restarted_or_vanished_portal_loses_the_hotkeys() {
-        let owner = Some(":1.40");
-        let to = |new_owner: &str| PortalSign::OwnerChanged {
+    fn to(new_owner: &str) -> PortalSign {
+        PortalSign::OwnerChanged {
             new_owner: new_owner.to_owned(),
-        };
-        assert!(hotkeys_lost(&to(""), true, owner, true), "gone");
-        assert!(hotkeys_lost(&to(":1.77"), true, owner, true), "restarted");
-        assert!(
-            hotkeys_lost(&to(":1.77"), true, None, false),
+        }
+    }
+
+    /// The states a bind ends in other than `Ready`.
+    fn not_bound() -> [HotkeysState; 4] {
+        [
+            HotkeysState::Cancelled,
+            HotkeysState::Failed("Session closed".into()),
+            HotkeysState::Unsupported,
+            HotkeysState::DesktopFileMissing,
+        ]
+    }
+
+    #[test]
+    fn a_restarted_or_vanished_portal_loses_bound_hotkeys() {
+        let owner = Some(":1.40");
+        let ready = &HotkeysState::Ready;
+        assert_eq!(after_sign(&to(""), true, owner, ready), AfterSign::Lost);
+        assert_eq!(
+            after_sign(&to(":1.77"), true, owner, ready),
+            AfterSign::Lost
+        );
+        assert_eq!(
+            after_sign(&to(":1.77"), true, None, ready),
+            AfterSign::Lost,
             "owner unknown"
         );
-        assert!(
-            !hotkeys_lost(&to(":1.40"), true, owner, true),
+        assert_eq!(
+            after_sign(&to(":1.40"), true, owner, ready),
+            AfterSign::Keep,
             "the same portal keeps its sessions"
         );
     }
 
     #[test]
-    fn a_closed_session_loses_the_hotkeys_only_while_one_is_open() {
-        assert!(hotkeys_lost(&PortalSign::SessionClosed, true, None, true));
-        assert!(!hotkeys_lost(&PortalSign::SessionClosed, true, None, false));
+    fn a_closed_session_loses_the_hotkeys_only_after_a_bind_that_worked() {
+        let closed = &PortalSign::SessionClosed;
+        assert_eq!(
+            after_sign(closed, true, Some(":1.4"), &HotkeysState::Ready),
+            AfterSign::Lost
+        );
+        for state in not_bound() {
+            assert_eq!(
+                after_sign(closed, true, Some(":1.4"), &state),
+                AfterSign::Keep,
+                "the portal closes the session of a {state:?} bind; no new dialog"
+            );
+        }
     }
 
     #[test]
-    fn a_broken_connection_loses_the_hotkeys() {
-        assert!(hotkeys_lost(
-            &PortalSign::SignalsEnded,
-            true,
-            Some(":1.4"),
-            false
-        ));
+    fn a_portal_restart_after_a_denial_waits_for_the_user() {
+        for state in not_bound() {
+            assert_eq!(
+                after_sign(&to(":1.77"), true, Some(":1.40"), &state),
+                AfterSign::Stale,
+                "{state:?}"
+            );
+            assert_eq!(
+                after_sign(&to(":1.40"), true, Some(":1.40"), &state),
+                AfterSign::Keep,
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_broken_connection_loses_bound_hotkeys_and_drops_an_unbound_one() {
+        let ended = &PortalSign::SignalsEnded;
+        assert_eq!(
+            after_sign(ended, true, Some(":1.4"), &HotkeysState::Ready),
+            AfterSign::Lost
+        );
+        assert_eq!(
+            after_sign(ended, true, Some(":1.4"), &HotkeysState::Cancelled),
+            AfterSign::Stale
+        );
     }
 
     #[test]
     fn signs_of_a_replaced_connection_change_nothing() {
-        for sign in [
-            PortalSign::OwnerChanged {
-                new_owner: String::new(),
-            },
-            PortalSign::SessionClosed,
-            PortalSign::SignalsEnded,
-        ] {
-            assert!(!hotkeys_lost(&sign, false, Some(":1.4"), true), "{sign:?}");
+        for sign in [to(""), PortalSign::SessionClosed, PortalSign::SignalsEnded] {
+            for state in [HotkeysState::Ready, HotkeysState::Cancelled] {
+                assert_eq!(
+                    after_sign(&sign, false, Some(":1.4"), &state),
+                    AfterSign::Keep,
+                    "{sign:?} {state:?}"
+                );
+            }
         }
     }
 
