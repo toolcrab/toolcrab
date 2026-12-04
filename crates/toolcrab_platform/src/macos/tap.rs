@@ -157,11 +157,12 @@ pub(crate) fn start(
         }
 
         let device_inputs = super::devices::input_buffer_count(output_device);
+        let aggregate_inputs = super::devices::input_buffer_count(parts.aggregate);
+        let tap_count = tap_buffer_count(device_inputs, aggregate_inputs);
         log::debug!(
-            "tap: the output device fills {device_inputs:?} input buffers, the aggregate {:?}",
-            super::devices::input_buffer_count(parts.aggregate)
+            "tap: the output device fills {device_inputs:?} input buffers, the aggregate \
+             {aggregate_inputs:?}, the tap {tap_count}"
         );
-        let device_inputs = device_inputs.unwrap_or(0);
 
         let meter = parts.meter.clone();
         let block = RcBlock::new(
@@ -173,8 +174,8 @@ pub(crate) fn start(
                 // SAFETY: the audio server passes valid buffer lists for the duration of the call.
                 unsafe {
                     match kind {
-                        Kind::Volume => copy_with_gain(input, output, &meter, device_inputs),
-                        Kind::Meter => measure(input, output, &meter, device_inputs),
+                        Kind::Volume => copy_with_gain(input, output, &meter, tap_count),
+                        Kind::Meter => measure(input, output, &meter, tap_count),
                     }
                 };
             },
@@ -253,11 +254,23 @@ fn aggregate_description(
     ])
 }
 
-/// The input buffers of the aggregate that hold the tap's stream, out of `available`: the
-/// aggregate lists its sub-device's `device_inputs` buffers first, the tap's after them.
-/// Empty when the list is shorter than that, so the callback never reads the device's input.
-fn tap_buffers(device_inputs: usize, available: usize) -> Range<usize> {
-    device_inputs.min(available)..available
+/// How many input buffers of the aggregate are the tap's, from the input buffer counts read at
+/// start: the aggregate's beyond its sub-device's; 1 (an interleaved stereo mixdown) when
+/// either is unreadable or the aggregate shows none beyond the device.
+fn tap_buffer_count(device_inputs: Option<usize>, aggregate_inputs: Option<usize>) -> usize {
+    match (device_inputs, aggregate_inputs) {
+        (Some(device), Some(aggregate)) if aggregate > device => aggregate - device,
+        _ => 1,
+    }
+}
+
+/// The input buffers that hold the tap's stream, out of the `available` ones of this cycle:
+/// the last `tap_count`. The aggregate lists its sub-device's input buffers first and the
+/// tap's after them (Apple documents the sub-device order, not where taps go), so this holds
+/// when the device's inputs appear or go while the tap runs (a Bluetooth headset switching
+/// between its call and music profiles). Never past `available`.
+fn tap_buffers(available: usize, tap_count: usize) -> Range<usize> {
+    available.saturating_sub(tap_count)..available
 }
 
 /// Plays the tap's stream (its first buffer, interleaved) on every output buffer, frame
@@ -271,11 +284,11 @@ unsafe fn copy_with_gain(
     input: NonNull<AudioBufferList>,
     output: NonNull<AudioBufferList>,
     meter: &TapMeter,
-    device_inputs: usize,
+    tap_count: usize,
 ) {
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
-    let inputs = &inputs[tap_buffers(device_inputs, inputs.len())];
+    let inputs = &inputs[tap_buffers(inputs.len(), tap_count)];
     let channels_of = |buffer: &AudioBuffer| (buffer.mNumberChannels as usize).max(1);
     let device_channels = outputs.iter().map(channels_of).sum();
     let out_frames = outputs
@@ -311,11 +324,11 @@ unsafe fn measure(
     input: NonNull<AudioBufferList>,
     output: NonNull<AudioBufferList>,
     meter: &TapMeter,
-    device_inputs: usize,
+    tap_count: usize,
 ) {
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
-    let inputs = &inputs[tap_buffers(device_inputs, inputs.len())];
+    let inputs = &inputs[tap_buffers(inputs.len(), tap_count)];
     let now = Instant::now();
     let mut peak = 0.0f32;
     for (index, buffer) in inputs.iter().enumerate() {
@@ -382,32 +395,74 @@ unsafe fn samples_mut<'a>(buffer: &AudioBuffer) -> &'a mut [f32] {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_output_only_device_leaves_every_buffer_to_the_tap() {
-        assert_eq!(tap_buffers(0, 1), 0..1);
-        assert_eq!(tap_buffers(0, 2), 0..2, "a non-interleaved tap");
+    /// The buffers a callback gives the tap when the device fills `device_inputs` and the tap
+    /// `tap_count`, device first.
+    fn layout(device_inputs: usize, tap_count: usize) -> Range<usize> {
+        tap_buffers(device_inputs + tap_count, tap_count)
     }
 
     #[test]
-    fn the_device_inputs_come_before_the_tap() {
-        assert_eq!(tap_buffers(1, 2), 1..2);
-        assert_eq!(tap_buffers(2, 3), 2..3);
-        assert_eq!(
-            tap_buffers(2, 4),
-            2..4,
-            "a non-interleaved tap after two device buffers"
-        );
+    fn the_tap_has_the_last_buffers_whatever_the_device_fills() {
+        for tap_count in [1, 2] {
+            for device_inputs in [0, 1, 2] {
+                assert_eq!(
+                    layout(device_inputs, tap_count),
+                    device_inputs..device_inputs + tap_count,
+                    "device {device_inputs}, tap {tap_count}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn a_short_list_gives_no_tap_buffer_and_stays_in_bounds() {
-        for (device_inputs, available) in [(2, 2), (2, 1), (5, 2), (1, 0), (0, 0)] {
-            let range = tap_buffers(device_inputs, available);
-            assert!(
-                range.is_empty(),
-                "{device_inputs} of {available}: {range:?}"
-            );
+    fn device_inputs_that_appear_after_start_are_skipped() {
+        // Started on a music profile (no inputs), then a call adds the microphone's buffer.
+        let tap_count = tap_buffer_count(Some(0), Some(1));
+        assert_eq!(tap_buffers(1, tap_count), 0..1);
+        assert_eq!(tap_buffers(2, tap_count), 1..2, "not the microphone");
+        let tap_count = tap_buffer_count(Some(0), Some(2));
+        assert_eq!(tap_buffers(4, tap_count), 2..4, "a non-interleaved tap");
+    }
+
+    #[test]
+    fn device_inputs_that_go_after_start_leave_the_tap_found() {
+        // Started during a call (one input), then the music profile drops it.
+        let tap_count = tap_buffer_count(Some(1), Some(2));
+        assert_eq!(tap_buffers(2, tap_count), 1..2);
+        assert_eq!(tap_buffers(1, tap_count), 0..1, "not silence");
+        let tap_count = tap_buffer_count(Some(2), Some(4));
+        assert_eq!(tap_buffers(2, tap_count), 0..2);
+    }
+
+    #[test]
+    fn fewer_buffers_than_the_tap_has_stay_in_bounds() {
+        for (available, tap_count) in [(1, 2), (0, 1), (0, 2), (0, 0), (3, 0), (2, 5)] {
+            let range = tap_buffers(available, tap_count);
+            assert_eq!(range.end, available, "{available}, {tap_count}");
+            assert!(range.len() <= tap_count, "{available}, {tap_count}");
             assert!(vec![0u8; available].get(range).is_some(), "in bounds");
+        }
+        assert!(tap_buffers(0, 1).is_empty(), "no buffer: silence");
+    }
+
+    #[test]
+    fn the_tap_count_is_what_the_aggregate_has_beyond_the_device() {
+        assert_eq!(tap_buffer_count(Some(0), Some(1)), 1);
+        assert_eq!(tap_buffer_count(Some(1), Some(2)), 1);
+        assert_eq!(tap_buffer_count(Some(2), Some(4)), 2);
+        for (device, aggregate) in [
+            (None, Some(2)),
+            (Some(1), None),
+            (None, None),
+            (Some(1), Some(1)),
+            (Some(2), Some(1)),
+            (Some(0), Some(0)),
+        ] {
+            assert_eq!(
+                tap_buffer_count(device, aggregate),
+                1,
+                "{device:?}, {aggregate:?}: an interleaved tap"
+            );
         }
     }
 
@@ -459,32 +514,27 @@ mod tests {
     }
 
     #[test]
-    fn a_volume_tap_on_an_output_only_device_plays_the_first_buffer() {
+    fn a_volume_tap_on_an_output_only_device_plays_its_only_buffer() {
         let (mut app, mut out) = ([APP; 8], [1.0f32; 8]);
         let mut input = List::new([&mut app], [2]);
         let mut output = List::new([&mut out], [2]);
         let meter = TapMeter::new(1.0);
         // SAFETY: as above.
-        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, 0) };
+        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, 1) };
         assert_eq!(meter.take_levels().input_peak, APP);
         assert!(out.iter().all(|&sample| sample == APP), "{out:?}");
     }
 
     #[test]
-    fn a_volume_tap_without_its_buffer_plays_silence() {
-        let (mut mic, mut out) = ([MIC; 8], [1.0f32; 8]);
-        let mut input = List::new([&mut mic], [2]);
+    fn a_volume_tap_without_input_buffers_plays_silence() {
+        let mut out = [1.0f32; 8];
         let mut output = List::new([&mut out], [2]);
-        let meter = TapMeter::new(1.0);
-        // SAFETY: as above.
-        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, 2) };
-        assert_eq!(meter.take_levels().input_peak, 0.0);
-        assert!(out.iter().all(|&sample| sample == 0.0), "{out:?}");
-
         let mut empty = List::<0>::new([], []);
-        // SAFETY: an empty list is valid.
+        let meter = TapMeter::new(1.0);
+        // SAFETY: an empty list is valid; the output points at a live array.
         unsafe { copy_with_gain(empty.ptr(), output.ptr(), &meter, 1) };
         assert_eq!(meter.take_levels().input_peak, 0.0);
+        assert!(out.iter().all(|&sample| sample == 0.0), "{out:?}");
     }
 
     #[test]
@@ -496,7 +546,7 @@ mod tests {
         let mut output = List::new([&mut out], [2]);
         let meter = TapMeter::new(1.0);
         // SAFETY: as above.
-        unsafe { measure(input.ptr(), output.ptr(), &meter, 2) };
+        unsafe { measure(input.ptr(), output.ptr(), &meter, 1) };
         assert_eq!(meter.take_levels().input_peak, APP);
         assert!(
             out.iter().all(|&sample| sample == 0.0),
@@ -504,14 +554,11 @@ mod tests {
         );
 
         // SAFETY: as above.
-        unsafe { measure(input.ptr(), output.ptr(), &meter, 0) };
+        unsafe { measure(input.ptr(), output.ptr(), &meter, 3) };
         assert_eq!(
             meter.take_levels().input_peak,
             MIC,
-            "an output-only layout still peaks over every buffer"
+            "a tap of three buffers peaks over all of them"
         );
-        // SAFETY: as above.
-        unsafe { measure(input.ptr(), output.ptr(), &meter, 7) };
-        assert_eq!(meter.take_levels().input_peak, 0.0);
     }
 }
