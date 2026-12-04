@@ -1,7 +1,7 @@
 //! Tells whether a copied text is likely a password, an API token or a private key: a PEM
 //! header, known token shapes, a random-looking word judged by zxcvbn, and inside longer text
-//! `password=…` lines, credential flags, embedded tokens and long random mixes. Pure string
-//! logic, no UI and no platform code.
+//! `password=…` lines, credential flags, credentials inside a `scheme://` link, embedded tokens
+//! and long random mixes. Pure string logic, no UI and no platform code.
 //!
 //! It is a guess: word passphrases, letters-only random strings and human-made passwords
 //! ("Summer2024!") are missed, and dense code without spaces can be flagged; the tests list
@@ -103,11 +103,15 @@ pub fn classify(text: &str) -> Verdict {
     if text.lines().any(has_credential_flag) {
         return Verdict::Likely(Reason::CredentialFlag);
     }
-    let words = || {
+    let all_words = || {
         text.split_whitespace()
             .map(|word| word.trim_matches(|c: char| "\"'`,;()[]{}<>".contains(c)))
-            .filter(|word| !word.is_empty() && !is_url(word) && !is_uuid(word) && !is_email(word))
+            .filter(|word| !word.is_empty())
     };
+    if let Some(reason) = all_words().find_map(url_credential) {
+        return Verdict::Likely(reason);
+    }
+    let words = || all_words().filter(|word| !is_url(word) && !is_uuid(word) && !is_email(word));
     if let Some(kind) = words().find_map(known_token) {
         return Verdict::Likely(Reason::EmbeddedToken(kind));
     }
@@ -167,11 +171,84 @@ fn has_credential_assignment(line: &str) -> bool {
             else {
                 return false;
             };
-            let value = after_separator
+            let value = line[lower.len() - after_separator.len()..]
                 .trim()
                 .trim_matches(|c: char| "\"',;".contains(c));
-            !value.is_empty() && !value.contains(char::is_whitespace)
+            !value.is_empty() && !value.contains(char::is_whitespace) && !is_placeholder(value)
         })
+    })
+}
+
+/// A query key that ends in one of `CREDENTIAL_KEYS` after a non-alphanumeric character:
+/// `token`, `access_token`, `X-Api-Key`, but not `mytoken`.
+fn is_credential_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    CREDENTIAL_KEYS.iter().any(|credential| {
+        key.strip_suffix(credential)
+            .is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric()))
+    })
+}
+
+/// A template stand-in rather than a value: `<password>`, `{{token}}`, `${VAR}`, `$VAR`,
+/// `%VAR%`, `%s`, `****`, `xxx`.
+fn is_placeholder(value: &str) -> bool {
+    let wrapped = |open: char, close: char| {
+        value.len() > 2 && value.starts_with(open) && value.ends_with(close)
+    };
+    let env_name = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    };
+    wrapped('<', '>')
+        || wrapped('{', '}')
+        || value
+            .strip_prefix('$')
+            .is_some_and(|name| env_name(name) || (name.starts_with('{') && name.ends_with('}')))
+        || value
+            .strip_prefix('%')
+            .and_then(|name| name.strip_suffix('%'))
+            .is_some_and(env_name)
+        || value == "%s"
+        || (!value.is_empty() && value.chars().all(|c| c == '*'))
+        || (value.len() >= 3 && value.chars().all(|c| matches!(c, 'x' | 'X')))
+}
+
+/// Credentials in the first `scheme://` link of `word`: `user:password@` or a token as the
+/// userinfo, a known token in the path, query or fragment, or a query pair with a credential
+/// key. Path and query parts are not judged by randomness: ids and hashes there are ordinary.
+fn url_credential(word: &str) -> Option<Reason> {
+    let separator = word.find("://")?;
+    let scheme = word[..separator]
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c)))
+        .next()?;
+    if !scheme.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let rest = &word[separator + 3..];
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    if let Some((userinfo, _host)) = authority.rsplit_once('@') {
+        if let Some(kind) = userinfo.split(':').find_map(known_token) {
+            return Some(Reason::EmbeddedToken(kind));
+        }
+        match userinfo.split_once(':') {
+            Some((_, password)) if !password.is_empty() && !is_placeholder(password) => {
+                return Some(Reason::CredentialAssignment);
+            }
+            None if is_random_word(userinfo) => return Some(Reason::HighEntropy),
+            _ => {}
+        }
+    }
+    tail.split(['/', '?', '#', '&', ';']).find_map(|part| {
+        let (key, value) = part.split_once('=').unwrap_or(("", part));
+        if let Some(kind) = known_token(value) {
+            Some(Reason::EmbeddedToken(kind))
+        } else if is_credential_key(key) && !value.is_empty() && !is_placeholder(value) {
+            Some(Reason::CredentialAssignment)
+        } else {
+            None
+        }
     })
 }
 

@@ -170,7 +170,8 @@ the right Command key and not to the left one. Double taps work on macOS and Win
 ## Clipboard passwords
 
 A copy that looks like a password, a token or a private key (also inside longer text, such as
-`password=…` lines) is handled by `[clipboard] passwords`:
+`password=…` lines or a link like `postgres://user:password@host`) is handled by
+`[clipboard] passwords`:
 
 | Value | What happens |
 | --- | --- |
