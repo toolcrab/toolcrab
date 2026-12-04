@@ -744,15 +744,29 @@ fn near_words(tail: &[&str], phrase: &[&str], declines: bool) -> Option<usize> {
     (edits <= NEAR_EDITS).then_some(edits)
 }
 
-/// `got` is `wanted`, a word of 5 letters or more, with its last letter replaced, dropped or
-/// followed by one more: `записи`, `запис` or `записью` for `запись`.
+/// `got` is `wanted`, a word of 5 letters or more, with another case or number ending: its last
+/// letter, an `ENDING_LETTERS` one, replaced by another or dropped, or one more such letter after
+/// it: `записи`, `запис` or `записью` for `запись`, `записи` for `запис`; never `запит`.
 fn declined(got: &str, wanted: &str) -> bool {
     let got: Vec<char> = got.chars().collect();
     let wanted: Vec<char> = wanted.chars().collect();
+    let ends = |word: &[char]| word.last().is_some_and(|c| ENDING_LETTERS.contains(*c));
+    let (short, long) = if got.len() < wanted.len() {
+        (&got, &wanted)
+    } else {
+        (&wanted, &got)
+    };
     wanted.len() >= 5
-        && got.starts_with(&wanted[..wanted.len() - 1])
-        && edit_distance(&got, &wanted) == 1
+        && got != wanted
+        && match long.len() - short.len() {
+            0 => got[..got.len() - 1] == wanted[..wanted.len() - 1] && ends(&got) && ends(&wanted),
+            1 => long.starts_with(short) && ends(long),
+            _ => false,
+        }
 }
+
+/// The vowels and soft sign that end the case and number forms of the `DECLINING` languages.
+const ENDING_LETTERS: &str = "аяоеєиіїуюыэьaąäāeęėēěiįīoóôuųūúůyýáéí";
 
 /// The words of `units`: each word's first unit and its letters.
 fn words(units: &[Unit]) -> Vec<(usize, String)> {
@@ -2371,6 +2385,9 @@ mod tests {
             ("я не встиг закінчити записи", Command::Stop),
             ("зупини записи", Command::Stop),
             ("zakończ nagrywania", Command::Stop),
+            ("koniec nagrywanie", Command::Stop),
+            ("зупинити запису", Command::Stop),
+            ("beigt ieraksta", Command::Stop),
             ("закончить записи и вставить", Command::StopAndPaste),
             ("закончи записи и отправь", Command::StopAndSend),
         ] {
@@ -2384,6 +2401,13 @@ mod tests {
             "закончить записывать",
             "закончить записку",
             "закончить записям",
+            "заверши запит",
+            "…і заверши запит.",
+            "Потрібно завершити запит.",
+            "зупинити запит",
+            "закінчити запит",
+            "остановить записк",
+            "zakończ nagrywanik",
             "записи закончить не могу",
             "закончить записи завтра",
             "надо закончить записи и поехать домой",
