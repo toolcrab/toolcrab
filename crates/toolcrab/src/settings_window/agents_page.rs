@@ -734,7 +734,57 @@ pub(crate) fn cli_path() -> &'static str {
             .map(|path| path.canonicalize().unwrap_or(path))
             .map_or_else(
                 |_| "toolcrab".into(),
-                |path| path.to_string_lossy().into_owned(),
+                |path| without_verbatim_prefix(&path.to_string_lossy()),
             )
     })
+}
+
+/// `path` without the `\\?\` prefix that `canonicalize` gives Windows paths (`\\?\C:\…` as
+/// `C:\…`, `\\?\UNC\server\share\…` as `\\server\share\…`): `cmd` cannot start a program by
+/// such a path. Unchanged when it has no such prefix, or needs it to name the same file: at
+/// least `MAX_PATH` (260, its closing NUL included) long, or with a name Windows reads
+/// otherwise without it (a trailing dot or space, a reserved name such as `NUL` or `com1.txt`).
+pub(super) fn without_verbatim_prefix(path: &str) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.to_string();
+    };
+    let (plain, names, least) = match (rest.strip_prefix(r"UNC\"), rest.as_bytes()) {
+        (Some(unc), _) => (format!(r"\\{unc}"), unc, 2),
+        (None, [drive, b':', b'\\', ..]) if drive.is_ascii_alphabetic() => {
+            (rest.to_string(), &rest[3..], 0)
+        }
+        _ => return path.to_string(),
+    };
+    let names: Vec<&str> = match names {
+        "" => Vec::new(),
+        names => names.split('\\').collect(),
+    };
+    let plain_names = names.len() >= least && names.iter().all(|name| plain_name(name));
+    if plain_names && plain.encode_utf16().count() < 260 {
+        plain
+    } else {
+        path.to_string()
+    }
+}
+
+/// Whether Windows reads file or folder `name` the same with or without the `\\?\` prefix.
+fn plain_name(name: &str) -> bool {
+    const RESERVED: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let numbered = stem.get(..3).is_some_and(|head| {
+        let mut number = stem[3..].chars();
+        ["COM", "LPT"]
+            .iter()
+            .any(|port| head.eq_ignore_ascii_case(port))
+            && matches!(
+                (number.next(), number.next()),
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
+            )
+    });
+    let reserved = RESERVED.iter().any(|word| stem.eq_ignore_ascii_case(word));
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name.contains(|c: char| c < ' ' || r#"/<>:"|?*"#.contains(c))
+        && !numbered
+        && !reserved
 }

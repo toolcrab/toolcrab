@@ -80,6 +80,9 @@ pre-release.
 - Agents (macOS and Linux): agent config folders set only in your shell profile (such as
   `CLAUDE_CONFIG_DIR` in `~/.zshrc`) are now found when Toolcrab starts from the Dock, Finder or
   at login.
+- Agents (Windows): the Toolcrab path written into agent configs (the MCP entry and Claude Code's
+  status line) no longer starts with `\\?\`, so an agent that runs it through `cmd` finds the
+  program. Agents connected before show Update to write the new path.
 - A first `monitor.status`, `processes.list` or `processes.ports` from the CLI or an agent no
   longer freezes the app for a moment.
 
