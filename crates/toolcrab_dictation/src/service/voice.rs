@@ -392,14 +392,25 @@ pub fn command<'a>(
         };
         theirs.extend(c.phrases.iter().map(|p| (does, normalize(p))));
     }
-    let theirs = theirs.iter().map(|(does, key)| (*does, key.as_str()));
-    let builtin = table.lines.iter().map(|l| Does::Command(l.command));
+    let theirs = theirs
+        .iter()
+        .map(|(does, key)| (*does, key.as_str(), false));
+    let builtin = table.lines.iter().zip(keys).map(|(l, key)| {
+        let declines = l.command == Command::Stop && DECLINING.contains(&l.lang);
+        (Does::Command(l.command), key, declines)
+    });
     let joined = table
         .joined
         .iter()
-        .map(|(command, key)| (Does::Command(*command), key.as_str()));
-    said(text, builtin.zip(keys).chain(joined).chain(theirs))
+        .map(|(command, key)| (Does::Command(*command), key.as_str(), false));
+    said(text, builtin.chain(joined).chain(theirs))
 }
+
+/// Languages whose nouns change their ending by case or number, so the speech model may write
+/// the object of a stop phrase (`запись`) in another form (`записи`).
+const DECLINING: [&str; 12] = [
+    "ru", "uk", "be", "pl", "cs", "sk", "sl", "hr", "bs", "sr", "lt", "lv",
+];
 
 /// A phrase of one word is safe only when long: at least 8 letters, or 2 in a script with
 /// syllables or words in one sign (Chinese, Japanese, Korean, Thai, …).
@@ -618,10 +629,11 @@ pub fn remove(own: &mut Vec<UserPhrase>, command: Command, phrase: &str) -> Opti
 /// spaces (Chinese, Japanese, Thai, …) ends the text when its letters end the text's letters,
 /// spaces ignored, unless a letter of a spaced script is glued right before it; any other
 /// phrase must end the text on whole words, equal or, when no phrase is, near (`near_words`):
-/// the fewest edits win, then the most words, and a tie of two meanings says nothing.
+/// the fewest edits win, then the most words, and a tie of two meanings says nothing. A phrase
+/// marked `true` may end on its last word declined (`near_words`).
 fn said<'t, 'p>(
     text: &'t str,
-    phrases: impl Iterator<Item = (Does<'t>, &'p str)>,
+    phrases: impl Iterator<Item = (Does<'t>, &'p str, bool)>,
 ) -> Option<Said<'t>> {
     let units = units(text);
     let words = words(&units);
@@ -633,7 +645,7 @@ fn said<'t, 'p>(
     }
     let mut exact: Option<(Does<'t>, usize)> = None;
     let mut near: Vec<(usize, usize, Does<'t>)> = Vec::new();
-    for (does, phrase) in phrases {
+    for (does, phrase, declines) in phrases {
         let (edits, first) = if phrase.chars().any(unspaced) {
             let phrase: String = phrase.split(' ').collect();
             let Some(cut) = letters.len().checked_sub(phrase.len()) else {
@@ -653,7 +665,7 @@ fn said<'t, 'p>(
                 continue;
             };
             let got: Vec<&str> = words[tail..].iter().map(|w| w.1.as_str()).collect();
-            let Some(edits) = near_words(&got, &wanted) else {
+            let Some(edits) = near_words(&got, &wanted, declines) else {
                 continue;
             };
             (edits, words[tail].0)
@@ -692,13 +704,24 @@ const NEAR_EDITS: usize = 2;
 /// the tail says the phrase: `Some(0)` when they are equal; else, for a phrase of three words or
 /// more and as many words in the tail, the first and last words equal and each one between with
 /// the first letter of the phrase's word and at most 1 edit from a word of 5 to 8 letters, 2 from
-/// a longer one, none from a shorter one, and `NEAR_EDITS` in all. `None` when it does not.
-fn near_words(tail: &[&str], phrase: &[&str]) -> Option<usize> {
+/// a longer one, none from a shorter one, and `NEAR_EDITS` in all. When `declines`, also
+/// `Some(1)` for a tail equal but for the last word in another form (`declined`) after a first
+/// word of 5 letters or more, so that a short `стоп` in «кнопка стоп записи» stays a name.
+/// `None` when it does not.
+fn near_words(tail: &[&str], phrase: &[&str], declines: bool) -> Option<usize> {
     if tail.len() != phrase.len() {
         return None;
     }
     if tail == phrase {
         return Some(0);
+    }
+    if let ([words @ .., got], [same @ .., wanted]) = (tail, phrase)
+        && declines
+        && words == same
+        && same.first().is_some_and(|w| w.chars().count() >= 5)
+        && declined(got, wanted)
+    {
+        return Some(1);
     }
     if phrase.len() < 3 || tail[0] != phrase[0] || tail.last() != phrase.last() {
         return None;
@@ -719,6 +742,16 @@ fn near_words(tail: &[&str], phrase: &[&str]) -> Option<usize> {
         edits += differ;
     }
     (edits <= NEAR_EDITS).then_some(edits)
+}
+
+/// `got` is `wanted`, a word of 5 letters or more, with its last letter replaced, dropped or
+/// followed by one more: `записи`, `запис` or `записью` for `запись`.
+fn declined(got: &str, wanted: &str) -> bool {
+    let got: Vec<char> = got.chars().collect();
+    let wanted: Vec<char> = wanted.chars().collect();
+    wanted.len() >= 5
+        && got.starts_with(&wanted[..wanted.len() - 1])
+        && edit_distance(&got, &wanted) == 1
 }
 
 /// The words of `units`: each word's first unit and its letters.
@@ -2323,11 +2356,56 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_phrase_whose_last_word_comes_in_another_form_is_its_command() {
+        assert_eq!(
+            ends("Пишу отчёт. Закончить записи."),
+            Some(("Пишу отчёт.", Command::Stop))
+        );
+        for (text, wanted) in [
+            ("Закончить записи.", Command::Stop),
+            ("закончи записи", Command::Stop),
+            ("Ну всё, останови записи!", Command::Stop),
+            ("остановить запис", Command::Stop),
+            ("завершить записью", Command::Stop),
+            ("закончить диктовки", Command::Stop),
+            ("я не встиг закінчити записи", Command::Stop),
+            ("зупини записи", Command::Stop),
+            ("zakończ nagrywania", Command::Stop),
+            ("закончить записи и вставить", Command::StopAndPaste),
+            ("закончи записи и отправь", Command::StopAndSend),
+        ] {
+            assert_eq!(command(text).map(|s| cmd(s.does)), Some(wanted), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_stop_phrase_with_more_than_its_ending_changed_or_not_at_the_end_is_no_command() {
+        for text in [
+            "закончить записывать",
+            "закончить записку",
+            "закончить записям",
+            "записи закончить не могу",
+            "закончить записи завтра",
+            "надо закончить записи и поехать домой",
+            "мы закончили записи",
+            "закончил записи",
+            "нажми кнопку стоп записи",
+            "стоп диктовки",
+            "закончить новые записи и",
+            "I want to stop recordings",
+            "Aufnahmen beenden",
+            "Aufnahme beendet",
+        ] {
+            assert_eq!(command(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn a_phrase_of_one_or_two_words_is_said_exactly_only() {
         for text in [
             "стоп записи",
-            "Ну всё, останови записи!",
-            "закончить записи",
+            "закончить зописи",
+            "закончить запиши",
             "neue Zeilen",
             "нова строка",
             "новоя строка",
@@ -2465,7 +2543,6 @@ mod tests {
             "мы закончили запись",
             "ми закінчили запис",
             "вони закінчили запис і відправили",
-            "я не встиг закінчити записи",
             "нажми кнопку стоп записи",
             "мы нашли новые абзацы",
             "Вчера мы закончили запись и отправили её.",
@@ -2508,7 +2585,7 @@ mod tests {
                     (ka.split(' ').collect(), kb.split(' ').collect());
                 if a.command != b.command
                     && !ka.chars().any(unspaced)
-                    && near_words(&wa, &wb).is_some()
+                    && near_words(&wa, &wb, true).is_some()
                 {
                     near.push((a.lang, ka, b.lang, kb));
                 }
