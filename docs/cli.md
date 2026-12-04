@@ -292,7 +292,7 @@ itself allows an agent.
 | read only | list, get, status |
 | idempotent | set a volume, a setting, a rule |
 | changes | toggles, start a timer, pin by index |
-| destructive | delete, clear, reset, cancel, discard a recording, stop a process |
+| destructive | delete, clear, reset, cancel, discard a recording, remove a replacement or a voice phrase, stop a process |
 
 Open-world are the two Homebrew reads (`brew` downloads its package index when it has no copy
 yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request

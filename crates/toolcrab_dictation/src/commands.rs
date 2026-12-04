@@ -429,7 +429,7 @@ fn voice_command_spec(update: bool) -> CommandSpec {
     .logs(LogArgs::Safe)
 }
 
-fn voice_phrase_spec(name: &str, description: &str, phrase: &str) -> CommandSpec {
+fn voice_phrase_spec(name: &str, description: &str, phrase: &str, effect: Effect) -> CommandSpec {
     let commands: Vec<&str> = voice::Command::ALL.iter().map(|c| c.key()).collect();
     CommandSpec {
         name: name.into(),
@@ -451,7 +451,7 @@ fn voice_phrase_spec(name: &str, description: &str, phrase: &str) -> CommandSpec
             "required": ["command", "phrase"],
             "x-positional": ["command", "phrase"],
         }),
-        effect: Effect::Idempotent,
+        effect,
         rules: Default::default(),
     }
     .logs(LogArgs::All)
@@ -873,7 +873,7 @@ pub fn specs() -> Vec<CommandSpec> {
         words_spec(
             REPLACEMENT_REMOVE,
             "Remove the replacement of some heard words; nothing changes when there is none.",
-            Effect::Idempotent,
+            Effect::Destructive,
             &[(
                 "heard",
                 "The heard words of a replacement (any case, see dictation.replacements).",
@@ -895,12 +895,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "The phrase, at most 60 characters: two words or more, or one word of at least \
              8 letters (2 signs in Chinese, Japanese, Korean, Thai, …). Case and punctuation \
              do not matter.",
+            Effect::Idempotent,
         ),
         voice_phrase_spec(
             VOICE_PHRASE_REMOVE,
             "Remove a phrase of your own from a voice command. Nothing changes when the command \
              has no such phrase of yours; built-in phrases stay.",
             "A phrase of the command (any case, see dictation.voice_phrases).",
+            Effect::Destructive,
         ),
         CommandSpec::without_params(
             VOICE_COMMANDS,
@@ -1723,11 +1725,17 @@ mod tests {
             (TAG_DELETE, Effect::Destructive, false, false, false),
             (REPLACEMENTS, Effect::ReadOnly, false, false, false),
             (REPLACEMENT_ADD, Effect::Idempotent, false, false, false),
-            (REPLACEMENT_REMOVE, Effect::Idempotent, false, false, false),
+            (REPLACEMENT_REMOVE, Effect::Destructive, false, false, false),
             (REPLACEMENT_BUILTIN, Effect::Idempotent, false, false, false),
             (VOICE_PHRASES, Effect::ReadOnly, false, false, false),
             (VOICE_PHRASE_ADD, Effect::Idempotent, false, false, false),
-            (VOICE_PHRASE_REMOVE, Effect::Idempotent, false, false, false),
+            (
+                VOICE_PHRASE_REMOVE,
+                Effect::Destructive,
+                false,
+                false,
+                false,
+            ),
             (VOICE_COMMANDS, Effect::ReadOnly, false, false, false),
             (VOICE_COMMAND_ADD, Effect::Changes, false, false, false),
             (
