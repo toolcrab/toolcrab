@@ -17,7 +17,7 @@ use ::windows::Win32::System::Com::{
 use ::windows::Win32::UI::Shell::SHCreateMemStream;
 use anyhow::{Context, Result, ensure};
 
-use super::formats::{Bgra, pixel_bytes};
+use super::formats::{Bgra, convertible, pixel_bytes};
 
 /// `image` (any format WIC reads) as PNG bytes.
 pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
@@ -25,7 +25,7 @@ pub(crate) fn png(image: &[u8]) -> Result<Vec<u8>> {
     let factory = factory()?;
     let source = decode(&factory, image)?;
     let (width, height) = size(&source)?;
-    pixel_bytes(width, height).context("the image is too large")?;
+    ensure!(convertible(width, height), "the image is too large");
     // `image` outlives `source`, which reads from it.
     encode(&factory, &source, width, height)
 }
