@@ -30,6 +30,9 @@ use anyhow::Result;
 use serde_json::Value;
 use toolcrab_platform::Capability;
 
+/// A `Feature::prepare` job.
+pub type Prepare = Box<dyn FnOnce() + Send>;
+
 /// Name of the built-in command that lists all available commands.
 pub const COMMANDS_COMMAND: &str = "commands";
 
@@ -92,6 +95,13 @@ pub trait Feature {
     /// Commands this feature offers while running. Names start with `<id>.`.
     fn commands(&self) -> Vec<CommandSpec> {
         Vec::new()
+    }
+
+    /// A slow reading `handle(command)` would otherwise do on the main thread, for the caller
+    /// to run on a worker right before dispatching it; `None`: nothing to prepare. Must only
+    /// read: the command may still be refused.
+    fn prepare(&self, _command: &Command) -> Option<Prepare> {
+        None
     }
 
     /// Runs one of `commands()`. The registry has already checked the name and validated the
@@ -211,6 +221,16 @@ impl Registry {
             );
         }
         specs
+    }
+
+    /// The warm-up the running feature that owns `command` asks for (`Feature::prepare`).
+    pub fn prepare(&self, command: &Command) -> Option<Prepare> {
+        let (feature_id, _) = command.name.split_once('.')?;
+        self.entries
+            .iter()
+            .find(|entry| entry.running && entry.feature.id() == feature_id)?
+            .feature
+            .prepare(command)
     }
 
     /// Validates and runs a command. `commands` is built in; any other name is routed by the
@@ -354,6 +374,13 @@ mod tests {
             ]
         }
 
+        fn prepare(&self, command: &Command) -> Option<Prepare> {
+            command
+                .name
+                .ends_with(".io")
+                .then(|| Box::new(|| ()) as Prepare)
+        }
+
         fn handle(&mut self, command: Command) -> Result<Value> {
             self.log
                 .borrow_mut()
@@ -399,6 +426,31 @@ mod tests {
             }));
         }
         (registry, log, flags)
+    }
+
+    #[test]
+    fn only_a_running_feature_that_asks_for_a_warmup_gets_one() {
+        let (mut registry, log, _) = registry(&["a"]);
+        registry.register(Box::new(Bare));
+        let prepares = |registry: &Registry, name: &str| {
+            registry
+                .prepare(&Command::new(name, serde_json::json!({})))
+                .is_some()
+        };
+        assert!(!prepares(&registry, "a.io"), "not running yet");
+        assert!(registry.sync(&|_| true).is_empty());
+        assert!(prepares(&registry, "a.io"));
+        assert!(!prepares(&registry, "a.echo"), "nothing to prepare");
+        assert!(!prepares(&registry, "bare.io"), "the default asks for none");
+        for name in ["nope.io", "io", "", COMMANDS_COMMAND] {
+            assert!(!prepares(&registry, name), "{name}");
+        }
+        assert!(
+            !log.borrow().iter().any(|entry| entry.ends_with(":handle")),
+            "preparing runs no command"
+        );
+        registry.sync(&|_| false);
+        assert!(!prepares(&registry, "a.io"), "stopped");
     }
 
     #[test]

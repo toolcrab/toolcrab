@@ -72,7 +72,8 @@ impl Ticket {
 
 /// Starts the socket server. Commands are queued, with their caller, to a main-thread task
 /// that runs them through `agent_log::dispatch`: `settings_commands::dispatch` for the CLI,
-/// `settings_commands::dispatch_agent` for agents. Fails with
+/// `settings_commands::dispatch_agent` for agents. A permitted command's cold reading
+/// (`Feature::prepare`) runs on the background executor first. Fails with
 /// `toolcrab_ipc::AlreadyRunning` if another instance is listening.
 pub fn start(cx: &mut App) -> anyhow::Result<()> {
     // Features may only be touched on the main thread, so socket threads send each command
@@ -108,6 +109,17 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
             {
                 cx.update(crate::features::close_panels);
                 cx.background_executor().timer(delay).await;
+            }
+            // A cold reading sleeps between two samples: on a worker the UI keeps running.
+            let prepare = cx.update(|cx| {
+                crate::agent_log::permitted(&command.name, &command.args, &caller, cx)
+                    .then(|| cx.global::<crate::features::Features>().0.prepare(&command))
+                    .flatten()
+            });
+            if let Some(prepare) = prepare {
+                cx.background_executor()
+                    .spawn(async move { prepare() })
+                    .await;
             }
             let result =
                 if command.name == crate::agent_hub::claude::REPORT && caller.kind == Caller::Cli {

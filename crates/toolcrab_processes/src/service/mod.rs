@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use toolcrab_core::lease::{Lease, SamplerThread};
+use toolcrab_core::lease::{Lease, SamplerThread, Warmup, stale};
 use toolcrab_platform::{AppGroup, ForceNeeded, ListeningPort, Pid, ProcessSample, StopMode};
 
 use list::{Port, Process, cpu_percent, merge_ports};
@@ -100,9 +100,17 @@ pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 /// The app of each process run seen at the last reading, with the path it was found for.
 type Apps = HashMap<(i32, i64), (Option<String>, Option<AppGroup>)>;
 
+/// When the snapshot was read, and whether its CPU shares span at most two sampler rounds.
+#[derive(Debug, Clone, Copy)]
+struct Taken {
+    at: Instant,
+    cpu: bool,
+}
+
 #[derive(Default)]
 struct State {
     snapshot: Option<Snapshot>,
+    taken: Option<Taken>,
     cpu: CpuTimes,
     apps: Apps,
 }
@@ -112,6 +120,7 @@ pub struct Shared {
     state: Mutex<State>,
     lease: Arc<Lease>,
     source: Box<dyn Source>,
+    warmup: Warmup,
     me: Mutex<Option<Me>>,
     on_change: Mutex<Option<OnChange>>,
 }
@@ -128,6 +137,7 @@ impl Shared {
             state: Mutex::default(),
             lease: Arc::new(Lease::new(LEASE)),
             source,
+            warmup: Warmup::default(),
             me: Mutex::new(None),
             on_change: Mutex::new(None),
         }
@@ -157,6 +167,18 @@ impl Shared {
         lock(&self.state).snapshot.clone()
     }
 
+    /// Whether a command can answer with the stored snapshot instead of reading: the sampler
+    /// runs, or the snapshot is fresh (`lease::FRESH`) and has CPU shares when `cpu` wants them.
+    pub fn is_ready(&self, cpu: bool) -> bool {
+        let sampling = self.is_sampling();
+        let state = lock(&self.state);
+        state.snapshot.is_some()
+            && (sampling
+                || state.taken.is_some_and(|taken| {
+                    (taken.cpu || !cpu) && !stale(Some(taken.at), Instant::now())
+                }))
+    }
+
     /// The snapshot of the running sampler, or a fresh one read now on the caller's thread
     /// (two readings `ONE_OFF_GAP` apart when `cpu` is wanted).
     pub fn current(&self, cpu: bool) -> Snapshot {
@@ -165,6 +187,27 @@ impl Shared {
         {
             return snapshot;
         }
+        self.read_now(cpu)
+    }
+
+    /// Like `current`, but also takes a snapshot fresh enough to answer a list (`is_ready`),
+    /// such as one `warm` read on a worker just before.
+    pub fn recent(&self, cpu: bool) -> Snapshot {
+        if self.is_ready(cpu)
+            && let Some(snapshot) = self.snapshot()
+        {
+            return snapshot;
+        }
+        self.read_now(cpu)
+    }
+
+    /// For a worker before a command: reads unless a snapshot is ready, one warm-up at a time.
+    pub fn warm(&self, cpu: bool) {
+        self.warmup
+            .run(|| !self.is_ready(cpu), || drop(self.read_now(cpu)));
+    }
+
+    fn read_now(&self, cpu: bool) -> Snapshot {
         if !cpu {
             return self.read();
         }
@@ -244,6 +287,10 @@ impl Shared {
             })
             .collect();
         let snapshot = Snapshot { processes, ports };
+        let taken = Taken {
+            at: now,
+            cpu: previous.at.is_some() && elapsed <= EVERY * 2,
+        };
         let cpu = CpuTimes {
             at: Some(now),
             times,
@@ -252,6 +299,7 @@ impl Shared {
             let mut state = lock(&self.state);
             state.cpu = cpu.clone();
             state.snapshot = Some(snapshot.clone());
+            state.taken = Some(taken);
             state.apps = apps;
         }
         self.notify();
@@ -397,6 +445,7 @@ impl Drop for Sampler {
         {
             let mut state = lock(&self.shared.state);
             state.snapshot = None;
+            state.taken = None;
             state.cpu = CpuTimes::default();
         }
         self.shared.lease.end();
@@ -864,6 +913,56 @@ pub(crate) mod tests {
                 .all(|process| process.cpu_percent.is_some())
         );
         shared.current(false);
+        assert_eq!(
+            source.reads.load(Ordering::SeqCst),
+            3,
+            "a stop reads the lists as they are now"
+        );
+    }
+
+    #[test]
+    fn a_list_takes_a_fresh_reading_and_reads_again_once_it_is_stale() {
+        let (shared, source) = shared();
+        let snapshot = shared.recent(true);
+        assert_eq!(source.reads.load(Ordering::SeqCst), 2);
+        assert_eq!(shared.recent(false), snapshot, "fresh: no new reading");
+        assert_eq!(shared.recent(true), snapshot);
+        assert_eq!(source.reads.load(Ordering::SeqCst), 2);
+        age(
+            &shared,
+            toolcrab_core::lease::FRESH + Duration::from_millis(1),
+        );
+        shared.recent(false);
+        assert_eq!(source.reads.load(Ordering::SeqCst), 3, "stale: read again");
+    }
+
+    /// Makes the stored snapshot `by` older.
+    pub(crate) fn age(shared: &Shared, by: Duration) {
+        if let Some(taken) = lock(&shared.state).taken.as_mut() {
+            taken.at = taken.at.checked_sub(by).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_snapshot_has_cpu_shares_only_after_a_recent_reading() {
+        let (shared, source) = shared();
+        shared.recent(false);
+        assert!(shared.is_ready(false));
+        assert!(!shared.is_ready(true), "the first reading has no CPU share");
+        shared.recent(true);
         assert_eq!(source.reads.load(Ordering::SeqCst), 3);
+        assert!(shared.is_ready(true));
+        age(&shared, toolcrab_core::lease::FRESH * 2);
+        assert!(!shared.is_ready(false) && !shared.is_ready(true), "stale");
+
+        let (shared, _) = super::tests::shared();
+        shared.recent(false);
+        lock(&shared.state).cpu.at = Instant::now().checked_sub(EVERY * 3);
+        shared.read();
+        assert!(
+            !shared.is_ready(true),
+            "a share over a long gap is not a reading of now"
+        );
+        assert!(shared.is_ready(false));
     }
 }
