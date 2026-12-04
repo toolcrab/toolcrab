@@ -272,7 +272,9 @@ fn bind_hotkeys(cx: &mut App) {
             )
         },
     );
-    let duplicates = duplicates(&texts);
+    let duplicates = duplicates(&texts, |id| {
+        press_acts(id, |id| toolcrab_ui::host::is_running(cx, id))
+    });
     for (id, text) in &texts {
         let duplicate = duplicates.contains(id);
         if duplicate {
@@ -496,13 +498,15 @@ fn hotkey_set(
     kept.chain(std::iter::once((OPEN, open))).collect()
 }
 
-/// The ids in `texts` whose combination an earlier one already has (parsed, so differently
-/// written texts of one combination clash; `Hotkey::overlaps`); no text and a bad one clash
-/// with none.
-fn duplicates(texts: &[(&'static str, String)]) -> Vec<&'static str> {
+/// The ids in `texts`, in their order, whose combination another one keeps (parsed, so
+/// differently written texts of one combination clash; `Hotkey::overlaps`): one whose press
+/// `acts` (`press_acts`) keeps it before one whose press does not, otherwise the earlier one
+/// does. No text and a bad one clash with none.
+fn duplicates(texts: &[(&'static str, String)], acts: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    let (acting, idle): (Vec<_>, Vec<_>) = texts.iter().partition(|(id, _)| acts(id));
     let mut seen = Vec::new();
     let mut later = Vec::new();
-    for (id, text) in texts {
+    for (id, text) in acting.into_iter().chain(idle) {
         let Ok(Some(hotkey)) = Hotkey::parse(text) else {
             continue;
         };
@@ -515,7 +519,11 @@ fn duplicates(texts: &[(&'static str, String)]) -> Vec<&'static str> {
             seen.push(hotkey);
         }
     }
-    later
+    texts
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| later.contains(id))
+        .collect()
 }
 
 /// The request for hotkey `id` with settings text `text`: an empty text asks for no key, a bad
@@ -605,6 +613,12 @@ fn state_problem(state: &HotkeysState) -> Option<String> {
 mod tests {
     use super::*;
     use toolcrab_core::Registry;
+
+    /// `super::duplicates` with every owner running, as on macOS and Windows, where a stopped
+    /// one is not in the set.
+    fn duplicates(texts: &[(&'static str, String)]) -> Vec<&'static str> {
+        super::duplicates(texts, |_| true)
+    }
 
     fn settings_item(id: &str, title: &str) -> TrayMenuItem {
         TrayMenuItem::Action {
@@ -1525,6 +1539,77 @@ mod tests {
                 "desktop {desktop_assigns}, offered {offered}, running {running}"
             );
         }
+    }
+
+    #[test]
+    fn a_stopped_module_never_takes_a_combination_from_a_running_one_or_open() {
+        let shared = "ctrl+opt+cmd+v";
+        let mut registry = registry(|_| true, |_| false);
+        registry.sync(&|id| id != "clipboard");
+        let set = hotkey_set(
+            shared.into(),
+            "ctrl+opt+cmd+i".into(),
+            vec![("clipboard", shared.into()), ("dictation", shared.into())],
+            |id| keeps_hotkey(true, true, registry.is_running(id)),
+        );
+        let acts = |id: &str| press_acts(id, |id| registry.is_running(id));
+        let marked = super::duplicates(&set, acts);
+        assert_eq!(
+            marked,
+            ["clipboard", OPEN],
+            "running dictation keeps it over stopped clipboard and over open"
+        );
+        let requests = requests(&set, &marked);
+        assert_eq!(requests[2].id, "dictation");
+        assert_eq!(requests[2].preferred, Hotkey::parse(shared).unwrap());
+        assert_eq!(
+            requests[1].preferred, None,
+            "stopped clipboard asks for none"
+        );
+
+        let stopped = |id: &str| id != "clipboard";
+        assert_eq!(
+            super::duplicates(&texts(&[("clipboard", "f5"), (OPEN, " F5 ")]), stopped),
+            ["clipboard"],
+            "open, last, still wins over a stopped module"
+        );
+        let running_pair = texts(&[
+            (ISLAND, "ctrl+opt+cmd+i"),
+            ("clipboard", shared),
+            ("dictation", shared),
+            (OPEN, "f5"),
+        ]);
+        assert_eq!(
+            super::duplicates(&running_pair, |_| true),
+            ["dictation"],
+            "two running: the earlier keeps it"
+        );
+        assert_eq!(
+            super::duplicates(&running_pair, |id| !matches!(id, "clipboard" | "dictation")),
+            ["dictation"],
+            "two stopped: the earlier keeps it"
+        );
+        assert_eq!(
+            super::duplicates(
+                &texts(&[(ISLAND, "f5"), ("clipboard", "f6"), (OPEN, "f7")]),
+                stopped
+            ),
+            [] as [&str; 0],
+            "no clash: a stopped one is not marked"
+        );
+        assert_eq!(
+            super::duplicates(
+                &texts(&[
+                    (ISLAND, ""),
+                    ("clipboard", ""),
+                    ("dictation", " "),
+                    (OPEN, "")
+                ]),
+                stopped
+            ),
+            [] as [&str; 0],
+            "no key clashes with none"
+        );
     }
 
     #[test]
