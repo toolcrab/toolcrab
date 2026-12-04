@@ -448,7 +448,8 @@ pub trait Pasteboard: Send {
     fn change_count(&self) -> i64;
 
     /// Another app's copy was seen that `change_count` does not count yet (X11 counts a copy
-    /// once its owner changes settle); false where every copy counts at once (the default).
+    /// once its owner changes settle), or the watch is down and a copy could go uncounted;
+    /// false where every copy counts at once (the default).
     fn change_pending(&self) -> bool {
         false
     }

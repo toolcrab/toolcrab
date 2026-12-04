@@ -48,6 +48,7 @@ pub(crate) mod processes;
 pub mod procfs;
 pub mod programs;
 pub mod remote_desktop;
+pub mod restart;
 pub mod screens;
 pub mod selection;
 pub mod session;
