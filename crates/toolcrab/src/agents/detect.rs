@@ -246,15 +246,7 @@ fn claude_desktop_installed(os: Os, system: &dyn System) -> bool {
 /// Asks the login shell (`$SHELL`) once where each of `names` is; the names are table constants.
 /// Returns the names it found with their paths.
 fn ask_login_shell<'a>(os: Os, system: &dyn System, names: &[&'a str]) -> Vec<(&'a str, PathBuf)> {
-    if names.is_empty() {
-        return Vec::new();
-    }
-    let Some(shell) = system
-        .env("SHELL")
-        .filter(|shell| is_absolute(os, shell))
-        .map(PathBuf::from)
-        .filter(|shell| system.is_program(shell))
-    else {
+    let Some(shell) = login_shell_program(os, system).filter(|_| !names.is_empty()) else {
         return Vec::new();
     };
     let script = names
@@ -266,6 +258,63 @@ fn ask_login_shell<'a>(os: Os, system: &dyn System, names: &[&'a str]) -> Vec<(&
         return Vec::new();
     };
     parse_shell_output(os, system, &output, names)
+}
+
+/// The user's login shell (`$SHELL`) when it is an absolute path to a program.
+fn login_shell_program(os: Os, system: &dyn System) -> Option<PathBuf> {
+    system
+        .env("SHELL")
+        .filter(|shell| is_absolute(os, shell))
+        .map(PathBuf::from)
+        .filter(|shell| system.is_program(shell))
+}
+
+/// What the login shell exports for each of `names` (table constants), asked once; only
+/// absolute paths count. Empty on Windows, without a shell, or when it fails or times out.
+pub(super) fn login_shell_env(
+    os: Os,
+    system: &dyn System,
+    names: &[&str],
+) -> Vec<(String, String)> {
+    let Some(shell) =
+        login_shell_program(os, system).filter(|_| os != Os::Windows && !names.is_empty())
+    else {
+        return Vec::new();
+    };
+    // `printenv` sees only exported variables, as the agent started from the shell does.
+    let script = names
+        .iter()
+        .map(|name| format!("printf '{ENV_MARK}%s=' {name}; printenv {name} || echo"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let Some(output) = system.login_shell(&shell, &script) else {
+        return Vec::new();
+    };
+    parse_shell_env(os, &output, names)
+}
+
+/// Starts each line `login_shell_env` asks for, to tell it from what start-up files print.
+const ENV_MARK: &str = "toolcrab-env:";
+
+/// The value of the first `<ENV_MARK><name>=<value>` line for each of `names`, when absolute.
+fn parse_shell_env(os: Os, output: &str, names: &[&str]) -> Vec<(String, String)> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut found = Vec::new();
+    for line in output.lines() {
+        let Some((name, value)) = line
+            .strip_prefix(ENV_MARK)
+            .and_then(|rest| rest.split_once('='))
+        else {
+            continue;
+        };
+        if names.contains(&name) && !seen.contains(&name) {
+            seen.push(name);
+            if is_absolute(os, value) {
+                found.push((name.to_string(), value.to_string()));
+            }
+        }
+    }
+    found
 }
 
 /// The first line for each of `names` that is an absolute path to a program file named so;
@@ -473,6 +522,83 @@ mod tests {
             .find(|detection| detection.id == AgentId::Codex)
             .unwrap();
         assert!(codex.installed && codex.chatgpt_app, "the app's own CLI");
+    }
+
+    fn shell_env(os: Os, output: Option<&str>, names: &[&str]) -> (Vec<(String, String)>, usize) {
+        let mut system = mac().env("SHELL", "/bin/zsh").program("/bin/zsh");
+        system.shell_output = output.map(str::to_string);
+        let found = login_shell_env(os, &system, names);
+        (found, system.shell_calls.borrow().len())
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_login_shell_gives_what_it_exports_once() {
+        let names = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERMES_HOME"];
+        let output = "Welcome back!\n\
+            toolcrab-env:CLAUDE_CONFIG_DIR=/Users/me/.claude-work\n\
+            toolcrab-env:CODEX_HOME=\n\
+            toolcrab-env:HERMES_HOME=/Users/me/my hermes=1\n";
+        let (found, calls) = shell_env(Os::Mac, Some(output), &names);
+        assert_eq!(
+            found,
+            pairs(&[
+                ("CLAUDE_CONFIG_DIR", "/Users/me/.claude-work"),
+                ("HERMES_HOME", "/Users/me/my hermes=1"),
+            ])
+        );
+        assert_eq!(calls, 1, "one shell for every name");
+        let mut system = mac().env("SHELL", "/bin/zsh").program("/bin/zsh");
+        system.shell_output = Some(String::new());
+        login_shell_env(Os::Mac, &system, &names);
+        let script = &system.shell_calls.borrow()[0].1;
+        for name in names {
+            assert!(script.contains(&format!("printenv {name}")), "{script}");
+        }
+    }
+
+    #[test]
+    fn only_marked_absolute_first_answers_count() {
+        let names = ["CODEX_HOME", "HERMES_HOME"];
+        let output = "CODEX_HOME=/not/marked\n\
+            toolcrab-env:CODEX_HOME=relative/codex\n\
+            toolcrab-env:CODEX_HOME=/second/answer\n\
+            toolcrab-env:OTHER=/not/asked\n\
+            toolcrab-env:HERMES_HOME=~/hermes\n\
+            toolcrab-env:HERMES_HOME\n";
+        assert_eq!(shell_env(Os::Linux, Some(output), &names).0, []);
+    }
+
+    #[test]
+    fn no_usable_shell_means_no_shell_values() {
+        let names = ["CODEX_HOME"];
+        let output = Some("toolcrab-env:CODEX_HOME=/s/codex\n");
+        assert_eq!(
+            shell_env(Os::Windows, output, &names),
+            (vec![], 0),
+            "Windows"
+        );
+        assert_eq!(
+            shell_env(Os::Mac, output, &[]),
+            (vec![], 0),
+            "nothing to ask"
+        );
+        assert_eq!(
+            shell_env(Os::Mac, None, &names),
+            (vec![], 1),
+            "failed or too slow"
+        );
+        let mut no_shell = mac();
+        no_shell.shell_output = output.map(str::to_string);
+        assert_eq!(login_shell_env(Os::Mac, &no_shell, &names), []);
+        assert!(no_shell.shell_calls.borrow().is_empty(), "no $SHELL");
+        let relative = mac().env("SHELL", "zsh").program("zsh");
+        assert_eq!(login_shell_env(Os::Mac, &relative, &names), []);
     }
 
     #[test]
