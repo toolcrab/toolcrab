@@ -462,11 +462,14 @@ pub struct ThumbnailKey {
     pub modified: Option<u64>,
 }
 
-/// The preview key of the file at `path`; `None` when it is gone. Reads the file system, so it
-/// runs off the main thread.
-pub fn file_key(path: std::path::PathBuf) -> Option<ThumbnailKey> {
-    let modified = std::fs::metadata(&path).ok()?.modified().ok();
-    let modified = modified
+/// The preview key of the file at `path` from its `metadata`; `None` when it is gone.
+pub fn file_key(
+    path: std::path::PathBuf,
+    metadata: Option<std::fs::Metadata>,
+) -> Option<ThumbnailKey> {
+    let modified = metadata?
+        .modified()
+        .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|age| age.as_secs());
     Some(ThumbnailKey { path, modified })
@@ -593,6 +596,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "a").unwrap();
+        let file_key = |path: PathBuf| file_key(path.clone(), std::fs::metadata(path).ok());
         let key = file_key(file.clone()).expect("the file is there");
         assert_eq!(key.path, file);
         assert!(key.modified.is_some_and(|secs| secs > 0));

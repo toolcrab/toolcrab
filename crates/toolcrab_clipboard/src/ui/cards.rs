@@ -268,11 +268,9 @@ impl ClipboardCards {
                         // The same look tells the Open button whether the file is there.
                         self.files.ask(&path);
                         let looked = path.clone();
+                        let found = super::file_look::look(path.clone());
                         cx.spawn(async move |this, cx| {
-                            let key = cx
-                                .background_executor()
-                                .spawn(async move { file_key(path) })
-                                .await;
+                            let key = file_key(path, found.await.ok().flatten());
                             let _ = this.update(cx, |this, cx| {
                                 this.reading_keys.remove(&id);
                                 this.files.found(looked, key.is_some());

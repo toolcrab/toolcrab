@@ -10,6 +10,7 @@ pub mod cards;
 pub mod cards_logic;
 pub mod clear_logic;
 pub mod contract;
+mod file_look;
 pub mod paste;
 pub mod row;
 pub mod secret_logic;
@@ -1157,41 +1158,24 @@ impl ClipboardSection {
     }
 }
 
-/// Copies the entry (the `clipboard.copy` command), closes the window (`close`) and, when
-/// pasting is on, sends ⌘V to the active app once the window gave up focus. Toolcrab is never
-/// activated on this path, so the app the user worked in stays the active one.
-/// Looks at whether `paths` are there off the main thread, records it in the view's
+/// Looks at whether `paths` are there off the main thread, records each answer in the view's
 /// `FileChecks` (`checks`) and draws the view again.
 fn look_at_files<V: 'static>(
     paths: Vec<PathBuf>,
     checks: fn(&mut V) -> &mut FileChecks,
     cx: &mut Context<V>,
 ) {
-    if paths.is_empty() {
-        return;
+    for path in paths {
+        let found = file_look::look(path.clone());
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = found.await else { return };
+            let _ = this.update(cx, |view, cx| {
+                checks(view).found(path, found.is_some());
+                cx.notify();
+            });
+        })
+        .detach();
     }
-    cx.spawn(async move |this, cx| {
-        let found: Vec<(PathBuf, bool)> = cx
-            .background_executor()
-            .spawn(async move {
-                paths
-                    .into_iter()
-                    .map(|path| {
-                        let there = path.exists();
-                        (path, there)
-                    })
-                    .collect()
-            })
-            .await;
-        let _ = this.update(cx, |view, cx| {
-            let checks = checks(view);
-            for (path, there) in found {
-                checks.found(path, there);
-            }
-            cx.notify();
-        });
-    })
-    .detach();
 }
 
 /// Opens an entry's file in its default app, or shows several files in the file manager.
