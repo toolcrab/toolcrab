@@ -15,8 +15,8 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{Encode, msg_send, sel};
 use objc2_app_kit::{
     NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSEventType, NSScreen, NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowSharingType, NSWorkspace,
+    NSEventType, NSScreen, NSStatusWindowLevel, NSView, NSViewLayerContentsPlacement, NSWindow,
+    NSWindowCollectionBehavior, NSWindowSharingType, NSWorkspace,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize,
@@ -96,6 +96,13 @@ pub(super) fn key_held(key: ModifierKey, flags: NSEventModifierFlags) -> bool {
 
 /// The `NSWindow` behind a GPUI window. Main thread only.
 pub(crate) fn overlay_window(window: &dyn HasWindowHandle) -> Result<Retained<NSWindow>> {
+    gpui_view(window)?
+        .window()
+        .context("the view is not in a window")
+}
+
+/// The `NSView` GPUI draws a window into (its layer is GPUI's Metal layer). Main thread only.
+fn gpui_view(window: &dyn HasWindowHandle) -> Result<Retained<NSView>> {
     MainThreadMarker::new().context("windows are changed on the main thread")?;
     let handle = window
         .window_handle()
@@ -106,7 +113,7 @@ pub(crate) fn overlay_window(window: &dyn HasWindowHandle) -> Result<Retained<NS
     // SAFETY: an AppKit window handle points to the window's live `NSView`, and we are on the
     // main thread, where AppKit objects may be used.
     let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-    view.window().context("the view is not in a window")
+    Ok(view.retain())
 }
 
 /// Level just above the status bar, on every Space (also over full-screen apps), not moved
@@ -165,21 +172,34 @@ fn allow_top_edge(window: &NSWindow) {
 /// Places the window at `frame` (top-left screen coordinates). Also applies the overlay
 /// settings, since GPUI sets its own level and Spaces behaviour when it opens a window.
 pub(crate) fn set_window_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
-    let ns_window = overlay_window(window)?;
-    place_overlay(&ns_window, frame)
+    place_overlay(
+        &*gpui_view(window)?,
+        frame,
+        NSViewLayerContentsPlacement::Top,
+    )
+    .map(|_| ())
 }
 
 /// The move, resize and redraw happen on the next run-loop turn: AppKit reports them to GPUI
 /// synchronously, and GPUI drops them while the caller holds the `App`. A window GPUI has
 /// closed in between (no delegate any more) is left alone. A window opened hidden
-/// (`show: false`) appears once it is placed.
-fn place_overlay(ns_window: &NSWindow, frame: ScreenRect) -> Result<()> {
+/// (`show: false`) appears once it is placed. Until GPUI draws the new size, the layer shows its
+/// last frame unscaled, held to `held_to`.
+fn place_overlay(
+    view: &NSView,
+    frame: ScreenRect,
+    held_to: NSViewLayerContentsPlacement,
+) -> Result<Retained<NSWindow>> {
     let mtm = MainThreadMarker::new().context("main thread")?;
-    configure_overlay(ns_window);
-    allow_top_edge(ns_window);
-    let ns_window = ns_window.retain();
+    let ns_window = view.window().context("the view is not in a window")?;
+    configure_overlay(&ns_window);
+    allow_top_edge(&ns_window);
+    // GPUI paces an inactive window (~30 fps) and so may skip the draw AppKit asks for in
+    // `setFrame:display:`; the old frame would then be scaled into the new bounds.
+    view.setLayerContentsPlacement(held_to);
+    let window = ns_window.clone();
     main_queue::defer(mtm, move || {
-        if ns_window.delegate().is_none() {
+        if window.delegate().is_none() {
             return;
         }
         let bottom = primary_height(mtm) - (frame.y + frame.height);
@@ -187,19 +207,22 @@ fn place_overlay(ns_window: &NSWindow, frame: ScreenRect) -> Result<()> {
             NSPoint::new(frame.x, bottom),
             NSSize::new(frame.width, frame.height),
         );
-        ns_window.setFrame_display(rect, true);
-        if !ns_window.isVisible() {
-            ns_window.orderFrontRegardless();
+        window.setFrame_display(rect, true);
+        if !window.isVisible() {
+            window.orderFrontRegardless();
         }
     });
-    Ok(())
+    Ok(ns_window)
 }
 
 /// Places the window like the overlay and, when it is a panel, keeps a click on it from making
 /// it the key window (a view that needs the keyboard, such as a text field, still does).
 pub(crate) fn set_panel_frame(window: &dyn HasWindowHandle, frame: ScreenRect) -> Result<()> {
-    let ns_window = overlay_window(window)?;
-    place_overlay(&ns_window, frame)?;
+    let ns_window = place_overlay(
+        &*gpui_view(window)?,
+        frame,
+        NSViewLayerContentsPlacement::Bottom,
+    )?;
     let set_only_if_needed = sel!(setBecomesKeyOnlyIfNeeded:);
     if ns_window.respondsToSelector(set_only_if_needed) {
         // SAFETY: the window answers `setBecomesKeyOnlyIfNeeded:`, `NSPanel`'s setter that takes
@@ -281,6 +304,51 @@ impl Drop for MacPointerWatch {
     }
 }
 
+const LEFT_BUTTON: usize = 1;
+const RIGHT_BUTTON: usize = 2;
+
+/// A mouse event as the pointer watch sorts it; a button is its bit in `pressedMouseButtons`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MouseKind {
+    Down(usize),
+    Up(usize),
+    /// A move with the button held: proof it is down, whatever `pressedMouseButtons` reads.
+    Dragged(usize),
+    Moved,
+}
+
+/// The events to report for a `kind` event at `(x, y)`, with the buttons the watch saw go down
+/// and not up (`held`) and the buttons down now (`pressed`, `pressedMouseButtons`' mask), and the
+/// buttons held after. One `Down` starts the hold and one `Up` ends it: a second button neither
+/// starts nor ends it. `pressed` only tells whether another held button is still down, since it
+/// can lag the events (a quick click, a trackpad drag, injected events). A release a nested
+/// tracking loop kept from the monitors (the tray icon, a menu, a window dragged by its title
+/// bar) comes with the next plain move, or press begun, with no other button down.
+fn mouse_reports(
+    kind: MouseKind,
+    held: usize,
+    pressed: usize,
+    (x, y): (f64, f64),
+) -> (Vec<PointerEvent>, usize) {
+    let (up, down, moved) = (
+        PointerEvent::Up(x, y),
+        PointerEvent::down(x, y),
+        PointerEvent::Moved(x, y),
+    );
+    match kind {
+        MouseKind::Down(button) if held & !button & pressed != 0 => (vec![moved], held | button),
+        MouseKind::Down(button) if held != 0 => (vec![up, down], button),
+        MouseKind::Down(button) => (vec![down], button),
+        MouseKind::Up(button) if held & !button & pressed != 0 => (vec![moved], held & !button),
+        MouseKind::Up(_) => (vec![up], 0),
+        MouseKind::Dragged(_) if held != 0 => (vec![moved], held),
+        // The press went unseen (the watch began mid-drag); the drag is a hold all the same.
+        MouseKind::Dragged(button) => (vec![down], button),
+        MouseKind::Moved if held != 0 && pressed == 0 => (vec![up, moved], 0),
+        MouseKind::Moved => (vec![moved], held),
+    }
+}
+
 /// Reports pointer moves and button presses anywhere on screen (other apps' windows through a
 /// global monitor, ours through a local one), on the main thread. Mouse monitors need no
 /// permission. Dropping the result stops them.
@@ -291,23 +359,29 @@ pub(crate) fn watch_pointer(on_event: Box<dyn Fn(PointerEvent)>) -> Result<Box<d
         | NSEventMask::LeftMouseDown
         | NSEventMask::LeftMouseUp
         | NSEventMask::RightMouseDown
-        | NSEventMask::RightMouseUp;
+        | NSEventMask::RightMouseUp
+        | NSEventMask::RightMouseDragged;
     let on_event = std::rc::Rc::new(on_event);
+    let held = std::rc::Rc::new(std::cell::Cell::new(0));
     let report = move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event for the duration of the handler.
-        let kind = unsafe { event.as_ref() }.r#type();
+        let kind = match unsafe { event.as_ref() }.r#type() {
+            NSEventType::LeftMouseDown => MouseKind::Down(LEFT_BUTTON),
+            NSEventType::RightMouseDown => MouseKind::Down(RIGHT_BUTTON),
+            NSEventType::LeftMouseUp => MouseKind::Up(LEFT_BUTTON),
+            NSEventType::RightMouseUp => MouseKind::Up(RIGHT_BUTTON),
+            NSEventType::LeftMouseDragged => MouseKind::Dragged(LEFT_BUTTON),
+            NSEventType::RightMouseDragged => MouseKind::Dragged(RIGHT_BUTTON),
+            _ => MouseKind::Moved,
+        };
         let location = NSEvent::mouseLocation();
-        let top = primary_height(mtm) - location.y;
-        let point = (location.x, top);
-        on_event(match kind {
-            NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
-                PointerEvent::Down(point.0, point.1)
-            }
-            NSEventType::LeftMouseUp | NSEventType::RightMouseUp => {
-                PointerEvent::Up(point.0, point.1)
-            }
-            _ => PointerEvent::Moved(point.0, point.1),
-        });
+        let point = (location.x, primary_height(mtm) - location.y);
+        let (events, still_held) =
+            mouse_reports(kind, held.get(), NSEvent::pressedMouseButtons(), point);
+        held.set(still_held);
+        for event in events {
+            on_event(event);
+        }
     };
     let global_report = report.clone();
     let global = RcBlock::new(move |event: NonNull<NSEvent>| global_report(event));
@@ -379,6 +453,173 @@ mod tests {
                 }
             }
         }
+    }
+
+    use super::{LEFT_BUTTON as LEFT, RIGHT_BUTTON as RIGHT};
+    const AT: (f64, f64) = (3.0, 4.0);
+
+    /// Feeds `events` (kind, buttons down when the handler runs) from no press held; returns
+    /// every reported event and the buttons held at the end.
+    fn reports(events: &[(MouseKind, usize)]) -> (Vec<PointerEvent>, usize) {
+        events
+            .iter()
+            .fold((Vec::new(), 0), |(mut all, held), &(kind, pressed)| {
+                let (more, held) = mouse_reports(kind, held, pressed, AT);
+                all.extend(more);
+                (all, held)
+            })
+    }
+
+    /// How many presses and releases `events` hold.
+    fn presses_and_releases(events: &[PointerEvent]) -> (usize, usize) {
+        let count = |wanted: fn(&PointerEvent) -> bool| events.iter().filter(|e| wanted(e)).count();
+        (
+            count(|e| matches!(e, PointerEvent::Down { .. })),
+            count(|e| matches!(e, U(..))),
+        )
+    }
+
+    use MouseKind::{Down, Dragged, Moved, Up};
+    use PointerEvent::{Moved as M, Up as U};
+
+    const DOWN: PointerEvent = PointerEvent::Down { at: AT, from: AT };
+
+    #[test]
+    fn a_click_and_a_drag_report_one_press_and_one_release() {
+        assert_eq!(
+            reports(&[
+                (Moved, 0),
+                (Down(LEFT), LEFT),
+                (Dragged(LEFT), LEFT),
+                (Up(LEFT), 0),
+                (Moved, 0)
+            ]),
+            (
+                vec![M(3.0, 4.0), DOWN, M(3.0, 4.0), U(3.0, 4.0), M(3.0, 4.0)],
+                0
+            )
+        );
+        // A quick click: the buttons are read after the release already happened.
+        assert_eq!(
+            reports(&[(Down(LEFT), 0), (Up(LEFT), 0)]),
+            (vec![DOWN, U(3.0, 4.0)], 0)
+        );
+    }
+
+    #[test]
+    fn a_drag_holds_even_when_the_buttons_read_none() {
+        // A trackpad drag, tap-and-drag or injected events: `pressedMouseButtons` reads 0.
+        let (events, held) = reports(&[
+            (Down(LEFT), 0),
+            (Dragged(LEFT), 0),
+            (Dragged(LEFT), 0),
+            (Up(LEFT), 0),
+        ]);
+        assert_eq!(events, vec![DOWN, M(3.0, 4.0), M(3.0, 4.0), U(3.0, 4.0)]);
+        assert_eq!(held, 0);
+        assert_eq!(
+            mouse_reports(Dragged(LEFT), LEFT, 0, AT),
+            (vec![M(3.0, 4.0)], LEFT),
+            "no release in the middle of the drag"
+        );
+        assert_eq!(
+            mouse_reports(Dragged(RIGHT), RIGHT, 0, AT),
+            (vec![M(3.0, 4.0)], RIGHT)
+        );
+    }
+
+    #[test]
+    fn a_drag_whose_press_went_unseen_starts_the_hold() {
+        assert_eq!(
+            reports(&[(Dragged(LEFT), LEFT), (Dragged(LEFT), LEFT)]),
+            (vec![DOWN, M(3.0, 4.0)], LEFT)
+        );
+        assert_eq!(
+            reports(&[(Dragged(LEFT), 0), (Dragged(LEFT), 0), (Up(LEFT), 0)]),
+            (vec![DOWN, M(3.0, 4.0), U(3.0, 4.0)], 0)
+        );
+    }
+
+    #[test]
+    fn a_release_kept_from_the_watch_comes_with_the_next_move_without_a_button() {
+        // The tray icon's tracking loop read the release: no `Up` event ever arrives.
+        let (events, held) = reports(&[(Down(LEFT), LEFT)]);
+        assert_eq!((events, held), (vec![DOWN], LEFT));
+        assert_eq!(
+            mouse_reports(Moved, LEFT, 0, AT),
+            (vec![U(3.0, 4.0), M(3.0, 4.0)], 0)
+        );
+        assert_eq!(
+            mouse_reports(Moved, LEFT, LEFT, AT),
+            (vec![M(3.0, 4.0)], LEFT),
+            "a plain move while the buttons still read down makes nothing up"
+        );
+        assert_eq!(mouse_reports(Moved, 0, 0, AT), (vec![M(3.0, 4.0)], 0));
+        // The next press with no move between: the lost release first, then the press.
+        assert_eq!(
+            mouse_reports(Down(LEFT), LEFT, LEFT, AT),
+            (vec![U(3.0, 4.0), DOWN], LEFT)
+        );
+        assert_eq!(
+            mouse_reports(Down(LEFT), LEFT, 0, AT),
+            (vec![U(3.0, 4.0), DOWN], LEFT),
+            "a quick click read after its release"
+        );
+        assert_eq!(
+            mouse_reports(Down(RIGHT), LEFT, RIGHT, AT),
+            (vec![U(3.0, 4.0), DOWN], RIGHT),
+            "the left button is no longer down"
+        );
+    }
+
+    #[test]
+    fn a_second_button_neither_starts_nor_ends_the_hold() {
+        assert_eq!(
+            reports(&[
+                (Down(LEFT), LEFT),
+                (Down(RIGHT), LEFT | RIGHT),
+                (Up(LEFT), RIGHT),
+                (Dragged(RIGHT), RIGHT),
+                (Up(RIGHT), 0),
+            ]),
+            (
+                vec![DOWN, M(3.0, 4.0), M(3.0, 4.0), M(3.0, 4.0), U(3.0, 4.0)],
+                0
+            )
+        );
+        // The right one released first: the hold ends with the left one.
+        let (events, held) = reports(&[
+            (Down(LEFT), LEFT),
+            (Down(RIGHT), LEFT | RIGHT),
+            (Up(RIGHT), LEFT),
+        ]);
+        assert_eq!(events.last(), Some(&M(3.0, 4.0)));
+        assert_eq!(held, LEFT);
+        assert_eq!(mouse_reports(Up(LEFT), held, 0, AT), (vec![U(3.0, 4.0)], 0));
+    }
+
+    #[test]
+    fn a_mask_that_lags_the_events_still_gives_one_press_and_one_release() {
+        for (down_reads, up_reads) in [(0, 0), (0, LEFT), (LEFT, LEFT), (LEFT, RIGHT), (0, RIGHT)] {
+            let (events, held) = reports(&[
+                (Down(LEFT), down_reads),
+                (Dragged(LEFT), 0),
+                (Up(LEFT), up_reads),
+            ]);
+            assert_eq!(
+                (presses_and_releases(&events), held),
+                ((1, 1), 0),
+                "down reads {down_reads}, up reads {up_reads}: {events:?}"
+            );
+            assert_eq!(events.last(), Some(&U(3.0, 4.0)));
+        }
+    }
+
+    #[test]
+    fn a_release_without_a_reported_press_is_still_a_release() {
+        assert_eq!(reports(&[(Up(LEFT), 0)]), (vec![U(3.0, 4.0)], 0));
+        assert_eq!(reports(&[(Up(LEFT), RIGHT)]), (vec![U(3.0, 4.0)], 0));
+        assert_eq!(reports(&[(Moved, 0)]), (vec![M(3.0, 4.0)], 0));
     }
 
     #[test]

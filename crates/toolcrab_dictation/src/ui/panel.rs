@@ -2986,8 +2986,9 @@ impl Render for PanelView {
         let phase = model.phase;
         let hint = language_hint(cx);
         // Fixed heights from the bottom: in a window shorter than `panel_size` the suggestion
-        // and the draft give way at the top, never the control row. Over the box, the window's
-        // clear room for the open menu (`Above::menu`).
+        // and the draft give way at the top, never the control row, and a frame macOS still
+        // shows from before a resize, held to the bottom edge, has the row in place. Over the
+        // box, the window's clear room for the open menu (`Above::menu`).
         let (_, height) = panel_size(Above {
             menu: false,
             hint: hint.is_some(),
@@ -3699,6 +3700,52 @@ mod tests {
                 "never sideways"
             );
         }
+    }
+
+    /// On macOS a frame drawn for the old size is held to the bottom edge, centred, until the new
+    /// one is drawn (`set_panel_frame`): at the bottom centre that is where the row stays.
+    #[test]
+    fn at_the_bottom_centre_every_resize_keeps_the_bottom_edge_and_the_centre() {
+        let visible = rect(0.0, 25.0, 1280.0, 775.0);
+        let at = Anchor::BottomCentre(visible);
+        let mut shapes: Vec<Shape> = Above::EVERY
+            .into_iter()
+            .flat_map(|above| {
+                [
+                    above,
+                    Above {
+                        menu: true,
+                        ..above
+                    },
+                ]
+            })
+            .map(Shape::from)
+            .collect();
+        for tall in [false, true] {
+            for lines in 0..=2 {
+                for width in [REVIEW_WIDTH as u32, REVIEW_WIDTH as u32 + 137] {
+                    shapes.push(Shape::Review { tall, lines, width });
+                }
+            }
+        }
+        let centre = |frame: ScreenRect| frame.x + frame.width / 2.0;
+        let bottom = |frame: ScreenRect| frame.y + frame.height;
+        let first = frame(at, shapes[0]);
+        for shape in &shapes {
+            let next = frame(at, *shape);
+            assert_eq!(bottom(next), bottom(first), "{shape:?}");
+            assert_eq!(centre(next), centre(first), "{shape:?}");
+            assert_eq!(
+                (next.width, next.height),
+                shape_size(*shape),
+                "whole: {shape:?}"
+            );
+        }
+        let heights: std::collections::BTreeSet<u64> = shapes
+            .iter()
+            .map(|shape| shape_size(*shape).1 as u64)
+            .collect();
+        assert!(heights.len() > 4, "the shapes do change the height");
     }
 
     #[test]

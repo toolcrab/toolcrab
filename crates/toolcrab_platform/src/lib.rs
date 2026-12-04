@@ -1237,8 +1237,24 @@ pub fn reduce_motion() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEvent {
     Moved(f64, f64),
-    Down(f64, f64),
+    /// A button went down at `at`. `from` is where the pointer was before it: a polled watch
+    /// (Windows) knows that only from its previous poll, after which the pointer may have moved
+    /// on; elsewhere it is `at`.
+    Down {
+        at: (f64, f64),
+        from: (f64, f64),
+    },
     Up(f64, f64),
+}
+
+impl PointerEvent {
+    /// A press seen where it happened, with no earlier position to tell.
+    pub fn down(x: f64, y: f64) -> Self {
+        Self::Down {
+            at: (x, y),
+            from: (x, y),
+        }
+    }
 }
 
 /// Whether `key` is held right now, system-wide, in any app, without a permission.
@@ -1279,6 +1295,8 @@ pub trait ScreenWatch {
 
 /// Calls `on_event` for pointer moves and presses anywhere on screen, in any app, without a
 /// permission: on the main thread (macOS) or on a polling thread (Windows). Main thread only.
+/// One `Down` when the first button goes down and one `Up` once none is held, also when the
+/// system kept the release from the watch (it then comes with the next move).
 pub fn watch_pointer(on_event: Box<dyn Fn(PointerEvent) + Send>) -> Result<Box<dyn PointerWatch>> {
     #[cfg(target_os = "macos")]
     return macos::watch_pointer(on_event);
@@ -1650,7 +1668,8 @@ pub fn watch_screens(on_change: Box<dyn Fn() + Send>) -> Result<Box<dyn ScreenWa
 
 /// Places an overlay window at `frame` (top-left coordinates) above the status bar and the
 /// desktop's panels, on every Space, without a shadow. On macOS the frame is applied on the next
-/// run-loop turn, and a window opened hidden is shown then. Main thread only.
+/// run-loop turn, and a window opened hidden is shown then; until GPUI draws the new size, the
+/// last frame stays unscaled at the window's top edge. Main thread only.
 pub fn set_overlay_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,
@@ -1675,8 +1694,9 @@ pub fn set_overlay_frame(
 /// and on every Space, which never activates the app and never becomes the key window by a
 /// click, so the keyboard stays with the app that had it. Unlike `set_overlay_frame` it does
 /// not make the window the island overlay. Available where `overlay_windows` is usable. On macOS
-/// the frame is applied on the next run-loop turn, and a window opened hidden is shown then.
-/// Main thread only.
+/// the frame is applied on the next run-loop turn, and a window opened hidden is shown then;
+/// until GPUI draws the new size, the last frame stays unscaled at the window's bottom edge, so
+/// content laid out from the bottom keeps its place. Main thread only.
 pub fn set_panel_frame(
     window: &dyn raw_window_handle::HasWindowHandle,
     frame: ScreenRect,

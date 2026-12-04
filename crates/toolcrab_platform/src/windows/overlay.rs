@@ -45,7 +45,7 @@ use super::monitors::{monitor, monitors, primary_dpi};
 use super::overlay_model::{
     Below, SLOW_POLL, Sample, ShellState, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, click_through,
     cover_command, covers_island, events_for_watcher, excludes_from_capture, frame_pixels,
-    next_foreground, overlay_style, panel_style, pointer_events, poll_interval,
+    kept_through_cover, next_foreground, overlay_style, panel_style, pointer_events, poll_interval,
 };
 use super::screens::scale;
 use crate::{ModifierKey, PointerEvent, PointerWatch, ScreenRect, ScreenWatch};
@@ -611,7 +611,7 @@ fn start_pointer_poller(epoch: u64) -> Result<Poller> {
         };
         let clicked = clicked_since_last();
         if COVERED.load(Ordering::SeqCst) {
-            last = None;
+            last = kept_through_cover(last);
             return poll_interval(Duration::MAX, false);
         }
         let Some(now) = sample() else {
