@@ -361,6 +361,7 @@ fn run_command(name: &'static str, cx: &mut App) {
 /// changes off a redraw (a grant at the portal), so the item and the settings row follow.
 pub fn watch_permission(cx: &mut App) {
     use futures::StreamExt;
+    toolcrab_ui::paste::report_closed_windows(cx);
     let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
     toolcrab_platform::prepare_paste(
         crate::APP_ID,

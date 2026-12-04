@@ -1468,7 +1468,10 @@ fn open_window(
     };
     let window = cx.open_window(options, |window, cx| {
         // The root paints the theme background over the whole window; the corners stay clear.
-        cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
+        cx.new(|cx| {
+            toolcrab_ui::paste::report_focus(window, cx);
+            Root::new(view, window, cx).bg(gpui::transparent_black())
+        })
     })?;
     if let Err(error) = put(window, frame, cx) {
         let _ = window.update(cx, |_, window, _| window.remove_window());

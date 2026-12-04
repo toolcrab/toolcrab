@@ -4,8 +4,26 @@
 
 use std::time::Duration;
 
-use gpui::App;
+use gpui::{App, Context, Window};
 use toolcrab_platform::{Capabilities, Capability, PASTE_DELAY, Pasteboard};
+
+/// Tells the platform whenever `window`, one of this app's that can take the keyboard, gains or
+/// loses the focus (`note_window_focus`). Once per window, as it opens.
+pub fn report_focus<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+    let id = window.window_handle().window_id().as_u64();
+    toolcrab_platform::note_window_focus(id, window.is_window_active());
+    cx.observe_window_activation(window, move |_, window, _| {
+        toolcrab_platform::note_window_focus(id, window.is_window_active());
+    })
+    .detach();
+}
+
+/// Tells the platform that a closed window no longer holds the focus (`report_focus`). Once at
+/// start.
+pub fn report_closed_windows(cx: &App) {
+    cx.on_window_closed(|_, window| toolcrab_platform::note_window_focus(window.as_u64(), false))
+        .detach();
+}
 
 /// Whether a choice is to paste: the caller's setting `wanted` is on and the session offers
 /// sending the paste keys (`synthetic_paste`); else it only copies.

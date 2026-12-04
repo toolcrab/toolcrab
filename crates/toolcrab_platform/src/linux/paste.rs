@@ -156,8 +156,17 @@ fn send(job: Job) -> bool {
     queue(job).is_ok()
 }
 
-/// The process's own windows hold the focus: `_NET_ACTIVE_WINDOW` is a window of this pid.
+/// The process's own windows hold the focus: `_NET_ACTIVE_WINDOW` is a window of this pid; on
+/// native Wayland, where no other client's window can be asked about, one of its windows says
+/// it has the keyboard (`note_window_focus`).
 pub(crate) fn this_app_is_active() -> bool {
+    if super::window_protocol() != super::session::Protocol::X11 {
+        let ours = crate::own_windows::any_focused();
+        if debug() {
+            log::info!("paste focus: a window of ours has the keyboard: {ours}");
+        }
+        return ours;
+    }
     let active = super::x11::active_window_pid();
     let ours = matches!(active, Ok(Some(pid)) if pid == std::process::id());
     if debug() {

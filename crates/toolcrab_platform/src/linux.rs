@@ -152,7 +152,7 @@ pub(crate) fn overlay_support() -> crate::Support {
 
 /// The protocol GPUI's windows use in this process.
 #[cfg(target_os = "linux")]
-fn window_protocol() -> Protocol {
+pub(crate) fn window_protocol() -> Protocol {
     session::current().map_or(Protocol::Unknown, |session| session::backend(&session))
 }
 

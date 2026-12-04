@@ -31,6 +31,7 @@ mod macos;
 pub mod media;
 pub mod os_words;
 mod own_program;
+pub mod own_windows;
 pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
@@ -1076,6 +1077,13 @@ pub fn caret() -> Option<Caret> {
 /// not offered (`caret_position`).
 pub fn caret_needs_accessibility() -> bool {
     cfg!(target_os = "macos")
+}
+
+/// Tells `this_app_is_active` that this app's window `window` (an id unique among its open
+/// windows) gained the focus, or lost it or closed (`active` false). Read only on native
+/// Wayland, which does not tell which app's window is in front. Any thread.
+pub fn note_window_focus(window: u64, active: bool) {
+    own_windows::note(window, active);
 }
 
 /// True when Toolcrab itself is the active app (for example its settings window is in front).

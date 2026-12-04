@@ -287,7 +287,10 @@ fn open(
     let window = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| Popover::new(&ids, &quick_ids, active, (frame, icon), window, cx));
         created = Some(view.clone());
-        cx.new(|cx| Root::new(view, window, cx))
+        cx.new(|cx| {
+            toolcrab_ui::paste::report_focus(window, cx);
+            Root::new(view, window, cx)
+        })
     })?;
     let view = created.ok_or_else(|| anyhow::anyhow!("the popover view was not created"))?;
     let finished = window.update(cx, |_, window, _| {

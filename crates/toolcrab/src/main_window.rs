@@ -269,7 +269,10 @@ fn show(request: Request, cx: &mut App) {
     let opened = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| MainWindow::new(nav, window, cx));
         created = Some(view.downgrade());
-        cx.new(|cx| Root::new(view, window, cx))
+        cx.new(|cx| {
+            toolcrab_ui::paste::report_focus(window, cx);
+            Root::new(view, window, cx)
+        })
     });
     match (opened, created) {
         (Ok(window), Some(view)) => cx.set_global(OpenWindow(window, view)),
