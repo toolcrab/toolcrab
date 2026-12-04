@@ -1,4 +1,4 @@
-use super::layout::origin;
+use super::layout::{origin, press_closes};
 use super::*;
 use toolcrab_clipboard::ui::section_height;
 use toolcrab_ui::QuickShape;
@@ -323,29 +323,51 @@ fn a_press_inside_the_popover_up_to_its_edges_keeps_it_and_one_past_them_closes(
 }
 
 #[test]
-fn a_press_is_judged_where_it_happened_not_where_the_pointer_was_before() {
+fn a_press_closes_only_when_both_where_it_happened_and_where_the_pointer_was_are_outside() {
     use toolcrab_platform::PointerEvent;
     let (popover, icon) = press_frames();
+    let closes = |event| event_closes(event, popover, Some(icon));
+    let down = |at, from| PointerEvent::Down { at, from };
     let inside = (popover.x + 10.0, popover.y + 10.0);
+    let edge = (popover.x, popover.y + popover.height);
+    let on_icon = (icon.x + 5.0, icon.y + 5.0);
     let beside = (popover.x - 50.0, popover.y + 10.0);
-    // Windows' poller: a quick move into the popover, then a click there within one poll.
-    let press = PointerEvent::Down {
-        at: inside,
-        from: beside,
-    };
-    assert_eq!(press_point(press), Some(inside));
-    assert!(!press_closes(inside.0, inside.1, popover, Some(icon)));
-    let out = PointerEvent::Down {
-        at: beside,
-        from: inside,
-    };
-    assert_eq!(press_point(out), Some(beside));
-    assert!(press_closes(beside.0, beside.1, popover, Some(icon)));
+    let below = (popover.x + 10.0, popover.y + popover.height + 0.5);
+    assert!(
+        !closes(down(inside, beside)),
+        "a quick move in, then a click within one poll"
+    );
+    assert!(
+        !closes(down(below, inside)),
+        "a slider knob dragged out past the edge before the next poll"
+    );
+    assert!(
+        !closes(down(beside, edge)),
+        "dragged out from the very edge"
+    );
+    assert!(!closes(down(beside, on_icon)), "from the icon");
+    assert!(!closes(down(inside, inside)), "both inside");
+    assert!(
+        closes(down(beside, below)),
+        "both outside: a real outside click"
+    );
+    assert!(
+        !closes(PointerEvent::down(inside.0, inside.1)),
+        "macOS: inside"
+    );
+    assert!(
+        !closes(PointerEvent::down(edge.0, edge.1)),
+        "macOS: on the edge"
+    );
+    assert!(
+        closes(PointerEvent::down(beside.0, beside.1)),
+        "macOS: outside"
+    );
     for other in [
         PointerEvent::Moved(beside.0, beside.1),
         PointerEvent::Up(beside.0, beside.1),
     ] {
-        assert_eq!(press_point(other), None, "{other:?}");
+        assert!(!closes(other), "{other:?}");
     }
 }
 

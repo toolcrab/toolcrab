@@ -210,12 +210,20 @@ impl FocusLoss {
     }
 }
 
-/// Where `event` pressed a button, if it is a press: where it happened, since that is what lands
-/// in the popover or off it.
-pub(super) fn press_point(event: PointerEvent) -> Option<(f64, f64)> {
+/// Whether `event` is a press that closes the popover: both where it happened and where the
+/// pointer was before it are off the popover and the icon (`press_closes`). A polled watch sees a
+/// press late, so either point alone may be past an edge the press never crossed: a quick move in
+/// then a click, or a slider knob dragged out.
+pub(super) fn event_closes(
+    event: PointerEvent,
+    popover: ScreenRect,
+    icon: Option<ScreenRect>,
+) -> bool {
     match event {
-        PointerEvent::Down { at, .. } => Some(at),
-        PointerEvent::Moved(..) | PointerEvent::Up(..) => None,
+        PointerEvent::Down { at, from } => {
+            press_closes(at.0, at.1, popover, icon) && press_closes(from.0, from.1, popover, icon)
+        }
+        PointerEvent::Moved(..) | PointerEvent::Up(..) => false,
     }
 }
 

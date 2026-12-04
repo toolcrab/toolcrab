@@ -47,8 +47,7 @@ mod tests;
 
 pub(crate) use layout::cycle;
 use layout::{
-    FocusLoss, Request, pick_section, place, press_closes, press_point, request,
-    sections_popover_height,
+    FocusLoss, Request, event_closes, pick_section, place, request, sections_popover_height,
 };
 #[cfg(test)]
 use layout::{body_height, popover_height};
@@ -379,14 +378,14 @@ impl Popover {
             .detach();
         });
         // … and so does any press outside it: a click in the menu bar takes no key status.
-        let (sender, mut presses) = mpsc::unbounded::<(f64, f64)>();
+        let (sender, mut presses) = mpsc::unbounded::<()>();
         let watch = toolcrab_platform::capabilities()
             .global_pointer
             .usable()
             .then(|| {
                 toolcrab_platform::watch_pointer(Box::new(move |event| {
-                    if let Some(at) = press_point(event) {
-                        let _ = sender.unbounded_send(at);
+                    if event_closes(event, frames.0, frames.1) {
+                        let _ = sender.unbounded_send(());
                     }
                 }))
                 .map_err(|error| log::warn!("the popover cannot watch clicks: {error:#}"))
@@ -395,11 +394,8 @@ impl Popover {
             .flatten();
         let handle = window.window_handle();
         let close_on_press = cx.spawn(async move |_, cx| {
-            while let Some((x, y)) = presses.next().await {
-                if press_closes(x, y, frames.0, frames.1) {
-                    let _ = handle.update(cx, |_, window, _| window.remove_window());
-                    return;
-                }
+            if presses.next().await.is_some() {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         });
         let sections = build_sections(
