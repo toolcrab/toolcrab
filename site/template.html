@@ -90,7 +90,7 @@ svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-widt
 .hero canvas.on{opacity:1}
 .hero::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 70%,transparent),color-mix(in srgb,var(--bg) 30%,transparent) 60%,transparent)}
 @media (min-width:1000px){.hero::before{background:linear-gradient(90deg,color-mix(in srgb,var(--bg) 78%,transparent) 0,color-mix(in srgb,var(--bg) 45%,transparent) 42%,transparent 64%)}}
-.hero-g{display:grid;gap:48px;align-items:center}
+.hero-g{display:grid;grid-template-columns:minmax(0,1fr);gap:48px;align-items:center}
 @media (min-width:1000px){.hero-g{grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:56px}}
 .hero h1{font-size:clamp(2.4rem,1.2rem + 4.6vw,5.1rem);letter-spacing:-.034em;line-height:.98;max-width:14ch;text-wrap:balance}
 .hero h1 span{display:block}
@@ -119,6 +119,7 @@ svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-widt
 
 .isl{position:absolute;left:50%;top:0;width:380px;height:232px;margin-left:-190px;background:#0a0a0c;color:#eceef2;font-size:13px;line-height:1;clip-path:inset(0 0 0 0 round 0 0 26px 26px);transform-origin:50% 0}
 @media (max-width:520px){.isl{scale:.84}}
+@media (max-width:360px){.isl{scale:.74}}
 .isl .ear{position:absolute;top:0;height:30px;display:flex;align-items:center;gap:7px;opacity:0;white-space:nowrap}
 .isl .ear.l{left:34px}.isl .ear.r{right:34px}
 .isl .gl{width:14px;height:14px;border-radius:3px;background:#e8784a}
@@ -149,7 +150,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .note{margin-top:14px;font-size:.92rem;color:var(--muted)}
 
 .dict{background:var(--surface)}
-.d-g{display:grid;gap:clamp(40px,5vw,72px);margin-top:clamp(44px,6vw,80px)}
+.d-g{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(40px,5vw,72px);margin-top:clamp(44px,6vw,80px)}
 @media (min-width:980px){.d-g{grid-template-columns:minmax(0,7fr) minmax(0,5fr);align-items:start}}
 .demo-alt{margin-top:14px;font-size:.88rem;color:var(--muted);max-width:60ch}
 .points{display:grid;gap:28px}
@@ -166,8 +167,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .dd-bar{position:relative;display:flex;align-items:center;gap:10px;padding:4px 4px 16px;border-bottom:1px solid var(--ui-line)}
 .rec,.dd .pb,.mb{display:grid;place-items:center}
 .rec>*,.pb>*,.mb>*{grid-area:1/1}
-.dd .mt{width:76px;height:22px}
-@media (max-width:480px){.dd-bar{gap:8px}.dd .mt{width:44px}.cn{display:none}}
+.dd .mt{flex:0 1 76px;min-width:36px;height:22px}
 .rec{color:#e5484d;opacity:.35}
 .wn{color:#c98a0b}
 .dd .pz,.pb .pl{opacity:0}
@@ -183,10 +183,13 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .dd-txt{display:grid;min-height:5.6em;margin:0 4px;font-size:clamp(1.2rem,1rem + .9vw,1.6rem);line-height:1.38;letter-spacing:-.012em}
 .dd-txt .l1,.dd-txt .l2{opacity:0;color:var(--ui-muted)}
 .dd-txt .l3{font-weight:600}
-.dd-txt span{display:inline-block}
+.dd-txt span{display:inline-block;max-width:100%}
 .dd-txt mark{display:inline-block;background:var(--mark);color:var(--ui-text);border-radius:7px;padding:0 .3em;font-family:var(--mono);font-size:.74em;box-shadow:inset 0 0 0 1.5px var(--accent)}
 .dd-act{position:relative;display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;padding:16px 4px 2px;border-top:1px solid var(--ui-line)}
-.dd-act .pa{margin-left:auto;background:var(--btn);color:var(--btn-text)}
+.dd-o{display:flex;gap:8px;margin-left:auto}
+.dd-act .pa{background:var(--btn);color:var(--btn-text)}
+@media (max-width:480px){.dd-bar{gap:8px}.dd .mt{gap:1px}.kb.stop{padding:0 10px}.kb.cn{padding:0 4px}}
+@media (max-width:420px){.kb.cn{display:none}}
 
 .flow{margin-top:clamp(40px,5vw,64px);display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-weight:550}
 .flow>p{color:var(--accent);font-size:.85rem;font-weight:650;margin-right:6px}
@@ -199,7 +202,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 
 .ink{--bg:#121824;--surface:#192030;--sunk:#0c111b;--text:#eef1f6;--muted:#a6afbe;--line:#2a3346;--accent:#f08a5d;--code-edge:#2a3346;background:var(--bg);color:var(--text)}
 @media (prefers-color-scheme:dark){.ink{--bg:#0b1019;--sunk:#070b12}}
-.split{display:grid;gap:clamp(36px,5vw,72px);margin-top:clamp(44px,6vw,72px);grid-template-areas:"ag" "ask" "code"}
+.split{display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(36px,5vw,72px);margin-top:clamp(44px,6vw,72px);grid-template-areas:"ag" "ask" "code"}
 .split>.ask{grid-area:ask}
 @media (min-width:980px){.split{grid-template-columns:minmax(0,5fr) minmax(0,6fr);grid-template-areas:"ask ag" "ask code";grid-template-rows:auto 1fr;row-gap:32px}}
 .asks li{padding:16px 0;border-top:1px solid var(--line)}
@@ -284,6 +287,7 @@ h3{font-size:1.16rem;letter-spacing:-.015em;margin-bottom:12px}
 .mx>p{font-weight:650;margin:0 0 6px;color:var(--ui-text);font-size:.9rem}
 .mr{display:grid;grid-template-columns:24px minmax(0,6.5em) 14px minmax(40px,1fr) 3.4em 30px;align-items:center;gap:10px;height:54px;border-top:1px solid var(--ui-line)}
 .mr .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:420px){.mr{gap:8px}}
 .mr .ic{width:24px;height:24px;border-radius:7px}
 .mb{width:30px;height:30px;border-radius:8px;background:var(--ui-2)}
 .mb .x{width:20px;height:2px;border-radius:1px;background:#e5484d;transform:rotate(-45deg) scaleX(0)}
@@ -489,7 +493,7 @@ footer .support .note{margin-top:10px}
             <p class="l2">{{dict.raw1}}<br>{{@w.raw2}}</p>
             <p class="l3">{{dict.clean_html}}</p>
           </div>
-          <div class="dd-act"><span class="kb cu">{{act.clean_up}}</span><span class="kb">{{act.as_prompt}}</span><span class="kb">{{act.summarize}}</span><span class="kb">{{act.translate}}</span><span class="kb pa">{{ui.paste}}</span><span class="kb">{{ui.copy}}</span></div>
+          <div class="dd-act"><span class="kb cu">{{act.clean_up}}</span><span class="kb">{{act.as_prompt}}</span><span class="kb">{{act.summarize}}</span><span class="kb">{{act.translate}}</span><span class="dd-o"><span class="kb pa">{{ui.paste}}</span><span class="kb">{{ui.copy}}</span></span></div>
         </div>
         <figcaption class="demo-alt">{{dict.demo_alt}} {{dict.example_note}}</figcaption>
       </figure>
