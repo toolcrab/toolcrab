@@ -196,7 +196,15 @@ pub fn run(args: &[String]) -> i32 {
     };
     let settings = config().unwrap_or_default();
     let specs = tool_specs(&settings);
-    let mut session = Session::new(&specs, mode, instructions(&modules(&settings), mode));
+    let mut session = Session::new(
+        &specs,
+        mode,
+        instructions(
+            &modules(&settings),
+            &toolcrab_platform::capabilities(),
+            mode,
+        ),
+    );
     match serve(
         io::stdin().lock(),
         io::stdout().lock(),
@@ -306,15 +314,33 @@ fn module_phrase(id: &str) -> Option<&'static str> {
     })
 }
 
+/// A privacy setting agents cannot switch on by default, so the text sends the user to it.
+const COPY_ON_SELECT: &str = " Clipboard history can also copy on select; only the user turns \
+                              that on, in Settings → Clipboard.";
+
 /// The `instructions` of `initialize` and `server/discover`: a short map of the app for an agent (under 1500
 /// characters), for the tools of `mode`. The first 512 characters stand alone: what the app
 /// does with the modules that are on (`modules`: id, name and on / off) and how to start.
-pub fn instructions(modules: &[(&str, &str, bool)], mode: Mode) -> String {
+/// `capabilities` are this session's: a feature this OS lacks is not named.
+pub fn instructions(
+    modules: &[(&str, &str, bool)],
+    capabilities: &Capabilities,
+    mode: Mode,
+) -> String {
     let phrases: Vec<&str> = modules
         .iter()
         .filter(|(_, _, on)| *on)
         .filter_map(|(id, _, _)| module_phrase(id))
         .collect();
+    let clipboard_on = modules.iter().any(|(id, _, on)| *id == "clipboard" && *on);
+    // Not in "It covers": the first 512 characters have no room left.
+    let copy_on_select = if clipboard_on
+        && capabilities.offers(Some(toolcrab_platform::Capability::SelectionCopy))
+    {
+        COPY_ON_SELECT
+    } else {
+        ""
+    };
     let on: Vec<&str> = modules
         .iter()
         .filter(|(_, _, on)| *on)
@@ -347,9 +373,9 @@ pub fn instructions(modules: &[(&str, &str, bool)], mode: Mode) -> String {
     format!(
         "Toolcrab is a desktop app on the user's own computer; these tools act in the running \
          app. It covers {can}. {start} Modules on: {on}. The user turns modules on and off in \
-         Settings → Modules. {discover} By default agents cannot change privacy settings, read \
-         likely passwords in full or stop processes; only the user can allow these, in \
-         Toolcrab's Settings. The user can see what you change and each password you read in \
+         Settings → Modules.{copy_on_select} {discover} By default agents cannot change privacy \
+         settings, read likely passwords in full or stop processes; only the user can allow \
+         these, in Toolcrab's Settings. The user can see what you change and each password you read in \
          full. Never ask the user for a password. If a tool says Toolcrab is not running, ask \
          the user to start it."
     )
@@ -2687,7 +2713,7 @@ mod tests {
             all.iter().all(|(_, _, on)| *on),
             "every feature is on by default"
         );
-        let text = instructions(&all, Mode::Full);
+        let text = instructions(&all, &Capabilities::ALL, Mode::Full);
         assert_eq!(modules_on(&text), names);
         assert!(
             text.chars().count() < 1500,
@@ -2699,7 +2725,7 @@ mod tests {
         settings.features.insert("clipboard".into(), false);
         settings.features.insert("homebrew".into(), false);
         let some = modules(&settings);
-        let shown = modules_on(&instructions(&some, Mode::Full));
+        let shown = modules_on(&instructions(&some, &Capabilities::ALL, Mode::Full));
         for (_, name, on) in &some {
             assert_eq!(shown.contains(&name.to_string()), *on, "{name}");
         }
@@ -2708,7 +2734,10 @@ mod tests {
             .iter()
             .map(|(id, name, _)| (*id, *name, false))
             .collect();
-        assert_eq!(modules_on(&instructions(&none, Mode::Full)), ["none"]);
+        assert_eq!(
+            modules_on(&instructions(&none, &Capabilities::ALL, Mode::Full)),
+            ["none"]
+        );
         for needed in [
             "settings_list",
             "toolcrab_capabilities",
@@ -2722,7 +2751,7 @@ mod tests {
             assert!(text.contains(needed), "{needed}");
         }
 
-        let compact = instructions(&all, Mode::Compact);
+        let compact = instructions(&all, &Capabilities::ALL, Mode::Compact);
         assert!(compact.chars().count() < 1500);
         let head: String = compact.chars().take(512).collect();
         for needed in [
@@ -3519,7 +3548,7 @@ mod tests {
     #[test]
     fn the_instructions_name_the_tools_of_the_mode() {
         let all = modules(&Settings::default());
-        let full = instructions(&all, Mode::Full);
+        let full = instructions(&all, &Capabilities::ALL, Mode::Full);
         assert_eq!(
             full.replace(&modules_on(&full).join(", "), "M"),
             "Toolcrab is a desktop app on the user's own computer; these tools act in the running \
@@ -3528,14 +3557,15 @@ mod tests {
              monitor, processes and ports, outdated Homebrew packages, dictations (agents never \
              start one), timers, media play, pause and next, and its own windows and settings. Each command is a tool: its name with _ \
              for the dot (clipboard.list is clipboard_list). Modules on: M. The user turns \
-             modules on and off in Settings → Modules. Call settings_list to see every option \
+             modules on and off in Settings → Modules. Clipboard history can also copy on \
+             select; only the user turns that on, in Settings → Clipboard. Call settings_list to see every option \
              and its allowed values, or toolcrab_capabilities for everything at once. By default \
              agents cannot change privacy settings, read likely passwords in full or stop \
              processes; only the user can allow these, in Toolcrab's Settings. The user can see \
              what you change and each password you read in full. Never ask the user for a \
              password. If a tool says Toolcrab is not running, ask the user to start it."
         );
-        let text = instructions(&all, Mode::Compact);
+        let text = instructions(&all, &Capabilities::ALL, Mode::Compact);
         assert!(
             text.chars().count() < 1500,
             "{} characters",
@@ -3560,7 +3590,7 @@ mod tests {
             (Mode::Compact, "Start with list_commands"),
             (Mode::Full, "clipboard.list is clipboard_list"),
         ] {
-            let text = instructions(&all, mode);
+            let text = instructions(&all, &Capabilities::ALL, mode);
             let first: String = text.chars().take(512).collect();
             assert!(first.contains(start), "{mode:?}: {first}");
             assert!(first.contains("the user's own computer"), "{first}");
@@ -3584,7 +3614,7 @@ mod tests {
             settings.features.insert(off.into(), false);
         }
         for mode in [Mode::Compact, Mode::Full] {
-            let text = instructions(&modules(&settings), mode);
+            let text = instructions(&modules(&settings), &Capabilities::ALL, mode);
             for (off, name) in [
                 ("audio", "Per-app audio"),
                 ("homebrew", "Homebrew"),
@@ -3596,10 +3626,61 @@ mod tests {
             }
             assert!(text.contains("timers"), "{text}");
         }
-        let none = instructions(&[("timer", "Timer", false)], Mode::Compact);
+        let none = instructions(
+            &[("timer", "Timer", false)],
+            &Capabilities::ALL,
+            Mode::Compact,
+        );
         assert!(
             none.contains("It covers its own windows and settings. "),
             "{none}"
+        );
+    }
+
+    #[test]
+    fn the_instructions_name_copy_on_select_only_where_it_exists_and_the_clipboard_is_on() {
+        use toolcrab_platform::{Capability, Support};
+        let all = modules(&Settings::default());
+        let absent = Capabilities::ALL.with(Capability::SelectionCopy, Support::Absent);
+        let mut settings = Settings::default();
+        settings.features.insert("clipboard".into(), false);
+        let clipboard_off = modules(&settings);
+        for mode in [Mode::Compact, Mode::Full] {
+            let text = instructions(&all, &Capabilities::ALL, mode);
+            assert!(
+                text.contains(
+                    "Settings → Modules. Clipboard history can also copy on select; only the \
+                     user turns that on, in Settings → Clipboard. "
+                ),
+                "{mode:?}: {text}"
+            );
+            assert!(text.chars().count() < 1500, "{}", text.chars().count());
+
+            let without = instructions(&all, &absent, mode);
+            assert!(!without.contains("copy on select"), "{mode:?}: {without}");
+            assert_eq!(text.replace(COPY_ON_SELECT, ""), without);
+            assert_eq!(
+                text.chars().take(512).collect::<String>(),
+                without.chars().take(512).collect::<String>(),
+                "the first 512 characters do not change"
+            );
+
+            let off = instructions(&clipboard_off, &Capabilities::ALL, mode);
+            assert!(!off.contains("copy on select"), "{mode:?}: {off}");
+            assert!(!off.contains("Clipboard history"), "{off}");
+        }
+        let only_clipboard = instructions(
+            &[("clipboard", "Clipboard history", true)],
+            &Capabilities::ALL,
+            Mode::Compact,
+        );
+        assert!(only_clipboard.contains(COPY_ON_SELECT), "{only_clipboard}");
+        let only_timer = instructions(&[("timer", "Timer", true)], &Capabilities::ALL, Mode::Full);
+        assert!(!only_timer.contains("copy on select"), "{only_timer}");
+        let nothing_offered = instructions(&all, &Capabilities::NONE, Mode::Full);
+        assert!(
+            !nothing_offered.contains("copy on select"),
+            "{nothing_offered}"
         );
     }
 

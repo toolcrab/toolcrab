@@ -330,7 +330,8 @@ with the agent's text, this system's details and the last log lines.
   `prompts/list` and `prompts/get` with the protocol version in each request's `_meta`).
 - **Discovery.** `initialize` and `server/discover` return short `instructions`: what Toolcrab
   is, what it can do with the modules that are on and how to start (all in the first 512
-  characters), then the modules that are on and what agents cannot do by default.
+  characters), then the modules that are on, where the user turns on copy on select (only
+  with the Clipboard module on, on a system that has it) and what agents cannot do by default.
   `toolcrab.capabilities` (`toolcrab_capabilities` with `--full`) returns in one answer the
   version, the modules (on / off), every command with its parameters and annotations, and
   every setting with its value and allowed values. It holds no clipboard content.
