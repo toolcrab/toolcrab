@@ -7,9 +7,10 @@ use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
     Pixels, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, px,
+    Styled, Window, div, px,
 };
 use gpui_component::scroll::ScrollableElement;
+use std::mem;
 
 /// Left over at an end, less than this is too little to see: the wheel goes on.
 const EDGE: f32 = 0.5;
@@ -26,6 +27,21 @@ pub fn takes_wheel(offset: f32, max_offset: f32, delta: f32) -> bool {
         scrolled > EDGE
     } else {
         max_offset - scrolled > EDGE
+    }
+}
+
+/// Moves the area's size and its place among its siblings out of `style`, for the frame around it.
+fn take_box(style: &mut StyleRefinement) -> StyleRefinement {
+    StyleRefinement {
+        size: mem::take(&mut style.size),
+        min_size: mem::take(&mut style.min_size),
+        max_size: mem::take(&mut style.max_size),
+        margin: mem::take(&mut style.margin),
+        flex_grow: style.flex_grow.take(),
+        flex_shrink: style.flex_shrink.take(),
+        flex_basis: style.flex_basis.take(),
+        align_self: style.align_self.take(),
+        ..Default::default()
     }
 }
 
@@ -62,7 +78,8 @@ impl ChainedScroll {
         self
     }
 
-    /// Show a scrollbar, as gpui-component's `overflow_y_scrollbar` does.
+    /// Show a scrollbar, as gpui-component's `overflow_y_scrollbar` does: it stays put while the
+    /// rows scroll under it.
     pub fn scrollbar(mut self) -> Self {
         self.scrollbar = true;
         self
@@ -128,14 +145,25 @@ impl Element for ChainedScroll {
             }),
             (None, None) => ScrollHandle::new(),
         };
-        let content = self
+        let mut content = self
             .content
             .take()
             .expect("an element is laid out once")
             .overflow_y_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&handle);
         let mut child = if self.scrollbar {
-            content.vertical_scrollbar(&handle).into_any_element()
+            // Drawn inside the scrolling div, the bar would scroll with the rows and count as
+            // content, so a short padded list would scroll by its padding.
+            let mut frame = div();
+            *frame.style() = take_box(content.style());
+            frame
+                .relative()
+                .flex()
+                .flex_col()
+                .child(content.flex_grow_1().flex_shrink_1().min_h_0())
+                .vertical_scrollbar(&handle)
+                .into_any_element()
         } else {
             content.into_any_element()
         };
@@ -261,6 +289,9 @@ mod tests {
         page_top: Rc<Cell<f32>>,
         /// The page as gpui-component draws it (scrolling in the capture phase), or a plain div.
         component: bool,
+        /// Rows this tall in a padded inner area of at most 50 px with a scrollbar, in place of
+        /// the plain one.
+        list: Option<f32>,
     }
 
     impl Render for Nested {
@@ -273,14 +304,26 @@ mod tests {
             .flex_none()
             .h(px(80.))
             .w_full();
-            let inner = div()
-                .id("inner")
-                .flex_none()
-                .h(px(50.))
-                .w_full()
-                .overflow_y_chained()
-                .track_scroll(&self.inner)
-                .child(div().flex_none().h(px(150.)).w_full());
+            let inner = match self.list {
+                None => div()
+                    .id("inner")
+                    .flex_none()
+                    .h(px(50.))
+                    .w_full()
+                    .overflow_y_chained()
+                    .track_scroll(&self.inner)
+                    .child(div().flex_none().h(px(150.)).w_full()),
+                Some(rows) => div()
+                    .id("inner")
+                    .flex_none()
+                    .max_h(px(50.))
+                    .w_full()
+                    .py(px(4.))
+                    .overflow_y_chained()
+                    .track_scroll(&self.inner)
+                    .scrollbar()
+                    .child(div().flex_none().h(px(rows)).w_full()),
+            };
             let page = div()
                 .id("outer")
                 .flex()
@@ -328,11 +371,20 @@ mod tests {
         cx: &mut TestAppContext,
         component: bool,
     ) -> (Entity<Nested>, &mut VisualTestContext) {
+        with_list(cx, component, None)
+    }
+
+    fn with_list(
+        cx: &mut TestAppContext,
+        component: bool,
+        list: Option<f32>,
+    ) -> (Entity<Nested>, &mut VisualTestContext) {
         cx.update(gpui_component::init);
         let (view, window) = cx.add_window_view(|_, _| Nested {
             inner: ScrollHandle::new(),
             page_top: Rc::default(),
             component,
+            list,
         });
         draw(window);
         (view, window)
@@ -385,6 +437,68 @@ mod tests {
             wheel(cx, 20.0, 1.0);
             assert!(positions(cx, &view).1 > top, "component {component}");
             assert_eq!(positions(cx, &view).0, 0.0);
+        }
+    }
+
+    #[gpui::test]
+    fn a_short_padded_list_with_a_scrollbar_passes_the_first_wheel_on(cx: &mut TestAppContext) {
+        // 30 px of rows and 8 px of padding fit in 50 px.
+        let (view, cx) = with_list(cx, false, Some(30.0));
+        let max = cx.update(|_, cx| view.read(cx).inner.max_offset().y.as_f32());
+        assert_eq!(max, 0.0);
+        wheel(cx, 90.0, -1.0);
+        assert!(positions(cx, &view).1 < 0.0, "the page stayed put");
+    }
+
+    #[gpui::test]
+    fn a_list_that_just_fits_with_its_padding_does_not_scroll(cx: &mut TestAppContext) {
+        let (view, cx) = with_list(cx, false, Some(42.0));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).inner.max_offset().y.as_f32()),
+            0.0
+        );
+        let (view, cx) = with_list(cx, false, Some(43.0));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).inner.max_offset().y.as_f32()),
+            1.0
+        );
+    }
+
+    #[gpui::test]
+    fn a_long_list_scrolls_to_its_last_row_and_padding(cx: &mut TestAppContext) {
+        let (view, cx) = with_list(cx, false, Some(150.0));
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).inner.max_offset().y.as_f32()),
+            108.0
+        );
+        wheel(cx, 90.0, -1.0);
+        let (inner, top) = positions(cx, &view);
+        assert!(inner < 0.0, "the list kept still: {inner}");
+        assert_eq!(top, 0.0, "the page moved with the list");
+    }
+
+    #[gpui::test]
+    fn the_scrollbar_stays_put_while_the_rows_scroll(cx: &mut TestAppContext) {
+        let (view, cx) = with_list(cx, false, Some(150.0));
+        let before = cx.debug_bounds("scrollbar-overlay").expect("a scrollbar");
+        wheel(cx, 90.0, -1.0);
+        assert!(positions(cx, &view).0 < 0.0);
+        assert_eq!(cx.debug_bounds("scrollbar-overlay"), Some(before));
+    }
+
+    #[gpui::test]
+    fn a_sideways_swipe_does_not_scroll_the_area(cx: &mut TestAppContext) {
+        for list in [None, Some(150.0)] {
+            let (view, cx) = with_list(cx, false, list);
+            let position = point(px(100.), px(90.));
+            cx.simulate_mouse_move(position, None, Modifiers::none());
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(-1., 0.)),
+                ..Default::default()
+            });
+            draw(cx);
+            assert_eq!(positions(cx, &view).0, 0.0, "{list:?}");
         }
     }
 }
