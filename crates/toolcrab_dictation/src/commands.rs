@@ -644,7 +644,7 @@ pub fn specs() -> Vec<CommandSpec> {
         plain(
             DISCARD,
             "Stop the dictation that records and delete it with its audio.",
-            Effect::Changes,
+            Effect::Destructive,
         ),
         plain(
             PAUSE,
@@ -1696,7 +1696,7 @@ mod tests {
             (TOGGLE, Effect::Changes, true, false, false),
             (START, Effect::Changes, true, false, false),
             (STOP, Effect::Changes, false, false, false),
-            (DISCARD, Effect::Changes, false, false, false),
+            (DISCARD, Effect::Destructive, false, false, false),
             (PAUSE, Effect::Idempotent, false, false, false),
             (RESUME, Effect::Idempotent, true, false, false),
             (NOTE_CLOSE, Effect::Idempotent, true, false, false),

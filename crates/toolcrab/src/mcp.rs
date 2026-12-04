@@ -2547,7 +2547,7 @@ mod tests {
             ("homebrew_outdated", ReadOnly),
             ("homebrew_refresh", ReadOnly),
             ("dictation_stop", Changes),
-            ("dictation_discard", Changes),
+            ("dictation_discard", Destructive),
             ("dictation_pause", Idempotent),
             ("dictation_status", ReadOnly),
             ("dictation_list", ReadOnly),
@@ -3269,6 +3269,18 @@ mod tests {
             (
                 "processes_stop",
                 "processes.stop",
+                "destructive",
+                RUN_ACTION,
+            ),
+            (
+                "dictation.discard",
+                "dictation.discard",
+                "destructive",
+                RUN_ACTION,
+            ),
+            (
+                "dictation_discard",
+                "dictation.discard",
                 "destructive",
                 RUN_ACTION,
             ),
