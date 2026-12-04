@@ -147,12 +147,45 @@ begin
   end;
 end;
 
+{ Ends every toolcrab.exe that runs from this install (the app, and the `toolcrab.exe mcp`
+  servers agents start) and its toolcrab-cli.exe: a running one keeps its file and the folder,
+  and the app writes its login entry back. Toolcrab has no quit command to ask first. Matching
+  the path spares a Toolcrab of another folder or user; the taskkill fallback, for when
+  PowerShell fails or one is left, ends every toolcrab.exe of this user. }
+procedure StopToolcrab;
+var
+  App, Cli, Script: String;
+  ResultCode: Integer;
+begin
+  App := ExpandConstant('{app}\toolcrab.exe');
+  Cli := ExpandConstant('{app}\bin\toolcrab-cli.exe');
+  StringChangeEx(App, '''', '''''', True);
+  StringChangeEx(Cli, '''', '''''', True);
+  Script := '$paths = ''' + App + ''', ''' + Cli + '''; '
+    + 'function Ours { Get-CimInstance Win32_Process | Where-Object { $paths -contains $_.ExecutablePath } }; '
+    + '$ids = @(Ours | ForEach-Object { $_.ProcessId }); '
+    + 'if ($ids) { Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue; '
+    + 'Wait-Process -Id $ids -Timeout 10 -ErrorAction SilentlyContinue }; '
+    + 'exit [int](@(Ours).Count -gt 0)';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "' + Script + '"', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM toolcrab.exe /IM toolcrab-cli.exe', '',
+      SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(1000);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Path: String;
   Wrapped: String;
   At: Integer;
 begin
+  { usUninstall comes after the confirmation and before any file is removed. }
+  if CurUninstallStep = usUninstall then
+    StopToolcrab;
   if (CurUninstallStep = usPostUninstall)
     and RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
   begin

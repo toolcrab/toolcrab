@@ -83,6 +83,9 @@ pre-release.
 - Agents (Windows): the Toolcrab path written into agent configs (the MCP entry and Claude Code's
   status line) no longer starts with `\\?\`, so an agent that runs it through `cmd` finds the
   program. Agents connected before show Update to write the new path.
+- Uninstall (Windows): uninstalling while Toolcrab runs now ends it and its agent servers
+  first, so its program and folder are removed and Toolcrab no longer starts again at the next
+  login.
 - A first `monitor.status`, `processes.list` or `processes.ports` from the CLI or an agent no
   longer freezes the app for a moment.
 
