@@ -89,7 +89,7 @@ pub const CLOSE_MARGIN: f32 = 12.0;
 pub const PEEK_DELAY: Duration = Duration::from_millis(120);
 /// Hovering this long in total opens the island (`open_delay_ms`, kept between the bounds),
 /// counted from the first touch, or from when hover was last unblocked.
-pub const DEFAULT_OPEN_DELAY: Duration = Duration::from_millis(500);
+pub const DEFAULT_OPEN_DELAY: Duration = Duration::from_millis(800);
 pub const MIN_OPEN_DELAY_MS: i64 = 100;
 pub const MAX_OPEN_DELAY_MS: i64 = 3000;
 /// The open delays the settings page offers, in milliseconds.
@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn open_delay_is_clamped_on_both_sides() {
-        assert_eq!(clamp_open_delay(500), DEFAULT_OPEN_DELAY);
+        assert_eq!(clamp_open_delay(800), DEFAULT_OPEN_DELAY);
         assert_eq!(
             clamp_open_delay(MIN_OPEN_DELAY_MS),
             Duration::from_millis(100)

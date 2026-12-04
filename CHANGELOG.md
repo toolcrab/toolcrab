@@ -14,6 +14,8 @@ pre-release.
 - Updates (Windows): when an agent is connected to Toolcrab, Settings → About says "Connected
   agents lose Toolcrab's tools until you restart them." while an update is pending, and the
   "update is ready" notice opens that page instead of restarting at once.
+- Island: it now opens after the pointer rests on it for 0.8 s instead of 0.5 s, so passing
+  over it opens it less often by mistake. Settings → Island → Open delay still offers 0.5 s.
 
 ### Fixed
 

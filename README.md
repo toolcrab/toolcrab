@@ -200,7 +200,7 @@ terminal). `toolcrab --version` and `toolcrab doctor` work without the app.
 toolcrab clipboard list --limit 5    # the five newest clipboard entries
 toolcrab audio set Music 50          # play Music at half its volume
 toolcrab timer start 10m Tea         # a ten-minute timer named "Tea"
-toolcrab settings set island.open_delay_ms 800
+toolcrab settings set island.open_delay_ms 1200
 toolcrab window open --page island   # the main window on the Island settings page
 ```
 

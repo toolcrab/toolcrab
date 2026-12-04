@@ -50,7 +50,7 @@ toolcrab homebrew refresh                          # read the Homebrew lists aga
 # Settings
 toolcrab settings list clipboard                   # type, default, value, access
 toolcrab settings get island.open_delay_ms
-toolcrab settings set island.open_delay_ms 800     # applies at once
+toolcrab settings set island.open_delay_ms 1200    # applies at once
 toolcrab settings reset island.open_delay_ms       # back to the default
 toolcrab capabilities                              # modules, every command and what it changes, every setting
 
