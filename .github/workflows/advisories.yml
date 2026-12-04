@@ -1,0 +1,36 @@
+# Checks the Cargo dependencies against the RustSec advisory database. It runs weekly, by hand
+# and on a change of Cargo.lock or deny.toml, never on other pull requests: a new advisory for a
+# crate nobody can update yet must not stop unrelated work. A failed weekly run mails the owner;
+# an advisory that cannot be fixed yet goes to `ignore` in deny.toml with its reason.
+name: Advisories
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - deny.toml
+      - .github/workflows/advisories.yml
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - deny.toml
+      - .github/workflows/advisories.yml
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny@0.22
+
+      - run: cargo deny --locked check advisories

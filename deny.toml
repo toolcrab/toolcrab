@@ -1,0 +1,8 @@
+# cargo-deny: only the advisory check runs (.github/workflows/advisories.yml).
+[advisories]
+# An unmaintained crate deep in a dependency's tree is not ours to replace.
+unmaintained = "workspace"
+yanked = "warn"
+# Advisories that cannot be fixed yet, each with its reason:
+# { id = "RUSTSEC-YYYY-NNNN", reason = "…" },
+ignore = []
