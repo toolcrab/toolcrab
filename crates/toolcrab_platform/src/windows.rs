@@ -29,6 +29,8 @@ pub(crate) mod clipboard;
 #[cfg(target_os = "windows")]
 pub(crate) mod color;
 pub mod console;
+#[cfg(target_os = "windows")]
+pub(crate) mod files;
 pub mod formats;
 pub mod glyph;
 #[cfg(target_os = "windows")]
@@ -153,37 +155,53 @@ pub(crate) fn utc_offset_now() -> i32 {
 /// this returns `Ok`.
 #[cfg(target_os = "windows")]
 pub(crate) fn open_url(url: &str) -> anyhow::Result<()> {
+    let target = url.to_owned();
+    on_shell_thread(url, move || shell_open(&target))
+}
+
+/// Runs `call` (a shell call named `what` in errors) on a thread of its own with COM, and waits
+/// up to about 2 s for its result; past that the shell is still at it and this returns `Ok`.
+#[cfg(target_os = "windows")]
+fn on_shell_thread(
+    what: &str,
+    call: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<()> {
+    use ::windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
     use std::sync::mpsc;
     use std::time::Duration;
     let (sender, receiver) = mpsc::channel();
-    let target = url.to_owned();
-    // `ShellExecuteExW` pumps window messages, which on the UI thread re-enters GPUI's window
-    // procedure while it is borrowed (a panic there aborts the app), so it runs on its own thread.
+    // Shell calls pump window messages, which on the UI thread re-enter GPUI's window procedure
+    // while it is borrowed (a panic there aborts the app), so they run on their own thread.
     std::thread::Builder::new()
         .name("toolcrab-open".into())
         .spawn(move || {
-            let _ = sender.send(shell_open(&target));
+            // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` below.
+            let com =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let _ = sender.send(call());
+            if com.is_ok() {
+                // SAFETY: balances the successful `CoInitializeEx` above on this thread.
+                unsafe { CoUninitialize() };
+            }
         })
-        .map_err(|error| anyhow::anyhow!("could not start opening {url}: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("could not start opening {what}: {error}"))?;
     match receiver.recv_timeout(Duration::from_secs(2)) {
         Ok(result) => result,
         Err(_) => Ok(()),
     }
 }
 
+/// The shell's "open" of `target` (a URL, a file or a folder) on this thread, which has COM.
 #[cfg(target_os = "windows")]
-fn shell_open(url: &str) -> anyhow::Result<()> {
-    use ::windows::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-    };
+fn shell_open(target: impl Into<::windows::core::HSTRING>) -> anyhow::Result<()> {
     use ::windows::Win32::UI::Shell::{
         SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use ::windows::core::{HSTRING, PCWSTR, w};
-    // SAFETY: no reserved pointer; a success is balanced by `CoUninitialize` below.
-    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-    let target = HSTRING::from(url);
+    use ::windows::core::{PCWSTR, w};
+    let target = target.into();
     // NOASYNC: this thread exits right after the call; NO_UI: a missing handler fails fast
     // instead of opening a dialog that would block it.
     let mut info = SHELLEXECUTEINFOW {
@@ -195,12 +213,8 @@ fn shell_open(url: &str) -> anyhow::Result<()> {
         ..Default::default()
     };
     // SAFETY: `info` and its strings are live for the call, which keeps no pointer.
-    let opened = unsafe { ShellExecuteExW(&mut info) };
-    if com.is_ok() {
-        // SAFETY: balances the successful `CoInitializeEx` above on this thread.
-        unsafe { CoUninitialize() };
-    }
-    opened.map_err(|error| anyhow::anyhow!("could not open {url}: {error}"))
+    unsafe { ShellExecuteExW(&mut info) }
+        .map_err(|error| anyhow::anyhow!("could not open {target}: {error}"))
 }
 
 #[cfg(test)]

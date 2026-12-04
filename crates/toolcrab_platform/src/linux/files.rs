@@ -32,13 +32,10 @@ pub fn has_scheme(url: &str) -> bool {
 
 /// The folders of `paths`, each once, in order; a path without a folder adds none.
 pub fn folders(paths: &[PathBuf]) -> Vec<&Path> {
-    let mut folders: Vec<&Path> = Vec::new();
-    for folder in paths.iter().filter_map(|path| path.parent()) {
-        if !folders.contains(&folder) {
-            folders.push(folder);
-        }
-    }
-    folders
+    crate::files_by_folder(paths)
+        .into_iter()
+        .map(|(folder, _)| folder)
+        .collect()
 }
 
 #[cfg(target_os = "linux")]

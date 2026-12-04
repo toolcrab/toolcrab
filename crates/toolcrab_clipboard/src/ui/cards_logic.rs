@@ -352,13 +352,25 @@ impl Glide {
 pub enum OpenTarget {
     /// Open one file in its default app (an image entry's stored PNG, or the one copied file).
     Open(std::path::PathBuf),
-    /// Show several copied files in Finder.
+    /// Show several copied files in the file manager.
     Reveal(Vec<std::path::PathBuf>),
 }
 
 /// The Open action of `entry` (`image_path` is its stored PNG); `None` for text and links,
-/// and for an image without a stored file.
+/// for an image without a stored file, and where this OS opens no files.
 pub fn open_target(entry: &Entry, image_path: Option<std::path::PathBuf>) -> Option<OpenTarget> {
+    open_target_where(toolcrab_platform::REVEALS_FILES, entry, image_path)
+}
+
+/// `open_target` on an OS that opens and shows files (`opens`) or not.
+fn open_target_where(
+    opens: bool,
+    entry: &Entry,
+    image_path: Option<std::path::PathBuf>,
+) -> Option<OpenTarget> {
+    if !opens {
+        return None;
+    }
     match &entry.kind {
         EntryKind::Text { .. } | EntryKind::Link { .. } => None,
         EntryKind::Image { .. } => image_path.map(OpenTarget::Open),
@@ -1290,7 +1302,7 @@ mod tests {
         let png = PathBuf::from("/data/images/x.png");
         assert_eq!(
             open_target(&image("i"), Some(png.clone())),
-            Some(OpenTarget::Open(png))
+            Some(OpenTarget::Open(png.clone()))
         );
         assert_eq!(open_target(&image("i"), None), None, "no stored file");
         let one = entry(
@@ -1314,6 +1326,14 @@ mod tests {
         );
         let none = entry("h", EntryKind::Files { paths: vec![] }, false);
         assert_eq!(open_target(&none, None), None);
+        for (entry, image) in [(&image("i"), Some(png)), (&one, None), (&two, None)] {
+            assert!(open_target_where(true, entry, image.clone()).is_some());
+            assert_eq!(
+                open_target_where(false, entry, image),
+                None,
+                "no Open where the OS opens no files"
+            );
+        }
     }
 
     #[test]

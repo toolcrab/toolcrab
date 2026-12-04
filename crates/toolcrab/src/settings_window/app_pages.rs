@@ -83,7 +83,8 @@ fn theme_name_row(setting: &'static str, mode: Mode) -> Row {
     .description(Text::SettingDescription(setting))
 }
 
-/// Where the user's themes folder is, with a button that shows it in the file manager.
+/// Where the user's themes folder is, with a button that shows it in the file manager where this
+/// OS shows files.
 fn themes_folder_row() -> Row {
     let field = Control::custom("themes-folder", |options, _, cx| {
         let dir = crate::theme::themes_dir(cx);
@@ -95,22 +96,24 @@ fn themes_folder_row() -> Row {
             .gap_1()
             .items_end()
             .child(div().text_xs().child(dir_text))
-            .child(
-                capped(Button::new("reveal-themes"), options.layout())
-                    .label(t!("settings.general.themes_folder.show"))
-                    .small()
-                    .disabled(dir.is_none())
-                    .on_click(move |_, _, _| {
-                        let Some(dir) = &dir else {
-                            return;
-                        };
-                        // The user may have removed it while the app runs.
-                        crate::theme::make_dir(dir);
-                        if let Err(error) = toolcrab_platform::reveal_in_file_manager(dir) {
-                            log::warn!("{error:#}");
-                        }
-                    }),
-            )
+            .when(toolcrab_platform::REVEALS_FILES, |column| {
+                column.child(
+                    capped(Button::new("reveal-themes"), options.layout())
+                        .label(t!("settings.general.themes_folder.show"))
+                        .small()
+                        .disabled(dir.is_none())
+                        .on_click(move |_, _, _| {
+                            let Some(dir) = &dir else {
+                                return;
+                            };
+                            // The user may have removed it while the app runs.
+                            crate::theme::make_dir(dir);
+                            if let Err(error) = toolcrab_platform::reveal_in_file_manager(dir) {
+                                log::warn!("{error:#}");
+                            }
+                        }),
+                )
+            })
             .into_any_element()
     });
     Row::new(

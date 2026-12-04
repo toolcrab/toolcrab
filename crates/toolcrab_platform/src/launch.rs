@@ -2,7 +2,7 @@
 //! guarding a child for its whole life, and what revealing a path in the file manager means.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -235,6 +235,22 @@ pub enum RevealTarget<'a> {
     Select(&'a Path),
     /// The folder of a path that does not exist (yet).
     OpenFolder(&'a Path),
+}
+
+/// `paths` by folder: each folder once, in the order first met, with its paths in order; a path
+/// without a folder (a root) is left out.
+pub fn files_by_folder(paths: &[PathBuf]) -> Vec<(&Path, Vec<&Path>)> {
+    let mut groups: Vec<(&Path, Vec<&Path>)> = Vec::new();
+    for path in paths {
+        let Some(folder) = path.parent() else {
+            continue;
+        };
+        match groups.iter_mut().find(|(known, _)| *known == folder) {
+            Some((_, members)) => members.push(path),
+            None => groups.push((folder, vec![path])),
+        }
+    }
+    groups
 }
 
 /// What to show for `path`: the path itself when it exists, else its folder when that exists;
@@ -498,6 +514,31 @@ mod tests {
 
     fn only(existing: &[&str]) -> impl Fn(&Path) -> bool {
         move |path| existing.iter().any(|known| Path::new(known) == path)
+    }
+
+    #[test]
+    fn files_are_grouped_by_folder_in_the_order_first_met() {
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let p = Path::new;
+        assert!(files_by_folder(&[]).is_empty(), "nothing");
+        let one = paths(&["/a/x"]);
+        assert_eq!(files_by_folder(&one), [(p("/a"), vec![p("/a/x")])]);
+        let mixed = paths(&["/b/x", "/a/y", "/b/z", "/a/b/c", "/b/x"]);
+        assert_eq!(
+            files_by_folder(&mixed),
+            [
+                (p("/b"), vec![p("/b/x"), p("/b/z"), p("/b/x")]),
+                (p("/a"), vec![p("/a/y")]),
+                (p("/a/b"), vec![p("/a/b/c")]),
+            ],
+            "a nested folder is its own group; a repeat stays"
+        );
+        let roots = paths(&["/", "/x"]);
+        assert_eq!(
+            files_by_folder(&roots),
+            [(p("/"), vec![p("/x")])],
+            "a root has no folder"
+        );
     }
 
     #[test]

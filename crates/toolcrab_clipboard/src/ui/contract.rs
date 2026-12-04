@@ -357,19 +357,21 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
             .gap_1()
             .items_end()
             .child(div().text_xs().child(path_text))
-            .child(
-                capped(Button::new("reveal-config"), options.layout())
-                    .label(t!("settings.clipboard.reveal_config"))
-                    .small()
-                    .disabled(path.is_none())
-                    .on_click(move |_, _, _| {
-                        if let Some(path) = &path
-                            && let Err(error) = toolcrab_platform::reveal_in_file_manager(path)
-                        {
-                            log::error!("{error:#}");
-                        }
-                    }),
-            )
+            .when(toolcrab_platform::REVEALS_FILES, |column| {
+                column.child(
+                    capped(Button::new("reveal-config"), options.layout())
+                        .label(t!("settings.clipboard.reveal_config"))
+                        .small()
+                        .disabled(path.is_none())
+                        .on_click(move |_, _, _| {
+                            if let Some(path) = &path
+                                && let Err(error) = toolcrab_platform::reveal_in_file_manager(path)
+                            {
+                                log::error!("{error:#}");
+                            }
+                        }),
+                )
+            })
             .into_any_element()
     });
     let paste_field = Control::switch("clipboard.paste_on_select", |cx| {

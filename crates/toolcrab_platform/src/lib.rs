@@ -73,7 +73,8 @@ pub use hotkey::{
 #[cfg(target_os = "windows")]
 pub use launch::no_console_window;
 pub use launch::{
-    ChildGuard, RevealTarget, output_within, reveal_target, spawn_and_reap, spawn_detached,
+    ChildGuard, RevealTarget, files_by_folder, output_within, reveal_target, spawn_and_reap,
+    spawn_detached,
 };
 pub use login_item::{
     LoginAction, LoginCommand, LoginEntry, LoginItem, login_action, login_recheck_action,
@@ -257,8 +258,13 @@ pub fn on_reopen(callback: Box<dyn Fn()>) -> Result<()> {
     }
 }
 
-/// Whether `reveal_in_file_manager` works on this OS, so a button that calls it can be left out.
-pub const REVEALS_FILES: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+/// Whether `open_file`, `reveal_files` and `reveal_in_file_manager` work on this OS, so a
+/// control that calls them can be left out.
+pub const REVEALS_FILES: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 
 /// Shows `path` in the file manager (Finder on macOS), or its folder when the file does not
 /// exist yet.
@@ -269,7 +275,13 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::reveal_in_file_manager(path);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return match reveal_target(path, std::path::Path::exists)? {
+        RevealTarget::Select(path) => reveal_files(&[path.to_path_buf()]),
+        RevealTarget::OpenFolder(folder) => open_folder(folder),
+    };
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = path;
         Err(Unsupported("revealing files").into())
@@ -2241,7 +2253,10 @@ pub fn open_file(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::open_file(path);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::files::open(path);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = path;
         Err(Unsupported("opening files").into())
@@ -2256,11 +2271,7 @@ pub fn open_folder(folder: &std::path::Path) -> Result<()> {
 
     // The shell's "open" of a folder is Explorer on it.
     #[cfg(target_os = "windows")]
-    return windows::open_url(
-        folder
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("{} is not valid Unicode", folder.display()))?,
-    );
+    return windows::files::open(folder);
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
@@ -2277,7 +2288,10 @@ pub fn reveal_files(paths: &[PathBuf]) -> Result<()> {
     #[cfg(target_os = "linux")]
     return linux::reveal_files(paths);
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::files::reveal(paths);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = paths;
         Err(Unsupported("revealing files").into())
