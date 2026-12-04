@@ -990,6 +990,8 @@ pub(crate) mod tests {
         started: Vec<Vec<u32>>,
         started_at: Vec<std::time::Instant>,
         fail_with: Option<TapError>,
+        /// A device every tap towards fails on.
+        fail_on: Option<String>,
         /// Live passive meters: pids → meter.
         meters: Vec<(Vec<u32>, Arc<TapMeter>)>,
         fail_meters: bool,
@@ -1023,6 +1025,8 @@ pub(crate) mod tests {
         mic_tries: usize,
         /// What the microphone permission reads (`None`: not needed).
         mic_permission: Option<toolcrab_platform::Permission>,
+        /// Runs once, on the controller thread, when the next tap has started.
+        on_start: Option<Box<dyn FnOnce() + Send>>,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -1275,10 +1279,17 @@ pub(crate) mod tests {
             if let Some(error) = &state.fail_with {
                 return Err(error.clone());
             }
+            if state.fail_on.as_deref() == Some(output) {
+                return Err(TapError::NoOutputDevice);
+            }
             let meter = Arc::new(TapMeter::new(gain));
             state
                 .taps
                 .push((raw(pids), meter.clone(), output.to_string()));
+            if let Some(on_start) = state.on_start.take() {
+                drop(state);
+                on_start();
+            }
             Ok(Box::new(FakeTap {
                 state: self.0.clone(),
                 meter,
@@ -2253,6 +2264,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_route_that_fails_twice_plays_on_the_default_with_its_volume() {
+        let mut setup = with_devices("au-route-fails");
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        run(
+            &mut setup.registry,
+            SET,
+            json!({ "app": "Music", "volume": 50 }),
+        )
+        .unwrap();
+        run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "Music", "device": "desk" }),
+        )
+        .unwrap();
+        // The retry comes after the backoff; the fallback right after it, with no new snapshot.
+        wait_until("on the default", || {
+            setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
+        });
+        assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
+        assert_eq!(starts_on(&setup, &[200]), 4, "set, desk twice, default");
+    }
+
+    #[test]
     fn deny_list_apps_and_unknown_devices_are_refused() {
         let mut setup = with_devices("au-route-refused");
         let zoom = run(
@@ -2559,6 +2594,52 @@ pub(crate) mod tests {
             "same tap, new gain"
         );
         assert_eq!(setup.source.started().len(), 1);
+    }
+
+    #[test]
+    fn a_change_for_an_app_that_stops_playing_meanwhile_is_kept_and_reported() {
+        let cases = [
+            (
+                SET,
+                json!({ "app": "Music", "volume": 50 }),
+                "volume",
+                json!(50),
+            ),
+            (MUTE, json!({ "app": "Music" }), "muted", json!(true)),
+            (
+                BALANCE,
+                json!({ "app": "Music", "balance": -40 }),
+                "balance",
+                json!(-40),
+            ),
+        ];
+        for (name, args, field, value) in cases {
+            let mut setup = setup(&format!("au-gone-{field}"));
+            started(&mut setup);
+            // Music's stream closes while the command waits for its tap.
+            let shared = setup.handle.shared.clone();
+            setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+                let rows = shared.rows().into_iter();
+                shared.replace_rows(rows.filter(|row| row.name != "Music").collect());
+            }));
+            let changed = run(&mut setup.registry, name, args.clone()).unwrap();
+            assert_eq!(
+                (&changed["name"], &changed[field], &changed["playing"]),
+                (&json!("Music"), &value, &json!(false)),
+                "{name}"
+            );
+            let error = run(&mut setup.registry, name, args).unwrap_err();
+            assert_eq!(
+                error.message, "no app `Music` uses audio now; apps: Browser, zoom.us",
+                "{name}: an app that is gone is not changed again"
+            );
+            setup.source.emit(scene(), Some("speakers"));
+            wait_until("Music back with its setting", || {
+                let apps = setup.handle.apps();
+                let music = apps.iter().find(|app| app.name == "Music");
+                music.is_some_and(|music| app_json(music, None)[field] == value)
+            });
+        }
     }
 
     #[test]

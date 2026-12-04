@@ -187,13 +187,8 @@ pub fn themes_dir(cx: &App) -> Option<PathBuf> {
 /// One line per `.json` file in `dir` that cannot be read as a theme set; such a file is left
 /// out of the lists. A missing folder has none.
 pub fn problems(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut lines: Vec<String> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "json"))
+    let mut lines: Vec<String> = json_files(dir)
+        .into_iter()
         .filter_map(|path| {
             let problem = match std::fs::read_to_string(&path) {
                 Ok(text) => serde_json::from_str::<ThemeSet>(&text).err()?.to_string(),
@@ -204,6 +199,37 @@ pub fn problems(dir: &Path) -> Vec<String> {
         .collect();
     lines.sort();
     lines
+}
+
+/// Makes the themes folder `dir`, the owner's only, when it is missing.
+pub fn make_dir(dir: &Path) {
+    if !dir.exists()
+        && let Err(error) = toolcrab_platform::owner_only::create_dirs(dir)
+    {
+        log::warn!("cannot create {}: {error}", dir.display());
+    }
+}
+
+/// The `.json` files in `dir`; none when it cannot be read.
+fn json_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "json"))
+        .collect()
+}
+
+/// Adds the themes of `dir`'s files to `registry`, as the watch's first read will; a file that
+/// is no theme set is skipped (`problems` names it).
+fn add_folder(registry: &mut ThemeRegistry, dir: &Path) {
+    for path in json_files(dir) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            _ = registry.load_themes_from_str(&text);
+        }
+    }
 }
 
 /// Adds the bundled sets to `registry`; a theme of that name already there is kept.
@@ -221,23 +247,30 @@ fn lacks_bundled(registry: &ThemeRegistry) -> bool {
         .any(|(name, _)| !registry.themes().contains_key(name))
 }
 
-/// Adds the bundled themes, watches the user's themes folder (made the owner's only when
-/// missing) and shows the saved theme. Run once, after the settings are stored.
+/// Adds the themes of the user's themes folder (made when missing) and the bundled ones, and
+/// shows the saved theme. Run once, after the settings are stored.
 pub fn init(cx: &mut App) {
+    let dir = themes_dir(cx);
+    if let Some(dir) = &dir {
+        make_dir(dir);
+        // `watch` reads the folder only after the first window may have drawn; a saved user
+        // theme shows from the start instead of the default flashing first.
+        add_folder(ThemeRegistry::global_mut(cx), dir);
+    }
     add_bundled(ThemeRegistry::global_mut(cx));
     cx.observe_global::<ThemeRegistry>(registry_changed)
         .detach();
-    if let Some(dir) = themes_dir(cx) {
-        if !dir.exists()
-            && let Err(error) = toolcrab_platform::owner_only::create_dirs(&dir)
-        {
-            log::warn!("cannot create {}: {error}", dir.display());
-        }
-        if let Err(error) = ThemeRegistry::watch_dir(dir, cx, |_| {}) {
-            log::warn!("cannot watch the themes folder: {error:#}");
-        }
-    }
+    relist(cx);
     apply(cx);
+}
+
+/// Reads the user's themes folder again whenever a file in it changes. Run once, after `init`.
+pub fn watch(cx: &mut App) {
+    if let Some(dir) = themes_dir(cx)
+        && let Err(error) = ThemeRegistry::watch_dir(dir, cx, |_| {})
+    {
+        log::warn!("cannot watch the themes folder: {error:#}");
+    }
 }
 
 /// After the themes folder was read again: brings the bundled themes back (a reload keeps only
@@ -248,6 +281,13 @@ fn registry_changed(cx: &mut App) {
         add_bundled(ThemeRegistry::global_mut(cx));
         return;
     }
+    relist(cx);
+    show(cx.window_appearance(), cx);
+    cx.refresh_windows();
+}
+
+/// Renews the lists from the registry and logs the themes folder's new problems.
+fn relist(cx: &App) {
     let registry = ThemeRegistry::global(cx);
     let defaults: Vec<&SharedString> = registry
         .default_themes()
@@ -271,8 +311,6 @@ fn registry_changed(cx: &mut App) {
             *logged = lines;
         }
     });
-    show(cx.window_appearance(), cx);
-    cx.refresh_windows();
 }
 
 /// Applies the saved theme settings to every open window. For `System`, uses the current

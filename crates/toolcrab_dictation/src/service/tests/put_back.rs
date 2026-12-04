@@ -90,13 +90,15 @@ fn a_paste_puts_the_clipboard_back_at_the_delay_and_after_the_enter() {
         assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
         h.tick(&rig, PASTE_DELAY_MS);
         let mut want = vec![Out::CopyKeeping("w1.".into()), Out::Paste];
-        let mut since_paste = 0;
+        let mut wait = RESTORE_DELAY_MS;
         if send {
             h.tick(&rig, SEND_DELAY_MS);
-            since_paste = SEND_DELAY_MS;
             want.push(Out::Enter);
+            h.tick(&rig, RESTORE_DELAY_MS - SEND_DELAY_MS);
+            assert_eq!(put_backs(&rig), 0, "not at the delay after the paste");
+            wait = RESTORE_AFTER_SEND_MS - (RESTORE_DELAY_MS - SEND_DELAY_MS);
         }
-        h.tick(&rig, RESTORE_DELAY_MS - since_paste - 1);
+        h.tick(&rig, wait - 1);
         assert_eq!(rig.outlet.calls(), want, "{after:?}: not before the delay");
         assert_eq!(
             rig.outlet.board.held(),
@@ -261,13 +263,21 @@ fn a_paste_from_review_puts_back_or_clears_after_its_paste_or_enter() {
                 Out::Activate(term()),
                 Out::Paste,
             ];
+            let case = format!("send {send}, {mine:?}");
+            let mut wait = RESTORE_DELAY_MS;
             if send {
                 h.tick(&rig, SEND_DELAY_MS);
                 want.push(Out::Enter);
+                h.tick(&rig, RESTORE_DELAY_MS - SEND_DELAY_MS);
+                assert_eq!(
+                    put_backs(&rig),
+                    0,
+                    "{case}: not at the delay after the paste"
+                );
+                wait = RESTORE_AFTER_SEND_MS - (RESTORE_DELAY_MS - SEND_DELAY_MS);
             }
-            let case = format!("send {send}, {mine:?}");
             assert_eq!(h.handle.snapshot().review, None, "{case}: pasted");
-            h.tick(&rig, RESTORE_DELAY_MS - 1);
+            h.tick(&rig, wait - 1);
             assert_eq!(put_backs(&rig), 0, "{case}: not before the delay");
             assert_eq!(rig.outlet.board.held(), Some((text("w1."), true)), "{case}");
             h.tick(&rig, 1);
@@ -284,6 +294,149 @@ fn a_paste_from_review_puts_back_or_clears_after_its_paste_or_enter() {
             );
             h.handle.shutdown();
         }
+    }
+}
+
+#[test]
+fn an_enter_not_sent_still_puts_back_at_the_delay_after_the_paste() {
+    for case in ["fails", "fails in review", "review closed"] {
+        let name = format!("put-back-no-enter-{}", case.replace(' ', "-"));
+        let review = case != "fails";
+        let after = if review {
+            AfterStop::Review
+        } else {
+            AfterStop::PasteAndSend
+        };
+        let (rig, h) = started(&name, with(after), text("Mine."));
+        let id = if review {
+            let id = rig.dictate(&h.handle, &one(1));
+            wait_state(&h.handle, &id, State::Done);
+            id
+        } else {
+            delivered(&rig, &h, 1)
+        };
+        if review {
+            *lock(&rig.outlet.toolcrab_active) = true;
+            h.handle.review_paste(&id, None, true).unwrap();
+            h.tick(&rig, PASTE_DELAY_MS);
+        }
+        h.tick(&rig, PASTE_DELAY_MS);
+        match case {
+            "review closed" => h.handle.review_close(&id, None).unwrap(),
+            _ => *lock(&rig.outlet.failing) = true,
+        }
+        h.tick(&rig, SEND_DELAY_MS);
+        *lock(&rig.outlet.failing) = false;
+        let calls = rig.outlet.calls();
+        assert!(
+            calls.ends_with(&[Out::Paste]),
+            "{case}: no Enter: {calls:?}"
+        );
+        h.tick(&rig, RESTORE_DELAY_MS - SEND_DELAY_MS - 1);
+        assert_eq!(put_backs(&rig), 0, "{case}: not before the delay");
+        h.tick(&rig, 1);
+        assert_eq!(put_backs(&rig), 1, "{case}: at the delay after the paste");
+        assert_eq!(
+            rig.outlet.board.held(),
+            Some((text("Mine."), true)),
+            "{case}"
+        );
+        h.handle.shutdown();
+    }
+}
+
+#[test]
+fn two_pastes_and_sends_put_back_what_was_there_before_the_first_after_the_second_enter() {
+    let (rig, h) = started(
+        "put-back-sent-twice",
+        with(AfterStop::PasteAndSend),
+        text("Mine."),
+    );
+    delivered(&rig, &h, 1);
+    h.tick(&rig, PASTE_DELAY_MS);
+    h.tick(&rig, SEND_DELAY_MS);
+    h.tick(&rig, RESTORE_AFTER_SEND_MS - 1);
+    assert_eq!(put_backs(&rig), 0);
+    delivered(&rig, &h, 2);
+    h.tick(&rig, 1);
+    assert_eq!(
+        put_backs(&rig),
+        0,
+        "the first put-back waits for the second paste"
+    );
+    h.tick(&rig, PASTE_DELAY_MS - 1);
+    h.tick(&rig, SEND_DELAY_MS);
+    h.tick(&rig, RESTORE_DELAY_MS - SEND_DELAY_MS);
+    assert_eq!(
+        put_backs(&rig),
+        0,
+        "not at the delay after the second paste"
+    );
+    h.tick(
+        &rig,
+        RESTORE_AFTER_SEND_MS - (RESTORE_DELAY_MS - SEND_DELAY_MS) - 1,
+    );
+    assert_eq!(
+        put_backs(&rig),
+        0,
+        "not before the margin after the second Enter"
+    );
+    h.tick(&rig, 1);
+    assert_eq!(
+        rig.outlet.calls(),
+        [
+            Out::CopyKeeping("w1.".into()),
+            Out::Paste,
+            Out::Enter,
+            Out::CopyKeeping("w2.".into()),
+            Out::Paste,
+            Out::Enter,
+            Out::PutBack(Some(text("Mine."))),
+        ]
+    );
+    assert_eq!(rig.outlet.board.held(), Some((text("Mine."), true)));
+    h.tick(&rig, RESTORE_AFTER_SEND_MS * 2);
+    assert_eq!(put_backs(&rig), 1, "once");
+    h.handle.shutdown();
+}
+
+#[test]
+fn a_shutdown_before_or_after_the_enter_puts_back_at_once() {
+    for case in ["review before the Enter", "after the Enter"] {
+        let review = case.starts_with("review");
+        let name = format!("put-back-shutdown-send-{review}");
+        let after = if review {
+            AfterStop::Review
+        } else {
+            AfterStop::PasteAndSend
+        };
+        let (rig, h) = started(&name, with(after), text("Mine."));
+        let id = if review {
+            let id = rig.dictate(&h.handle, &one(1));
+            wait_state(&h.handle, &id, State::Done);
+            id
+        } else {
+            delivered(&rig, &h, 1)
+        };
+        if review {
+            *lock(&rig.outlet.toolcrab_active) = true;
+            h.handle.review_paste(&id, None, true).unwrap();
+            h.tick(&rig, PASTE_DELAY_MS);
+        }
+        h.tick(&rig, PASTE_DELAY_MS);
+        if !review {
+            h.tick(&rig, SEND_DELAY_MS + RESTORE_AFTER_SEND_MS - 1);
+        }
+        assert_eq!(put_backs(&rig), 0, "{case}");
+        h.handle.shutdown();
+        let calls = rig.outlet.calls();
+        assert_eq!(calls.contains(&Out::Enter), !review, "{case}: {calls:?}");
+        assert_eq!(put_backs(&rig), 1, "{case}: at once");
+        assert_eq!(
+            rig.outlet.board.held(),
+            Some((text("Mine."), true)),
+            "{case}"
+        );
     }
 }
 

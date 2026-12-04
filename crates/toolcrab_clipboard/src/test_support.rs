@@ -11,6 +11,10 @@ use toolcrab_platform::{
     RichText,
 };
 
+/// How long a test waits for something it expects before it fails: reached only by a hang,
+/// never by a slow or loaded machine.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
+
 /// A pasteboard the test controls. Clones share the same state: (change count, content), and
 /// the log of reads and writes.
 #[derive(Clone)]
@@ -29,6 +33,8 @@ struct Log {
     writes: Vec<(PasteboardContent, bool)>,
     /// What `frontmost_app` answers, and the steps it takes next (see `polls`).
     front: Option<AppId>,
+    /// How often `frontmost_app` was asked: once at each of the watcher's polls.
+    fronts_asked: u64,
     steps: VecDeque<(Option<AppId>, Option<PasteboardRead>)>,
     /// The last `put_back`: the change count right after it and its content.
     put_back: Option<(i64, PasteboardContent, RichText)>,
@@ -93,9 +99,9 @@ impl FakePasteboard {
         self.0.lock().unwrap().0 = count;
     }
 
-    /// Waits (2 s at most) until the current copy has been read; false when it was not.
+    /// Waits (`PATIENCE` at most) until the current copy has been read; false when it was not.
     pub(crate) fn wait_read(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let count = self.0.lock().unwrap().0;
             if self.1.lock().unwrap().read_at == Some(count) {
@@ -106,6 +112,22 @@ impl FakePasteboard {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Waits (`PATIENCE` at most) until the watcher finished a whole poll begun after this
+    /// call, so it dealt with what the pasteboard holds now; false when it did not.
+    pub(crate) fn wait_poll(&self) -> bool {
+        let asked = || self.1.lock().unwrap().fronts_asked;
+        // The first ask may precede the watcher's first poll; a poll is over once the next began.
+        let enough = asked() + 3;
+        let deadline = Instant::now() + PATIENCE;
+        while asked() < enough {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
     }
 
     /// Every write so far: its content and whether it was marked concealed.
@@ -125,9 +147,9 @@ impl FakePasteboard {
         );
     }
 
-    /// Waits (2 s at most) until every scripted step was taken and its copy read.
+    /// Waits (`PATIENCE` at most) until every scripted step was taken and its copy read.
     pub(crate) fn wait_polls(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while !self.1.lock().unwrap().steps.is_empty() {
             if Instant::now() > deadline {
                 return false;
@@ -156,7 +178,11 @@ impl Pasteboard for FakePasteboard {
 
     fn frontmost_app(&self) -> Option<AppId> {
         // Copy before the step leaves the queue, so `wait_polls` never sees it gone uncopied.
-        let step = self.1.lock().unwrap().steps.front().cloned();
+        let step = {
+            let mut log = self.1.lock().unwrap();
+            log.fronts_asked += 1;
+            log.steps.front().cloned()
+        };
         let Some((app, copy)) = step else {
             return self.1.lock().unwrap().front.clone();
         };

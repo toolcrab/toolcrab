@@ -26,8 +26,9 @@ pub use balance::{
 pub use debounce::Debounce;
 pub use meters::{
     ANSWER_POLL, DeviceLevel, FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction,
-    awaiting_answer, display_level, lease_active, level_reason, plan_device_levels, plan_levels,
-    plan_meters, record_failure, retry_delay, smooth, waiting_targets,
+    awaiting_answer, display_level, keep_wanted, lease_active, level_reason, next_retry,
+    plan_device_levels, plan_levels, plan_meters, record_failure, retry_delay, smooth,
+    waiting_targets, wanted_meters,
 };
 pub use players::{Playback, PlayerFacts, Players, SystemPlayers, assign, status_after};
 pub use store::VolumeStore;
@@ -36,7 +37,7 @@ use volume::shown_output;
 pub use volume::{
     Action, Change, Denial, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget,
     active_routes, bundle_denial, can_heal, denial, device_percent, max_volume, mute_at_zero, plan,
-    resolve, resolve_device,
+    resolve, resolve_device, wanted_taps,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -378,7 +379,16 @@ impl Shared {
 
     /// Every app with its volume state; empty while the service is stopped.
     pub fn apps(&self) -> Vec<AudioApp> {
-        let rows = self.rows();
+        self.apps_of(self.rows())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_rows(&self, rows: Vec<AppRow>) {
+        *lock(&self.rows) = rows;
+    }
+
+    /// `rows` with their volume state.
+    fn apps_of(&self, rows: Vec<AppRow>) -> Vec<AudioApp> {
         let settings = lock(&self.settings).clone();
         let mut meters = lock(&self.passive).clone();
         let taps = lock(&self.meters).clone();
@@ -1125,11 +1135,20 @@ impl Shared {
         let outcome = self.reconcile(Some(key.clone()), needs_new_tap && apply == Apply::Wait);
         self.notify();
         outcome?;
-        Ok(self
+        let current = self
             .apps()
             .into_iter()
-            .find(|app| app.key().as_deref() == Some(key.as_str()))
-            .expect("the app was just resolved"))
+            .find(|app| app.key().as_deref() == Some(key.as_str()));
+        // The controller may have dropped the app's row meanwhile (its stream closed); the
+        // setting is applied and kept, so report it on the row resolved above.
+        let gone = || {
+            let mut app = self.apps_of(vec![row.clone()]).pop()?;
+            app.playing = false;
+            Some(app)
+        };
+        current
+            .or_else(gone)
+            .ok_or_else(|| format!("{} stopped using audio", row.name))
     }
 
     /// Sets `app` back to 100 % and unmuted, or every app when `app` is `None`. An app that
@@ -1447,12 +1466,7 @@ impl Controller {
                 lock(&self.shared.panel_until)
                     .map_or(Duration::ZERO, |until| until.saturating_duration_since(now))
             });
-            let retry = self
-                .meter_failed
-                .values()
-                .chain(self.failed.values())
-                .map(|failed| failed.retry_at.saturating_duration_since(now))
-                .min();
+            let retry = next_retry(self.meter_failed.values().chain(self.failed.values()), now);
             let answer = (awaiting_answer(&self.levels)
                 || self.mic_refused_missing
                 || (!self.refused.is_empty() && self.shared.retrying_refused(now)))
@@ -1755,16 +1769,7 @@ impl Controller {
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
         blocked.extend(self.refused.clone());
-        let routes = if self.shared.offers(Capability::AppOutput) {
-            active_routes(
-                &lock(&self.shared.routes).clone(),
-                &lock(&self.shared.devices).clone(),
-                self.output.as_deref(),
-                &self.route_failed,
-            )
-        } else {
-            BTreeMap::new()
-        };
+        let routes = self.routes();
         for action in plan(
             &apps,
             &settings,
@@ -1797,10 +1802,39 @@ impl Controller {
                 }
             }
         }
+        // A failed tap may have put its earlier setting back or given up its route.
+        let fresh_routes = self.routes();
+        if fresh_routes != routes {
+            // A route that failed twice: its app plays on the default now, with its volume.
+            self.reconcile();
+            return;
+        }
+        let wanted = wanted_taps(
+            &apps,
+            &self.shared.effective_settings(),
+            &fresh_routes,
+            self.output.as_deref(),
+        );
+        keep_wanted(&mut self.failed, |app| {
+            wanted.get(app).map(|(target, _)| target)
+        });
         // An app whose volume tap just went (reset to 100 %) gets its meter back now.
         let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
         self.reconcile_meters(&volume_apps);
         self.reconcile_levels();
+    }
+
+    /// The devices apps are routed to now (see `active_routes`).
+    fn routes(&self) -> BTreeMap<String, String> {
+        if !self.shared.offers(Capability::AppOutput) {
+            return BTreeMap::new();
+        }
+        active_routes(
+            &lock(&self.shared.routes).clone(),
+            &lock(&self.shared.devices).clone(),
+            self.output.as_deref(),
+            &self.route_failed,
+        )
     }
 
     /// Starts and stops the device levels of the sound panel (see `plan_levels`).
@@ -1867,10 +1901,6 @@ impl Controller {
     fn reconcile_meters(&mut self, volume_apps: &BTreeSet<String>) {
         let now = Instant::now();
         let metering = self.shared.metering(now);
-        if !metering {
-            // The next time the mixer opens, failed meters are tried again.
-            self.meter_failed.clear();
-        }
         let playing: BTreeMap<String, Vec<Pid>> = lock(&self.shared.rows)
             .iter()
             .filter(|row| row.playing && self.shared.denial(row).is_none())
@@ -1928,6 +1958,9 @@ impl Controller {
                 }
             }
         }
+        // Also clears them all once the mixer closes, so its next opening tries them again.
+        let wanted = wanted_meters(&playing, volume_apps, metering, self.output.as_deref());
+        keep_wanted(&mut self.meter_failed, |app| wanted.get(app));
     }
 
     /// Tries one refused target at unity gain: a tap that starts shows audio capture is allowed

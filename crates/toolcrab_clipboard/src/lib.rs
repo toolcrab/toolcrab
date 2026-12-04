@@ -620,7 +620,7 @@ pub(crate) fn test_dir(name: &str) -> toolcrab_core::testing::TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{FakePasteboard, content};
+    use crate::test_support::{FakePasteboard, PATIENCE, content};
     use serde_json::json;
     use std::thread;
     use std::time::Instant;
@@ -659,9 +659,9 @@ mod tests {
         (registry, pasteboard, dir, handle)
     }
 
-    /// Polls `list` until `done` holds for it (2 s at most); returns the last list.
+    /// Polls `list` until `done` holds for it (`PATIENCE` at most); returns the last list.
     fn wait_list(registry: &mut Registry, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let listed = run(registry, commands::LIST, json!({})).unwrap();
             let items = listed.as_array().unwrap().clone();
@@ -722,7 +722,7 @@ mod tests {
     ) {
         for (count, copy) in copies.iter().enumerate() {
             pasteboard.copy(content(copy.clone()));
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + PATIENCE;
             loop {
                 let listed = run(registry, commands::LIST, json!({})).unwrap();
                 if listed.as_array().unwrap().len() == count + 1 {
@@ -833,13 +833,14 @@ mod tests {
         (registry, pasteboard, dir, got)
     }
 
-    /// The detail texts of the notices so far, after waiting (2 s at most) for `count` of them.
+    /// The detail texts of the notices so far, after waiting (`PATIENCE` at most) for `count`
+    /// of them.
     fn notice_details(
         got: &std::sync::Mutex<Vec<toolcrab_core::notice::Notice>>,
         count: usize,
     ) -> Vec<String> {
         use toolcrab_core::notice::Detail;
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while got.lock().unwrap().len() < count && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
@@ -885,11 +886,10 @@ mod tests {
         notice_details(&got, 2);
         for again in ["newer", " newer\n"] {
             pasteboard.copy_text(again);
-            assert!(pasteboard.wait_read(), "{again:?} read");
+            assert!(pasteboard.wait_poll(), "{again:?} dealt with");
         }
         rich_copy(&pasteboard, "newer", Some(b"{\\rtf1 newer}"), None);
-        assert!(pasteboard.wait_read(), "formatted copy read");
-        thread::sleep(Duration::from_millis(50));
+        assert!(pasteboard.wait_poll(), "formatted copy dealt with");
         assert_eq!(
             got.lock().unwrap().len(),
             2,
@@ -914,19 +914,19 @@ mod tests {
     #[test]
     fn concealed_and_empty_copies_post_nothing() {
         let (mut registry, pasteboard, _dir, got) = with_notices("feat-notice-hidden");
-        // Each one is left long enough for several polls (5 ms) to read it.
         for read in [
             PasteboardRead::Concealed,
             PasteboardRead::Empty,
             content(text("   ")),
         ] {
+            let name = format!("{read:?}");
             pasteboard.copy(read);
-            thread::sleep(Duration::from_millis(40));
+            assert!(pasteboard.wait_poll(), "{name} dealt with");
+            assert!(got.lock().unwrap().is_empty(), "{name}");
         }
-        assert!(got.lock().unwrap().is_empty());
         pasteboard.copy_text("after");
         assert_eq!(notice_details(&got, 1), ["Text"]);
-        thread::sleep(Duration::from_millis(50));
+        assert!(pasteboard.wait_poll(), "the watcher polled again");
         assert_eq!(got.lock().unwrap().len(), 1);
         assert_eq!(
             previews(&wait_list(&mut registry, |items| !items.is_empty())),
@@ -949,7 +949,7 @@ mod tests {
             ["older", "newer"],
             "recorded: moved to the top"
         );
-        thread::sleep(Duration::from_millis(50));
+        assert!(pasteboard.wait_poll(), "the watcher polled again");
         assert_eq!(got.lock().unwrap().len(), 2, "no notice for our own write");
         pasteboard.copy_text("newer");
         assert_eq!(
@@ -1042,7 +1042,7 @@ mod tests {
             "plain text only"
         );
         wait_list(&mut registry, |items| items[0]["preview"] == "styled");
-        thread::sleep(Duration::from_millis(50));
+        assert!(pasteboard.wait_poll(), "the watcher polled again");
         assert_eq!(
             got.lock().unwrap().len(),
             2,
@@ -1093,7 +1093,7 @@ mod tests {
         wait_list(&mut registry, |items| items.len() == 1);
         assert_eq!(rich_files(&dir).len(), 2);
         rich_copy(&pasteboard, "same", None, Some(b"<i>two</i>"));
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while rich_files(&dir).len() != 1 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
@@ -1162,8 +1162,8 @@ mod tests {
         run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap();
         let pinned_id = id_at(&mut registry, 1);
         run(&mut registry, commands::COPY, json!({ "entry": pinned_id })).unwrap();
-        // The copy comes back through the poll; give it time, then check nothing moved.
-        thread::sleep(Duration::from_millis(100));
+        // The copy comes back through the poll; once it was dealt with, nothing moved.
+        assert!(pasteboard.wait_poll(), "the own write dealt with");
         let items = wait_list(&mut registry, |_| true);
         assert_eq!(
             summary(&items)
@@ -1527,7 +1527,7 @@ mod tests {
         assert!(registry.sync(&|_| true).is_empty());
         copy_all(&mut registry, &pasteboard, &[text("a")]);
         let seen_now = || seen.lock().map(|seen| seen.clone()).unwrap_or_default();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while seen_now().last() != Some(&1) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
@@ -1551,7 +1551,7 @@ mod tests {
         copy_all(&mut registry, &pasteboard, &[text("a")]);
         // The watcher notifies after the copy is in the history, so the entry can be listed
         // before its notification has run: wait for it (one for the load, one for the copy).
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while changes.load(std::sync::atomic::Ordering::SeqCst) < 2 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
@@ -1583,7 +1583,7 @@ mod tests {
         );
 
         registry.sync(&|_| true);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while handle.entries().is_empty() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
@@ -2441,7 +2441,7 @@ mod tests {
             json!([{ "app": "com.banned", "rule": "never" }])
         );
         pasteboard.copy(crate::test_support::text_from("skipped", "com.banned"));
-        thread::sleep(Duration::from_millis(50));
+        assert!(pasteboard.wait_poll(), "the banned copy dealt with");
         pasteboard.copy(crate::test_support::text_from("kept", "com.ok"));
         assert_eq!(
             previews(&wait_list(&mut registry, |items| !items.is_empty())),

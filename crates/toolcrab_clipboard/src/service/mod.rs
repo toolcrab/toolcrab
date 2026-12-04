@@ -226,7 +226,7 @@ pub struct Shared {
     /// Apart from `pending`, so neither undo ends the other.
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
-    /// The time `press_time` answers while a test holds it.
+    /// The time `now` answers while a test holds it.
     #[cfg(test)]
     held_time: Mutex<Option<Instant>>,
 }
@@ -379,8 +379,9 @@ impl Shared {
             .map(|own| own.recorded)
     }
 
-    /// The time an app's pressed Copy is awaited by: now, or what a test set (`hold_time`).
-    fn press_time(&self) -> Instant {
+    /// The time copy on select goes by (the wait for a pressed Copy, the retries of an empty
+    /// read): `Instant::now()`, or what a test set (`hold_time`).
+    fn now(&self) -> Instant {
         #[cfg(test)]
         if let Some(held) = *lock(&self.held_time) {
             return held;
@@ -388,7 +389,7 @@ impl Shared {
         Instant::now()
     }
 
-    /// Makes `press_time` answer `at` until a later call (`None`: the real time again).
+    /// Makes `now` answer `at` until a later call (`None`: the real time again).
     #[cfg(test)]
     fn hold_time(&self, at: Option<Instant>) {
         *lock(&self.held_time) = at;
@@ -1063,7 +1064,7 @@ impl Worker {
                 continue;
             }
             // Seen again once the copier is done, as its own write or as the user's copy.
-            if self.shared.press_awaited(self.shared.press_time()) {
+            if self.shared.press_awaited(self.shared.now()) {
                 continue;
             }
             last_count = count;
@@ -1301,7 +1302,7 @@ fn source_known_with(support: toolcrab_platform::Support) -> bool {
 mod tests {
     use super::*;
     use crate::test_dir;
-    use crate::test_support::{FakeBackup, FakePasteboard, content, excluded, text_from};
+    use crate::test_support::{FakeBackup, FakePasteboard, PATIENCE, content, excluded, text_from};
     use std::fs;
     use std::time::Instant;
 
@@ -1339,9 +1340,10 @@ mod tests {
         }
     }
 
-    /// Waits up to 2 s until `done` holds for the entries; returns the last entries seen.
+    /// Waits (`PATIENCE` at most) until `done` holds for the entries; returns the last entries
+    /// seen.
     fn wait_for(service: &ClipboardService, done: impl Fn(&[Entry]) -> bool) -> Vec<Entry> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             let entries = service.entries();
             if done(&entries) || Instant::now() > deadline {
@@ -1411,9 +1413,10 @@ mod tests {
         }
     }
 
-    /// Lets the service poll a few times, for checks that something did NOT happen.
-    fn settle() {
-        thread::sleep(POLL * 20);
+    /// Waits until the service dealt with what `pasteboard` holds now, for checks that
+    /// something did NOT happen.
+    fn settle(pasteboard: &FakePasteboard) {
+        assert!(pasteboard.wait_poll(), "the service polled");
     }
 
     fn texts(entries: &[Entry]) -> Vec<String> {
@@ -1531,7 +1534,7 @@ mod tests {
         let pasteboard = FakePasteboard::new();
         pasteboard.copy_text("was already there");
         let service = start(&pasteboard, &dir);
-        settle();
+        settle(&pasteboard);
         assert_eq!(service.entries(), []);
         assert!(!dir.join("history.json").exists());
     }
@@ -1546,7 +1549,7 @@ mod tests {
         // Same count, different content: a real pasteboard never does this, so it proves the
         // service only reads on a count change.
         pasteboard.0.lock().unwrap().1 = content(PasteboardContent::Text("b".into()));
-        settle();
+        settle(&pasteboard);
         assert_eq!(texts(&service.entries()), ["a"]);
     }
 
@@ -1593,7 +1596,7 @@ mod tests {
         let dir = test_dir("svc-clear-nothing");
         let pasteboard = FakePasteboard::new();
         let service = start(&pasteboard, &dir);
-        settle();
+        settle(&pasteboard);
         assert_eq!(service.clear(false).unwrap(), 0);
         assert_eq!(service.clear(true).unwrap(), 0);
         assert!(!dir.join("history.json").exists());
@@ -1703,7 +1706,7 @@ mod tests {
         let pasteboard = FakePasteboard::new();
         let service = start(&pasteboard, &dir);
         pasteboard.copy(PasteboardRead::Empty);
-        settle();
+        settle(&pasteboard);
         assert_eq!(service.entries(), []);
     }
 
@@ -1755,7 +1758,7 @@ mod tests {
         pasteboard.copy(content(PasteboardContent::Image(
             content::tests::png_header(1, 1),
         )));
-        settle();
+        settle(&pasteboard);
         pasteboard.copy_text("still works");
         let entries = wait_for(&service, |e| !e.is_empty());
         assert_eq!(texts(&entries), ["still works"]);
@@ -1786,7 +1789,7 @@ mod tests {
         let second = start(&pasteboard, &dir);
         let after = wait_for(&second, |e| e.len() == 2);
         assert_eq!(after, before);
-        settle();
+        settle(&pasteboard);
         // The text still on the pasteboard at restart is not recorded again.
         assert_eq!(second.entries(), before);
     }
@@ -1805,6 +1808,31 @@ mod tests {
             b"{ not json"
         );
         assert_eq!(saved_texts(&dir), ["fresh"]);
+    }
+
+    #[test]
+    fn next_to_a_broken_copy_a_deleted_entry_takes_its_image_and_the_copys_images_stay() {
+        let dir = test_dir("svc-broken-delete");
+        let store = Store::new(dir.to_path_buf());
+        fs::write(dir.join("history.json.broken"), b"{ not json").unwrap();
+        store.write_image("old.png", b"1").unwrap();
+        store.write_image("img.png", b"2").unwrap();
+        store
+            .save(&[
+                history::tests::image("img", "h"),
+                history::tests::text("t", "x"),
+            ])
+            .unwrap();
+        let pasteboard = FakePasteboard::new();
+        let service = start(&pasteboard, &dir);
+        wait_for(&service, |e| e.len() == 2);
+        assert!(service.delete("img").unwrap());
+        drop(service);
+        let images: Vec<_> = fs::read_dir(dir.join("images"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(images, ["old.png"]);
     }
 
     fn start_with(
@@ -1827,7 +1855,8 @@ mod tests {
         [(AppId::from(app), AppRule::Never)].into_iter().collect()
     }
 
-    /// Copies `text` from `app` and waits (2 s at most) for `done`.
+    /// Copies `text` from `app` and waits (`PATIENCE` at most) until it is the newest unpinned
+    /// entry.
     fn copy_from(
         service: &ClipboardService,
         pasteboard: &FakePasteboard,
@@ -1839,7 +1868,8 @@ mod tests {
             None => content(PasteboardContent::Text(text.into())),
         });
         wait_for(service, |e| {
-            texts(e).first().map(String::as_str) == Some(text)
+            let unpinned: Vec<Entry> = e.iter().filter(|e| !e.pinned).cloned().collect();
+            texts(&unpinned).first().map(String::as_str) == Some(text)
         });
     }
 
@@ -1851,7 +1881,7 @@ mod tests {
         shared.set_app_rules(never("com.banned"));
         let service = start_with(&pasteboard, &dir, &shared);
         pasteboard.copy(text_from("secret", "com.banned"));
-        settle();
+        settle(&pasteboard);
         assert_eq!(service.entries(), []);
         assert!(!dir.join("history.json").exists(), "nothing saved");
         copy_from(&service, &pasteboard, "allowed", Some("com.other"));
@@ -1951,7 +1981,7 @@ mod tests {
         copy_from(&service, &pasteboard, "before", Some("com.app"));
         shared.set_app_rule(&"com.app".into(), Some(AppRule::Never));
         pasteboard.copy(text_from("while banned", "com.app"));
-        settle();
+        settle(&pasteboard);
         assert_eq!(texts(&service.entries()), ["before"]);
         copy_from(&service, &pasteboard, "while banned", Some("com.allowed"));
         assert_eq!(texts(&service.entries()), ["while banned", "before"]);
@@ -2514,7 +2544,7 @@ mod tests {
                 agent();
             }
             pasteboard.copy(text_from(PASSWORD, "com.vault"));
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + PATIENCE;
             while shared.held_password_app().is_none() && Instant::now() < deadline {
                 thread::sleep(POLL);
             }
@@ -2541,7 +2571,8 @@ mod tests {
         let before = service.entries();
         as_agent("claude", || service.clear(false)).unwrap();
         copy_from(&service, &pasteboard, "d", None);
-        let again = service.entries()[0].id.clone();
+        let again = service.entries()[1].id.clone();
+        assert_eq!(texts(&service.entries())[1], "d", "after the pinned b");
         assert_eq!(
             shared.undo_agent_delete().unwrap(),
             2,
@@ -2818,7 +2849,7 @@ mod tests {
                 html: None,
             },
         });
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while shared.held_password_app().is_none() && Instant::now() < deadline {
             thread::sleep(POLL);
         }
@@ -2878,7 +2909,7 @@ mod tests {
                 html: None,
             },
         });
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while shared.held_password_app().is_none() && Instant::now() < deadline {
             thread::sleep(POLL);
         }
@@ -2967,9 +2998,10 @@ mod tests {
         );
         let shared = expiring();
         shared.set_secret_settings(mode(PasswordMode::Mark));
-        let service = start_with(&FakePasteboard::new(), &dir, &shared);
+        let pasteboard = FakePasteboard::new();
+        let service = start_with(&pasteboard, &dir, &shared);
         wait_for(&service, |e| !e.is_empty());
-        settle();
+        settle(&pasteboard);
         assert_eq!(service.entries().len(), 1);
     }
 
@@ -2996,7 +3028,7 @@ mod tests {
             ],
         );
         let service = start(&FakePasteboard::new(), &dir);
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + PATIENCE;
         let mut entries = service.entries();
         while entries.len() != 1 && Instant::now() < deadline {
             thread::sleep(POLL);
@@ -3022,14 +3054,15 @@ mod tests {
         shared.set_on_change(Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
         }));
-        let service = start_with(&FakePasteboard::new(), &dir, &shared);
+        let pasteboard = FakePasteboard::new();
+        let service = start_with(&pasteboard, &dir, &shared);
         wait_for(&service, |e| e.len() == 2);
-        // The load notifies after the entries are in; then give the polls time to add any.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // The load notifies after the entries are in; then let the polls add any.
+        let deadline = Instant::now() + PATIENCE;
         while changes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
             thread::sleep(POLL);
         }
-        settle();
+        settle(&pasteboard);
         let loaded = changes.load(Ordering::SeqCst);
         assert_eq!(loaded, 1, "only the load, no notice from the polls");
         shared
@@ -3048,7 +3081,7 @@ mod tests {
         shared
             .sweep_secrets(created + 100 * LIKELY_SECRET_LIFETIME_SECS)
             .unwrap();
-        settle();
+        settle(&pasteboard);
         assert_eq!(
             changes.load(Ordering::SeqCst),
             loaded + 1,
@@ -3073,6 +3106,10 @@ mod tests {
                 self.pasteboard.copy(copy);
             }
             self.pasteboard.read()
+        }
+
+        fn frontmost_app(&self) -> Option<AppId> {
+            self.pasteboard.frontmost_app()
         }
 
         fn write(
@@ -3101,7 +3138,7 @@ mod tests {
             shared.clone(),
             excluded,
         );
-        settle();
+        settle(&pasteboard);
         *lock(&during_read) = Some(with_rtf("the user's words", "com.example.Notes"));
         shared.own_write(&pasteboard, || {
             pasteboard
@@ -3117,7 +3154,7 @@ mod tests {
                 .first()
                 .is_some_and(|e| e.source_app.is_some() && e.rich.is_some())
         });
-        settle();
+        settle(&pasteboard);
         let entries = service.entries();
         assert_eq!(texts(&entries), ["the user's words"], "recorded once");
         assert_eq!(
@@ -3149,7 +3186,7 @@ mod tests {
             shared.clone(),
             excluded,
         );
-        settle();
+        settle(&pasteboard);
         *lock(&during_read) = Some(text_from("vault secret words", "com.example.Vault"));
         shared.own_write(&pasteboard, || {
             pasteboard
@@ -3160,8 +3197,8 @@ mod tests {
                 )
                 .unwrap()
         });
-        settle();
-        settle();
+        settle(&pasteboard);
+        settle(&pasteboard);
         assert_eq!(
             texts(&service.entries()),
             Vec::<String>::new(),
@@ -3227,7 +3264,7 @@ mod tests {
         let (shared, notices) = noticed(mode(PasswordMode::Expire));
         let service = start_with(&pasteboard, &dir, &shared);
         copy_from(&service, &pasteboard, PASSWORD, Some("com.a"));
-        settle();
+        settle(&pasteboard);
         let posted: Vec<Notice> = notices.try_iter().collect();
         assert_eq!(posted, [password_notice()]);
         assert_eq!(
@@ -3238,7 +3275,7 @@ mod tests {
 
         copy_from(&service, &pasteboard, "other", None);
         copy_from(&service, &pasteboard, PASSWORD, Some("com.b"));
-        settle();
+        settle(&pasteboard);
         assert_eq!(
             texts_of(&notices),
             ["Copied", "Copied"],
@@ -3246,7 +3283,7 @@ mod tests {
         );
         shared.own_write(&pasteboard, || pasteboard.copy_text("other"));
         wait_for(&service, |e| texts(e)[0] == "other");
-        settle();
+        settle(&pasteboard);
         assert_eq!(texts_of(&notices), Vec::<String>::new(), "our own write");
     }
 
@@ -3266,12 +3303,12 @@ mod tests {
                 pasteboard.copy(read);
                 assert!(pasteboard.wait_read(), "{mode:?}");
             }
-            settle();
+            settle(&pasteboard);
             assert_eq!(service.entries(), [], "{mode:?}");
             assert_eq!(texts_of(&notices), Vec::<String>::new(), "{mode:?}");
             assert_eq!(shared.held_password(), None, "{mode:?}");
             copy_from(&service, &pasteboard, "after", None);
-            settle();
+            settle(&pasteboard);
             assert_eq!(
                 texts_of(&notices),
                 ["Copied"],
@@ -3291,12 +3328,12 @@ mod tests {
         let (shared, notices) = noticed(mode(PasswordMode::Expire));
         let service = start_with(&pasteboard, &dir, &shared);
         wait_for(&service, |e| !e.is_empty());
-        settle();
+        settle(&pasteboard);
         assert_eq!(texts_of(&notices), Vec::<String>::new(), "on load");
         assert!(shared.keep_secret("pw").unwrap());
         copy_from(&service, &pasteboard, "other", None);
         copy_from(&service, &pasteboard, PASSWORD, None);
-        settle();
+        settle(&pasteboard);
         assert_eq!(texts_of(&notices), ["Copied", "Copied"], "kept");
     }
 
@@ -3313,12 +3350,12 @@ mod tests {
         copy_from(&service, &pasteboard, PASSWORD, Some("com.a"));
         assert_eq!(service.entries()[0].secret, Some(SecretMark::Likely));
         pasteboard.copy(text_from("Xk9#mP2$vL5@nQ8&", "com.vault"));
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while shared.held_password_app().is_none() && Instant::now() < deadline {
             thread::sleep(POLL);
         }
         assert_eq!(shared.held_password_app().as_deref(), Some("com.vault"));
-        settle();
+        settle(&pasteboard);
         assert_eq!(texts_of(&notices), ["Copied"]);
     }
 
@@ -3330,11 +3367,11 @@ mod tests {
         shared.set_app_rules(passwords_rule("com.vault"));
         let _service = start_with(&pasteboard, &dir, &shared);
         pasteboard.copy(text_from(PASSWORD, "com.vault"));
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while shared.held_password_app().is_none() && Instant::now() < deadline {
             thread::sleep(POLL);
         }
-        settle();
+        settle(&pasteboard);
         let posted: Vec<Notice> = notices.try_iter().collect();
         assert_eq!(posted, [password_deleted_notice()]);
         assert_eq!(
@@ -3387,9 +3424,9 @@ mod tests {
         assert_eq!(shared.delete_passwords_from("nope").unwrap(), None);
     }
 
-    /// Waits (2 s at most) until a copy is held; returns it.
+    /// Waits (`PATIENCE` at most) until a copy is held; returns it.
     fn wait_held(shared: &Shared) -> Option<HeldCopy> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         while shared.held_password().is_none() && Instant::now() < deadline {
             thread::sleep(POLL);
         }
@@ -3431,7 +3468,7 @@ mod tests {
                     "{mode:?}"
                 );
             }
-            settle();
+            settle(&pasteboard);
             let mut want = vec![("normal words".to_string(), None)];
             if stored {
                 want.insert(0, (PASSWORD.to_string(), mark));
@@ -3465,7 +3502,7 @@ mod tests {
             Some("com.site")
         );
         assert!(held.skipped);
-        settle();
+        settle(&pasteboard);
         assert_eq!(files_in(&dir, "rich"), 0, "nothing on disk while held");
         let posted: Vec<Notice> = notices.try_iter().collect();
         assert_eq!(posted.len(), 2);
@@ -3532,7 +3569,7 @@ mod tests {
         pasteboard.copy(with_rtf(PASSWORD, "com.a"));
         let first = wait_held(&shared).unwrap();
         pasteboard.copy(with_rtf("Xk9#mP2$vL5@nQ8&", "com.b"));
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         // The hold may be empty for a moment while the second copy replaces the first.
         while !shared
             .held_password()
@@ -3587,7 +3624,7 @@ mod tests {
         pasteboard.copy(text_from(PASSWORD, "com.a"));
         wait_held(&shared).unwrap();
         shared.set_secret_settings(mode(PasswordMode::Off));
-        settle();
+        settle(&pasteboard);
         assert!(
             shared.held_password().is_some(),
             "still held after the switch"
@@ -3632,7 +3669,7 @@ mod tests {
         let _service = start_with(&pasteboard, &dir, &shared);
         pasteboard.copy(text_from(PASSWORD, "com.a"));
         wait_held(&shared).unwrap();
-        settle();
+        settle(&pasteboard);
         assert_eq!(texts_of(&notices), Vec::<String>::new());
     }
 }

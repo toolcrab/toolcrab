@@ -682,3 +682,301 @@ fn old_filter_accepted_false_positives_and_misses() {
     assert_reason("aB3dE5gH7jK9mN1pQ3sT5vW7yZ9", Reason::HighEntropy);
     assert_no(&["summer2024", "please use hunter2 as the password"]);
 }
+
+#[test]
+fn a_password_in_a_link_is_a_credential_assignment() {
+    for input in [
+        "postgres://app:S3cr3t-P4ss@db.internal:5432/prod",
+        "mysql://root:hunter2@127.0.0.1:3306/app",
+        "mongodb+srv://admin:Xy7pq2@cluster0.example.mongodb.net/test?retryWrites=true",
+        "redis://:hunter2@cache:6379/0",
+        "amqp://guest:pw@mq.example.com/vhost",
+        "smtp://mailer:p@mail.example.com:587",
+        "ftp://u:p@files.example.org",
+        "https://bob:x@example.com/",
+        "postgres://app:p%40ss@db/prod",
+        "https://me@mail.com:pw@example.com/",
+        "http://user:pw@[::1]:8080/",
+        "jdbc:postgresql://app:hunter2@db/prod",
+        "DATABASE_URL=postgres://u:p4ssW0rd@h/db",
+        "\"url\": \"postgres://u:p4ssW0rd@h/db\",",
+        "Connect with mongodb+srv://admin:Xy7pq2@cluster0.example.net/test then seed it.",
+        "host: db\nurl: mysql://root:hunter2@db/app\nport: 3306",
+        "https://example.com/login?password=hunter2 is what the form sent",
+        "curl https://api.example.com/v1?access_token=abc123 -o out.json",
+        "open https://example.com/cb#access_token=abc123&state=x now",
+        "see https://example.com/?X-Api-Key=abc123 here",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+}
+
+#[test]
+fn a_known_token_in_a_link_is_an_embedded_token() {
+    let github = token(&["gh", "p_"], 36);
+    let sk = token(&["sk", "-"], 40);
+    for input in [
+        format!("https://{github}@github.com/org/repo.git"),
+        format!("https://oauth2:{github}@gitlab.example.com/org/repo.git"),
+        format!("[remote \"origin\"]\n\turl = https://{github}@github.com/org/repo.git"),
+        format!("git clone https://{github}@github.com/org/repo.git && cd repo"),
+        format!("https://hooks.example.com/notify/{github}"),
+        format!("curl https://api.example.com/v1?token={github} -o out.json"),
+        format!("https://api.example.com/v1?q=1&key={github}#top"),
+    ] {
+        assert_reason(&input, Reason::EmbeddedToken(TokenKind::GitHub));
+    }
+    assert_reason(
+        &format!("call https://api.example.com/v1?k={sk} later"),
+        Reason::EmbeddedToken(TokenKind::ApiKey),
+    );
+    // As the last word of its line a credential key wins first, as for any `key: value` line.
+    assert_reason(
+        &format!("https://api.example.com/v1?token={github}"),
+        Reason::CredentialAssignment,
+    );
+    assert_reason(
+        &format!("https://x-access-token:{github}@github.com/org/repo.git"),
+        Reason::CredentialAssignment,
+    );
+}
+
+#[test]
+fn a_random_userinfo_is_high_entropy_and_a_plain_one_is_not() {
+    assert_reason("https://Xk9mP2vL5qR7@example.com/", Reason::HighEntropy);
+    assert_no(&[
+        "https://git@github.com/org/repo.git",
+        "ssh://git@host.example.com/repo.git",
+        "https://user@example.com/",
+        "https://john.doe2024@example.com/",
+        "https://@example.com/",
+    ]);
+}
+
+#[test]
+fn plain_links_stay_no() {
+    assert_no(&[
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s",
+        "https://youtu.be/dQw4w9WgXcQ",
+        "https://example.com/items/550e8400-e29b-41d4-a716-446655440000",
+        "https://github.com/org/repo/commit/da39a3ee5e6b4b0d3255bfef95601890afd80709",
+        "https://bucket.s3.amazonaws.com/uploads/2024/a1B2c3D4e5F6g7H8i9J0.png",
+        "https://shop.example.com/p?id=Xk9mP2vL5q&utm_source=news&utm_campaign=q4_2024",
+        "https://example.com/?fbclid=IwAR2xYz9KpQ7mN3vL5wR8tB1cD4eF6gH",
+        "https://example.com/a?token_type=bearer&expires_in=3600",
+        "mailto:user@example.com",
+        "user@example.com",
+        "http://localhost:3000/a@b",
+        "http://[::1]:8080/",
+        "http://[fe80::1]:8080/a?b=c",
+        "https://medium.com/@name/post-1a2b3c",
+        "https://x.com/?q=a@b",
+        "https://x.com?q=a@b",
+        "read https://medium.com/@name/post and https://youtu.be/dQw4w9WgXcQ today",
+        "://user:pw@host",
+        "1http://user:pw@host",
+    ]);
+}
+
+#[test]
+fn an_empty_or_placeholder_password_in_a_link_is_no() {
+    assert_no(&[
+        "postgres://user:@host/db",
+        "postgres://user:<password>@host:5432/db",
+        "mysql://root:${DB_PASS}@db/app",
+        "redis://:$REDIS_PASSWORD@cache:6379",
+        "amqp://guest:****@mq/",
+        "smtp://me:xxx@mail.example.com",
+        "ftp://u:%s@h/",
+        "mongodb://admin:%MONGO_PW%@db/",
+        "https://example.com/login?password=",
+        "https://example.com/login?token={{token}}&page=1 is the template",
+        "see https://example.com/login?password=<password>&next=/ in the docs",
+    ]);
+    // Brackets are trimmed off the ends of a word, so a placeholder ending a link is a value: an
+    // accepted false positive.
+    assert_reason(
+        "https://example.com/login?password=<password>",
+        Reason::CredentialAssignment,
+    );
+    // Placeholder shapes at their edges are values.
+    assert_reason("postgres://u:xx@h/db", Reason::CredentialAssignment);
+    assert_reason("postgres://u:<>@h/db", Reason::CredentialAssignment);
+    assert_reason("postgres://u:$lower@h/db", Reason::CredentialAssignment);
+    assert_reason("postgres://u:changeme@h/db", Reason::CredentialAssignment);
+}
+
+#[test]
+fn a_placeholder_value_after_a_credential_key_is_no() {
+    assert_no(&[
+        "password=<password>",
+        "DB_PASSWORD=${DB_PASSWORD}",
+        "token: $GITHUB_TOKEN",
+        "password=****",
+        "api_key=xxxx",
+        "password=%s",
+        "password=%DB_PASS%",
+        "\"token\": \"{{token}}\",",
+    ]);
+    for input in [
+        "password=xx",
+        "password=<>",
+        "password=$lower",
+        "password=*a",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+}
+
+#[test]
+fn credential_keys_end_the_query_key() {
+    for key in [
+        "token",
+        "access_token",
+        "X-Api-Key",
+        "apikey",
+        "client_secret",
+        "pwd",
+    ] {
+        assert!(is_credential_key(key), "{key}");
+    }
+    for key in ["mytoken", "token_type", "id", "", "keys"] {
+        assert!(!is_credential_key(key), "{key}");
+    }
+}
+
+#[test]
+fn link_accepted_false_positives_and_misses() {
+    // A long kebab name after `sk-` reads as a key, in a link as anywhere else.
+    assert_reason(
+        "https://pypi.org/project/sk-this-is-a-long-kebab-name/",
+        Reason::EmbeddedToken(TokenKind::ApiKey),
+    );
+    // Missed: a webhook path is no known token shape, and an unencoded `/` or `#` in a password
+    // ends the userinfo before the `@`.
+    assert_no(&[
+        "https://hooks.example.com/services/T0FAKE000/B0FAKE000/FakeFakeFakeFakeFake1234",
+        "postgres://app:pa/ss@db/prod",
+        "postgres://app:pa#ss@db/prod",
+    ]);
+}
+
+#[test]
+fn a_default_inside_a_variable_is_a_secret() {
+    for input in [
+        "password: ${DB_PASS:Xk9#mP2q}",
+        "PG_PASSWORD=${PG_PW:-hunter}",
+        "PG_PASSWORD=${PG_PW-hunter}",
+        "token=${TOKEN:=abc123}",
+        "token=${TOKEN:?abc123}",
+        "token=${TOKEN:+abc123}",
+        "postgres://u:${DB_PASS:Xk9mP2q}@h/db",
+        "postgres://u:${PG_PW:-hunter}@h/db",
+        "postgres://u:${PG_PW-hunter}@h/db",
+        "postgres://u:${PW:=hunter}@h/db",
+        "postgres://u:${PW:+hunter}@h/db",
+        "see https://example.com/?password=${PW:-hunter}&next=1 in the docs",
+        "see https://example.com/?token=${PW:?hunter}&next=1 in the docs",
+    ] {
+        assert_likely(&[input]);
+    }
+}
+
+#[test]
+fn markup_or_data_in_brackets_is_a_secret() {
+    for input in [
+        "Password: <b>Xk9#mP2q</b>",
+        "secret={\"k\":\"v\"}",
+        "password=<a<b>",
+        "password=<b>x</b>",
+        "password=<p@ss>",
+        "password={p@ss}",
+        "password={{p@ss}}",
+        "password={{}}",
+        "password={}",
+        "password=${}",
+        "postgres://u:<p@ss>@h/db",
+        "postgres://u:{p@ss}@h/db",
+        "postgres://u:<a<b>@h/db",
+        "see https://example.com/?password={\"k\":\"v\"}&next=1 in the docs",
+        "see https://example.com/?password=<b>Xk9mP2q</b>&next=1 in the docs",
+        "see https://example.com/?password={}&next=1 in the docs",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+}
+
+#[test]
+fn a_plain_name_in_brackets_stays_a_placeholder() {
+    assert_no(&[
+        "password=<password>",
+        "token=<your-token>",
+        "\"api_key\": \"<API KEY>\"",
+        "password=${DB_PASS}",
+        "password=${db.pass}",
+        "datasource.password: ${spring.datasource.password}",
+        "token={{token}}",
+        "token={{ token }}",
+        "password={password}",
+        "token=$TOKEN",
+        "password=%DB_PASS%",
+        "password=%s",
+        "password=****",
+        "password=xxx",
+        "postgres://u:<password>@h/db",
+        "postgres://u:<your-token>@h/db",
+        "postgres://u:${DB_PASS}@h/db",
+        "postgres://u:${db.pass}@h/db",
+        "postgres://u:{password}@h/db",
+        "postgres://u:{{token}}@h/db",
+        "postgres://u:$TOKEN@h/db",
+        "postgres://u:%s@h/db",
+        "postgres://u:****@h/db",
+        "postgres://u:xxx@h/db",
+        "see https://example.com/?token={{token}}&next=1 in the docs",
+        "see https://example.com/?password=${db.pass}&next=1 in the docs",
+    ]);
+}
+
+#[test]
+fn a_placeholder_inside_a_one_line_mapping_stays_a_placeholder() {
+    assert_no(&[
+        r#"{"api_key": "${API_KEY}"}"#,
+        r#"{"token": "{{token}}"}"#,
+        "env: {DB_PASSWORD: ${DB_PASSWORD}}",
+        "[password: ${DB_PASS}]",
+        "password: ${{secrets.DB_PASSWORD}}",
+        "token: ${{github.token}}",
+        // Only stray closers, or one more than the value opens.
+        "password=}",
+        "password=\"}",
+        "password={{a}}}",
+        "password={name}",
+    ]);
+    for input in [
+        r#"{"api_key": "sk-live-9f8a7b6c5d4e3f2a1b0c"}"#,
+        r#"{"password": "hunter2secret"}"#,
+        "password=${VAR:default}",
+        "password=<b>x</b>",
+        // A colon inside `${…}` is a default or a scheme, so it is no plain name; accepted.
+        "password=${env:DB_PASSWORD}",
+        "password={}",
+        "password=${}}",
+        "password=abc}",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+}
+
+#[test]
+fn a_bare_variable_needs_a_letter() {
+    for input in [
+        "password=$_",
+        "password=$__1",
+        "password=%_1%",
+        "password=$",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+    assert_no(&["password=$_TOKEN", "password=$DB_PASS2"]);
+}

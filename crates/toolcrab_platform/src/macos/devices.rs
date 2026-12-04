@@ -9,11 +9,11 @@ use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
     AudioObjectSetPropertyData, kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID,
-    kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
-    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
-    kAudioObjectPropertyScopeOutput,
+    kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyStreams,
+    kAudioDevicePropertyTransportType, kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
 };
 
 use super::audio::{SYSTEM, read_string, read_value};
@@ -165,6 +165,44 @@ pub(crate) fn device_of(uid: &str) -> Option<AudioObjectID> {
         .find(|device| read_string(*device, kAudioDevicePropertyDeviceUID).as_deref() == Some(uid))
 }
 
+/// How many buffers `device`'s input streams take in an IO proc's input list (one per
+/// interleaved stream, one per channel of a non-interleaved one); `None` when unreadable.
+pub(crate) fn input_buffer_count(device: AudioObjectID) -> Option<usize> {
+    let streams = scoped(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+    if data_size(device, &streams) == 0 {
+        return Some(0);
+    }
+    let address = scoped(
+        kAudioDevicePropertyStreamConfiguration,
+        kAudioObjectPropertyScopeInput,
+    );
+    let size = data_size(device, &address);
+    if size < size_of::<u32>() {
+        return None;
+    }
+    // u64 words give the AudioBufferList its pointer alignment.
+    let mut list = vec![0u64; size.div_ceil(size_of::<u64>())];
+    let mut size = size as u32;
+    // SAFETY: `list` is a writable, suitably aligned buffer of at least `size` bytes.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            device,
+            NonNull::from(&address),
+            0,
+            null(),
+            NonNull::from(&mut size),
+            NonNull::new(list.as_mut_ptr())
+                .expect("a vector pointer is not null")
+                .cast(),
+        )
+    };
+    if status != 0 || (size as usize) < size_of::<u32>() {
+        return None;
+    }
+    // SAFETY: the list starts with its `mNumberBuffers` count, a u32 the HAL wrote.
+    Some(unsafe { list.as_ptr().cast::<u32>().read() } as usize)
+}
+
 pub(crate) fn set_default_output(uid: &str) -> Result<()> {
     set_default(kAudioHardwarePropertyDefaultOutputDevice, uid, "output")
 }
@@ -241,6 +279,17 @@ mod tests {
             );
         }
         assert_eq!(device_of("toolcrab-no-such-device"), None);
+        for device in device_ids() {
+            let streams = data_size(
+                device,
+                &scoped(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput),
+            ) / size_of::<AudioObjectID>();
+            let buffers = input_buffer_count(device);
+            assert!(
+                buffers.is_some_and(|buffers| buffers >= streams),
+                "each input stream fills at least one buffer: {streams} streams, {buffers:?}"
+            );
+        }
         assert!(
             set_default_input("toolcrab-no-such-device").is_err(),
             "an unknown device is refused before anything is written"

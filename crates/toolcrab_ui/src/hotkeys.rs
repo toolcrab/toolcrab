@@ -325,8 +325,8 @@ fn recorder(
     cx: &mut App,
 ) -> AnyElement {
     let listening = is_listening(cx, owner);
-    if listening && !window.is_window_active() {
-        cx.defer(stop);
+    if listening {
+        end_with_row(owner, window, cx);
     }
     let id = |part: &str| SharedString::from(format!("hotkey-{part}-{owner}"));
     let hotkey = Hotkey::parse(current).ok().flatten();
@@ -401,11 +401,7 @@ fn recorder(
         .id(id("recorder"))
         .items_end()
         .gap_1()
-        .on_mouse_down_out(move |_, _, cx| {
-            if is_listening(cx, owner) {
-                stop(cx);
-            }
-        })
+        .on_mouse_down_out(move |_, _, cx| stop_listening(owner, cx))
         .child(controls.child(value).child(record))
         .children(line.map(|line| div().text_xs().text_color(danger).child(line)))
         .into_any_element()
@@ -474,6 +470,12 @@ fn is_listening(cx: &App, owner: &str) -> bool {
         .is_some_and(|(listening, ..)| *listening == owner)
 }
 
+/// Whether a row listens for a combination, the app's hotkeys unregistered meanwhile.
+pub fn recording(cx: &App) -> bool {
+    cx.try_global::<Recorder>()
+        .is_some_and(|recorder| recorder.listening.is_some())
+}
+
 fn refused(cx: &App, owner: &str) -> Option<String> {
     let (refused, line) = cx.try_global::<Recorder>()?.refused.as_ref()?;
     (*refused == owner).then(|| line.clone())
@@ -481,12 +483,23 @@ fn refused(cx: &App, owner: &str) -> Option<String> {
 
 /// Makes `owner`'s row listen: each key press of the app goes to it (no key binding, no text
 /// field gets it), and a double tap of a modifier's left or right key anywhere, until a valid
-/// combination is stored in `setting`, Escape or a click elsewhere.
+/// combination is stored in `setting`, Escape, a click elsewhere or `end_with_row`.
 fn listen(owner: &'static str, setting: &'static str, window: &mut Window, cx: &mut App) {
     // A registered combination never reaches the window, so the app's keys are off meanwhile.
     unregister(cx);
-    window.blur(cx);
     let taps = watch_taps(owner, setting, cx);
+    listen_with(owner, setting, taps, window, cx);
+}
+
+/// `listen` once the app's keys are off, with the double taps' watch `taps`.
+fn listen_with(
+    owner: &'static str,
+    setting: &'static str,
+    taps: Option<TapWatch>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.blur(cx);
     let intercept = cx.intercept_keystrokes(move |event, _, cx| {
         cx.stop_propagation();
         let recorded = recorded(&event.keystroke, &crate::i18n::words());
@@ -588,11 +601,35 @@ fn take(owner: &'static str, setting: &'static str, recorded: Recorded, cx: &mut
     cx.refresh_windows();
 }
 
+/// Ties `owner`'s listening to its row in `window`: a frame without the row (another page, the
+/// window closed or released) or the window no longer active ends it without a change. Called
+/// while the row listens, each time it is drawn.
+fn end_with_row(owner: &'static str, window: &mut Window, cx: &mut App) {
+    let key = SharedString::from(format!("hotkey-listening-{owner}"));
+    window.use_keyed_state(key, cx, |window, cx| {
+        if !window.is_window_active() {
+            cx.defer(move |cx| stop_listening(owner, cx));
+        }
+        cx.on_release(move |_, cx| cx.defer(move |cx| stop_listening(owner, cx)))
+            .detach();
+        cx.observe_window_activation(window, move |_, window, cx| {
+            if !window.is_window_active() {
+                cx.defer(move |cx| stop_listening(owner, cx));
+            }
+        })
+    });
+}
+
+/// `stop` when `owner`'s row is the one listening.
+fn stop_listening(owner: &str, cx: &mut App) {
+    if is_listening(cx, owner) {
+        stop(cx);
+    }
+}
+
 /// Ends listening without a change and registers the app's keys again.
 fn stop(cx: &mut App) {
-    let was_listening = cx
-        .try_global::<Recorder>()
-        .is_some_and(|recorder| recorder.listening.is_some());
+    let was_listening = recording(cx);
     cx.set_global(Recorder::default());
     if was_listening {
         rebind(cx);
@@ -1805,6 +1842,173 @@ mod tests {
             );
         } else {
             assert_eq!(described, "Opens it; empty for none.");
+        }
+    }
+
+    mod listening {
+        use std::path::PathBuf;
+
+        use gpui::{Context, Entity, Render, TestAppContext, VisualTestContext};
+        use toolcrab_core::{Command, Settings};
+
+        use super::super::*;
+        use crate::Presentation;
+        use crate::host::Host;
+
+        const OWNER: &str = "open";
+        const SETTING: &str = "general.hotkey";
+
+        /// What the row's listening asked of the app.
+        #[derive(Default)]
+        struct Calls {
+            stored: Vec<(String, Value)>,
+            rebinds: usize,
+        }
+
+        impl Global for Calls {}
+
+        fn settings(_: &App) -> &Settings {
+            unreachable!("the recorder reads no settings")
+        }
+
+        fn store(name: &str, value: Value, cx: &mut App) {
+            cx.default_global::<Calls>()
+                .stored
+                .push((name.to_string(), value));
+        }
+
+        fn rebind_hotkeys(cx: &mut App) {
+            cx.default_global::<Calls>().rebinds += 1;
+        }
+
+        fn host() -> Host {
+            Host {
+                settings,
+                log_problems: |_, _, _| {},
+                update: |_, _| {},
+                store,
+                dispatch: |_: Command, _| false,
+                leaves_panels: |_| false,
+                is_running: |_, _| true,
+                show_tool: |_, _| {},
+                show_settings: |_, _| {},
+                close_panels: |_| {},
+                config_path: |_| None::<PathBuf>,
+                expected_width: |_: Presentation, _| 0.0,
+                rebind_hotkeys,
+            }
+        }
+
+        /// The settings page as far as the recorder sees it: its row, drawn while `shown`.
+        struct Page {
+            shown: bool,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                if self.shown && is_listening(cx, OWNER) {
+                    end_with_row(OWNER, window, cx);
+                }
+                div()
+            }
+        }
+
+        /// A page whose row listens, drawn at least once since.
+        fn listening(cx: &mut TestAppContext) -> (Entity<Page>, &mut VisualTestContext) {
+            cx.update(|cx| cx.set_global(host()));
+            let (page, window) = cx.add_window_view(|_, _| Page { shown: true });
+            window.update(|window, _| window.activate_window());
+            window.run_until_parked();
+            assert!(window.update(|window, _| window.is_window_active()));
+            window.update(|window, cx| listen_with(OWNER, SETTING, None, window, cx));
+            window.run_until_parked();
+            assert!(window.update(|_, cx| is_listening(cx, OWNER)));
+            (page, window)
+        }
+
+        fn calls(cx: &mut VisualTestContext) -> (Vec<(String, Value)>, usize) {
+            cx.update(|_, cx| {
+                let calls = cx.default_global::<Calls>();
+                (calls.stored.clone(), calls.rebinds)
+            })
+        }
+
+        /// Listening ended without a change: the keys were registered again once and a
+        /// combination pressed in `other`, another window of the app, is neither taken nor saved.
+        fn ended_without_a_change(cx: &mut TestAppContext) {
+            let other = cx.add_empty_window();
+            assert!(!other.update(|_, cx| recording(cx)), "still listening");
+            assert_eq!(calls(other), (Vec::new(), 1));
+            other.simulate_keystrokes("cmd-shift-k");
+            assert_eq!(calls(other), (Vec::new(), 1), "a later press was taken");
+        }
+
+        #[gpui::test]
+        fn closing_the_window_ends_listening(cx: &mut TestAppContext) {
+            let (_, window) = listening(cx);
+            window.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+            ended_without_a_change(cx);
+        }
+
+        #[gpui::test]
+        fn the_window_no_longer_active_ends_listening(cx: &mut TestAppContext) {
+            let (_, window) = listening(cx);
+            window.deactivate_window();
+            ended_without_a_change(cx);
+        }
+
+        #[gpui::test]
+        fn a_frame_without_the_row_ends_listening(cx: &mut TestAppContext) {
+            let (page, window) = listening(cx);
+            window.update(|_, cx| {
+                page.update(cx, |page, cx| {
+                    page.shown = false;
+                    cx.notify();
+                })
+            });
+            window.run_until_parked();
+            ended_without_a_change(cx);
+        }
+
+        #[gpui::test]
+        fn releasing_the_page_ends_listening(cx: &mut TestAppContext) {
+            let (_, window) = listening(cx);
+            window.update(|window, cx| {
+                window.replace_root(cx, |_, _| Page { shown: false });
+            });
+            window.run_until_parked();
+            ended_without_a_change(cx);
+        }
+
+        #[gpui::test]
+        fn a_press_while_the_row_stays_saves_the_combination(cx: &mut TestAppContext) {
+            let (_, window) = listening(cx);
+            window.simulate_keystrokes("cmd-shift-k");
+            let (stored, rebinds) = calls(window);
+            assert_eq!(stored.len(), 1, "one combination saved");
+            assert_eq!(stored[0].0, SETTING);
+            assert_eq!(
+                Hotkey::parse(stored[0].1.as_str().unwrap()).unwrap(),
+                Hotkey::parse("cmd+shift+k").unwrap()
+            );
+            assert_eq!(rebinds, 1, "registered again after the store");
+            assert!(!window.update(|_, cx| recording(cx)));
+            // The row drawn without listening drops its tie; that ends nothing more.
+            window.run_until_parked();
+            assert_eq!(calls(window).1, 1);
+        }
+
+        #[gpui::test]
+        fn escape_ends_listening_and_the_row_going_later_does_nothing_more(
+            cx: &mut TestAppContext,
+        ) {
+            let (_, window) = listening(cx);
+            window.simulate_keystrokes("escape");
+            assert_eq!(calls(window), (Vec::new(), 1));
+            window.update(|window, _| window.remove_window());
+            cx.run_until_parked();
+            ended_without_a_change(cx);
         }
     }
 }

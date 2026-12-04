@@ -30,6 +30,7 @@ pub fn decide(found: Found) -> Decision {
         id,
         dictation,
         error,
+        broken_copy,
         wav,
     } = found;
     let audio = match wav {
@@ -39,7 +40,7 @@ pub fn decide(found: Found) -> Decision {
     };
     let Some(mut d) = dictation else {
         return match (audio, parse_id(&id)) {
-            (Ok(0), _) if error.is_none() => Decision::Remove,
+            (Ok(0), _) if error.is_none() && !broken_copy => Decision::Remove,
             (Ok(samples), Some(started_at)) if samples > 0 => {
                 let mut d = dictation::start(&[], id, started_at, None)
                     .expect("nothing else to collide with");
@@ -90,6 +91,7 @@ mod tests {
             id: ID.into(),
             dictation,
             error: None,
+            broken_copy: false,
             wav,
         }
     }
@@ -219,12 +221,19 @@ mod tests {
     fn a_wav_next_to_a_broken_file_is_recovered_and_the_copy_stays() {
         let mut broken = found(None, Wav::Samples(16_000));
         broken.error = Some("moved to …".into());
+        broken.broken_copy = true;
         assert_eq!(saved(decide(broken.clone())).duration_ms, 1_000);
         broken.wav = Wav::Samples(0);
         assert_eq!(
-            decide(broken),
+            decide(broken.clone()),
             Decision::Skip,
             "removing would take the broken copy"
+        );
+        broken.error = None;
+        assert_eq!(
+            decide(broken),
+            Decision::Skip,
+            "a later start, the copy moved aside before, still keeps it"
         );
     }
 

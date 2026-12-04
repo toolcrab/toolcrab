@@ -109,9 +109,11 @@ pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
 /// clock's milliseconds.
 pub const PASTE_DELAY_MS: u64 = toolcrab_platform::PASTE_DELAY.as_millis() as u64;
 /// From the paste keys to putting back what the pasteboard held before the copy: 1 s, so that
-/// the app has read the pasted text (some read it a moment later) and the Enter of a
-/// paste-and-send (`review::SEND_DELAY_MS`) went first. Ours.
+/// the app has read the pasted text (some read it a moment later). Ours.
 pub const RESTORE_DELAY_MS: u64 = 1_000;
+/// From the Enter of a paste-and-send to the put-back: a busy app may read the pasteboard late,
+/// and its queued Enter would send what it reads. Ours.
+pub const RESTORE_AFTER_SEND_MS: u64 = 3_000;
 /// The longest the controller waits without looking at the clock: a real wait does not pass
 /// while the machine sleeps, the wall clock does.
 const MAX_WAIT: Duration = Duration::from_secs(60);
@@ -1761,7 +1763,7 @@ impl Controller {
             let next = [
                 self.paste_at,
                 self.send_at,
-                self.put_back_at,
+                self.put_back_due(),
                 self.review_step.as_ref().map(|(at, _)| *at),
                 self.preview_due(),
                 self.note_until(),
@@ -2934,6 +2936,21 @@ impl Controller {
         self.put_back_at = self.kept.as_ref().map(|_| now + RESTORE_DELAY_MS);
     }
 
+    /// The Enter after the paste went out at `now`: the put-back waits `RESTORE_AFTER_SEND_MS`.
+    fn sent(&mut self, now: u64) {
+        if self.put_back_at.is_some() {
+            self.put_back_at = Some(now + RESTORE_AFTER_SEND_MS);
+        }
+    }
+
+    /// `put_back_at`, unless an Enter is still due after the paste: the put-back never goes
+    /// before it.
+    fn put_back_due(&self) -> Option<u64> {
+        let enter_due =
+            self.send_at.is_some() || matches!(self.review_step, Some((_, ReviewStep::Enter)));
+        self.put_back_at.filter(|_| !enter_due)
+    }
+
     /// What the pasteboard held before the pasted copy goes back now (or it is cleared).
     fn put_back(&mut self) {
         self.put_back_at = None;
@@ -3986,12 +4003,15 @@ impl Controller {
         }
         if self.send_at.is_some_and(|at| at <= now) {
             self.send_at = None;
-            if let Err(error) = self.outlet.press_enter() {
-                let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
-                self.glances.notice(notice);
+            match self.outlet.press_enter() {
+                Ok(()) => self.sent(now),
+                Err(error) => {
+                    let notice = failure_notice(PASTE_FAILED, format!("{error:#}"));
+                    self.glances.notice(notice);
+                }
             }
         }
-        if self.put_back_at.is_some_and(|at| at <= now) {
+        if self.put_back_due().is_some_and(|at| at <= now) {
             self.put_back();
         }
         if self.review_step.as_ref().is_some_and(|(at, _)| *at <= now) {
