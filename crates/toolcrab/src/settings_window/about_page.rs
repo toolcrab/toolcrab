@@ -549,11 +549,16 @@ mod tests {
         assert_eq!(log_buttons(false, false), [OpenFolder]);
         assert_eq!(
             log_buttons(toolcrab_platform::REVEALS_FILES, false)[0],
-            if cfg!(target_os = "windows") {
-                OpenFolder
-            } else {
+            if cfg!(any(
+                target_os = "macos",
+                target_os = "linux",
+                target_os = "windows"
+            )) {
                 Reveal
-            }
+            } else {
+                OpenFolder
+            },
+            "Finder, the Linux file manager and Explorer select the log file"
         );
     }
 
