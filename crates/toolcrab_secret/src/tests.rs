@@ -860,3 +860,93 @@ fn link_accepted_false_positives_and_misses() {
         "postgres://app:pa#ss@db/prod",
     ]);
 }
+
+#[test]
+fn a_default_inside_a_variable_is_a_secret() {
+    for input in [
+        "password: ${DB_PASS:Xk9#mP2q}",
+        "PG_PASSWORD=${PG_PW:-hunter}",
+        "PG_PASSWORD=${PG_PW-hunter}",
+        "token=${TOKEN:=abc123}",
+        "token=${TOKEN:?abc123}",
+        "token=${TOKEN:+abc123}",
+        "postgres://u:${DB_PASS:Xk9mP2q}@h/db",
+        "postgres://u:${PG_PW:-hunter}@h/db",
+        "postgres://u:${PG_PW-hunter}@h/db",
+        "postgres://u:${PW:=hunter}@h/db",
+        "postgres://u:${PW:+hunter}@h/db",
+        "see https://example.com/?password=${PW:-hunter}&next=1 in the docs",
+        "see https://example.com/?token=${PW:?hunter}&next=1 in the docs",
+    ] {
+        assert_likely(&[input]);
+    }
+}
+
+#[test]
+fn markup_or_data_in_brackets_is_a_secret() {
+    for input in [
+        "Password: <b>Xk9#mP2q</b>",
+        "secret={\"k\":\"v\"}",
+        "password=<a<b>",
+        "password=<b>x</b>",
+        "password=<p@ss>",
+        "password={p@ss}",
+        "password={{p@ss}}",
+        "password={{}}",
+        "password={}",
+        "password=${}",
+        "postgres://u:<p@ss>@h/db",
+        "postgres://u:{p@ss}@h/db",
+        "postgres://u:<a<b>@h/db",
+        "see https://example.com/?password={\"k\":\"v\"}&next=1 in the docs",
+        "see https://example.com/?password=<b>Xk9mP2q</b>&next=1 in the docs",
+        "see https://example.com/?password={}&next=1 in the docs",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+}
+
+#[test]
+fn a_plain_name_in_brackets_stays_a_placeholder() {
+    assert_no(&[
+        "password=<password>",
+        "token=<your-token>",
+        "\"api_key\": \"<API KEY>\"",
+        "password=${DB_PASS}",
+        "password=${db.pass}",
+        "datasource.password: ${spring.datasource.password}",
+        "token={{token}}",
+        "token={{ token }}",
+        "password={password}",
+        "token=$TOKEN",
+        "password=%DB_PASS%",
+        "password=%s",
+        "password=****",
+        "password=xxx",
+        "postgres://u:<password>@h/db",
+        "postgres://u:<your-token>@h/db",
+        "postgres://u:${DB_PASS}@h/db",
+        "postgres://u:${db.pass}@h/db",
+        "postgres://u:{password}@h/db",
+        "postgres://u:{{token}}@h/db",
+        "postgres://u:$TOKEN@h/db",
+        "postgres://u:%s@h/db",
+        "postgres://u:****@h/db",
+        "postgres://u:xxx@h/db",
+        "see https://example.com/?token={{token}}&next=1 in the docs",
+        "see https://example.com/?password=${db.pass}&next=1 in the docs",
+    ]);
+}
+
+#[test]
+fn a_bare_variable_needs_a_letter() {
+    for input in [
+        "password=$_",
+        "password=$__1",
+        "password=%_1%",
+        "password=$",
+    ] {
+        assert_reason(input, Reason::CredentialAssignment);
+    }
+    assert_no(&["password=$_TOKEN", "password=$DB_PASS2"]);
+}

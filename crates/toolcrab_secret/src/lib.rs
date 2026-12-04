@@ -189,27 +189,31 @@ fn is_credential_key(key: &str) -> bool {
     })
 }
 
-/// A template stand-in rather than a value: `<password>`, `{{token}}`, `${VAR}`, `$VAR`,
-/// `%VAR%`, `%s`, `****`, `xxx`.
+/// A template stand-in rather than a value: `<password>`, `{{token}}`, `{password}`, `${VAR}`,
+/// `${db.pass}`, `$VAR`, `%VAR%`, `%s`, `****`, `xxx`. Only a plain name counts inside brackets:
+/// `${VAR:-default}`, `<b>…</b>` and `{"k":"v"}` hold real values.
 fn is_placeholder(value: &str) -> bool {
-    let wrapped = |open: char, close: char| {
-        value.len() > 2 && value.starts_with(open) && value.ends_with(close)
+    let inner = |open: &str, close: &str| value.strip_prefix(open)?.strip_suffix(close);
+    let plain_name = |name: &str, extra: &str| {
+        name.chars().any(char::is_alphanumeric)
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || extra.contains(c))
     };
     let env_name = |name: &str| {
         name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+            && name.chars().any(|c| c.is_ascii_uppercase())
             && name
                 .chars()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
     };
-    wrapped('<', '>')
-        || wrapped('{', '}')
-        || value
-            .strip_prefix('$')
-            .is_some_and(|name| env_name(name) || (name.starts_with('{') && name.ends_with('}')))
-        || value
-            .strip_prefix('%')
-            .and_then(|name| name.strip_suffix('%'))
-            .is_some_and(env_name)
+    let bracket_name = |name: &str| plain_name(name, "-. ");
+    inner("<", ">").is_some_and(bracket_name)
+        || inner("{{", "}}").is_some_and(bracket_name)
+        || inner("{", "}").is_some_and(bracket_name)
+        || inner("${", "}").is_some_and(|name| plain_name(name, "."))
+        || value.strip_prefix('$').is_some_and(env_name)
+        || inner("%", "%").is_some_and(env_name)
         || value == "%s"
         || (!value.is_empty() && value.chars().all(|c| c == '*'))
         || (value.len() >= 3 && value.chars().all(|c| matches!(c, 'x' | 'X')))
