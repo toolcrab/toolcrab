@@ -151,6 +151,10 @@ fn binding(trigger_description: Option<&str>) -> HotkeyBinding {
     }
 }
 
+/// The D-Bus error name of a request the user cancelled, sent by some portals in place of a
+/// response.
+const PORTAL_CANCELLED: &str = "org.freedesktop.portal.Error.Cancelled";
+
 /// Why setting up the shortcuts stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure<'a> {
@@ -168,6 +172,7 @@ pub fn state_after(failure: Failure) -> HotkeysState {
     match failure {
         Failure::NoInterface => HotkeysState::Unsupported,
         Failure::Dismissed => HotkeysState::Cancelled,
+        Failure::Error(text) if text.contains(PORTAL_CANCELLED) => HotkeysState::Cancelled,
         // The host registry's answer for an app id without an installed `.desktop` file.
         Failure::Error(text) if text.contains("App info not found") => {
             HotkeysState::DesktopFileMissing
@@ -222,19 +227,21 @@ pub enum PortalSign {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterSign {
     Keep,
-    /// The bound hotkeys stopped: a new connection binds them again now.
+    /// The hotkeys stopped or never bound for a passing reason: a new connection binds them
+    /// again now.
     Lost,
-    /// The connection broke or its portal is gone while nothing was bound: the state stays, and
-    /// the next bind the user asks for connects anew.
+    /// The connection broke or its portal is gone after the user's refusal or a lasting failure:
+    /// the state stays, and the next bind the user asks for connects anew.
     Stale,
 }
 
 /// What `sign` does to the hotkeys of the current connection. `current`: the sign came from
 /// the current connection, not one already replaced; `owner`: the portal that connection talks
 /// to; `last_bind`: the state its last bind ended in. A restarted portal forgets every session,
-/// so any other owner counts. Only hotkeys that were bound (`Ready`) are bound again by
-/// themselves: a dismissed or failed bind waits for the user, as the portal closing the
-/// session after a Cancel would otherwise reopen its dialog without end.
+/// so any other owner counts. A new connection binds by itself after bound hotkeys (`Ready`)
+/// stopped, and after a `Failed` bind once the portal restarted or the connection broke (a
+/// portal still starting at login fails a bind). A user's Cancel never binds again by itself,
+/// nor does a session closed after a failed bind: either would reopen the dialog without end.
 pub fn after_sign(
     sign: &PortalSign,
     current: bool,
@@ -251,7 +258,8 @@ pub fn after_sign(
         PortalSign::SessionClosed => return AfterSign::Keep,
         PortalSign::SignalsEnded => true,
     };
-    match (connection_gone, bound) {
+    let rebinds = bound || matches!(last_bind, HotkeysState::Failed(_));
+    match (connection_gone, rebinds) {
         (false, _) => AfterSign::Keep,
         (true, true) => AfterSign::Lost,
         (true, false) => AfterSign::Stale,
@@ -352,33 +360,96 @@ mod tests {
         }
     }
 
+    /// The states a bind ends in that only the user's next bind changes.
+    fn refused() -> [HotkeysState; 3] {
+        [
+            HotkeysState::Cancelled,
+            HotkeysState::Unsupported,
+            HotkeysState::DesktopFileMissing,
+        ]
+    }
+
     #[test]
     fn a_portal_restart_after_a_denial_waits_for_the_user() {
-        for state in not_bound() {
+        for state in refused() {
             assert_eq!(
                 after_sign(&to(":1.77"), true, Some(":1.40"), &state),
                 AfterSign::Stale,
                 "{state:?}"
             );
             assert_eq!(
+                after_sign(&to(""), true, Some(":1.40"), &state),
+                AfterSign::Stale
+            );
+        }
+        for state in not_bound() {
+            assert_eq!(
                 after_sign(&to(":1.40"), true, Some(":1.40"), &state),
                 AfterSign::Keep,
-                "{state:?}"
+                "{state:?}: the same portal"
             );
         }
     }
 
     #[test]
-    fn a_broken_connection_loses_bound_hotkeys_and_drops_an_unbound_one() {
+    fn a_failed_bind_binds_again_once_the_portal_restarted_or_the_connection_broke() {
+        let failed = &HotkeysState::Failed("Portal request failed: no session".into());
+        for sign in [to(":1.77"), to(""), PortalSign::SignalsEnded] {
+            assert_eq!(
+                after_sign(&sign, true, Some(":1.40"), failed),
+                AfterSign::Lost,
+                "{sign:?}"
+            );
+        }
+        assert_eq!(
+            after_sign(&to(":1.77"), true, None, failed),
+            AfterSign::Lost,
+            "owner unknown"
+        );
+        assert_eq!(
+            after_sign(&PortalSign::SessionClosed, true, Some(":1.40"), failed),
+            AfterSign::Keep,
+            "its own closed session alone: no new dialog"
+        );
+        assert_eq!(
+            after_sign(&to(":1.77"), false, Some(":1.40"), failed),
+            AfterSign::Keep,
+            "a replaced connection"
+        );
+    }
+
+    #[test]
+    fn a_cancel_the_portal_sends_as_an_error_is_a_cancel() {
+        let cancelled = "Portal request failed: org.freedesktop.portal.Error.Cancelled: closed";
+        let state = state_after(Failure::Error(cancelled));
+        assert_eq!(state, HotkeysState::Cancelled);
+        assert_eq!(
+            after_sign(&to(":1.77"), true, Some(":1.40"), &state),
+            AfterSign::Stale,
+            "never binds by itself"
+        );
+        assert!(matches!(
+            state_after(Failure::Error(
+                "Portal request failed: org.freedesktop.portal.Error.Failed: x"
+            )),
+            HotkeysState::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn a_broken_connection_loses_bound_hotkeys_and_drops_a_refused_one() {
         let ended = &PortalSign::SignalsEnded;
         assert_eq!(
             after_sign(ended, true, Some(":1.4"), &HotkeysState::Ready),
             AfterSign::Lost
         );
-        assert_eq!(
-            after_sign(ended, true, Some(":1.4"), &HotkeysState::Cancelled),
-            AfterSign::Stale
-        );
+        for state in refused() {
+            assert_eq!(
+                after_sign(ended, true, Some(":1.4"), &state),
+                AfterSign::Stale,
+                "{state:?}"
+            );
+        }
     }
 
     #[test]
