@@ -20,14 +20,15 @@ pub struct SystemOutput {
 }
 
 /// The notice for the change from `before` to `now`; none for the first state seen, for a
-/// switch to another device, or when nothing the user hears changed. A device without a
-/// volume control shows the notice only for mute changes.
+/// switch to another device, or when nothing the user hears changed. The mute and the volume
+/// count as changed only when both readings are known, so a reading that fails for a moment
+/// shows nothing. A device without a volume control shows the notice only for mute changes.
 pub fn volume_notice(before: Option<&SystemOutput>, now: &SystemOutput) -> Option<Notice> {
     let before = before?;
     if before.device != now.device || now.device.is_none() {
         return None;
     }
-    let mute_changed = before.muted != now.muted;
+    let mute_changed = matches!((before.muted, now.muted), (Some(old), Some(new)) if old != new);
     let volume_changed = match (before.volume, now.volume) {
         (Some(old), Some(new)) => (old - new).abs() >= VOLUME_STEP,
         _ => false,
@@ -41,6 +42,25 @@ pub fn volume_notice(before: Option<&SystemOutput>, now: &SystemOutput) -> Optio
         (_, None) => Notice::new(VOLUME_NOTICE, Glyph::Speaker, ""),
     };
     Some(notice.island_switch(super::NOTIFY_SWITCH))
+}
+
+/// The log line for a volume notice: the mute and the volume before and after.
+pub fn volume_notice_line(before: Option<&SystemOutput>, now: &SystemOutput) -> String {
+    fn muted(value: Option<bool>) -> String {
+        value.map_or("unknown".into(), |muted| muted.to_string())
+    }
+    fn volume(value: Option<f32>) -> String {
+        value.map_or("unknown".into(), |volume| format!("{volume:.4}"))
+    }
+    let (old_muted, old_volume) =
+        before.map_or((None, None), |before| (before.muted, before.volume));
+    format!(
+        "volume notice: muted {} -> {}, volume {} -> {}",
+        muted(old_muted),
+        muted(now.muted),
+        volume(old_volume),
+        volume(now.volume)
+    )
 }
 
 #[cfg(test)]
@@ -133,6 +153,55 @@ mod tests {
             shown(volume_notice(Some(&muted), &output(Some(false), Some(0.7)))),
             Some((Glyph::Speaker, Some(Detail::Meter(0.7)))),
             "unmuting shows the level again"
+        );
+    }
+
+    #[test]
+    fn an_unknown_mute_on_either_side_is_not_a_change() {
+        for (old, new) in [
+            (Some(false), None),
+            (None, Some(false)),
+            (Some(true), None),
+            (None, Some(true)),
+            (None, None),
+        ] {
+            assert_eq!(
+                volume_notice(Some(&output(old, Some(0.5))), &output(new, Some(0.5))),
+                None,
+                "{old:?} -> {new:?}"
+            );
+        }
+        let playing = output(Some(false), Some(0.5));
+        let unread = output(None, Some(0.5));
+        assert_eq!(volume_notice(Some(&playing), &unread), None);
+        assert_eq!(
+            volume_notice(Some(&unread), &playing),
+            None,
+            "a mute that cannot be read for a moment shows nothing either way"
+        );
+        assert_eq!(
+            shown(volume_notice(Some(&unread), &output(None, Some(0.75)))),
+            Some((Glyph::Speaker, Some(Detail::Meter(0.75)))),
+            "a volume change still shows while the mute is unknown"
+        );
+    }
+
+    #[test]
+    fn the_log_line_states_both_sides() {
+        assert_eq!(
+            volume_notice_line(
+                Some(&output(Some(false), Some(0.5))),
+                &output(Some(true), Some(0.5625))
+            ),
+            "volume notice: muted false -> true, volume 0.5000 -> 0.5625"
+        );
+        assert_eq!(
+            volume_notice_line(Some(&output(None, None)), &output(Some(false), Some(1.0))),
+            "volume notice: muted unknown -> false, volume unknown -> 1.0000"
+        );
+        assert_eq!(
+            volume_notice_line(None, &output(None, Some(0.0))),
+            "volume notice: muted unknown -> unknown, volume unknown -> 0.0000"
         );
     }
 

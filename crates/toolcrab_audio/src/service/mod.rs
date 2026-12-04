@@ -1520,6 +1520,10 @@ impl Controller {
                         volume: snapshot.output_volume,
                     };
                     if let Some(notice) = volume_notice(self.system.as_ref(), &system) {
+                        log::info!(
+                            "{}",
+                            system::volume_notice_line(self.system.as_ref(), &system)
+                        );
                         lock(&self.shared.notifier).notice(notice);
                     }
                     self.system = Some(system);
