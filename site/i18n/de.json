@@ -63,12 +63,14 @@
   "ag.resetw": "zurückgesetzt Do 09:00",
   "ag.session": "toolcrab · Opus · Kontext 34 % · 2 Subagents",
   "ag.call": "vor 2 Min. · OK · timer.start",
+  "ag.try": "Frag doch mal",
+  "ag.try_ex": "Was kannst du mit Toolcrab alles machen?",
   "ag.demo_alt": "In der Animation fügt „Verbinden“ Claude Code hinzu und blendet gleich seine 5-Stunden- und Wochenlimits und die laufenden Sitzungen ein. Die Karten anderer Agenten zeigen ihren Status und die letzten Aufrufe.",
   "ag.sample_note": "Die Zahlen sind Beispielwerte.",
 
   "dict.kicker": "Diktat, das auf deinem Computer läuft",
   "dict.title": "Sprich – und deine Worte werden auf deinem eigenen Computer zu Text.",
-  "dict.lede": "Taste oder Tastenkürzel drücken, sprechen, stoppen. whisper.cpp macht die Sprache direkt auf deinem Computer zu Text. Der Text wird kopiert, in die App im Vordergrund eingefügt, eingefügt und mit Enter gesendet oder zuerst in einem kleinen Fenster zum Bearbeiten gezeigt.",
+  "dict.lede": "Taste oder Tastenkürzel drücken, sprechen, stoppen. whisper.cpp macht die Sprache direkt auf deinem Computer zu Text. Der Text wird kopiert, in die App im Vordergrund eingefügt, eingefügt und mit Enter gesendet oder zuerst in einem kleinen Fenster zum Bearbeiten gezeigt. Nach dem Einfügen bekommt die Zwischenablage zurück, was vorher darin war.",
   "dict.spoken_label": "Du sagst",
   "dict.raw1": "also äh das Meeting ist auf Donnerstag verschoben",
   "dict.raw2": "kannst du ähm die Folien mitbringen",
@@ -89,9 +91,12 @@
   "dict.p3": "Ersetzungen („gehört → geschrieben“) korrigieren Wörter. Die Liste der Diktate hat Suche, Tags, Bearbeiten, „Erneut versuchen“ und die Aufnahme zum Anhören.",
   "dict.p4_title": "Einmal laden, dann offline",
   "dict.p4": "Die Modelle werden einmal von Hugging Face geladen, wenn du sie anforderst. Danach verlässt nichts mehr den Computer.",
+  "dict.p5_title": "Pausieren und weitermachen",
+  "dict.p5": "Pausiere eine Aufnahme und setze sie als dasselbe Diktat fort. Das Mikrofon bleibt in der Pause an, und eine Erinnerung sagt, dass das Diktat noch pausiert ist.",
   "act.clean_up": "Aufräumen",
   "act.summarize": "Zusammenfassen",
   "act.as_prompt": "Als Prompt",
+  "act.translate": "Übersetzen",
   "act.own": "+ eigene",
 
   "shot.mcp_alt": "Der Tab Agenten in Toolcrab",
@@ -102,6 +107,8 @@
   "more.os_link": "Was sich je nach System unterscheidet",
   "f.clipboard": "Zwischenablage-Verlauf",
   "f.clipboard_d": "Text, Links, Bilder und Dateien, mit Suche und Anheften. Mutmaßliche Passwörter werden nicht gespeichert.",
+  "f.select": "Kopieren beim Markieren",
+  "f.select_d": "Markierter Text landet sofort in der Zwischenablage. Standardmäßig aus, Terminals voreingestellt; Passwortfelder werden nie gelesen. Unter macOS und in Linux-X11-Sitzungen, nicht unter Windows.",
   "f.audio": "Audio pro App",
   "f.audio_d": "Lautstärke jeder App bis 200 %, Stummschalten, Balance, Live-Pegel und ein eigenes Ausgabegerät.",
   "f.awake": "Wach halten",
@@ -120,6 +127,8 @@
   "f.homebrew_d": "Veraltete Pakete mit Upgrade und Homebrew-Update, auf macOS und Linux.",
   "f.island": "Die Island",
   "f.island_d": "Eine Form an der Notch oder oben am Bildschirm mit Schnellknöpfen, Widgets und kurzen Hinweisen.",
+  "f.attention": "Hinweiszentrale",
+  "f.attention_d": "Infos, Warnungen und Fehler in einer Liste: ein fehlgeschlagenes Diktat, ein fehlendes Modell, ein Update. Eine Markierung an der Island und auf Wunsch ein Zeichen am Symbol in der Menüleiste oder im Tray.",
 
   "down.title": "Toolcrab herunterladen",
   "down.lede": "Version {version}. Kostenlos, für macOS, Windows und Linux.",
@@ -159,8 +168,11 @@
   "ui.copied": "Kopiert",
   "ui.text": "Text",
   "ui.stop": "Stopp",
+  "ui.paused": "Pausiert",
+  "ui.cancel": "Abbrechen",
   "ui.paste": "Einfügen",
-  "ui.clipboard": "Zwischenablage-Verlauf",
+  "ui.copy": "Kopieren",
+  "ui.search": "Verlauf durchsuchen",
   "ui.mixer": "Lautstärkemixer",
   "ui.gpu": "GPU",
   "ui.ram": "RAM",
@@ -171,7 +183,7 @@
   "mix.call": "Videoanruf",
   "mix.game": "Spiel",
 
-  "isl.alt": "Animation: Die geschlossene Insel zeigt die Meldung „Kopiert“, öffnet sich dann mit ihrer Schnellleiste und schließt sich wieder.",
+  "isl.alt": "Animation: Die geschlossene Insel zeigt die Meldung „Kopiert“, dann ein pausiertes Diktat, öffnet sich mit Schnellleiste, Tabs und Karten der Zwischenablage und schließt sich wieder.",
 
   "mix.alt": "Animation: Der Lautstärkemixer mit vier Apps und ihren Live-Pegeln; eine davon wird stummgeschaltet."
 }

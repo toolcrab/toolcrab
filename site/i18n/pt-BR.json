@@ -63,12 +63,14 @@
   "ag.resetw": "reinicia qui às 09:00",
   "ag.session": "toolcrab · Opus · contexto 34% · 2 subagentes",
   "ag.call": "há 2 min · ok · timer.start",
+  "ag.try": "Experimente perguntar",
+  "ag.try_ex": "O que você consegue fazer com o Toolcrab?",
   "ag.demo_alt": "Na animação, “Conectar” adiciona o Claude Code junto com os limites de 5 horas e semanal e as sessões em andamento. Os cartões dos outros agentes mostram o estado e as últimas chamadas.",
   "ag.sample_note": "Os números são de exemplo.",
 
   "dict.kicker": "Ditado que roda no seu computador",
   "dict.title": "Fale, e suas palavras viram texto no seu próprio computador.",
-  "dict.lede": "Aperte o botão ou um atalho, fale, pare. O whisper.cpp transforma a fala em texto no seu próprio computador. O texto é copiado, colado no app em primeiro plano, colado e enviado com Enter, ou mostrado antes em um pequeno painel para editar.",
+  "dict.lede": "Aperte o botão ou um atalho, fale, pare. O whisper.cpp transforma a fala em texto no seu próprio computador. O texto é copiado, colado no app em primeiro plano, colado e enviado com Enter, ou mostrado antes em um pequeno painel para editar. Depois de colar, a área de transferência volta a ter o que tinha antes.",
   "dict.spoken_label": "Você diz",
   "dict.raw1": "então é a reunião passou pra quinta",
   "dict.raw2": "você pode tipo trazer os slides",
@@ -89,9 +91,12 @@
   "dict.p3": "As substituições (“ouvido → escrito”) corrigem palavras. A lista de ditados tem busca, tags, edição, “Tentar de novo” e a gravação para ouvir.",
   "dict.p4_title": "Baixado uma vez, depois offline",
   "dict.p4": "Os modelos são baixados uma vez do Hugging Face, quando você pede. Depois disso, nada sai do computador.",
+  "dict.p5_title": "Pause e continue",
+  "dict.p5": "Pause uma gravação e continue no mesmo ditado. O microfone continua ligado durante a pausa, e um lembrete avisa que o ditado continua pausado.",
   "act.clean_up": "Limpar",
   "act.summarize": "Resumir",
   "act.as_prompt": "Como prompt",
+  "act.translate": "Traduzir",
   "act.own": "+ as suas",
 
   "shot.mcp_alt": "A aba Agentes do Toolcrab",
@@ -102,6 +107,8 @@
   "more.os_link": "O que muda em cada sistema",
   "f.clipboard": "Histórico da Área de Transferência",
   "f.clipboard_d": "Texto, links, imagens e arquivos, com busca e itens fixados. O que parece senha não é salvo.",
+  "f.select": "Copiar ao selecionar",
+  "f.select_d": "O texto selecionado vai na hora para a área de transferência. Desligado por padrão, com os terminais já configurados; campos de senha nunca são lidos. No macOS e em sessões X11 do Linux, não no Windows.",
   "f.audio": "Áudio por app",
   "f.audio_d": "O volume de cada app até 200 %, mudo, balanço, nível ao vivo e um dispositivo de saída próprio.",
   "f.awake": "Manter ativo",
@@ -120,6 +127,8 @@
   "f.homebrew_d": "Pacotes desatualizados, com Atualizar e Atualizar o Homebrew, no macOS e no Linux.",
   "f.island": "A ilha",
   "f.island_d": "Uma forma no notch ou no topo da tela, com botões rápidos, widgets e avisos curtos.",
+  "f.attention": "Central de avisos",
+  "f.attention_d": "Informações, avisos e erros em uma só lista: um ditado que falhou, um modelo que falta, uma atualização. Uma marca na ilha e, se quiser, um sinal ao lado do ícone da barra de menus ou da bandeja.",
 
   "down.title": "Baixar o Toolcrab",
   "down.lede": "Versão {version}. Gratuito, para macOS, Windows e Linux.",
@@ -159,8 +168,11 @@
   "ui.copied": "Copiado",
   "ui.text": "Texto",
   "ui.stop": "Parar",
+  "ui.paused": "Pausado",
+  "ui.cancel": "Cancelar",
   "ui.paste": "Colar",
-  "ui.clipboard": "Histórico da Área de Transferência",
+  "ui.copy": "Copiar",
+  "ui.search": "Buscar no histórico",
   "ui.mixer": "Mixer de volume",
   "ui.gpu": "GPU",
   "ui.ram": "RAM",
@@ -171,7 +183,7 @@
   "mix.call": "Videochamada",
   "mix.game": "Jogo",
 
-  "isl.alt": "Animação: a ilha fechada mostra o aviso “Copiado”, depois se abre com sua barra rápida e fecha de novo.",
+  "isl.alt": "Animação: a ilha fechada mostra o aviso “Copiado”, depois um ditado pausado, depois se abre com sua barra rápida, as abas e os cartões da área de transferência e fecha de novo.",
 
   "mix.alt": "Animação: o mixer de volume com quatro apps e seus níveis ao vivo; um deles é silenciado."
 }

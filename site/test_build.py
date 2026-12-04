@@ -30,7 +30,8 @@ PACKAGE_FILES = {
 }
 AGENT_DEMO_KEYS = [
     "ag.tab_dict", "ag.tab", "ag.connect", "ag.chatgpt", "ag.show_more", "ag.connected", "ag.five",
-    "ag.week", "ag.reset5", "ag.resetw", "ag.session", "ag.call", "ag.demo_alt", "ag.sample_note",
+    "ag.week", "ag.reset5", "ag.resetw", "ag.session", "ag.call", "ag.try", "ag.try_ex", "ag.demo_alt",
+    "ag.sample_note",
 ]
 
 
@@ -269,7 +270,8 @@ class BuiltSite(unittest.TestCase):
             texts = build.load_language(code)
             yml = (locales / f"{code}.yml").read_text(encoding="utf-8")
             for key in ("ag.tab", "ag.tab_dict", "ag.connect", "ag.connected", "ag.chatgpt", "ag.show_more",
-                        "ag.five", "ag.week"):
+                        "ag.five", "ag.week", "ag.try", "ag.try_ex", "ui.stop", "ui.paused", "ui.cancel",
+                        "ui.paste", "ui.copy", "act.translate"):
                 self.assertIn(f': "{texts[key]}"', yml, f"{code} {key}")
 
     def test_agents_copy_promises_usage_only_for_claude_code_with_connect(self):
@@ -570,6 +572,27 @@ class BrokenInput(unittest.TestCase):
         text = (self.tmp / "out" / "uk" / "index.html").read_text(encoding="utf-8")
         self.assertIn('<figure class="shot"><img src="../assets/screens/mcp.png" width="32" height="32"', text)
         self.assertNotIn('src="../assets/screens/dictation.png"', text)
+
+
+class Indentation(unittest.TestCase):
+    def test_indentation_goes_and_line_breaks_stay(self):
+        self.assertEqual(build.without_indent("<ul>\n    <li>a</li>\n  <li>b</li>\n</ul>\n"), "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n")
+
+    def test_each_pre_keeps_its_spaces(self):
+        page = "<pre>{\n  a\n}</pre>\n  <p>x</p>\n  <pre>  b\n    c</pre>\n  <pre></pre>"
+        self.assertEqual(build.without_indent(page), "<pre>{\n  a\n}</pre>\n<p>x</p>\n<pre>  b\n    c</pre>\n<pre></pre>")
+
+    def test_spaces_inside_a_line_and_an_empty_page_stay(self):
+        self.assertEqual(build.without_indent("<p>a  b</p>   \n"), "<p>a  b</p>   \n")
+        self.assertEqual(build.without_indent(""), "")
+
+    def test_the_built_config_example_keeps_its_indentation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build.build(VERSION, Path(tmp) / "dist", BASE)
+            text = (Path(tmp) / "dist" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('\n  <span class="k">"mcpServers"</span>', text)
+        self.assertIn('\n      <span class="k">"command"</span>', text)
+        self.assertNotIn("\n  <section", text)
 
 
 if __name__ == "__main__":

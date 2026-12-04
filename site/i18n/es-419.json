@@ -63,12 +63,14 @@
   "ag.resetw": "se restablece el jue a las 09:00",
   "ag.session": "toolcrab · Opus · contexto 34 % · 2 subagentes",
   "ag.call": "hace 2 min · OK · timer.start",
+  "ag.try": "Prueba preguntar",
+  "ag.try_ex": "¿Qué puedes hacer con Toolcrab?",
   "ag.demo_alt": "En la animación, “Conectar” agrega Claude Code junto con sus límites de 5 horas y semanal y las sesiones activas. Las tarjetas de otros agentes muestran su estado y sus últimas llamadas.",
   "ag.sample_note": "Los números son de ejemplo.",
 
   "dict.kicker": "Dictado que funciona en tu computadora",
   "dict.title": "Habla y tus palabras se convierten en texto en tu propia computadora.",
-  "dict.lede": "Presiona el botón o un atajo, habla y detén. whisper.cpp convierte la voz en texto en tu propia computadora. El texto se copia, se pega en la app que tienes al frente, se pega y se envía con Enter, o primero aparece en un pequeño panel para editarlo.",
+  "dict.lede": "Presiona el botón o un atajo, habla y detén. whisper.cpp convierte la voz en texto en tu propia computadora. El texto se copia, se pega en la app que tienes al frente, se pega y se envía con Enter, o primero aparece en un pequeño panel para editarlo. Después de pegar, el portapapeles recupera lo que tenía antes.",
   "dict.spoken_label": "Dices",
   "dict.raw1": "entonces eh la reunión se pasa al jueves",
   "dict.raw2": "puedes este traer las diapositivas",
@@ -89,9 +91,12 @@
   "dict.p3": "Los reemplazos (“oído → escrito”) corrigen palabras. La lista de dictados tiene búsqueda, etiquetas, edición, “Reintentar” y la grabación para escucharla.",
   "dict.p4_title": "Se descarga una vez y después sin conexión",
   "dict.p4": "Los modelos se descargan una vez desde Hugging Face, cuando los pides. Después, nada sale de la computadora.",
+  "dict.p5_title": "Pausa y sigue",
+  "dict.p5": "Pausa una grabación y continúala en el mismo dictado. El micrófono sigue encendido durante la pausa, y un recordatorio avisa que el dictado sigue en pausa.",
   "act.clean_up": "Limpiar",
   "act.summarize": "Resumir",
   "act.as_prompt": "Como prompt",
+  "act.translate": "Traducir",
   "act.own": "+ las tuyas",
 
   "shot.mcp_alt": "La pestaña Agentes de Toolcrab",
@@ -102,6 +107,8 @@
   "more.os_link": "Qué cambia según el sistema",
   "f.clipboard": "Historial del portapapeles",
   "f.clipboard_d": "Texto, enlaces, imágenes y archivos, con búsqueda y fijados. Lo que parece una contraseña no se guarda.",
+  "f.select": "Copiar al seleccionar",
+  "f.select_d": "El texto seleccionado pasa al portapapeles al instante. Desactivado de forma predeterminada, con las terminales ya configuradas; los campos de contraseña nunca se leen. En macOS y en sesiones X11 de Linux, no en Windows.",
   "f.audio": "Audio por app",
   "f.audio_d": "El volumen de cada app hasta 200 %, silencio, balance, nivel en vivo y su propio dispositivo de salida.",
   "f.awake": "Mantener activa",
@@ -120,6 +127,8 @@
   "f.homebrew_d": "Paquetes desactualizados con Actualizar y Actualizar Homebrew, en macOS y Linux.",
   "f.island": "La isla",
   "f.island_d": "Una forma en el notch o en la parte superior de la pantalla con botones rápidos, widgets y avisos breves.",
+  "f.attention": "Centro de avisos",
+  "f.attention_d": "Información, advertencias y errores en una sola lista: un dictado fallido, un modelo que falta, una actualización. Una marca en la isla y, si quieres, un aviso junto al ícono de la barra de menús o de la bandeja.",
 
   "down.title": "Descargar Toolcrab",
   "down.lede": "Versión {version}. Gratis, para macOS, Windows y Linux.",
@@ -159,8 +168,11 @@
   "ui.copied": "Copiado",
   "ui.text": "Texto",
   "ui.stop": "Detener",
+  "ui.paused": "En pausa",
+  "ui.cancel": "Cancelar",
   "ui.paste": "Pegar",
-  "ui.clipboard": "Historial del portapapeles",
+  "ui.copy": "Copiar",
+  "ui.search": "Buscar en el historial",
   "ui.mixer": "Mezclador de volumen",
   "ui.gpu": "GPU",
   "ui.ram": "RAM",
@@ -171,7 +183,7 @@
   "mix.call": "Videollamada",
   "mix.game": "Juego",
 
-  "isl.alt": "Animación: la isla cerrada muestra el aviso “Copiado”, luego se abre con su barra rápida y se vuelve a cerrar.",
+  "isl.alt": "Animación: la isla cerrada muestra el aviso “Copiado”, luego un dictado en pausa; después se abre con su barra rápida, las pestañas y las tarjetas del portapapeles, y se vuelve a cerrar.",
 
   "mix.alt": "Animación: el mezclador de volumen con cuatro apps y sus niveles en vivo; una de ellas se silencia."
 }

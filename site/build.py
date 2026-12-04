@@ -176,9 +176,15 @@ def slot_html(slot, prefix, texts):
 
 
 # Spoken words of the dictation demo: (key, first word's start, latest end) in seconds of its loop.
-DEMO_WORDS = [("dict.raw1", 0.35, 2.5), ("dict.raw2", 3.6, 5.6)]
+DEMO_WORDS = [("dict.raw1", 0.3, 1.9), ("dict.raw2", 4.3, 5.6)]
 # Values the island, mixer and Agents demos show.
 DEMO_PERCENTS = [100, 70, 61, 60, 41, 35, 23]
+
+
+def without_indent(page):
+    """`page` without the template's indentation; a line break stays, and `<pre>` keeps its spaces."""
+    parts = re.split(r"(<pre>.*?</pre>)", page, flags=re.S)
+    return "".join(part if part.startswith("<pre>") else re.sub(r"\n[ ]+", "\n", part) for part in parts)
 
 
 def demo_words(text, start, end):
@@ -253,7 +259,7 @@ def render(template, code, path, texts, version, base_url, packages, bank=None):
             return values[key]
         return fill_text(key)
 
-    page = TEMPLATE_KEY_RE.sub(substitute, template)
+    page = without_indent(TEMPLATE_KEY_RE.sub(substitute, template))
     left = re.findall(r"\{\{[^}]*\}\}|\{version\}", page)
     if left:
         raise BuildError(f"{code}: unfilled placeholders: {', '.join(sorted(set(left)))}")
