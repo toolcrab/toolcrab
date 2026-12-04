@@ -139,6 +139,8 @@ pub const NOT_PASTED_ELEVATED: &str = "dictation.notice.not_pasted_elevated";
 pub const NOT_PASTED_GONE: &str = "dictation.notice.not_pasted_gone";
 /// The notice when a paste-and-send pasted but another app came to the front before its Enter.
 pub const NOT_SENT: &str = "dictation.notice.not_sent";
+/// The notice when a paste-and-send pasted but its Enter could not be pressed.
+pub const ENTER_FAILED: &str = "dictation.notice.enter_failed";
 /// The notice every `DictationSettings::pause_reminder_ms` while a recording is paused.
 pub const STILL_PAUSED: &str = "dictation.notice.still_paused";
 /// The system sound played when speech is heard while paused (`DictationSettings::pause_sound`).

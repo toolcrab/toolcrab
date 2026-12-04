@@ -1487,6 +1487,7 @@ dictation:
     not_pasted_elevated: "Non incollato: l'app in primo piano è eseguita come amministratore"
     not_pasted_gone: "Non incollato: l’app non è più aperta"
     not_sent: "Incollato, non inviato: in primo piano c'è un'altra app"
+    enter_failed: "Incollato, non inviato: impossibile premere Invio"
     still_paused: "La dettatura è ancora in pausa"
   island:
     paused: "In pausa"

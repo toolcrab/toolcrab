@@ -32,9 +32,10 @@ const X_KEYCODE_OFFSET: u32 = 8;
 const KEYSYMS_V: [u32; 2] = [KEYSYM_V, 0x56];
 /// The longest token kept; a GNOME token is a UUID.
 const TOKEN_MAX: usize = 1024;
-/// How long a paste may wait from its request to a started session and still send the keys: a
-/// restored session starts in tens of milliseconds, so a longer start means the portal showed
-/// its dialog (a stale or revoked token) and the focus has moved.
+/// How long a paste's session may take from its creation to its start and still send the keys:
+/// a restored session starts in tens of milliseconds, so a longer start means the portal showed
+/// its dialog (a stale or revoked token) and the focus has moved. Time spent queued behind the
+/// previous job is not counted: it is no dialog.
 pub const START_LIMIT: Duration = Duration::from_millis(1500);
 
 /// What the session bus says of the portal, asked without starting it.
@@ -128,19 +129,19 @@ pub fn token_change(outcome: Outcome) -> TokenChange {
     }
 }
 
-/// Whether a paste whose session started `since_asked` after its request still sends the keys.
-pub fn sends_keys(since_asked: Duration) -> bool {
-    since_asked <= START_LIMIT
+/// Whether a paste whose session started `since_created` after its creation sends the keys.
+pub fn sends_keys(since_created: Duration) -> bool {
+    since_created <= START_LIMIT
 }
 
 /// Whether the keys of a job go out after its session ended as `outcome`, started
-/// `since_asked` after its request (`sends_keys`); else why not, for the one who asked.
-pub fn keys_due(outcome: &Outcome, since_asked: Duration) -> Result<(), &'static str> {
+/// `since_created` after its creation (`sends_keys`); else why not, for the one who asked.
+pub fn keys_due(outcome: &Outcome, since_created: Duration) -> Result<(), &'static str> {
     match outcome {
         Outcome::Started {
             keyboard: false, ..
         } => Err("the keyboard was not allowed at the portal"),
-        Outcome::Started { .. } if !sends_keys(since_asked) => {
+        Outcome::Started { .. } if !sends_keys(since_created) => {
             Err("the portal answered too late, the focus may have moved")
         }
         Outcome::Started { .. } => Ok(()),

@@ -1484,6 +1484,7 @@ dictation:
     not_pasted_elevated: "No se pegó: la app al frente se ejecuta como administrador"
     not_pasted_gone: "No se pegó: la app ya no está abierta"
     not_sent: "Se pegó, no se envió: hay otra app al frente"
+    enter_failed: "Se pegó, no se envió: no se pudo presionar Enter"
     still_paused: "El dictado sigue en pausa"
   island:
     paused: "En pausa"

@@ -828,3 +828,82 @@ fn a_paste_from_review_ends_as_its_answer_says() {
         h.handle.shutdown();
     }
 }
+
+#[test]
+fn an_enter_that_fails_after_the_paste_leaves_the_text_pasted_and_offers_no_second_paste() {
+    for review in [false, true] {
+        for how in ["refused at once", "refused later", "unanswered"] {
+            let case = format!("review {review}, {how}");
+            let name = format!("enter-failed-{review}-{}", how.replace(' ', "-"));
+            let after = if review {
+                AfterStop::Review
+            } else {
+                AfterStop::PasteAndSend
+            };
+            let (rig, h) = started(&name, with(after), text("Mine."));
+            let id = if review {
+                let id = rig.dictate(&h.handle, &one(1));
+                wait_state(&h.handle, &id, State::Done);
+                h.handle.review_paste(&id, None, true).unwrap();
+                id
+            } else {
+                delivered(&rig, &h, 1)
+            };
+            h.tick(&rig, PASTE_DELAY_MS);
+            wait_for("the paste", || rig.outlet.calls().contains(&Out::Paste));
+            match how {
+                "refused at once" => {
+                    *lock(&rig.outlet.failing) = true;
+                    h.tick(&rig, SEND_DELAY_MS);
+                    *lock(&rig.outlet.failing) = false;
+                }
+                "refused later" => {
+                    *lock(&rig.outlet.answer_later) = true;
+                    h.tick(&rig, SEND_DELAY_MS);
+                    answer(&rig, &h, Out::Enter, Err(anyhow::anyhow!("too late")));
+                }
+                _ => {
+                    *lock(&rig.outlet.answer_later) = true;
+                    h.tick(&rig, SEND_DELAY_MS);
+                    wait_for("the Enter", || {
+                        rig.outlet.calls().last() == Some(&Out::Enter)
+                    });
+                    h.tick(&rig, KEYS_ANSWER_MS - 1);
+                    assert!(rig.glances.notices().is_empty(), "{case}: still awaited");
+                    h.tick(&rig, 1);
+                }
+            }
+            wait_for("the notice", || !rig.glances.notices().is_empty());
+            assert_eq!(rig.glances.notices(), [ENTER_FAILED], "{case}: not failed");
+            let detail = match lock(&rig.glances.0).last() {
+                Some(Glance::Notice(notice)) => notice.detail.clone(),
+                _ => None,
+            };
+            assert!(detail.is_some(), "{case}: the system's reason");
+            assert!(prompt(&h, &id), "{case}: pasted, so a prompt");
+            assert_eq!(h.handle.snapshot().review, None, "{case}: closed as pasted");
+            if review {
+                assert_eq!(
+                    h.handle.review_paste(&id, None, false),
+                    Err(Error::NoReview(id.clone())),
+                    "{case}: no second paste"
+                );
+            }
+            h.tick(&rig, RESTORE_AFTER_SEND_MS * 2);
+            let pastes = rig
+                .outlet
+                .calls()
+                .iter()
+                .filter(|c| **c == Out::Paste)
+                .count();
+            assert_eq!(pastes, 1, "{case}");
+            assert_eq!(put_backs(&rig), 1, "{case}: as after a paste");
+            assert_eq!(
+                rig.outlet.board.held(),
+                Some((text("Mine."), true)),
+                "{case}"
+            );
+            h.handle.shutdown();
+        }
+    }
+}

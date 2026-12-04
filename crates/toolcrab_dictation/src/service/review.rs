@@ -11,7 +11,7 @@ use toolcrab_speech::wav::{self, WavSink};
 
 use super::deliver::{self, Pending, Phase};
 use super::{
-    COPIED, Controller, Dictation, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
+    COPIED, Controller, Dictation, ENTER_FAILED, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
     NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal,
     State,
 };
@@ -514,7 +514,13 @@ impl Controller {
                 self.sent(now);
                 self.delivered(&pending);
             }
-            (true, Err(error)) => self.delivery_failed(&pending, format!("{error:#}")),
+            // The text went in: a failed Enter must not offer a second paste.
+            (true, Err(error)) => {
+                self.delivered(&pending);
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(ENTER_FAILED))
+                    .detail(format!("{error:#}"));
+                self.glances.notice(notice);
+            }
         }
     }
 
@@ -527,7 +533,7 @@ impl Controller {
         }
     }
 
-    /// The paste or its Enter could not be sent: `reason`, the system's.
+    /// The paste could not be sent: `reason`, the system's.
     fn delivery_failed(&mut self, pending: &Pending, reason: String) {
         if pending.review {
             self.review_failed(ReviewFailure::Failed(reason));

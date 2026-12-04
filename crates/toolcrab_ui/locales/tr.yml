@@ -1444,6 +1444,7 @@ dictation:
     not_pasted_elevated: "Yapıştırılmadı: öndeki uygulama yönetici olarak çalışıyor"
     not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
     not_sent: "Yapıştırıldı, gönderilmedi: önde başka bir uygulama var"
+    enter_failed: "Yapıştırıldı, gönderilmedi: Enter'a basılamadı"
     still_paused: "Dikte hâlâ duraklatılmış durumda"
   island:
     paused: "Duraklatıldı"

@@ -1404,6 +1404,7 @@ dictation:
     not_pasted_elevated: "ペーストされませんでした：前面のアプリが管理者として実行されています"
     not_pasted_gone: "ペーストされませんでした：アプリはもう開いていません"
     not_sent: "ペーストしましたが送信されませんでした：別のアプリが前面にあります"
+    enter_failed: "ペーストしましたが送信されませんでした：Enter を押せませんでした"
     still_paused: "音声入力はまだ一時停止中です"
   island:
     paused: "一時停止中"
