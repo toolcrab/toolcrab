@@ -21,9 +21,13 @@ const KEY_GAP: Duration = Duration::from_millis(10);
 enum Job {
     /// Shows the portal's dialog and stores the token it gives.
     Grant,
-    /// Ctrl+V, or Enter when `enter`, into the focused app; `done`, when given, is told whether
-    /// the keys went out.
-    Keys { enter: bool, done: Option<KeysDone> },
+    /// Ctrl+V, or Enter when `enter`, into the focused app, asked at `asked`; `done`, when
+    /// given, is told whether the keys went out.
+    Keys {
+        asked: Instant,
+        enter: bool,
+        done: Option<KeysDone>,
+    },
 }
 
 /// The queue of the paste thread, once started.
@@ -123,7 +127,11 @@ pub(crate) fn enter_then(done: KeysDone) {
 
 /// Queues the keys; a job not queued tells its `done` at once.
 fn keys(enter: bool, done: Option<KeysDone>) -> anyhow::Result<()> {
-    let job = Job::Keys { enter, done };
+    let job = Job::Keys {
+        asked: Instant::now(),
+        enter,
+        done,
+    };
     let Err(job) = queue(job) else {
         return Ok(());
     };
@@ -249,7 +257,7 @@ fn tell(done: Option<KeysDone>, keys: anyhow::Result<()>) {
 
 /// The keys of a session that ended as `outcome` did not go out: why.
 fn unsent(outcome: &Outcome) -> anyhow::Result<()> {
-    rules::keys_due(outcome, Duration::ZERO).map_err(anyhow::Error::msg)
+    rules::keys_due(outcome, Duration::ZERO, Duration::ZERO).map_err(anyhow::Error::msg)
 }
 
 /// A new connection registered under `app_id` with the RemoteDesktop portal on it, checked to
@@ -363,15 +371,17 @@ async fn in_session(
     }
     let keys = match job {
         Job::Grant => Ok(()),
-        Job::Keys { enter, .. } => {
+        Job::Keys { asked, enter, .. } => {
             let since_created = created.elapsed();
-            match rules::keys_due(&outcome, since_created) {
+            let since_asked = asked.elapsed();
+            match rules::keys_due(&outcome, since_asked, since_created) {
                 Ok(()) => send_keys(proxy, session, *enter).await,
                 Err(why) => {
                     if keyboard && debug() {
                         log::info!(
-                            "paste skipped: the session started {} ms after its creation",
-                            since_created.as_millis()
+                            "paste skipped: the session started {} ms after its creation, {} ms after the ask",
+                            since_created.as_millis(),
+                            since_asked.as_millis()
                         );
                     }
                     Err(anyhow::Error::msg(why))

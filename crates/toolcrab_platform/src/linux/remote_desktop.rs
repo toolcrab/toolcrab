@@ -37,6 +37,11 @@ const TOKEN_MAX: usize = 1024;
 /// its dialog (a stale or revoked token) and the focus has moved. Time spent queued behind the
 /// previous job is not counted: it is no dialog.
 pub const START_LIMIT: Duration = Duration::from_millis(1500);
+/// How long after they were asked for the keys may still go out, queue and start counted: the
+/// one who asked gives up on them later than this (the dictation's `KEYS_ANSWER_MS`), so keys
+/// never go out after it said they failed. Long enough for an Enter queued behind its paste's
+/// slow session close.
+pub const KEYS_LIMIT: Duration = Duration::from_millis(2500);
 
 /// What the session bus says of the portal, asked without starting it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,20 +134,23 @@ pub fn token_change(outcome: Outcome) -> TokenChange {
     }
 }
 
-/// Whether a paste whose session started `since_created` after its creation sends the keys.
-pub fn sends_keys(since_created: Duration) -> bool {
-    since_created <= START_LIMIT
-}
-
 /// Whether the keys of a job go out after its session ended as `outcome`, started
-/// `since_created` after its creation (`sends_keys`); else why not, for the one who asked.
-pub fn keys_due(outcome: &Outcome, since_created: Duration) -> Result<(), &'static str> {
+/// `since_created` after its creation (`START_LIMIT`) and `since_asked` after the keys were
+/// asked for (`KEYS_LIMIT`); else why not, for the one who asked.
+pub fn keys_due(
+    outcome: &Outcome,
+    since_asked: Duration,
+    since_created: Duration,
+) -> Result<(), &'static str> {
     match outcome {
         Outcome::Started {
             keyboard: false, ..
         } => Err("the keyboard was not allowed at the portal"),
-        Outcome::Started { .. } if !sends_keys(since_created) => {
+        Outcome::Started { .. } if since_created > START_LIMIT => {
             Err("the portal answered too late, the focus may have moved")
+        }
+        Outcome::Started { .. } if since_asked > KEYS_LIMIT => {
+            Err("the keys waited too long behind the previous paste")
         }
         Outcome::Started { .. } => Ok(()),
         Outcome::Refused => Err("the portal refused the session"),
@@ -440,43 +448,71 @@ mod tests {
     }
 
     #[test]
-    fn only_a_quick_start_sends_the_keys() {
-        assert!(sends_keys(Duration::ZERO));
-        assert!(sends_keys(Duration::from_millis(40)), "a restored session");
-        assert!(sends_keys(START_LIMIT), "at the limit");
-        assert!(!sends_keys(START_LIMIT + Duration::from_millis(1)));
-        assert!(!sends_keys(Duration::from_secs(20)), "the dialog was shown");
+    fn the_limits_leave_room_for_a_quick_start_after_a_slow_close() {
         assert!(START_LIMIT >= Duration::from_millis(500));
-        assert!(START_LIMIT <= Duration::from_secs(3));
+        assert!(
+            START_LIMIT < KEYS_LIMIT,
+            "else the start limit never decides"
+        );
+        // An Enter asked 250 ms after its paste's answer, queued behind that paste's close of
+        // 2.7 s, then started in 50 ms.
+        let since_asked = Duration::from_millis(2700 + 50 - 250);
+        assert!(since_asked <= KEYS_LIMIT);
     }
 
     #[test]
-    fn the_keys_go_out_only_for_a_quick_start_with_the_keyboard() {
+    fn the_keys_go_out_only_for_a_quick_start_soon_after_the_ask_with_the_keyboard() {
         let started = |keyboard| Outcome::Started {
             token: Some("t".into()),
             keyboard,
         };
-        let quick = Duration::from_millis(40);
-        assert_eq!(keys_due(&started(true), quick), Ok(()));
+        let ms = Duration::from_millis;
+        let quick = ms(40);
+        let dialog = "the portal answered too late, the focus may have moved";
+        let queued = "the keys waited too long behind the previous paste";
+        let due = |asked, created| keys_due(&started(true), asked, created);
+        assert_eq!(due(quick, quick), Ok(()));
+        assert_eq!(due(Duration::ZERO, Duration::ZERO), Ok(()));
+        assert_eq!(due(START_LIMIT, START_LIMIT), Ok(()), "at the start limit");
+        assert_eq!(due(KEYS_LIMIT, quick), Ok(()), "queued up to the limit");
+        assert_eq!(due(KEYS_LIMIT, START_LIMIT), Ok(()), "both at their limits");
         assert_eq!(
-            keys_due(&started(true), START_LIMIT),
-            Ok(()),
-            "at the limit"
+            due(KEYS_LIMIT + ms(1), quick),
+            Err(queued),
+            "queue wait only"
         );
-        let late = START_LIMIT + Duration::from_millis(1);
-        assert!(keys_due(&started(true), late).is_err(), "just after it");
+        assert_eq!(
+            due(ms(10_000), quick),
+            Err(queued),
+            "behind another's dialog"
+        );
+        assert_eq!(due(START_LIMIT + ms(1), START_LIMIT + ms(1)), Err(dialog));
+        assert_eq!(
+            due(KEYS_LIMIT, START_LIMIT + ms(1)),
+            Err(dialog),
+            "dialog only"
+        );
+        assert_eq!(due(ms(20_000), ms(20_000)), Err(dialog), "both over");
         let none = Outcome::Started {
             token: None,
             keyboard: true,
         };
-        assert_eq!(keys_due(&none, quick), Ok(()), "no next token: still sent");
+        assert_eq!(
+            keys_due(&none, quick, quick),
+            Ok(()),
+            "no next token: still sent"
+        );
+        let late = START_LIMIT + ms(1);
         for (outcome, since) in [
             (started(false), quick),
             (started(false), late),
             (Outcome::Refused, quick),
             (Outcome::Unreached, Duration::ZERO),
         ] {
-            assert!(keys_due(&outcome, since).is_err(), "{outcome:?} {since:?}");
+            assert!(
+                keys_due(&outcome, since, since).is_err(),
+                "{outcome:?} {since:?}"
+            );
         }
     }
 

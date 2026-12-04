@@ -146,12 +146,13 @@ pub const ACTIVATE_WAIT_MS: u64 = 1_000;
 /// From the paste keys to the Enter of a paste-and-send (review or `AfterStop::PasteAndSend`): 250 ms, so that the app has taken the
 /// pasted text (some read the clipboard asynchronously) before Enter sends it. Ours.
 pub const SEND_DELAY_MS: u64 = 250;
-/// How long the answer to sent keys may take before they count as not sent: 3 s, past the
-/// Linux portal's limit for starting the session that sends them. Ours.
-pub const KEYS_ANSWER_MS: u64 = 3_000;
-const _: () = assert!(
-    KEYS_ANSWER_MS > toolcrab_platform::linux::remote_desktop::START_LIMIT.as_millis() as u64 + 500
-);
+/// How long the answer to sent keys may take before they count as not sent: the Linux portal's
+/// limit for sending them after the ask plus `KEYS_SEND_MS`, 3 s; the keys never go out later.
+pub const KEYS_ANSWER_MS: u64 =
+    toolcrab_platform::linux::remote_desktop::KEYS_LIMIT.as_millis() as u64 + KEYS_SEND_MS;
+/// From the portal's decision to send the keys to their answer here: the key presses and the
+/// wake-up. Ours.
+const KEYS_SEND_MS: u64 = 500;
 
 /// How long the result of the automatic actions is shown before a paste-and-send: 2 s. Ours.
 pub const SEND_PREVIEW_MS: u64 = 2_000;
