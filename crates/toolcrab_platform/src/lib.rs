@@ -57,6 +57,7 @@ pub use audio::{
 
 pub use capabilities::{
     Capabilities, Capability, Permission, Support, Unsupported, capabilities, is_unsupported,
+    on_capabilities_changed,
 };
 pub use dirs::{AppDirs, app_dirs, macos_dirs, windows_dirs, xdg_dirs};
 pub use double_tap::{DoubleTap, GAP_MAX, TAP_MAX, TapInput, TapKey};

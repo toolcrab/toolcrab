@@ -28,6 +28,13 @@ impl Backoff {
     }
 }
 
+/// The pauses between tries that all fail at once: `first`, doubling up to `max`.
+pub fn pauses(backoff: Backoff) -> impl Iterator<Item = Duration> {
+    std::iter::successors(Some(backoff.first), move |&pause| {
+        Some(backoff.next(Some(pause), Duration::ZERO))
+    })
+}
+
 /// Runs a watch for good: `run` watches over an open connection until it breaks; after that, or
 /// after a failed open (`None`), `rest` waits the backoff pause and `connect` opens it again.
 /// `first` is the connection the caller already tried to open. Ends only when `rest` returns
@@ -80,6 +87,15 @@ mod tests {
             Duration::from_secs(30)
         );
         assert_eq!(backoff.next(None, Duration::ZERO), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn pauses_double_from_the_first_up_to_the_most() {
+        let secs: Vec<_> = pauses(Backoff::SERVER)
+            .take(8)
+            .map(|p| p.as_secs())
+            .collect();
+        assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30, 30]);
     }
 
     /// What `keep_alive` did, in order: `open n` / `fail` for each connect, `run n`, `rest ms`.

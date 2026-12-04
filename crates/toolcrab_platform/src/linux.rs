@@ -187,8 +187,8 @@ pub(crate) fn end_startup(id: &str) -> anyhow::Result<()> {
 pub(crate) use portal::register_hotkeys;
 
 /// What the session bus offers.
-#[cfg(target_os = "linux")]
-pub(crate) struct BusSupport {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BusSupport {
     pub tray: crate::Support,
     pub hotkeys: crate::Support,
     pub paste: crate::Support,
@@ -197,11 +197,40 @@ pub(crate) struct BusSupport {
     pub color: crate::Support,
 }
 
+impl BusSupport {
+    /// What a bus that does not answer offers.
+    pub const NONE: Self = Self {
+        tray: crate::Support::Absent,
+        hotkeys: crate::Support::Absent,
+        paste: crate::Support::Absent,
+        media: crate::Support::Absent,
+        awake: crate::Support::Absent,
+        color: crate::Support::Absent,
+    };
+
+    /// `capabilities` with every capability the session bus decides taken from this.
+    pub fn apply(self, capabilities: crate::Capabilities) -> crate::Capabilities {
+        crate::Capabilities {
+            tray: self.tray,
+            global_hotkeys: self.hotkeys,
+            synthetic_paste: self.paste,
+            media_keys: self.media,
+            per_app_playback: self.media,
+            keep_awake: self.awake,
+            color_pick: self.color,
+            ..capabilities
+        }
+    }
+}
+
+/// How many more times a session bus that did not answer at the first probe is asked.
+pub const BUS_PROBES_LATER: usize = 8;
+
 /// The tray's, the hotkeys', the paste keys', the media keys', keep awake's and the colour
 /// picker's support, asked on one session bus connection that must answer within
-/// `tray::PROBE_TIMEOUT` in all; no answer in time offers none.
+/// `tray::PROBE_TIMEOUT` in all; `None` when it does not.
 #[cfg(target_os = "linux")]
-pub(crate) fn bus_support() -> BusSupport {
+pub(crate) fn bus_support() -> Option<BusSupport> {
     let x11 = session::current().is_some_and(|session| x11_reachable(&session));
     let probe = move || -> zbus::Result<_> {
         let connection = zbus::blocking::Connection::session()?;
@@ -218,22 +247,36 @@ pub(crate) fn bus_support() -> BusSupport {
         })
     };
     match tray::within(tray::PROBE_TIMEOUT, probe) {
-        Some(Ok(found)) => found,
+        Some(Ok(found)) => Some(found),
         failed => {
             let why = match failed {
                 Some(Err(error)) => error.to_string(),
                 _ => "it did not answer in time".into(),
             };
-            log::error!("no tray icon, hotkeys or other bus services: session bus: {why}");
-            BusSupport {
-                tray: crate::Support::Absent,
-                hotkeys: crate::Support::Absent,
-                paste: crate::Support::Absent,
-                media: crate::Support::Absent,
-                awake: crate::Support::Absent,
-                color: crate::Support::Absent,
-            }
+            log::error!("no tray icon, hotkeys or other bus services for now: session bus: {why}");
+            None
         }
+    }
+}
+
+/// Asks the session bus again in the background, the pause growing, until it answers (the
+/// capabilities then take what it offers) or `BUS_PROBES_LATER` asks failed.
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_bus_later() {
+    let spawned = std::thread::Builder::new()
+        .name("toolcrab-bus-probe".into())
+        .spawn(|| {
+            for pause in restart::pauses(restart::Backoff::SERVER).take(BUS_PROBES_LATER) {
+                std::thread::sleep(pause);
+                if let Some(bus) = bus_support() {
+                    log::info!("the session bus answered: {bus:?}");
+                    crate::capabilities::update_capabilities(|found| bus.apply(found));
+                    return;
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        log::error!("cannot ask the session bus again: {error}");
     }
 }
 
@@ -362,6 +405,50 @@ pub(crate) fn displays() -> Vec<crate::Display> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Capabilities, Capability, Support};
+
+    #[test]
+    fn a_bus_that_answers_late_sets_every_bus_capability_and_nothing_else() {
+        let unanswered = BusSupport::NONE.apply(Capabilities::ALL);
+        let bus = [
+            Capability::Tray,
+            Capability::GlobalHotkeys,
+            Capability::SyntheticPaste,
+            Capability::MediaKeys,
+            Capability::PerAppPlayback,
+            Capability::KeepAwake,
+            Capability::ColorPick,
+        ];
+        for capability in Capability::ALL {
+            let expected = if bus.contains(&capability) {
+                Support::Absent
+            } else {
+                Capabilities::ALL.get(capability)
+            };
+            assert_eq!(unanswered.get(capability), expected, "{capability:?}");
+        }
+        let answered = BusSupport {
+            tray: Support::Available,
+            hotkeys: Support::Available,
+            paste: Support::Limited("platform.limited.paste"),
+            media: Support::Available,
+            awake: Support::Available,
+            color: Support::Absent,
+        }
+        .apply(unanswered);
+        assert!(answered.tray.usable() && answered.global_hotkeys.usable());
+        assert_eq!(
+            answered.synthetic_paste,
+            Support::Limited("platform.limited.paste")
+        );
+        assert!(answered.media_keys.usable() && answered.per_app_playback.usable());
+        assert!(answered.keep_awake.usable());
+        assert!(!answered.color_pick.usable());
+        assert_eq!(
+            answered.pasteboard_watch,
+            Capabilities::ALL.pasteboard_watch
+        );
+    }
 
     #[test]
     fn only_x11_windows_are_made_panels_after_creation() {

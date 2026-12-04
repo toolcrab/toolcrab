@@ -235,19 +235,7 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
     settings::update(cx, |settings| {
         settings.features.insert(id.to_string(), enabled);
     });
-    let settings = settings::get(cx).clone();
-    let before = cx.global::<Features>().0.features();
-    let errors = cx
-        .global_mut::<Features>()
-        .0
-        .sync(&|feature| settings.feature_enabled(feature));
-    let changes = running_changes(&before, &cx.global::<Features>().0.features());
-    for &(feature, running) in &changes {
-        crate::events::feature_changed(feature, running, cx);
-    }
-    if !changes.is_empty() {
-        crate::tray::rebind_hotkeys(cx);
-    }
+    let errors = resync(cx);
     let mut own = None;
     for (feature, error) in errors {
         if feature == id {
@@ -269,6 +257,36 @@ pub fn set_feature_enabled(id: &str, enabled: bool, cx: &mut App) -> Result<(), 
     crate::tray::update_mark(cx);
     cx.refresh_windows();
     result
+}
+
+/// Starts and stops the features as the settings and the capabilities now say, telling of
+/// each change and registering the hotkeys again when what runs changed; the features that
+/// failed to start, with why.
+fn resync(cx: &mut App) -> Vec<(&'static str, anyhow::Error)> {
+    let settings = settings::get(cx).clone();
+    let before = cx.global::<Features>().0.features();
+    let errors = cx
+        .global_mut::<Features>()
+        .0
+        .sync(&|feature| settings.feature_enabled(feature));
+    let changes = running_changes(&before, &cx.global::<Features>().0.features());
+    for &(feature, running) in &changes {
+        crate::events::feature_changed(feature, running, cx);
+    }
+    if !changes.is_empty() {
+        crate::tray::rebind_hotkeys(cx);
+    }
+    errors
+}
+
+/// Catches up with capabilities that changed while running: the turned-on features they now
+/// allow start (or those they no longer allow stop).
+pub fn capabilities_changed(cx: &mut App) {
+    for (_, error) in resync(cx) {
+        log::error!("{error:#}");
+    }
+    island::sync(cx);
+    crate::tray::update_mark(cx);
 }
 
 /// The features whose running state differs from `before` in `after` (both

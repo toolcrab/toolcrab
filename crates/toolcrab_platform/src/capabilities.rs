@@ -4,6 +4,7 @@
 //! hidden or said, never a silent no-op or an empty list that looks normal.
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// How far this session offers each function. A function whose capability is `Absent` returns
 /// `Unsupported` (or, for a read without an error, its documented "unknown" value). On Linux the
@@ -234,11 +235,50 @@ impl Support {
     }
 }
 
-/// This session's capabilities, probed once at the first call (macOS: every function),
-/// without the ones withdrawn since (`withdraw`).
+/// This session's capabilities, probed at the first call (macOS: every function) and updated
+/// when a service that did not answer then does (`on_capabilities_changed`), without the ones
+/// withdrawn since (`withdraw`).
 pub fn capabilities() -> Capabilities {
-    static PROBED: std::sync::OnceLock<Capabilities> = std::sync::OnceLock::new();
-    without(*PROBED.get_or_init(probe), WITHDRAWN.load(Ordering::SeqCst))
+    let probed = *PROBED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(probe);
+    without(probed, WITHDRAWN.load(Ordering::SeqCst))
+}
+
+static PROBED: Mutex<Option<Capabilities>> = Mutex::new(None);
+
+type OnChange = Box<dyn Fn(Capabilities) + Send>;
+static ON_CHANGE: Mutex<Vec<OnChange>> = Mutex::new(Vec::new());
+
+/// Calls `on_change` with the capabilities before each later update of the probed ones (on
+/// Linux, a session bus that answers after a slow start), on the thread that found it.
+pub fn on_capabilities_changed(on_change: OnChange) {
+    ON_CHANGE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(on_change);
+}
+
+/// Replaces the probed capabilities with `change` of them, and tells the watchers when that
+/// changed anything.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn update_capabilities(change: impl FnOnce(Capabilities) -> Capabilities) {
+    let before = capabilities();
+    {
+        let mut probed = PROBED.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = probed.get_or_insert_with(probe);
+        *current = change(*current);
+    }
+    if capabilities() != before {
+        for on_change in ON_CHANGE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            on_change(before);
+        }
+    }
 }
 
 /// The capabilities withdrawn while running, one bit per position in `Capability::ALL`.
@@ -284,16 +324,13 @@ fn probe() -> Capabilities {
 
     #[cfg(target_os = "linux")]
     return {
-        let bus = crate::linux::bus_support();
+        let bus = crate::linux::bus_support().unwrap_or_else(|| {
+            crate::linux::probe_bus_later();
+            crate::linux::BusSupport::NONE
+        });
         let pasteboard = crate::linux::pasteboard_support();
         let audio = crate::linux::audio::system::support();
-        Capabilities {
-            tray: bus.tray,
-            global_hotkeys: bus.hotkeys,
-            synthetic_paste: bus.paste,
-            media_keys: bus.media,
-            keep_awake: bus.awake,
-            color_pick: bus.color,
+        let found = Capabilities {
             pasteboard_watch: pasteboard,
             source_app: crate::linux::source_app_support(pasteboard),
             selection_copy: crate::linux::selection_copy_support(pasteboard),
@@ -309,13 +346,13 @@ fn probe() -> Capabilities {
             app_boost: audio,
             app_output: audio,
             output_choice: audio,
-            per_app_playback: bus.media,
             homebrew: Support::Available,
             launch_at_login: crate::login_item::support(),
             app_activation: crate::linux::activation_support(),
             system_sound: crate::linux::sound::system_sound_support(),
             ..Capabilities::NONE
-        }
+        };
+        bus.apply(found)
     };
 
     #[cfg(target_os = "windows")]

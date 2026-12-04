@@ -17,8 +17,8 @@ use serde_json::json;
 use toolcrab_core::Settings;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_platform::{
-    Capability, Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeysState, HotkeysStatus,
-    ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
+    Capabilities, Capability, Hotkey, HotkeyBinding, HotkeyEvent, HotkeyRequest, HotkeysState,
+    HotkeysStatus, ScreenRect, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
 };
 use toolcrab_ui::feature::UiRegistry;
 use toolcrab_ui::t;
@@ -32,6 +32,8 @@ enum AppEvent {
     /// A press of the "open" hotkey (id `open`), the island's (`island`) or a feature's (its
     /// id: its section).
     Hotkeys(HotkeyEvent),
+    /// The capabilities changed while running; what they were before.
+    Capabilities(Box<Capabilities>),
 }
 
 /// The id of the hotkey that toggles the popover as a tray click does.
@@ -155,29 +157,20 @@ pub fn start(cx: &mut App) {
     bind_hotkeys(cx);
     // Without a tray the app runs with its main window (which every start opens) and hotkeys.
     if toolcrab_platform::capabilities().tray.usable() {
-        let tray_sender = sender.clone();
-        let created = toolcrab_platform::create_tray(
-            this_tray_menu(cx),
-            Box::new(move |event| {
-                let _ = tray_sender.unbounded_send(AppEvent::Tray(event));
-            }),
-        );
-        match created {
-            Ok(tray) => {
-                cx.set_global(TrayIcon {
-                    tray,
-                    marks: Vec::new(),
-                    _follow: Vec::new(),
-                });
-                follow_marks(cx);
-            }
-            Err(error) => log::error!("no tray icon: {error:#}"),
-        }
+        create_icon(cx);
     }
+    let changed = sender.clone();
+    toolcrab_platform::on_capabilities_changed(Box::new(move |before| {
+        let _ = changed.unbounded_send(AppEvent::Capabilities(Box::new(before)));
+    }));
 
     cx.spawn(async move |cx| {
         while let Some(event) = events.next().await {
             let (anchor, wanted) = match event {
+                AppEvent::Capabilities(before) => {
+                    cx.update(|cx| capabilities_changed(&before, cx));
+                    continue;
+                }
                 AppEvent::Tray(TrayEvent::Click(click)) if click.button == TrayButton::Left => {
                     (click_frame(click), None)
                 }
@@ -231,6 +224,45 @@ pub fn start(cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn create_icon(cx: &mut App) {
+    let sender = cx.global::<HotkeyEvents>().0.clone();
+    let created = toolcrab_platform::create_tray(
+        this_tray_menu(cx),
+        Box::new(move |event| {
+            let _ = sender.unbounded_send(AppEvent::Tray(event));
+        }),
+    );
+    match created {
+        Ok(tray) => {
+            cx.set_global(TrayIcon {
+                tray,
+                marks: Vec::new(),
+                _follow: Vec::new(),
+            });
+            follow_marks(cx);
+        }
+        Err(error) => log::error!("no tray icon: {error:#}"),
+    }
+}
+
+/// Catches up with capabilities that came or went after the start (a session bus that answered
+/// late): the features, the tray icon and the hotkeys follow them.
+fn capabilities_changed(before: &Capabilities, cx: &mut App) {
+    let now = toolcrab_platform::capabilities();
+    log::info!(
+        "capabilities changed: {}",
+        crate::app_log::capabilities_line(&now.entries())
+    );
+    crate::features::capabilities_changed(cx);
+    if now.tray.usable() && !has_icon(cx) {
+        create_icon(cx);
+    }
+    if now.global_hotkeys.usable() && !before.global_hotkeys.usable() {
+        bind_hotkeys(cx);
+    }
+    cx.refresh_windows();
 }
 
 /// Where the hotkeys report their events, for each registration.
