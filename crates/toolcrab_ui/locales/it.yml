@@ -662,6 +662,7 @@ settings:
     updates: "Aggiornamenti"
     check_now: "Controlla ora"
     checked: "Ultimo controllo: %{ago}"
+    agents_warning: "Gli agenti collegati perdono gli strumenti di Toolcrab finché non li riavvii."
     state:
       idle: "Toolcrab cercherà a breve una nuova versione."
       idle_off: "I controlli periodici sono disattivati; “Controlla ora” cerca una volta."

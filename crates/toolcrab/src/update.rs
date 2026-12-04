@@ -55,6 +55,11 @@ const OS: Os = if cfg!(target_os = "macos") {
     Os::Linux
 };
 
+/// Installing an update closes every running Toolcrab and starts only the app again: the
+/// Windows installer ends the agents' `toolcrab mcp` servers too (`CloseApplications=force`).
+/// On macOS and Linux the files are swapped under the running servers, which keep going.
+const ENDS_SERVERS: bool = matches!(OS, Os::Windows);
+
 const ARCH: Arch = if cfg!(target_arch = "aarch64") {
     Arch::Arm64
 } else {
@@ -195,7 +200,19 @@ pub fn attention_items(cx: &App) -> Vec<toolcrab_ui::attention::Item> {
     let seen = cx
         .try_global::<Update>()
         .map_or(0, |update| update.seen_notice);
-    view::attention_items(status(cx), managed(cx), seen)
+    view::attention_items(status(cx), managed(cx), seen, warns_agents(cx))
+}
+
+/// Whether the update now warns that connected agents lose Toolcrab's tools
+/// (`view::warns_agents`).
+pub fn warns_agents(cx: &App) -> bool {
+    status(cx).is_some_and(|status| {
+        view::warns_agents(
+            &status.state,
+            ENDS_SERVERS,
+            crate::agent_hub::agents_connected(cx),
+        )
+    })
 }
 
 /// Marks the latest notice as seen, so its attention item goes; true when that changed it.

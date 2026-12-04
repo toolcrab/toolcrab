@@ -646,6 +646,7 @@ settings:
     updates: "アップデート"
     check_now: "今すぐ確認"
     checked: "最終確認: %{ago}"
+    agents_warning: "接続中のエージェントは、再起動するまでToolcrabのツールを使えなくなります。"
     state:
       idle: "まもなく新しいバージョンを確認します。"
       idle_off: "定期的な確認はオフです。「今すぐ確認」で1回だけ確認します。"

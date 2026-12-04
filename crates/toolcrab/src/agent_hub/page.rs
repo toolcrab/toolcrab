@@ -113,6 +113,13 @@ pub(crate) fn linked(state: &AgentState) -> bool {
     matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
 }
 
+/// An agent is registered with Toolcrab (`linked`) or called it in this run.
+pub(crate) fn any_connected(agents: &[AgentState]) -> bool {
+    agents
+        .iter()
+        .any(|state| linked(state) || state.heard.is_some())
+}
+
 /// Every detection and every installed agent's status is in.
 fn settled(agents: &[AgentState]) -> bool {
     agents
@@ -478,6 +485,35 @@ mod tests {
         assert!(page.rows[0].note.is_some(), "it says why");
         assert!(!page.rows[0].failed);
         assert!(wants_mark(&all), "nothing is known to be connected");
+    }
+
+    #[test]
+    fn an_agent_counts_as_connected_when_registered_or_heard_from() {
+        let fresh: Vec<AgentState> = AGENTS.iter().map(|a| AgentState::new(a.id)).collect();
+        assert!(!any_connected(&fresh), "nothing checked, nothing heard");
+        assert!(!any_connected(&agents(&[])));
+        assert!(
+            !any_connected(&agents(&[(AgentId::Codex, None)])),
+            "still read"
+        );
+        assert!(!any_connected(&agents(&[
+            (AgentId::Codex, Some(Status::NotConnected)),
+            (AgentId::OpenCode, Some(unknown())),
+        ])));
+        assert!(any_connected(&agents(&[(
+            AgentId::Codex,
+            Some(Status::Connected)
+        )])));
+        assert!(
+            any_connected(&agents(&[
+                (AgentId::Codex, Some(Status::NotConnected)),
+                (AgentId::ClaudeCode, Some(Status::Stale)),
+            ])),
+            "an old path still starts a server"
+        );
+        let mut heard = fresh;
+        heard[AGENTS.len() - 1].heard = Some(std::time::SystemTime::UNIX_EPOCH);
+        assert!(any_connected(&heard), "a call this run, before any check");
     }
 
     #[test]

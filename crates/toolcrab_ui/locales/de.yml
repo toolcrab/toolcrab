@@ -654,6 +654,7 @@ settings:
     updates: "Updates"
     check_now: "Jetzt prüfen"
     checked: "Zuletzt geprüft %{ago}"
+    agents_warning: "Verbundene Agenten verlieren die Werkzeuge von Toolcrab, bis du sie neu startest."
     state:
       idle: "Toolcrab sucht gleich nach einer neuen Version."
       idle_off: "Regelmäßige Prüfungen sind aus; „Jetzt prüfen“ sucht einmal."

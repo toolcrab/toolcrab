@@ -664,6 +664,7 @@ settings:
     updates: Updates
     check_now: Check now
     checked: "Last checked %{ago}"
+    agents_warning: "Connected agents lose Toolcrab's tools until you restart them."
     state:
       idle: Toolcrab looks for a new version shortly.
       idle_off: "Timed checks are off; Check now looks once."

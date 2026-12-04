@@ -249,6 +249,12 @@ fn usage(cx: &App) -> Option<usage::Usage> {
     })
 }
 
+/// An agent is connected to Toolcrab, as the agents' last check and this run's calls tell
+/// (`page::any_connected`); false before the first check.
+pub(crate) fn agents_connected(cx: &App) -> bool {
+    AgentsModel::existing(cx).is_some_and(|model| page::any_connected(model.read(cx).agents()))
+}
+
 /// The page as the app knows it now.
 fn current(cx: &App) -> page::Page {
     let agents = AgentsModel::existing(cx)

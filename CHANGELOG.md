@@ -11,6 +11,9 @@ pre-release.
 
 - Dictation (Windows and Linux): speech recognition now uses at most half the processor cores
   (up to 8), so the computer stays responsive while a dictation is decoded.
+- Updates (Windows): when an agent is connected to Toolcrab, Settings → About says "Connected
+  agents lose Toolcrab's tools until you restart them." while an update is pending, and the
+  "update is ready" notice opens that page instead of restarting at once.
 
 ### Fixed
 

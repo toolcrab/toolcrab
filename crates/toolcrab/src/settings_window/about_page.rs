@@ -363,13 +363,15 @@ fn update_panel(cx: &mut App) -> AnyElement {
         return div().into_any_element();
     };
     let panel = view::panel(status, shown_settings(cx).check, now_unix());
+    let warns_agents = update::warns_agents(cx);
     if update::see_notice(cx) {
         cx.defer(|cx| cx.refresh_windows());
     }
-    draw_panel(panel, cx)
+    draw_panel(panel, warns_agents, cx)
 }
 
-fn draw_panel(panel: Panel, cx: &App) -> AnyElement {
+/// `warns_agents`: the state line is followed by `view::AGENTS_WARNING`.
+fn draw_panel(panel: Panel, warns_agents: bool, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let failed = matches!(panel.detail, Some(view::Detail::Failure(_)));
     let state = v_flex()
@@ -379,6 +381,14 @@ fn draw_panel(panel: Panel, cx: &App) -> AnyElement {
         .when_some(panel.detail_text(), |this, detail| {
             let color = if failed { cx.theme().danger } else { muted };
             this.child(div().text_sm().text_color(color).child(detail))
+        })
+        .when(warns_agents, |this| {
+            this.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+                    .child(t!(view::AGENTS_WARNING)),
+            )
         });
     let check = h_flex()
         .flex_none()

@@ -662,6 +662,7 @@ settings:
     updates: "Mises à jour"
     check_now: "Vérifier maintenant"
     checked: "Dernière vérification : %{ago}"
+    agents_warning: "Les agents connectés perdent les outils de Toolcrab jusqu’à ce que vous les redémarriez."
     state:
       idle: "Toolcrab va bientôt rechercher une nouvelle version."
       idle_off: "Les vérifications périodiques sont désactivées; « Vérifier maintenant » vérifie une fois."

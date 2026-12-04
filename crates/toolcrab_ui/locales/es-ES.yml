@@ -662,6 +662,7 @@ settings:
     updates: "Actualizaciones"
     check_now: "Comprobar ahora"
     checked: "Última comprobación: %{ago}"
+    agents_warning: "Los agentes conectados pierden las herramientas de Toolcrab hasta que los reinicies."
     state:
       idle: "Toolcrab buscará una nueva versión en breve."
       idle_off: "Las comprobaciones periódicas están desactivadas; “Comprobar ahora” busca una vez."
