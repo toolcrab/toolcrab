@@ -1441,6 +1441,7 @@ dictation:
     paste_failed: "Dikte yapıştırılamadı"
     not_pasted_access: "Yapıştırılmadı: yapıştırmaya henüz izin verilmedi"
     not_pasted_app: "Yapıştırılmadı: önde başka bir uygulama var"
+    not_pasted_elevated: "Yapıştırılmadı: öndeki uygulama yönetici olarak çalışıyor"
     not_pasted_gone: "Yapıştırılmadı: uygulama artık açık değil"
     still_paused: "Dikte hâlâ duraklatılmış durumda"
   island:

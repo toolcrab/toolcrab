@@ -366,6 +366,8 @@ mod fake {
         pub can_paste: Arc<Mutex<bool>>,
         /// Copy and paste fail while set.
         pub failing: Arc<Mutex<bool>>,
+        /// A paste fails with `PasteIntoElevated` while set.
+        pub elevated: Arc<Mutex<bool>>,
         /// `activate_offered` is false while set (Wayland).
         pub no_activation: Arc<Mutex<bool>>,
         /// An activation fails and no app runs while set: the app is gone.
@@ -425,6 +427,9 @@ mod fake {
         }
 
         fn paste(&self) -> Result<()> {
+            if *self.elevated.lock().unwrap() {
+                return Err(toolcrab_platform::PasteIntoElevated.into());
+            }
             self.call(Call::Paste)
         }
 

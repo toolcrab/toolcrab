@@ -134,6 +134,7 @@ pub const PASTE_FAILED: &str = "dictation.notice.paste_failed";
 /// The details of `COPIED` when a paste was wanted but did not happen.
 pub const NOT_PASTED_ACCESS: &str = "dictation.notice.not_pasted_access";
 pub const NOT_PASTED_APP: &str = "dictation.notice.not_pasted_app";
+pub const NOT_PASTED_ELEVATED: &str = "dictation.notice.not_pasted_elevated";
 /// The detail of `COPIED` when a paste from review found its app gone.
 pub const NOT_PASTED_GONE: &str = "dictation.notice.not_pasted_gone";
 /// The notice every `DictationSettings::pause_reminder_ms` while a recording is paused.

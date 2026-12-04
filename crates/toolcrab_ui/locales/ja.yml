@@ -1401,6 +1401,7 @@ dictation:
     paste_failed: "音声入力をペーストできませんでした"
     not_pasted_access: "ペーストされませんでした：ペーストがまだ許可されていません"
     not_pasted_app: "ペーストされませんでした：別のアプリが前面にあります"
+    not_pasted_elevated: "ペーストされませんでした：前面のアプリが管理者として実行されています"
     not_pasted_gone: "ペーストされませんでした：アプリはもう開いていません"
     still_paused: "音声入力はまだ一時停止中です"
   island:

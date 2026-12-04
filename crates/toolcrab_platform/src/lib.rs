@@ -410,6 +410,25 @@ pub fn is_pasteboard_busy(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<PasteboardBusy>())
 }
 
+/// The error of `paste_into_frontmost` / `press_enter` when the app in front runs as
+/// administrator and Toolcrab does not: Windows would drop the keys without a word, so none are
+/// sent. What was copied stays on the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteIntoElevated;
+
+impl std::fmt::Display for PasteIntoElevated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the app in front runs as administrator, so it takes no keys from Toolcrab")
+    }
+}
+
+impl std::error::Error for PasteIntoElevated {}
+
+/// Whether `error` is, or was caused by, `PasteIntoElevated`.
+pub fn is_paste_into_elevated(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<PasteIntoElevated>())
+}
+
 /// The system clipboard. Safe to use from a background thread.
 pub trait Pasteboard: Send {
     /// A number that changes whenever the pasteboard content changes. It can also go down
@@ -1068,7 +1087,8 @@ pub const PASTE_DELAY: Duration = Duration::from_millis(80);
 /// Sends the paste shortcut (⌘V, Ctrl+V) to the app that has keyboard focus. Needs
 /// `accessibility_granted()`; without it the keys are dropped (macOS) or not sent (Linux). On
 /// Linux it only queues the paste for the paste thread and returns; on Windows it first
-/// releases the modifiers still held. Any thread.
+/// releases the modifiers still held, and sends nothing (`PasteIntoElevated`) to an app that runs
+/// as administrator. Any thread.
 pub fn paste_into_frontmost() -> Result<()> {
     #[cfg(target_os = "macos")]
     return macos::paste_into_frontmost();

@@ -1481,6 +1481,7 @@ dictation:
     paste_failed: "No se pudo pegar el dictado"
     not_pasted_access: "No se ha pegado: pegar aún no está permitido"
     not_pasted_app: "No se ha pegado: hay otra app delante"
+    not_pasted_elevated: "No se ha pegado: la app de delante se ejecuta como administrador"
     not_pasted_gone: "No se ha pegado: la app ya no está abierta"
     still_paused: "El dictado sigue en pausa"
   island:

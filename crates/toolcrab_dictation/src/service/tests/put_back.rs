@@ -161,6 +161,36 @@ fn a_text_only_copied_stays_on_the_clipboard() {
 }
 
 #[test]
+fn a_paste_into_an_administrator_app_says_so_and_leaves_the_text_copied() {
+    let (rig, h) = started("put-back-elevated", with(AfterStop::Paste), text("Mine."));
+    delivered(&rig, &h, 1);
+    *lock(&rig.outlet.elevated) = true;
+    h.tick(&rig, PASTE_DELAY_MS);
+    wait_for("the notice", || rig.glances.notices() == [COPIED]);
+    let detail = match lock(&rig.glances.0).last() {
+        Some(Glance::Notice(notice)) => notice.detail.clone(),
+        other => panic!("a notice last, not {other:?}"),
+    };
+    assert_eq!(
+        detail,
+        Some(Detail::Text(Label::key(NOT_PASTED_ELEVATED))),
+        "why, not a bare failure"
+    );
+    assert_eq!(
+        rig.glances.tones(),
+        [None],
+        "no error tone: nothing failed in Toolcrab"
+    );
+    h.tick(&rig, RESTORE_DELAY_MS * 2);
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
+    assert_eq!(
+        rig.outlet.board.held(),
+        Some((text("w1."), false)),
+        "the text stays copied, no longer concealed"
+    );
+}
+
+#[test]
 fn a_failed_paste_leaves_the_text_on_the_clipboard() {
     let (rig, h) = started("put-back-failed", with(AfterStop::Paste), text("Mine."));
     delivered(&rig, &h, 1);

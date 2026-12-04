@@ -1481,6 +1481,7 @@ dictation:
     paste_failed: "Não foi possível colar o ditado"
     not_pasted_access: "Não colado: colar ainda não é permitido"
     not_pasted_app: "Não colado: outro app está na frente"
+    not_pasted_elevated: "Não colado: o app na frente está rodando como administrador"
     not_pasted_gone: "Não colado: o app não está mais aberto"
     still_paused: "O ditado continua pausado"
   island:

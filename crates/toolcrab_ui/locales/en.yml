@@ -1467,6 +1467,7 @@ dictation:
     paste_failed: "Could not paste the dictation"
     not_pasted_access: "Not pasted: pasting is not allowed yet"
     not_pasted_app: "Not pasted: another app is in front"
+    not_pasted_elevated: "Not pasted: the app in front runs as administrator"
     not_pasted_gone: "Not pasted: the app is no longer open"
     still_paused: "Dictation is still paused"
   island:

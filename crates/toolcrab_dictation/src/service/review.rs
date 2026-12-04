@@ -9,8 +9,8 @@ use toolcrab_speech::wav::{self, WavSink};
 
 use super::deliver::{self, Pending, Phase};
 use super::{
-    COPIED, Controller, Dictation, Error, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_GONE,
-    NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal, State,
+    COPIED, Controller, Dictation, Error, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_ELEVATED,
+    NOT_PASTED_GONE, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -132,6 +132,8 @@ pub enum ReviewFailure {
     AppGone(String),
     /// The app did not come to the front within `ACTIVATE_WAIT_MS`.
     NotInFront,
+    /// The app runs as administrator and Toolcrab does not: it takes no keys from Toolcrab.
+    Elevated,
     /// The paste or the Enter could not be sent; the system's reason.
     Failed(String),
 }
@@ -399,6 +401,14 @@ impl Controller {
                         self.delivered(&pending);
                     }
                 }
+                Err(error) if toolcrab_platform::is_paste_into_elevated(&error) => {
+                    self.not_pasted();
+                    if pending.review {
+                        self.review_failed(ReviewFailure::Elevated);
+                    } else {
+                        self.glances.notice(self.copied(Some(NOT_PASTED_ELEVATED)));
+                    }
+                }
                 Err(error) => {
                     self.not_pasted();
                     self.delivery_failed(&pending, format!("{error:#}"));
@@ -449,6 +459,7 @@ impl Controller {
             ReviewFailure::NoAccess => self.copied(Some(NOT_PASTED_ACCESS)),
             ReviewFailure::AppGone(_) => self.copied(Some(NOT_PASTED_GONE)),
             ReviewFailure::NotInFront => self.copied(Some(NOT_PASTED_APP)),
+            ReviewFailure::Elevated => self.copied(Some(NOT_PASTED_ELEVATED)),
             ReviewFailure::Failed(reason) => super::failure_notice(PASTE_FAILED, reason.clone()),
         };
         self.glances.notice(notice);

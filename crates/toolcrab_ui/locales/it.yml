@@ -1484,6 +1484,7 @@ dictation:
     paste_failed: "Impossibile incollare la dettatura"
     not_pasted_access: "Non incollato: incollare non è ancora consentito"
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
+    not_pasted_elevated: "Non incollato: l'app in primo piano è eseguita come amministratore"
     not_pasted_gone: "Non incollato: l’app non è più aperta"
     still_paused: "La dettatura è ancora in pausa"
   island:

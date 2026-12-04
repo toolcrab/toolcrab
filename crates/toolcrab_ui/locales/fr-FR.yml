@@ -1481,6 +1481,7 @@ dictation:
     paste_failed: "Impossible de coller la dictée"
     not_pasted_access: "Non collé : le collage n'est pas encore autorisé"
     not_pasted_app: "Non collé : une autre app est au premier plan"
+    not_pasted_elevated: "Non collé : l'app au premier plan s'exécute en administrateur"
     not_pasted_gone: "Non collé : l’app n’est plus ouverte"
     still_paused: "La dictée est toujours en pause"
   island:
