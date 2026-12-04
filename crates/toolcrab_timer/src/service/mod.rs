@@ -154,23 +154,31 @@ impl Shared {
     }
 
     /// Applies `change` at the current time, saves, wakes the waiter and tells the UI.
+    /// Timers already due end first, with their notice and sound, whatever `change` does.
     pub fn change<R>(
         &self,
         change: impl FnOnce(&mut Timers, SystemTime) -> Result<R, String>,
     ) -> Result<R, String> {
         let now = self.now();
-        let result = {
+        let (result, ended) = {
             let mut inner = lock(&self.inner);
             if inner.store.is_none() {
                 return Err("the timer is not running".into());
             }
-            let result = change(&mut inner.timers, now)?;
-            save(&inner);
-            result
+            let ended = inner.timers.refresh(now);
+            let result = change(&mut inner.timers, now);
+            if result.is_ok() || !ended.is_empty() {
+                save(&inner);
+            }
+            (result, collect(&inner, &ended))
         };
+        if result.is_err() && ended.is_empty() {
+            return result;
+        }
+        self.announce(&ended);
         self.wake.notify_all();
         self.notify();
-        Ok(result)
+        result
     }
 
     /// Loads the saved timers; the ones that ended meanwhile become done and signal once.
@@ -187,18 +195,25 @@ impl Shared {
 
     /// Ends the timers whose time is over: done, saved, a notice and the sound for each.
     fn end_due(&self) {
-        let ended: Vec<Timer> = {
+        let ended = {
             let mut inner = lock(&self.inner);
             let ids = inner.timers.refresh(self.now());
             if ids.is_empty() {
                 return;
             }
             save(&inner);
-            ids.iter()
-                .filter_map(|id| inner.timers.get(*id).cloned())
-                .collect()
+            collect(&inner, &ids)
         };
-        for timer in &ended {
+        self.announce(&ended);
+        self.notify();
+    }
+
+    /// A "Timer done" notice for each ended timer and one sound; nothing without any.
+    fn announce(&self, ended: &[Timer]) {
+        if ended.is_empty() {
+            return;
+        }
+        for timer in ended {
             let mut notice =
                 Notice::new(DONE_NOTICE, Glyph::Timer, Label::key("timer.notice.done"));
             if let Some(label) = &timer.label {
@@ -211,7 +226,6 @@ impl Shared {
         if self.sound.load(Ordering::SeqCst) {
             self.sounder.play();
         }
-        self.notify();
     }
 
     /// The waiter: ends due timers, then sleeps until the nearest end (at most `MAX_WAIT`),
@@ -241,6 +255,12 @@ impl Shared {
         lock(&self.inner).stopping = true;
         self.wake.notify_all();
     }
+}
+
+fn collect(inner: &Inner, ids: &[u32]) -> Vec<Timer> {
+    ids.iter()
+        .filter_map(|id| inner.timers.get(*id).cloned())
+        .collect()
 }
 
 fn save(inner: &Inner) {
@@ -525,6 +545,81 @@ pub(crate) mod tests {
             Some(TrayMark::Timer(toolcrab_platform::TIMER_STEPS / 2)),
             "a running timer comes before a paused one"
         );
+    }
+
+    #[test]
+    fn a_pause_or_add_on_another_timer_announces_a_due_one_exactly_once() {
+        let rig = rig();
+        let dir = TempDir::new("timer-due-change");
+        let store = Store::new(dir.path().to_path_buf());
+        // No waiter: only `change` can find the end.
+        rig.shared.load(store.clone());
+        let start = |seconds, label: &str| {
+            rig.shared
+                .change(|timers, now| {
+                    timers.start(Duration::from_secs(seconds), Some(label.into()), now)
+                })
+                .unwrap()
+        };
+        let other = start(600, "other");
+        start(5, "tea");
+        rig.clock.set(at(4));
+        rig.shared
+            .change(|timers, now| timers.add(other, 1_000, now))
+            .unwrap();
+        assert!(rig.notices.lock().unwrap().is_empty(), "1 s before the end");
+        rig.clock.set(at(5));
+        rig.shared
+            .change(|timers, now| timers.pause(other, now))
+            .unwrap();
+        assert_eq!(rig.notices.lock().unwrap().len(), 1, "at the end");
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+        assert!(store.load().unwrap().timers.iter().any(Timer::is_done));
+        rig.clock.set(at(6));
+        rig.shared
+            .change(|timers, now| timers.add(other, 1_000, now))
+            .unwrap();
+        rig.shared.end_due();
+        assert_eq!(rig.notices.lock().unwrap().len(), 1, "never twice");
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn pausing_the_due_timer_itself_fails_but_still_announces_its_end() {
+        let rig = rig();
+        let dir = TempDir::new("timer-due-self");
+        let store = Store::new(dir.path().to_path_buf());
+        rig.shared.load(store.clone());
+        let id = rig
+            .shared
+            .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
+            .unwrap();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let seen = changes.clone();
+        rig.shared.set_on_change(Arc::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+        rig.clock.set(at(30));
+        assert!(
+            rig.shared
+                .change(|timers, now| timers.pause(id, now))
+                .is_err()
+        );
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+        assert_eq!(changes.load(Ordering::SeqCst), 1, "the UI hears of the end");
+        assert!(store.load().unwrap().timers[0].is_done(), "saved as done");
+        assert!(
+            rig.shared
+                .change(|timers, now| timers.pause(id, now))
+                .is_err()
+        );
+        assert_eq!(
+            changes.load(Ordering::SeqCst),
+            1,
+            "a plain failure changes nothing"
+        );
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
     }
 
     #[test]

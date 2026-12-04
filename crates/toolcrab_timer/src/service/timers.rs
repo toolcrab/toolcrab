@@ -135,8 +135,9 @@ impl Timers {
         ended
     }
 
+    /// Pauses a running timer. The caller ends due timers first (`refresh`), so their ends
+    /// are announced and not taken here.
     pub fn pause(&mut self, id: u32, now: SystemTime) -> Result<(), String> {
-        self.refresh(now);
         let timer = self.find(id)?;
         match timer.state {
             State::Running { .. } => {
@@ -166,9 +167,9 @@ impl Timers {
     }
 
     /// Adds `delta` milliseconds (negative: less) to a running or paused timer; it never
-    /// drops below 1 s left. The total grows with it, so the progress stays right.
+    /// drops below 1 s left. The total grows with it, so the progress stays right. Like
+    /// `pause`, it leaves ending due timers to the caller.
     pub fn add(&mut self, id: u32, delta_ms: i64, now: SystemTime) -> Result<(), String> {
-        self.refresh(now);
         let timer = self.find(id)?;
         let floor = MIN_DURATION.as_millis() as i64;
         let remaining = timer.remaining(now).as_millis() as i64;
