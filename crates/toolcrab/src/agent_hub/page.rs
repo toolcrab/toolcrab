@@ -113,11 +113,21 @@ pub(crate) fn linked(state: &AgentState) -> bool {
     matches!(state.status, Some(Ok(Status::Connected | Status::Stale)))
 }
 
-/// An agent is registered with Toolcrab (`linked`) or called it in this run.
-pub(crate) fn any_connected(agents: &[AgentState]) -> bool {
-    agents
+/// Whether an agent is registered with Toolcrab (`linked`) or called it in this run; `None`
+/// while that is not known: before every agent was detected and every installed one's
+/// registration read, or when a read could not tell.
+pub(crate) fn connected(agents: &[AgentState]) -> Option<bool> {
+    if agents
         .iter()
         .any(|state| linked(state) || state.heard.is_some())
+    {
+        return Some(true);
+    }
+    let known = agents.iter().all(|state| {
+        state.detection.is_some()
+            && (!state.installed() || matches!(state.status, Some(Ok(Status::NotConnected))))
+    });
+    known.then_some(false)
 }
 
 /// Every detection and every installed agent's status is in.
@@ -488,32 +498,55 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_counts_as_connected_when_registered_or_heard_from() {
+    fn an_agent_counts_as_connected_when_registered_or_heard_from_and_unknown_until_all_are_read() {
         let fresh: Vec<AgentState> = AGENTS.iter().map(|a| AgentState::new(a.id)).collect();
-        assert!(!any_connected(&fresh), "nothing checked, nothing heard");
-        assert!(!any_connected(&agents(&[])));
-        assert!(
-            !any_connected(&agents(&[(AgentId::Codex, None)])),
+        assert_eq!(connected(&fresh), None, "nothing checked, nothing heard");
+        assert_eq!(connected(&agents(&[])), Some(false), "no agent installed");
+        assert_eq!(
+            connected(&agents(&[(AgentId::Codex, Some(Status::NotConnected))])),
+            Some(false)
+        );
+        assert_eq!(
+            connected(&agents(&[(AgentId::Codex, None)])),
+            None,
             "still read"
         );
-        assert!(!any_connected(&agents(&[
-            (AgentId::Codex, Some(Status::NotConnected)),
-            (AgentId::OpenCode, Some(unknown())),
-        ])));
-        assert!(any_connected(&agents(&[(
-            AgentId::Codex,
-            Some(Status::Connected)
-        )])));
-        assert!(
-            any_connected(&agents(&[
+        assert_eq!(
+            connected(&agents(&[
+                (AgentId::Codex, Some(Status::NotConnected)),
+                (AgentId::OpenCode, Some(unknown())),
+            ])),
+            None,
+            "a read that could not tell"
+        );
+        let mut failed = agents(&[(AgentId::Codex, Some(Status::NotConnected))]);
+        for state in failed.iter_mut().filter(|state| state.installed()) {
+            state.status = Some(Err(crate::agents::connect::Error::CliUnknown));
+        }
+        assert_eq!(connected(&failed), None, "a read that failed");
+        let mut undetected = agents(&[]);
+        undetected[AGENTS.len() - 1].detection = None;
+        assert_eq!(connected(&undetected), None, "one not detected yet");
+        assert_eq!(
+            connected(&agents(&[(AgentId::Codex, Some(Status::Connected))])),
+            Some(true)
+        );
+        assert_eq!(
+            connected(&agents(&[
                 (AgentId::Codex, Some(Status::NotConnected)),
                 (AgentId::ClaudeCode, Some(Status::Stale)),
+                (AgentId::OpenCode, None),
             ])),
-            "an old path still starts a server"
+            Some(true),
+            "an old path still starts a server, whatever the others are"
         );
         let mut heard = fresh;
         heard[AGENTS.len() - 1].heard = Some(std::time::SystemTime::UNIX_EPOCH);
-        assert!(any_connected(&heard), "a call this run, before any check");
+        assert_eq!(
+            connected(&heard),
+            Some(true),
+            "a call this run, before any check"
+        );
     }
 
     #[test]

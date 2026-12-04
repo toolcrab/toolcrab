@@ -204,7 +204,7 @@ pub fn attention_items(cx: &App) -> Vec<toolcrab_ui::attention::Item> {
 }
 
 /// Whether the update now warns that connected agents lose Toolcrab's tools
-/// (`view::warns_agents`).
+/// (`view::warns_agents`); until the agents were checked it warns.
 pub fn warns_agents(cx: &App) -> bool {
     status(cx).is_some_and(|status| {
         view::warns_agents(
@@ -305,9 +305,13 @@ fn changed(cx: &mut App) {
         .map(|status| state_name(&status.state));
     let now = state_name(&status.state);
     let quit = quits(update.restart_asked, &status.state);
+    let warns_unknown = view::warns_agents(&status.state, ENDS_SERVERS, None);
     cx.global_mut::<Update>().status = Some(status);
     if before != Some(now) {
         crate::events::update_changed(now, cx);
+    }
+    if warns_unknown {
+        crate::agent_hub::learn_agents(cx);
     }
     cx.refresh_windows();
     if quit {

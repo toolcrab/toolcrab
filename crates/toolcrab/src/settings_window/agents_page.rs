@@ -91,6 +91,13 @@ impl AgentsModel {
         }
     }
 
+    /// Starts the first check unless one was started.
+    pub(crate) fn check_once(&mut self, cx: &mut Context<Self>) {
+        if !self.started {
+            self.refresh(cx);
+        }
+    }
+
     /// Reads Claude Desktop's processes again while it is connected, as the user may have
     /// started, quit or restarted it since. For the page or tab being shown.
     pub(crate) fn recheck_restart(&mut self, cx: &mut Context<Self>) {

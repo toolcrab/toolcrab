@@ -268,10 +268,11 @@ pub fn page_key(reason: PageReason) -> &'static str {
 
 /// Whether the update in `state` shows `AGENTS_WARNING`: a version is offered, downloading or
 /// downloaded, `ends_servers` (installing it closes every running Toolcrab, the agents'
-/// `toolcrab mcp` servers too, and starts only the app again) and `agents_connected`.
-pub fn warns_agents(state: &State, ends_servers: bool, agents_connected: bool) -> bool {
+/// `toolcrab mcp` servers too, and starts only the app again) and `agents_connected`, which is
+/// `None` while not known: then it warns.
+pub fn warns_agents(state: &State, ends_servers: bool, agents_connected: Option<bool>) -> bool {
     ends_servers
-        && agents_connected
+        && agents_connected != Some(false)
         && matches!(
             state,
             State::Available { .. }

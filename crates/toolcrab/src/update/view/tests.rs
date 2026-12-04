@@ -529,17 +529,26 @@ fn the_agents_warning_shows_only_while_an_update_is_pending_where_it_ends_their_
     let mut shown = 0;
     for state in every_state() {
         assert_eq!(
-            warns_agents(&state, true, true),
+            warns_agents(&state, true, Some(true)),
             pending(&state),
             "Windows, an agent connected: {state:?}"
         );
-        assert!(!warns_agents(&state, true, false), "no agent: {state:?}");
-        assert!(
-            !warns_agents(&state, false, true),
-            "macOS, Linux: {state:?}"
+        assert_eq!(
+            warns_agents(&state, true, None),
+            pending(&state),
+            "Windows, not known yet: {state:?}"
         );
-        assert!(!warns_agents(&state, false, false), "{state:?}");
-        shown += usize::from(warns_agents(&state, true, true));
+        assert!(
+            !warns_agents(&state, true, Some(false)),
+            "no agent: {state:?}"
+        );
+        for agents in [Some(true), None, Some(false)] {
+            assert!(
+                !warns_agents(&state, false, agents),
+                "macOS, Linux: {state:?} {agents:?}"
+            );
+        }
+        shown += usize::from(warns_agents(&state, true, Some(true)));
     }
     assert_eq!(shown, 4, "offered, downloading, ready, failed download");
 }
