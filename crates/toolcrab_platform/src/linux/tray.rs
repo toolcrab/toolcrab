@@ -11,9 +11,7 @@ use anyhow::{Context, Result, bail};
 use ksni::blocking::TrayMethods;
 
 use crate::tray_mark::{self, PixelOrder};
-use crate::{
-    Capability, ScreenRect, Support, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem,
-};
+use crate::{ScreenRect, Support, Tray, TrayButton, TrayClick, TrayEvent, TrayMark, TrayMenuItem};
 
 /// The well-known bus name of the watcher that shows StatusNotifierItems.
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -84,9 +82,11 @@ fn await_watcher() {
         .spawn(move || match wait() {
             Ok(()) => {
                 log::info!("{WATCHER} appeared: the tray icon is offered now");
-                crate::capabilities::update_capabilities(|found| {
-                    found.with(Capability::Tray, Support::Available)
-                });
+                let tray = super::BusSupport {
+                    tray: Support::Available,
+                    ..super::BusSupport::NONE
+                };
+                crate::capabilities::update_capabilities(|found| tray.apply(found));
             }
             Err(error) => log::warn!("no longer waiting for {WATCHER}: {error}"),
         });

@@ -208,18 +208,34 @@ impl BusSupport {
         color: crate::Support::Absent,
     };
 
-    /// `capabilities` with every capability the session bus decides taken from this.
+    /// `capabilities` with every capability the session bus decides raised to this, never
+    /// lowered: a sample can be older than what another thread saw since (the tray watcher
+    /// offering the tray), so whichever of the two lands last, the better one stays.
     pub fn apply(self, capabilities: crate::Capabilities) -> crate::Capabilities {
         crate::Capabilities {
-            tray: self.tray,
-            global_hotkeys: self.hotkeys,
-            synthetic_paste: self.paste,
-            media_keys: self.media,
-            per_app_playback: self.media,
-            keep_awake: self.awake,
-            color_pick: self.color,
+            tray: raised(capabilities.tray, self.tray),
+            global_hotkeys: raised(capabilities.global_hotkeys, self.hotkeys),
+            synthetic_paste: raised(capabilities.synthetic_paste, self.paste),
+            media_keys: raised(capabilities.media_keys, self.media),
+            per_app_playback: raised(capabilities.per_app_playback, self.media),
+            keep_awake: raised(capabilities.keep_awake, self.awake),
+            color_pick: raised(capabilities.color_pick, self.color),
             ..capabilities
         }
+    }
+}
+
+/// The more usable of `known` and `seen`: Available over Limited over Absent; `known` on a tie.
+fn raised(known: crate::Support, seen: crate::Support) -> crate::Support {
+    let rank = |support: crate::Support| match support {
+        crate::Support::Absent => 0,
+        crate::Support::Limited(_) => 1,
+        crate::Support::Available => 2,
+    };
+    if rank(seen) > rank(known) {
+        seen
+    } else {
+        known
     }
 }
 
@@ -407,26 +423,28 @@ mod tests {
     use super::*;
     use crate::{Capabilities, Capability, Support};
 
+    const BUS: [Capability; 7] = [
+        Capability::Tray,
+        Capability::GlobalHotkeys,
+        Capability::SyntheticPaste,
+        Capability::MediaKeys,
+        Capability::PerAppPlayback,
+        Capability::KeepAwake,
+        Capability::ColorPick,
+    ];
+
+    /// What the first probe finds when the bus does not answer: every other function.
+    fn unanswered() -> Capabilities {
+        BUS.into_iter()
+            .fold(Capabilities::ALL, |found, capability| {
+                found.with(capability, Support::Absent)
+            })
+    }
+
     #[test]
     fn a_bus_that_answers_late_sets_every_bus_capability_and_nothing_else() {
-        let unanswered = BusSupport::NONE.apply(Capabilities::ALL);
-        let bus = [
-            Capability::Tray,
-            Capability::GlobalHotkeys,
-            Capability::SyntheticPaste,
-            Capability::MediaKeys,
-            Capability::PerAppPlayback,
-            Capability::KeepAwake,
-            Capability::ColorPick,
-        ];
-        for capability in Capability::ALL {
-            let expected = if bus.contains(&capability) {
-                Support::Absent
-            } else {
-                Capabilities::ALL.get(capability)
-            };
-            assert_eq!(unanswered.get(capability), expected, "{capability:?}");
-        }
+        let unanswered = unanswered();
+        assert_eq!(BusSupport::NONE.apply(unanswered), unanswered);
         let answered = BusSupport {
             tray: Support::Available,
             hotkeys: Support::Available,
@@ -448,6 +466,44 @@ mod tests {
             answered.pasteboard_watch,
             Capabilities::ALL.pasteboard_watch
         );
+    }
+
+    #[test]
+    fn an_older_bus_sample_never_takes_back_the_tray_the_watcher_offered_in_either_order() {
+        let watcher = BusSupport {
+            tray: Support::Available,
+            ..BusSupport::NONE
+        };
+        let late_sample = BusSupport {
+            hotkeys: Support::Available,
+            media: Support::Available,
+            ..BusSupport::NONE
+        };
+        let watcher_first = late_sample.apply(watcher.apply(unanswered()));
+        let sample_first = watcher.apply(late_sample.apply(unanswered()));
+        assert_eq!(watcher_first, sample_first);
+        assert_eq!(watcher_first.tray, Support::Available);
+        assert_eq!(watcher_first.global_hotkeys, Support::Available);
+        assert_eq!(watcher_first.media_keys, Support::Available);
+        assert_eq!(watcher_first.keep_awake, Support::Absent);
+    }
+
+    #[test]
+    fn a_bus_answer_raises_a_capability_and_never_lowers_it() {
+        let limited = Support::Limited("platform.limited.paste");
+        let ranks = [Support::Absent, limited, Support::Available];
+        for (k, known) in ranks.into_iter().enumerate() {
+            for (s, seen) in ranks.into_iter().enumerate() {
+                let found = unanswered().with(Capability::SyntheticPaste, known);
+                let merged = BusSupport {
+                    paste: seen,
+                    ..BusSupport::NONE
+                }
+                .apply(found);
+                let expected = if s > k { seen } else { known };
+                assert_eq!(merged.synthetic_paste, expected, "{known:?} then {seen:?}");
+            }
+        }
     }
 
     #[test]
