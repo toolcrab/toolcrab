@@ -7,6 +7,77 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-04
+
+### Added
+
+- Dictation: pause a recording and continue it. The Pause button beside Stop holds the
+  recording; Resume goes on in the same dictation, and the pause is left out of the text and the
+  time. The microphone stays on while paused, and stopping, cancelling and the dictation hotkey
+  still work. A notice reminds you that the recording is paused ("Remind that the recording is
+  paused" in Settings → Dictation, every 5 minutes at first), and "Sound when speaking while
+  paused" (off at first) plays a short sound when you talk into a paused recording. The island
+  shows a paused recording in amber, and it pulses while it hears you speak. Agents can pause a
+  dictation (`dictation.pause`); only you resume it.
+- Clipboard: copy on select (macOS, and Linux on X11). Text you select goes to the clipboard at
+  once, as if you had copied it. It is off at first: turn on "Copy on select" in Settings →
+  Clipboard. "Text that cannot be edited" (web pages, documents, chats; on at first, macOS) and
+  "Text in text fields" (off at first) choose what is copied, and "Copy on select per app" sets
+  an app to Everywhere or Off; the terminals start as Everywhere. Password fields are never
+  read, and a selection that looks like a password stays out of the history. The history marks
+  these copies "Copied on select". On macOS it needs the Accessibility permission, and in
+  Chromium browsers (Chrome, Edge, Brave…) Toolcrab turns on the browser's accessibility mode
+  while it is on. Not on Windows, and not on Linux with Wayland.
+- The attention centre: one list of what needs you, on Home and behind the attention button of
+  the panel. Each row is an information, a warning or an error with one action (such as Resume,
+  Update, Try again or Open Homebrew) and Dismiss; an error you have not seen yet also shows when
+  the island opens. A new item shows a short mark on the closed island (it pulses unless "Pulse for
+  attention" in Settings → Island is off). "Show an attention sign beside the menu bar icon"
+  (the tray icon on Windows and Linux; off at first) keeps a sign there while something is
+  listed. A dictation that failed stays in the list with Try again until it is decoded, pasted
+  or deleted.
+- The MCP server tells agents about copy on select where it is available, so an agent can say
+  where to turn it on.
+
+### Changed
+
+- Dictation: after a dictation is pasted, the clipboard gets back what it held before (text
+  with its formatting, an image, files), about 1 second after the paste, or about 3 seconds
+  after the Enter of paste and send; what could not be kept leaves the clipboard empty. Nothing
+  is put back once you copied something else. The pasted text is not kept in the clipboard
+  history. A text that was only copied, or whose paste did not happen, stays on the clipboard as
+  before.
+- For agents, `dictation.discard`, `dictation.replacement_remove` and
+  `dictation.voice_phrase_remove` are deletes: they run through `run_action` only, so an agent
+  asks before it runs them. The CLI is unchanged.
+- Clipboard: a password or a token inside a link (`https://user:password@…`, a token in the
+  query) now counts as a likely password. A placeholder such as `<password>`, `${VAR}` or
+  `{{token}}` does not.
+
+### Fixed
+
+- Per-app audio: the audio controller no longer keeps a CPU core busy after an app whose volume
+  could not be set has quit.
+- Per-app audio: changing the volume, mute or balance of an app that had just stopped playing
+  no longer crashes Toolcrab.
+- Per-app audio (macOS): on an output device that also has a microphone, such as a headset, an
+  app's volume and level meter use the app's sound instead of the microphone, also after a
+  Bluetooth headset switches profiles.
+- A module you switch off gives its global hotkey back at once, and one you switch on gets its
+  hotkey without a restart. Where the desktop assigns the shortcuts (Linux), a module that is off
+  keeps its shortcut but a press does nothing.
+- Recording a hotkey stops when its window closes or loses focus; the next combination typed in
+  another Toolcrab window is no longer saved as the hotkey.
+- User themes load: the themes folder is created and watched at start, and "Show themes folder"
+  creates it again if it was removed.
+- Clipboard: when the history file could not be read and was moved aside as broken, its images
+  and formatting are kept, so the broken copy can still be restored in full.
+- Dictation (macOS): the buttons of the dictation panel no longer look stretched for a moment
+  when the panel changes its height, for example when the draft text appears.
+- Island: dragging a window (or anything else held with a mouse button) across the island no
+  longer opens it. The island opens again when the pointer comes back to it after the button is
+  released.
+
 ## [0.1.10] - 2026-12-02
 
 ### Added
