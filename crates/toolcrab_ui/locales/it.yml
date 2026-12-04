@@ -1486,6 +1486,7 @@ dictation:
     not_pasted_app: "Non incollato: in primo piano c'è un'altra app"
     not_pasted_elevated: "Non incollato: l'app in primo piano è eseguita come amministratore"
     not_pasted_gone: "Non incollato: l’app non è più aperta"
+    not_sent: "Incollato, non inviato: in primo piano c'è un'altra app"
     still_paused: "La dettatura è ancora in pausa"
   island:
     paused: "In pausa"

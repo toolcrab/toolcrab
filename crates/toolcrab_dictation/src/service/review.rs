@@ -12,7 +12,8 @@ use toolcrab_speech::wav::{self, WavSink};
 use super::deliver::{self, Pending, Phase};
 use super::{
     COPIED, Controller, Dictation, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
-    NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal, State,
+    NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOT_SENT, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal,
+    State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -356,7 +357,8 @@ impl Controller {
     }
 
     /// Runs the step of the paste under way that is due at `now`. The keys go out only while
-    /// the target app still takes them (`deliver::turned_away`); else the text stays copied.
+    /// the target app still takes them (`deliver::turned_away`); else the text stays copied,
+    /// or, already pasted, stays unsent.
     pub(super) fn delivery_due(&mut self, now: u64) {
         let Some(pending) = self.pending.take() else {
             return;
@@ -397,13 +399,18 @@ impl Controller {
                     self.pending = Some(next(pending.phase, now + PASTE_DELAY_MS));
                 }
             }
-            Phase::Paste | Phase::Enter if away => {
+            Phase::Paste if away => {
                 self.not_pasted();
                 if pending.review {
                     self.review_failed(ReviewFailure::NotInFront);
                 } else {
                     self.glances.notice(self.copied(Some(NOT_PASTED_APP)));
                 }
+            }
+            Phase::Enter if away => {
+                self.delivered(&pending);
+                let notice = Notice::new(NOTICE, Glyph::Dictation, Label::key(NOT_SENT));
+                self.glances.notice(notice);
             }
             Phase::Paste => self.send_keys(pending, false, now),
             Phase::Enter => self.send_keys(pending, true, now),

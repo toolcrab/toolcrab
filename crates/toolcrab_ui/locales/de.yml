@@ -1443,6 +1443,7 @@ dictation:
     not_pasted_app: "Nicht eingefügt: eine andere App ist vorne"
     not_pasted_elevated: "Nicht eingefügt: die App vorne läuft als Administrator"
     not_pasted_gone: "Nicht eingefügt: Die App ist nicht mehr geöffnet"
+    not_sent: "Eingefügt, nicht gesendet: eine andere App ist vorne"
     still_paused: "Das Diktat ist noch pausiert"
   island:
     paused: "Pausiert"

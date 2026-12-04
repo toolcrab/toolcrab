@@ -1483,6 +1483,7 @@ dictation:
     not_pasted_app: "Não colado: outro app está na frente"
     not_pasted_elevated: "Não colado: o app na frente está rodando como administrador"
     not_pasted_gone: "Não colado: o app não está mais aberto"
+    not_sent: "Colado, não enviado: outro app está na frente"
     still_paused: "O ditado continua pausado"
   island:
     paused: "Pausado"

@@ -657,6 +657,15 @@ fn a_paste_or_its_enter_goes_out_only_while_the_app_it_is_for_is_in_front() {
                 want.extend([Out::Enter, Out::PutBack(None)]);
                 assert_eq!(labels(&handle, &id), [tags::PROMPT], "{case}");
                 assert!(rig.glances.notices().is_empty(), "{case}");
+            } else if !before_paste {
+                want.push(Out::PutBack(None));
+                assert_eq!(
+                    rig.outlet.board.held(),
+                    None,
+                    "{case}: what the clipboard held goes back as after a paste"
+                );
+                assert_eq!(last_notice(&rig), (Label::key(NOT_SENT), None), "{case}");
+                assert_eq!(labels(&handle, &id), [tags::PROMPT], "{case}: pasted");
             } else {
                 assert_eq!(
                     rig.outlet.board.held(),
@@ -690,6 +699,7 @@ fn a_paste_from_review_or_its_enter_goes_out_only_while_its_app_is_in_front() {
                 turn(&rig, to);
             }
             tick(&rig, &handle, SEND_DELAY_MS);
+            tick(&rig, &handle, RESTORE_AFTER_SEND_MS);
             let case = format!("{to:?}, before the paste {before_paste}");
             let calls = rig.outlet.calls();
             let goes = matches!(to, Turn::Stays | Turn::Unknown);
@@ -698,9 +708,19 @@ fn a_paste_from_review_or_its_enter_goes_out_only_while_its_app_is_in_front() {
                 want.push(Out::Paste);
             }
             if goes {
-                want.push(Out::Enter);
+                want.extend([Out::Enter, Out::PutBack(None)]);
                 assert_eq!(review(&handle), None, "{case}: delivered");
                 assert_eq!(labels(&handle, &id), [tags::PROMPT], "{case}");
+            } else if !before_paste {
+                want.push(Out::PutBack(None));
+                assert_eq!(review(&handle), None, "{case}: pasted, so closed");
+                assert_eq!(
+                    rig.outlet.board.held(),
+                    None,
+                    "{case}: what the clipboard held goes back as after a paste"
+                );
+                assert_eq!(last_notice(&rig), (Label::key(NOT_SENT), None), "{case}");
+                assert_eq!(labels(&handle, &id), [tags::PROMPT], "{case}: pasted");
             } else {
                 assert_eq!(
                     state(&handle),
