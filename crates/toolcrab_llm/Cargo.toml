@@ -8,12 +8,10 @@ publish.workspace = true
 # Windows / Linux: CPU only, and no OpenMP (ggml's own thread pool), so no OpenMP runtime to ship.
 [dependencies]
 llama-cpp-2.workspace = true
+toolcrab_speech.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 llama-cpp-2 = { workspace = true, features = ["metal"] }
-
-[dev-dependencies]
-toolcrab_speech.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 libc.workspace = true

@@ -30,6 +30,18 @@ pub struct Span {
     pub end: u32,
 }
 
+/// Threads for a model that decodes on the CPU, speech or text: half of `cores` (the logical
+/// ones), 1 to 8. Decoding is bound by memory bandwidth, and more threads than performance cores
+/// slow it down and the whole machine with it.
+pub fn cpu_threads(cores: usize) -> usize {
+    cores.div_ceil(2).clamp(1, 8)
+}
+
+/// `cpu_threads` of this machine, taken as 4 cores when it cannot tell.
+pub fn cpu_threads_here() -> usize {
+    cpu_threads(std::thread::available_parallelism().map_or(4, usize::from))
+}
+
 /// A Whisper language code such as "uk".
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LangCode(pub String);

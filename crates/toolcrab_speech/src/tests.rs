@@ -645,3 +645,22 @@ fn fixture_lone_words() {
     println!("kept {kept} of {words} words");
     assert!(invented.is_empty(), "text from no speech: {invented:?}");
 }
+
+#[test]
+fn a_cpu_decode_takes_half_the_logical_cores_from_one_to_eight() {
+    for (cores, want) in [
+        (0, 1),
+        (1, 1),
+        (2, 1),
+        (3, 2),
+        (4, 2),
+        (8, 4),
+        (15, 8),
+        (16, 8),
+        (17, 8),
+        (64, 8),
+    ] {
+        assert_eq!(crate::cpu_threads(cores), want, "{cores} cores");
+    }
+    assert!((1..=8).contains(&crate::cpu_threads_here()));
+}
