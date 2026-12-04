@@ -1404,6 +1404,8 @@ impl Drop for AudioService {
         lock(&self.shared.device_errors).clear();
         lock(&self.shared.volumes).clear();
         lock(&self.shared.mute_sent).clear();
+        lock(&self.shared.devices).clear();
+        *lock(&self.shared.default_output) = None;
         lock(&self.shared.inputs).clear();
         *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
