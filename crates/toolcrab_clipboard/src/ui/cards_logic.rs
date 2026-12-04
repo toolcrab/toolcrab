@@ -390,42 +390,54 @@ pub fn target_missing(target: &OpenTarget, exists: impl Fn(&std::path::Path) -> 
     }
 }
 
-/// Whether files are there, as far as this opening has looked: a draw reads only what is
-/// known (a hung network mount must not freeze it), and looks happen off the main thread.
+/// An answer of [`FileChecks`] older than this is looked at again when its file is drawn.
+pub const FILE_CHECK_FRESH: Duration = Duration::from_secs(5);
+
+/// Whether files are there, as far as looked: a draw reads only what is known (a hung network
+/// mount must not freeze it), and looks happen off the main thread.
 #[derive(Debug, Default)]
 pub struct FileChecks {
-    known: std::collections::HashMap<std::path::PathBuf, bool>,
+    /// The last answer per file and when it came.
+    known: std::collections::HashMap<std::path::PathBuf, (bool, Instant)>,
     asked: std::collections::BTreeSet<std::path::PathBuf>,
 }
 
 impl FileChecks {
     /// Whether `target` is missing as far as known; a file not looked at yet counts as there.
+    /// An old answer holds until the new one comes.
     pub fn missing(&self, target: &OpenTarget) -> bool {
-        target_missing(target, |path| self.known.get(path).copied().unwrap_or(true))
+        target_missing(target, |path| {
+            self.known.get(path).is_none_or(|&(exists, _)| exists)
+        })
     }
 
-    /// Marks `path` as being looked at; false when it is known or already being looked at.
-    pub fn ask(&mut self, path: &std::path::Path) -> bool {
-        !self.known.contains_key(path) && self.asked.insert(path.to_path_buf())
+    /// Marks `path` as being looked at; false when it is being looked at already or its answer
+    /// is at most [`FILE_CHECK_FRESH`] old at `now`.
+    pub fn ask(&mut self, path: &std::path::Path, now: Instant) -> bool {
+        let fresh = self
+            .known
+            .get(path)
+            .is_some_and(|&(_, at)| now.saturating_duration_since(at) <= FILE_CHECK_FRESH);
+        !fresh && self.asked.insert(path.to_path_buf())
     }
 
-    /// The files of `target` to look at now, marked as being looked at.
-    pub fn to_look_at(&mut self, target: &OpenTarget) -> Vec<std::path::PathBuf> {
+    /// The files of `target` to look at at `now`, marked as being looked at.
+    pub fn to_look_at(&mut self, target: &OpenTarget, now: Instant) -> Vec<std::path::PathBuf> {
         let paths = match target {
             OpenTarget::Open(path) => std::slice::from_ref(path),
             OpenTarget::Reveal(paths) => paths.as_slice(),
         };
         paths
             .iter()
-            .filter(|path| self.ask(path))
+            .filter(|path| self.ask(path, now))
             .cloned()
             .collect()
     }
 
-    /// What a look found.
-    pub fn found(&mut self, path: std::path::PathBuf, exists: bool) {
+    /// What a look found, at `now`.
+    pub fn found(&mut self, path: std::path::PathBuf, exists: bool, now: Instant) {
         self.asked.remove(&path);
-        self.known.insert(path, exists);
+        self.known.insert(path, (exists, now));
     }
 }
 
@@ -1342,28 +1354,101 @@ mod tests {
 
     #[test]
     fn open_stays_on_until_a_look_finds_the_files_gone_and_each_is_looked_at_once() {
+        let now = Instant::now();
         let open = OpenTarget::Open("/a".into());
         let reveal = OpenTarget::Reveal(vec!["/a".into(), "/b".into()]);
         let mut checks = FileChecks::default();
         assert!(!checks.missing(&open), "not looked at yet");
-        assert_eq!(checks.to_look_at(&open), [PathBuf::from("/a")]);
+        assert_eq!(checks.to_look_at(&open, now), [PathBuf::from("/a")]);
         assert_eq!(
-            checks.to_look_at(&open),
+            checks.to_look_at(&open, now),
             Vec::<PathBuf>::new(),
             "already asked"
         );
-        assert_eq!(checks.to_look_at(&reveal), [PathBuf::from("/b")]);
-        checks.found("/a".into(), false);
+        assert_eq!(checks.to_look_at(&reveal, now), [PathBuf::from("/b")]);
+        checks.found("/a".into(), false, now);
         assert!(checks.missing(&open));
         assert!(!checks.missing(&reveal), "/b is not known yet");
-        assert!(!checks.ask(std::path::Path::new("/a")), "known");
-        checks.found("/b".into(), false);
+        assert!(!checks.ask(std::path::Path::new("/a"), now), "known");
+        checks.found("/b".into(), false, now);
         assert!(checks.missing(&reveal), "all gone");
-        checks.found("/b".into(), true);
+        checks.found("/b".into(), true, now);
         assert!(!checks.missing(&reveal), "one is enough");
-        assert!(checks.to_look_at(&reveal).is_empty());
+        assert!(checks.to_look_at(&reveal, now).is_empty());
         let empty = OpenTarget::Reveal(Vec::new());
         assert!(checks.missing(&empty), "no file is no file there");
+    }
+
+    /// Checks that know `/a` as `exists`, answered at `at`.
+    fn answered(exists: bool, at: Instant) -> FileChecks {
+        let mut checks = FileChecks::default();
+        assert!(checks.ask(std::path::Path::new("/a"), at));
+        checks.found("/a".into(), exists, at);
+        checks
+    }
+
+    #[test]
+    fn a_fresh_answer_is_not_looked_at_again() {
+        let at = Instant::now();
+        let open = OpenTarget::Open("/a".into());
+        let mut checks = answered(true, at);
+        assert!(checks.to_look_at(&open, at).is_empty());
+        assert!(
+            checks
+                .to_look_at(&open, at + FILE_CHECK_FRESH / 2)
+                .is_empty()
+        );
+        // A clock read before the answer came (another view's) is not a stale answer.
+        assert!(checks.to_look_at(&open, at - FILE_CHECK_FRESH).is_empty());
+    }
+
+    #[test]
+    fn an_answer_exactly_at_the_limit_is_still_fresh() {
+        let at = Instant::now();
+        let mut checks = answered(true, at);
+        let open = OpenTarget::Open("/a".into());
+        assert!(checks.to_look_at(&open, at + FILE_CHECK_FRESH).is_empty());
+        assert_eq!(
+            checks.to_look_at(&open, at + FILE_CHECK_FRESH + Duration::from_nanos(1)),
+            [PathBuf::from("/a")]
+        );
+    }
+
+    #[test]
+    fn a_stale_answer_is_looked_at_again_and_shown_until_the_new_one_comes() {
+        let at = Instant::now();
+        let later = at + FILE_CHECK_FRESH * 3;
+        let open = OpenTarget::Open("/a".into());
+        // A file deleted since.
+        let mut checks = answered(true, at);
+        assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
+        assert!(!checks.missing(&open), "the old answer holds meanwhile");
+        checks.found("/a".into(), false, later);
+        assert!(checks.missing(&open));
+        // A drive plugged back.
+        let mut checks = answered(false, at);
+        assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
+        assert!(checks.missing(&open), "the old answer holds meanwhile");
+        checks.found("/a".into(), true, later);
+        assert!(!checks.missing(&open));
+        assert!(checks.to_look_at(&open, later).is_empty(), "fresh again");
+    }
+
+    #[test]
+    fn a_stale_answer_being_looked_at_is_not_asked_again() {
+        let at = Instant::now();
+        let later = at + FILE_CHECK_FRESH * 3;
+        let open = OpenTarget::Open("/a".into());
+        let mut checks = answered(false, at);
+        assert_eq!(checks.to_look_at(&open, later), [PathBuf::from("/a")]);
+        assert!(checks.to_look_at(&open, later).is_empty());
+        assert!(
+            checks
+                .to_look_at(&open, later + FILE_CHECK_FRESH * 100)
+                .is_empty(),
+            "a hung look is never queued again"
+        );
+        assert!(checks.missing(&open));
     }
 
     #[test]

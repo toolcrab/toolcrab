@@ -1170,7 +1170,7 @@ fn look_at_files<V: 'static>(
         cx.spawn(async move |this, cx| {
             let Ok(found) = found.await else { return };
             let _ = this.update(cx, |view, cx| {
-                checks(view).found(path, found.is_some());
+                checks(view).found(path, found.is_some(), Instant::now());
                 cx.notify();
             });
         })
@@ -1280,7 +1280,7 @@ impl Render for ClipboardSection {
             visible
                 .iter()
                 .filter_map(|entry| open_target(entry, model.handle.image_path(entry)))
-                .flat_map(|target| self.files.to_look_at(&target))
+                .flat_map(|target| self.files.to_look_at(&target, Instant::now()))
                 .collect()
         };
         look_at_files(looks, |this: &mut Self| &mut this.files, cx);

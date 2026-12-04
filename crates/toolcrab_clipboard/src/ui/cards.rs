@@ -266,14 +266,14 @@ impl ClipboardCards {
                     if self.reading_keys.insert(entry.id.clone()) {
                         let id = entry.id.clone();
                         // The same look tells the Open button whether the file is there.
-                        self.files.ask(&path);
+                        self.files.ask(&path, Instant::now());
                         let looked = path.clone();
                         let found = super::file_look::look(path.clone());
                         cx.spawn(async move |this, cx| {
                             let key = file_key(path, found.await.ok().flatten());
                             let _ = this.update(cx, |this, cx| {
                                 this.reading_keys.remove(&id);
-                                this.files.found(looked, key.is_some());
+                                this.files.found(looked, key.is_some(), Instant::now());
                                 this.keys.insert(id, key);
                                 cx.notify();
                             });
@@ -655,7 +655,7 @@ impl Render for ClipboardCards {
             .iter()
             .zip(&image_paths)
             .filter_map(|(entry, image)| open_target(entry, image.clone()))
-            .flat_map(|target| self.files.to_look_at(&target))
+            .flat_map(|target| self.files.to_look_at(&target, Instant::now()))
             .collect();
         super::look_at_files(looks, |this: &mut Self| &mut this.files, cx);
 
