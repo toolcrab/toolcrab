@@ -1,12 +1,30 @@
-//! Programs found on `PATH`, and the terminal: `xdg-terminal-exec`, else Debian's
-//! `x-terminal-emulator`, started in the home folder. The lookup is plain Rust, tested on
-//! every OS.
+//! Programs found on `PATH`, and the terminal: the user's `$TERMINAL`, else `xdg-terminal-exec`,
+//! Debian's `x-terminal-emulator` or a common terminal app, started in the home folder. The
+//! lookup is plain Rust, tested on every OS.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The terminal launchers, preferred first.
-pub const TERMINALS: [&str; 2] = ["xdg-terminal-exec", "x-terminal-emulator"];
+/// The terminal launchers, then the common terminal apps, preferred first. Each opens a window
+/// with the user's shell when started without arguments.
+pub const TERMINALS: [&str; 16] = [
+    "xdg-terminal-exec",
+    "x-terminal-emulator",
+    "kgx",
+    "gnome-terminal",
+    "konsole",
+    "xfce4-terminal",
+    "mate-terminal",
+    "lxterminal",
+    "qterminal",
+    "tilix",
+    "terminator",
+    "alacritty",
+    "kitty",
+    "foot",
+    "wezterm",
+    "xterm",
+];
 /// The search path where `PATH` is unset or empty.
 const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
@@ -24,6 +42,29 @@ pub fn find_program(
             .map(|dir| Path::new(dir).join(name))
             .find(|candidate| is_executable(candidate))
     })
+}
+
+/// The terminal to open: `chosen` (`$TERMINAL`: a name looked up on `path`, or an absolute
+/// path) when `is_executable` finds it, else the first of `TERMINALS` on `path`. A `chosen`
+/// with arguments or a relative folder is passed over, as it cannot be run without a shell.
+pub fn find_terminal(
+    chosen: Option<&str>,
+    path: Option<&str>,
+    is_executable: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let chosen = chosen
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.contains(char::is_whitespace));
+    let picked = chosen.and_then(|name| {
+        if name.starts_with('/') {
+            Some(PathBuf::from(name)).filter(|program| is_executable(program))
+        } else if name.contains('/') {
+            None
+        } else {
+            find_program(&[name], path, &is_executable)
+        }
+    });
+    picked.or_else(|| find_program(&TERMINALS, path, &is_executable))
 }
 
 /// `program` without arguments in `home` (else this process's folder), without Toolcrab's
@@ -61,15 +102,23 @@ mod os {
         super::find_program(names, env("PATH").as_deref(), is_executable)
     }
 
+    fn terminal() -> Option<PathBuf> {
+        super::find_terminal(
+            env("TERMINAL").as_deref(),
+            env("PATH").as_deref(),
+            is_executable,
+        )
+    }
+
     pub(crate) fn terminal_support() -> crate::Support {
-        match find(&super::TERMINALS) {
+        match terminal() {
             Some(_) => crate::Support::Available,
             None => crate::Support::Absent,
         }
     }
 
     pub(crate) fn open_terminal() -> Result<()> {
-        let program = find(&super::TERMINALS).ok_or(crate::Unsupported("opening a terminal"))?;
+        let program = terminal().ok_or(crate::Unsupported("opening a terminal"))?;
         let home = crate::dirs::absolute(&env, "HOME");
         super::super::launch(super::terminal_command(&program, home))
             .with_context(|| format!("cannot run `{}`", program.display()))
@@ -130,6 +179,72 @@ mod tests {
         );
         assert_eq!(find_program(&TERMINALS, Some("/opt/bin"), &usr), None);
         assert_eq!(find_program(&[], Some("/usr/bin"), &usr), None);
+    }
+
+    #[test]
+    fn the_users_terminal_comes_first_by_name_or_absolute_path() {
+        let path = Some("/usr/bin:/opt/bin");
+        let both = installed(&["/usr/bin/xdg-terminal-exec", "/opt/bin/alacritty"]);
+        assert_eq!(
+            find_terminal(Some("alacritty"), path, &both),
+            Some(PathBuf::from("/opt/bin/alacritty"))
+        );
+        assert_eq!(
+            find_terminal(Some(" alacritty\n"), path, &both),
+            Some(PathBuf::from("/opt/bin/alacritty")),
+            "trimmed"
+        );
+        let elsewhere = installed(&["/home/me/bin/st", "/usr/bin/xdg-terminal-exec"]);
+        assert_eq!(
+            find_terminal(Some("/home/me/bin/st"), path, &elsewhere),
+            Some(PathBuf::from("/home/me/bin/st")),
+            "an absolute path off PATH"
+        );
+    }
+
+    #[test]
+    fn a_users_terminal_not_found_or_not_runnable_falls_back_to_the_list() {
+        let path = Some("/usr/bin");
+        let launcher = installed(&["/usr/bin/xdg-terminal-exec", "/usr/bin/kitty"]);
+        let fallback = Some(PathBuf::from("/usr/bin/xdg-terminal-exec"));
+        for chosen in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("missing"),
+            Some("/usr/local/bin/kitty"),
+            Some("bin/kitty"),
+            Some("kitty --single-instance"),
+        ] {
+            assert_eq!(
+                find_terminal(chosen, path, &launcher),
+                fallback,
+                "{chosen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_launcher_a_common_terminal_app_is_found_and_xterm_is_the_last_resort() {
+        let path = Some("/usr/bin");
+        let arch = installed(&["/usr/bin/xterm", "/usr/bin/alacritty"]);
+        assert_eq!(
+            find_terminal(None, path, &arch),
+            Some(PathBuf::from("/usr/bin/alacritty"))
+        );
+        let fedora_kde = installed(&["/usr/bin/konsole"]);
+        assert_eq!(
+            find_terminal(None, path, &fedora_kde),
+            Some(PathBuf::from("/usr/bin/konsole"))
+        );
+        let bare = installed(&["/usr/bin/xterm"]);
+        assert_eq!(
+            find_terminal(None, path, &bare),
+            Some(PathBuf::from("/usr/bin/xterm"))
+        );
+        assert_eq!(find_terminal(None, path, installed(&[])), None);
+        assert_eq!(TERMINALS[..2], ["xdg-terminal-exec", "x-terminal-emulator"]);
+        assert_eq!(TERMINALS.last(), Some(&"xterm"));
     }
 
     #[test]
