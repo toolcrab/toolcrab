@@ -3,14 +3,16 @@
 //! word, copies it, closes, or records more words into it (a continuation). The words, the
 //! rule of a lost review and the controller's steps, with those of every paste (`Pending`).
 
+use std::sync::mpsc;
+
 use toolcrab_core::notice::{Glyph, Label, Notice};
-use toolcrab_platform::AppId;
+use toolcrab_platform::{AppId, KeysDone};
 use toolcrab_speech::wav::{self, WavSink};
 
 use super::deliver::{self, Pending, Phase};
 use super::{
-    COPIED, Controller, Dictation, Error, NOT_PASTED_ACCESS, NOT_PASTED_APP, NOT_PASTED_ELEVATED,
-    NOT_PASTED_GONE, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal, State,
+    COPIED, Controller, Dictation, Error, Msg, NOT_PASTED_ACCESS, NOT_PASTED_APP,
+    NOT_PASTED_ELEVATED, NOT_PASTED_GONE, NOTICE, PASTE_DELAY_MS, PASTE_FAILED, Refusal, State,
 };
 
 /// What a stopped dictation does (`[dictation] after_stop`).
@@ -143,6 +145,12 @@ pub const ACTIVATE_WAIT_MS: u64 = 1_000;
 /// From the paste keys to the Enter of a paste-and-send (review or `AfterStop::PasteAndSend`): 250 ms, so that the app has taken the
 /// pasted text (some read the clipboard asynchronously) before Enter sends it. Ours.
 pub const SEND_DELAY_MS: u64 = 250;
+/// How long the answer to sent keys may take before they count as not sent: 3 s, past the
+/// Linux portal's limit for starting the session that sends them. Ours.
+pub const KEYS_ANSWER_MS: u64 = 3_000;
+const _: () = assert!(
+    KEYS_ANSWER_MS > toolcrab_platform::linux::remote_desktop::START_LIMIT.as_millis() as u64 + 500
+);
 
 /// How long the result of the automatic actions is shown before a paste-and-send: 2 s. Ours.
 pub const SEND_PREVIEW_MS: u64 = 2_000;
@@ -371,6 +379,11 @@ impl Controller {
             ..pending.clone()
         };
         match pending.phase {
+            Phase::Answer { enter } => {
+                self.answer = None;
+                let none = anyhow::anyhow!("the system did not say whether the keys were sent");
+                self.keys_answered(pending, enter, Err(none), now);
+            }
             Phase::Activating { since } => {
                 if pending
                     .target
@@ -392,35 +405,104 @@ impl Controller {
                     self.glances.notice(self.copied(Some(NOT_PASTED_APP)));
                 }
             }
-            Phase::Paste => match self.outlet.paste() {
-                Ok(()) => {
-                    self.pasted(now);
-                    if pending.send {
-                        self.pending = Some(next(Phase::Enter, now + SEND_DELAY_MS));
-                    } else {
-                        self.delivered(&pending);
-                    }
-                }
-                Err(error) if toolcrab_platform::is_paste_into_elevated(&error) => {
-                    self.not_pasted();
-                    if pending.review {
-                        self.review_failed(ReviewFailure::Elevated);
-                    } else {
-                        self.glances.notice(self.copied(Some(NOT_PASTED_ELEVATED)));
-                    }
-                }
-                Err(error) => {
-                    self.not_pasted();
-                    self.delivery_failed(&pending, format!("{error:#}"));
-                }
+            Phase::Paste => self.send_keys(pending, false, now),
+            Phase::Enter => self.send_keys(pending, true, now),
+        }
+    }
+
+    /// Sends the paste keys, or the Enter when `enter`, of `pending`; their answer is taken at
+    /// once when given before the send returns, else awaited as `Phase::Answer`.
+    fn send_keys(&mut self, pending: Pending, enter: bool, now: u64) {
+        let (reply, answer) = mpsc::channel();
+        let wake = self.tx.clone();
+        let done: KeysDone = Box::new(move |result| {
+            if reply.send(result).is_ok() {
+                let _ = wake.send(Msg::KeysAnswered);
+            }
+        });
+        if enter {
+            self.outlet.press_enter(done);
+        } else {
+            self.outlet.paste(done);
+        }
+        match answer.try_recv() {
+            Ok(result) => self.keys_answered(pending, enter, result, now),
+            Err(_) => {
+                self.answer = Some(answer);
+                self.pending = Some(Pending {
+                    phase: Phase::Answer { enter },
+                    at: now + KEYS_ANSWER_MS,
+                    ..pending
+                });
+            }
+        }
+    }
+
+    /// Takes the answer to the keys of `Phase::Answer` when it came; one for keys no longer
+    /// awaited is dropped.
+    pub(super) fn keys_answer_came(&mut self) {
+        let Some(result) = self.answer.as_ref().and_then(|a| a.try_recv().ok()) else {
+            self.dirty = false;
+            return;
+        };
+        self.answer = None;
+        let awaited = self
+            .pending
+            .take_if(|p| matches!(p.phase, Phase::Answer { .. }));
+        let Some(
+            pending @ Pending {
+                phase: Phase::Answer { enter },
+                ..
             },
-            Phase::Enter => match self.outlet.press_enter() {
-                Ok(()) => {
-                    self.sent(now);
+        ) = awaited
+        else {
+            return;
+        };
+        if pending.review && self.review.is_none() {
+            return;
+        }
+        let now = self.clock.now_ms();
+        self.keys_answered(pending, enter, result, now);
+    }
+
+    /// The keys of `pending`, its Enter when `enter`, went out at `now` or did not (`result`).
+    fn keys_answered(
+        &mut self,
+        pending: Pending,
+        enter: bool,
+        result: anyhow::Result<()>,
+        now: u64,
+    ) {
+        match (enter, result) {
+            (false, Ok(())) => {
+                self.pasted(now);
+                if pending.send {
+                    self.pending = Some(Pending {
+                        phase: Phase::Enter,
+                        at: now + SEND_DELAY_MS,
+                        ..pending
+                    });
+                } else {
                     self.delivered(&pending);
                 }
-                Err(error) => self.delivery_failed(&pending, format!("{error:#}")),
-            },
+            }
+            (false, Err(error)) if toolcrab_platform::is_paste_into_elevated(&error) => {
+                self.not_pasted();
+                if pending.review {
+                    self.review_failed(ReviewFailure::Elevated);
+                } else {
+                    self.glances.notice(self.copied(Some(NOT_PASTED_ELEVATED)));
+                }
+            }
+            (false, Err(error)) => {
+                self.not_pasted();
+                self.delivery_failed(&pending, format!("{error:#}"));
+            }
+            (true, Ok(())) => {
+                self.sent(now);
+                self.delivered(&pending);
+            }
+            (true, Err(error)) => self.delivery_failed(&pending, format!("{error:#}")),
         }
     }
 

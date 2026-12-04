@@ -76,6 +76,11 @@ pub enum Phase {
     },
     Paste,
     Enter,
+    /// The keys of the paste, or its Enter when `enter`, were asked for and their answer is
+    /// awaited (`Outlet::paste`); `at` is when it counts as no.
+    Answer {
+        enter: bool,
+    },
 }
 
 /// Why a dictation was only copied although it was to be pasted.

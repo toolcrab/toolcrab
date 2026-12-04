@@ -4,7 +4,7 @@
 use toolcrab_platform::{Pasteboard, PasteboardContent, PasteboardRead, RichText};
 
 use super::*;
-use crate::service::review::{ACTIVATE_WAIT_MS, SEND_DELAY_MS};
+use crate::service::review::{ACTIVATE_WAIT_MS, KEYS_ANSWER_MS, SEND_DELAY_MS};
 
 fn term() -> AppId {
     AppId::bundle("com.apple.Terminal")
@@ -661,5 +661,144 @@ fn a_shutdown_puts_back_a_pasted_copy_at_once_and_leaves_one_not_pasted_plain() 
                 assert_eq!(board.held(), mine.map(|mine| (mine, true)), "{case}");
             }
         }
+    }
+}
+
+/// Gives the answer to the keys sent last once they were asked for, and waits for the controller
+/// to have taken it.
+fn answer(rig: &Rig, h: &Handle, keys: Out, result: anyhow::Result<()>) {
+    wait_for("the keys", || rig.outlet.calls().last() == Some(&keys));
+    assert!(rig.outlet.answer(result), "{keys:?} awaits its answer");
+    h.tick(rig, 0);
+}
+
+fn prompt(h: &Handle, id: &str) -> bool {
+    labels(&h.handle, id).contains(&tags::PROMPT.to_string())
+}
+
+#[test]
+fn a_paste_answered_later_is_pasted_and_sent_only_from_its_answer_on() {
+    let (rig, h) = started("answer-later", with(AfterStop::PasteAndSend), text("Mine."));
+    *lock(&rig.outlet.answer_later) = true;
+    let id = delivered(&rig, &h, 1);
+    h.tick(&rig, PASTE_DELAY_MS);
+    h.tick(&rig, KEYS_ANSWER_MS - 1);
+    let paste = [Out::CopyKeeping("w1.".into()), Out::Paste];
+    assert_eq!(
+        rig.outlet.calls(),
+        paste,
+        "no Enter before the paste's answer"
+    );
+    assert!(!prompt(&h, &id), "not a prompt before the answer");
+    answer(&rig, &h, Out::Paste, Ok(()));
+    h.tick(&rig, SEND_DELAY_MS - 1);
+    assert_eq!(
+        rig.outlet.calls(),
+        paste,
+        "the Enter waits its delay from the answer"
+    );
+    h.tick(&rig, 1);
+    wait_for("the Enter", || {
+        rig.outlet.calls().last() == Some(&Out::Enter)
+    });
+    h.tick(&rig, KEYS_ANSWER_MS - 1);
+    assert_eq!(put_backs(&rig), 0, "not while the Enter awaits its answer");
+    assert!(!prompt(&h, &id), "the Enter is not answered yet");
+    answer(&rig, &h, Out::Enter, Ok(()));
+    assert!(prompt(&h, &id));
+    h.tick(&rig, RESTORE_AFTER_SEND_MS - 1);
+    assert_eq!(
+        put_backs(&rig),
+        0,
+        "the put-back counts from the Enter's answer"
+    );
+    h.tick(&rig, 1);
+    assert_eq!(put_backs(&rig), 1);
+    assert!(rig.glances.notices().is_empty(), "a paste says nothing");
+    h.handle.shutdown();
+}
+
+#[test]
+fn a_paste_dropped_or_unanswered_is_not_a_prompt_sends_no_enter_and_stays_copied() {
+    for case in ["dropped", "unanswered"] {
+        let name = format!("answer-{case}");
+        let (rig, h) = started(&name, with(AfterStop::PasteAndSend), text("Mine."));
+        *lock(&rig.outlet.answer_later) = true;
+        let id = delivered(&rig, &h, 1);
+        h.tick(&rig, PASTE_DELAY_MS);
+        if case == "dropped" {
+            answer(
+                &rig,
+                &h,
+                Out::Paste,
+                Err(anyhow::anyhow!("the portal refused")),
+            );
+        } else {
+            wait_for("the paste", || {
+                rig.outlet.calls().last() == Some(&Out::Paste)
+            });
+            h.tick(&rig, KEYS_ANSWER_MS - 1);
+            assert!(rig.glances.notices().is_empty(), "{case}: still awaited");
+            h.tick(&rig, 1);
+        }
+        wait_for("the failure", || rig.glances.notices() == [PASTE_FAILED]);
+        // A late answer for keys no longer awaited changes nothing.
+        if case == "unanswered" {
+            assert!(rig.outlet.answer(Ok(())));
+        }
+        h.tick(&rig, RESTORE_AFTER_SEND_MS * 2);
+        let calls = rig.outlet.calls();
+        assert_eq!(
+            calls,
+            [Out::CopyKeeping("w1.".into()), Out::Paste],
+            "{case}"
+        );
+        assert!(!prompt(&h, &id), "{case}");
+        assert_eq!(
+            rig.outlet.board.held(),
+            Some((text("w1."), false)),
+            "{case}: the text stays copied, no longer concealed"
+        );
+        assert_eq!(rig.glances.notices(), [PASTE_FAILED], "{case}: once");
+        h.handle.shutdown();
+    }
+}
+
+#[test]
+fn a_paste_from_review_ends_as_its_answer_says() {
+    for ok in [true, false] {
+        let (rig, h) = started(
+            &format!("answer-review-{ok}"),
+            with(AfterStop::Review),
+            text("Mine."),
+        );
+        *lock(&rig.outlet.answer_later) = true;
+        let id = rig.dictate(&h.handle, &one(1));
+        wait_state(&h.handle, &id, State::Done);
+        h.handle.review_paste(&id, None, false).unwrap();
+        h.tick(&rig, PASTE_DELAY_MS);
+        h.tick(&rig, PASTE_DELAY_MS);
+        wait_for("the paste", || {
+            rig.outlet.calls().last() == Some(&Out::Paste)
+        });
+        let pasting = h.handle.snapshot().review.map(|r| r.state);
+        assert_eq!(pasting, Some(ReviewState::Pasting { send: false }), "{ok}");
+        let result = if ok {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!("dropped"))
+        };
+        answer(&rig, &h, Out::Paste, result);
+        let review = h.handle.snapshot().review.map(|r| r.state);
+        if ok {
+            assert_eq!(review, None, "pasted: the review closes");
+        } else {
+            assert!(matches!(
+                review,
+                Some(ReviewState::Failed(ReviewFailure::Failed(_)))
+            ));
+        }
+        assert_eq!(prompt(&h, &id), ok);
+        h.handle.shutdown();
     }
 }

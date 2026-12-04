@@ -898,6 +898,8 @@ enum Msg {
     },
     /// The clock jumped.
     Tick,
+    /// The keys of `Phase::Answer` may have their answer.
+    KeysAnswered,
     Shutdown(Sender<()>),
 }
 
@@ -1042,6 +1044,7 @@ impl DictationHandle {
             play_seq: 0,
             speaker_problem: None,
             pending: None,
+            answer: None,
             kept: None,
             put_back_at: None,
             review: None,
@@ -1713,6 +1716,8 @@ struct Controller {
     speaker_problem: Option<SpeakerProblem>,
     /// The paste under way, from a stop, the paste command or review.
     pending: Option<Pending>,
+    /// Where the answer to the keys of `Phase::Answer` comes, from the thread that sent them.
+    answer: Option<Receiver<anyhow::Result<()>>>,
     /// The copy of the paste under way or just done, with what the pasteboard held before.
     kept: Option<Kept>,
     /// When `kept` goes back on the pasteboard (or it is cleared), once pasted.
@@ -2009,6 +2014,7 @@ impl Controller {
             Msg::Played { seq, end } => self.played(seq, end),
             Msg::Rewrite { seq, event } => self.rewrite_event(seq, event),
             Msg::Tick => self.dirty = false,
+            Msg::KeysAnswered => self.keys_answer_came(),
             Msg::Shutdown(_) => unreachable!("handled by run"),
         }
     }
@@ -2941,7 +2947,7 @@ impl Controller {
         let enter_due = self
             .pending
             .as_ref()
-            .is_some_and(|p| p.phase == Phase::Enter);
+            .is_some_and(|p| matches!(p.phase, Phase::Enter | Phase::Answer { enter: true }));
         self.put_back_at.filter(|_| !enter_due)
     }
 

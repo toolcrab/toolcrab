@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use toolcrab_platform::{
-    AppId, Capability, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+    AppId, Capability, KeysDone, Pasteboard, PasteboardContent, PasteboardRead, RichText,
 };
 
 use super::deliver::Moment;
@@ -35,8 +35,9 @@ pub trait Outlet: Send {
     /// No paste follows the copy of `kept`: writes its text again as a plain copy, unless the
     /// pasteboard changed since.
     fn unconceal(&self, kept: &Kept) -> Result<()>;
-    /// Sends the paste keys to the app in front.
-    fn paste(&self) -> Result<()>;
+    /// Sends the paste keys to the app in front; `done` is told whether they went out, before
+    /// this returns or later from another thread.
+    fn paste(&self, done: KeysDone);
     /// This session brings another app to the front (`activate`).
     fn activate_offered(&self) -> bool {
         true
@@ -46,7 +47,7 @@ pub trait Outlet: Send {
     /// `app` runs now with a window to bring forward (`toolcrab_platform::running_apps`).
     fn running(&self, app: &AppId) -> bool;
     /// Sends Enter to the app in front, as `paste` sends the paste keys.
-    fn press_enter(&self) -> Result<()>;
+    fn press_enter(&self, done: KeysDone);
 
     /// The three facts `deliver::decide` needs, read now.
     fn moment(&self) -> Moment {
@@ -181,8 +182,8 @@ impl Outlet for SystemOutlet {
         unconceal(self.pasteboard.as_ref(), kept)
     }
 
-    fn paste(&self) -> Result<()> {
-        toolcrab_platform::paste_into_frontmost()
+    fn paste(&self, done: KeysDone) {
+        toolcrab_platform::paste_into_frontmost_then(done);
     }
 
     fn activate_offered(&self) -> bool {
@@ -199,8 +200,8 @@ impl Outlet for SystemOutlet {
             .any(|running| running.app_id.as_ref() == Some(app))
     }
 
-    fn press_enter(&self) -> Result<()> {
-        toolcrab_platform::press_enter()
+    fn press_enter(&self, done: KeysDone) {
+        toolcrab_platform::press_enter_then(done);
     }
 }
 
@@ -213,7 +214,9 @@ mod fake {
     use std::time::Duration;
 
     use anyhow::{Result, bail};
-    use toolcrab_platform::{AppId, Pasteboard, PasteboardContent, PasteboardRead, RichText};
+    use toolcrab_platform::{
+        AppId, KeysDone, Pasteboard, PasteboardContent, PasteboardRead, RichText,
+    };
 
     use super::{Kept, Outlet, copy_keeping, put_back, unconceal, write_text};
 
@@ -377,6 +380,10 @@ mod fake {
         pub stuck: Arc<Mutex<bool>>,
         pub board: Arc<Board>,
         pub calls: Arc<Mutex<Vec<Call>>>,
+        /// The keys are answered later, by `answer`, while set (the Linux portal); else at once.
+        pub answer_later: Arc<Mutex<bool>>,
+        /// The answers still to give, oldest first.
+        answers: Arc<Mutex<Vec<KeysDone>>>,
     }
 
     impl FakeOutlet {
@@ -390,6 +397,26 @@ mod fake {
             }
             self.calls.lock().unwrap().push(call);
             Ok(())
+        }
+
+        /// Gives the oldest answer still held (`answer_later`); whether one was held.
+        pub(crate) fn answer(&self, result: Result<()>) -> bool {
+            let mut answers = self.answers.lock().unwrap();
+            if answers.is_empty() {
+                return false;
+            }
+            let done = answers.remove(0);
+            drop(answers);
+            done(result);
+            true
+        }
+
+        fn keys(&self, result: Result<()>, done: KeysDone) {
+            if result.is_ok() && *self.answer_later.lock().unwrap() {
+                self.answers.lock().unwrap().push(done);
+            } else {
+                done(result);
+            }
         }
     }
 
@@ -426,11 +453,13 @@ mod fake {
             unconceal(self.board.as_ref(), kept)
         }
 
-        fn paste(&self) -> Result<()> {
-            if *self.elevated.lock().unwrap() {
-                return Err(toolcrab_platform::PasteIntoElevated.into());
-            }
-            self.call(Call::Paste)
+        fn paste(&self, done: KeysDone) {
+            let result = if *self.elevated.lock().unwrap() {
+                Err(toolcrab_platform::PasteIntoElevated.into())
+            } else {
+                self.call(Call::Paste)
+            };
+            self.keys(result, done);
         }
 
         fn activate_offered(&self) -> bool {
@@ -453,8 +482,8 @@ mod fake {
             !*self.gone.lock().unwrap()
         }
 
-        fn press_enter(&self) -> Result<()> {
-            self.call(Call::Enter)
+        fn press_enter(&self, done: KeysDone) {
+            self.keys(self.call(Call::Enter), done);
         }
     }
 }
@@ -482,13 +511,36 @@ mod tests {
             Delivery::CopyAndPaste
         );
         outlet.copy("Hi.").unwrap();
-        outlet.paste().unwrap();
+        assert!(answered(|done| outlet.paste(done)).is_ok());
         assert_eq!(fake.calls(), [Call::Copy("Hi.".into()), Call::Paste]);
         *fake.toolcrab_active.lock().unwrap() = true;
         assert_eq!(decide(&d, true, true, &outlet.moment()), Delivery::Copy);
         *fake.failing.lock().unwrap() = true;
-        assert!(outlet.copy("x").is_err() && outlet.paste().is_err());
+        assert!(outlet.copy("x").is_err() && answered(|done| outlet.paste(done)).is_err());
         assert_eq!(fake.calls().len(), 2, "failed calls are not recorded");
+    }
+
+    /// What `send` told its `done`, which it must tell before returning.
+    fn answered(send: impl FnOnce(KeysDone)) -> Result<()> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        send(Box::new(move |result| reply.send(result).unwrap()));
+        answer.try_recv().expect("answered at once")
+    }
+
+    #[test]
+    fn keys_answered_later_wait_for_the_answer_and_a_failure_is_told_at_once() {
+        let fake = FakeOutlet::default();
+        *fake.answer_later.lock().unwrap() = true;
+        let (reply, answer) = std::sync::mpsc::channel();
+        let sent = reply.clone();
+        fake.paste(Box::new(move |result| sent.send(result).unwrap()));
+        assert!(answer.try_recv().is_err(), "not answered yet");
+        assert!(fake.answer(Err(anyhow::anyhow!("dropped"))));
+        assert!(answer.try_recv().unwrap().is_err());
+        assert!(!fake.answer(Ok(())), "nothing more held");
+        *fake.failing.lock().unwrap() = true;
+        fake.press_enter(Box::new(move |result| reply.send(result).unwrap()));
+        assert!(answer.try_recv().unwrap().is_err(), "a failure is not held");
     }
 
     fn held(content: PasteboardContent, rich: RichText) -> PasteboardRead {

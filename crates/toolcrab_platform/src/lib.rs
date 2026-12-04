@@ -1117,6 +1117,29 @@ pub fn paste_into_frontmost() -> Result<()> {
     Err(Unsupported("pasting").into())
 }
 
+/// Told whether keys sent to the focused app went out (`paste_into_frontmost_then`).
+pub type KeysDone = Box<dyn FnOnce(Result<()>) + Send>;
+
+/// `paste_into_frontmost`, with `done` told whether the keys went out: before this returns
+/// where they are sent at once (macOS, Windows); on Linux by the paste thread once it tried
+/// them, or never should that thread stop. Any thread.
+pub fn paste_into_frontmost_then(done: KeysDone) {
+    #[cfg(target_os = "linux")]
+    linux::paste::paste_then(done);
+
+    #[cfg(not(target_os = "linux"))]
+    done(paste_into_frontmost());
+}
+
+/// `press_enter`, with `done` told as `paste_into_frontmost_then` tells it. Any thread.
+pub fn press_enter_then(done: KeysDone) {
+    #[cfg(target_os = "linux")]
+    linux::paste::enter_then(done);
+
+    #[cfg(not(target_os = "linux"))]
+    done(press_enter());
+}
+
 /// Sends Enter alone (no modifier, those still held released first on Windows) to the app that
 /// has keyboard focus, as `paste_into_frontmost` sends the paste keys: the same permission, the
 /// same offer (`synthetic_paste`); on Linux queued for the paste thread. Any thread.

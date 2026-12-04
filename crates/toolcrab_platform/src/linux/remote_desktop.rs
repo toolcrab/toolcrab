@@ -133,6 +133,22 @@ pub fn sends_keys(since_asked: Duration) -> bool {
     since_asked <= START_LIMIT
 }
 
+/// Whether the keys of a job go out after its session ended as `outcome`, started
+/// `since_asked` after its request (`sends_keys`); else why not, for the one who asked.
+pub fn keys_due(outcome: &Outcome, since_asked: Duration) -> Result<(), &'static str> {
+    match outcome {
+        Outcome::Started {
+            keyboard: false, ..
+        } => Err("the keyboard was not allowed at the portal"),
+        Outcome::Started { .. } if !sends_keys(since_asked) => {
+            Err("the portal answered too late, the focus may have moved")
+        }
+        Outcome::Started { .. } => Ok(()),
+        Outcome::Refused => Err("the portal refused the session"),
+        Outcome::Unreached => Err("the RemoteDesktop portal could not be reached"),
+    }
+}
+
 /// How the keys of a paste are sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteKeys {
@@ -431,6 +447,36 @@ mod tests {
         assert!(!sends_keys(Duration::from_secs(20)), "the dialog was shown");
         assert!(START_LIMIT >= Duration::from_millis(500));
         assert!(START_LIMIT <= Duration::from_secs(3));
+    }
+
+    #[test]
+    fn the_keys_go_out_only_for_a_quick_start_with_the_keyboard() {
+        let started = |keyboard| Outcome::Started {
+            token: Some("t".into()),
+            keyboard,
+        };
+        let quick = Duration::from_millis(40);
+        assert_eq!(keys_due(&started(true), quick), Ok(()));
+        assert_eq!(
+            keys_due(&started(true), START_LIMIT),
+            Ok(()),
+            "at the limit"
+        );
+        let late = START_LIMIT + Duration::from_millis(1);
+        assert!(keys_due(&started(true), late).is_err(), "just after it");
+        let none = Outcome::Started {
+            token: None,
+            keyboard: true,
+        };
+        assert_eq!(keys_due(&none, quick), Ok(()), "no next token: still sent");
+        for (outcome, since) in [
+            (started(false), quick),
+            (started(false), late),
+            (Outcome::Refused, quick),
+            (Outcome::Unreached, Duration::ZERO),
+        ] {
+            assert!(keys_due(&outcome, since).is_err(), "{outcome:?} {since:?}");
+        }
     }
 
     #[test]
