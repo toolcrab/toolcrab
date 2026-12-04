@@ -18,12 +18,19 @@ use crate::{LangCode, SAMPLE_RATE, Span};
 /// The build decodes on the GPU (Metal); elsewhere whisper.cpp runs on the CPU alone.
 const GPU: bool = cfg!(target_os = "macos");
 
-/// Every logical core with the GPU doing the heavy part; `cpu_threads_here` without one.
+/// `threads_of` this machine's logical cores.
 fn threads() -> usize {
-    if GPU {
-        std::thread::available_parallelism().map_or(1, usize::from)
+    let cores = std::thread::available_parallelism().ok().map(usize::from);
+    threads_of(cores, GPU)
+}
+
+/// Every one of `cores` (1 when unknown) with a `gpu` doing the heavy part; `cpu_threads` of
+/// them (taken as 4 when unknown) without one.
+fn threads_of(cores: Option<usize>, gpu: bool) -> usize {
+    if gpu {
+        cores.unwrap_or(1)
     } else {
-        crate::cpu_threads_here()
+        crate::cpu_threads(cores.unwrap_or(4))
     }
 }
 
@@ -331,14 +338,20 @@ mod tests {
 
     #[test]
     fn whisper_takes_every_core_only_with_a_gpu() {
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let want = if GPU {
-            cores
-        } else {
-            crate::cpu_threads(cores)
-        };
-        assert_eq!(threads(), want);
-        assert!(GPU || threads() <= 8);
+        for (cores, gpu, want) in [
+            (Some(1), true, 1),
+            (Some(10), true, 10),
+            (Some(32), true, 32),
+            (None, true, 1),
+            (Some(1), false, 1),
+            (Some(3), false, 2),
+            (Some(10), false, 5),
+            (Some(16), false, 8),
+            (Some(32), false, 8),
+            (None, false, 2),
+        ] {
+            assert_eq!(threads_of(cores, gpu), want, "{cores:?} cores, GPU {gpu}");
+        }
     }
 
     #[test]
