@@ -519,7 +519,7 @@ fn machine_events(
     match event {
         PointerEvent::Moved(..) => vec![Event::Pointer(inside)],
         // The press may come without a move before it (a click right after a keyboard open).
-        PointerEvent::Down(..) => vec![Event::Pointer(inside), Event::Press(place)],
+        PointerEvent::Down { .. } => vec![Event::Pointer(inside), Event::Press(place)],
         // The drag counted as inside, and without a global watch no move may follow the release.
         PointerEvent::Up(..) if !in_zone => vec![Event::Release, Event::Pointer(false)],
         PointerEvent::Up(..) => vec![Event::Release],
@@ -551,7 +551,7 @@ fn window_pointer(input: WindowInput, at: (f32, f32), frame: Rect) -> Option<Poi
     let (x, y) = (f64::from(frame.x + at.0), f64::from(frame.y + at.1));
     match input {
         WindowInput::Moved => Some(PointerEvent::Moved(x, y)),
-        WindowInput::Down(Left | Right) => Some(PointerEvent::Down(x, y)),
+        WindowInput::Down(Left | Right) => Some(PointerEvent::down(x, y)),
         WindowInput::Down(_) => None,
         WindowInput::Up(_) => Some(PointerEvent::Up(x, y)),
         WindowInput::Exited => Some(PointerEvent::Moved(
@@ -1055,15 +1055,19 @@ impl IslandView {
     }
 
     fn pointer(&mut self, event: PointerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A polled press lands where the pointer rested, where the overlay took or let through
+        // the click; the move to where it is now follows.
         let (x, y) = match event {
-            PointerEvent::Moved(x, y) | PointerEvent::Down(x, y) | PointerEvent::Up(x, y) => (x, y),
+            PointerEvent::Moved(x, y)
+            | PointerEvent::Down { from: (x, y), .. }
+            | PointerEvent::Up(x, y) => (x, y),
         };
         let local = (x as f32 - self.frame.x, y as f32 - self.frame.y);
         self.pointer_at = Some(local);
         self.update_hover_block(cx);
         let zone = self.zone();
         let in_zone = zone.contains(local.0, local.1);
-        if matches!(event, PointerEvent::Down(..)) {
+        if matches!(event, PointerEvent::Down { .. }) {
             self.pressed_inside = in_zone;
         }
         let released = matches!(event, PointerEvent::Up(..));
@@ -3004,7 +3008,7 @@ mod tests {
         for button in [gpui::MouseButton::Left, gpui::MouseButton::Right] {
             assert_eq!(
                 window_pointer(WindowInput::Down(button), at, frame),
-                Some(PointerEvent::Down(global.0, global.1)),
+                Some(PointerEvent::down(global.0, global.1)),
                 "{button:?}"
             );
         }
@@ -3039,7 +3043,7 @@ mod tests {
     fn click_opened(delay: std::time::Duration, now: Instant) -> Machine {
         let mut machine = Machine::new(false);
         machine.set_close_on_leave(true, delay);
-        let point = PointerEvent::Down(0.0, 0.0);
+        let point = PointerEvent::down(0.0, 0.0);
         for event in machine_events(point, true, false, true, Place::Content) {
             machine.step(event, now);
         }

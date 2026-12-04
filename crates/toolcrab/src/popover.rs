@@ -19,7 +19,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Root, Sizable, h_flex, v_flex};
 use serde::{Deserialize, Serialize};
-use toolcrab_platform::{PanelWindow, PointerEvent, PointerWatch, ScreenRect};
+use toolcrab_platform::{PanelWindow, PointerWatch, ScreenRect};
 use toolcrab_ui::host::read_section;
 use toolcrab_ui::sortable::{Sortable, arrange};
 use toolcrab_ui::{
@@ -47,7 +47,8 @@ mod tests;
 
 pub(crate) use layout::cycle;
 use layout::{
-    FocusLoss, Request, pick_section, place, press_closes, request, sections_popover_height,
+    FocusLoss, Request, pick_section, place, press_closes, press_point, request,
+    sections_popover_height,
 };
 #[cfg(test)]
 use layout::{body_height, popover_height};
@@ -384,8 +385,8 @@ impl Popover {
             .usable()
             .then(|| {
                 toolcrab_platform::watch_pointer(Box::new(move |event| {
-                    if let PointerEvent::Down(x, y) = event {
-                        let _ = sender.unbounded_send((x, y));
+                    if let Some(at) = press_point(event) {
+                        let _ = sender.unbounded_send(at);
                     }
                 }))
                 .map_err(|error| log::warn!("the popover cannot watch clicks: {error:#}"))

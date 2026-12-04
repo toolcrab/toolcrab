@@ -332,7 +332,7 @@ fn mouse_reports(
 ) -> (Vec<PointerEvent>, usize) {
     let (up, down, moved) = (
         PointerEvent::Up(x, y),
-        PointerEvent::Down(x, y),
+        PointerEvent::down(x, y),
         PointerEvent::Moved(x, y),
     );
     match kind {
@@ -473,11 +473,16 @@ mod tests {
     /// How many presses and releases `events` hold.
     fn presses_and_releases(events: &[PointerEvent]) -> (usize, usize) {
         let count = |wanted: fn(&PointerEvent) -> bool| events.iter().filter(|e| wanted(e)).count();
-        (count(|e| matches!(e, D(..))), count(|e| matches!(e, U(..))))
+        (
+            count(|e| matches!(e, PointerEvent::Down { .. })),
+            count(|e| matches!(e, U(..))),
+        )
     }
 
     use MouseKind::{Down, Dragged, Moved, Up};
-    use PointerEvent::{Down as D, Moved as M, Up as U};
+    use PointerEvent::{Moved as M, Up as U};
+
+    const DOWN: PointerEvent = PointerEvent::Down { at: AT, from: AT };
 
     #[test]
     fn a_click_and_a_drag_report_one_press_and_one_release() {
@@ -490,20 +495,14 @@ mod tests {
                 (Moved, 0)
             ]),
             (
-                vec![
-                    M(3.0, 4.0),
-                    D(3.0, 4.0),
-                    M(3.0, 4.0),
-                    U(3.0, 4.0),
-                    M(3.0, 4.0)
-                ],
+                vec![M(3.0, 4.0), DOWN, M(3.0, 4.0), U(3.0, 4.0), M(3.0, 4.0)],
                 0
             )
         );
         // A quick click: the buttons are read after the release already happened.
         assert_eq!(
             reports(&[(Down(LEFT), 0), (Up(LEFT), 0)]),
-            (vec![D(3.0, 4.0), U(3.0, 4.0)], 0)
+            (vec![DOWN, U(3.0, 4.0)], 0)
         );
     }
 
@@ -516,10 +515,7 @@ mod tests {
             (Dragged(LEFT), 0),
             (Up(LEFT), 0),
         ]);
-        assert_eq!(
-            events,
-            vec![D(3.0, 4.0), M(3.0, 4.0), M(3.0, 4.0), U(3.0, 4.0)]
-        );
+        assert_eq!(events, vec![DOWN, M(3.0, 4.0), M(3.0, 4.0), U(3.0, 4.0)]);
         assert_eq!(held, 0);
         assert_eq!(
             mouse_reports(Dragged(LEFT), LEFT, 0, AT),
@@ -536,11 +532,11 @@ mod tests {
     fn a_drag_whose_press_went_unseen_starts_the_hold() {
         assert_eq!(
             reports(&[(Dragged(LEFT), LEFT), (Dragged(LEFT), LEFT)]),
-            (vec![D(3.0, 4.0), M(3.0, 4.0)], LEFT)
+            (vec![DOWN, M(3.0, 4.0)], LEFT)
         );
         assert_eq!(
             reports(&[(Dragged(LEFT), 0), (Dragged(LEFT), 0), (Up(LEFT), 0)]),
-            (vec![D(3.0, 4.0), M(3.0, 4.0), U(3.0, 4.0)], 0)
+            (vec![DOWN, M(3.0, 4.0), U(3.0, 4.0)], 0)
         );
     }
 
@@ -548,7 +544,7 @@ mod tests {
     fn a_release_kept_from_the_watch_comes_with_the_next_move_without_a_button() {
         // The tray icon's tracking loop read the release: no `Up` event ever arrives.
         let (events, held) = reports(&[(Down(LEFT), LEFT)]);
-        assert_eq!((events, held), (vec![D(3.0, 4.0)], LEFT));
+        assert_eq!((events, held), (vec![DOWN], LEFT));
         assert_eq!(
             mouse_reports(Moved, LEFT, 0, AT),
             (vec![U(3.0, 4.0), M(3.0, 4.0)], 0)
@@ -562,16 +558,16 @@ mod tests {
         // The next press with no move between: the lost release first, then the press.
         assert_eq!(
             mouse_reports(Down(LEFT), LEFT, LEFT, AT),
-            (vec![U(3.0, 4.0), D(3.0, 4.0)], LEFT)
+            (vec![U(3.0, 4.0), DOWN], LEFT)
         );
         assert_eq!(
             mouse_reports(Down(LEFT), LEFT, 0, AT),
-            (vec![U(3.0, 4.0), D(3.0, 4.0)], LEFT),
+            (vec![U(3.0, 4.0), DOWN], LEFT),
             "a quick click read after its release"
         );
         assert_eq!(
             mouse_reports(Down(RIGHT), LEFT, RIGHT, AT),
-            (vec![U(3.0, 4.0), D(3.0, 4.0)], RIGHT),
+            (vec![U(3.0, 4.0), DOWN], RIGHT),
             "the left button is no longer down"
         );
     }
@@ -587,13 +583,7 @@ mod tests {
                 (Up(RIGHT), 0),
             ]),
             (
-                vec![
-                    D(3.0, 4.0),
-                    M(3.0, 4.0),
-                    M(3.0, 4.0),
-                    M(3.0, 4.0),
-                    U(3.0, 4.0)
-                ],
+                vec![DOWN, M(3.0, 4.0), M(3.0, 4.0), M(3.0, 4.0), U(3.0, 4.0)],
                 0
             )
         );

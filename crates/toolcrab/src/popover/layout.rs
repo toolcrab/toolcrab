@@ -1,7 +1,7 @@
 //! Where the popover goes and how tall it is, and what a request does to an open one: pure
 //! decisions, tested without a window.
 
-use toolcrab_platform::{Display, LocalRect, ScreenRect};
+use toolcrab_platform::{Display, LocalRect, PointerEvent, ScreenRect};
 use toolcrab_ui::tokens;
 
 use super::{FOOTER_HEIGHT, WIDTH};
@@ -207,6 +207,15 @@ impl FocusLoss {
     /// Whether focus has been away without a break since the loss `token` came from.
     pub(super) fn still_lost(&self, token: u64) -> bool {
         self.lost && self.losses == token
+    }
+}
+
+/// Where `event` pressed a button, if it is a press: where it happened, since that is what lands
+/// in the popover or off it.
+pub(super) fn press_point(event: PointerEvent) -> Option<(f64, f64)> {
+    match event {
+        PointerEvent::Down { at, .. } => Some(at),
+        PointerEvent::Moved(..) | PointerEvent::Up(..) => None,
     }
 }
 

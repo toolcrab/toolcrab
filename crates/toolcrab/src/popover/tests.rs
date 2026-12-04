@@ -323,6 +323,33 @@ fn a_press_inside_the_popover_up_to_its_edges_keeps_it_and_one_past_them_closes(
 }
 
 #[test]
+fn a_press_is_judged_where_it_happened_not_where_the_pointer_was_before() {
+    use toolcrab_platform::PointerEvent;
+    let (popover, icon) = press_frames();
+    let inside = (popover.x + 10.0, popover.y + 10.0);
+    let beside = (popover.x - 50.0, popover.y + 10.0);
+    // Windows' poller: a quick move into the popover, then a click there within one poll.
+    let press = PointerEvent::Down {
+        at: inside,
+        from: beside,
+    };
+    assert_eq!(press_point(press), Some(inside));
+    assert!(!press_closes(inside.0, inside.1, popover, Some(icon)));
+    let out = PointerEvent::Down {
+        at: beside,
+        from: inside,
+    };
+    assert_eq!(press_point(out), Some(beside));
+    assert!(press_closes(beside.0, beside.1, popover, Some(icon)));
+    for other in [
+        PointerEvent::Moved(beside.0, beside.1),
+        PointerEvent::Up(beside.0, beside.1),
+    ] {
+        assert_eq!(press_point(other), None, "{other:?}");
+    }
+}
+
+#[test]
 fn with_the_icon_hidden_only_the_popover_keeps_it_open_also_in_the_corner() {
     let desk = desk();
     let fallback = ScreenRect {

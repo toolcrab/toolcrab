@@ -1237,8 +1237,24 @@ pub fn reduce_motion() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PointerEvent {
     Moved(f64, f64),
-    Down(f64, f64),
+    /// A button went down at `at`. `from` is where the pointer was before it: a polled watch
+    /// (Windows) knows that only from its previous poll, after which the pointer may have moved
+    /// on; elsewhere it is `at`.
+    Down {
+        at: (f64, f64),
+        from: (f64, f64),
+    },
     Up(f64, f64),
+}
+
+impl PointerEvent {
+    /// A press seen where it happened, with no earlier position to tell.
+    pub fn down(x: f64, y: f64) -> Self {
+        Self::Down {
+            at: (x, y),
+            from: (x, y),
+        }
+    }
 }
 
 /// Whether `key` is held right now, system-wide, in any app, without a permission.
