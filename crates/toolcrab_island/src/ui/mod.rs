@@ -1104,11 +1104,13 @@ impl IslandView {
 
     /// The window takes clicks only on the island's zone (see `input_zone`).
     /// While a drag begun on the island runs the window keeps the mouse, so the release
-    /// (anywhere) ends the drag.
+    /// (anywhere) ends the drag. While a press made off the island is held (another app's window
+    /// being dragged), the pointer passes through.
     fn update_click_through(&mut self, window: &mut Window, cx: &App) {
         let zone = self.zone();
         let in_zone = self.pointer_at.is_some_and(|(x, y)| zone.contains(x, y));
-        let inside = counts_as_inside(in_zone, cx.has_active_drag(), self.pressed_inside);
+        let inside = counts_as_inside(in_zone, cx.has_active_drag(), self.pressed_inside)
+            && !self.machine.held_from_outside();
         self.set_input_zone(input_zone(zone, inside, self.global_pointer), window);
     }
 
