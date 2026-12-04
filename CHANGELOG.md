@@ -16,6 +16,8 @@ pre-release.
   "update is ready" notice opens that page instead of restarting at once.
 - Island: it now opens after the pointer rests on it for 0.8 s instead of 0.5 s, so passing
   over it opens it less often by mistake. Settings → Island → Open delay still offers 0.5 s.
+- Timer: the list shows the newest timer first, whether it runs, is paused or is done, so a
+  new timer no longer sits below the finished ones. `toolcrab timer list` uses the same order.
 
 ### Fixed
 

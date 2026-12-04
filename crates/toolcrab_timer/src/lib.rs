@@ -210,7 +210,7 @@ fn specs() -> Vec<CommandSpec> {
         .logs(LogArgs::All),
         CommandSpec::without_params(
             LIST,
-            "The timers: done first, then by nearest end.",
+            "The timers, the newest first.",
             Effect::ReadOnly,
         ),
         id_spec(PAUSE, "Pause a running timer.", Effect::Idempotent),

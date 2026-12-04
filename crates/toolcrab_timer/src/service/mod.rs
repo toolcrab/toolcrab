@@ -108,7 +108,7 @@ impl Shared {
 
     /// The timers as shown (see `Timers::sorted`).
     pub fn timers(&self) -> Vec<Timer> {
-        lock(&self.inner).timers.sorted(self.now())
+        lock(&self.inner).timers.sorted()
     }
 
     /// The running timer that ends first.
@@ -141,11 +141,10 @@ impl Shared {
         }
     }
 
-    /// The tray mark of the timer shown first (`timers`): the running one that ends first,
-    /// else the paused one with the least time left; `None` with no such timer.
+    /// The tray mark of `Timers::next_up`; `None` with no such timer.
     pub fn tray_mark(&self) -> Option<TrayMark> {
         let now = self.now();
-        let timer = self.timers().into_iter().find(|timer| !timer.is_done())?;
+        let timer = lock(&self.inner).timers.next_up().cloned()?;
         Some(TrayMark::timer(timer.left(now)))
     }
 
@@ -514,7 +513,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_tray_mark_is_the_timer_shown_first_and_none_without_one() {
+    fn the_tray_mark_follows_the_nearest_timer_and_none_without_one() {
         let rig = rig();
         let dir = TempDir::new("timer-tray-mark");
         let _waiter =
@@ -545,6 +544,14 @@ pub(crate) mod tests {
             rig.shared.tray_mark(),
             Some(TrayMark::Timer(toolcrab_platform::TIMER_STEPS / 2)),
             "a running timer comes before a paused one"
+        );
+        rig.shared
+            .change(|timers, now| timers.start(Duration::from_secs(3600), None, now))
+            .unwrap();
+        assert_eq!(
+            rig.shared.tray_mark(),
+            Some(TrayMark::Timer(toolcrab_platform::TIMER_STEPS / 2)),
+            "a newer timer that ends later does not take the mark"
         );
     }
 
