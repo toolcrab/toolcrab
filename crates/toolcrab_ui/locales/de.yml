@@ -999,8 +999,8 @@ attention:
       other: "%{count} Kopien sehen wie Passwörter aus"
     history_reset: "Der Verlauf der Zwischenablage konnte nicht gelesen werden und wurde zurückgesetzt; die alte Datei liegt unter %{file}"
     history_damaged:
-      one: "%{count} Eintrag der Zwischenablage konnte nicht gelesen werden und wurde ausgelassen; die alte Datei liegt unter %{file}"
-      other: "%{count} Einträge der Zwischenablage konnten nicht gelesen werden und wurden ausgelassen; die alte Datei liegt unter %{file}"
+      one: "%{count} Eintrag der Zwischenablage konnte nicht gelesen werden und wurde ausgelassen; er liegt unter %{file}"
+      other: "%{count} Einträge der Zwischenablage konnten nicht gelesen werden und wurden ausgelassen; sie liegen unter %{file}"
     agent_delete:
       one: "Ein Agent hat %{count} Eintrag aus der Zwischenablage gelöscht – du kannst ihn zurückholen"
       other: "Ein Agent hat %{count} Einträge aus der Zwischenablage gelöscht – du kannst sie zurückholen"

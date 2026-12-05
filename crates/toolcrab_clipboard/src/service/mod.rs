@@ -912,13 +912,19 @@ impl ClipboardService {
         Ok(changed.is_some())
     }
 
-    /// Removes unpinned entries, or all when `all`, and saves. Returns how many went. Inside
-    /// `as_agent`, held instead.
+    /// Removes unpinned entries, or all when `all`, and saves; the entries a damaged load kept
+    /// aside (`history.json.broken*`) go too, with their notice. Returns how many entries went.
+    /// Inside `as_agent`, held instead, and the kept files stay.
     pub fn clear(&self, all: bool) -> Result<usize> {
         if let Some(agent) = acting_agent() {
             return self.hold_taken(agent, |history| history.take_cleared(all));
         }
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
+        self.store.delete_kept();
+        let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
+        if gone.is_some() {
+            self.shared.notify();
+        }
         Ok(removed.unwrap_or(0))
     }
 
@@ -1924,7 +1930,12 @@ mod tests {
         let entries = service.entries();
         assert_eq!(texts(&entries), ["pin", "plain"]);
         assert!(entries[0].pinned, "the pin survives");
-        assert_eq!(fs::read(&kept).unwrap(), content, "the old file as it was");
+        let unread = serde_json::json!({"version": 1, "entries": [{"id": "bad"}, 7]});
+        assert_eq!(
+            fs::read(&kept).unwrap(),
+            serde_json::to_vec_pretty(&unread).unwrap(),
+            "the unread entries only"
+        );
         assert_eq!(
             saved_texts(&dir),
             ["pin", "plain"],
@@ -1935,6 +1946,27 @@ mod tests {
         let service = start_with(&pasteboard, &dir, &shared);
         wait_for(&service, |e| e.len() == 2);
         assert_eq!(shared.load_damage(), None, "the next start loads it whole");
+    }
+
+    #[test]
+    fn the_users_clear_deletes_the_kept_entries_and_their_notice_an_agents_does_not() {
+        let partial = br#"{"version":1,"entries":[{"id":"bad"}]}"#;
+        for (name, content) in [("reset", &b"{ not json"[..]), ("partial", &partial[..])] {
+            let dir = test_dir(&format!("svc-damage-clear-{name}"));
+            fs::write(dir.join("history.json"), content).unwrap();
+            let pasteboard = FakePasteboard::new();
+            let shared = Arc::new(Shared::default());
+            let service = start_with(&pasteboard, &dir, &shared);
+            let kept = wait_damage(&shared).expect(name).kept;
+            assert_eq!(kept, dir.join("history.json.broken"), "{name}");
+            as_agent("claude", || service.clear(true)).unwrap();
+            assert!(kept.exists(), "{name}: an agent's clear leaves it");
+            assert!(shared.load_damage().is_some(), "{name}");
+            assert_eq!(service.clear(false).unwrap(), 0, "{name}: nothing listed");
+            assert!(!kept.exists(), "{name}: the user's clear deletes it");
+            assert_eq!(shared.load_damage(), None, "{name}: and its notice");
+            drop(service);
+        }
     }
 
     #[test]

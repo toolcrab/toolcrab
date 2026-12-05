@@ -999,8 +999,8 @@ attention:
       other: "%{count} kopya parolaya benziyor"
     history_reset: "Pano geçmişi okunamadı ve sıfırlandı; eski dosya %{file} konumunda saklanıyor"
     history_damaged:
-      one: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; eski dosya %{file} konumunda saklanıyor"
-      other: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; eski dosya %{file} konumunda saklanıyor"
+      one: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; bu öğe %{file} konumunda saklanıyor"
+      other: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; bu öğeler %{file} konumunda saklanıyor"
     agent_delete:
       one: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"
       other: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"

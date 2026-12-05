@@ -1023,9 +1023,9 @@ attention:
       other: "%{count} cópias parecem senhas"
     history_reset: "Não foi possível ler o histórico da área de transferência, e ele foi redefinido; o arquivo antigo foi guardado em %{file}"
     history_damaged:
-      one: "Não foi possível ler %{count} item da área de transferência, e ele foi deixado de fora; o arquivo antigo foi guardado em %{file}"
-      many: "Não foi possível ler %{count} itens da área de transferência, e eles foram deixados de fora; o arquivo antigo foi guardado em %{file}"
-      other: "Não foi possível ler %{count} itens da área de transferência, e eles foram deixados de fora; o arquivo antigo foi guardado em %{file}"
+      one: "Não foi possível ler %{count} item da área de transferência, e ele foi deixado de fora; ele foi guardado em %{file}"
+      many: "Não foi possível ler %{count} itens da área de transferência, e eles foram deixados de fora; eles foram guardados em %{file}"
+      other: "Não foi possível ler %{count} itens da área de transferência, e eles foram deixados de fora; eles foram guardados em %{file}"
     agent_delete:
       one: "Um agente apagou %{count} item da área de transferência — você pode recuperá-lo"
       many: "Um agente apagou %{count} itens da área de transferência — você pode recuperá-los"

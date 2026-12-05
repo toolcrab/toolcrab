@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::{VersionedFile, has_broken_copy, keep_copy, write_atomically};
+use toolcrab_core::{VersionedFile, broken_copies, keep_bytes, write_atomically};
 
 use super::history::Entry;
 
@@ -33,8 +33,8 @@ pub struct Loaded {
     pub entries: Vec<Entry>,
     /// How many saved entries could not be read and were left out.
     pub dropped: usize,
-    /// Where the file as it was is kept when `dropped` is not 0: its copy, or `history.json`
-    /// itself when no copy could be made.
+    /// Where those entries are kept when `dropped` is not 0: a file of them alone, or
+    /// `history.json` itself when that could not be written.
     pub kept: Option<PathBuf>,
 }
 
@@ -71,12 +71,14 @@ impl Store {
     }
 
     /// Loads the saved entries. A missing file gives an empty history, and the files in
-    /// `images/` and `rich/` no entry owns are deleted, unless a `history.json.broken*` copy is
-    /// there: its entries may own them.
+    /// `images/` and `rich/` no entry owns are deleted, except those a kept
+    /// `history.json.broken*` file may name; while one of them cannot be read as a history
+    /// file, nothing is deleted.
     ///
-    /// Entries are read one by one: one that cannot be read is left out, and the file as it was
-    /// is copied to `history.json.broken` (see `keep_copy`) first; when even that fails, the
-    /// file stays and `Loaded::kept` names it, so the caller must not save over it.
+    /// Entries are read one by one: those that cannot be read are left out, and they alone are
+    /// written as a history file to `history.json.broken` (see `keep_bytes`) first; when even
+    /// that fails, the file stays and `Loaded::kept` names it, so the caller must not save
+    /// over it.
     ///
     /// On error (unreadable, not JSON, unknown version) the file is renamed to
     /// `history.json.broken` (or `.broken.1`, … when taken, see `move_aside`; the error's
@@ -90,26 +92,76 @@ impl Store {
                 Ok(file.entries)
             })?
             .unwrap_or_default();
-        let total = values.len();
-        let entries: Vec<Entry> = values
-            .into_iter()
-            .filter_map(|value| serde_json::from_value(value).ok())
-            .collect();
-        let dropped = total - entries.len();
+        let mut entries = Vec::new();
+        let mut unread = Vec::new();
+        for value in values {
+            match Entry::deserialize(&value) {
+                Ok(entry) => entries.push(entry),
+                Err(_) => unread.push(value),
+            }
+        }
+        let dropped = unread.len();
         let kept = (dropped > 0).then(|| {
-            keep_copy(&path).unwrap_or_else(|error| {
-                log::error!("the clipboard history cannot be copied aside: {error:#}");
+            self.keep_unread(&unread).unwrap_or_else(|error| {
+                log::error!("the unread clipboard entries cannot be kept aside: {error:#}");
                 path.clone()
             })
         });
-        if !has_broken_copy(&path) {
-            self.delete_orphan_files(&entries);
+        if let Some(mut named) = self.kept_names() {
+            unread
+                .iter()
+                .for_each(|value| strings_in(value, &mut named));
+            self.delete_orphan_files(&entries, named);
         }
         Ok(Loaded {
             entries,
             dropped,
             kept,
         })
+    }
+
+    /// Writes the entries `unread` as a history file beside `history.json`; its path.
+    fn keep_unread(&self, unread: &[serde_json::Value]) -> Result<PathBuf> {
+        let file = HistoryFile {
+            version: FILE.version,
+            entries: unread.iter().collect(),
+        };
+        keep_bytes(&self.history_path(), &serde_json::to_vec_pretty(&file)?)
+    }
+
+    /// Every text in the entries of the kept `history.json.broken*` files: the file names they
+    /// may own. `None` when that cannot be told: one of them cannot be read or is not a history
+    /// file of this version.
+    fn kept_names(&self) -> Option<HashSet<String>> {
+        let mut names = HashSet::new();
+        for copy in broken_copies(&self.history_path()).ok()? {
+            let bytes = fs::read(copy).ok()?;
+            let file: HistoryFile<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
+            if file.version != FILE.version {
+                return None;
+            }
+            file.entries
+                .iter()
+                .for_each(|value| strings_in(value, &mut names));
+        }
+        Some(names)
+    }
+
+    /// Deletes the kept `history.json.broken*` files; how many went.
+    pub fn delete_kept(&self) -> usize {
+        let Ok(copies) = broken_copies(&self.history_path()) else {
+            return 0;
+        };
+        copies
+            .into_iter()
+            .filter(|copy| match fs::remove_file(copy) {
+                Ok(()) => true,
+                Err(error) => {
+                    log::warn!("cannot delete {}: {error}", copy.display());
+                    false
+                }
+            })
+            .count()
     }
 
     /// The path of `history.json`.
@@ -181,9 +233,9 @@ impl Store {
         }
     }
 
-    /// Deletes the files in `images/` and `rich/` that no entry owns.
-    fn delete_orphan_files(&self, entries: &[Entry]) {
-        let used: HashSet<String> = entries.iter().flat_map(Entry::owned_files).collect();
+    /// Deletes the files in `images/` and `rich/` that no entry owns and `used` does not hold.
+    fn delete_orphan_files(&self, entries: &[Entry], mut used: HashSet<String>) {
+        used.extend(entries.iter().flat_map(Entry::owned_files));
         for dir in [self.images_dir(), self.rich_dir()] {
             let Ok(dir) = fs::read_dir(dir) else {
                 continue;
@@ -199,6 +251,18 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn dir(&self) -> &std::path::Path {
         &self.dir
+    }
+}
+
+/// Adds every string inside `value` to `out`.
+fn strings_in(value: &serde_json::Value, out: &mut HashSet<String>) {
+    match value {
+        serde_json::Value::String(text) => {
+            out.insert(text.clone());
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| strings_in(item, out)),
+        serde_json::Value::Object(map) => map.values().for_each(|item| strings_in(item, out)),
+        _ => {}
     }
 }
 
@@ -542,10 +606,10 @@ mod tests {
     }
 
     #[test]
-    fn bad_entries_are_left_out_and_the_file_is_copied_aside_first() {
+    fn bad_entries_are_left_out_and_kept_aside_alone_first() {
         let bad = [
             r#"{"id":"a"}"#,
-            r#"{"id":"v","kind":{"type":"video"},"created_at":1,"pinned":false,"source_app":null}"#,
+            r#"{"id":"v","kind":{"type":"video","file":"keep.png"},"created_at":1,"pinned":false,"source_app":null}"#,
             "7",
         ];
         for (name, list, kept_ids) in [
@@ -564,6 +628,7 @@ mod tests {
         ] {
             let (_dir, store) = store(&format!("store-partial-{name}"));
             store.write_image("keep.png", b"1").unwrap();
+            store.write_image("old.png", b"2").unwrap();
             let content = format!(r#"{{"version":1,"entries":[{}]}}"#, list.join(","));
             fs::write(store.history_path(), &content).unwrap();
             let loaded = store.load().unwrap();
@@ -572,18 +637,85 @@ mod tests {
             assert_eq!(loaded.dropped, list.len() - kept_ids.len(), "{name}");
             let copy = store.dir().join("history.json.broken");
             assert_eq!(loaded.kept.as_deref(), Some(copy.as_path()), "{name}");
-            assert_eq!(fs::read_to_string(&copy).unwrap(), content, "{name}");
+            let unread: Vec<serde_json::Value> = list
+                .iter()
+                .filter(|raw| bad.contains(&raw.as_str()))
+                .map(|raw| serde_json::from_str(raw).unwrap())
+                .collect();
+            let want = serde_json::json!({ "version": 1, "entries": unread });
+            assert_eq!(
+                fs::read_to_string(&copy).unwrap(),
+                serde_json::to_string_pretty(&want).unwrap(),
+                "{name}: the unread entries alone"
+            );
             assert_eq!(fs::read_to_string(store.history_path()).unwrap(), content);
+            let named = list.contains(&bad[1].to_string());
             assert_eq!(
                 names_in(&store.dir().join("images")),
-                ["keep.png"],
-                "{name}"
+                if named { vec!["keep.png"] } else { vec![] },
+                "{name}: only a file a kept entry names stays"
             );
             assert!(
                 loaded.entries.iter().any(|e| e.pinned) == (name != "last" && name != "all"),
                 "{name}: pins survive"
             );
         }
+    }
+
+    #[test]
+    fn a_kept_entry_is_written_as_its_raw_json() {
+        let (_dir, store) = store("store-partial-raw");
+        let content = format!(
+            r#"{{"version":1,"entries":[{},{{"id":"a","kind":{{"type":"text"}}}}]}}"#,
+            good("x", false)
+        );
+        fs::write(store.history_path(), content).unwrap();
+        store.load().unwrap();
+        let kept = fs::read_to_string(store.dir().join("history.json.broken")).unwrap();
+        let want = r#"{
+  "version": 1,
+  "entries": [
+    {
+      "id": "a",
+      "kind": {
+        "type": "text"
+      }
+    }
+  ]
+}"#;
+        assert_eq!(kept, want);
+    }
+
+    #[test]
+    fn a_kept_file_holds_only_the_files_it_names_until_it_is_deleted() {
+        let (dir, store) = store("store-partial-files");
+        write_old_files(&store);
+        store.write_image("named.png", b"4").unwrap();
+        store.write_rich("named.html", b"5").unwrap();
+        let bad = r#"{"id":"b","kind":{"type":"future","parts":[{"f":"named.png"}]},"rich":{"x":"named.html"}}"#;
+        let content = format!(r#"{{"version":1,"entries":[{},{bad}]}}"#, good("x", false));
+        fs::write(store.history_path(), content).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.dropped, 1);
+        assert_files(
+            &store,
+            &["named.png"],
+            &["named.html"],
+            "named by the kept entry",
+        );
+        store.save(&loaded.entries).unwrap();
+        store.load().unwrap();
+        assert_files(&store, &["named.png"], &["named.html"], "a later start");
+
+        assert_eq!(store.delete_kept(), 1);
+        assert_eq!(
+            names_in(&dir),
+            ["history.json", "images", "rich"],
+            "the history stays"
+        );
+        assert_eq!(store.delete_kept(), 0, "nothing left");
+        store.load().unwrap();
+        assert_files(&store, &[], &[], "the purge runs again");
     }
 
     #[test]
@@ -686,7 +818,8 @@ mod tests {
         assert_eq!(store.load().unwrap().entries, [image("new", "h")]);
         assert_files(&store, &["new.png", "old.png"], &old_rich, "after a copy");
 
-        fs::remove_file(dir.join("history.json.broken")).unwrap();
+        assert_eq!(store.delete_kept(), 1);
+        assert!(!dir.join("history.json.broken").exists());
         assert_eq!(store.load().unwrap().entries, [image("new", "h")]);
         assert_files(
             &store,

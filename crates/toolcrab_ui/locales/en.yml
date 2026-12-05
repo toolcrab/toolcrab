@@ -1020,8 +1020,8 @@ attention:
       other: "%{count} copies look like passwords"
     history_reset: "The clipboard history could not be read and was reset; the old file is kept at %{file}"
     history_damaged:
-      one: "%{count} clipboard entry could not be read and was left out; the old file is kept at %{file}"
-      other: "%{count} clipboard entries could not be read and were left out; the old file is kept at %{file}"
+      one: "%{count} clipboard entry could not be read and was left out; it is kept at %{file}"
+      other: "%{count} clipboard entries could not be read and were left out; they are kept at %{file}"
     agent_delete:
       one: "An agent deleted %{count} clipboard entry — you can bring it back"
       other: "An agent deleted %{count} clipboard entries — you can bring them back"

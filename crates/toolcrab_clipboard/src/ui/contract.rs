@@ -715,11 +715,17 @@ mod tests {
         assert!(reset[0].dismissible);
         assert_eq!(reset[0].version.as_deref(), reset[0].file.as_deref());
         for (dropped, text) in [
-            (1, "1 clipboard entry could not be read and was left out"),
-            (2, "2 clipboard entries could not be read and were left out"),
+            (
+                1,
+                "1 clipboard entry could not be read and was left out; it is",
+            ),
+            (
+                2,
+                "2 clipboard entries could not be read and were left out; they are",
+            ),
             (
                 40,
-                "40 clipboard entries could not be read and were left out",
+                "40 clipboard entries could not be read and were left out; they are",
             ),
         ] {
             let items = damage_items(Some(&LoadDamage {
@@ -730,10 +736,7 @@ mod tests {
                 (items[0].id, items[0].count),
                 ("clipboard.history_damaged", Some(dropped as u64))
             );
-            assert_eq!(
-                items[0].text,
-                format!("{text}; the old file is kept at {}", kept.display())
-            );
+            assert_eq!(items[0].text, format!("{text} kept at {}", kept.display()));
         }
     }
 
