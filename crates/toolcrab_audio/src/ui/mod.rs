@@ -928,13 +928,12 @@ impl Render for MixerSection {
         );
         let notice = permission_refused(&apps)
             .then(|| render_notice(audio_capture_notice(self.model.read(cx).handle.clone()), cx));
-        let ducked = self.model.read(cx).handle.ducked().then(|| {
-            div()
-                .flex_none()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("audio.mixer.ducked"))
-        });
+        let ducked = self
+            .model
+            .read(cx)
+            .handle
+            .ducked()
+            .then(|| render_ducked(cx));
         let body = if self.order.is_empty() {
             div()
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -1466,6 +1465,25 @@ fn microphone_notice() -> Notice {
             toolcrab_ui::permission::ask(toolcrab_ui::permission::Asked::Microphone, cx);
         }),
     }
+}
+
+/// The note that other apps are lowered while a dictation records: the info tone's icon and
+/// colour, framed like the other notices.
+fn render_ducked(cx: &App) -> impl IntoElement + use<> {
+    use toolcrab_ui::attention::{Tone, colour, icon};
+    let info = colour(Tone::Info, cx);
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded(px(tokens::RADIUS_CONTROL))
+        .border_1()
+        .border_color(info)
+        .text_size(px(tokens::TEXT_SMALL))
+        .text_color(info)
+        .child(gpui_component::Icon::from(icon(Tone::Info)).small())
+        .child(div().flex_1().min_w_0().child(t!("audio.mixer.ducked")))
 }
 
 fn render_notice(notice: Notice, cx: &App) -> impl IntoElement + use<> {
