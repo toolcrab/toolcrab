@@ -993,7 +993,7 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
         apply(cx);
     }
     cx.refresh_windows();
-    let note = note(spec.restart, settings::saved(cx));
+    let note = note(spec.restart, settings::saved(cx), settings::held(cx));
     Ok(json!({
         "name": spec.name(),
         "value": setting::read(settings::get(cx), spec),
@@ -1003,17 +1003,30 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
 }
 
 /// The answer's note for a change that takes effect at `restart` (`None`: at once), `saved` to
-/// the config file or for this session only.
-fn note(restart: Option<&str>, saved: bool) -> String {
-    match (restart, saved) {
-        (Some(when), true) => format!("Saved; takes effect {when}."),
-        (None, true) => "Saved and applied.".to_string(),
-        (Some(when), false) => format!(
-            "Not saved: the config file could not be written; this change would take effect {when}, so it is lost when Toolcrab quits."
-        ),
-        (None, false) => {
-            "Applied for this session only: the config file could not be written.".to_string()
+/// the config file or for this session only: because saving is `held` since the start, or else
+/// because the write failed.
+fn note(restart: Option<&str>, saved: bool, held: Option<settings::Held>) -> String {
+    if saved {
+        return match restart {
+            Some(when) => format!("Saved; takes effect {when}."),
+            None => "Saved and applied.".to_string(),
+        };
+    }
+    let untouched = "so it is kept untouched until the user chooses what to do with it in Toolcrab";
+    let why = match held {
+        None => "the config file could not be written".to_string(),
+        Some(settings::Held::Unreadable) => {
+            format!("the config file could not be read, {untouched}")
         }
+        Some(settings::Held::Unfit) => format!(
+            "the config file has values that do not fit and no copy of it could be kept, {untouched}"
+        ),
+    };
+    match restart {
+        Some(when) => format!(
+            "Not saved: {why}; this change would take effect {when}, so it is lost when Toolcrab quits."
+        ),
+        None => format!("Applied for this session only: {why}."),
     }
 }
 
@@ -1075,21 +1088,53 @@ pub(crate) mod tests {
 
     #[test]
     fn the_note_says_saved_only_when_the_write_worked() {
-        assert_eq!(note(None, true), "Saved and applied.");
+        assert_eq!(note(None, true, None), "Saved and applied.");
         assert_eq!(
-            note(Some("after Toolcrab restarts"), true),
+            note(Some("after Toolcrab restarts"), true, None),
             "Saved; takes effect after Toolcrab restarts."
         );
-        let applied = note(None, false);
-        assert!(
-            applied.contains("this session only") && !applied.contains("Saved"),
-            "{applied}"
+        assert_eq!(
+            note(None, false, None),
+            "Applied for this session only: the config file could not be written."
         );
-        let lost = note(Some("after Toolcrab restarts"), false);
+        assert_eq!(
+            note(Some("after Toolcrab restarts"), false, None),
+            "Not saved: the config file could not be written; this change would take effect \
+             after Toolcrab restarts, so it is lost when Toolcrab quits."
+        );
+    }
+
+    #[test]
+    fn while_saving_is_held_the_note_names_the_unread_file_not_a_failed_write() {
+        use settings::Held;
+        assert_eq!(
+            note(None, false, Some(Held::Unreadable)),
+            "Applied for this session only: the config file could not be read, so it is kept \
+             untouched until the user chooses what to do with it in Toolcrab."
+        );
+        let lost = note(
+            Some("after Toolcrab restarts"),
+            false,
+            Some(Held::Unreadable),
+        );
         assert!(
-            lost.starts_with("Not saved") && lost.contains("after Toolcrab restarts"),
+            lost.starts_with(
+                "Not saved: the config file could not be read, so it is kept untouched"
+            ) && lost.ends_with("after Toolcrab restarts, so it is lost when Toolcrab quits."),
             "{lost}"
         );
+        let unfit = note(None, false, Some(Held::Unfit));
+        assert!(
+            unfit.starts_with("Applied for this session only: the config file has values that do not fit and no copy")
+                && unfit.contains("kept untouched until the user chooses"),
+            "{unfit}"
+        );
+        for held in [Held::Unreadable, Held::Unfit] {
+            for restart in [None, Some("after Toolcrab restarts")] {
+                let text = note(restart, false, Some(held));
+                assert!(!text.contains("could not be written"), "{text}");
+            }
+        }
     }
 
     fn names(specs: &[SettingSpec]) -> BTreeSet<String> {
