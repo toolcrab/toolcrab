@@ -88,6 +88,21 @@ pub fn channel_volumes(count: usize, balance: f32) -> Vec<f32> {
         .collect()
 }
 
+/// The master and channel volumes a relative tap (`TapMeter::relative`) gives a session that
+/// had `original`: each × its factor for `gain` and `balance` (`relative_level`), so a gain of 1
+/// at the centre keeps what it had.
+pub fn relative_volumes(original: &Original, gain: f32, balance: f32) -> (f32, Vec<f32>) {
+    let factors = channel_volumes(original.channels.len(), balance);
+    let channels = original
+        .channels
+        .iter()
+        .zip(factors)
+        .map(|(channel, factor)| crate::clamp_volume(crate::relative_level(*channel, factor)))
+        .collect();
+    let master = crate::clamp_volume(crate::relative_level(original.volume, gain));
+    (master, channels)
+}
+
 /// The factor a captured block is played back with: `gain` over the session volume it was
 /// captured at. 0 (silence) when that volume is not above 0, or when the block's `peak` is too
 /// loud for it (see `GUARD`).
@@ -619,6 +634,31 @@ mod tests {
             "5.1: centre and LFE at the quieter side"
         );
         assert_eq!(channel_volumes(2, f32::NAN), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_relative_tap_scales_the_session_volume_it_had() {
+        let had = original(0.3, &[1.0, 0.8]);
+        assert_eq!(
+            relative_volumes(&had, 1.0, 0.0),
+            (0.3, vec![1.0, 0.8]),
+            "gain 1 keeps everything"
+        );
+        let (master, channels) = relative_volumes(&had, 0.04, 0.0);
+        assert!((master - 0.012).abs() < 1e-7, "{master}");
+        assert_eq!(channels, [1.0, 0.8], "the channels keep their own");
+        assert_eq!(relative_volumes(&had, 0.0, 0.0).0, 0.0);
+        assert_eq!(
+            relative_volumes(&original(0.0, &[]), 0.5, 0.0),
+            (0.0, vec![])
+        );
+        assert_eq!(
+            relative_volumes(&had, 1.0, 1.0),
+            (0.3, vec![0.0, 0.8]),
+            "full right fades the left"
+        );
+        assert_eq!(relative_volumes(&had, f32::NAN, 0.0).0, 0.0);
+        assert_eq!(relative_volumes(&had, 4.0, 0.0).0, 1.0, "at most full");
     }
 
     #[test]

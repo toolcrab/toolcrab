@@ -1164,6 +1164,13 @@ pub(crate) mod tests {
                 .collect()
         }
 
+        /// Whether the live tap on `pids` is relative (`None`: no tap).
+        fn relative_on(&self, pids: &[u32]) -> Option<bool> {
+            let state = self.0.lock().unwrap();
+            let tap = state.taps.iter().find(|(on, _, _)| on == pids);
+            tap.map(|(_, meter, _)| meter.relative())
+        }
+
         /// Live taps as (pids, device they play to).
         fn tap_outputs(&self) -> Vec<(Vec<u32>, String)> {
             let state = self.0.lock().unwrap();
@@ -1321,6 +1328,17 @@ pub(crate) mod tests {
                 state: self.0.clone(),
                 meter,
             }))
+        }
+
+        fn start_relative_tap(
+            &self,
+            pids: &[Pid],
+            gain: f32,
+            output: &str,
+        ) -> Result<Box<dyn VolumeTap>, TapError> {
+            let tap = self.start_tap(pids, gain, output)?;
+            tap.meter().set_relative(true);
+            Ok(tap)
         }
 
         fn set_output_mute(&self, muted: bool) -> Result<()> {
@@ -2222,6 +2240,11 @@ pub(crate) mod tests {
             setup.source.tap_outputs() == [(vec![200], "desk".to_string())]
         });
         assert_eq!(setup.source.taps(), [(vec![200], 1.0)], "tapped at 100 %");
+        assert_eq!(
+            setup.source.relative_on(&[200]),
+            Some(false),
+            "a routed tap is no duck tap"
+        );
         // The device goes: the app plays on the default again, never silent.
         setup.source.0.lock().unwrap().outputs = vec![device("speakers", "Speakers")];
         setup.source.emit(scene(), Some("speakers"));
@@ -4740,6 +4763,16 @@ pub(crate) mod tests {
         });
         // The silent Music keeps its user tap, lowered: 50 % × 0.2 = 10 %.
         assert_eq!(gain_on(&setup, &[200]), Some(0.01));
+        assert_eq!(
+            setup.source.relative_on(BROWSER),
+            Some(true),
+            "a duck tap scales the app's own volume"
+        );
+        assert_eq!(
+            setup.source.relative_on(&[200]),
+            Some(false),
+            "a user tap sets it"
+        );
         assert!(
             gain_on(&setup, &[520]).is_none(),
             "a call app is never lowered"
@@ -4769,6 +4802,11 @@ pub(crate) mod tests {
         set_volume(&mut setup, "Browser", 80);
         // 80 % × 0.5 = 40 % on the curve.
         assert_eq!(gain_on(&setup, BROWSER), Some(0.16));
+        assert_eq!(
+            setup.source.relative_on(BROWSER),
+            Some(false),
+            "now a user tap"
+        );
         assert_eq!(setup.source.started().len(), 1, "the duck tap is kept");
         assert_eq!(app_named(&setup, "com.example.Browser").volume, 80);
         assert_eq!(saved_volume(&setup, "com.example.Browser"), Some(80));
@@ -4788,6 +4826,11 @@ pub(crate) mod tests {
         wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.16));
         setup.handle.reset(Some("com.example.Browser")).unwrap();
         wait_until("at 100 % × 0.5", || gain_on(&setup, BROWSER) == Some(0.25));
+        assert_eq!(
+            setup.source.relative_on(BROWSER),
+            Some(true),
+            "back to the app's own volume, lowered"
+        );
         drained(&setup);
         assert_eq!(gain_on(&setup, BROWSER), Some(0.25), "still lowered");
         assert_eq!(setup.source.started().len(), 1);

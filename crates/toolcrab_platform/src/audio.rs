@@ -2,7 +2,7 @@
 //! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -141,6 +141,18 @@ pub trait AudioSource: Send {
         gain: f32,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError>;
+
+    /// `start_tap` with `TapMeter::relative` on from the start, so the processes' own volume
+    /// is never replaced, not even before the first gain arrives. A macOS tap is always
+    /// relative, so by default this is `start_tap`.
+    fn start_relative_tap(
+        &self,
+        pids: &[crate::Pid],
+        gain: f32,
+        output: &str,
+    ) -> Result<Box<dyn VolumeTap>, TapError> {
+        self.start_tap(pids, gain, output)
+    }
 
     /// Makes the output device `uid` the system default (what the Sound settings do). The new
     /// state arrives through `watch`. Not on the main thread.
@@ -295,6 +307,8 @@ pub const SAMPLE_RING: usize = 4096;
 #[derive(Debug)]
 pub struct TapMeter {
     gain: AtomicU32,
+    /// See `relative`.
+    relative: AtomicBool,
     /// -1 (full left) ..= 1 (full right), as f32 bits.
     balance: AtomicU32,
     peak_in: AtomicU32,
@@ -331,6 +345,7 @@ impl TapMeter {
     pub fn new(gain: f32) -> Self {
         Self {
             gain: AtomicU32::new(gain.to_bits()),
+            relative: AtomicBool::new(false),
             balance: AtomicU32::new(0.0f32.to_bits()),
             peak_in: AtomicU32::new(0),
             peak_out: AtomicU32::new(0),
@@ -468,6 +483,17 @@ impl TapMeter {
         self.gain.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
+    /// Whether the gain scales the volume the tapped streams (Linux) or sessions (Windows) had
+    /// before the tap (`relative_level`) instead of replacing it. A macOS tap always scales the
+    /// app's own sound, so there it changes nothing.
+    pub fn relative(&self) -> bool {
+        self.relative.load(Ordering::Relaxed)
+    }
+
+    pub fn set_relative(&self, relative: bool) {
+        self.relative.store(relative, Ordering::Relaxed);
+    }
+
     /// The left/right balance, -1 (full left) through 0 (centre) to 1 (full right).
     pub fn balance(&self) -> f32 {
         f32::from_bits(self.balance.load(Ordering::Relaxed))
@@ -598,6 +624,16 @@ impl ChannelGains {
             right: gain * (1.0 + balance.min(0.0)),
         }
     }
+}
+
+/// The amplitude factor a relative tap (`TapMeter::relative`) leaves on a stream or session
+/// that had the factor `before`: `before × gain`, so the app's own volume stays in the result.
+/// NaN or below 0 in either is silence.
+pub fn relative_level(before: f32, gain: f32) -> f32 {
+    if before.is_nan() || gain.is_nan() {
+        return 0.0;
+    }
+    before.max(0.0) * gain.max(0.0)
 }
 
 /// How one IO cycle of a volume tap plays the tap's frames on the output device, whatever
@@ -769,6 +805,29 @@ mod tests {
         }
         meter.set_boost_problem(None);
         assert_eq!(meter.boost_problem(), None);
+    }
+
+    #[test]
+    fn a_relative_level_scales_the_volume_before() {
+        assert_eq!(relative_level(0.3, 1.0), 0.3, "gain 1 is the identity");
+        assert_eq!(relative_level(0.3, 0.0), 0.0);
+        assert_eq!(relative_level(0.0, 0.5), 0.0, "silent before stays silent");
+        assert!((relative_level(0.3, 0.04) - 0.012).abs() < 1e-7);
+        assert_eq!(
+            relative_level(1.0, 0.04),
+            0.04,
+            "as an absolute gain at 100 %"
+        );
+        assert_eq!(relative_level(1.5, 0.5), 0.75, "above 1 before is kept");
+        for (before, gain) in [(f32::NAN, 1.0), (1.0, f32::NAN), (-1.0, 1.0), (1.0, -1.0)] {
+            assert_eq!(relative_level(before, gain), 0.0, "{before} × {gain}");
+        }
+        let meter = TapMeter::new(0.5);
+        assert!(!meter.relative(), "absolute until asked");
+        meter.set_relative(true);
+        assert!(meter.relative());
+        meter.set_relative(false);
+        assert!(!meter.relative());
     }
 
     #[test]

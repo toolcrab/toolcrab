@@ -81,18 +81,18 @@ impl Ledger {
 
     /// Takes stream `index` for tap `owner`; false when a newer tap holds it. A stream already
     /// listed keeps what it had before the first tap; a new one keeps `current`, except when
-    /// `current` is what the tap is about to set (not silence, unless this run set silence on
-    /// the process): then the server gave it a volume an earlier tap set on the app's stream,
-    /// and 100 % is what it had.
+    /// `current` is the `target` the tap is about to set (not silence, unless this run set
+    /// silence on the process): then the server gave it a volume an earlier tap set on the
+    /// app's stream, and 100 % is what it had. A relative tap has no `target` of its own.
     pub fn claim(
         &mut self,
         owner: u64,
         index: u32,
         pid: u32,
         current: &[u32],
-        target: &[u32],
+        target: Option<&[u32]>,
     ) -> bool {
-        let ours = current == target
+        let ours = target == Some(current)
             && (current.iter().any(|v| *v > 0)
                 || self.last_set.get(&pid).map(Vec::as_slice) == Some(current));
         let touched = self.streams.entry(index).or_insert_with(|| Touched {
@@ -350,8 +350,8 @@ pub(crate) mod tests {
     fn the_file_lists_the_changed_streams_and_goes_when_none_is_left() {
         let (mut ledger, file) = ledger();
         assert_eq!(file.read(), None);
-        assert!(ledger.claim(1, 80, 42, &[60000, 50000], &[40000, 40000]));
-        assert!(ledger.claim(1, 81, 42, &[65536], &[40000]));
+        assert!(ledger.claim(1, 80, 42, &[60000, 50000], Some(&[40000, 40000])));
+        assert!(ledger.claim(1, 81, 42, &[65536], Some(&[40000])));
         ledger.moved(81, Some("speakers"), "desk");
         ledger.moved(81, Some("desk"), "hdmi");
         let left = decode(&file.read().unwrap()).unwrap();
@@ -369,7 +369,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stream_moved_back_home_has_no_sink_to_go_back_to() {
         let (mut ledger, _) = ledger();
-        ledger.claim(1, 80, 42, &[60000], &[30000]);
+        ledger.claim(1, 80, 42, &[60000], Some(&[30000]));
         ledger.moved(80, None, "desk");
         assert_eq!(
             ledger.get(80).unwrap().sink,
@@ -386,43 +386,49 @@ pub(crate) mod tests {
     #[test]
     fn a_stream_already_at_the_target_had_full_volume_before() {
         let (mut ledger, _) = ledger();
-        ledger.claim(1, 80, 42, &[40000, 40000], &[40000, 40000]);
+        ledger.claim(1, 80, 42, &[40000, 40000], Some(&[40000, 40000]));
         assert_eq!(ledger.get(80).unwrap().volumes, [VOLUME_NORM, VOLUME_NORM]);
-        ledger.claim(1, 81, 42, &[], &[40000]);
+        ledger.claim(1, 81, 42, &[], Some(&[40000]));
         assert_eq!(ledger.get(81).unwrap().volumes, [VOLUME_NORM]);
-        ledger.claim(1, 82, 42, &[0, 40000], &[0, 40000]);
+        ledger.claim(1, 82, 42, &[0, 40000], Some(&[0, 40000]));
         assert_eq!(
             ledger.get(82).unwrap().volumes,
             [VOLUME_NORM; 2],
             "one side heard"
+        );
+        ledger.claim(1, 83, 42, &[40000, 40000], None);
+        assert_eq!(
+            ledger.get(83).unwrap().volumes,
+            [40000, 40000],
+            "a relative tap keeps what it finds"
         );
     }
 
     #[test]
     fn silence_is_the_original_unless_this_run_set_silence_on_the_process() {
         let (mut ledger, _) = ledger();
-        ledger.claim(1, 80, 42, &[0, 0], &[0, 0]);
+        ledger.claim(1, 80, 42, &[0, 0], Some(&[0, 0]));
         assert_eq!(
             ledger.get(80).unwrap().volumes,
             [0, 0],
             "muted in the mixer"
         );
         ledger.set_on(7, &[0, 0]);
-        ledger.claim(1, 90, 7, &[0, 0], &[0, 0]);
+        ledger.claim(1, 90, 7, &[0, 0], Some(&[0, 0]));
         assert_eq!(ledger.get(90).unwrap().volumes, [VOLUME_NORM; 2]);
         ledger.set_on(8, &[0]);
-        ledger.claim(1, 91, 8, &[0, 0], &[0, 0]);
+        ledger.claim(1, 91, 8, &[0, 0], Some(&[0, 0]));
         assert_eq!(ledger.get(91).unwrap().volumes, [0, 0], "another layout");
-        ledger.claim(1, 92, 9, &[0], &[100]);
+        ledger.claim(1, 92, 9, &[0], Some(&[100]));
         assert_eq!(ledger.get(92).unwrap().volumes, [0]);
     }
 
     #[test]
     fn a_newer_tap_takes_a_stream_over_and_an_older_one_cannot_take_it_back() {
         let (mut ledger, _) = ledger();
-        assert!(ledger.claim(1, 80, 42, &[60000], &[30000]));
-        assert!(ledger.claim(2, 80, 42, &[30000], &[20000]));
-        assert!(!ledger.claim(1, 80, 42, &[20000], &[30000]));
+        assert!(ledger.claim(1, 80, 42, &[60000], Some(&[30000])));
+        assert!(ledger.claim(2, 80, 42, &[30000], Some(&[20000])));
+        assert!(!ledger.claim(1, 80, 42, &[20000], Some(&[30000])));
         assert!(!ledger.holds(1, 80));
         ledger.release(1, 80);
         ledger.orphan(1, 80);
@@ -433,7 +439,7 @@ pub(crate) mod tests {
         ledger.orphan(2, 80);
         assert_eq!(ledger.held(ORPHAN).len(), 1, "a failed give-back waits");
         assert!(
-            ledger.claim(3, 80, 42, &[20000], &[1]),
+            ledger.claim(3, 80, 42, &[20000], Some(&[1])),
             "a new tap takes an orphan"
         );
         assert_eq!(ledger.get(80).unwrap().volumes, [60000]);
@@ -444,7 +450,7 @@ pub(crate) mod tests {
         let file = MemoryFile::default();
         let mut ledger = Ledger::new(Box::new(file.clone()));
         ledger.left_over();
-        ledger.claim(1, 80, 42, &[60000], &[30000]);
+        ledger.claim(1, 80, 42, &[60000], Some(&[30000]));
         assert_eq!(file.read(), None);
         assert!(
             ledger.get(80).is_some(),
@@ -456,7 +462,7 @@ pub(crate) mod tests {
     fn a_failed_write_keeps_the_list_in_memory() {
         let (mut ledger, file) = ledger();
         *file.fail.lock().unwrap() = true;
-        ledger.claim(1, 80, 42, &[60000], &[30000]);
+        ledger.claim(1, 80, 42, &[60000], Some(&[30000]));
         assert_eq!(file.read(), None);
         assert_eq!(ledger.held(1)[0].1.volumes, [60000]);
     }

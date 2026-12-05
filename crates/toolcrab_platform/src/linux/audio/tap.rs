@@ -4,7 +4,8 @@
 //!
 //! A volume tap sets each stream's volume to the tap's gain and balance: the gain is a linear
 //! factor on the samples, as on macOS, so it becomes the cubic PulseAudio volume
-//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB). A tap keeps its streams on its output device,
+//! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap (`TapMeter::relative`) scales the
+//! volume the stream had before by `cbrt(gain)` instead. A tap keeps its streams on its output device,
 //! moving them there (and back there when the server moves them, as on a new default). When
 //! the tap ends every stream it changed gets back what it had (`restore`). Both kinds read
 //! levels from recordings of the streams (`meter`).
@@ -57,27 +58,68 @@ pub fn raw_volume(gain: f32) -> u32 {
         .min(f64::from(VOLUME_MAX)) as u32
 }
 
-/// The volumes a stream gets for `gain` and `balance`: one per channel of its map (left
+/// The linear factors of a stream for `gain` and `balance`: one per channel of its map (left
 /// channels × the left gain, right ones × the right gain, others × the smaller), or one for
 /// all when its map is unknown.
-pub fn targets(stream: &Stream, gain: f32, balance: f32) -> Vec<u32> {
+fn channel_gains(stream: &Stream, gain: f32, balance: f32) -> Vec<f32> {
     if !stream.ordered || stream.channels.is_empty() {
-        return vec![raw_volume(gain)];
+        return vec![gain];
     }
     let gains = ChannelGains::new(gain, balance, stream.channels.len());
     stream
         .channels
         .iter()
         .map(|channel| {
-            raw_volume(if channel.position.contains("left") {
+            if channel.position.contains("left") {
                 gains.left
             } else if channel.position.contains("right") {
                 gains.right
             } else {
                 gains.left.min(gains.right)
-            })
+            }
         })
         .collect()
+}
+
+/// The volumes a stream gets for `gain` and `balance` (see `channel_gains`).
+pub fn targets(stream: &Stream, gain: f32, balance: f32) -> Vec<u32> {
+    channel_gains(stream, gain, balance)
+        .into_iter()
+        .map(raw_volume)
+        .collect()
+}
+
+/// The raw volume of a channel that had `before`, scaled by `gain`: `relative_level` on the
+/// cubic scale, `before × cbrt(gain)`, so a gain of 1 keeps `before` exactly.
+pub fn scaled_volume(before: u32, gain: f32) -> u32 {
+    if before == 0 || gain.is_nan() || gain <= 0.0 {
+        return 0;
+    }
+    (f64::from(before) * f64::from(gain).cbrt())
+        .round()
+        .min(f64::from(VOLUME_MAX)) as u32
+}
+
+/// `targets` for a relative tap: each channel's volume before the tap (`before`, in the form
+/// `current` gives; the loudest when the layout changed since) scaled by its factor.
+pub fn relative_targets(stream: &Stream, before: &[u32], gain: f32, balance: f32) -> Vec<u32> {
+    let gains = channel_gains(stream, gain, balance);
+    let loudest = before.iter().copied().max().unwrap_or(VOLUME_NORM);
+    let fits = before.len() == gains.len();
+    gains
+        .iter()
+        .enumerate()
+        .map(|(channel, gain)| scaled_volume(if fits { before[channel] } else { loudest }, *gain))
+        .collect()
+}
+
+/// The volumes a tap with `settings` gives `stream`, which had `before` (see `Worker::settings`).
+fn wanted(stream: &Stream, before: Option<&Touched>, settings: (f32, f32, bool)) -> Vec<u32> {
+    let (gain, balance, relative) = settings;
+    match before {
+        Some(before) if relative => relative_targets(stream, &before.volumes, gain, balance),
+        _ => targets(stream, gain, balance),
+    }
 }
 
 /// A stream's volumes now, in the form `targets` gives.
@@ -230,15 +272,20 @@ struct Worker {
     streams: BTreeMap<u32, Tracked>,
     /// The index of the output when the route was last read.
     output_index: Option<u32>,
-    /// The gain and balance last set, as bits.
-    applied: (u32, u32),
+    /// The gain, balance and relative mode last set (gain and balance as bits).
+    applied: (u32, u32, bool),
     /// When `applied` last changed.
     changed_at: Option<Instant>,
 }
 
 impl Worker {
-    fn settings(&self) -> (f32, f32) {
-        (self.meter.gain(), self.meter.balance())
+    /// The gain, the balance and whether the tap is relative.
+    fn settings(&self) -> (f32, f32, bool) {
+        (
+            self.meter.gain(),
+            self.meter.balance(),
+            self.meter.relative(),
+        )
     }
 
     fn holds(&self, index: u32) -> bool {
@@ -387,15 +434,19 @@ impl Worker {
     /// newer tap holds it.
     fn take(&self, stream: &Stream, route: &Route, output: &str) -> bool {
         let (index, pid) = (stream.index.unwrap_or_default(), stream.pid().unwrap_or(0));
-        let (gain, balance) = self.settings();
-        let target = targets(stream, gain, balance);
-        {
+        let settings = self.settings();
+        let (gain, balance, relative) = settings;
+        let absolute = targets(stream, gain, balance);
+        let target = {
             let mut ledger = lock(&self.hub.ledger);
-            if !ledger.claim(self.owner, index, pid, &current(stream), &target) {
+            let ours = (!relative).then_some(absolute.as_slice());
+            if !ledger.claim(self.owner, index, pid, &current(stream), ours) {
                 return false;
             }
+            let target = wanted(stream, ledger.get(index), settings);
             ledger.set_on(pid, &target);
-        }
+            target
+        };
         self.place(stream, route, output);
         let _ = self.hub.server.call(&volume_call(index, &target));
         true
@@ -418,19 +469,24 @@ impl Worker {
 
     /// Sets the current gain and balance on every stream it holds, when they changed.
     fn apply_settings(&mut self) {
-        let (gain, balance) = self.settings();
-        let bits = (gain.to_bits(), balance.to_bits());
+        let settings = self.settings();
+        let (gain, balance, relative) = settings;
+        let bits = (gain.to_bits(), balance.to_bits(), relative);
         if bits == self.applied {
             return;
         }
         self.applied = bits;
         self.changed_at = Some(Instant::now());
         for (index, tracked) in &self.streams {
-            if !self.holds(*index) {
-                continue;
-            }
-            let target = targets(&tracked.stream, gain, balance);
-            lock(&self.hub.ledger).set_on(tracked.stream.pid().unwrap_or(0), &target);
+            let target = {
+                let mut ledger = lock(&self.hub.ledger);
+                if !ledger.holds(self.owner, *index) {
+                    continue;
+                }
+                let target = wanted(&tracked.stream, ledger.get(*index), settings);
+                ledger.set_on(tracked.stream.pid().unwrap_or(0), &target);
+                target
+            };
             let _ = self.hub.server.call(&volume_call(*index, &target));
         }
     }
@@ -539,10 +595,12 @@ fn start(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],
     gain: f32,
+    relative: bool,
     kind: Kind,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     hub.recover();
     let meter = Arc::new(TapMeter::new(gain));
+    meter.set_relative(relative);
     meter.set_sample_rate(super::meter::RATE as f32);
     let mut worker = Worker {
         hub: hub.clone(),
@@ -556,7 +614,7 @@ fn start(
         meter: meter.clone(),
         streams: BTreeMap::new(),
         output_index: None,
-        applied: (meter.gain().to_bits(), meter.balance().to_bits()),
+        applied: (meter.gain().to_bits(), meter.balance().to_bits(), relative),
         changed_at: None,
     };
     // Before the first read, so a stream that starts during it wakes the worker.
@@ -587,11 +645,13 @@ fn start(
     }
 }
 
-/// Starts a volume tap on `pids` towards the sink `output`, at `gain`.
+/// Starts a volume tap on `pids` towards the sink `output`, at `gain`; `relative` as
+/// `TapMeter::relative` from the start.
 pub fn start_volume(
     hub: &Arc<Hub>,
     pids: &[crate::Pid],
     gain: f32,
+    relative: bool,
     output: &str,
 ) -> Result<Box<dyn VolumeTap>, TapError> {
     let output = super::source::checked_name(output).map_err(|_| TapError::NoOutputDevice)?;
@@ -599,6 +659,7 @@ pub fn start_volume(
         hub,
         pids,
         gain,
+        relative,
         Kind::Volume {
             output: output.to_owned(),
         },
@@ -607,7 +668,7 @@ pub fn start_volume(
 
 /// Starts a meter tap on `pids`.
 pub fn start_meter(hub: &Arc<Hub>, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
-    start(hub, pids, 1.0, Kind::Meter)
+    start(hub, pids, 1.0, false, Kind::Meter)
 }
 
 #[cfg(test)]
@@ -628,6 +689,85 @@ mod tests {
         assert_eq!(raw_volume(8.0), 2 * VOLUME_NORM);
         assert_eq!(raw_volume(f32::INFINITY), VOLUME_MAX);
         assert_eq!(raw_volume(f32::MAX), VOLUME_MAX);
+    }
+
+    #[test]
+    fn a_relative_volume_scales_the_volume_before_on_the_cubic_scale() {
+        const THIRTY: u32 = 19661;
+        assert_eq!(scaled_volume(THIRTY, 1.0), THIRTY, "gain 1 is the identity");
+        assert_eq!(scaled_volume(VOLUME_MAX, 1.0), VOLUME_MAX);
+        assert_eq!(scaled_volume(THIRTY, 0.0), 0);
+        assert_eq!(scaled_volume(THIRTY, -1.0), 0);
+        assert_eq!(scaled_volume(THIRTY, f32::NAN), 0);
+        assert_eq!(scaled_volume(0, 0.5), 0, "silent before stays silent");
+        assert_eq!(scaled_volume(0, f32::INFINITY), 0);
+        assert_eq!(scaled_volume(VOLUME_NORM, 0.125), VOLUME_NORM / 2);
+        assert_eq!(
+            scaled_volume(3 * VOLUME_NORM / 2, 0.125),
+            3 * VOLUME_NORM / 4
+        );
+        assert_eq!(
+            scaled_volume(VOLUME_MAX, 8.0),
+            VOLUME_MAX,
+            "never above the most"
+        );
+        for (before, gain) in [(THIRTY, 0.04_f32), (VOLUME_NORM, 0.04), (90000, 0.5)] {
+            let amplitude = (f64::from(before) / f64::from(VOLUME_NORM)).powi(3) as f32;
+            let shared = raw_volume(crate::relative_level(amplitude, gain));
+            assert!(
+                scaled_volume(before, gain).abs_diff(shared) <= 1,
+                "{before} × {gain}: the same amplitude as relative_level"
+            );
+        }
+        assert_eq!(
+            scaled_volume(VOLUME_NORM, 0.04),
+            raw_volume(0.04),
+            "from 100 % as an absolute tap"
+        );
+    }
+
+    #[test]
+    fn a_relative_tap_scales_each_channel_it_had_and_keeps_the_balance() {
+        let stereo = Stream::from(stream_info(1, 53, None, &[1, 2], &[1; 2]));
+        let mono = Stream::from(stream_info(2, 53, None, &[0], &[1]));
+        let before = [60000, 30000];
+        assert_eq!(relative_targets(&stereo, &before, 1.0, 0.0), before);
+        assert_eq!(
+            relative_targets(&stereo, &before, 0.125, 0.0),
+            [30000, 15000]
+        );
+        assert_eq!(relative_targets(&stereo, &before, 0.0, 0.0), [0, 0]);
+        assert_eq!(
+            relative_targets(&stereo, &before, 1.0, 1.0),
+            [0, 30000],
+            "full right"
+        );
+        assert_eq!(
+            relative_targets(&stereo, &[40000], 0.125, 0.0),
+            [20000, 20000],
+            "a layout that changed: the loudest for each"
+        );
+        assert_eq!(relative_targets(&mono, &[], 0.125, 0.0), [VOLUME_NORM / 2]);
+        let listed = |volumes: Vec<u32>| Touched {
+            owner: 1,
+            pid: 53,
+            volumes,
+            sink: None,
+        };
+        let before = listed(vec![60000, 30000]);
+        assert_eq!(
+            wanted(&stereo, Some(&before), (0.125, 0.0, true)),
+            [30000, 15000]
+        );
+        assert_eq!(
+            wanted(&stereo, Some(&before), (0.125, 0.0, false)),
+            [VOLUME_NORM / 2; 2],
+            "an absolute tap ignores what it had"
+        );
+        assert_eq!(
+            wanted(&stereo, None, (0.125, 0.0, true)),
+            [VOLUME_NORM / 2; 2]
+        );
     }
 
     #[test]

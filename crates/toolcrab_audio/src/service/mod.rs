@@ -286,6 +286,9 @@ pub struct Shared {
     rows: Mutex<Vec<AppRow>>,
     settings: Mutex<BTreeMap<String, Setting>>,
     meters: Mutex<BTreeMap<String, Arc<TapMeter>>>,
+    /// The apps whose volume tap sends them to their chosen device: such a tap sets their
+    /// volume also at the default setting, so it is never relative.
+    routed_taps: Mutex<BTreeSet<String>>,
     /// Meters of the passive taps (level only, sound untouched), by bundle id.
     passive: Mutex<BTreeMap<String, Arc<TapMeter>>>,
     /// Until when the UI wants passive meters (see `keep_metering`).
@@ -1199,7 +1202,9 @@ impl Shared {
     }
 
     /// Sets the gain and balance of `app`'s tap, if it has one, from its current setting
-    /// lowered by the ducking now; true when it has one. Every gain write goes through here
+    /// lowered by the ducking now; true when it has one. At the default setting an unrouted
+    /// tap is there only to lower the app, so it is relative (`TapMeter::relative`): the app
+    /// keeps its own volume in the system mixer, lowered. Every gain write goes through here
     /// with the settings lock held (lock order: settings, then meters, then previous; the ramp
     /// last), so the last write always matches the last setting and a tap created meanwhile
     /// never keeps an older gain.
@@ -1216,6 +1221,8 @@ impl Shared {
             } else {
                 1.0
             };
+            let routed = lock(&self.routed_taps).contains(app);
+            meter.set_relative(setting.is_default() && !routed);
             meter.set_gain(ducked_gain(&setting, factor));
             meter.set_balance(setting.balance_factor());
         }
@@ -2108,14 +2115,28 @@ impl Controller {
         self.reconcile();
     }
 
-    /// Starts the tap of `app`; true when it runs. A `duck_only` tap that fails is retried
-    /// with a backoff but shows no error: the user changed nothing.
+    /// Starts the tap of `app`; true when it runs. A `duck_only` tap is relative from the start
+    /// (see `Shared::sync_gain`); one that fails is retried with a backoff but shows no error:
+    /// the user changed nothing.
     fn create(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) -> bool {
         let routed = target.routed;
-        match self.source.start_tap(&target.pids, gain, &target.output) {
+        let started = if duck_only {
+            self.source
+                .start_relative_tap(&target.pids, gain, &target.output)
+        } else {
+            self.source.start_tap(&target.pids, gain, &target.output)
+        };
+        match started {
             Ok(tap) => {
                 {
                     let settings = lock(&self.shared.settings);
+                    let mut routed_taps = lock(&self.shared.routed_taps);
+                    if routed {
+                        routed_taps.insert(app.clone());
+                    } else {
+                        routed_taps.remove(&app);
+                    }
+                    drop(routed_taps);
                     lock(&self.shared.meters).insert(app.clone(), tap.meter());
                     self.shared.sync_gain(&settings, &app);
                     lock(&self.shared.previous).remove(&app);

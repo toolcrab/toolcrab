@@ -899,8 +899,9 @@ struct Hold {
     meter: Arc<TapMeter>,
     /// A volume tap (else it only measures).
     volume: bool,
-    /// The gain, balance and boost last applied (`None`: apply on the next tick).
-    applied: Option<(f32, f32, bool)>,
+    /// The gain, balance, boost and relative mode last applied (`None`: apply on the next
+    /// tick).
+    applied: Option<(f32, f32, bool, bool)>,
     boost: Option<Boost>,
     /// After a boost failed or ended by itself: when it may be tried again.
     boost_retry_at: Option<Instant>,
@@ -1603,6 +1604,7 @@ impl State {
         };
         let gain = hold.meter.gain();
         let balance = hold.meter.balance();
+        let relative = hold.meter.relative();
         let retry_wait = hold.boost_retry_at.is_some_and(|at| now < at);
         let dead = hold
             .boost
@@ -1629,7 +1631,7 @@ impl State {
             log::warn!("a boosted app's capture ended; it plays at 100 % for now");
         }
         let starting = want && !boosted && !retry_wait && !dead && !refused;
-        let state = (gain, balance, want && (boosted || starting));
+        let state = (gain, balance, want && (boosted || starting), relative);
         let changed = hold.applied != Some(state);
         let leading = hold.boost.as_ref().is_some_and(|boost| !boost.lowered);
         if !changed && !force && !dead && !leading {
@@ -1730,6 +1732,11 @@ impl State {
             } else {
                 sessions::channel_volumes(count, balance)
             };
+            let (volume, levels) = if relative && !boosted {
+                sessions::relative_volumes(&claim.original, gain, balance)
+            } else {
+                (volume, levels)
+            };
             let written = session.set(volume, (count > 0).then_some(levels.as_slice()));
             session.lowered.set(boosted);
             if boosted {
@@ -1741,7 +1748,7 @@ impl State {
             }
         }
         if let Some(hold) = self.holds.get_mut(&id) {
-            hold.applied = Some((gain, balance, boosted));
+            hold.applied = Some((gain, balance, boosted, relative));
             if let (Some(boost), Some(quiet)) = (&mut hold.boost, quiet)
                 && !boost.lowered
                 && sessions::all_lowered(lowering)
@@ -1933,12 +1940,13 @@ impl State {
     }
 
     /// Starts a volume tap (`volume`) or a passive meter on `pids`; a tap whose `output` is
-    /// not the default output sends its apps there.
+    /// not the default output sends its apps there; `relative` as `TapMeter::relative`.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
         gain: f32,
         volume: bool,
+        relative: bool,
         output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
         let hushed = self.take_hush();
@@ -1957,6 +1965,7 @@ impl State {
         self.next_id += 1;
         let id = self.next_id;
         let meter = Arc::new(TapMeter::new(gain));
+        meter.set_relative(relative);
         self.holds.insert(
             id,
             Hold {
@@ -2808,7 +2817,18 @@ impl AudioSource for WindowsAudioSource {
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
         let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, true, Some(&output))).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, gain, true, false, Some(&output))).map(tap)
+    }
+
+    fn start_relative_tap(
+        &self,
+        pids: &[crate::Pid],
+        gain: f32,
+        output: &str,
+    ) -> Result<Box<dyn VolumeTap>, TapError> {
+        let pids = pids.to_vec();
+        let output = output.to_owned();
+        ask_tap(move |state| state.start_hold(&pids, gain, true, true, Some(&output))).map(tap)
     }
 
     fn set_default_output(&self, uid: &str) -> Result<()> {
@@ -2818,7 +2838,7 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
-        ask_tap(move |state| state.start_hold(&pids, 1.0, false, None)).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, 1.0, false, false, None)).map(tap)
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {

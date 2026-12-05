@@ -166,7 +166,16 @@ impl AudioSource for PulseAudioSource {
         gain: f32,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
-        tap::start_volume(&self.taps, pids, gain, output)
+        tap::start_volume(&self.taps, pids, gain, false, output)
+    }
+
+    fn start_relative_tap(
+        &self,
+        pids: &[crate::Pid],
+        gain: f32,
+        output: &str,
+    ) -> Result<Box<dyn VolumeTap>, TapError> {
+        tap::start_volume(&self.taps, pids, gain, true, output)
     }
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -1069,6 +1078,40 @@ mod tests {
             fake.setters().len(),
             before,
             "nothing changed: nothing sent"
+        );
+    }
+
+    #[test]
+    fn a_relative_tap_scales_each_stream_from_its_own_volume_and_can_turn_absolute() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let tap = source
+            .start_relative_tap(&[crate::Pid(42)], 0.125, SPEAKERS)
+            .unwrap();
+        assert_eq!(
+            fake.setters(),
+            [
+                "set-sink-input-volume 80 32768 30000",
+                "set-sink-input-volume 81 25000"
+            ],
+            "half of each stream's own volume, never 100 % first"
+        );
+        let meter = tap.meter();
+        assert!(meter.relative());
+        meter.set_relative(false);
+        wait_for_setter(&fake, "set-sink-input-volume 80 32768 32768");
+        wait_for_setter(&fake, "set-sink-input-volume 81 32768");
+        meter.set_relative(true);
+        meter.set_gain(1.0);
+        wait_for_setter(&fake, "set-sink-input-volume 81 50000");
+        wait_for_setter(&fake, "set-sink-input-volume 80 65536 60000");
+        drop(tap);
+        assert_eq!(
+            fake.setters()[fake.setters().len() - 2..],
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 50000"
+            ]
         );
     }
 
