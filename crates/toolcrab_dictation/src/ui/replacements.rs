@@ -15,15 +15,21 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_ui::scroll::ChainScroll as _;
+use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{Lucide, host, icon_button, t};
 
 use super::contract::DictationUi;
 use super::logic::{replacement_label, replacement_to_add};
 use crate::commands::{REPLACEMENT_ADD, REPLACEMENT_REMOVE};
+use crate::service::replacements;
 
 /// About eight rows of a list.
 const LIST_MAX_HEIGHT: f32 = 220.0;
+/// A line (`min_h_6`) and the gap under it (`gap_1`).
+const LINE: f32 = 24.0;
+const LINE_GAP: f32 = 4.0;
+/// The box's padding above and below the lines (`py_1`).
+const BOX_PADDING: f32 = 4.0;
 /// The user's pairs up to this many show without the scrolling box.
 const MINE_UNBOXED: usize = 6;
 
@@ -35,6 +41,10 @@ struct Form {
     placeholders: [String; 2],
     /// Why the last Add was refused.
     error: Option<String>,
+    /// The pairs' lines, by `heard`.
+    rows: Rows<String>,
+    /// The `heard` of a pair just added, to scroll to once the list has it.
+    reveal: Option<String>,
     _events: Vec<Subscription>,
 }
 
@@ -69,14 +79,48 @@ impl Form {
                 .collect();
         if let Some(ui) = cx.try_global::<DictationUi>() {
             let model = ui.0.clone();
-            events.push(cx.observe(&model, |_, _, cx| cx.notify()));
+            events.push(cx.observe(&model, |form: &mut Self, _, cx| {
+                form.sync(cx);
+                cx.notify();
+            }));
         }
-        Self {
+        let mut form = Self {
             heard,
             written,
             placeholders,
             error: None,
+            rows: Rows::new(px(LINE + LINE_GAP)),
+            reveal: None,
             _events: events,
+        };
+        form.sync(cx);
+        form
+    }
+
+    /// Follows the service's list; shows a pair just added once it is in.
+    fn sync(&mut self, cx: &App) {
+        let Some(ui) = cx.try_global::<DictationUi>() else {
+            return;
+        };
+        let list = &ui.0.read(cx).replacements;
+        if !self
+            .rows
+            .keys()
+            .iter()
+            .eq(list.iter().map(|entry| &entry.heard))
+        {
+            self.rows
+                .sync(list.iter().map(|entry| entry.heard.clone()).collect());
+        }
+        if let Some(heard) = &self.reveal {
+            let at = replacements::place(list, heard);
+            if at < list.len() {
+                // An unboxed list has no scrolling to do, and no size yet to reveal by.
+                if list.len() > MINE_UNBOXED {
+                    self.rows.reveal(at);
+                }
+                self.reveal = None;
+            }
         }
     }
 
@@ -100,8 +144,11 @@ impl Form {
         let locale = toolcrab_ui::i18n::locale();
         self.error = match replacement_to_add(&locale, &heard, &written) {
             Ok(entry) => {
+                let heard = entry.heard.clone();
                 let args = json!({ "heard": entry.heard, "written": entry.written });
                 if host::dispatch(Command::new(REPLACEMENT_ADD, args), cx) {
+                    self.reveal = Some(heard);
+                    self.sync(cx);
                     for field in [&self.heard, &self.written] {
                         field.update(cx, |input, cx| input.set_value("", window, cx));
                     }
@@ -116,50 +163,61 @@ impl Form {
     }
 }
 
+/// Line `i` of the service's list: the pair and its remove button.
+fn line(i: usize, cx: &App) -> AnyElement {
+    let Some(entry) = cx
+        .try_global::<DictationUi>()
+        .and_then(|ui| ui.0.read(cx).replacements.get(i).cloned())
+    else {
+        return div().into_any_element();
+    };
+    let label = SharedString::from(replacement_label(&entry));
+    let full = label.clone();
+    let heard = entry.heard;
+    h_flex()
+        .w_full()
+        .min_h_6()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .id(("dictation-replacement", i))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .tooltip(move |window, cx| {
+                    Tooltip::new(toolcrab_ui::tooltip::text(full.clone())).build(window, cx)
+                })
+                .child(label),
+        )
+        .child(
+            icon_button(
+                ("dictation-replacement-remove", i),
+                Lucide::X,
+                t!("settings.dictation.replacement_remove"),
+            )
+            .flex_none()
+            .on_click(move |_, _, cx| {
+                let args = json!({ "heard": heard });
+                host::dispatch(Command::new(REPLACEMENT_REMOVE, args), cx);
+            }),
+        )
+        .into_any_element()
+}
+
 /// The row's control; it follows the service's list.
 pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
     let form = window.use_keyed_state("dictation-replacements", cx, Form::new);
     form.update(cx, |form, cx| form.follow_language(window, cx));
-    let list = cx
-        .try_global::<DictationUi>()
-        .map(|ui| ui.0.read(cx).replacements.clone())
-        .unwrap_or_default();
     let theme = cx.theme();
-    let lines = list.iter().enumerate().map(|(i, entry)| {
-        let label = SharedString::from(replacement_label(entry));
-        let full = label.clone();
-        let heard = entry.heard.clone();
-        h_flex()
-            .w_full()
-            .min_h_6()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .id(("dictation-replacement", i))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(toolcrab_ui::tooltip::text(full.clone())).build(window, cx)
-                    })
-                    .child(label),
-            )
-            .child(
-                icon_button(
-                    ("dictation-replacement-remove", i),
-                    Lucide::X,
-                    t!("settings.dictation.replacement_remove"),
-                )
-                .flex_none()
-                .on_click(move |_, _, cx| {
-                    let args = json!({ "heard": heard });
-                    host::dispatch(Command::new(REPLACEMENT_REMOVE, args), cx);
-                }),
-            )
-    });
     let state = form.read(cx);
+    let count = state.rows.len();
+    let lines: Vec<AnyElement> = if count > MINE_UNBOXED {
+        vec![bounded(&state.rows, cx)]
+    } else {
+        (0..count).map(|i| line(i, cx)).collect()
+    };
     let adding = form.clone();
     let add = h_flex()
         .w_full()
@@ -187,12 +245,6 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
                 }),
         );
     let danger = theme.danger;
-    let lines: Vec<AnyElement> = lines.map(IntoElement::into_any_element).collect();
-    let lines = if lines.len() > MINE_UNBOXED {
-        vec![bounded(lines, cx)]
-    } else {
-        lines
-    };
     v_flex()
         .w_full()
         .gap_1()
@@ -204,24 +256,29 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
         .into_any_element()
 }
 
-/// A box of rows that scrolls by itself past `LIST_MAX_HEIGHT`, so the page keeps its height.
-fn bounded(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+/// A box of lines that scrolls by itself past `LIST_MAX_HEIGHT`, so the page keeps its height.
+fn bounded(rows: &Rows<String>, cx: &App) -> AnyElement {
+    let count = rows.len();
+    let lines = count as f32 * (LINE + LINE_GAP) - LINE_GAP;
+    let height = lines.min(LIST_MAX_HEIGHT - 2.0 * BOX_PADDING);
     div()
         .w_full()
         .border_1()
         .border_color(cx.theme().border)
         .rounded(cx.theme().radius)
+        .py(px(BOX_PADDING))
         .child(
-            v_flex()
-                .w_full()
-                .max_h(px(LIST_MAX_HEIGHT))
-                .gap_1()
-                .px_2()
-                .py_1()
-                .children(rows)
-                .id("dictation-replacement-list")
-                .overflow_y_chained()
-                .scrollbar(),
+            rows.list(move |i, _, cx| {
+                // The padding is the rows': the scrollbar keeps to the box's edge.
+                div()
+                    .px_2()
+                    .when(i + 1 < count, |this| this.pb(px(LINE_GAP)))
+                    .child(line(i, cx))
+                    .into_any_element()
+            })
+            .w_full()
+            .h(px(height))
+            .scrollbar(),
         )
         .into_any_element()
 }

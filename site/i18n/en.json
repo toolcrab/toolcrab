@@ -5,7 +5,7 @@
   "lang.hint_close": "Close",
 
   "meta.title": "Toolcrab — local dictation and desktop tools your AI agents can use too",
-  "meta.description": "A free, open-source desktop utility for macOS, Windows and Linux: dictation that runs on your computer, clipboard history, per-app volume and more — and every action is a tool for AI agents over MCP.",
+  "meta.description": "A free, open-source desktop utility for macOS, Windows and Linux: dictation that runs on your computer, clipboard history, per-app volume and more — most actions are also commands, and AI agents get the ones you allow over MCP.",
 
   "skip": "Skip to content",
   "nav.label": "Site",
@@ -17,7 +17,7 @@
 
   "hero.title": "Dictation that stays on your computer.",
   "hero.title2": "Plus desktop tools your AI agents can use too.",
-  "hero.lede": "Speak, and Toolcrab turns your words into text right on your machine, with voice commands and a local clean-up. A clipboard history, per-app volume and a few more everyday tools come with it, and every action is also a terminal command and a tool for AI agents.",
+  "hero.lede": "Speak, and Toolcrab turns your words into text right on your machine, with voice commands and a local clean-up. A clipboard history, per-app volume and a few more everyday tools come with it; most actions are also terminal commands, and AI agents get the ones you allow.",
   "hero.cta": "Download",
   "hero.cta_note": "Version {version}",
   "hero.other": "All systems and files",
@@ -30,8 +30,8 @@
   "dl.appimage": "Download AppImage",
 
   "mcp.kicker": "AI integration through MCP",
-  "mcp.title": "Every action is a tool for your AI agent.",
-  "mcp.lede_html": "Toolcrab comes with an MCP server, <code>toolcrab mcp</code>. What you click in the app is also a command in the terminal (<code>toolcrab …</code>) and a tool for your AI agent. In the Agents tab one button connects Claude Code, Claude Desktop, Codex, OpenCode or Hermes Agent, and the agent's card shows what it did. Claude Code's card can also show how much of your 5-hour and weekly limits is used.",
+  "mcp.title": "Most actions are commands; your AI agent gets the ones you allow.",
+  "mcp.lede_html": "Toolcrab comes with an MCP server, <code>toolcrab mcp</code>. Most of what you click in the app is also a command in the terminal (<code>toolcrab …</code>), and your AI agent gets the ones you allow. In the Agents tab one button connects Claude Code, Claude Desktop, Codex, OpenCode or Hermes Agent, and the agent's card shows what it did. Claude Code's card can also show how much of your 5-hour and weekly limits is used.",
   "mcp.can_title": "Ask your agent to",
   "mcp.ex1": "list the five newest clipboard entries, if you allow it",
   "mcp.ex2": "play Music at half its volume",
@@ -106,11 +106,11 @@
   "more.lede": "Each one is a switch in Settings → Modules. What your system does not offer is hidden, never a switch that does nothing.",
   "more.os_link": "What differs per system",
   "f.clipboard": "Clipboard history",
-  "f.clipboard_d": "Text, links, images and files, with search and pins. Likely passwords are not saved.",
+  "f.clipboard_d": "Text, links, images and files, with search and pins. Likely passwords are not saved by default.",
   "f.select": "Copy on select",
   "f.select_d": "Selected text goes to the clipboard at once. Off by default, terminals preset; password fields are never read. On macOS and in Linux X11 sessions, not on Windows.",
   "f.audio": "Per-app audio",
-  "f.audio_d": "Each app's volume up to 200 %, mute, balance, a live level and its own output device.",
+  "f.audio_d": "Each app's volume up to 200 % (opt-in on Windows), mute, balance, a live level and its own output device.",
   "f.awake": "Keep awake",
   "f.awake_d": "Keeps the display and the system awake while it is on.",
   "f.color": "Colour picker",

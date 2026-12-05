@@ -24,6 +24,42 @@ pub const ACTIVITY: &str = "timer.running";
 pub const DONE_NOTICE: &str = "timer.done";
 /// The system sound played when a timer ends.
 pub const DONE_SOUND: &str = "Glass";
+/// The most labels a notice for several ended timers names; the others are counted.
+const NAMED_AT_MOST: usize = 3;
+
+/// The notice for the timers that ended together: "Timer done" with its label for one; for
+/// several, "N timers done" with their labels joined (at most `NAMED_AT_MOST`, then "+N more",
+/// which counts unlabeled ones too; none labeled: no detail). `None` without any.
+fn done_notice(ended: &[Timer]) -> Option<Notice> {
+    let labels: Vec<&str> = ended
+        .iter()
+        .filter_map(|timer| timer.label.as_deref())
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .collect();
+    let mut notice = match ended {
+        [] => return None,
+        [_] => Notice::new(DONE_NOTICE, Glyph::Timer, Label::key("timer.notice.done")),
+        _ => Notice::new(
+            DONE_NOTICE,
+            Glyph::Timer,
+            Label::plural("timer.notice.done_many", ended.len() as u64),
+        ),
+    };
+    let named = &labels[..labels.len().min(NAMED_AT_MOST)];
+    if !named.is_empty() {
+        let joined = named.join(", ");
+        let others = ended.len() - named.len();
+        notice = notice.detail(match others {
+            0 => Label::Plain(joined),
+            _ => Label::plural("timer.notice.more", others as u64).arg("labels", joined),
+        });
+    }
+    notice.priority = Priority::High;
+    notice.duration = Duration::from_secs(5);
+    Some(notice)
+}
+
 /// The waiter looks at the clock at least this often while a timer runs: the monotonic
 /// timeout does not advance while the Mac sleeps, but the wall clock does.
 pub const MAX_WAIT: Duration = Duration::from_secs(10);
@@ -207,21 +243,13 @@ impl Shared {
         self.notify();
     }
 
-    /// A "Timer done" notice for each ended timer and one sound; nothing without any.
+    /// One notice for the timers that ended together (`done_notice`) and one sound; nothing
+    /// without any.
     fn announce(&self, ended: &[Timer]) {
-        if ended.is_empty() {
+        let Some(notice) = done_notice(ended) else {
             return;
-        }
-        for timer in ended {
-            let mut notice =
-                Notice::new(DONE_NOTICE, Glyph::Timer, Label::key("timer.notice.done"));
-            if let Some(label) = &timer.label {
-                notice = notice.detail(label.clone());
-            }
-            notice.priority = Priority::High;
-            notice.duration = Duration::from_secs(5);
-            lock(&self.notifier).notice(notice);
-        }
+        };
+        lock(&self.notifier).notice(notice);
         if self.sound.load(Ordering::SeqCst) {
             self.sounder.play();
         }
@@ -314,6 +342,118 @@ pub(crate) mod tests {
     use toolcrab_core::testing::TempDir;
 
     use timers::tests::at;
+
+    /// Timers with `labels` that ended together.
+    fn ended(labels: &[Option<&str>]) -> Vec<Timer> {
+        let mut timers = Timers::default();
+        let ids: Vec<u32> = labels
+            .iter()
+            .map(|label| {
+                timers
+                    .start(Duration::from_secs(1), label.map(String::from), at(0))
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(timers.refresh(at(1)), ids);
+        ids.iter()
+            .map(|id| timers.get(*id).unwrap().clone())
+            .collect()
+    }
+
+    fn text(label: &Label) -> String {
+        match label {
+            Label::Plain(text) => text.clone(),
+            Label::Key { key, count, args } => {
+                let args: Vec<(&str, &dyn std::fmt::Display)> = args
+                    .iter()
+                    .map(|(name, value)| (*name, value as &dyn std::fmt::Display))
+                    .collect();
+                match count {
+                    Some(count) => toolcrab_ui::i18n::plural_in("en", key, *count, &args),
+                    None => toolcrab_ui::i18n::text_in("en", key, &args),
+                }
+            }
+        }
+    }
+
+    /// The notice's title and detail in English.
+    fn said(labels: &[Option<&str>]) -> Option<(String, Option<String>)> {
+        let notice = done_notice(&ended(labels))?;
+        let detail = notice.detail.map(|detail| match detail {
+            toolcrab_core::notice::Detail::Text(label) => text(&label),
+            other => panic!("{other:?}"),
+        });
+        Some((text(&notice.text), detail))
+    }
+
+    #[test]
+    fn timers_that_end_together_give_one_notice_naming_them() {
+        let said = |labels: &[Option<&str>]| said(labels).expect("a notice");
+        let pair =
+            |title: &str, detail: Option<&str>| (title.to_string(), detail.map(String::from));
+        assert!(done_notice(&[]).is_none(), "nothing ended");
+        assert_eq!(said(&[Some("Tea")]), pair("Timer done", Some("Tea")));
+        assert_eq!(said(&[None]), pair("Timer done", None));
+        assert_eq!(
+            said(&[Some("  ")]),
+            pair("Timer done", None),
+            "a blank label"
+        );
+        assert_eq!(
+            said(&[Some("Tea"), Some("Laundry")]),
+            pair("2 timers done", Some("Tea, Laundry"))
+        );
+        assert_eq!(
+            said(&[None, None]),
+            pair("2 timers done", None),
+            "none labeled"
+        );
+        assert_eq!(
+            said(&[None, Some("Tea"), None]),
+            pair("3 timers done", Some("Tea +2 more")),
+            "the unlabeled ones are counted"
+        );
+        assert_eq!(
+            said(&[Some("A"), Some("B"), Some("C")]),
+            pair("3 timers done", Some("A, B, C")),
+            "as many as are named"
+        );
+        assert_eq!(
+            said(&[Some("A"), Some("B"), Some("C"), Some("D"), None]),
+            pair("5 timers done", Some("A, B, C +2 more")),
+            "one over the cap"
+        );
+        let notice = done_notice(&ended(&[Some("A"), Some("B")])).unwrap();
+        assert_eq!(
+            (notice.kind, notice.priority),
+            (DONE_NOTICE, Priority::High)
+        );
+    }
+
+    #[test]
+    fn the_more_form_fills_its_labels_and_count_in_every_language() {
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            for count in [1, 2, 5, 21] {
+                let args: [(&str, &dyn std::fmt::Display); 1] = [("labels", &"Tea")];
+                let more =
+                    toolcrab_ui::i18n::plural_in(language.code, "timer.notice.more", count, &args);
+                let many = toolcrab_ui::i18n::plural_in(
+                    language.code,
+                    "timer.notice.done_many",
+                    count,
+                    &[],
+                );
+                for text in [&more, &many] {
+                    assert!(
+                        text.contains(&count.to_string()) && !text.contains("%{"),
+                        "{} {text}",
+                        language.code
+                    );
+                }
+                assert!(more.contains("Tea"), "{} {more}", language.code);
+            }
+        }
+    }
 
     /// A clock the test moves by hand.
     #[derive(Clone)]

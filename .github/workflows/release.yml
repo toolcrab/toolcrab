@@ -13,6 +13,10 @@
 # text is that section. A pull request that changes the packaging, or a manual run, only
 # uploads the packages as workflow artifacts.
 #
+# Before tagging, run this workflow by hand on main (Actions → Release → Run workflow): it builds
+# every package, the ARM64 ones included, signs and notarizes the macOS app and publishes
+# nothing, so a broken build shows up before the tag.
+#
 # Every released file carries build provenance; verify one with
 # `gh attestation verify <file> -R toolcrab/toolcrab`.
 name: Release
@@ -28,6 +32,7 @@ on:
       - "!packaging/changelog.sh"
       - scripts/bundle.sh
       - bundle/**
+      - about.toml
       - crates/toolcrab/Cargo.toml
       - crates/toolcrab/build.rs
       - crates/toolcrab/windows/**
@@ -77,8 +82,30 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: packaging/changelog.sh "$VERSION"
 
+  # The third-party licences every package carries, generated once (about.toml lists all targets).
+  licenses:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.100.0
+
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-about@0.9
+
+      - run: packaging/licenses.sh dist/THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: third-party-licenses
+          path: dist/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+
   macos:
-    needs: version
+    needs: [version, licenses]
     runs-on: macos-latest
     environment: ${{ github.event_name != 'pull_request' && 'signing' || '' }}
     env:
@@ -144,8 +171,14 @@ jobs:
           (umask 077; printf '%s\n' "$MACOS_NOTARY_KEY" > "$RUNNER_TEMP/notary_key.p8")
           chmod 600 "$RUNNER_TEMP/notary_key.p8"
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: ${{ runner.temp }}/licenses
+
       - name: Build the disk image and the zip (signed and notarized unless a pull request)
         env:
+          TOOLCRAB_LICENSES: ${{ runner.temp }}/licenses/THIRD-PARTY-LICENSES.txt
           TOOLCRAB_SIGN_IDENTITY: ${{ github.event_name != 'pull_request' && env.SIGN_IDENTITY || '' }}
           TOOLCRAB_NOTARIZE: ${{ github.event_name != 'pull_request' && '1' || '0' }}
           TOOLCRAB_NOTARY_KEY_PATH: ${{ github.event_name != 'pull_request' && format('{0}/notary_key.p8', runner.temp) || '' }}
@@ -166,7 +199,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: version
+    needs: [version, licenses]
     strategy:
       fail-fast: false
       matrix:
@@ -196,8 +229,15 @@ jobs:
             choco install innosetup -y --no-progress
           }
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: ${{ runner.temp }}/licenses
+
       - run: ./packaging/windows/build-installer.ps1 -Arch ${{ matrix.arch }}
         shell: pwsh
+        env:
+          TOOLCRAB_LICENSES: ${{ runner.temp }}/licenses/THIRD-PARTY-LICENSES.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -206,7 +246,7 @@ jobs:
           if-no-files-found: error
 
   linux:
-    needs: version
+    needs: [version, licenses]
     strategy:
       fail-fast: false
       matrix:
@@ -233,8 +273,17 @@ jobs:
         with:
           tool: cargo-deb@3
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: ${{ runner.temp }}/licenses
+
       - run: packaging/linux/build-deb.sh
+        env:
+          TOOLCRAB_LICENSES: ${{ runner.temp }}/licenses/THIRD-PARTY-LICENSES.txt
       - run: packaging/linux/build-appimage.sh
+        env:
+          TOOLCRAB_LICENSES: ${{ runner.temp }}/licenses/THIRD-PARTY-LICENSES.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -1766,6 +1766,15 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
         .into(),
         "no Homebrew: neither its switch nor its settings"
     );
+    let no_panel: Vec<String> = hidden(Capability::OverlayWindows)
+        .into_iter()
+        .filter(|name| name.starts_with("dictation."))
+        .collect();
+    assert_eq!(
+        no_panel,
+        ["dictation.live_draft", "dictation.saved_note_seconds"],
+        "no panel: neither its draft nor its note"
+    );
     let linux_like = Capabilities::NONE
         .with(Capability::Tray, Support::Available)
         .with(Capability::Homebrew, Support::Available);
@@ -1784,7 +1793,6 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.fallback_language",
             "dictation.language_hint",
             "dictation.languages",
-            "dictation.live_draft",
             "dictation.model",
             "dictation.pause_reminder_minutes",
             "dictation.prompt_days",

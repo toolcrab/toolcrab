@@ -9,6 +9,7 @@
 //! (`shown_marks`).
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -142,6 +143,33 @@ pub fn retitle(cx: &App) {
 /// Whether the tray icon was created.
 pub fn has_icon(cx: &App) -> bool {
     cx.has_global::<TrayIcon>()
+}
+
+/// How long a login start waits for a tray icon that comes late (a watcher or panel that
+/// starts after Toolcrab, created by `capabilities_changed`) before it opens the main window.
+const LATE_ICON: Duration = Duration::from_secs(10);
+
+/// At a login start: opens the main window when there is still no tray icon `LATE_ICON` after
+/// the start (stock GNOME without the AppIndicator extension), so the start shows something.
+pub fn open_window_without_icon(cx: &mut App) {
+    open_unless_icon(LATE_ICON, has_icon, main_window::raise_or_open, cx);
+}
+
+/// Runs `open` after `wait` unless `icon` says the tray icon is there by then (or was at once).
+fn open_unless_icon(wait: Duration, icon: fn(&App) -> bool, open: fn(&mut App), cx: &mut App) {
+    if icon(cx) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(wait).await;
+        cx.update(|cx| {
+            if !icon(cx) {
+                log::info!("no tray icon: the login start opens the main window");
+                open(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Registers the hotkeys, creates the tray icon (with its menu) where the session has one and
@@ -665,6 +693,69 @@ fn state_problem(state: &HotkeysState) -> Option<String> {
 mod tests {
     use super::*;
     use toolcrab_core::Registry;
+
+    mod login_window {
+        use gpui::TestAppContext;
+
+        use super::*;
+
+        #[derive(Default)]
+        struct Fake {
+            icon: bool,
+            opened: u32,
+        }
+
+        impl Global for Fake {}
+
+        fn icon(cx: &App) -> bool {
+            cx.global::<Fake>().icon
+        }
+
+        fn open(cx: &mut App) {
+            cx.global_mut::<Fake>().opened += 1;
+        }
+
+        const WAIT: Duration = Duration::from_secs(10);
+
+        fn start(icon_at_once: bool, cx: &mut TestAppContext) {
+            cx.update(|cx| {
+                cx.set_global(Fake {
+                    icon: icon_at_once,
+                    opened: 0,
+                });
+                open_unless_icon(WAIT, icon, open, cx);
+            });
+        }
+
+        fn after(elapsed: Duration, cx: &mut TestAppContext) -> u32 {
+            cx.executor().advance_clock(elapsed);
+            cx.run_until_parked();
+            cx.update(|cx| cx.global::<Fake>().opened)
+        }
+
+        #[gpui::test]
+        fn no_icon_opens_the_window_once_the_wait_is_over(cx: &mut TestAppContext) {
+            start(false, cx);
+            assert_eq!(after(Duration::ZERO, cx), 0, "not at once");
+            assert_eq!(after(WAIT - Duration::from_millis(1), cx), 0, "not before");
+            assert_eq!(after(Duration::from_millis(1), cx), 1, "at the end");
+            assert_eq!(after(WAIT * 3, cx), 1, "once");
+        }
+
+        #[gpui::test]
+        fn an_icon_at_the_start_opens_nothing(cx: &mut TestAppContext) {
+            start(true, cx);
+            assert_eq!(after(WAIT * 2, cx), 0);
+        }
+
+        #[gpui::test]
+        fn an_icon_that_comes_late_opens_nothing(cx: &mut TestAppContext) {
+            start(false, cx);
+            assert_eq!(after(WAIT / 2, cx), 0);
+            cx.update(|cx| cx.global_mut::<Fake>().icon = true);
+            assert_eq!(after(WAIT, cx), 0, "the late watcher's icon counts");
+        }
+    }
 
     #[test]
     fn a_change_adds_only_what_is_offered_and_not_there_yet() {

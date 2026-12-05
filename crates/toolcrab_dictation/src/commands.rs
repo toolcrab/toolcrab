@@ -630,7 +630,9 @@ pub fn specs() -> Vec<CommandSpec> {
                         "type": "string",
                         "enum": ["review", "paste", "paste_and_send"],
                         "description": "What then happens to the text, instead of the setting \
-                                        dictation.after_stop; as set by default. Not with quiet.",
+                                        dictation.after_stop; as set by default. Not with quiet. \
+                                        Only the user stops with paste_and_send; an agent's \
+                                        stop that the setting would send only pastes.",
                     },
                 },
             }),
@@ -640,7 +642,8 @@ pub fn specs() -> Vec<CommandSpec> {
                  there.",
                 Effect::Changes,
             )
-        },
+        }
+        .user_only_with("ending", "paste_and_send"),
         plain(
             DISCARD,
             "Stop the dictation that records and delete it with its audio.",
@@ -694,12 +697,14 @@ pub fn specs() -> Vec<CommandSpec> {
             COPY,
             "Copy the text of a dictation to the clipboard.",
             Effect::Changes,
-        ),
+        )
+        .reads_content(),
         id_spec(
             PASTE,
             "Paste the text of a dictation into the app in front. It is copied first.",
             Effect::Changes,
-        ),
+        )
+        .reads_content(),
         CommandSpec {
             params: json!({
                 "type": "object",
@@ -710,10 +715,12 @@ pub fn specs() -> Vec<CommandSpec> {
             }),
             ..id_spec(
                 RETRY,
-                "Transcribe a failed dictation again from where it stopped.",
+                "Transcribe a failed dictation again from where it stopped. Once transcribed it \
+                 is copied and pasted as after a stop; for an agent never sent.",
                 Effect::Changes,
             )
-        },
+        }
+        .reads_content(),
         id_spec(
             DELETE,
             "Delete a dictation with its text and audio.",
@@ -1705,9 +1712,9 @@ mod tests {
             (STATUS, Effect::ReadOnly, false, false, false),
             (LIST, Effect::ReadOnly, false, false, false),
             (GET, Effect::ReadOnly, false, true, false),
-            (COPY, Effect::Changes, false, false, false),
-            (PASTE, Effect::Changes, false, false, false),
-            (RETRY, Effect::Changes, false, false, false),
+            (COPY, Effect::Changes, false, true, false),
+            (PASTE, Effect::Changes, false, true, false),
+            (RETRY, Effect::Changes, false, true, false),
             (DELETE, Effect::Destructive, false, false, false),
             (EDIT, Effect::Idempotent, false, false, false),
             (PLAY, Effect::Changes, false, false, false),
@@ -2036,6 +2043,7 @@ mod tests {
             continued: None,
             stopped_by: None,
             learned: Vec::new(),
+            pasted_at: None,
         };
         d.chunks.push(Chunk {
             start: 0,

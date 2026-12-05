@@ -34,6 +34,10 @@ assets = [
     # Rendered from bundle/linux by packaging/linux/common.sh.
     ["target/release/org.toolcrab.Toolcrab.desktop", "usr/share/applications/", "644"],
     ["../../bundle/linux/toolcrab-256.png", "usr/share/icons/hicolor/256x256/apps/org.toolcrab.Toolcrab.png", "644"],
+    # Written by packaging/licenses.sh, from packaging/linux/common.sh.
+    ["target/release/THIRD-PARTY-LICENSES.txt", "usr/share/doc/toolcrab/", "644"],
+    ["../../THIRD-PARTY-NOTICES.md", "usr/share/doc/toolcrab/", "644"],
+    ["../../THIRD-PARTY-THEMES.md", "usr/share/doc/toolcrab/", "644"],
 ]
 
 [dependencies]

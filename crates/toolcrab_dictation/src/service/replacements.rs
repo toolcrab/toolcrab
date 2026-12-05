@@ -66,6 +66,16 @@ pub fn entry(heard: &str, written: &str) -> Result<Replacement, EntryError> {
     }
 }
 
+/// Where [`add`] puts a pair of `heard`: the place of the entry with that `heard` (ignoring
+/// case), or the end.
+pub fn place(entries: &[Replacement], heard: &str) -> usize {
+    let key = fold(heard);
+    entries
+        .iter()
+        .position(|e| fold(&e.heard) == key)
+        .unwrap_or(entries.len())
+}
+
 /// Adds `heard → written` at the end, or gives the entry with that `heard` (ignoring case) the
 /// new pair in its place; the entry.
 pub fn add(
@@ -74,8 +84,8 @@ pub fn add(
     written: &str,
 ) -> Result<Replacement, EntryError> {
     let new = entry(heard, written)?;
-    let key = fold(&new.heard);
-    match entries.iter_mut().find(|e| fold(&e.heard) == key) {
+    let at = place(entries, &new.heard);
+    match entries.get_mut(at) {
         Some(old) => *old = new.clone(),
         None => entries.push(new.clone()),
     }
@@ -778,6 +788,14 @@ mod tests {
     #[test]
     fn adding_an_existing_heard_in_any_case_replaces_it_in_place() {
         let mut entries = list(&[("one", "1"), ("клод код", "Claude")]);
+        assert_eq!(place(&entries, "one"), 0, "first");
+        assert_eq!(
+            place(&entries, " КЛОД   Код"),
+            1,
+            "last, in any case and spacing"
+        );
+        assert_eq!(place(&entries, "two"), 2, "a new one: the end");
+        assert_eq!(place(&[], "two"), 0, "an empty list");
         let e = add(&mut entries, " КЛОД   Код", "Claude Code").unwrap();
         assert_eq!(e.heard, "КЛОД Код");
         assert_eq!(entries, list(&[("one", "1"), ("КЛОД Код", "Claude Code")]));

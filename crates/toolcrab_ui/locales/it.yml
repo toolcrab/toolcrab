@@ -652,7 +652,7 @@ settings:
     agents_description: Se gli agenti MCP possono arrestare processi si imposta nella pagina Agenti. La CLI può sempre arrestarli.
     open_agents: Apri impostazioni Agenti
   homebrew:
-    check_description: Esegue `brew outdated` in background (sola lettura, nessun `brew update`). L'elenco viene letto anche quando lo apri e con Aggiorna.
+    check_description: "Esegue `brew outdated` in background (sola lettura), dopo `brew update` se l’indice dei pacchetti è più vecchio. L’elenco viene letto anche quando lo apri e con Aggiorna."
     attention_description:
       macos: L'indicatore di attenzione in cima al pannello della barra dei menu li conta. Un controllo non riuscito appare lì in ogni caso.
       others: "L'indicatore di attenzione in cima al pannello della %{tray} li conta. Un controllo non riuscito appare lì in ogni caso."
@@ -727,7 +727,7 @@ settings:
         one: "%{count} segnalazione precedente"
         many: "%{count} segnalazioni precedenti"
         other: "%{count} segnalazioni precedenti"
-      privacy: "Non viene inviato nulla automaticamente. “Segnala su GitHub” apre una pagina nel browser che mostra il testo prima che tu lo invii."
+      privacy: "Non viene inviato nulla in automatico. Segnala su GitHub copia i dettagli negli appunti e apre un modulo vuoto nel browser: incollali lì e leggili prima di inviare."
       report: "Segnala su GitHub"
       show: "Mostra il file"
       dismiss: "Ignora"
@@ -741,7 +741,7 @@ settings:
       copied: "Copiato"
     report:
       title: "Segnala un problema"
-      description: "Apre una pagina di GitHub con i dati di questo sistema. La leggi prima di inviarla."
+      description: "Copia i dettagli di questo sistema e apre un modulo GitHub vuoto: incollali lì e leggili prima di inviare."
       open: "Apri GitHub"
     support:
       title: "Sostieni Toolcrab"
@@ -997,6 +997,8 @@ attention:
     resume: "Riprendi"
     dismiss: "Ignora"
     try_again: "Riprova"
+    start_fresh: "Ricomincia da zero"
+    copy_and_save: "Copia e salva"
   microphone:
     missing: "L’accesso al microfono è disattivato (dettatura)"
   launch_at_login:
@@ -1019,6 +1021,11 @@ attention:
       one: "%{count} copia sembra una password"
       many: "%{count} copie sembrano password"
       other: "%{count} copie sembrano password"
+    history_reset: "Impossibile leggere la cronologia degli appunti, che è stata azzerata; il vecchio file è conservato in %{file}"
+    history_damaged:
+      one: "Impossibile leggere %{count} voce degli appunti, che è stata esclusa; è conservata in %{file}"
+      many: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; sono conservate in %{file}"
+      other: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; sono conservate in %{file}"
     agent_delete:
       one: "Un agente ha eliminato %{count} voce degli appunti: puoi recuperarla"
       many: "Un agente ha eliminato %{count} voci degli appunti: puoi recuperarle"
@@ -1065,6 +1072,10 @@ attention:
   settings:
     config_broken: "Impossibile leggere config.toml, quindi sono in uso le impostazioni predefinite; il file è stato conservato come %{file}"
     config_migrated: "Le impostazioni sono state aggiornate per questa versione di Toolcrab; il config.toml precedente è stato conservato come %{file}"
+    not_saved: "Non è stato possibile scrivere le impostazioni in config.toml, quindi le modifiche valgono solo per questa sessione"
+    config_unreadable: "Non è stato possibile leggere config.toml, quindi sono in uso le impostazioni predefinite e le modifiche non vengono salvate; correggi il file e riavvia Toolcrab, oppure ricomincia da zero"
+    config_unfit: "Alcuni valori in config.toml non sono validi e non è stato possibile conservarne una copia, quindi le modifiche non vengono salvate; correggi il file e riavvia Toolcrab, oppure copialo e salva"
+    config_not_copied: "Non è stato possibile creare una copia di config.toml in %{file}, quindi non è stato salvato nulla; libera spazio o consenti la scrittura in quella cartella, poi riprova"
   agents:
     question: "Consentire a %{agent} di usare Toolcrab?"
     question_unnamed: "Consentire agli agenti senza nome di usare Toolcrab?"
@@ -1791,6 +1802,14 @@ timer:
       other: "%{tooltip}; altri %{count} timer attivi"
   notice:
     done: Timer terminato
+    done_many:
+      one: "%{count} timer finito"
+      many: "%{count} timer finiti"
+      other: "%{count} timer finiti"
+    more:
+      one: "%{labels} e altro %{count}"
+      many: "%{labels} e altri %{count}"
+      other: "%{labels} e altri %{count}"
   widget:
     none: Nessun timer
     none_tooltip: Apri la scheda Timer

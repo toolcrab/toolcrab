@@ -22,7 +22,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable, h_flex, v_flex};
-use toolcrab_ui::scroll::ChainScroll as _;
+use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{Lucide, Presentation, Section, icon_button, t, tokens};
 
 use crate::HomebrewHandle;
@@ -35,6 +35,8 @@ use logic::*;
 const TICK: Duration = Duration::from_secs(1);
 /// The log's height in the main window.
 const LOG_HEIGHT: f32 = 180.0;
+/// A log line's usual height: gpui's default line height (1.618 em) of the small text.
+const LOG_LINE_HEIGHT: f32 = tokens::TEXT_SMALL * 1.618;
 
 /// The Homebrew state as a GPUI entity, redrawn on every change.
 pub struct HomebrewModel {
@@ -69,9 +71,10 @@ impl HomebrewModel {
 
     /// The narrow section's height for the state now.
     pub fn wanted_height(&self) -> f32 {
-        let state = self.handle.shared().state();
-        let rows = visible(&state.packages, Filter::Outdated, "", false).len();
-        section_height(rows, state.operation.is_some())
+        self.handle.shared().read(|state| {
+            let rows = visible(&state.packages, Filter::Outdated, "", false).len();
+            section_height(rows, state.operation.is_some())
+        })
     }
 }
 
@@ -117,6 +120,14 @@ pub struct HomebrewSection {
     filter: Filter,
     /// "Show dependencies" is on (the wide list only).
     dependencies: bool,
+    /// The packages the list shows, made again when the state, the filter or the search change.
+    listed: Vec<Package>,
+    /// The dependencies the filter and the search keep (for "Show dependencies").
+    listed_dependencies: usize,
+    listed_stale: bool,
+    rows: Rows<String>,
+    /// The log's lines, kept at the end while it is.
+    log_rows: Rows<(Instant, LogRow)>,
     /// The action waiting for its confirmation.
     confirm: Option<Action>,
     /// Why the last start was refused.
@@ -137,10 +148,13 @@ impl HomebrewSection {
         let placeholder = t!("homebrew.filter.search_placeholder");
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let subscriptions = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            cx.observe(&model, |this, _, cx| {
+                this.listed_stale = true;
+                cx.notify();
+            }),
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    cx.notify();
+                    this.relist(cx);
                 }
             }),
         ];
@@ -151,6 +165,13 @@ impl HomebrewSection {
             placeholder,
             filter: Filter::default(),
             dependencies: false,
+            listed: Vec::new(),
+            listed_dependencies: 0,
+            listed_stale: true,
+            rows: Rows::new(px(
+                if wide { ROW_HEIGHT } else { NARROW_ROW_HEIGHT } + tokens::ROW_GAP
+            )),
+            log_rows: Rows::new(px(LOG_LINE_HEIGHT)),
             confirm: None,
             refusal: None,
             log_open: false,
@@ -160,8 +181,65 @@ impl HomebrewSection {
         }
     }
 
+    /// The log's rows: `operation`'s keys, and following the end again for a new operation.
+    fn sync_log(&mut self, operation: &Operation) {
+        if self.log_rows.keys().first().map(|(started, _)| *started) != Some(operation.started) {
+            self.log_rows.follow_tail();
+        }
+        self.log_rows.sync(log_keys(operation));
+    }
+
+    /// Log row `ix`: the line its key names, read from the state now.
+    fn render_log_row(&self, ix: usize, cx: &App) -> AnyElement {
+        let Some(&(started, row)) = self.log_rows.keys().get(ix) else {
+            return div().into_any_element();
+        };
+        let text = self.handle(cx).shared().read(|state| {
+            let operation = state.operation.as_ref().filter(|o| o.started == started)?;
+            match row {
+                LogRow::Dropped => Some(dropped_text(operation.log.dropped)),
+                LogRow::Line(n) => operation.log.numbered(n).map(str::to_string),
+                LogRow::Failure => operation.failure.as_ref().map(failure_text),
+            }
+        });
+        div().children(text).into_any_element()
+    }
+
     fn handle(&self, cx: &App) -> HomebrewHandle {
         self.model.read(cx).handle.clone()
+    }
+
+    /// After a new filter, search or dependencies switch: the list again, from its top.
+    fn relist(&mut self, cx: &mut Context<Self>) {
+        self.listed_stale = true;
+        self.rows.to_top();
+        cx.notify();
+    }
+
+    fn refresh_listed(&mut self, state: &State, cx: &App) {
+        self.listed_stale = false;
+        let search = self.search.read(cx).value();
+        let listed = if self.wide {
+            visible(&state.packages, self.filter, &search, self.dependencies)
+        } else {
+            visible(&state.packages, Filter::Outdated, "", false)
+        };
+        self.listed = listed.into_iter().cloned().collect();
+        self.listed_dependencies = dependency_count(&state.packages, self.filter, &search);
+        self.rows.sync(self.listed.iter().map(row_key).collect());
+    }
+
+    /// Listed row `ix`, with the gap under it but the last.
+    fn render_listed(&self, ix: usize, busy: bool, cx: &Context<Self>) -> AnyElement {
+        let Some(package) = self.listed.get(ix) else {
+            return div().into_any_element();
+        };
+        div()
+            .when(ix + 1 < self.listed.len(), |this| {
+                this.pb(px(tokens::ROW_GAP))
+            })
+            .child(self.render_row(package, busy, cx))
+            .into_any_element()
     }
 
     fn ask(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -286,7 +364,7 @@ impl HomebrewSection {
     }
 
     /// The confirmation, the refusal, or the operation's status, in one place.
-    fn render_card(&self, state: &State, cx: &Context<Self>) -> Option<AnyElement> {
+    fn render_card(&mut self, state: &State, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         let row = || {
             h_flex()
@@ -485,31 +563,24 @@ impl HomebrewSection {
         buttons
     }
 
-    fn render_log(&self, operation: &Operation, cx: &Context<Self>) -> AnyElement {
+    fn render_log(&mut self, operation: &Operation, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_log(operation);
         let theme = cx.theme();
-        let text = operation.transcript();
-        let dropped = (operation.log.dropped > 0).then(|| dropped_text(operation.log.dropped));
-        let lines: Vec<AnyElement> = dropped
-            .into_iter()
-            .chain(operation.log.lines().map(str::to_string))
-            .chain(operation.failure.as_ref().map(failure_text))
-            .map(|line| div().child(line).into_any_element())
-            .collect();
+        let empty = operation.log.is_empty() && operation.failure.is_none();
+        let copy_handle = self.handle(cx);
         v_flex()
             .flex_none()
             .gap_1()
             .child(
-                div()
-                    .id("homebrew-log-lines")
+                self.log_rows
+                    .list(cx.processor(|this, ix, _, cx| this.render_log_row(ix, cx)))
                     .h(px(LOG_HEIGHT))
                     .p_2()
-                    .overflow_y_chained()
                     .rounded(px(tokens::RADIUS_CONTROL))
                     .border_1()
                     .border_color(theme.border)
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(px(tokens::TEXT_SMALL))
-                    .children(lines),
+                    .text_size(px(tokens::TEXT_SMALL)),
             )
             .child(
                 h_flex()
@@ -522,9 +593,14 @@ impl HomebrewSection {
                             .ghost()
                             .xsmall()
                             .tab_stop(true)
-                            .disabled(operation.log.is_empty() && operation.failure.is_none())
+                            .disabled(empty)
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                                let text = copy_handle.shared().read(|state| {
+                                    state.operation.as_ref().map(Operation::transcript)
+                                });
+                                if let Some(text) = text {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                }
                             }),
                     )
                     .child(
@@ -533,7 +609,7 @@ impl HomebrewSection {
                             .ghost()
                             .xsmall()
                             .tab_stop(true)
-                            .disabled(operation.log.is_empty() && operation.failure.is_none())
+                            .disabled(empty)
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.handle(cx).shared().clear_log()),
                             ),
@@ -544,7 +620,7 @@ impl HomebrewSection {
 
     fn render_row(&self, package: &Package, busy: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let key = format!("{}-{}", package.kind.name(), package.full_name);
+        let key = row_key(package);
         let pinned = || {
             div()
                 .flex_none()
@@ -654,7 +730,7 @@ impl HomebrewSection {
             .into_any_element()
     }
 
-    fn render_filters(&self, state: &State, cx: &Context<Self>) -> AnyElement {
+    fn render_filters(&self, cx: &Context<Self>) -> AnyElement {
         let buttons = Filter::ALL.map(|filter| {
             Button::new(SharedString::from(format!("homebrew-filter-{filter:?}")))
                 .label(filter.label())
@@ -664,7 +740,7 @@ impl HomebrewSection {
                 .tab_stop(true)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.filter = filter;
-                    cx.notify();
+                    this.relist(cx);
                 }))
         });
         h_flex()
@@ -675,11 +751,7 @@ impl HomebrewSection {
             .child(div().flex_1().child(Input::new(&self.search).small()))
             .child(
                 Button::new("homebrew-dependencies")
-                    .label(dependencies_label(dependency_count(
-                        &state.packages,
-                        self.filter,
-                        &self.search.read(cx).value(),
-                    )))
+                    .label(dependencies_label(self.listed_dependencies))
                     .xsmall()
                     .ghost()
                     .selected(self.dependencies)
@@ -689,11 +761,16 @@ impl HomebrewSection {
                     )))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dependencies = !this.dependencies;
-                        cx.notify();
+                        this.relist(cx);
                     })),
             )
             .into_any_element()
     }
+}
+
+/// A package's row, by kind and full name: unique and kept across checks.
+fn row_key(package: &Package) -> String {
+    format!("{}-{}", package.kind.name(), package.full_name)
 }
 
 impl Render for HomebrewSection {
@@ -705,7 +782,14 @@ impl Render for HomebrewSection {
                 search.set_placeholder(placeholder, window, cx)
             });
         }
-        let state = self.handle(cx).shared().state();
+        let handle = self.handle(cx);
+        handle.shared().read(|state| self.render_state(state, cx))
+    }
+}
+
+impl HomebrewSection {
+    /// The section for `state`, read under the state's lock: nothing here may call `Shared`.
+    fn render_state(&mut self, state: &State, cx: &mut Context<Self>) -> AnyElement {
         self._tick = state
             .operation
             .as_ref()
@@ -736,16 +820,9 @@ impl Render for HomebrewSection {
                 })
         });
         let busy = state.busy();
-        let packages: Vec<&Package> = if self.wide {
-            visible(
-                &state.packages,
-                self.filter,
-                &self.search.read(cx).value(),
-                self.dependencies,
-            )
-        } else {
-            visible(&state.packages, Filter::Outdated, "", false)
-        };
+        if self.listed_stale {
+            self.refresh_listed(state, cx);
+        }
         let empty_text = if state.checked_at.is_none() {
             if state.check_error.is_some() {
                 String::new()
@@ -759,34 +836,29 @@ impl Render for HomebrewSection {
         } else {
             t!("homebrew.list.up_to_date")
         };
-        let empty = (packages.is_empty() && !empty_text.is_empty()).then(|| {
-            div()
-                .h(px(ROW_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(muted)
-                .child(empty_text)
-        });
-        let rows: Vec<AnyElement> = packages
-            .iter()
-            .map(|package| self.render_row(package, busy, cx))
-            .collect();
-        let list = div()
-            .id("homebrew-list")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::ROW_GAP))
-            .overflow_y_chained()
-            .children(rows)
-            .children(empty);
-        root.child(self.render_header(&state, cx))
+        let list = if self.listed.is_empty() {
+            let empty = (!empty_text.is_empty()).then(|| {
+                div()
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(tokens::TEXT_SMALL))
+                    .text_color(muted)
+                    .child(empty_text)
+            });
+            div().flex_1().min_h_0().children(empty).into_any_element()
+        } else {
+            self.rows
+                .list(cx.processor(move |this, ix, _, cx| this.render_listed(ix, busy, cx)))
+                .flex_1()
+                .min_h_0()
+                .into_any_element()
+        };
+        root.child(self.render_header(state, cx))
             .children(error)
-            .children(self.render_card(&state, cx))
-            .children(self.wide.then(|| self.render_filters(&state, cx)))
+            .children(self.render_card(state, cx))
+            .children(self.wide.then(|| self.render_filters(cx)))
             .child(list)
             .into_any_element()
     }

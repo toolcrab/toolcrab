@@ -33,16 +33,23 @@ fn copied(content: PasteboardContent) -> PasteboardRead {
 /// A rig whose front app is the terminal, pasting allowed, `mine` on the clipboard, started
 /// with `settings`.
 fn started(name: &str, settings: DictationSettings, mine: PasteboardContent) -> (Rig, Handle) {
-    started_over(name, settings, copied(mine))
+    started_over(name, settings, Some(copied(mine)))
 }
 
-/// `started`, the clipboard reading `read`.
-fn started_over(name: &str, settings: DictationSettings, read: PasteboardRead) -> (Rig, Handle) {
+/// `started`, the clipboard reading `read`; `None`: it holds nothing at all.
+fn started_over(
+    name: &str,
+    settings: DictationSettings,
+    read: Option<PasteboardRead>,
+) -> (Rig, Handle) {
     let rig = rig(name);
     rig.install();
     *lock(&rig.outlet.frontmost) = Some(term());
     *lock(&rig.outlet.can_paste) = true;
-    rig.outlet.board.copy_elsewhere(read);
+    match read {
+        Some(read) => rig.outlet.board.copy_elsewhere(read),
+        None => rig.outlet.board.clear_elsewhere(),
+    }
     let handle = rig.start_with(settings.clone());
     (rig, Handle { handle, settings })
 }
@@ -280,7 +287,7 @@ fn a_paste_from_review_puts_back_or_clears_after_its_paste_or_enter() {
     for send in [false, true] {
         for mine in [Some(text("Mine.")), None] {
             let name = format!("put-back-review-{send}-{}", mine.is_some());
-            let read = mine.clone().map_or(PasteboardRead::Empty, copied);
+            let read = mine.clone().map(copied);
             let (rig, h) = started_over(&name, with(AfterStop::Review), read);
             let id = rig.dictate(&h.handle, &one(1));
             wait_state(&h.handle, &id, State::Done);
@@ -512,11 +519,11 @@ fn a_paste_from_review_that_fails_puts_nothing_back() {
 }
 
 #[test]
-fn a_paste_over_an_empty_or_unreadable_clipboard_clears_it_at_the_delay() {
+fn a_paste_over_an_empty_concealed_or_transient_clipboard_clears_it_at_the_delay() {
     let reads = [
-        ("empty", PasteboardRead::Empty),
-        ("concealed", PasteboardRead::Concealed),
-        ("transient", PasteboardRead::Transient),
+        ("empty", None),
+        ("concealed", Some(PasteboardRead::Concealed)),
+        ("transient", Some(PasteboardRead::Transient)),
     ];
     for (case, read) in reads {
         let (rig, h) = started_over(
@@ -550,9 +557,41 @@ fn a_paste_over_an_empty_or_unreadable_clipboard_clears_it_at_the_delay() {
 }
 
 #[test]
+fn a_paste_over_content_that_could_not_be_read_leaves_the_copy_instead_of_emptying() {
+    let (rig, h) = started_over(
+        "put-back-unreadable",
+        with(AfterStop::Paste),
+        Some(PasteboardRead::Empty),
+    );
+    delivered(&rig, &h, 1);
+    h.tick(&rig, PASTE_DELAY_MS);
+    let count = rig.outlet.board.change_count();
+    h.tick(&rig, RESTORE_DELAY_MS - 1);
+    assert!(
+        !rig.outlet.calls().contains(&Out::LeftAsIs),
+        "not before the delay"
+    );
+    h.tick(&rig, 1);
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1.".into()), Out::Paste, Out::LeftAsIs]
+    );
+    assert_eq!(
+        rig.outlet.board.held(),
+        Some((text("w1."), true)),
+        "never emptied"
+    );
+    assert_eq!(rig.outlet.board.change_count(), count, "nothing written");
+    h.tick(&rig, RESTORE_DELAY_MS * 2);
+    assert_eq!(rig.outlet.calls().len(), 3, "once");
+    h.handle.shutdown();
+    assert_eq!(rig.outlet.calls().len(), 3, "the shutdown adds nothing");
+}
+
+#[test]
 fn a_copy_by_the_user_during_the_delay_is_left_alone() {
     for mine in [Some(text("Mine.")), None] {
-        let read = mine.clone().map_or(PasteboardRead::Empty, copied);
+        let read = mine.clone().map(copied);
         let name = format!("put-back-user-{}", mine.is_some());
         let (rig, h) = started_over(&name, with(AfterStop::Paste), read);
         delivered(&rig, &h, 1);
@@ -579,11 +618,7 @@ fn a_copy_by_the_user_during_the_delay_is_left_alone() {
 
 #[test]
 fn a_paste_from_the_list_leaves_nothing_on_the_clipboard() {
-    let (rig, h) = started_over(
-        "put-back-list",
-        with(AfterStop::Paste),
-        PasteboardRead::Empty,
-    );
+    let (rig, h) = started_over("put-back-list", with(AfterStop::Paste), None);
     let id = delivered(&rig, &h, 1);
     h.tick(&rig, PASTE_DELAY_MS);
     h.tick(&rig, RESTORE_DELAY_MS);
@@ -628,7 +663,7 @@ fn a_shutdown_puts_back_a_pasted_copy_at_once_and_leaves_one_not_pasted_plain() 
     ];
     for (case, since_paste, user) in cases {
         for mine in [Some(text("Mine.")), None] {
-            let read = mine.clone().map_or(PasteboardRead::Empty, copied);
+            let read = mine.clone().map(copied);
             let slug = case.replace(' ', "-");
             let name = format!("put-back-shutdown-{slug}-{}", mine.is_some());
             let (rig, h) = started_over(&name, with(AfterStop::Paste), read);
@@ -786,6 +821,56 @@ fn a_paste_dropped_or_unanswered_is_not_a_prompt_sends_no_enter_and_stays_copied
             "{case}: the text stays copied, no longer concealed"
         );
         assert_eq!(rig.glances.notices(), [PASTE_FAILED], "{case}: once");
+        h.handle.shutdown();
+    }
+}
+
+#[test]
+fn a_wall_clock_jump_while_keys_are_awaited_never_fails_a_paste_that_may_still_go_out() {
+    // (case, the jump of the wall clock alone, whether the keys are answered after it)
+    for (case, jump, answered) in [
+        ("suspend, then pasted", KEYS_ANSWER_MS * 100, true),
+        (
+            "step just past the limit, then pasted",
+            KEYS_ANSWER_MS,
+            true,
+        ),
+        ("suspend, never answered", KEYS_ANSWER_MS * 100, false),
+    ] {
+        let name = format!("answer-jump-{}", case.replace([' ', ','], "-"));
+        let (rig, h) = started(&name, with(AfterStop::Paste), text("Mine."));
+        *lock(&rig.outlet.answer_later) = true;
+        let id = delivered(&rig, &h, 1);
+        h.tick(&rig, PASTE_DELAY_MS);
+        wait_for("the paste", || {
+            rig.outlet.calls().last() == Some(&Out::Paste)
+        });
+        h.tick(&rig, 1);
+        rig.clock.jump(jump);
+        h.tick(&rig, 0);
+        assert!(
+            rig.glances.notices().is_empty(),
+            "{case}: not failed while the system may still send the keys"
+        );
+        if answered {
+            answer(&rig, &h, Out::Paste, Ok(()));
+            assert!(prompt(&h, &id), "{case}: pasted");
+            h.tick(&rig, RESTORE_DELAY_MS);
+            assert_eq!(put_backs(&rig), 1, "{case}");
+            assert!(
+                rig.glances.notices().is_empty(),
+                "{case}: a paste says nothing"
+            );
+        } else {
+            h.tick(&rig, KEYS_ANSWER_MS - 2);
+            assert!(
+                rig.glances.notices().is_empty(),
+                "{case}: 1 ms before the limit"
+            );
+            h.tick(&rig, 1);
+            wait_for("the failure", || rig.glances.notices() == [PASTE_FAILED]);
+            assert!(!prompt(&h, &id), "{case}");
+        }
         h.handle.shutdown();
     }
 }

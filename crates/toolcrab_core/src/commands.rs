@@ -67,8 +67,8 @@ pub struct Rules {
     /// The capability the command needs beyond its feature's; where the session lacks it, the
     /// command is not offered.
     pub needs: Option<toolcrab_platform::Capability>,
-    /// Its answer carries what the user copied (the clipboard history's entries), so an agent
-    /// needs its own clipboard-reads permission.
+    /// Its answer carries what the user copied or dictated (the clipboard history's entries), or
+    /// it puts that on the clipboard, so an agent needs its own clipboard-reads permission.
     pub reads_content: bool,
     /// A call that gives this property reads like `reads_content` (a search whose answer
     /// quotes what the user wrote); `CommandSpec::reads_content_in`.
@@ -76,6 +76,9 @@ pub struct Rules {
     /// Only the user runs it (the CLI): it is left out of agents' tool lists, and the app
     /// refuses an agent's call (`agents.permit` by the guard of the table setting it edits).
     pub user_only: bool,
+    /// A call that gives this property this value is run only by the user, as `user_only`; the
+    /// command stays offered to agents.
+    pub user_only_with: Option<(&'static str, &'static str)>,
 }
 
 /// What an agent log row shows of a call's arguments, cut short.
@@ -260,6 +263,23 @@ impl CommandSpec {
         self
     }
 
+    /// The same spec, run only by the user when a call gives `property` the string `value`
+    /// (`Rules::user_only_with`).
+    pub fn user_only_with(mut self, property: &'static str, value: &'static str) -> Self {
+        self.rules.user_only_with = Some((property, value));
+        self
+    }
+
+    /// Whether only the user may make a call with `args`: always for `Rules::user_only`, else
+    /// when it gives the `Rules::user_only_with` value.
+    pub fn user_only_in(&self, args: &Value) -> bool {
+        self.rules.user_only
+            || self
+                .rules
+                .user_only_with
+                .is_some_and(|(property, value)| args[property].as_str() == Some(value))
+    }
+
     /// The same spec, offered only where the session offers `capability` (`Rules::needs`).
     pub fn needs(mut self, capability: Option<toolcrab_platform::Capability>) -> Self {
         self.rules.needs = capability;
@@ -328,6 +348,28 @@ impl Command {
             args,
         }
     }
+}
+
+thread_local! {
+    static ACTING_AGENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `run` as a call of agent `agent` (its record key): meanwhile [`acting_agent`] names it
+/// on this thread, so a feature's command can treat an agent's call apart from the user's.
+pub fn as_agent<R>(agent: &str, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTING_AGENT.set(self.0.take());
+        }
+    }
+    let _restore = Restore(ACTING_AGENT.replace(Some(agent.to_string())));
+    run()
+}
+
+/// The agent whose call runs on this thread ([`as_agent`]); `None` for the user's.
+pub fn acting_agent() -> Option<String> {
+    ACTING_AGENT.with_borrow(Clone::clone)
 }
 
 /// Who sent a request over the socket: the user's CLI or an agent through `toolcrab mcp`.
@@ -523,6 +565,33 @@ fn check_value(key: &str, schema: &Value, value: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_named_value_makes_a_call_the_users_and_the_command_stays_offered() {
+        let spec = spec().user_only_with("kind", "image");
+        assert!(spec.user_only_in(&json!({ "kind": "image" })));
+        for args in [
+            json!({ "kind": "text" }),
+            json!({}),
+            json!({ "kind": null }),
+            json!({ "kind": "IMAGE" }),
+            json!({ "kind": ["image"] }),
+            json!({ "entry": "image" }),
+        ] {
+            assert!(!spec.user_only_in(&args), "{args}");
+        }
+        assert!(spec.offered_to_agents(&Settings::default()));
+        let whole = spec.user_only();
+        assert!(
+            whole.user_only_in(&json!({ "kind": "text" })),
+            "user_only wins"
+        );
+        assert!(!whole.offered_to_agents(&Settings::default()));
+        assert!(
+            !self::spec().user_only_in(&json!({ "kind": "image" })),
+            "no rule"
+        );
+    }
 
     #[test]
     fn an_agent_label_keeps_only_safe_characters_and_32_of_them() {

@@ -593,7 +593,7 @@ Usage:
                                             (--full: one tool per command; --agent: the
                                             agent it serves, e.g. claude_code, codex)
   toolcrab doctor [--json]                  what this system supports, for bug reports
-  toolcrab report [--print]                 open a prefilled issue page for the last error
+  toolcrab report [--print]                 print the last error's details, open an issue form
                                             (--print: show the report and the link)
   toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature

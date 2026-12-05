@@ -174,6 +174,12 @@ pub trait Clock: Send + Sync {
     /// Milliseconds that only move forward, to measure how long work takes; the real clock's
     /// do not follow changes of the wall clock.
     fn steady_ms(&self) -> u64;
+    /// Milliseconds that only move forward, on the clock the system's paste keys measure their
+    /// limit by (`KEYS_LIMIT`, an `Instant`): a deadline on it holds across a suspend or a step
+    /// of the wall clock. `steady_ms`, unless a test clock moves them apart.
+    fn monotonic_ms(&self) -> u64 {
+        self.steady_ms()
+    }
     /// Calls `wake` each time the time moves other than by passing (a test clock), so waiting
     /// threads look at it again. The real clock never calls it.
     fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
@@ -849,14 +855,16 @@ type Reply<T> = Sender<Result<T, Error>>;
 enum Call {
     Start(Reply<String>),
     Toggle(Reply<Toggled>),
-    Stop(Ending, Reply<String>),
+    /// The ending, whether an agent calls.
+    Stop(Ending, bool, Reply<String>),
     StopQuietly(Reply<String>),
     Pause(Reply<()>),
     Resume(Reply<()>),
     NoteClose(Reply<()>),
     Discard(Reply<()>),
-    Retry(String, Reply<()>),
-    RetryFailed(Reply<usize>),
+    /// The id, whether an agent calls.
+    Retry(String, bool, Reply<()>),
+    RetryFailed(bool, Reply<usize>),
     Delete(String, Reply<()>),
     Copy(String, Reply<()>),
     Paste(String, Reply<()>),
@@ -1100,6 +1108,7 @@ impl DictationHandle {
             speaker_problem: None,
             pending: None,
             answer: None,
+            answer_asked: 0,
             kept: None,
             put_back_at: None,
             review: None,
@@ -1181,13 +1190,13 @@ impl DictationHandle {
 
     /// Stops the recording; its id. It is decoded once the model is there.
     pub fn stop(&self) -> Result<String, Error> {
-        self.stop_to(Ending::AsSet)
+        self.stop_to(Ending::AsSet, false)
     }
 
     /// Stops the recording to end as `ending` says, as an own command's `Effect::Stop` with
-    /// that ending does; its id.
-    pub fn stop_to(&self, ending: Ending) -> Result<String, Error> {
-        self.call(|reply| Call::Stop(ending, reply))
+    /// that ending does; its id. For an `agent`'s call it ends as `StopWith::for_agent` says.
+    pub fn stop_to(&self, ending: Ending, agent: bool) -> Result<String, Error> {
+        self.call(|reply| Call::Stop(ending, agent, reply))
     }
 
     /// Stops the recording to keep it without handing it on: it is decoded and stays in the
@@ -1222,15 +1231,16 @@ impl DictationHandle {
         self.call(Call::Discard)
     }
 
-    /// Queues a failed dictation again from where it stopped.
-    pub fn retry(&self, id: &str) -> Result<(), Error> {
-        self.call(|reply| Call::Retry(id.into(), reply))
+    /// Queues a failed dictation again from where it stopped. For an `agent`'s call its
+    /// delivery is pinned as `StopWith::for_agent` says: never with Enter.
+    pub fn retry(&self, id: &str, agent: bool) -> Result<(), Error> {
+        self.call(|reply| Call::Retry(id.into(), agent, reply))
     }
 
-    /// Queues again every dictation whose decode failed in this run (`Snapshot::troubles`);
-    /// how many.
-    pub fn retry_failed(&self) -> Result<usize, Error> {
-        self.call(Call::RetryFailed)
+    /// Queues again every dictation whose decode failed in this run (`Snapshot::troubles`), as
+    /// `retry` does; how many.
+    pub fn retry_failed(&self, agent: bool) -> Result<usize, Error> {
+        self.call(|reply| Call::RetryFailed(agent, reply))
     }
 
     /// Deletes a dictation with its folder; one that records is discarded, one being decoded is
@@ -1781,6 +1791,8 @@ struct Controller {
     pending: Option<Pending>,
     /// Where the answer to the keys of `Phase::Answer` comes, from the thread that sent them.
     answer: Option<Receiver<anyhow::Result<()>>>,
+    /// `Clock::monotonic_ms` when those keys were asked for.
+    answer_asked: u64,
     /// The copy of the paste under way or just done, with what the pasteboard held before.
     kept: Option<Kept>,
     /// When `kept` goes back on the pasteboard (or it is cleared), once pasted.
@@ -2096,11 +2108,14 @@ impl Controller {
                 };
                 answer(reply, result)
             }
-            Call::Stop(ending, reply) => {
-                let with = StopWith {
+            Call::Stop(ending, agent, reply) => {
+                let mut with = StopWith {
                     action: None,
                     ending,
                 };
+                if agent {
+                    with = with.for_agent(self.settings.after_stop());
+                }
                 answer(reply, self.stop(with))
             }
             Call::StopQuietly(reply) => answer(reply, self.stop_quietly()),
@@ -2111,14 +2126,14 @@ impl Controller {
                 answer(reply, Ok(()))
             }
             Call::Discard(reply) => answer(reply, self.discard()),
-            Call::Retry(id, reply) => {
-                let result = self.change(&id, Dictation::retry);
+            Call::Retry(id, agent, reply) => {
+                let result = self.retry(&id, agent);
                 if result.is_ok() {
                     self.rewait();
                 }
                 answer(reply, result)
             }
-            Call::RetryFailed(reply) => {
+            Call::RetryFailed(agent, reply) => {
                 let failed: Vec<String> = self
                     .troubles
                     .iter()
@@ -2127,7 +2142,7 @@ impl Controller {
                     .collect();
                 let retried = failed
                     .iter()
-                    .filter(|id| self.change(id, Dictation::retry).is_ok())
+                    .filter(|id| self.retry(id, agent).is_ok())
                     .count();
                 if retried > 0 {
                     self.rewait();
@@ -2142,7 +2157,8 @@ impl Controller {
                         at: self.clock.now_ms() + PASTE_DELAY_MS,
                         phase: Phase::Paste,
                         target: None,
-                        dictation: None,
+                        dictation: Some(id.clone()),
+                        tag: false,
                         send: false,
                         review: false,
                     });
@@ -2611,9 +2627,8 @@ impl Controller {
         self.change(&id, |d| {
             continued = d.continued.is_some();
             d.stop(duration_ms, waiting)?;
-            if !continued && with != StopWith::default() {
-                d.stopped_by = Some(with);
-            }
+            // A continuation is delivered as its own stop says, not as the first one did.
+            d.stopped_by = (with != StopWith::default()).then_some(with);
             // The job running for it appends its chunks, which only Transcribing takes.
             if live && waiting.is_none() {
                 d.take(model)?;
@@ -2632,12 +2647,29 @@ impl Controller {
                 self.drop_if_empty.push(id.clone());
             }
             self.note_stopped(&id, continued || waiting.is_some());
-        } else if !continued && review::ending(after, in_toolcrab) == AfterStop::Review {
+        } else if !continued
+            && review::ending(after, in_toolcrab).with_panel(self.outlet.panel_offered())
+                == AfterStop::Review
+        {
             // A continuation stays in its review whatever the setting says now.
             self.open_review(&id, ReviewState::Open, false);
         }
         self.dispatch();
         Ok(id)
+    }
+
+    /// Queues failed dictation `id` again; for an `agent` with its delivery pinned
+    /// (`StopWith::for_agent`).
+    fn retry(&mut self, id: &str, agent: bool) -> Result<(), Error> {
+        let set = self.settings.after_stop();
+        self.change(id, |d| {
+            d.retry()?;
+            if agent {
+                let with = d.stopped_by.take().unwrap_or_default().for_agent(set);
+                d.stopped_by = Some(with);
+            }
+            Ok(())
+        })
     }
 
     /// Drops the recording: a new dictation goes whole, a continuation only its new part.
@@ -3671,6 +3703,7 @@ impl Controller {
         if self.model != ModelState::Ready {
             return;
         }
+        let drafts_wanted = self.drafts_wanted();
         let Some(recording) = self.recording.as_mut().filter(|r| !r.live_off) else {
             return;
         };
@@ -3684,7 +3717,7 @@ impl Controller {
             return;
         }
         let cut = recording.cut_at.take();
-        let draft = cut.is_none() && self.settings.live_draft && recording.drafts.due(flushed);
+        let draft = cut.is_none() && drafts_wanted && recording.drafts.due(flushed);
         let finals = finals || cut.is_some();
         if !finals && !draft {
             return;
@@ -3706,8 +3739,13 @@ impl Controller {
         }
     }
 
+    /// `[dictation] live_draft`, where the panel that shows a draft can show.
+    fn drafts_wanted(&self) -> bool {
+        self.settings.live_draft && self.outlet.panel_offered()
+    }
+
     fn new_drafts(&self) -> Drafts {
-        if self.settings.live_draft && !self.slow_drafts.contains(&self.settings.model().id) {
+        if self.drafts_wanted() && !self.slow_drafts.contains(&self.settings.model().id) {
             Drafts::default()
         } else {
             Drafts::off()
@@ -3718,6 +3756,7 @@ impl Controller {
     /// chunks, which neither paces nor counts (`Drafts::took`).
     fn drafted(&mut self, id: &str, to: u32, draft: Option<Draft>, took_ms: u64) {
         let model = self.settings.model().id;
+        let drafts_wanted = self.drafts_wanted();
         let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) else {
             return;
         };
@@ -3727,7 +3766,7 @@ impl Controller {
                 self.slow_drafts.push(model);
             }
         }
-        if recording.drafts.is_off() || !self.settings.live_draft {
+        if recording.drafts.is_off() || !drafts_wanted {
             recording.preview.clear();
             return;
         }
@@ -3830,8 +3869,10 @@ impl Controller {
                         }
                         match done {
                             // The user is reviewing it already: nothing is delivered.
-                            Ok(()) if continued => self.continued_done(&id),
-                            Ok(()) => self.deliver(&id),
+                            Ok(()) if continued && self.outlet.panel_offered() => {
+                                self.continued_done(&id);
+                            }
+                            Ok(()) => self.deliver(&id, !continued),
                             Err(error) => log::error!("dictation {id}: {error}"),
                         }
                     } else {
@@ -3981,8 +4022,9 @@ impl Controller {
         }
     }
 
-    /// Hands the text of a dictation that just became Done to the outlet, or says why not.
-    fn deliver(&mut self, id: &str) {
+    /// Hands the text of a dictation that just became Done to the outlet, or says why not;
+    /// after its automatic actions when `actions` (a continuation had them already).
+    fn deliver(&mut self, id: &str, actions: bool) {
         if let Some(i) = self.closed_early.iter().position(|c| c == id) {
             self.closed_early.swap_remove(i);
             if let Some(i) = self.drop_if_empty.iter().position(|c| c == id) {
@@ -4025,7 +4067,7 @@ impl Controller {
             (false, false) => Then::Paste,
             (false, true) => Then::Send,
         };
-        if !self.auto_actions(id, then, with.action.as_deref()) && !in_review {
+        if !(actions && self.auto_actions(id, then, with.action.as_deref())) && !in_review {
             self.hand_over(id, send);
         }
     }
@@ -4060,6 +4102,7 @@ impl Controller {
                     phase: Phase::Paste,
                     target,
                     dictation: Some(id.into()),
+                    tag: true,
                     send,
                     review: false,
                 });
@@ -4101,19 +4144,28 @@ impl Controller {
         }
     }
 
-    /// Puts `tags::PROMPT` on dictation `id`, when it is still there.
-    fn tag_prompt(&mut self, id: &str) {
+    /// Stamps the paste of dictation `id`, when it is still there (`Dictation::pasted_at`), and
+    /// puts `tags::PROMPT` on it when `tag`; without `tag` only a Prompt is stamped.
+    fn tag_prompt(&mut self, id: &str, tag: bool) {
         let Some(i) = self.index(id) else {
             return;
         };
-        if self.list[i].labels.iter().any(|l| l == tags::PROMPT) {
+        let mut d = self.list[i].clone();
+        let tagged = d.labels.iter().any(|l| l == tags::PROMPT);
+        if !tag && !tagged {
             return;
         }
-        let mut labels = self.list[i].labels.clone();
-        labels.push(tags::PROMPT.into());
-        if let Err(error) = self.set_labels(i, labels) {
-            log::error!("dictation {id}: {error}");
+        d.pasted_at = Some(self.clock.now_ms());
+        if !tagged {
+            d.labels.push(tags::PROMPT.into());
+            tags::prune(&self.tags, &mut d);
         }
+        if let Err(error) = self.store.save(&d) {
+            log::error!("dictation {id}: {error:#}");
+            return;
+        }
+        self.list[i] = d;
+        self.dirty = true;
     }
 
     /// Removes the Done prompts older than `prompt_days`, then the audio of the Done
@@ -4172,7 +4224,7 @@ impl Controller {
         let hints = self.settings.language_hint;
         self.language_hint
             .take_if(|lang| !hints || chosen.contains(lang));
-        if !self.settings.live_draft
+        if !self.drafts_wanted()
             && let Some(recording) = &mut self.recording
         {
             recording.drafts = Drafts::off();

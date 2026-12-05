@@ -449,7 +449,7 @@ audio feature (which lowers other apps while one is held), so neither crate depe
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
-held deletes), then the app's (missing Accessibility, a broken `config.toml`, one question per
+held deletes; a clipboard history that did not load whole), then the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
 whose notice the user has not seen, never a failed timed check; an error report whose newest the
 About page has not shown in this run). `attention.list` stays English. Severity is shown by icon and count as
@@ -458,9 +458,10 @@ well as colour.
 **Error reports** (`crash.rs`; `crash/view.rs`: About group and attention item as pure functions
 of the reports). The panic hook is the first line of `main` and writes `<state>/crashes/`. Every
 text goes through `scrub` (home as `~`, the user name as `<user>`, quoted data cut, 300
-characters). The app sends nothing: the About page and `toolcrab report` open a prefilled GitHub
-issue page the user reads and submits; its last field ends with the log's last lines, cut first
-so the link stays within `URL_MAX`.
+characters). The app sends nothing: the About page, `report.open` and `toolcrab report` open an
+empty GitHub issue form (no data in the link) and copy the details with the log's last lines to
+the clipboard (`toolcrab report` prints them), which the user pastes, reads and submits
+(`Filing`). The copy goes through the clipboard like any copy and shows in the history.
 
 **Log** (`app_log.rs`). The `log` crate's sink, installed in `main`: with the file for the app
 and `toolcrab mcp`, stderr only for other CLI commands. Each record goes to stderr as
@@ -489,7 +490,8 @@ OS.
 `toolcrab_speech` (`src/whisper.rs`: a whisper.cpp callback), and the binding crates
 `whisper-rs` and `llama-cpp-2`. Only the platform crate depends on `objc2`. Other OS
 interaction outside it: `brew` children in `toolcrab_homebrew` (no shell, stdin closed,
-`HOMEBREW_NO_AUTO_UPDATE=1`, `HOMEBREW_NO_ANALYTICS=1`, package names checked), and the agent
+`HOMEBREW_NO_AUTO_UPDATE=1`, `HOMEBREW_NO_ANALYTICS=1`, package names checked; a check runs
+`brew update` itself, only when the index is older than the check interval), and the agent
 registration in the binary (below). OS paths, tool names and settings URLs also live in the
 platform crate (`keep_awake`, `open_terminal`, `open_system_settings`, `os_words`).
 `spawn_detached` (`src/launch.rs`) starts a program that outlives Toolcrab (stdio null; its own
@@ -511,7 +513,9 @@ because the same OS offers different functions per desktop. Contracts:
   made-up value.
 - Without the source app, clipboard app rules fail closed: the strictest rule applies to every
   copy.
-- Without a tray the app runs with its main window and hotkeys. Without `global_pointer` (X11)
+- Without a tray the app runs with its main window and hotkeys; a login start (`--background`)
+  opens that window when no icon came 10 s after the start (a late watcher's icon counts).
+  Without `global_pointer` (X11)
   the island closes when the pointer leaves it.
 - Feature tests run on any OS (`cfg!(test) || capability`).
 
@@ -747,13 +751,23 @@ Invariants:
   empty; a broken file or another version is moved to `<name>.broken` (`.broken.1`, …, never
   replaced) and the feature starts empty. `VersionedFile` has no migration yet: a store's
   version is not bumped without a migration path, and the fixture tests fail when it is.
+  The clipboard history reads its entries one by one: a bad entry is left out after the file
+  is copied to `history.json.broken` (if no copy can be made, nothing is saved), and an
+  attention item names the kept file, as it does when the whole history was reset.
 - **Broken config.** A file that is not TOML or cannot be read is copied to `config.toml.broken`
-  (numbered, never replaced) and the defaults are used; if no copy can be made, nothing is
-  saved. A valid file is never dropped as a whole: a section read through `host::section` /
+  (numbered, never replaced) and the defaults are used, and nothing is saved over it until the
+  user picks Start fresh on its attention item (or fixes the file and restarts); Start fresh
+  first copies a file that could not be copied at start, and without that copy still saves
+  nothing: the item then says no copy could be made, and in which folder, and stays. A file
+  whose values do not all fit and that cannot be copied is held the same way (Copy and save).
+  A valid file is never dropped as a whole: a section read through `host::section` /
   `read_section` falls back key by key (`[processes] agent_stop` reads its section whole, so a
   bad value means off; `[dictation] send_preview` reads a non-bool as on), and a dropped
   top-level value keeps a `.broken` copy of the file. A broken section is logged once, not at
   every draw.
+- **Failed config write.** A change whose write fails still applies, for this session only: the
+  `settings.set` note says so instead of "Saved", and an attention item with Try again stays
+  until a write succeeds.
 - **Config migrations.** `config_version` is the number of steps applied to the file; a
   missing key is 0. The steps live in `config_migrations::STEPS` and run at start, before the
   settings are read. The old file is copied to `config.toml.v<n>` (numbered, never replaced)

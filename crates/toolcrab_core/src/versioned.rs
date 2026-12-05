@@ -3,13 +3,23 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::files::{move_aside, write_atomically};
+
+/// Where `VersionedFile::load` moved a broken file: `error.downcast_ref::<MovedAside>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedAside(pub PathBuf);
+
+impl std::fmt::Display for MovedAside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "moved to {}", self.0.display())
+    }
+}
 
 /// One kind of versioned file: the version this app writes and the texts of its errors.
 #[derive(Debug, Clone, Copy)]
@@ -28,7 +38,8 @@ impl VersionedFile {
     /// Reads `path` as `F` and turns it into `T` with `convert`. A missing file is `Ok(None)`.
     /// A broken file (unreadable, not JSON, another version, `F` or `convert` fails) is moved
     /// aside with `move_aside` and the error names the file and where it went, or why it could
-    /// not be moved (then the file stays); the caller starts empty.
+    /// not be moved (then the file stays); the caller starts empty. Where it went is also the
+    /// error's `MovedAside` context.
     pub fn load<F: DeserializeOwned, T>(
         &self,
         path: &Path,
@@ -44,7 +55,7 @@ impl VersionedFile {
             Err(error) => error.context(format!("broken {}", path.display())),
         };
         match move_aside(path) {
-            Ok(broken) => Err(error.context(format!("moved to {}", broken.display()))),
+            Ok(broken) => Err(error.context(MovedAside(broken))),
             Err(rename_error) => {
                 Err(error.context(format!("cannot move it aside: {rename_error}")))
             }
@@ -197,11 +208,14 @@ mod tests {
         let tmp = test_dir("versioned-numbered");
         fs::write(tmp.join("notes.json.broken"), b"first").unwrap();
         fs::write(tmp.join("notes.json"), b"second").unwrap();
-        let error = format!("{:#}", notes(&tmp).unwrap_err());
-        assert!(error.starts_with(&format!(
-            "moved to {}",
-            tmp.join("notes.json.broken.1").display()
-        )));
+        let error = notes(&tmp).unwrap_err();
+        let moved = tmp.join("notes.json.broken.1");
+        assert_eq!(
+            error.downcast_ref::<MovedAside>(),
+            Some(&MovedAside(moved.clone()))
+        );
+        let error = format!("{error:#}");
+        assert!(error.starts_with(&format!("moved to {}", moved.display())));
         assert_eq!(fs::read(tmp.join("notes.json.broken")).unwrap(), b"first");
         assert_eq!(
             fs::read(tmp.join("notes.json.broken.1")).unwrap(),
@@ -225,7 +239,10 @@ mod tests {
         let path = tmp.join("notes.json");
         fs::write(&path, b"x").unwrap();
         crate::testing::set_mode(&tmp, 0o500);
-        let loaded = notes(&tmp).map_err(|error| format!("{error:#}"));
+        let loaded = notes(&tmp).map_err(|error| {
+            assert!(error.downcast_ref::<MovedAside>().is_none());
+            format!("{error:#}")
+        });
         crate::testing::set_mode(&tmp, 0o700);
         let start = format!(
             "cannot move it aside: Permission denied (os error 13): broken {}: not a notes file: ",

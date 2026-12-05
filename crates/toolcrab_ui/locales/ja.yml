@@ -638,7 +638,7 @@ settings:
     agents_description: "MCPエージェントがプロセスを停止できるかどうかは、「エージェント」ページで設定します。CLIは常に停止できます。"
     open_agents: "エージェントの設定を開く"
   homebrew:
-    check_description: "バックグラウンドで`brew outdated`を実行します（読み取りのみで、`brew update`は実行しません）。リストを開いたときと再読み込みしたときにも読み込みます。"
+    check_description: "バックグラウンドで`brew outdated`を実行します（読み取りのみ）。パッケージ索引がこの間隔より古いときは先に`brew update`を実行します。リストを開いたときと再読み込みしたときにも読み込みます。"
     attention_description:
       macos: "メニューバーパネル上部の注意インジケータにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
       others: "%{tray}パネル上部の注意インジケータにその数が表示されます。確認に失敗した場合は、どちらの設定でもそこに表示されます。"
@@ -705,7 +705,7 @@ settings:
       title: "Toolcrabでエラーが発生しました"
       earlier:
         other: "以前のレポート%{count}件"
-      privacy: "自動では何も送信されません。「GitHubで報告」はブラウザでページを開き、送信前に内容を表示します。"
+      privacy: "自動では何も送信されません。「GitHubで報告」は詳細をクリップボードにコピーし、ブラウザで空のフォームを開きます。そこに貼り付け、送信する前に内容を確認してください。"
       report: "GitHubで報告"
       show: "ファイルを表示"
       dismiss: "破棄"
@@ -719,7 +719,7 @@ settings:
       copied: "コピーしました"
     report:
       title: "問題を報告"
-      description: "このシステムの情報を含む GitHub のページを開きます。送信前に内容を確認できます。"
+      description: "このシステムの詳細をコピーし、空の GitHub フォームを開きます。そこに貼り付け、送信前に確認してください。"
       open: "GitHub を開く"
     support:
       title: "Toolcrab を支援"
@@ -955,6 +955,8 @@ attention:
     resume: "再開"
     dismiss: "非表示にする"
     try_again: "再試行"
+    start_fresh: "最初からやり直す"
+    copy_and_save: "コピーして保存"
   microphone:
     missing: "マイクへのアクセスがオフです（音声入力）"
   launch_at_login:
@@ -971,6 +973,9 @@ attention:
   clipboard:
     likely_passwords:
       other: "パスワードと思われるコピーが%{count}件あります"
+    history_reset: "クリップボードの履歴を読み込めなかったため、リセットしました。以前のファイルは %{file} に保存されています"
+    history_damaged:
+      other: "クリップボードの項目%{count}件を読み込めなかったため、除外しました。それらの項目は %{file} に保存されています"
     agent_delete:
       other: "エージェントがクリップボードの項目%{count}件を削除しました — 元に戻せます"
       agent:
@@ -1003,6 +1008,10 @@ attention:
   settings:
     config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
     config_migrated: "設定をこのバージョンの Toolcrab 向けに更新しました。以前の config.toml は %{file} として保存されました"
+    not_saved: "設定を config.toml に書き込めませんでした。変更はこのセッションの間だけ有効です"
+    config_unreadable: "config.toml を読み込めなかったため既定の設定を使用中で、変更は保存されません。ファイルを直して Toolcrab を再起動するか、最初からやり直してください"
+    config_unfit: "config.toml に合わない値があり、コピーも保存できなかったため変更は保存されません。ファイルを直して Toolcrab を再起動するか、コピーして保存してください"
+    config_not_copied: "%{file} に config.toml のコピーを作成できなかったため、何も保存されませんでした。空き容量を確保するか、このフォルダへの書き込みを許可してから、もう一度お試しください"
   agents:
     question: "%{agent} に Toolcrab の使用を許可しますか？"
     question_unnamed: "名前のないエージェントに Toolcrab の使用を許可しますか？"
@@ -1698,6 +1707,10 @@ timer:
       other: "%{tooltip}。ほかに%{count}個のタイマーが実行中"
   notice:
     done: "タイマー終了"
+    done_many:
+      other: "%{count}個のタイマーが終了"
+    more:
+      other: "%{labels} ほか%{count}個"
   widget:
     none: "タイマーなし"
     none_tooltip: "「タイマー」タブを開く"

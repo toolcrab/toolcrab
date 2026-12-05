@@ -40,12 +40,24 @@ struct FakeClock {
     now: AtomicU64,
     /// `Clock::steady_ms`, moved only by a fake draft (`EngineState::preview_took_ms`).
     steady: Arc<AtomicU64>,
+    /// How far `jump` moved `now` past `Clock::monotonic_ms`.
+    jumped: AtomicU64,
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl FakeClock {
     fn advance(&self, ms: u64) {
         self.now.fetch_add(ms, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Moves the wall clock alone by `ms`, as a suspend or a clock step does.
+    fn jump(&self, ms: u64) {
+        self.jumped.fetch_add(ms, Ordering::SeqCst);
+        self.advance(ms);
+    }
+
+    fn wake(&self) {
         for wake in lock(&self.wakers).iter() {
             wake();
         }
@@ -59,6 +71,10 @@ impl Clock for FakeClock {
 
     fn steady_ms(&self) -> u64 {
         self.steady.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        self.now.load(Ordering::SeqCst) - self.jumped.load(Ordering::SeqCst)
     }
 
     fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
@@ -753,7 +769,10 @@ fn calls_that_do_not_apply_are_refused_and_change_nothing() {
     assert_eq!(handle.discard(), Err(Error::NotRecording));
     let unknown = "20261125T142233-0bad";
     assert_eq!(handle.delete(unknown), Err(Error::Unknown(unknown.into())));
-    assert_eq!(handle.retry(unknown), Err(Error::Unknown(unknown.into())));
+    assert_eq!(
+        handle.retry(unknown, false),
+        Err(Error::Unknown(unknown.into()))
+    );
     assert_eq!(handle.copy(unknown), Err(Error::Unknown(unknown.into())));
     assert_eq!(handle.delete("../x"), Err(Error::Unknown("../x".into())));
     assert_eq!(handle.snapshot(), empty);
@@ -766,7 +785,7 @@ fn calls_that_do_not_apply_are_refused_and_change_nothing() {
         Err(Error::Refused(Refusal::AlreadyRecording))
     );
     assert_eq!(
-        handle.retry(&id),
+        handle.retry(&id, false),
         Err(Error::Refused(Refusal::Wrong {
             action: Action::Retry,
             state: State::Recording
@@ -782,7 +801,7 @@ fn calls_that_do_not_apply_are_refused_and_change_nothing() {
         "recording never waits for the model"
     );
     assert_eq!(
-        handle.retry(&id),
+        handle.retry(&id, false),
         Err(Error::Refused(Refusal::Wrong {
             action: Action::Retry,
             state: State::Pending
@@ -1523,7 +1542,7 @@ fn each_saved_case_is_recovered_at_the_start_end_to_end() {
     let d = find(&handle, pending_lost);
     assert_eq!((d.state, d.audio), (State::Failed, Audio::Expired));
     assert_eq!(
-        handle.retry(pending_lost),
+        handle.retry(pending_lost, false),
         Err(Error::Refused(Refusal::NoAudio))
     );
     let d = find(&handle, done_lost);
@@ -1574,7 +1593,7 @@ fn a_failed_dictation_is_retried_from_where_it_stopped() {
     let handle = rig.start();
     assert_eq!(find(&handle, id).state, State::Failed);
     assert_eq!(troubles(&handle), [], "an earlier run's failure");
-    handle.retry(id).unwrap();
+    handle.retry(id, false).unwrap();
     let d = wait_state(&handle, id, State::Done);
     assert_eq!((d.text.as_str(), d.error.clone()), ("w4.", None));
     handle.shutdown();
@@ -2410,7 +2429,7 @@ fn an_edit_replaces_the_text_copy_and_search_use_keeps_the_chunks_and_survives_a
     );
 
     assert_eq!(
-        handle.retry(&id),
+        handle.retry(&id, false),
         Err(Error::Refused(Refusal::Wrong {
             action: Action::Retry,
             state: State::Done
@@ -2767,9 +2786,12 @@ fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     wait_for("the tag", || labels(&handle, &pasted) == [tags::PROMPT]);
+    let saved_pasted = rig.store().load(&pasted).unwrap().unwrap();
+    assert_eq!(saved_pasted.labels, [tags::PROMPT]);
     assert_eq!(
-        rig.store().load(&pasted).unwrap().unwrap().labels,
-        [tags::PROMPT]
+        saved_pasted.pasted_at,
+        Some(rig.clock.now.load(Ordering::SeqCst)),
+        "the paste is stamped"
     );
     assert_eq!(prompt_count(&handle), 1);
 
@@ -2876,6 +2898,110 @@ fn old_prompts_are_removed_whole_at_the_start_and_every_six_hours() {
     ] {
         assert!(listed(&handle, id) && on_disk(id), "{why}");
     }
+    handle.shutdown();
+}
+
+#[test]
+fn an_old_prompt_pasted_again_is_kept_for_prompt_days_from_that_paste() {
+    let rig = rig("prompt-pasted-again");
+    let store = rig.store();
+    let now = T0 - T0 % 1000;
+    rig.clock.now.store(now, Ordering::SeqCst);
+    let prompt = |n: u16, pasted_at: Option<u64>| {
+        let id = store::new_id(now - 30 * DAY_MS, n);
+        let mut d = saved(&store, &id, State::Done, Some(&one(1)));
+        d.pasted_at = pasted_at;
+        as_prompt(&store, d)
+    };
+    let pasted_late = prompt(1, Some(now - DAY_MS + 1));
+    let pasted_a_day_ago = prompt(2, Some(now - DAY_MS));
+    let never_stamped = prompt(3, None);
+    let one_day = DictationSettings {
+        prompt_days: AudioDays::One.as_config().into(),
+        audio_days: AudioDays::Forever.as_config().into(),
+        ..settings()
+    };
+    let handle = rig.start_with(one_day.clone());
+    assert!(listed(&handle, &pasted_late), "pasted under a day ago");
+    assert!(!listed(&handle, &pasted_a_day_ago), "exactly a day");
+    assert!(
+        !listed(&handle, &never_stamped),
+        "an old record counts from its start"
+    );
+    rig.clock.advance(RETENTION_EVERY_MS);
+    wait_for("the next round", || !listed(&handle, &pasted_late));
+    handle.shutdown();
+}
+
+#[test]
+fn a_prompt_pasted_again_from_the_list_counts_from_that_paste_once_it_went_out() {
+    let rig = rig("prompt-list-paste");
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.TextEdit"));
+    *lock(&rig.outlet.can_paste) = true;
+    let store = rig.store();
+    let now = || rig.clock.now.load(Ordering::SeqCst);
+    let old = now() - 5 * DAY_MS;
+    let record = |n: u16| {
+        let mut d = saved(&store, &store::new_id(old - DAY_MS, n), State::Done, None);
+        d.pasted_at = Some(old);
+        d
+    };
+    let again = as_prompt(&store, record(1));
+    let failed = as_prompt(&store, record(2));
+    let plain = record(3);
+    store.save(&plain).unwrap();
+    let seven = DictationSettings {
+        prompt_days: AudioDays::Seven.as_config().into(),
+        audio_days: AudioDays::Forever.as_config().into(),
+        ..settings()
+    };
+    let handle = rig.start_with(seven.clone());
+    let pastes = || {
+        rig.outlet
+            .calls()
+            .iter()
+            .filter(|call| **call == Out::Paste)
+            .count()
+    };
+    let paste = |id: &str| {
+        handle.paste(id).unwrap();
+        rig.clock.advance(PASTE_DELAY_MS);
+        handle.apply_settings(seven.clone()).unwrap();
+    };
+
+    handle.paste(&failed).unwrap();
+    *lock(&rig.outlet.failing) = true;
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(seven.clone()).unwrap();
+    wait_for("the failed paste", || {
+        rig.glances.notices().contains(&PASTE_FAILED)
+    });
+    assert_eq!(find(&handle, &failed).pasted_at, Some(old), "not pasted");
+    *lock(&rig.outlet.failing) = false;
+
+    let before = pastes();
+    paste(&again);
+    wait_for("the paste", || pastes() == before + 1);
+    let at = Some(now());
+    wait_for("the stamp", || find(&handle, &again).pasted_at == at);
+    let saved_again = store.load(&again).unwrap().unwrap();
+    assert_eq!(
+        (saved_again.labels, saved_again.pasted_at),
+        (vec![tags::PROMPT.to_string()], at)
+    );
+
+    paste(&plain.id);
+    wait_for("the paste", || pastes() == before + 2);
+    handle.apply_settings(seven.clone()).unwrap();
+    let d = find(&handle, &plain.id);
+    assert!(d.labels.is_empty(), "a paste from the list is no prompt");
+    assert_eq!(d.pasted_at, Some(old), "nor does it stamp one that is not");
+
+    rig.clock.advance(3 * DAY_MS);
+    handle.apply_settings(seven).unwrap();
+    wait_for("the next round", || !listed(&handle, &failed));
+    assert!(listed(&handle, &again), "three days since its last paste");
+    assert!(listed(&handle, &plain.id), "no prompt");
     handle.shutdown();
 }
 
@@ -3052,6 +3178,26 @@ fn settle(rig: &Rig, handle: &DictationHandle, n: usize) {
         rig.clock.advance(LIVE_CHECK_MS);
     }
     handle.inject(RecEvent::Silent).unwrap();
+}
+
+#[test]
+fn without_the_panel_no_draft_is_made_though_the_setting_is_on() {
+    let rig = rig("draft-no-panel");
+    rig.install();
+    *lock(&rig.outlet.no_panel) = true;
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = audio(&[(300, None), (1_200, Some(1)), (4_000, None)]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the chunk", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        !find(&handle, &id).chunks.is_empty()
+    });
+    assert_eq!(rig.previewed(), [], "no draft before the chunk");
+    assert_eq!(preview_of(&handle), "");
+    assert_eq!(rig.decoded(), [1], "the words are still decoded");
+    handle.shutdown();
 }
 
 #[test]
@@ -3395,12 +3541,12 @@ fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
     );
 
     *lock(&rig.engines.fail) = None;
-    assert_eq!(handle.retry_failed(), Ok(2));
+    assert_eq!(handle.retry_failed(false), Ok(2));
     wait_state(&handle, &first, State::Done);
     wait_state(&handle, &second, State::Done);
     assert_eq!(troubles(&handle), [], "decoded: handled");
     assert_eq!(handle.noted_troubles(), Ok(0), "and forgotten");
-    assert_eq!(handle.retry_failed(), Ok(0), "nothing left to retry");
+    assert_eq!(handle.retry_failed(false), Ok(0), "nothing left to retry");
 
     *lock(&rig.engines.fail) = Some(5);
     let third = rig.dictate(&handle, &one(5));

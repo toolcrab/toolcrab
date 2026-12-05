@@ -4,7 +4,10 @@ Toolcrab's own code is MIT OR Apache-2.0 (see `README.md`). This file lists the 
 not Rust crates, or whose licence differs from the usual MIT / Apache-2.0, and the models the
 app downloads at run time. The colour themes are listed in
 [THIRD-PARTY-THEMES.md](THIRD-PARTY-THEMES.md). The other Rust crates in `Cargo.lock` carry
-their licences in their package metadata; `cargo metadata` lists them.
+their licences in their package metadata; `cargo metadata` lists them. Each package (the macOS
+app, the Windows installer, the `.deb` and the AppImage) carries this file, the themes' file and
+`THIRD-PARTY-LICENSES.txt`, the licence texts of all the crates in it, which
+`packaging/licenses.sh` writes with cargo-about.
 
 ## Built into the app
 

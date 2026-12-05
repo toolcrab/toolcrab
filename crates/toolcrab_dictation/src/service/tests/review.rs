@@ -77,6 +77,149 @@ fn paste_mode_never_opens_a_review() {
 }
 
 #[test]
+fn without_the_panel_a_review_stop_pastes_as_paste_does() {
+    let rig = rig("review-no-panel");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.outlet.no_panel) = true;
+    let handle = rig.start_with(with(AfterStop::Review));
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(review(&handle), None, "nothing could show it");
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
+
+    // Started with Toolcrab in front: no review either, only a copy.
+    *lock(&rig.outlet.toolcrab_active) = true;
+    let own = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &own, State::Done);
+    assert_eq!(review(&handle), None, "started in Toolcrab");
+    assert_eq!(
+        rig.outlet.calls().last(),
+        Some(&Out::Copy("w2.".into())),
+        "nothing to paste into"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn without_the_panel_continue_from_the_list_opens_no_review_and_delivers_the_whole_text() {
+    let rig = rig("review-no-panel-continue");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.outlet.no_panel) = true;
+    let handle = rig.start_with(with(AfterStop::Review));
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(
+        rig.outlet.calls(),
+        [Out::CopyKeeping("w1.".into()), Out::Paste]
+    );
+
+    handle.review_continue(&id, None, None).unwrap();
+    assert_eq!(review(&handle), None, "nothing could show it");
+    let samples = one(2);
+    rig.record(&id, &samples, 2 * samples.len());
+    assert_eq!(handle.stop(), Ok(id.clone()));
+    assert_eq!(review(&handle), None);
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(find(&handle, &id).text, "w1. w2.");
+    tick(&rig, &handle, PASTE_DELAY_MS);
+    assert_eq!(
+        rig.outlet.calls()[2..],
+        [Out::CopyKeeping("w1. w2.".into()), Out::Paste],
+        "delivered as a stop without review delivers"
+    );
+    assert_eq!(review(&handle), None);
+    handle.shutdown();
+}
+
+/// Records `piece` into a new dictation, or into `id` going on after `before` samples, and stops
+/// it to `ending`; its id once done.
+fn stopped_to(
+    rig: &Rig,
+    handle: &DictationHandle,
+    go_on: Option<(&str, usize)>,
+    piece: u32,
+    ending: Ending,
+) -> String {
+    let samples = one(piece);
+    let id = match go_on {
+        Some((id, before)) => {
+            handle.review_continue(id, None, None).unwrap();
+            rig.record(id, &samples, before + samples.len());
+            id.to_string()
+        }
+        None => {
+            let id = handle.start_recording().unwrap();
+            rig.record(&id, &samples, samples.len());
+            id
+        }
+    };
+    assert_eq!(handle.stop_to(ending, false), Ok(id.clone()));
+    wait_state(handle, &id, State::Done);
+    tick(rig, handle, PASTE_DELAY_MS);
+    tick(rig, handle, SEND_DELAY_MS);
+    id
+}
+
+#[test]
+fn without_the_panel_a_continuation_is_sent_or_not_as_its_own_stop_says() {
+    for (first, then) in [
+        (Ending::PasteAndSend, Ending::AsSet),
+        (Ending::AsSet, Ending::PasteAndSend),
+        (Ending::PasteAndSend, Ending::PasteAndSend),
+    ] {
+        let name = format!("no-panel-continue-{}-{}", first.key(), then.key());
+        let rig = rig(&name);
+        rig.install();
+        *lock(&rig.outlet.frontmost) = Some(term());
+        *lock(&rig.outlet.can_paste) = true;
+        *lock(&rig.outlet.no_panel) = true;
+        let handle = rig.start_with(with(AfterStop::Review));
+        let id = stopped_to(&rig, &handle, None, 1, first);
+        let sent = |ending: Ending, text: &str| {
+            let mut want = vec![Out::CopyKeeping(text.into()), Out::Paste];
+            if ending == Ending::PasteAndSend {
+                want.push(Out::Enter);
+            }
+            want
+        };
+        let before = rig.outlet.calls();
+        assert_eq!(before, sent(first, "w1."), "{name}");
+        stopped_to(&rig, &handle, Some((&id, one(1).len())), 2, then);
+        assert_eq!(find(&handle, &id).text, "w1. w2.", "{name}");
+        assert_eq!(
+            rig.outlet.calls()[before.len()..],
+            sent(then, "w1. w2."),
+            "{name}: as the continuation's stop says"
+        );
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn with_the_panel_a_continuation_stays_in_review_whatever_either_stop_said() {
+    for (first, then) in [
+        (Ending::PasteAndSend, Ending::AsSet),
+        (Ending::Paste, Ending::PasteAndSend),
+    ] {
+        let name = format!("panel-continue-{}-{}", first.key(), then.key());
+        let (rig, handle) = started(&name, AfterStop::Paste);
+        let id = stopped_to(&rig, &handle, None, 1, first);
+        let before = rig.outlet.calls().len();
+        assert!(before > 0, "{name}: the first stop delivered");
+        stopped_to(&rig, &handle, Some((&id, one(1).len())), 2, then);
+        assert_eq!(find(&handle, &id).text, "w1. w2.", "{name}");
+        assert_eq!(state(&handle), Some(ReviewState::Open), "{name}");
+        assert_eq!(rig.outlet.calls().len(), before, "{name}: nothing more");
+        handle.shutdown();
+    }
+}
+
+#[test]
 fn a_stop_keeps_the_dictation_in_review_and_delivers_nothing() {
     let (rig, handle) = started("review-stop", AfterStop::Review);
     let id = rig.dictate(&handle, &one(1));

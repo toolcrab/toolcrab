@@ -645,7 +645,7 @@ settings:
     agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."
     open_agents: "Ajanlar ayarlarını aç"
   homebrew:
-    check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma, `brew update` yok). Liste, açtığınızda ve Yenile ile de okunur."
+    check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma); paket dizini bundan eskiyse önce `brew update` çalıştırır. Liste, açtığınızda ve Yenile ile de okunur."
     attention_description:
       macos: "Menü çubuğu panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
       others: "%{tray} panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
@@ -716,7 +716,7 @@ settings:
       earlier:
         one: "%{count} önceki rapor"
         other: "%{count} önceki rapor"
-      privacy: "Hiçbir şey otomatik olarak gönderilmez. “GitHub’da bildir”, metni göndermeden önce gösteren bir sayfayı tarayıcıda açar."
+      privacy: "Hiçbir şey otomatik gönderilmez. GitHub’da bildir ayrıntıları panoya kopyalar ve tarayıcıda boş bir form açar: onları oraya yapıştırın ve göndermeden önce okuyun."
       report: "GitHub’da bildir"
       show: "Dosyayı göster"
       dismiss: "Yok say"
@@ -730,7 +730,7 @@ settings:
       copied: "Kopyalandı"
     report:
       title: "Sorun bildir"
-      description: "Bu sistemin bilgileriyle bir GitHub sayfası açar. Göndermeden önce okursun."
+      description: "Bu sistemin ayrıntılarını kopyalar ve boş bir GitHub formu açar: onları oraya yapıştırın ve göndermeden önce okuyun."
       open: "GitHub’ı aç"
     support:
       title: "Toolcrab’ı destekle"
@@ -976,6 +976,8 @@ attention:
     resume: "Sürdür"
     dismiss: "Gizle"
     try_again: "Yeniden dene"
+    start_fresh: "Baştan başla"
+    copy_and_save: "Kopyala ve kaydet"
   microphone:
     missing: "Mikrofon erişimi kapalı (dikte)"
   launch_at_login:
@@ -995,6 +997,10 @@ attention:
     likely_passwords:
       one: "%{count} kopya parolaya benziyor"
       other: "%{count} kopya parolaya benziyor"
+    history_reset: "Pano geçmişi okunamadı ve sıfırlandı; eski dosya %{file} konumunda saklanıyor"
+    history_damaged:
+      one: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; bu öğe %{file} konumunda saklanıyor"
+      other: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; bu öğeler %{file} konumunda saklanıyor"
     agent_delete:
       one: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"
       other: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"
@@ -1034,6 +1040,10 @@ attention:
   settings:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
     config_migrated: "Ayarlar Toolcrab'ın bu sürümü için güncellendi; önceki config.toml %{file} olarak saklandı"
+    not_saved: "Ayarlar config.toml dosyasına yazılamadı, bu yüzden değişiklikler yalnızca bu oturum için geçerli"
+    config_unreadable: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor ve değişiklikler kaydedilmiyor; dosyayı düzeltip Toolcrab'ı yeniden başlatın ya da baştan başlayın"
+    config_unfit: "config.toml içindeki bazı değerler uygun değil ve bir kopyası saklanamadı, bu yüzden değişiklikler kaydedilmiyor; dosyayı düzeltip Toolcrab'ı yeniden başlatın ya da kopyalayıp kaydedin"
+    config_not_copied: "%{file} içinde config.toml dosyasının kopyası oluşturulamadı, bu yüzden hiçbir şey kaydedilmedi; yer açın ya da bu klasöre yazmaya izin verin ve yeniden deneyin"
   agents:
     question: "%{agent} Toolcrab'i kullanabilsin mi?"
     question_unnamed: "Adsız ajanlar Toolcrab'i kullanabilsin mi?"
@@ -1743,6 +1753,12 @@ timer:
       other: "%{tooltip}; %{count} başka zamanlayıcı çalışıyor"
   notice:
     done: "Süre doldu"
+    done_many:
+      one: "%{count} zamanlayıcı bitti"
+      other: "%{count} zamanlayıcı bitti"
+    more:
+      one: "%{labels} ve %{count} tane daha"
+      other: "%{labels} ve %{count} tane daha"
   widget:
     none: "Zamanlayıcı yok"
     none_tooltip: "Zamanlayıcı sekmesini aç"

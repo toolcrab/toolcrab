@@ -37,6 +37,8 @@ zbus.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 # The `implement` macro's expansion names `::windows_core`; the version `windows` already uses.
 windows-core = { version = "=0.62.2", default-features = false }
+# `windows` returns its `IAsyncOperation` without re-exporting it; the version it already uses.
+windows-future = { version = "=0.3.2", default-features = false }
 windows = { workspace = true, features = [
     "std",
     "ApplicationModel",

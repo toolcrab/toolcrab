@@ -654,7 +654,7 @@ settings:
     agents_description: Whether MCP agents may stop processes is set on the Agents page. The CLI may always stop.
     open_agents: Open Agents settings
   homebrew:
-    check_description: Runs `brew outdated` in the background (read only, no `brew update`). The list is also read when you open it and with Refresh.
+    check_description: "Runs `brew outdated` in the background (read only), after `brew update` when the package index is older than this. The list is also read when you open it and with Refresh."
     attention_description:
       macos: The attention indicator at the top of the menu-bar panel counts them. A failed check shows there either way.
       others: "The attention indicator at the top of the %{tray} panel counts them. A failed check shows there either way."
@@ -726,7 +726,7 @@ settings:
       earlier:
         one: "%{count} earlier report"
         other: "%{count} earlier reports"
-      privacy: "Nothing is sent automatically. Report on GitHub opens a page in your browser that shows the text before you submit it."
+      privacy: "Nothing is sent automatically. Report on GitHub copies the details to your clipboard and opens an empty form in your browser: paste them there and read them before you submit."
       report: "Report on GitHub"
       show: "Show the file"
       dismiss: "Dismiss"
@@ -740,7 +740,7 @@ settings:
       copied: "Copied"
     report:
       title: "Report a problem"
-      description: "Opens a GitHub page with this system's details. You read it before sending."
+      description: "Copies this system's details and opens an empty GitHub form: paste them there and read them before sending."
       open: "Open GitHub"
     support:
       title: "Support Toolcrab"
@@ -997,6 +997,8 @@ attention:
     resume: "Resume"
     dismiss: "Dismiss"
     try_again: "Try again"
+    start_fresh: "Start fresh"
+    copy_and_save: "Copy and save"
   microphone:
     missing: "Microphone access is off (dictation)"
   launch_at_login:
@@ -1016,6 +1018,10 @@ attention:
     likely_passwords:
       one: "%{count} copy looks like a password"
       other: "%{count} copies look like passwords"
+    history_reset: "The clipboard history could not be read and was reset; the old file is kept at %{file}"
+    history_damaged:
+      one: "%{count} clipboard entry could not be read and was left out; it is kept at %{file}"
+      other: "%{count} clipboard entries could not be read and were left out; they are kept at %{file}"
     agent_delete:
       one: "An agent deleted %{count} clipboard entry — you can bring it back"
       other: "An agent deleted %{count} clipboard entries — you can bring them back"
@@ -1055,6 +1061,10 @@ attention:
   settings:
     config_broken: "config.toml could not be read, so the defaults are in use; it was kept as %{file}"
     config_migrated: "Your settings were updated for this version of Toolcrab; the previous config.toml was kept as %{file}"
+    not_saved: "Settings could not be written to config.toml, so changes apply for this session only"
+    config_unreadable: "config.toml could not be read, so the defaults are in use and changes are not saved; fix the file and restart Toolcrab, or start fresh"
+    config_unfit: "Some values in config.toml do not fit and no copy of it could be kept, so changes are not saved; fix the file and restart Toolcrab, or copy it and save"
+    config_not_copied: "No copy of config.toml could be made in %{file}, so nothing was saved; free some space or allow writing to that folder, then try again"
   agents:
     question: "Allow %{agent} to use Toolcrab?"
     question_unnamed: "Allow unnamed agents to use Toolcrab?"
@@ -1769,6 +1779,12 @@ timer:
       other: "%{tooltip}; %{count} other timers running"
   notice:
     done: Timer done
+    done_many:
+      one: "%{count} timer done"
+      other: "%{count} timers done"
+    more:
+      one: "%{labels} +%{count} more"
+      other: "%{labels} +%{count} more"
   widget:
     none: No timer
     none_tooltip: Open the Timer tab

@@ -636,7 +636,9 @@ fn command_form(form: &Entity<Form>, new: bool, mic: MicButton, cx: &App) -> Div
                 );
                 labeled(t!("settings.dictation.voice_command_then_run"), control, cx)
             });
-            let endings = ending_choices(sends())
+            let panel = toolcrab_platform::capabilities()
+                .offers(Some(toolcrab_platform::Capability::OverlayWindows));
+            let endings = ending_choices(sends(), panel)
                 .into_iter()
                 .map(|e| (e, ending_label(&locale, e)))
                 .collect();

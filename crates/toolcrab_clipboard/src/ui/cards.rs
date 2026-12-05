@@ -3,6 +3,7 @@
 //! card the pointer rests on. The popover keeps its list (`ClipboardSection`).
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,10 +23,10 @@ use super::apps_logic::banner_height;
 use super::cards_logic::card_lines_styled;
 use super::cards_logic::{
     CardContent, FileChecks, FilePreview, Glide, ISLAND_WIDTH, PREVIEW_INSET, PreviewTimer,
-    THUMBNAIL_CAP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, can_page, card_content,
-    card_picture_box, card_picture_size, card_under, click_hint, edge_fades, file_key,
-    file_preview, island_height, max_scroll, notch_step, open_target, open_tooltip, page_size,
-    pinned_first, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
+    THUMBNAIL_CAP, THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, ThumbnailKey, badge, built_cards, can_page,
+    card_content, card_picture_box, card_picture_size, card_under, click_hint, edge_fades,
+    file_key, file_preview, island_height, max_scroll, notch_step, open_target, open_tooltip,
+    page_size, pinned_first, pixel_size, placeholder_bars, png_size, preview_size, scroll_to_show,
     step_target, thumbnail_file,
 };
 use super::paste::{plain_tooltip, shows_plain_button};
@@ -248,12 +249,17 @@ impl ClipboardCards {
         self.thumbnails.get(key)
     }
 
-    /// Asks Quick Look (off the main thread) for the previews of visible file entries not yet
-    /// asked, and forgets those of entries no longer visible.
-    fn request_thumbnails(&mut self, visible: &[Entry], cx: &mut Context<Self>) {
+    /// Asks Quick Look (off the main thread) for the previews of the `built` file entries not
+    /// yet asked, and forgets those of entries no longer visible.
+    fn request_thumbnails(
+        &mut self,
+        visible: &[Entry],
+        built: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let ids: BTreeSet<&str> = visible.iter().map(|entry| entry.id.as_str()).collect();
         self.keys.retain(|id, _| ids.contains(id.as_str()));
-        for entry in visible {
+        for entry in &visible[built] {
             let Some((path, _)) = thumbnail_file(entry) else {
                 continue;
             };
@@ -318,12 +324,17 @@ impl ClipboardCards {
         self.thumbnails.retain(|key, _| wanted.contains(key));
     }
 
-    /// Reads the stored HTML of the visible formatted entries and computes their spans, off
-    /// the main thread, once per file and opening; spans of entries no longer visible go.
-    fn request_formatting(&mut self, visible: &[Entry], cx: &mut Context<Self>) {
+    /// Reads the stored HTML of the `built` formatted entries and computes their spans, off the
+    /// main thread, once per file and opening; spans of entries no longer visible go.
+    fn request_formatting(
+        &mut self,
+        visible: &[Entry],
+        built: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let handle = self.model.read(cx).handle.clone();
         let mut wanted = BTreeSet::new();
-        for entry in visible {
+        for (index, entry) in visible.iter().enumerate() {
             if self.masked(entry) {
                 continue;
             }
@@ -334,7 +345,7 @@ impl ClipboardCards {
                 continue;
             };
             wanted.insert(name.clone());
-            if self.formatting.contains_key(&name) {
+            if !built.contains(&index) || self.formatting.contains_key(&name) {
                 continue;
             }
             let Some(path) = handle.rich_html_path(entry) else {
@@ -632,8 +643,13 @@ impl Render for ClipboardCards {
                 window.request_animation_frame();
             }
         }
-        self.request_thumbnails(&visible, cx);
-        self.request_formatting(&visible, cx);
+        // Before layout the row's width is not known yet: the island's is about it.
+        let viewport = Some(self.viewport())
+            .filter(|width| *width > 0.0)
+            .unwrap_or(ISLAND_WIDTH);
+        let built = built_cards(self.position(), viewport, visible.len());
+        self.request_thumbnails(&visible, built.clone(), cx);
+        self.request_formatting(&visible, built.clone(), cx);
         // A scroll or a change of the cards moves another card under a still pointer.
         self.follow_still_pointer(cx);
         let selected = self.selection.sync(&ids(&visible));
@@ -740,11 +756,21 @@ impl Render for ClipboardCards {
                 .child(text)
                 .into_any_element(),
             None => {
-                let cards: Vec<_> = visible
+                let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
+                // Unbuilt cards keep their room, so the built ones sit where they always did.
+                let spacer = |cards: usize| {
+                    (cards > 0).then(|| {
+                        div()
+                            .flex_none()
+                            .w(px(cards as f32 * step - tokens::CARD_GAP))
+                    })
+                };
+                let (before, after) = (spacer(built.start), spacer(visible.len() - built.end));
+                let cards: Vec<_> = visible[built.clone()]
                     .iter()
-                    .zip(image_paths)
-                    .enumerate()
-                    .map(|(index, (entry, path))| {
+                    .zip(image_paths[built.clone()].iter().cloned())
+                    .zip(built.clone())
+                    .map(|((entry, path), index)| {
                         self.render_card(
                             entry,
                             path,
@@ -809,7 +835,9 @@ impl Render for ClipboardCards {
                                     .flex_row()
                                     .gap(px(tokens::CARD_GAP))
                                     .on_scroll(cx.listener(Self::on_wheel))
-                                    .children(cards),
+                                    .children(before)
+                                    .children(cards)
+                                    .children(after),
                             ),
                     )
                     .when(fade_left, |this| this.child(fade(false)))

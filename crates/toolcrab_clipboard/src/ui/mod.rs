@@ -25,8 +25,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, Image, ImageFormat, KeyBinding, ObjectFit, ScrollHandle,
-    SharedString, Subscription, Task, Window, actions, div, img, px,
+    AnyElement, App, Context, Entity, Image, ImageFormat, KeyBinding, ObjectFit, SharedString,
+    Subscription, Task, Window, actions, div, img, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -39,7 +39,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::AppId;
 
 use toolcrab_ui::paste::{effective_paste, paste_after_close};
-use toolcrab_ui::scroll::ChainScroll as _;
+use toolcrab_ui::rows::Rows;
 use toolcrab_ui::{
     CloseSection, DebugLog, Lucide, Presentation, QuickItem, QuickShape, Section, icon_button, t,
     tokens,
@@ -980,7 +980,7 @@ pub fn section(
         title_key: toolcrab_ui::key!("clipboard.section.title"),
         icon: Lucide::Clipboard.into(),
         view: view.into(),
-        height: Rc::new(move |cx| section_height(height_view.read(cx).visible_count(cx))),
+        height: Rc::new(move |cx| section_height(height_view.read(cx).visible_count())),
         focus: Rc::new(move |window, cx| {
             let search = focus_view.read(cx).search.clone();
             search.update(cx, |state, cx| state.focus(window, cx));
@@ -1002,7 +1002,12 @@ pub struct ClipboardSection {
     placeholder: String,
     query: String,
     selection: Selection,
-    scroll: ScrollHandle,
+    /// The selected row, as of the last change of the rows or the selection.
+    selected: Option<usize>,
+    /// The rows that match the query: indexes into the model's entries, made again when the
+    /// model or the query changes.
+    shown: Vec<usize>,
+    rows: Rows<String>,
     /// Likely passwords whose text this window shows (in memory, until it closes).
     revealed: BTreeSet<String>,
     /// Whether the files the Open buttons point at are there.
@@ -1026,18 +1031,22 @@ impl ClipboardSection {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         search.update(cx, |state, cx| state.focus(window, cx));
         let subscriptions = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                this.refresh(cx);
+                cx.notify();
+            }),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.query = search.read(cx).value().to_string();
                     this.selection.reset();
-                    this.scroll.scroll_to_item(0);
+                    this.refresh(cx);
+                    this.rows.to_top();
                     cx.notify();
                 }
             }),
         ];
         let clear = cx.new(|cx| ClearButton::new(model.clone(), dispatch.clone(), cx));
-        Self {
+        let mut section = Self {
             model,
             dispatch,
             close,
@@ -1046,44 +1055,69 @@ impl ClipboardSection {
             placeholder,
             query: String::new(),
             selection: Selection::default(),
-            scroll: ScrollHandle::new(),
+            selected: None,
+            shown: Vec::new(),
+            rows: Rows::new(px(tokens::ROW_HEIGHT + tokens::ROW_GAP)),
             revealed: BTreeSet::new(),
             files: FileChecks::default(),
             hovered: None,
             clear,
             _subscriptions: subscriptions,
-        }
+        };
+        section.refresh(cx);
+        section
     }
 
     /// How many rows are visible with the current query.
-    pub fn visible_count(&self, cx: &App) -> usize {
-        self.visible(cx).len()
+    pub fn visible_count(&self) -> usize {
+        self.shown.len()
     }
 
-    /// The entries that match the query, in display order.
-    fn visible(&self, cx: &App) -> Vec<Entry> {
-        self.model
-            .read(cx)
-            .entries
+    /// Makes the shown rows again from the model and the query, and fits the selection and the
+    /// hovered row to them.
+    fn refresh(&mut self, cx: &App) {
+        let entries = &self.model.read(cx).entries;
+        self.shown = shown_entries(entries, &self.query);
+        let ids: Vec<&str> = self
+            .shown
             .iter()
-            .filter(|entry| matches_shown(entry, &self.query))
-            .cloned()
-            .collect()
+            .map(|&index| entries[index].id.as_str())
+            .collect();
+        self.selected = self.selection.sync(&ids);
+        // A row that went away sends no leave; it must not come back shown.
+        if let Some(hovered) = &self.hovered
+            && !ids.contains(&hovered.as_str())
+        {
+            self.hovered = None;
+        }
+        self.rows
+            .sync(ids.into_iter().map(str::to_string).collect());
+    }
+
+    /// The entry of shown row `ix`.
+    fn shown_entry<'a>(&self, ix: usize, cx: &'a App) -> Option<&'a Entry> {
+        let index = *self.shown.get(ix)?;
+        self.model.read(cx).entries.get(index)
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let visible = self.visible(cx);
-        if let Some(index) = self.selection.move_by(delta, &ids(&visible)) {
-            self.scroll.scroll_to_item(index);
+        let entries = &self.model.read(cx).entries;
+        let ids: Vec<&str> = self
+            .shown
+            .iter()
+            .filter_map(|&index| entries.get(index))
+            .map(|entry| entry.id.as_str())
+            .collect();
+        self.selected = self.selection.move_by(delta, &ids);
+        if let Some(index) = self.selected {
+            self.rows.reveal(index);
         }
         cx.notify();
     }
 
-    /// The selected entry, fitted to what is visible now.
-    fn selected(&mut self, cx: &App) -> Option<Entry> {
-        let visible = self.visible(cx);
-        let index = self.selection.sync(&ids(&visible))?;
-        visible.into_iter().nth(index)
+    /// The selected entry.
+    fn selected<'a>(&self, cx: &'a App) -> Option<&'a Entry> {
+        self.shown_entry(self.selected?, cx)
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
@@ -1108,23 +1142,27 @@ impl ClipboardSection {
     }
 
     fn choose_selected(&mut self, plain: bool, cx: &mut Context<Self>) {
-        if let Some(entry) = self.selected(cx) {
-            let choice = Choice::new(&entry.id, plain);
+        if let Some(id) = self.selected(cx).map(|entry| entry.id.clone()) {
+            let choice = Choice::new(&id, plain);
             choose(&self.model, &self.dispatch, !self.wide, choice, cx);
         }
     }
 
     fn copy_nth(&mut self, action: &CopyNth, _: &mut Window, cx: &mut Context<Self>) {
-        let visible = self.visible(cx);
-        if let Some(id) = selection::nth(&ids(&visible), action.n) {
-            let choice = Choice::new(id, action.plain);
+        let id = action
+            .n
+            .checked_sub(1)
+            .and_then(|ix| self.shown_entry(ix, cx))
+            .map(|entry| entry.id.clone());
+        if let Some(id) = id {
+            let choice = Choice::new(&id, action.plain);
             choose(&self.model, &self.dispatch, !self.wide, choice, cx);
         }
     }
 
     fn delete_selected(&mut self, _: &DeleteSelected, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.selected(cx) {
-            (self.dispatch)(command(crate::DELETE, &entry.id), cx);
+        if let Some(id) = self.selected(cx).map(|entry| entry.id.clone()) {
+            (self.dispatch)(command(crate::DELETE, &id), cx);
         }
     }
 
@@ -1134,13 +1172,12 @@ impl ClipboardSection {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(entry) = self.selected(cx) {
-            let name = if entry.pinned {
-                crate::UNPIN
-            } else {
-                crate::PIN
-            };
-            (self.dispatch)(command(name, &entry.id), cx);
+        if let Some((id, pinned)) = self
+            .selected(cx)
+            .map(|entry| (entry.id.clone(), entry.pinned))
+        {
+            let name = if pinned { crate::UNPIN } else { crate::PIN };
+            (self.dispatch)(command(name, &id), cx);
         }
     }
 
@@ -1154,6 +1191,8 @@ impl ClipboardSection {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.query.clear();
         self.selection.reset();
+        self.refresh(cx);
+        self.rows.to_top();
         cx.notify();
     }
 }
@@ -1238,6 +1277,16 @@ fn ids(entries: &[Entry]) -> Vec<&str> {
     entries.iter().map(|entry| entry.id.as_str()).collect()
 }
 
+/// The indexes of the `entries` that match `query`, in display order.
+fn shown_entries(entries: &[Entry], query: &str) -> Vec<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| matches_shown(entry, query))
+        .map(|(index, _)| index)
+        .collect()
+}
+
 fn command(name: &str, id: &str) -> Command {
     Command::new(name, json!({ "entry": id }))
 }
@@ -1268,43 +1317,6 @@ fn unix_now() -> u64 {
 impl Render for ClipboardSection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         set_placeholder(&self.search, &mut self.placeholder, window, cx);
-        let visible = self.visible(cx);
-        let selected = self.selection.sync(&ids(&visible));
-        // A row that went away sends no leave; it must not come back shown.
-        if let Some(hovered) = &self.hovered
-            && !visible.iter().any(|entry| &entry.id == hovered)
-        {
-            self.hovered = None;
-        }
-        let looks: Vec<PathBuf> = {
-            let model = self.model.read(cx);
-            visible
-                .iter()
-                .filter_map(|entry| open_target(entry, model.handle.image_path(entry)))
-                .flat_map(|target| self.files.to_look_at(&target, Instant::now()))
-                .collect()
-        };
-        look_at_files(looks, |this: &mut Self| &mut this.files, cx);
-        let model = self.model.read(cx);
-        let history_is_empty = model.entries.is_empty();
-        let now = unix_now();
-        let paste = model.pastes();
-        let rows: Vec<_> = visible
-            .iter()
-            .map(|entry| {
-                let image = model.handle.image_path(entry);
-                let open = open_target(entry, image.clone()).map(|target| {
-                    let missing = self.files.missing(&target);
-                    (target, missing)
-                });
-                (
-                    row::row(entry, image, now, self.revealed.contains(&entry.id)),
-                    open,
-                    entry,
-                )
-            })
-            .collect();
-
         let header = h_flex()
             .h(px(tokens::SEARCH_HEIGHT))
             .gap(px(tokens::GAP))
@@ -1313,9 +1325,9 @@ impl Render for ClipboardSection {
             .child(div().flex_1().child(Input::new(&self.search).small()))
             .child(privacy_button(&self.model, "clipboard-privacy", cx));
 
-        let empty_text = if history_is_empty {
+        let empty_text = if self.model.read(cx).entries.is_empty() {
             Some(t!("clipboard.section.empty"))
-        } else if rows.is_empty() {
+        } else if self.shown.is_empty() {
             Some(t!("clipboard.section.no_matches"))
         } else {
             None
@@ -1330,28 +1342,12 @@ impl Render for ClipboardSection {
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
                 .into_any_element(),
-            None => {
-                let items: Vec<_> = rows
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (row, open, entry))| {
-                        self.render_row(row, open, entry, index, selected == Some(index), paste, cx)
-                    })
-                    .collect();
-                // The rows are direct children of the tracked element, so `scroll_to_item`
-                // can find them by index.
-                div()
-                    .id("clipboard-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(tokens::ROW_GAP))
-                    .overflow_y_chained()
-                    .track_scroll(&self.scroll)
-                    .children(items)
-                    .into_any_element()
-            }
+            None => self
+                .rows
+                .list(cx.processor(|this, ix, _, cx| this.render_entry(ix, cx)))
+                .flex_1()
+                .min_h_0()
+                .into_any_element(),
         };
 
         v_flex()
@@ -1373,6 +1369,35 @@ impl Render for ClipboardSection {
 }
 
 impl ClipboardSection {
+    /// Shown row `ix`, with the gap under it but the last. Starts the looks at the files its
+    /// Open button points at, so only rows that are built are looked at.
+    fn render_entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let looks = self
+            .shown_entry(ix, cx)
+            .and_then(|entry| open_target(entry, self.model.read(cx).handle.image_path(entry)))
+            .map(|target| self.files.to_look_at(&target, Instant::now()))
+            .unwrap_or_default();
+        look_at_files(looks, |this: &mut Self| &mut this.files, cx);
+        let Some(entry) = self.shown_entry(ix, cx) else {
+            return div().into_any_element();
+        };
+        let model = self.model.read(cx);
+        let image = model.handle.image_path(entry);
+        let open = open_target(entry, image.clone()).map(|target| {
+            let missing = self.files.missing(&target);
+            (target, missing)
+        });
+        let row = row::row(entry, image, unix_now(), self.revealed.contains(&entry.id));
+        let paste = model.pastes();
+        let selected = self.selected == Some(ix);
+        div()
+            .when(ix + 1 < self.shown.len(), |this| {
+                this.pb(px(tokens::ROW_GAP))
+            })
+            .child(self.render_row(row, open, entry, ix, selected, paste, cx))
+            .into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
@@ -1915,6 +1940,38 @@ mod tests {
         assert_eq!(pin_tooltip(false), "Pin (⌘P)");
         assert_eq!(pin_tooltip(true), "Unpin (⌘P)");
         assert_eq!(delete_tooltip(), "Delete (⌘⌫)");
+    }
+
+    fn text_entry(id: &str, text: &str, secret: Option<crate::service::SecretMark>) -> Entry {
+        Entry {
+            id: id.into(),
+            kind: crate::service::EntryKind::Text { text: text.into() },
+            created_at: 1,
+            pinned: false,
+            source_app: None,
+            rich: None,
+            secret,
+            origin: None,
+        }
+    }
+
+    #[test]
+    fn shown_entries_keep_the_order_and_skip_what_does_not_match() {
+        use crate::service::SecretMark::Likely;
+        assert!(shown_entries(&[], "").is_empty());
+        assert!(shown_entries(&[], "x").is_empty());
+        let entries = [
+            text_entry("a", "Apple pie", None),
+            text_entry("b", "banana", None),
+            text_entry("c", "apple sauce", Some(Likely)),
+            text_entry("d", "APPLE", None),
+        ];
+        assert_eq!(shown_entries(&entries, ""), [0, 1, 2, 3]);
+        assert_eq!(shown_entries(&entries, "   "), [0, 1, 2, 3]);
+        // A likely password shows only while nothing is searched.
+        assert_eq!(shown_entries(&entries, "apple"), [0, 3]);
+        assert_eq!(shown_entries(&entries, "pie apple"), [0]);
+        assert!(shown_entries(&entries, "cherry").is_empty());
     }
 
     #[test]

@@ -219,13 +219,18 @@ pub struct Dictation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued: Option<Continuation>,
     /// The own Stop command that ended its recording (`voice::Effect::Stop`): its action and
-    /// ending apply to its delivery instead of the settings'. Never set for a continuation.
+    /// ending apply to its delivery instead of the settings'. The last stop's: a continuation's
+    /// replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StopWith>,
     /// The pairs its text actions' results taught the user's replacements
     /// (`replacements::learned_names`), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learned: Vec<Replacement>,
+    /// Unix ms of its last paste into another app that tagged it `tags::PROMPT`; `None` for a
+    /// record from before this was kept, or never pasted so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasted_at: Option<u64>,
 }
 
 /// More words recorded into a Done dictation (`Dictation::resume`): appended to its audio and
@@ -361,6 +366,7 @@ pub fn start(
         continued: None,
         stopped_by: None,
         learned: Vec::new(),
+        pasted_at: None,
     })
 }
 

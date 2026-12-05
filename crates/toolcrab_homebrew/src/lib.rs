@@ -57,8 +57,8 @@ pub fn settings() -> Vec<SettingSpec> {
                 max: MAX_CHECK_HOURS,
             },
             json!(defaults.check_every_hours),
-            "Hours between background checks (brew outdated, read only); 0: only on open and \
-             Refresh.",
+            "Hours between background checks (brew outdated, read only; brew update first when \
+             the package index is older than this); 0: only on open and Refresh.",
         )
         .page("Homebrew"),
         SettingSpec::new(
@@ -132,8 +132,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::without_params(
             REFRESH,
             "Check Homebrew for outdated packages again and list them. It reads the installed \
-             and outdated packages. Does not run `brew update`; installs and upgrades nothing. Homebrew may \
-             download its package index when it has no copy yet.",
+             and outdated packages, after `brew update` when the package index is older than the \
+             check interval; installs and upgrades nothing.",
             Effect::ReadOnly,
         )
         .reaching_out(),

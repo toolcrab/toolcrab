@@ -1,6 +1,6 @@
 # CLI and MCP
 
-Every action of the app is a command. The CLI (`toolcrab <feature> <command> …`) and the MCP
+Most actions of the app are commands; agents get the ones you allow. The CLI (`toolcrab <feature> <command> …`) and the MCP
 server (`toolcrab mcp`) send the same requests to the running app over its socket (a named
 pipe on Windows).
 
@@ -15,9 +15,9 @@ These run without the app:
 - `toolcrab --version` (or `-V`) prints the version.
 - `toolcrab doctor` prints what this system offers, without personal data, for a bug report,
   and the path of the log file ([configuration.md](configuration.md#log)).
-- `toolcrab report` opens a GitHub issue page prefilled from the newest error report (or a bug
-  page with this system's details), with the last lines of the log at the end; `--print`
-  prints the report and the link instead.
+- `toolcrab report` prints the details of the newest error report (or this system's details),
+  with the last lines of the log, and opens an empty GitHub issue form to paste them into;
+  nothing is in the link. `--print` prints the details and the form's link without opening it.
 
 `doctor` and the app's commands take `--json` for the raw result.
 
@@ -213,8 +213,9 @@ verified yet. If Connect fails there, run the command or add the entry by hand.
   hand, or by an older Toolcrab) and asks you once in the attention indicator ("Allow Codex
   to use Toolcrab?"). That opens Settings → Agents, where the row has Allow and Deny.
 - **Clipboard history is separate.** An allowed agent reads the clipboard history, and a
-  dictation's text (`dictation.get`), only with "May read clipboard history" on its row
-  (`clipboard_reads`).
+  dictation's text (`dictation.get`), or copies or pastes one (`dictation.copy`,
+  `dictation.paste`, and `dictation.retry`, which delivers it once transcribed), only with
+  "May read clipboard history" on its row (`clipboard_reads`).
 - **Unnamed agents** share one row, shown only while it has an answer or a question.
 - **Only you change permissions**, on that page or with `toolcrab agents permit`. Agents
   cannot through `toolcrab mcp`.
@@ -234,7 +235,12 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 | Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
-action; those commands are the user's only. Homebrew is read only for the CLI and agents
+action; those commands are the user's only. An agent may stop a recording, but not with
+`ending` `paste_and_send`, which would press Enter in the app in front. An agent's stop never
+presses Enter in any other way either: a stop with no `ending` that `dictation.after_stop`
+(`paste_and_send`) would send, and an agent's `dictation.retry` of a dictation stopped to be
+sent, only paste. The ending is fixed when the agent calls, so a later change of
+`after_stop` does not move it. Homebrew is read only for the CLI and agents
 (`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons. Agents may
 read `update.status` and run `update.check`; installing, skipping, putting off, cancelling
 and restarting an update are the user's only, and so are the `[update]` settings.
@@ -294,8 +300,8 @@ itself allows an agent.
 | changes | toggles, start a timer, pin by index |
 | destructive | delete, clear, reset, cancel, discard a recording, remove a replacement or a voice phrase, stop a process |
 
-Open-world are the two Homebrew reads (`brew` downloads its package index when it has no copy
-yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
+Open-world are the two Homebrew reads (a check runs `brew update` first when the package index
+is older than the check interval, and `brew` downloads its index when it has no copy yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
 to the app.
 
 ### Reporting a bug through an agent
@@ -308,18 +314,19 @@ unknown command or an app that is not running never carry it.
 
 If you say yes, the agent runs `report.open` (class changes, open-world; through `run_change`)
 with a short title, what it did, what it expected and the error text, and optionally the
-command that failed. Toolcrab opens the same GitHub bug page as Settings → About → Report a
-problem in your browser: your title, a section "Reported through an AI agent (agent name)"
-with the agent's text, this system's details and the last log lines.
+command that failed. As Settings → About → Report a problem does, Toolcrab copies the report
+to your clipboard and opens an empty GitHub bug form in your browser: the title, a section
+"Reported through an AI agent (agent name)" with the agent's text, this system's details and
+the last log lines.
 
-- **Nothing is sent** until you press Submit new issue on GitHub; read the page first.
+- **Nothing is sent**: the link holds none of it. Paste the details into the form, read them,
+  then press Submit new issue.
 - The agent's text loses your home folder and your names, as the log does. Its description
   tells it to leave out clipboard content, dictated text, file contents and secrets.
-- The title is kept to 240 bytes of the link (about 80 plain characters), the details to 1000
-  (about 600); longer text ends with "(cut: the agent's text was longer)". The link stays
-  under 2000 bytes.
-- **One page per agent a minute.** A second call within the minute opens no tab and returns
-  the same link. The agent log shows the call as `report.open`, without the text.
+- The title is kept to about 80 plain characters, the details to about 600; longer text ends
+  with "(cut: the agent's text was longer)".
+- **One form per agent a minute.** A second call within the minute opens no tab, copies
+  nothing and returns the same link. The agent log shows the call as `report.open`, without the text.
 - From a terminal: `toolcrab report.open "title" "details"`. `toolcrab report` stays as it
   is.
 

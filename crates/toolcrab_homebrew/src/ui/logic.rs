@@ -2,7 +2,7 @@
 //! and time texts, the confirmation questions, the refusals and check errors, and the narrow
 //! section's height. Pure; the texts are in the user's language unless a doc says otherwise.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use toolcrab_ui::{i18n, t, tn};
 
@@ -241,6 +241,28 @@ pub fn dropped_text(dropped: usize) -> String {
     tn!("homebrew.log.dropped", dropped as u64)
 }
 
+/// A row of the operation's log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogRow {
+    /// "… N earlier lines not kept".
+    Dropped,
+    /// The output line numbered `n` (`Log::first_number`).
+    Line(usize),
+    Failure,
+}
+
+/// The log's rows in order, each keyed with the operation's start too.
+pub fn log_keys(operation: &Operation) -> Vec<(Instant, LogRow)> {
+    let log = &operation.log;
+    (log.dropped > 0)
+        .then_some(LogRow::Dropped)
+        .into_iter()
+        .chain((log.first_number()..log.first_number() + log.len()).map(LogRow::Line))
+        .chain(operation.failure.is_some().then_some(LogRow::Failure))
+        .map(|row| (operation.started, row))
+        .collect()
+}
+
 /// The narrow section's height: the header, the status card when there is one, then
 /// `rows` rows (at least one, at most `VISIBLE_ROWS`; more scroll).
 pub fn section_height(rows: usize, card: bool) -> f32 {
@@ -254,7 +276,6 @@ pub fn section_height(rows: usize, card: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     fn package(name: &str, kind: Kind, latest: Option<&str>) -> Package {
         Package {
@@ -646,6 +667,66 @@ mod tests {
                 language.code
             );
         }
+    }
+
+    #[test]
+    fn log_keys_name_each_line_by_its_number_and_follow_the_cap() {
+        let mut operation = Operation {
+            action: Action::Update,
+            started: Instant::now(),
+            ended: None,
+            phase: Phase::Running,
+            log: crate::service::Log::new(3),
+            failure: None,
+            cancelling: false,
+            needs_terminal: false,
+        };
+        let rows = |operation: &Operation| -> Vec<LogRow> {
+            let keys = log_keys(operation);
+            assert!(
+                keys.iter()
+                    .all(|(started, _)| *started == operation.started)
+            );
+            keys.into_iter().map(|(_, row)| row).collect()
+        };
+        assert_eq!(rows(&operation), [], "nothing yet");
+        operation.failure = Some(RunFailure::NotFound);
+        assert_eq!(rows(&operation), [LogRow::Failure], "only the failure");
+        operation.failure = None;
+        // The same text twice is two rows.
+        for _ in 0..3 {
+            operation.log.push("same".into());
+        }
+        assert_eq!(
+            rows(&operation),
+            (0..3).map(LogRow::Line).collect::<Vec<_>>()
+        );
+        // At the cap: the first drop brings the header, the kept lines keep their numbers.
+        operation.log.push("4th".into());
+        let after_one = [
+            LogRow::Dropped,
+            LogRow::Line(1),
+            LogRow::Line(2),
+            LogRow::Line(3),
+        ];
+        assert_eq!(rows(&operation), after_one);
+        for _ in 0..5 {
+            operation.log.push("more".into());
+        }
+        operation.failure = Some(RunFailure::NotFound);
+        let mut expected = vec![LogRow::Dropped];
+        expected.extend((6..9).map(LogRow::Line));
+        expected.push(LogRow::Failure);
+        assert_eq!(rows(&operation), expected);
+        // Cleared: new lines get new numbers, so they never pass for the cleared ones.
+        operation.log.clear();
+        operation.failure = None;
+        assert_eq!(rows(&operation), []);
+        operation.log.push("again".into());
+        assert_eq!(rows(&operation), [LogRow::Line(9)]);
+        assert_eq!(operation.log.numbered(9), Some("again"));
+        assert_eq!(operation.log.numbered(8), None);
+        assert_eq!(operation.log.numbered(10), None);
     }
 
     #[test]

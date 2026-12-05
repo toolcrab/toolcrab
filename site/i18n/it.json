@@ -5,7 +5,7 @@
   "lang.hint_close": "Chiudi",
 
   "meta.title": "Toolcrab — dettatura in locale e strumenti per il desktop che usano anche i tuoi agenti IA",
-  "meta.description": "Un’utilità gratuita e open source per macOS, Windows e Linux: dettatura che funziona sul tuo computer, cronologia degli appunti, volume per app e altro ancora, e ogni azione è uno strumento per gli agenti IA tramite MCP.",
+  "meta.description": "Un’utilità gratuita e open source per macOS, Windows e Linux: dettatura che funziona sul tuo computer, cronologia degli appunti, volume per app e altro ancora, e la maggior parte delle azioni sono anche comandi; gli agenti IA ricevono tramite MCP quelli che permetti tu.",
 
   "skip": "Vai al contenuto",
   "nav.label": "Sito",
@@ -17,7 +17,7 @@
 
   "hero.title": "La dettatura che resta sul tuo computer.",
   "hero.title2": "E strumenti che possono usare anche i tuoi agenti IA.",
-  "hero.lede": "Parla, e Toolcrab trasforma le tue parole in testo direttamente sul tuo computer, con comandi vocali e una ripulitura in locale. Insieme arrivano la cronologia degli appunti, il volume di ogni app e qualche altro strumento quotidiano; ogni azione è anche un comando per il terminale e uno strumento per gli agenti IA.",
+  "hero.lede": "Parla, e Toolcrab trasforma le tue parole in testo direttamente sul tuo computer, con comandi vocali e una ripulitura in locale. Insieme arrivano la cronologia degli appunti, il volume di ogni app e qualche altro strumento quotidiano; la maggior parte delle azioni sono anche comandi per il terminale, e gli agenti IA ricevono quelli che permetti tu.",
   "hero.cta": "Scarica",
   "hero.cta_note": "Versione {version}",
   "hero.other": "Tutti i sistemi e i file",
@@ -30,8 +30,8 @@
   "dl.appimage": "Scarica l’AppImage",
 
   "mcp.kicker": "Integrazione IA tramite MCP",
-  "mcp.title": "Ogni azione è uno strumento per il tuo agente IA.",
-  "mcp.lede_html": "Toolcrab include un server MCP: <code>toolcrab mcp</code>. Quello che clicchi nell’app è anche un comando nel terminale (<code>toolcrab …</code>) e uno strumento per il tuo agente IA. Nella scheda Agenti un pulsante collega Claude Code, Claude Desktop, Codex, OpenCode o Hermes Agent, e il riquadro dell’agente mostra cosa ha fatto. Quello di Claude Code può mostrare anche quanto hai usato dei limiti di 5 ore e settimanali.",
+  "mcp.title": "La maggior parte delle azioni sono comandi; il tuo agente IA riceve quelli che permetti tu.",
+  "mcp.lede_html": "Toolcrab include un server MCP: <code>toolcrab mcp</code>. Quasi tutto quello che clicchi nell’app è anche un comando nel terminale (<code>toolcrab …</code>), e il tuo agente IA riceve quelli che permetti tu. Nella scheda Agenti un pulsante collega Claude Code, Claude Desktop, Codex, OpenCode o Hermes Agent, e il riquadro dell’agente mostra cosa ha fatto. Quello di Claude Code può mostrare anche quanto hai usato dei limiti di 5 ore e settimanali.",
   "mcp.can_title": "Chiedi al tuo agente di",
   "mcp.ex1": "elencare le cinque voci più recenti degli appunti, se glielo permetti",
   "mcp.ex2": "mettere Music a metà volume",
@@ -106,11 +106,11 @@
   "more.lede": "Ognuno è un interruttore in Impostazioni → Moduli. Ciò che il tuo sistema non offre è nascosto: mai un interruttore che non fa nulla.",
   "more.os_link": "Cosa cambia da un sistema all’altro",
   "f.clipboard": "Cronologia appunti",
-  "f.clipboard_d": "Testo, link, immagini e file, con ricerca e voci fissate. Ciò che sembra una password non viene salvato.",
+  "f.clipboard_d": "Testo, link, immagini e file, con ricerca e voci fissate. Per impostazione predefinita, ciò che sembra una password non viene salvato.",
   "f.select": "Copia alla selezione",
   "f.select_d": "Il testo selezionato va subito negli appunti. Disattivato di default, terminali già impostati; i campi password non vengono mai letti. Su macOS e nelle sessioni X11 di Linux, non su Windows.",
   "f.audio": "Audio per app",
-  "f.audio_d": "Il volume di ogni app fino al 200 %, muto, bilanciamento, livello in tempo reale e un proprio dispositivo di uscita.",
+  "f.audio_d": "Il volume di ogni app fino al 200 % (su Windows, da attivare), muto, bilanciamento, livello in tempo reale e un proprio dispositivo di uscita.",
   "f.awake": "Mantieni attivo",
   "f.awake_d": "Tiene sveglio lo schermo e il sistema finché è attivo.",
   "f.color": "Selettore colore",

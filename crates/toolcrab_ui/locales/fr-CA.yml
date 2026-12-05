@@ -652,7 +652,7 @@ settings:
     agents_description: "La page Agents détermine si les agents MCP peuvent arrêter des processus. La CLI peut toujours arrêter."
     open_agents: "Ouvrir les réglages Agents"
   homebrew:
-    check_description: "Exécute `brew outdated` en arrière-plan (lecture seule, sans `brew update`). La liste est aussi lue quand vous l’ouvrez et avec Actualiser."
+    check_description: "Exécute `brew outdated` en arrière-plan (lecture seule), après `brew update` si l’index des paquets est plus ancien. La liste est aussi lue quand vous l’ouvrez et avec Actualiser."
     attention_description:
       macos: "L’indicateur d’attention en haut du panneau de la barre des menus les compte. Une vérification échouée s’y affiche dans tous les cas."
       others: "L’indicateur d’attention en haut du panneau de la %{tray} les compte. Une vérification échouée s’y affiche dans tous les cas."
@@ -727,7 +727,7 @@ settings:
         one: "%{count} rapport précédent"
         many: "%{count} rapports précédents"
         other: "%{count} rapports précédents"
-      privacy: "Rien n’est envoyé automatiquement. « Signaler sur GitHub » ouvre une page dans le navigateur qui montre le texte avant que vous le soumettiez."
+      privacy: "Rien n'est envoyé automatiquement. Signaler sur GitHub copie les détails dans le presse-papiers et ouvre un formulaire vide dans votre navigateur : collez-les-y et relisez-les avant d'envoyer."
       report: "Signaler sur GitHub"
       show: "Afficher le fichier"
       dismiss: "Ignorer"
@@ -741,7 +741,7 @@ settings:
       copied: "Copié"
     report:
       title: "Signaler un problème"
-      description: "Ouvre une page GitHub avec les informations de ce système. Vous la lisez avant de la soumettre."
+      description: "Copie les détails de ce système et ouvre un formulaire GitHub vide : collez-les-y et relisez-les avant d'envoyer."
       open: "Ouvrir GitHub"
     support:
       title: "Soutenir Toolcrab"
@@ -997,6 +997,8 @@ attention:
     resume: "Reprendre"
     dismiss: "Ignorer"
     try_again: "Réessayer"
+    start_fresh: "Repartir à zéro"
+    copy_and_save: "Copier et enregistrer"
   microphone:
     missing: "L’accès au micro est désactivé (dictée)"
   launch_at_login:
@@ -1019,6 +1021,11 @@ attention:
       one: "%{count} copie ressemble à un mot de passe"
       many: "%{count} copies ressemblent à des mots de passe"
       other: "%{count} copies ressemblent à des mots de passe"
+    history_reset: "Impossible de lire l'historique du presse-papiers, il a été réinitialisé. L'ancien fichier est conservé ici : %{file}"
+    history_damaged:
+      one: "Impossible de lire %{count} entrée du presse-papiers, elle a été ignorée. Elle est conservée ici : %{file}"
+      many: "Impossible de lire %{count} entrées du presse-papiers, elles ont été ignorées. Elles sont conservées ici : %{file}"
+      other: "Impossible de lire %{count} entrées du presse-papiers, elles ont été ignorées. Elles sont conservées ici : %{file}"
     agent_delete:
       one: "Un agent a supprimé %{count} entrée du presse-papiers — vous pouvez la récupérer"
       many: "Un agent a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"
@@ -1065,6 +1072,10 @@ attention:
   settings:
     config_broken: "Impossible de lire config.toml, les réglages par défaut sont donc utilisés. Le fichier a été conservé sous le nom %{file}"
     config_migrated: "Les réglages ont été mis à jour pour cette version de Toolcrab. L'ancien config.toml a été conservé sous le nom %{file}"
+    not_saved: "Les réglages n'ont pas pu être écrits dans config.toml. Les changements valent pour cette session seulement"
+    config_unreadable: "config.toml n'a pas pu être lu : les réglages par défaut sont utilisés et les changements ne sont pas enregistrés. Corrigez le fichier et redémarrez Toolcrab, ou repartez à zéro"
+    config_unfit: "Certaines valeurs de config.toml ne conviennent pas et aucune copie n'a pu être conservée : les changements ne sont pas enregistrés. Corrigez le fichier et redémarrez Toolcrab, ou copiez-le et enregistrez"
+    config_not_copied: "Aucune copie de config.toml n'a pu être faite dans %{file} : rien n'a été enregistré. Libérez de l'espace ou autorisez l'écriture dans ce dossier, puis réessayez"
   agents:
     question: "Autoriser %{agent} à utiliser Toolcrab?"
     question_unnamed: "Autoriser les agents sans nom à utiliser Toolcrab?"
@@ -1788,6 +1799,14 @@ timer:
       other: "%{tooltip}; %{count} autres minuteries en cours"
   notice:
     done: "Minuterie terminée"
+    done_many:
+      one: "%{count} minuterie terminée"
+      many: "%{count} minuteries terminées"
+      other: "%{count} minuteries terminées"
+    more:
+      one: "%{labels} et %{count} autre"
+      many: "%{labels} et %{count} autres"
+      other: "%{labels} et %{count} autres"
   widget:
     none: "Aucune minuterie"
     none_tooltip: "Ouvrir l’onglet Minuterie"

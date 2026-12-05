@@ -50,7 +50,8 @@ pub(super) enum Then {
     Stay,
     /// In review (`ReviewState::Open`) while it runs, then pasted as a stop pastes and the
     /// review ends; after a failure or a cancel the review stays. A review closed meanwhile
-    /// delivers nothing.
+    /// delivers nothing. Where the panel cannot show, no review opens and the text is pasted
+    /// when the chain ends, also after a failure; after a cancel nothing is.
     Paste,
     /// As `Paste`, with an Enter after; with `send_preview`, the review turns
     /// `ReviewState::Sending` first.
@@ -189,9 +190,10 @@ impl Controller {
     }
 
     /// Starts the automatic actions on `id`, which was just transcribed, and then `extra` unless
-    /// it is among them, opening its review unless `then` is `Stay`; false, and nothing runs,
-    /// when none applies: the setting lists none the chosen model is offered and `extra` is
-    /// none such either, the language model is not ready, or another action runs.
+    /// it is among them, opening its review unless `then` is `Stay` or the panel cannot show;
+    /// false, and nothing runs, when none applies: the setting lists none the chosen model is
+    /// offered and `extra` is none such either, the language model is not ready, or another
+    /// action runs.
     pub(super) fn auto_actions(&mut self, id: &str, then: Then, extra: Option<&str>) -> bool {
         let model = self.settings.text_model();
         let listed = &self.settings.auto_actions;
@@ -211,7 +213,7 @@ impl Controller {
             return false;
         };
         self.action_failure = None;
-        if then != Then::Stay {
+        if then != Then::Stay && self.outlet.panel_offered() {
             self.open_review(id, ReviewState::Open, false);
         }
         self.rewrite_step(id.into(), first, chain, Some(then), None);
@@ -232,6 +234,9 @@ impl Controller {
         let shown = self.review.as_ref().is_some_and(|r| r.id == id);
         match then {
             None | Some(Then::Stay) => {}
+            // No review could show it: delivered as a stop without actions delivers, also after
+            // a failure, which stays in `action_failure`.
+            Some(then) if !self.outlet.panel_offered() => self.hand_over(id, then == Then::Send),
             Some(Then::Paste | Then::Send) if !shown => {}
             Some(Then::Paste) if done => {
                 self.end_review();
@@ -385,9 +390,13 @@ impl Controller {
         let Some(i) = self.index(&r.id) else {
             return;
         };
+        // Without the panel a cancelled chain delivers nothing: its text stays listed.
+        let cancelled_then = r.then.filter(|_| self.outlet.panel_offered());
         let result = match result {
-            _ if r.cancel.load(Ordering::Relaxed) => return self.auto_ended(&r.id, r.then, false),
-            Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, r.then, false),
+            _ if r.cancel.load(Ordering::Relaxed) => {
+                return self.auto_ended(&r.id, cancelled_then, false);
+            }
+            Err(RewriteError::Cancelled) => return self.auto_ended(&r.id, cancelled_then, false),
             Ok(text) => {
                 let at = self.clock.now_ms();
                 let before = self.list[i].text.clone();

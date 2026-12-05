@@ -112,6 +112,81 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     )
 }
 
+/// The item while the last write of the config file `failed`: changes apply for this session
+/// only until a write succeeds; its button writes again (`Target::SaveSettings`).
+pub fn unsaved_items(failed: bool) -> Vec<Item> {
+    if !failed {
+        return Vec::new();
+    }
+    vec![Item {
+        source: SETTINGS,
+        id: "settings.not_saved",
+        count: None,
+        file: None,
+        agent: None,
+        tone: Tone::Error,
+        text: t!("attention.settings.not_saved"),
+        target: Target::SaveSettings,
+        activity: None,
+        action: Some(Action {
+            label: toolcrab_ui::key!("attention.action.try_again"),
+            command: None,
+        }),
+        dismissible: false,
+        version: None,
+    }]
+}
+
+/// The item while saving is `held` since the start: the config file is not saved over until the
+/// user says so (Start fresh, Copy and save: `Target::SaveSettings`) or fixes it and restarts.
+/// Once saying so found that no copy of the file at `not_copied` could be made, it says that.
+pub fn held_items(
+    held: Option<crate::settings::Held>,
+    not_copied: Option<&std::path::Path>,
+) -> Vec<Item> {
+    use crate::settings::Held;
+    let Some(held) = held else {
+        return Vec::new();
+    };
+    let (id, text, label) = match held {
+        Held::Unreadable => (
+            "settings.config_unreadable",
+            t!("attention.settings.config_unreadable"),
+            toolcrab_ui::key!("attention.action.start_fresh"),
+        ),
+        Held::Unfit => (
+            "settings.config_unfit",
+            t!("attention.settings.config_unfit"),
+            toolcrab_ui::key!("attention.action.copy_and_save"),
+        ),
+    };
+    let folder = not_copied.map(|file| file.parent().unwrap_or(file).display().to_string());
+    let (id, text) = match &folder {
+        Some(folder) => (
+            "settings.config_not_copied",
+            t!("attention.settings.config_not_copied", file = folder),
+        ),
+        None => (id, text),
+    };
+    vec![Item {
+        source: SETTINGS,
+        id,
+        count: None,
+        file: folder,
+        agent: None,
+        tone: Tone::Error,
+        text,
+        target: Target::SaveSettings,
+        activity: None,
+        action: Some(Action {
+            label,
+            command: None,
+        }),
+        dismissible: false,
+        version: None,
+    }]
+}
+
 /// The item for a config file a migration changed at start, naming the `copy` kept of the old
 /// one, until the user has looked at it (`Target::RevealMigratedCopy`).
 pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
@@ -195,7 +270,13 @@ pub fn current(cx: &App) -> Attention {
         .iter()
         .map(|ui| (ui.attention_rank(), ui.id(), ui.attention(cx)))
         .collect();
-    let mut settings = config_items(crate::settings::broken_copy(cx).as_deref());
+    let held = crate::settings::held(cx);
+    let not_copied = crate::settings::not_copied(cx);
+    let mut settings = held_items(held, not_copied.as_deref());
+    settings.extend(unsaved_items(crate::settings::write_failed(cx)));
+    if held.is_none() {
+        settings.extend(config_items(crate::settings::broken_copy(cx).as_deref()));
+    }
     settings.extend(migrated_items(
         crate::settings::migrated_copy(cx).as_deref(),
     ));
@@ -513,6 +594,9 @@ pub fn run(target: Target, cx: &mut App) {
             if reveal_copy(crate::settings::migrated_copy(cx)) {
                 crate::settings::forget_migrated_copy(cx);
             }
+        }
+        Target::SaveSettings => {
+            crate::settings::save_again(cx);
         }
         Target::SettingsPage(page) => {
             // Non-short-circuit `|`: both are seen. The redraw takes their items off the island.
@@ -1119,6 +1203,123 @@ mod tests {
         }
         attention.set(SETTINGS, config_items(None));
         assert_eq!(attention.count(), 1, "seen: only Homebrew is left");
+    }
+
+    #[test]
+    fn a_held_config_offers_to_save_until_the_user_does() {
+        use crate::settings::Held;
+        assert!(held_items(None, None).is_empty(), "nothing held");
+        for (held, id, label) in [
+            (
+                Held::Unreadable,
+                "settings.config_unreadable",
+                "Start fresh",
+            ),
+            (Held::Unfit, "settings.config_unfit", "Copy and save"),
+        ] {
+            let items = held_items(Some(held), None);
+            assert_eq!(items.len(), 1);
+            assert_eq!(
+                (items[0].id, items[0].tone, items[0].target),
+                (id, Tone::Error, Target::SaveSettings)
+            );
+            assert!(!items[0].dismissible, "{id}");
+            let mut attention = Attention::default();
+            attention.set(SETTINGS, items);
+            let listed = &listing(&attention)["items"][0];
+            assert_eq!(listed["action"]["label"], label);
+            let text = listed["text"].as_str().unwrap();
+            assert!(text.contains("not saved"), "{text}");
+            for language in toolcrab_ui::i18n::LANGUAGES {
+                let text = text_in(&attention.items()[0], language.code);
+                assert!(
+                    text.contains("config.toml") && !text.contains("%{"),
+                    "{} {text}",
+                    language.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_config_that_still_cannot_be_copied_says_why_nothing_was_saved() {
+        use crate::settings::Held;
+        let config = std::path::Path::new("/data/Toolcrab/config.toml");
+        assert!(
+            held_items(None, Some(config)).is_empty(),
+            "nothing held: nothing to say"
+        );
+        for (held, label) in [
+            (Held::Unreadable, "Start fresh"),
+            (Held::Unfit, "Copy and save"),
+        ] {
+            let items = held_items(Some(held), Some(config));
+            assert_eq!(items.len(), 1, "still one item: still held");
+            assert_eq!(
+                (items[0].id, items[0].tone, items[0].target),
+                (
+                    "settings.config_not_copied",
+                    Tone::Error,
+                    Target::SaveSettings
+                )
+            );
+            assert!(!items[0].dismissible);
+            assert_eq!(items[0].file.as_deref(), Some("/data/Toolcrab"));
+            let mut attention = Attention::default();
+            attention.set(SETTINGS, items);
+            let listed = &listing(&attention)["items"][0];
+            assert_eq!(listed["action"]["label"], label, "the same way out");
+            assert_eq!(
+                listed["text"],
+                "No copy of config.toml could be made in /data/Toolcrab, so nothing was saved; \
+                 free some space or allow writing to that folder, then try again"
+            );
+            for language in toolcrab_ui::i18n::LANGUAGES {
+                let text = text_in(&attention.items()[0], language.code);
+                assert!(
+                    text.contains("config.toml")
+                        && text.contains("/data/Toolcrab")
+                        && !text.contains("%{"),
+                    "{} {text}",
+                    language.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_settings_write_shows_until_a_write_works() {
+        assert!(
+            unsaved_items(false).is_empty(),
+            "saved, or nothing written yet"
+        );
+        let items = unsaved_items(true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].id, items[0].tone, items[0].target),
+            ("settings.not_saved", Tone::Error, Target::SaveSettings)
+        );
+        assert!(
+            !items[0].dismissible,
+            "it stays while changes are not saved"
+        );
+        assert_eq!(
+            items[0].text,
+            "Settings could not be written to config.toml, so changes apply for this session only"
+        );
+        let mut attention = Attention::default();
+        attention.set(SETTINGS, items);
+        let listed = &listing(&attention)["items"][0];
+        assert_eq!(listed["action"]["label"], "Try again");
+        assert_eq!(listed["action"]["command"], serde_json::Value::Null);
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let text = text_in(&attention.items()[0], language.code);
+            assert!(
+                text.contains("config.toml") && !text.contains("%{"),
+                "{} {text}",
+                language.code
+            );
+        }
     }
 
     #[test]

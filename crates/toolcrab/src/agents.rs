@@ -19,7 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use toolcrab_platform::{Pid, ProcessSample};
 
@@ -152,6 +152,10 @@ pub trait System {
     fn is_program(&self, path: &Path) -> bool;
     /// Whether a file or folder is at `path`.
     fn exists(&self, path: &Path) -> bool;
+    /// The folders right in `dir`, sorted; empty when it cannot be listed.
+    fn folders(&self, dir: &Path) -> Vec<PathBuf>;
+    /// When the file at `path` last changed; `None` when unknown.
+    fn modified(&self, path: &Path) -> Option<SystemTime>;
     /// What `shell -lic script` prints on stdout, also when it exits with an error; `None` when
     /// it cannot start or does not end within `detect::SHELL_TIMEOUT`.
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String>;
@@ -241,6 +245,23 @@ impl System for RealSystem {
 
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+
+    fn folders(&self, dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut folders: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect();
+        folders.sort();
+        folders
+    }
+
+    fn modified(&self, path: &Path) -> Option<SystemTime> {
+        fs::metadata(path).ok()?.modified().ok()
     }
 
     fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
@@ -422,7 +443,9 @@ fn xdg_config(system: &dyn System, os: Os) -> Option<PathBuf> {
 }
 
 /// Claude Desktop's folder: `~/Library/Application Support/Claude` on macOS,
-/// `%APPDATA%\Claude` on Windows, `$XDG_CONFIG_HOME/Claude` (else `~/.config/Claude`) on Linux.
+/// `$XDG_CONFIG_HOME/Claude` (else `~/.config/Claude`) on Linux, on Windows `%APPDATA%\Claude`
+/// or a Store package's `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`, as
+/// `pick_desktop_dir` chooses.
 fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
     match os {
         Os::Mac => Some(
@@ -431,9 +454,64 @@ fn claude_desktop_dir(system: &dyn System, os: Os) -> Option<PathBuf> {
                 .join("Application Support")
                 .join("Claude"),
         ),
-        Os::Windows => Some(env_dir(system, os, "APPDATA")?.join("Claude")),
+        Os::Windows => {
+            let classic = env_dir(system, os, "APPDATA")?.join("Claude");
+            let packaged = env_dir(system, os, "LOCALAPPDATA")
+                .map(|local| system.folders(&local.join("Packages")))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|package| {
+                    package
+                        .file_name()
+                        .and_then(|name| name.to_str()?.get(..7))
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Claude_"))
+                })
+                .map(|package| package.join("LocalCache").join("Roaming").join("Claude"));
+            let facts = |dir: PathBuf| {
+                let config = dir.join(CLAUDE_DESKTOP_CONFIG);
+                DesktopDir {
+                    exists: system.exists(&dir),
+                    config: system.exists(&config),
+                    modified: system.modified(&config),
+                    dir,
+                }
+            };
+            Some(pick_desktop_dir(
+                facts(classic),
+                packaged.map(facts).collect(),
+            ))
+        }
         Os::Linux => Some(xdg_config(system, os)?.join("Claude")),
     }
+}
+
+const CLAUDE_DESKTOP_CONFIG: &str = "claude_desktop_config.json";
+
+/// A folder Claude Desktop may keep its files in, and what is there.
+#[derive(Debug, Clone)]
+struct DesktopDir {
+    dir: PathBuf,
+    exists: bool,
+    /// Whether it holds `claude_desktop_config.json`.
+    config: bool,
+    /// When that config last changed.
+    modified: Option<SystemTime>,
+}
+
+/// The `classic` folder unless a `packaged` one exists. Then the newest of those holding a
+/// config (a package's on a tie), else the first package folder that exists.
+fn pick_desktop_dir(classic: DesktopDir, packaged: Vec<DesktopDir>) -> PathBuf {
+    let packaged: Vec<DesktopDir> = packaged.into_iter().filter(|dir| dir.exists).collect();
+    let Some(first) = packaged.first() else {
+        return classic.dir;
+    };
+    std::iter::once(&classic)
+        .chain(&packaged)
+        .filter(|dir| dir.config)
+        .max_by_key(|dir| dir.modified)
+        .unwrap_or(first)
+        .dir
+        .clone()
 }
 
 impl Agent {
@@ -448,7 +526,7 @@ impl Agent {
         match self.id {
             AgentId::ClaudeCode => Some(moved.or_else(|| home(system, os))?.join(".claude.json")),
             AgentId::ClaudeDesktop => {
-                Some(claude_desktop_dir(system, os)?.join("claude_desktop_config.json"))
+                Some(claude_desktop_dir(system, os)?.join(CLAUDE_DESKTOP_CONFIG))
             }
             AgentId::Codex => Some(moved.or_else(|| in_home(".codex"))?.join("config.toml")),
             AgentId::OpenCode => {
@@ -506,6 +584,8 @@ pub(crate) mod tests {
         pub processes: Option<Vec<ProcessSample>>,
         /// What `process_args` gives per pid; a pid not here is unreadable.
         pub args: HashMap<Pid, Vec<String>>,
+        /// What `modified` gives per path.
+        pub modified: HashMap<PathBuf, SystemTime>,
     }
 
     impl FakeSystem {
@@ -556,6 +636,21 @@ pub(crate) mod tests {
             self.programs.contains(path)
                 || self.paths.contains(path)
                 || self.files.borrow().contains_key(path)
+        }
+
+        fn folders(&self, dir: &Path) -> Vec<PathBuf> {
+            let mut folders: Vec<PathBuf> = self
+                .paths
+                .iter()
+                .filter(|path| path.parent() == Some(dir))
+                .cloned()
+                .collect();
+            folders.sort();
+            folders
+        }
+
+        fn modified(&self, path: &Path) -> Option<SystemTime> {
+            self.modified.get(path).copied()
         }
 
         fn login_shell(&self, shell: &Path, script: &str) -> Option<String> {
@@ -721,6 +816,144 @@ pub(crate) mod tests {
                 "/home/me",
                 &[".config", "Claude", "claude_desktop_config.json"]
             ))
+        );
+    }
+
+    fn desktop(dir: &str, exists: bool, modified: Option<u64>) -> DesktopDir {
+        DesktopDir {
+            dir: PathBuf::from(dir),
+            exists,
+            config: modified.is_some(),
+            modified: modified.map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+        }
+    }
+
+    #[test]
+    fn the_classic_claude_desktop_folder_stays_without_a_package_folder() {
+        for classic in [
+            desktop("classic", false, None),
+            desktop("classic", true, None),
+            desktop("classic", true, Some(5)),
+        ] {
+            assert_eq!(
+                pick_desktop_dir(classic.clone(), vec![]),
+                Path::new("classic")
+            );
+            assert_eq!(
+                pick_desktop_dir(classic, vec![desktop("package", false, None)]),
+                Path::new("classic"),
+                "a package without the inner folder"
+            );
+        }
+    }
+
+    #[test]
+    fn a_package_folder_is_used_unless_only_the_classic_one_holds_the_config() {
+        let pick = |classic, package| {
+            pick_desktop_dir(classic, vec![package])
+                .to_string_lossy()
+                .into_owned()
+        };
+        let package = || desktop("package", true, None);
+        assert_eq!(pick(desktop("classic", false, None), package()), "package");
+        assert_eq!(pick(desktop("classic", true, None), package()), "package");
+        assert_eq!(
+            pick(desktop("classic", true, Some(1)), package()),
+            "classic"
+        );
+        let configured = || desktop("package", true, Some(5));
+        assert_eq!(
+            pick(desktop("classic", true, None), configured()),
+            "package"
+        );
+        assert_eq!(
+            pick(desktop("classic", true, Some(4)), configured()),
+            "package"
+        );
+        assert_eq!(
+            pick(desktop("classic", true, Some(6)), configured()),
+            "classic"
+        );
+        assert_eq!(
+            pick(desktop("classic", true, Some(5)), configured()),
+            "package",
+            "a tie"
+        );
+        assert_eq!(
+            pick(
+                desktop("classic", true, Some(1)),
+                DesktopDir {
+                    modified: None,
+                    ..configured()
+                }
+            ),
+            "classic",
+            "a config of unknown age loses"
+        );
+    }
+
+    #[test]
+    fn among_several_package_folders_the_newest_config_wins() {
+        let classic = || desktop("classic", true, Some(3));
+        let packages = vec![
+            desktop("gone", false, Some(9)),
+            desktop("empty", true, None),
+            desktop("old", true, Some(2)),
+            desktop("new", true, Some(7)),
+            desktop("mid", true, Some(4)),
+        ];
+        assert_eq!(pick_desktop_dir(classic(), packages), Path::new("new"));
+        let unconfigured = vec![
+            desktop("gone", false, None),
+            desktop("first", true, None),
+            desktop("second", true, None),
+        ];
+        assert_eq!(
+            pick_desktop_dir(desktop("classic", true, None), unconfigured),
+            Path::new("first")
+        );
+    }
+
+    #[test]
+    fn a_store_claude_desktop_keeps_its_config_in_its_package() {
+        let local = r"C:\Users\me\AppData\Local";
+        let inner = ["LocalCache", "Roaming", "Claude"];
+        let package = under(local, &["Packages", "claude_pzs8sxrjxfjjc"]);
+        let config_in = |dir: &Path| dir.join("claude_desktop_config.json");
+        let classic = under(r"C:\Users\me\AppData\Roaming", &["Claude"]);
+        let mut home = windows_home()
+            .env("LOCALAPPDATA", local)
+            .path(under(local, &["Packages", "ClaudeHelper.Tool_abc"]))
+            .path(under(local, &["Packages", "Other_Claude_abc"]))
+            .path(package.clone());
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Windows, &home),
+            Some(config_in(&classic)),
+            "a package folder without the inner path"
+        );
+        let packaged = inner.iter().fold(package, |path, part| path.join(part));
+        home = home.path(packaged.clone()).path(classic.clone());
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Windows, &home),
+            Some(config_in(&packaged))
+        );
+        home = home.file(config_in(&classic), "{}");
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Windows, &home),
+            Some(config_in(&classic)),
+            "only the classic folder holds a config"
+        );
+        home = home.file(config_in(&packaged), "{}");
+        home.modified
+            .insert(config_in(&classic), SystemTime::UNIX_EPOCH);
+        home.modified.insert(
+            config_in(&packaged),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        );
+        assert_eq!(
+            config(AgentId::ClaudeDesktop, Os::Windows, &home),
+            Some(config_in(&packaged)),
+            "the newer config"
         );
     }
 

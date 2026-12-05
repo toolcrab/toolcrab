@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use serde_json::json;
@@ -578,8 +579,10 @@ pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Show
         .enumerate()
         .filter(|(_, d)| found.contains(d.id.as_str()) && (prompts || !is_prompt(d)))
         .map(|(index, d)| {
-            let line = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet = (!query.is_empty() && !line.is_empty()).then(|| {
+            let line = (!query.is_empty())
+                .then(|| d.text.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|line| !line.is_empty());
+            let snippet = line.map(|line| {
                 let snippet = filter::snippet(&line, query);
                 let ranges = matches(&snippet, query);
                 (snippet, ranges)
@@ -1130,6 +1133,13 @@ pub fn play_time(at_ms: u64, duration_ms: u64) -> String {
     format!("{} / {}", text(at_ms.min(duration_ms)), text(duration_ms))
 }
 
+/// The `open` row's id while the list holds it among `shown`; `None` when the search or a chip
+/// leaves it out. A row scrolled out of view is still shown.
+pub fn shown_open(open: Option<&str>, shown: &[Shown], listed: &[Dictation]) -> Option<String> {
+    open.filter(|id| shown.iter().any(|row| listed[row.index].id == *id))
+        .map(str::to_string)
+}
+
 /// Whether this view stops the playback of `playing`: when its row was shown open
 /// (`shown_before`) and no longer is (`shown_after`: collapsed, another row opened, or hidden by
 /// the search or a chip). A view where it was never shown open leaves it alone, so another view
@@ -1140,6 +1150,95 @@ pub fn stops_playback(
     shown_after: Option<&str>,
 ) -> bool {
     playing.is_some() && playing == shown_before && shown_before != shown_after
+}
+
+/// An item of the list: a day's header, or a row by its place in `Listing::shown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Day(Day),
+    Row(usize),
+}
+
+/// What identifies an item of the list across changes: a day, or a dictation's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowKey {
+    Day(Day),
+    Row(String),
+}
+
+/// What the list's items are made from: the model's lists (by identity: the model makes new
+/// ones on each change), the search and chips, and today's day number.
+#[derive(Clone)]
+pub struct ListSource {
+    pub listed: Rc<Vec<Dictation>>,
+    pub tags: Rc<Vec<TagUse>>,
+    pub narrow: Narrow,
+    pub today: i64,
+}
+
+impl ListSource {
+    /// Whether a list made from `self` is still the list of `other`.
+    pub fn same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.listed, &other.listed)
+            && Rc::ptr_eq(&self.tags, &other.tags)
+            && self.narrow == other.narrow
+            && self.today == other.today
+    }
+}
+
+/// The list as drawn, made once per `ListSource`.
+pub struct Listing {
+    pub source: ListSource,
+    pub shown: Vec<Shown>,
+    /// Each day's header before its rows.
+    pub kinds: Vec<RowKind>,
+    pub keys: Vec<RowKey>,
+    /// `hidden_prompts` of the source.
+    pub hidden_prompts: usize,
+    /// `untagged` of the source.
+    pub untagged: usize,
+}
+
+impl Listing {
+    /// `day_of` tells the day a dictation started on, against `source.today`.
+    pub fn new(source: ListSource, day_of: impl Fn(&Dictation) -> Day) -> Self {
+        let (listed, tags) = (&source.listed, &source.tags);
+        let shown = shown(listed, tags, &source.narrow);
+        let kinds = row_kinds(&shown, |row| day_of(&listed[row.index]));
+        let keys = kinds
+            .iter()
+            .map(|kind| match *kind {
+                RowKind::Day(day) => RowKey::Day(day),
+                RowKind::Row(at) => RowKey::Row(listed[shown[at].index].id.clone()),
+            })
+            .collect();
+        Self {
+            hidden_prompts: hidden_prompts(listed, tags, &source.narrow),
+            untagged: untagged(listed, tags),
+            shown,
+            kinds,
+            keys,
+            source,
+        }
+    }
+
+    /// The item of the row of dictation `id`, while it is shown.
+    pub fn item_of(&self, id: &str) -> Option<usize> {
+        self.keys
+            .iter()
+            .position(|key| matches!(key, RowKey::Row(row) if row == id))
+    }
+}
+
+/// The items of the `shown` rows: each run of rows of one day (`day_of`) under its header.
+pub fn row_kinds(shown: &[Shown], day_of: impl Fn(&Shown) -> Day) -> Vec<RowKind> {
+    let runs = calendar::runs(shown, day_of);
+    let mut kinds = Vec::with_capacity(shown.len() + runs.len());
+    for (day, range) in runs {
+        kinds.push(RowKind::Day(day));
+        kinds.extend(range.map(RowKind::Row));
+    }
+    kinds
 }
 
 /// A day header's text.
@@ -3193,6 +3292,192 @@ mod tests {
             "never shown open here: another view's or an agent's"
         );
         assert!(!stops_playback(x, None, x), "opened now");
+    }
+
+    #[test]
+    fn the_open_row_is_shown_while_the_search_and_chips_keep_it() {
+        let (listed, tags) = listed_fixture();
+        let all = shown(&listed, &tags, &Narrow::default());
+        let open = |id: &str, rows: &[Shown]| shown_open(Some(id), rows, &listed);
+        assert_eq!(open("e", &all), Some("e".into()), "first row");
+        assert_eq!(open("a", &all), Some("a".into()), "last row");
+        let narrow = Narrow {
+            query: "bank".into(),
+            ..Narrow::default()
+        };
+        let searched = shown(&listed, &tags, &narrow);
+        assert_eq!(
+            open("c", &searched),
+            Some("c".into()),
+            "found by the search"
+        );
+        assert_eq!(open("d", &searched), None, "hidden by the search");
+        let mut narrow = Narrow::default();
+        narrow.toggle(&ChipId::Tag("t1".into()));
+        let picked = shown(&listed, &tags, &narrow);
+        assert_eq!(open("b", &picked), Some("b".into()), "has the chip's tag");
+        assert_eq!(open("c", &picked), None, "hidden by the chip");
+        assert_eq!(shown_open(None, &all, &listed), None, "nothing open");
+        assert_eq!(open("gone", &all), None, "not listed");
+        let x = Some("d");
+        assert!(stops_playback(x, x, open("d", &searched).as_deref()));
+        assert!(!stops_playback(x, x, open("d", &all).as_deref()));
+    }
+
+    fn at_day(rows: &[usize]) -> Vec<Shown> {
+        rows.iter()
+            .map(|&index| Shown {
+                index,
+                snippet: None,
+            })
+            .collect()
+    }
+
+    fn date(day: i64) -> Day {
+        Day::Date {
+            year: 2026,
+            month: 1,
+            day,
+        }
+    }
+
+    #[test]
+    fn row_kinds_put_each_day_header_before_its_rows() {
+        use RowKind::{Day as D, Row as R};
+        assert!(row_kinds(&[], |_| Day::Today).is_empty());
+        let one = at_day(&[0]);
+        assert_eq!(row_kinds(&one, |_| Day::Today), [D(Day::Today), R(0)]);
+        let three = at_day(&[0, 1, 2]);
+        assert_eq!(
+            row_kinds(&three, |_| Day::Yesterday),
+            [D(Day::Yesterday), R(0), R(1), R(2)]
+        );
+        // Listed rows 0-1 today, 2 yesterday, 3-4 on an older date.
+        let day_of = |row: &Shown| match row.index {
+            0 | 1 => Day::Today,
+            2 => Day::Yesterday,
+            _ => date(3),
+        };
+        let all = at_day(&[0, 1, 2, 3, 4]);
+        assert_eq!(
+            row_kinds(&all, day_of),
+            [
+                D(Day::Today),
+                R(0),
+                R(1),
+                D(Day::Yesterday),
+                R(2),
+                D(date(3)),
+                R(3),
+                R(4)
+            ]
+        );
+        // A search that keeps rows 1 and 4 keeps only their days' headers; `Row` counts shown
+        // rows, not listed ones.
+        let searched = at_day(&[1, 4]);
+        assert_eq!(
+            row_kinds(&searched, day_of),
+            [D(Day::Today), R(0), D(date(3)), R(1)]
+        );
+        // The last row of a day and the first of the next: two headers.
+        let boundary = at_day(&[1, 2]);
+        assert_eq!(
+            row_kinds(&boundary, day_of),
+            [D(Day::Today), R(0), D(Day::Yesterday), R(1)]
+        );
+    }
+
+    fn source(listed: &Rc<Vec<Dictation>>, tags: &Rc<Vec<TagUse>>, today: i64) -> ListSource {
+        ListSource {
+            listed: listed.clone(),
+            tags: tags.clone(),
+            narrow: Narrow::default(),
+            today,
+        }
+    }
+
+    #[test]
+    fn a_listing_is_made_again_for_new_lists_a_new_narrowing_or_a_new_day() {
+        let (listed, tags) = listed_fixture();
+        let (listed, tags) = (Rc::new(listed), Rc::new(tags));
+        let made = source(&listed, &tags, 10);
+        assert!(made.same(&source(&listed, &tags, 10)));
+        assert!(!made.same(&source(&listed, &tags, 11)), "midnight");
+        let equal_copy = Rc::new(listed.as_ref().clone());
+        assert!(!made.same(&source(&equal_copy, &tags, 10)), "new list");
+        let new_tags = Rc::new(tags.as_ref().clone());
+        assert!(!made.same(&source(&listed, &new_tags, 10)), "new tags");
+        let mut searched = source(&listed, &tags, 10);
+        searched.narrow.query = "x".into();
+        assert!(!made.same(&searched), "search");
+        let mut picked = source(&listed, &tags, 10);
+        picked.narrow.toggle(&ChipId::Untagged);
+        assert!(!made.same(&picked), "chip");
+    }
+
+    #[test]
+    fn a_listing_maps_rows_to_items_past_the_headers() {
+        let (listed, tags) = listed_fixture();
+        let (listed, tags) = (Rc::new(listed), Rc::new(tags));
+        // e and d today, the rest yesterday.
+        let day_of = |d: &Dictation| {
+            if ["e", "d"].contains(&d.id.as_str()) {
+                Day::Today
+            } else {
+                Day::Yesterday
+            }
+        };
+        let listing = Listing::new(source(&listed, &tags, 10), day_of);
+        let ids: Vec<&str> = listing
+            .shown
+            .iter()
+            .map(|row| listed[row.index].id.as_str())
+            .collect();
+        assert_eq!(ids, ["e", "d", "c", "b", "a"]);
+        assert_eq!(
+            listing.keys,
+            [
+                RowKey::Day(Day::Today),
+                RowKey::Row("e".into()),
+                RowKey::Row("d".into()),
+                RowKey::Day(Day::Yesterday),
+                RowKey::Row("c".into()),
+                RowKey::Row("b".into()),
+                RowKey::Row("a".into()),
+            ]
+        );
+        assert_eq!(listing.kinds.len(), listing.keys.len());
+        assert_eq!(listing.item_of("e"), Some(1));
+        assert_eq!(listing.item_of("c"), Some(4));
+        assert_eq!(listing.item_of("a"), Some(6));
+        assert_eq!(listing.item_of("gone"), None);
+        assert_eq!(listing.kinds[4], RowKind::Row(2));
+        assert_eq!(listing.untagged, untagged(&listed, &tags));
+        assert_eq!(
+            listing.hidden_prompts,
+            hidden_prompts(&listed, &tags, &Narrow::default())
+        );
+
+        let narrow = Narrow {
+            query: "bank".into(),
+            ..Narrow::default()
+        };
+        let searched = Listing::new(
+            ListSource {
+                narrow,
+                ..source(&listed, &tags, 10)
+            },
+            day_of,
+        );
+        assert_eq!(
+            searched.keys,
+            [RowKey::Day(Day::Yesterday), RowKey::Row("c".into())]
+        );
+        assert!(searched.shown[0].snippet.is_some(), "search snippet kept");
+        assert_eq!(searched.item_of("e"), None);
+
+        let empty = Listing::new(source(&Rc::default(), &tags, 10), day_of);
+        assert!(empty.kinds.is_empty() && empty.keys.is_empty() && empty.shown.is_empty());
     }
 
     fn pair(heard: &str, written: &str) -> Replacement {

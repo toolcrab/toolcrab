@@ -128,7 +128,8 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
     use crate::attention::{
         Attention, Item, accessibility_items, config_items, listing, migrated_items, once_items,
     };
-    use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items};
+    use toolcrab_clipboard::service::LoadDamage;
+    use toolcrab_clipboard::ui::contract::{agent_delete_items, clipboard_items, damage_items};
     use toolcrab_homebrew::ui::contract::homebrew_items;
     use toolcrab_update::machine::{Notice, State};
     use toolcrab_update::service::{Offer, Status};
@@ -180,6 +181,16 @@ fn the_attention_items_keep_their_ids_severities_targets_and_order() {
         items.push(json!({
             "clipboard_agent_delete": [count, agent, name],
             "items": row(&agent_delete_items(count, agent, name)),
+        }));
+    }
+    for dropped in [None, Some(1), Some(3)] {
+        let damage = LoadDamage {
+            dropped,
+            kept: std::path::PathBuf::from("/tmp/clipboard/history.json.broken"),
+        };
+        items.push(json!({
+            "clipboard_damage": dropped,
+            "items": row(&damage_items(Some(&damage))),
         }));
     }
     for (granted, needed) in [(true, true), (false, false), (false, true)] {

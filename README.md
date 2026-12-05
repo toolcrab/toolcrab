@@ -12,7 +12,7 @@ panel's status icons on Linux. Launching it (on macOS also clicking its Dock ico
 main window with the tools and the settings. Closing the window keeps the app running.
 
 **Status:** early. Builds for macOS (Apple silicon, 14.4 or later), Windows (x64, ARM64) and
-Linux (x86_64, aarch64; .deb and AppImage) are on the
+Linux (x86_64, aarch64; .deb and AppImage, Ubuntu 24.04 or newer) are on the
 [releases page](https://github.com/toolcrab/toolcrab/releases). From 0.1.3,
 the macOS app is signed with a Developer ID and notarized by Apple, so it opens with a normal
 double click. On macOS, open the `.dmg` and drag Toolcrab to Applications in its window
@@ -34,7 +34,7 @@ for how to open them. You can also build from source (below).
 | Media controls | Play / pause, next and previous, like the keyboard's media keys. |
 | Dictation | Speak, and the speech becomes text on this computer (whisper.cpp). See below. |
 | Processes and ports | What listens on a port and what uses CPU or memory, with a safe Stop (then Force stop). |
-| Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info` only, never `brew update` by itself. |
+| Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info`, after `brew update` when the package index is older than the check interval (6 hours unless you change it). It never installs or upgrades by itself. |
 
 **Clipboard passwords.** A copy that looks like a password, a token or a private key (also
 inside longer text, such as `password=…` lines) is not saved by default. The bar above the
@@ -73,7 +73,8 @@ Face, when you ask for them; after that nothing leaves the computer.
   updates, a missing permission or a speech model to download. A click lists them.
 - **Updates:** Settings → About checks GitHub for a new version. The Windows installer, the AppImage and the macOS app update in place after you confirm; the macOS app does so from a folder you can write, such as Applications, and only after it checked the new app's Developer ID signature and notarisation. The `.deb`, and a macOS app run from Downloads or the disk image, open the download page. Dragging the app to Applications in the `.dmg` window is the normal way in; a copy started from elsewhere offers once to move itself there.
 - **Launch at login:** on by default (Settings → General). Toolcrab then starts with only its
-  tray icon; `toolcrab --background` does the same by hand.
+  tray icon; `toolcrab --background` does the same by hand. Where no tray icon shows within a
+  few seconds (GNOME without the AppIndicator extension), it opens its main window instead.
 
 ### What differs per OS
 
@@ -95,9 +96,27 @@ what this system offers.
 | Dictation panel at the text caret | yes | yes | no |
 | Hotkeys, pasting, keep awake | yes | yes | through the desktop portal, where it offers them |
 
+On Linux the hotkeys need the desktop portal's global shortcuts (GlobalShortcuts). Desktops
+whose portal lacks them, such as Xfce, Cinnamon, MATE and i3, get no Toolcrab hotkeys: the
+hotkey rows in Settings say "The desktop offers no global shortcuts." Everything else works
+from the tray, the island and the main window, and the commands the hotkeys run are also in
+the CLI, so the desktop's own keyboard settings can bind one, such as
+`toolcrab dictation toggle` or `toolcrab island open clipboard`.
+
 ## Requirements
 
 - macOS 14.4 or later, Windows, or a Linux desktop with X11 or XWayland.
+- The Linux packages need Ubuntu 24.04 or newer. They are built on Ubuntu 24.04 (glibc 2.39), so
+  another distribution needs glibc 2.39 or newer: Debian 13 works, Debian 12 and Ubuntu 22.04
+  do not.
+- The AppImage holds only the program and, like the `.deb`, takes its libraries from the
+  system: where one is missing it does not start. On Debian / Ubuntu they come with
+  `sudo apt-get install libasound2t64 libfontconfig1 libfreetype6 libwayland-client0 libx11-6
+  libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers`.
+  Elsewhere, install the packages that hold `libasound.so.2`, `libfontconfig.so.1`,
+  `libfreetype.so.6`, `libwayland-client.so.0`, `libX11.so.6`, `libX11-xcb.so.1`, `libxcb.so.1`,
+  `libxkbcommon.so.0`, `libxkbcommon-x11.so.0` and `libvulkan.so.1`, and a Vulkan driver for the
+  graphics card.
 - Rust. `rust-toolchain.toml` pins the version, and `rustup` installs it on the first build.
 - CMake, a C and C++ compiler and libclang, to build whisper.cpp and llama.cpp from source:
   - macOS: the Xcode Command Line Tools and CMake (`brew install cmake`).

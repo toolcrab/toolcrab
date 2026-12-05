@@ -1,6 +1,7 @@
 //! Launch at login: `[general] launch_at_login` (on by default) and the OS's entry kept in step
 //! with it at each GUI start, each change and every few seconds while the app runs. The entry starts this program with
-//! `cli::BACKGROUND`, so a login start shows the tray icon and no window. An entry the system
+//! `cli::BACKGROUND`, so a login start shows the tray icon and no window (the window when no
+//! tray icon came: `tray::open_window_without_icon`). An entry the system
 //! switched off stays off while the setting is on; the General page's row says so, and the
 //! Permissions list (`permissions::Need::LaunchAtLogin`) asks for it back.
 

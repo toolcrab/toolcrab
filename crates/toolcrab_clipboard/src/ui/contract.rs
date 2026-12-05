@@ -22,7 +22,7 @@ use super::app_rules::{rules_list, select_apps_list};
 use super::apps_logic::Banner;
 use super::secret_logic::{password_mode_choices, password_mode_texts};
 use super::{ClipboardModel, PRIVACY_QUICK_ID, privacy_quick_item, section, section_height};
-use crate::service::PasswordMode;
+use crate::service::{LoadDamage, PasswordMode};
 use toolcrab_platform::Capability;
 
 use crate::{ClipboardFeature, ClipboardHandle, ClipboardSettings};
@@ -202,6 +202,45 @@ pub fn agent_delete_items(count: usize, agent: &str, name: Option<&str>) -> Vec<
     }]
 }
 
+/// The clipboard's item when the saved history did not load whole, naming where the old file is
+/// kept; Dismiss lets it go until another file is kept.
+pub fn damage_items(damage: Option<&LoadDamage>) -> Vec<Item> {
+    let Some(damage) = damage else {
+        return Vec::new();
+    };
+    let file = damage.kept.display().to_string();
+    let (id, count, text) = match damage.dropped {
+        Some(dropped) => (
+            "clipboard.history_damaged",
+            Some(dropped as u64),
+            tn!(
+                "attention.clipboard.history_damaged",
+                dropped as u64,
+                file = &file
+            ),
+        ),
+        None => (
+            "clipboard.history_reset",
+            None,
+            t!("attention.clipboard.history_reset", file = &file),
+        ),
+    };
+    vec![Item {
+        source: ID,
+        id,
+        count,
+        file: Some(file.clone()),
+        agent: None,
+        tone: Tone::Error,
+        text,
+        target: Target::Tool(ID),
+        activity: None,
+        action: None,
+        dismissible: true,
+        version: Some(file),
+    }]
+}
+
 impl FeatureUi for ClipboardFeatureUi {
     fn id(&self) -> &'static str {
         ID
@@ -296,6 +335,7 @@ impl FeatureUi for ClipboardFeatureUi {
         {
             items.extend(agent_delete_items(*count, agent, name.as_deref()));
         }
+        items.extend(damage_items(self.handle.load_damage().as_ref()));
         items
     }
 
@@ -651,6 +691,53 @@ mod tests {
             unnamed[0].text,
             "An agent deleted 3 clipboard entries — you can bring them back"
         );
+    }
+
+    #[test]
+    fn a_history_that_did_not_load_whole_names_where_the_old_file_is_kept() {
+        use std::path::PathBuf;
+        assert!(damage_items(None).is_empty(), "loaded whole");
+        let kept = PathBuf::from("/data/clipboard/history.json.broken.1");
+        let reset = damage_items(Some(&LoadDamage {
+            dropped: None,
+            kept: kept.clone(),
+        }));
+        assert_eq!(reset.len(), 1);
+        assert_eq!(
+            (reset[0].source, reset[0].id, reset[0].count, reset[0].tone),
+            (ID, "clipboard.history_reset", None, Tone::Error)
+        );
+        assert_eq!(
+            reset[0].text,
+            "The clipboard history could not be read and was reset; the old file is kept at \
+             /data/clipboard/history.json.broken.1"
+        );
+        assert!(reset[0].dismissible);
+        assert_eq!(reset[0].version.as_deref(), reset[0].file.as_deref());
+        for (dropped, text) in [
+            (
+                1,
+                "1 clipboard entry could not be read and was left out; it is",
+            ),
+            (
+                2,
+                "2 clipboard entries could not be read and were left out; they are",
+            ),
+            (
+                40,
+                "40 clipboard entries could not be read and were left out; they are",
+            ),
+        ] {
+            let items = damage_items(Some(&LoadDamage {
+                dropped: Some(dropped),
+                kept: kept.clone(),
+            }));
+            assert_eq!(
+                (items[0].id, items[0].count),
+                ("clipboard.history_damaged", Some(dropped as u64))
+            );
+            assert_eq!(items[0].text, format!("{text} kept at {}", kept.display()));
+        }
     }
 
     #[test]

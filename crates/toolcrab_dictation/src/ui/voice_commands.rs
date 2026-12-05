@@ -283,10 +283,11 @@ pub fn without_phrase(command: &OwnCommand, phrase: &str) -> Option<Vec<String>>
 }
 
 /// The "And then" choices: as set, then the endings "After stopping" offers where the session
-/// `sends` (`after_stop_choices`).
-pub fn ending_choices(sends: bool) -> Vec<Ending> {
+/// `sends` (`after_stop_choices`); the review only where the `panel` shows.
+pub fn ending_choices(sends: bool, panel: bool) -> Vec<Ending> {
     let endings = after_stop_choices(sends)
         .into_iter()
+        .filter(|after| after.with_panel(panel) == *after)
         .map(|after| match after {
             AfterStop::Review => Ending::Review,
             AfterStop::Paste => Ending::Paste,
@@ -612,7 +613,7 @@ mod tests {
     #[test]
     fn the_endings_offer_sending_only_where_the_session_sends() {
         assert_eq!(
-            ending_choices(true),
+            ending_choices(true, true),
             [
                 Ending::AsSet,
                 Ending::Review,
@@ -621,9 +622,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            ending_choices(false),
+            ending_choices(false, true),
             [Ending::AsSet, Ending::Review, Ending::Paste]
         );
+        assert_eq!(
+            ending_choices(true, false),
+            [Ending::AsSet, Ending::Paste, Ending::PasteAndSend],
+            "no review without the panel"
+        );
+        assert_eq!(ending_choices(false, false), [Ending::AsSet, Ending::Paste]);
         assert_eq!(
             ending_label("en", Ending::AsSet),
             "As set in “After stopping”"

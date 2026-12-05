@@ -652,7 +652,7 @@ settings:
     agents_description: "Si los agentes MCP pueden detener procesos se define en la página Agentes. La CLI siempre puede detenerlos."
     open_agents: "Abrir los ajustes de Agentes"
   homebrew:
-    check_description: "Ejecuta `brew outdated` en segundo plano (solo lectura, sin `brew update`). La lista también se lee al abrirla y con el botón de actualizar."
+    check_description: "Ejecuta `brew outdated` en segundo plano (solo lectura), tras `brew update` si el índice de paquetes es más antiguo. La lista también se lee al abrirla y con el botón de actualizar."
     attention_description:
       macos: "El indicador de atención en la parte superior del panel de la barra de menús las cuenta. Una comprobación fallida se muestra ahí de todos modos."
       others: "El indicador de atención en la parte superior del panel de la %{tray} las cuenta. Una comprobación fallida se muestra ahí de todos modos."
@@ -727,7 +727,7 @@ settings:
         one: "%{count} informe anterior"
         many: "%{count} informes anteriores"
         other: "%{count} informes anteriores"
-      privacy: "No se envía nada automáticamente. “Informar en GitHub” abre una página en el navegador que muestra el texto antes de que lo envíes."
+      privacy: "No se envía nada automáticamente. Informar en GitHub copia los detalles al portapapeles y abre un formulario vacío en el navegador: pégalos ahí y léelos antes de enviarlo."
       report: "Informar en GitHub"
       show: "Mostrar el archivo"
       dismiss: "Descartar"
@@ -741,7 +741,7 @@ settings:
       copied: "Copiado"
     report:
       title: "Informar de un problema"
-      description: "Abre una página de GitHub con los datos de este sistema. La lees antes de enviarla."
+      description: "Copia los detalles de este sistema y abre un formulario vacío de GitHub: pégalos ahí y léelos antes de enviar."
       open: "Abrir GitHub"
     support:
       title: "Apoyar a Toolcrab"
@@ -997,6 +997,8 @@ attention:
     resume: "Reanudar"
     dismiss: "Descartar"
     try_again: "Reintentar"
+    start_fresh: "Empezar de cero"
+    copy_and_save: "Copiar y guardar"
   microphone:
     missing: "El acceso al micrófono está desactivado (dictado)"
   launch_at_login:
@@ -1019,6 +1021,11 @@ attention:
       one: "%{count} copia parece una contraseña"
       many: "%{count} copias parecen contraseñas"
       other: "%{count} copias parecen contraseñas"
+    history_reset: "No se ha podido leer el historial del portapapeles y se ha restablecido; el archivo anterior se ha guardado en %{file}"
+    history_damaged:
+      one: "No se ha podido leer %{count} entrada del portapapeles y se ha omitido; se ha guardado en %{file}"
+      many: "No se han podido leer %{count} entradas del portapapeles y se han omitido; se han guardado en %{file}"
+      other: "No se han podido leer %{count} entradas del portapapeles y se han omitido; se han guardado en %{file}"
     agent_delete:
       one: "Un agente ha eliminado %{count} entrada del portapapeles: puedes recuperarla"
       many: "Un agente ha eliminado %{count} entradas del portapapeles: puedes recuperarlas"
@@ -1065,6 +1072,10 @@ attention:
   settings:
     config_broken: "No se ha podido leer config.toml, así que se usan los ajustes predeterminados; el archivo se ha guardado como %{file}"
     config_migrated: "Los ajustes se han actualizado para esta versión de Toolcrab; el config.toml anterior se ha guardado como %{file}"
+    not_saved: "No se han podido escribir los ajustes en config.toml, así que los cambios solo valen para esta sesión"
+    config_unreadable: "No se ha podido leer config.toml, así que se usan los ajustes predeterminados y los cambios no se guardan; corrige el archivo y reinicia Toolcrab, o empieza de cero"
+    config_unfit: "Algunos valores de config.toml no son válidos y no se ha podido guardar una copia, así que los cambios no se guardan; corrige el archivo y reinicia Toolcrab, o cópialo y guarda"
+    config_not_copied: "No se ha podido hacer una copia de config.toml en %{file}, así que no se ha guardado nada; libera espacio o permite escribir en esa carpeta y vuelve a intentarlo"
   agents:
     question: "¿Permitir que %{agent} use Toolcrab?"
     question_unnamed: "¿Permitir que los agentes sin nombre usen Toolcrab?"
@@ -1788,6 +1799,14 @@ timer:
       other: "%{tooltip}; %{count} temporizadores más en curso"
   notice:
     done: "Temporizador terminado"
+    done_many:
+      one: "%{count} temporizador terminado"
+      many: "%{count} temporizadores terminados"
+      other: "%{count} temporizadores terminados"
+    more:
+      one: "%{labels} y %{count} más"
+      many: "%{labels} y %{count} más"
+      other: "%{labels} y %{count} más"
   widget:
     none: "Sin temporizador"
     none_tooltip: "Abrir la pestaña Temporizador"

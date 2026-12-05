@@ -4,10 +4,11 @@
 #
 #   packaging/linux/build-appimage.sh
 #
-# The AppDir holds only the program, the desktop entry and the icon; the libraries come from
-# the system, as with the .deb. AppRun is a symlink to the program, so it sees the runtime's
+# The AppDir holds only the program, the desktop entry, the icon and the third-party licences
+# (usr/share/doc/toolcrab); the libraries come from the system, as with the .deb. AppRun is a symlink to the program, so it sees the runtime's
 # $APPIMAGE (the AppImage file's own path, for a self-update) and $APPDIR unchanged.
-# Needs curl and the build packages (packaging/linux/install-build-deps.sh); no FUSE.
+# Needs curl, the build packages (packaging/linux/install-build-deps.sh) and cargo-about
+# (packaging/licenses.sh); no FUSE.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -54,6 +55,9 @@ mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/i
 install -m 755 "$binary" "$appdir/usr/bin/toolcrab"
 install -m 644 "$desktop" "$appdir/usr/share/applications/$app_id.desktop"
 install -m 644 "$icon" "$appdir/usr/share/icons/hicolor/256x256/apps/$app_id.png"
+install -d "$appdir/usr/share/doc/toolcrab"
+install -m 644 target/release/THIRD-PARTY-LICENSES.txt THIRD-PARTY-NOTICES.md THIRD-PARTY-THEMES.md \
+    "$appdir/usr/share/doc/toolcrab/"
 ln -s usr/bin/toolcrab "$appdir/AppRun"
 ln -s "usr/share/applications/$app_id.desktop" "$appdir/$app_id.desktop"
 ln -s "usr/share/icons/hicolor/256x256/apps/$app_id.png" "$appdir/$app_id.png"

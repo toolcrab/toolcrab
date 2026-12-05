@@ -21,7 +21,7 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
-use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
+use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{self, Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
@@ -476,11 +476,7 @@ pub(super) fn model_label(id: &str) -> String {
 /// The model `models::suggest` offers a computer with `memory` bytes and this one's cores;
 /// `None` while the memory is unknown.
 fn suggestion(memory: Option<u64>) -> Option<Suggestion> {
-    Some(models::suggest(&Facts {
-        memory: memory?,
-        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        apple_silicon: cfg!(all(target_os = "macos", target_arch = "aarch64")),
-    }))
+    Some(models::suggest(&crate::this_machine(memory?)))
 }
 
 /// The text of `advice` and the model it offers to switch to.
@@ -967,7 +963,8 @@ fn panel_group(current: &DictationSettings) -> Group {
     let group = Group::new()
         .row(
             Row::new(Text::SettingLabel("dictation.live_draft"), live_draft)
-                .description(Text::Key(key!("settings.dictation.live_draft_description"))),
+                .description(Text::Key(key!("settings.dictation.live_draft_description")))
+                .needs(Some(Capability::OverlayWindows)),
         )
         .row(
             Row::new(Text::SettingLabel("dictation.panel_place"), field)
@@ -1121,7 +1118,10 @@ fn page_groups(
     memory: Option<u64>,
     rewriter: RewriterState,
 ) -> Vec<Group> {
-    let current = host::read_section::<DictationSettings>(settings, ID).0;
+    let panel = capabilities.offers(Some(Capability::OverlayWindows));
+    let mut current = host::read_section::<DictationSettings>(settings, ID).0;
+    // Without the panel a saved Review delivers as Paste: the page shows what happens.
+    current.after_stop = current.after_stop().with_panel(panel).as_config().into();
     let fallback_options = std::iter::once((
         SharedString::from(AUTO),
         SharedString::from(t!("settings.dictation.fallback_auto")),
@@ -1171,6 +1171,7 @@ fn page_groups(
     let after_options = AfterStop::ALL
         .into_iter()
         .filter(|after| sends || *after != AfterStop::PasteAndSend)
+        .filter(|after| after.with_panel(panel) == *after)
         .map(|after| {
             (
                 SharedString::from(after.as_config()),
@@ -1178,8 +1179,13 @@ fn page_groups(
             )
         })
         .collect();
-    let after_field = Control::words("dictation.after_stop", after_options, |cx| {
-        SharedString::from(dictation_settings(cx).after_stop().as_config())
+    let after_field = Control::words("dictation.after_stop", after_options, move |cx| {
+        SharedString::from(
+            dictation_settings(cx)
+                .after_stop()
+                .with_panel(panel)
+                .as_config(),
+        )
     });
     let mut delivery = Group::new().row(
         Row::new(Text::SettingLabel("dictation.after_stop"), after_field)
@@ -1201,9 +1207,11 @@ fn page_groups(
             SharedString::from(dictation_settings(cx).review_hotkey().as_config())
         });
         delivery = delivery.row(
-            Row::new(Text::SettingLabel("dictation.review_hotkey"), field).description(Text::Key(
-                key!("settings.dictation.review_hotkey_description"),
-            )),
+            Row::new(Text::SettingLabel("dictation.review_hotkey"), field)
+                .description(Text::Key(key!(
+                    "settings.dictation.review_hotkey_description"
+                )))
+                .needs(Some(Capability::OverlayWindows)),
         );
     }
     if !review {
@@ -2310,6 +2318,86 @@ mod tests {
             // Not the machine's capabilities: the golden file is the same on every system.
             assert_eq!(values, ["paste", "paste_and_send", "review"]);
         }
+    }
+
+    #[test]
+    fn without_the_panel_review_and_the_live_draft_are_hidden_and_a_saved_review_shows_paste() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let no_panel = Capabilities::ALL.with(
+            Capability::OverlayWindows,
+            toolcrab_platform::Support::Absent,
+        );
+        let neither = no_panel.with(
+            Capability::SyntheticPaste,
+            toolcrab_platform::Support::Absent,
+        );
+        let rows = |capabilities: &Capabilities, after: AfterStop| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "after_stop", after.as_config());
+            page.offered(&settings, capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .collect::<Vec<_>>()
+        };
+        let after_options = |rows: &[Row]| {
+            rows.iter()
+                .find_map(|row| match &row.control {
+                    Control::Dropdown {
+                        setting: "dictation.after_stop",
+                        options,
+                        ..
+                    } => Some(
+                        options
+                            .iter()
+                            .map(|(v, _)| v.to_string())
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let settings_of = |rows: &[Row]| rows.iter().filter_map(Row::setting).collect::<Vec<_>>();
+        for after in AfterStop::ALL {
+            let shown = rows(&no_panel, after);
+            assert_eq!(
+                after_options(&shown),
+                ["paste", "paste_and_send"],
+                "{after:?}"
+            );
+            assert_eq!(
+                after_options(&rows(&neither, after)),
+                ["paste"],
+                "{after:?}: no Enter, no panel"
+            );
+            let settings = settings_of(&shown);
+            assert!(!settings.contains(&"dictation.live_draft"), "{after:?}");
+            assert!(!settings.contains(&"dictation.review_hotkey"), "{after:?}");
+            assert!(
+                settings.contains(&"dictation.copy") && settings.contains(&"dictation.auto_paste"),
+                "{after:?}: the paste rows show"
+            );
+            let with_panel = settings_of(&rows(&Capabilities::ALL, after));
+            assert!(with_panel.contains(&"dictation.live_draft"), "{after:?}");
+            assert_eq!(
+                with_panel.contains(&"dictation.review_hotkey"),
+                after == AfterStop::Review,
+                "{after:?}"
+            );
+        }
+        let mut settings = Settings::default();
+        settings.set_key(ID, "after_stop", AfterStop::Review.as_config());
+        let declared = page.describe(&settings)["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["rows"].as_array().unwrap().clone())
+            .filter_map(|row| row["control"]["setting"].as_str().map(str::to_string))
+            .collect::<Vec<_>>();
+        assert!(
+            declared.iter().any(|s| s == "dictation.live_draft")
+                && declared.iter().any(|s| s == "dictation.review_hotkey"),
+            "declared everywhere: {declared:?}"
+        );
     }
 
     #[test]

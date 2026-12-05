@@ -24,7 +24,7 @@ use toolcrab_platform::{BackupExclusionError, Capability, Permission};
 use toolcrab_speech::LangCode;
 use toolcrab_speech::download::UreqHttp;
 use toolcrab_speech::languages::{self, LANGUAGES};
-use toolcrab_speech::models::{MODELS, Model, TURBO_Q5};
+use toolcrab_speech::models::{self, Facts, MODELS, Model, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_speech::recorder::BANDS;
 
 use calls::{Answer, Calls};
@@ -369,8 +369,9 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(defaults.copy),
             "A finished dictation goes to the clipboard. Once it is pasted, the clipboard gets \
-             back what it held before, or is emptied when that could not be kept, so the text \
-             never stays; a text only copied stays there.",
+             back what it held before, or is emptied when it held nothing or a secret; when what \
+             it held could not be read, the pasted text stays instead of emptying it. A text \
+             only copied stays there.",
         ),
         spec(
             "auto_paste",
@@ -379,7 +380,7 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.auto_paste),
             "Also paste the copied text when the app that was in front at the start still is \
              (needs Accessibility). A second after the paste, the clipboard gets back what it \
-             held before the dictation, or is emptied.",
+             held before the dictation, as `copy` says.",
         ),
         spec(
             "panel_place",
@@ -676,6 +677,30 @@ fn keep_out_of_backups(dir: &Path) {
     }
 }
 
+/// `models::Facts` of this computer with `memory` bytes.
+pub(crate) fn this_machine(memory: u64) -> Facts {
+    Facts {
+        memory,
+        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        apple_silicon: cfg!(all(target_os = "macos", target_arch = "aarch64")),
+    }
+}
+
+/// The speech model for a machine with `facts`: the one `models::suggest` offers, the lightest
+/// where dictation is not recommended.
+fn model_for(facts: &Facts) -> &'static str {
+    match models::suggest(facts) {
+        Suggestion::Use(id) | Suggestion::Light(id) => id,
+        Suggestion::NotRecommended => SMALL_Q5,
+    }
+}
+
+/// The speech model a fresh install starts with on this computer with `memory` bytes; `None`
+/// while the memory is unknown (the default `model` stays).
+pub fn fresh_model(memory: Option<u64>) -> Option<&'static str> {
+    memory.map(|memory| model_for(&this_machine(memory)))
+}
+
 /// The real parts, the folders under the app's data folder.
 fn system_deps(notifier: Notifier, ducking: Ducking) -> Result<Deps> {
     let data = toolcrab_platform::app_dirs()?.data;
@@ -830,6 +855,7 @@ impl Feature for DictationFeature {
             result.map_err(|error| commands::start_reason(&error, explain()))
         };
         let id = id_arg(&command);
+        let agent = toolcrab_core::acting_agent().is_some();
         let number = match command.name.as_str() {
             STATUS => {
                 let Some(number) = command.args["call"].as_u64() else {
@@ -901,7 +927,7 @@ impl Feature for DictationFeature {
                     let stopped = if quiet {
                         handle.stop_quietly()
                     } else {
-                        handle.stop_to(ending)
+                        handle.stop_to(ending, agent)
                     };
                     answer(stopped.map(|id| json!({ "stopped": id })))
                 })
@@ -930,13 +956,12 @@ impl Feature for DictationFeature {
                         .map(|()| json!({ "id": id, "pasted": true })),
                 )
             }),
-            RETRY if id.is_empty() => {
-                calls.submit(move || answer(handle.retry_failed().map(|n| json!({ "queued": n }))))
-            }
+            RETRY if id.is_empty() => calls
+                .submit(move || answer(handle.retry_failed(agent).map(|n| json!({ "queued": n })))),
             RETRY => calls.submit(move || {
                 answer(
                     handle
-                        .retry(&id)
+                        .retry(&id, agent)
                         .map(|()| json!({ "id": id, "queued": true })),
                 )
             }),
@@ -1411,6 +1436,30 @@ mod feature_tests {
             error.message
         );
         registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn an_agents_stop_through_the_command_is_pinned_without_enter_and_the_users_is_not() {
+        for agent in [false, true] {
+            let rig = Rc::new(rig(&format!("feature-agent-stop-{agent}")));
+            let mut registry = feature(&rig, granted, || false);
+            let started = call(&mut registry, TOGGLE, json!({})).unwrap();
+            let id = started["started"].as_str().unwrap().to_string();
+            let stop = |registry: &mut Registry| call(registry, STOP, json!({}));
+            let stopped = if agent {
+                toolcrab_core::as_agent("claude", || stop(&mut registry))
+            } else {
+                stop(&mut registry)
+            };
+            assert_eq!(stopped.unwrap(), json!({ "stopped": id }));
+            let saved = rig.store().load(&id).unwrap().expect("kept");
+            let pinned = service::StopWith {
+                action: None,
+                ending: service::Ending::Paste,
+            };
+            assert_eq!(saved.stopped_by, agent.then_some(pinned), "agent {agent}");
+            registry.sync(&|_| false);
+        }
     }
 
     #[test]
@@ -2266,6 +2315,49 @@ mod tests {
             .into_iter()
             .map(|code| code.0)
             .collect()
+    }
+
+    #[test]
+    fn a_fresh_install_takes_the_suggested_model_and_the_lightest_when_none_fits() {
+        use toolcrab_speech::models::{LIGHT_MIN_CORES, LIGHT_MIN_MEMORY, TURBO_MIN_MEMORY};
+        let facts = |memory, cores, apple_silicon| Facts {
+            memory,
+            cores,
+            apple_silicon,
+        };
+        assert_eq!(model_for(&facts(TURBO_MIN_MEMORY, 8, true)), TURBO_Q5);
+        assert_eq!(model_for(&facts(64 << 30, 16, true)), TURBO_Q5);
+        assert_eq!(
+            model_for(&facts(TURBO_MIN_MEMORY - 1, 8, true)),
+            SMALL_Q5,
+            "Apple silicon just under 8 GiB"
+        );
+        for memory in [LIGHT_MIN_MEMORY, TURBO_MIN_MEMORY, 64 << 30] {
+            assert_eq!(
+                model_for(&facts(memory, LIGHT_MIN_CORES, false)),
+                SMALL_Q5,
+                "{memory}: no Metal, small even with plenty of memory"
+            );
+        }
+        for (memory, cores) in [
+            (LIGHT_MIN_MEMORY - 1, 8),
+            (16 << 30, LIGHT_MIN_CORES - 1),
+            (0, 1),
+        ] {
+            assert_eq!(
+                model_for(&facts(memory, cores, false)),
+                SMALL_Q5,
+                "{memory} B, {cores} cores: not recommended, the lightest"
+            );
+        }
+        assert_eq!(fresh_model(None), None, "unknown memory: the default stays");
+        let here = fresh_model(Some(64 << 30)).unwrap();
+        assert!(MODELS.iter().any(|m| m.id == here), "{here}");
+        assert_eq!(
+            here == TURBO_Q5,
+            cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            "turbo only on Apple silicon"
+        );
     }
 
     #[test]

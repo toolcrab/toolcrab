@@ -21,12 +21,15 @@ mod versioned;
 
 pub use commands::{
     AgentLabel, Caller, CallerId, Command, CommandError, CommandSpec, Effect, ErrorCode, Gate,
-    LogArgs, Rules, When, validate_args,
+    LogArgs, Rules, When, acting_agent, as_agent, validate_args,
 };
-pub use files::{has_broken_copy, keep_copy, keep_copy_as, move_aside, write_atomically};
+pub use files::{
+    has_broken_copy, keep_bytes_as, keep_copy, keep_copy_as, kept_copies, move_aside,
+    write_atomically,
+};
 pub use migrate::{Migrated, Step, VERSION_KEY, migrate, rename_key};
 pub use settings::{Loaded, Settings, ThemeMode};
-pub use versioned::VersionedFile;
+pub use versioned::{MovedAside, VersionedFile};
 
 use anyhow::Result;
 use serde_json::Value;

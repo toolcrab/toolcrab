@@ -183,7 +183,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: CLEAR.into(),
             description: "Clear the clipboard history: delete every unpinned entry. With --all, \
-                          pinned entries too."
+                          pinned entries too. The user's clear with --all also deletes the entries \
+                          kept aside when some could not be read; a whole history moved aside \
+                          stays."
                 .into(),
             params: json!({
                 "type": "object",

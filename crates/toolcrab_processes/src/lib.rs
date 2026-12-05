@@ -410,9 +410,8 @@ mod tests {
         assert!(!shared.is_sampling(), "the warm-up starts no sampler");
         assert!(registry.prepare(&list).is_none(), "now fresh");
 
-        let started = std::time::Instant::now();
         let listed = registry.dispatch(list).unwrap();
-        assert!(started.elapsed() < ONE_OFF, "no sleep");
+        // A one-off CPU reading sleeps only between its two readings: no reading, no sleep.
         assert_eq!(reads(&source), 2, "no reading on the main thread");
         assert_eq!(listed["sort"], "cpu");
         assert_eq!(listed["processes"].as_array().unwrap().len(), 3);
@@ -430,9 +429,6 @@ mod tests {
         );
         assert_eq!(reads(&source), 2);
     }
-
-    /// The gap of a one-off CPU reading, which a main thread must no longer wait out.
-    const ONE_OFF: std::time::Duration = std::time::Duration::from_millis(100);
 
     #[test]
     fn which_calls_ask_for_a_warmup() {

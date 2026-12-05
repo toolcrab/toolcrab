@@ -2747,6 +2747,7 @@ mod tests {
             Target::RequestPermission("microphone"),
             Target::RevealConfigCopy,
             Target::RevealMigratedCopy,
+            Target::SaveSettings,
         ] {
             assert_eq!(
                 row_click(target, &tabs),

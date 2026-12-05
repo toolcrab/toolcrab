@@ -1,0 +1,18 @@
+Toolcrab: third-party licences
+
+Toolcrab is built with the Rust crates below. Each licence is followed by the crates it covers;
+where a crate offers a choice of licences, the one used is shown. The vendored C and C++ code
+(whisper.cpp, llama.cpp and ggml) is listed under the crate that builds it.
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

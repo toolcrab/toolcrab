@@ -397,7 +397,7 @@ fn inside_a_continuation_a_stop_only_stops_and_the_review_waits_again() {
     rig.say(&[(3, " Ship it now.")]);
     let order = stop(Some(SUMMARIZE), Ending::PasteAndSend);
     handle
-        .voice_command_add("Ship", &strings(&["ship it now"]), order)
+        .voice_command_add("Ship", &strings(&["ship it now"]), order.clone())
         .unwrap();
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
@@ -414,9 +414,13 @@ fn inside_a_continuation_a_stop_only_stops_and_the_review_waits_again() {
         review_state(&handle) == Some(ReviewState::Open)
     });
     let d = find(&handle, &id);
+    let Effect::Stop(with) = order else {
+        unreachable!("a stop")
+    };
     assert_eq!(
         (d.text.as_str(), d.stopped_by.as_ref()),
-        ("w1. w2. w4.", None)
+        ("w1. w2. w4.", Some(&with)),
+        "the last stop is noted; the review holds the text"
     );
     assert_eq!(steps(&d), [None], "the merge only, no action");
     tick(
@@ -784,7 +788,7 @@ fn a_stop_to_an_ending_ends_as_it_says_and_as_set_is_the_plain_stop() {
         wait_for("the preload", || rig.loads() >= 1);
         let speech = pieces(&[1, 2]);
         rig.record(&id, &speech, speech.len());
-        assert_eq!(handle.stop_to(ending), Ok(id.clone()), "{name}");
+        assert_eq!(handle.stop_to(ending, false), Ok(id.clone()), "{name}");
         wait_state(&handle, &id, State::Done);
         let d = find(&handle, &id);
         let want = (ending != Ending::AsSet).then_some(StopWith {
@@ -804,8 +808,154 @@ fn a_stop_to_an_ending_ends_as_it_says_and_as_set_is_the_plain_stop() {
                 "{name}"
             );
         }
-        assert_eq!(handle.stop_to(ending), Err(Error::NotRecording), "{name}");
+        assert_eq!(
+            handle.stop_to(ending, false),
+            Err(Error::NotRecording),
+            "{name}"
+        );
         handle.shutdown();
+    }
+}
+
+/// What an agent's stop or retry with `ending` under the setting `set` is pinned to.
+fn agents(ending: Ending, set: AfterStop) -> Ending {
+    match ending.after(set) {
+        AfterStop::Review => Ending::Review,
+        AfterStop::Paste | AfterStop::PasteAndSend => Ending::Paste,
+    }
+}
+
+#[test]
+fn an_agents_stop_never_presses_enter_whatever_its_ending_or_the_setting() {
+    for set in AfterStop::ALL {
+        for ending in Ending::ALL {
+            let name = format!("agent-stop-{}-{}", set.as_config(), ending.key());
+            let settings = with(set, &[]);
+            let (rig, handle) = started(&name, settings.clone(), RewriterState::Absent);
+            let id = handle.start_recording().unwrap();
+            wait_for("the preload", || rig.loads() >= 1);
+            let speech = pieces(&[1, 2]);
+            rig.record(&id, &speech, speech.len());
+            assert_eq!(handle.stop_to(ending, true), Ok(id.clone()), "{name}");
+            let d = wait_state(&handle, &id, State::Done);
+            let pinned = agents(ending, set);
+            let want = StopWith {
+                action: None,
+                ending: pinned,
+            };
+            assert_eq!(d.stopped_by, Some(want), "{name}: pinned at the stop");
+            tick(
+                &rig,
+                &handle,
+                &settings,
+                PASTE_DELAY_MS + SEND_PREVIEW_MS + SEND_DELAY_MS,
+            );
+            if pinned == Ending::Review {
+                assert_eq!(review_state(&handle), Some(ReviewState::Open), "{name}");
+                assert!(rig.outlet.calls().is_empty(), "{name}");
+            } else {
+                assert_eq!(review_state(&handle), None, "{name}");
+                assert_eq!(
+                    rig.outlet.calls(),
+                    [Out::CopyKeeping(d.text.clone()), Out::Paste],
+                    "{name}: pasted, never sent"
+                );
+            }
+            handle.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_setting_changed_to_paste_and_send_after_a_stop_sends_only_the_users_dictation() {
+    for agent in [false, true] {
+        let name = format!("agent-stop-then-set-{agent}");
+        let rig = rig(&name);
+        *lock(&rig.outlet.frontmost) = Some(term());
+        *lock(&rig.outlet.can_paste) = true;
+        let handle = rig.start_with(with(AfterStop::Paste, &[]));
+        let id = handle.start_recording().unwrap();
+        let speech = pieces(&[1, 2]);
+        rig.record(&id, &speech, speech.len());
+        assert_eq!(handle.stop_to(Ending::AsSet, agent), Ok(id.clone()));
+        assert_eq!(find(&handle, &id).waiting, Some(Waiting::NoModel), "{name}");
+        rig.install();
+        let sending = with(AfterStop::PasteAndSend, &[]);
+        handle.apply_settings(sending.clone()).unwrap();
+        let d = wait_state(&handle, &id, State::Done);
+        tick(&rig, &handle, &sending, PASTE_DELAY_MS);
+        tick(&rig, &handle, &sending, SEND_DELAY_MS);
+        let mut want = vec![Out::CopyKeeping(d.text.clone()), Out::Paste];
+        if !agent {
+            want.push(Out::Enter);
+        }
+        assert_eq!(rig.outlet.calls(), want, "{name}");
+        handle.shutdown();
+    }
+}
+
+#[test]
+fn an_agents_retry_never_presses_enter_and_the_users_ends_as_the_stop_said() {
+    let send = Some(StopWith {
+        action: None,
+        ending: Ending::PasteAndSend,
+    });
+    for (stopped_by, set) in [
+        (None, AfterStop::PasteAndSend),
+        (send.clone(), AfterStop::Paste),
+        (None, AfterStop::Paste),
+    ] {
+        for (agent, all) in [(false, false), (true, false), (true, true)] {
+            let name = format!(
+                "agent-retry-{}-{}-{agent}-{all}",
+                stopped_by.is_some(),
+                set.as_config()
+            );
+            let settings = with(set, &[]);
+            let (rig, handle) = started(&name, settings.clone(), RewriterState::Absent);
+            *lock(&rig.engines.fail) = Some(4);
+            let id = handle.start_recording().unwrap();
+            wait_for("the preload", || rig.loads() >= 1);
+            let speech = one(4);
+            rig.record(&id, &speech, speech.len());
+            let ending = stopped_by
+                .as_ref()
+                .map_or(Ending::AsSet, |with| with.ending);
+            handle.stop_to(ending, false).unwrap();
+            wait_state(&handle, &id, State::Failed);
+            *lock(&rig.engines.fail) = None;
+            if all {
+                assert_eq!(handle.retry_failed(agent), Ok(1), "{name}");
+            } else {
+                handle.retry(&id, agent).unwrap();
+            }
+            let d = wait_state(&handle, &id, State::Done);
+            tick(&rig, &handle, &settings, PASTE_DELAY_MS);
+            tick(&rig, &handle, &settings, SEND_DELAY_MS);
+            let sent = stopped_by
+                .as_ref()
+                .map_or(Ending::AsSet, |with| with.ending)
+                .after(set)
+                == AfterStop::PasteAndSend;
+            let mut want = vec![Out::CopyKeeping(d.text.clone()), Out::Paste];
+            if sent && !agent {
+                want.push(Out::Enter);
+            }
+            assert_eq!(rig.outlet.calls(), want, "{name}");
+            if agent {
+                let pinned = StopWith {
+                    action: None,
+                    ending: Ending::Paste,
+                };
+                assert_eq!(d.stopped_by, Some(pinned), "{name}");
+            } else {
+                assert_eq!(
+                    d.stopped_by, stopped_by,
+                    "{name}: the user's retry keeps it"
+                );
+            }
+            handle.shutdown();
+        }
     }
 }
 

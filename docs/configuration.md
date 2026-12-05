@@ -53,9 +53,9 @@ clipboard history opened (entry count) or a likely password skipped, an MCP clie
 and each tool call (the command, ok / refused / failed, and its time). These lines hold counts,
 ids, times and names of apps and models, never the words. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
 Linux; Open log folder on Windows opens its folder) and Copy last lines copies the last 100 lines
-(at most 16 KB). About → Report a problem → Open GitHub opens a GitHub bug page with this system's details and
-the last log lines that fit in its link, which you read before you submit. When lines are
-left out of the link, the page ends by asking you to paste the copied lines.
+(at most 16 KB). About → Report a problem → Open GitHub copies this system's details and the last log lines to
+the clipboard and opens an empty GitHub bug form; paste them there and read them before you
+submit. Nothing is in the link.
 
 The log never holds clipboard contents, dictation text, typed text, settings values, window
 titles, tokens or passwords, device names or the computer's name. Your home folder is written as
@@ -159,14 +159,18 @@ move_declined = ""             # macOS: the copy whose "Move to Applications?" g
 [dictation]
 hotkey = "ctrl+opt+cmd+d"      # starts and stops a dictation; none by default
 languages = ["en", "uk"]       # the languages you dictate in (default: en)
-model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"
+model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"; a new
+                               # install picks turbo-q5_0 on Apple silicon with 8 GB or
+                               # more, small-q5_1 elsewhere
 after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
 prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and
-                               # deleted whole, text included, after "1", "7", "30" days;
-                               # "forever" keeps it
+                               # deleted whole, text included, "1", "7", "30" days after
+                               # its last paste, from the list too; "forever" keeps it
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
-auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions)
+auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions);
+                               # where the panel cannot show (KDE, sway Wayland) the result,
+                               # or after a failure the text as it stands, is pasted
 ```
 
 ## Hotkeys
@@ -184,7 +188,7 @@ A copy that looks like a password, a token or a private key (also inside longer 
 
 | Value | What happens |
 | --- | --- |
-| `skip` (default) | Not saved. The bar above the history can keep it for 10 seconds; the closed island says "Password not saved". |
+| `skip` (default) | Not saved, and an earlier unpinned copy of the same text that was saved unmarked (say, while detection was off) is deleted too. The bar above the history can keep it for 10 seconds; the closed island says "Password not saved". |
 | `mark` | Saved and marked: shown as dots (an eye shows it in that window), with Keep and Delete, highlighted in amber, hidden from search, the CLI and MCP. |
 | `expire` | Like `mark`, and deleted 5 minutes after the copy unless you keep or pin it. |
 | `off` | No detection: saved like any other text. |

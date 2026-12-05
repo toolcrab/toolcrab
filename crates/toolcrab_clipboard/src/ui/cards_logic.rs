@@ -1,6 +1,7 @@
 //! The island's clipboard cards: what a card shows, image fitting, the hover preview, the
 //! horizontal scrolling and the sizes. Pure logic, no GPUI.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use toolcrab_ui::{i18n, t, tokens};
@@ -310,6 +311,18 @@ pub fn step_target(position: f32, steps: isize, count: usize, viewport: f32) -> 
         _ => at,
     };
     (index * step).clamp(0.0, max)
+}
+
+/// The cards to build for a row of `count` cards scrolled by `offset` in a viewport `viewport`
+/// wide: those reaching into the view and one more at each side; the rest stay unbuilt. An
+/// `offset` past the row's end counts as its end, as the scroll area clamps it when laid out.
+pub fn built_cards(offset: f32, viewport: f32, count: usize) -> Range<usize> {
+    let step = tokens::CARD_WIDTH + tokens::CARD_GAP;
+    let viewport = viewport.max(0.0);
+    let offset = offset.clamp(0.0, max_scroll(count, viewport));
+    let first = (offset / step).floor() as usize;
+    let end = ((offset + viewport) / step).ceil() as usize;
+    first.saturating_sub(1).min(count)..(end + 1).min(count)
 }
 
 /// The whole cards a viewport `viewport` wide shows, at least one: what a page button moves.
@@ -1570,6 +1583,60 @@ mod tests {
     /// A viewport that shows exactly `cards` whole cards and their gaps.
     fn fits(cards: f32) -> f32 {
         cards * tokens::CARD_WIDTH + (cards - 1.0) * tokens::CARD_GAP
+    }
+
+    #[test]
+    fn built_cards_are_those_in_view_and_one_more_at_each_side() {
+        // No cards, one card, all fit.
+        assert_eq!(built_cards(0.0, ISLAND_WIDTH, 0), 0..0);
+        assert_eq!(built_cards(0.0, ISLAND_WIDTH, 1), 0..1);
+        assert_eq!(built_cards(0.0, fits(3.0), 3), 0..3);
+        assert_eq!(built_cards(0.0, ISLAND_WIDTH, 3), 0..3);
+        // At the start: the cards in view (3 whole, a hint of the 4th) and one after.
+        assert_eq!(built_cards(0.0, ISLAND_WIDTH, 50), 0..5);
+        // A view ending exactly on a card's leading edge does not show that card.
+        assert_eq!(built_cards(0.0, 2.0 * STEP, 50), 0..3);
+        // Middle, on a card edge and mid-glide between two edges.
+        assert_eq!(built_cards(10.0 * STEP, fits(3.0), 50), 9..14);
+        assert_eq!(built_cards(10.5 * STEP, fits(3.0), 50), 9..15);
+        assert_eq!(built_cards(10.0 * STEP + 0.25, fits(3.0), 50), 9..14);
+        // In the gap after card 9, card 9 is out of view but kept as the margin.
+        assert_eq!(
+            built_cards(9.0 * STEP + tokens::CARD_WIDTH + 1.0, fits(3.0), 50),
+            8..14
+        );
+        // At the end: the margin is clamped; past the end (the row shrank) counts as the end.
+        let end = max_scroll(50, fits(3.0));
+        assert_eq!(built_cards(end, fits(3.0), 50), 46..50);
+        assert_eq!(built_cards(end + 5.0 * STEP, fits(3.0), 50), 46..50);
+        assert_eq!(built_cards(-STEP, fits(3.0), 50), 0..4, "before the start");
+        // A strip narrower than one card: that card and its neighbours.
+        assert_eq!(built_cards(0.0, tokens::CARD_WIDTH / 2.0, 50), 0..2);
+        assert_eq!(
+            built_cards(20.0 * STEP, tokens::CARD_WIDTH / 2.0, 50),
+            19..22
+        );
+        assert_eq!(built_cards(0.0, 0.0, 50), 0..1);
+        // Every card that reaches into the view is built, wherever the row stops.
+        for count in [1, 2, 7, 50] {
+            for viewport in [tokens::CARD_WIDTH / 3.0, fits(2.5), ISLAND_WIDTH] {
+                for tenth in 0..=(count * 10) {
+                    let offset = (tenth as f32 / 10.0 * STEP).min(max_scroll(count, viewport));
+                    let built = built_cards(offset, viewport, count);
+                    for card in 0..count {
+                        let (start, end) =
+                            (card as f32 * STEP, card as f32 * STEP + tokens::CARD_WIDTH);
+                        if end > offset && start < offset + viewport {
+                            assert!(
+                                built.contains(&card),
+                                "{card} of {count} at {offset} in {viewport}"
+                            );
+                        }
+                    }
+                    assert!(built.len() <= (viewport / STEP).ceil() as usize + 3);
+                }
+            }
+        }
     }
 
     #[test]

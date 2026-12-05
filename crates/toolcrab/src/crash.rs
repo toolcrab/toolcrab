@@ -1,7 +1,8 @@
 //! Error reports. A panic hook writes `<state>/crashes/<unix>-<pid>.txt`; `toolcrab report`
-//! and the About page (`view`) open a GitHub issue page prefilled from one, or without one a bug
-//! page with this system's details; both end with the log's last lines (`app_log::tail`). The
-//! app sends nothing itself: the user reads the page and submits it. A panic in a thread does not end the
+//! and the About page (`view`) file one (`Filing`): an empty GitHub issue form opens and the
+//! report's details, or without one this system's details, go to the clipboard (printed by the
+//! CLI) with the log's last lines (`app_log::tail`). The app sends nothing itself: the user
+//! pastes the details, reads them and submits. A panic in a thread does not end the
 //! app, so the words are "Toolcrab hit an error", not "crashed".
 //!
 //! A report holds the version, OS and architecture, install kind, thread name, panic location,
@@ -32,25 +33,12 @@ const HEADER: &str = "Toolcrab hit an error";
 pub const KEEP: usize = 10;
 /// The most characters `scrub` leaves in a message, its "…" included.
 pub const MESSAGE_CAP: usize = 300;
-/// The longest issue page link, below what browsers and GitHub take.
-pub const URL_MAX: usize = 2000;
-
 const NEW_ISSUE: &str = "https://github.com/toolcrab/toolcrab/issues/new";
-/// `.github/ISSUE_TEMPLATE/crash.yml` and the ids of the fields `issue_url` fills, in order.
+/// `.github/ISSUE_TEMPLATE/crash.yml` and `bug.yml`, the blank forms a report opens.
 pub const CRASH_TEMPLATE: &str = "crash.yml";
-pub const CRASH_FIELDS: [&str; 4] = ["version", "environment", "error", "backtrace"];
-/// `.github/ISSUE_TEMPLATE/bug.yml` and the field `bug_url` fills.
 pub const BUG_TEMPLATE: &str = "bug.yml";
-pub const BUG_FIELD: &str = "environment";
-/// `bug.yml`'s "What happened?" field, which an agent's report (`agent_report`) fills.
-pub const BUG_WHAT: &str = "what";
-/// Ends a field `page_url` had to cut.
-const TRUNCATED: &str = "\n(truncated — attach the file)";
-/// Starts the log's lines in an issue page's last field.
-const LOG_HEADING: &str = "\n\nLast log lines:";
-/// Ends an issue page's last field when the log did not fit whole.
-pub const LOG_HINT: &str = "\n\nMore log lines: in Toolcrab, Settings → About → Log → Copy last \
-                            lines, then paste them here.";
+/// The heading of the log's lines in the copied details.
+const LOG_HEADING: &str = "Last log lines";
 
 /// One report file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -716,9 +704,30 @@ fn is_machinery(name: &str) -> bool {
         .contains(&name)
 }
 
-/// The issue page for `report` on the `crash.yml` form with the newest lines of `log` that fit
-/// (`with_log`), the whole link at most `max_len` bytes (`URL_MAX` for a browser).
-pub fn issue_url(report: &Report, log: &str, max_len: usize) -> String {
+/// A report to file: the blank issue form to open and the details the user pastes into it.
+/// Nothing of the details is in the link, so nothing leaves the computer before the user has
+/// read them and pressed Submit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filing {
+    pub url: String,
+    pub details: String,
+}
+
+impl Filing {
+    /// Copies the details to the clipboard, then opens the form in the browser.
+    pub fn file(&self, cx: &mut gpui::App) -> anyhow::Result<()> {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.details.clone()));
+        toolcrab_platform::open_url(&self.url)
+    }
+}
+
+/// The blank new-issue form `template`.
+pub fn form_url(template: &str) -> String {
+    format!("{NEW_ISSUE}?template={template}")
+}
+
+/// The `crash.yml` filing for `report`, with the lines of `log`.
+pub fn issue_filing(report: &Report, log: &str) -> Filing {
     let title = format!("Error: {}", cap(&report.message, 80));
     let environment = format!("OS: {}\nInstall: {}", report.os, report.install);
     let error = format!(
@@ -728,119 +737,51 @@ pub fn issue_url(report: &Report, log: &str, max_len: usize) -> String {
         utc(report.time),
         report.message
     );
-    let [version, environment_id, error_id, backtrace] = CRASH_FIELDS;
-    with_log(
-        CRASH_TEMPLATE,
-        &[
-            ("title", &title),
-            (version, &report.version),
-            (environment_id, &environment),
-            (error_id, &error),
-            (backtrace, &report.backtrace),
-        ],
-        log,
-        max_len,
-    )
+    Filing {
+        url: form_url(CRASH_TEMPLATE),
+        details: details(
+            &[
+                ("Title", &title),
+                ("Version", &report.version),
+                ("Environment", &environment),
+                ("Error", &error),
+                ("Backtrace", &report.backtrace),
+            ],
+            log,
+        ),
+    }
 }
 
-/// The issue page on the `bug.yml` form with `environment` (`doctor::summary`) filled in and the
-/// newest lines of `log` that fit (`with_log`).
-pub fn bug_url(environment: &str, log: &str, max_len: usize) -> String {
-    bug_url_with(&[], environment, log, max_len)
+/// The `bug.yml` filing with `before` (heading, text), then `environment` (`doctor::summary`),
+/// then the lines of `log`.
+pub fn bug_filing(before: &[(&str, &str)], environment: &str, log: &str) -> Filing {
+    let mut sections = before.to_vec();
+    sections.push(("Environment", environment));
+    Filing {
+        url: form_url(BUG_TEMPLATE),
+        details: details(&sections, log),
+    }
 }
 
-/// `bug_url` with `before` (query parameter and value, such as `title`) ahead of `environment`.
-pub fn bug_url_with(
-    before: &[(&str, &str)],
-    environment: &str,
-    log: &str,
-    max_len: usize,
-) -> String {
-    let mut fields = before.to_vec();
-    fields.push((BUG_FIELD, environment));
-    with_log(BUG_TEMPLATE, &fields, log, max_len)
-}
-
-/// The bug page with this system's details (`app` as given) and the log's last lines.
-pub fn bug_page(app: doctor::AppState) -> String {
+/// The bug filing with this system's details (`app` as given) and the log's last lines.
+pub fn bug_page(app: doctor::AppState) -> Filing {
     let summary = doctor::summary(&doctor::facts(app));
-    bug_url(&summary, &crate::app_log::tail(), URL_MAX)
+    bug_filing(&[], &summary, &crate::app_log::tail())
 }
 
-/// `page_url`, and when every field fits whole, the newest whole lines of `log` that still fit
-/// added to the last field under `LOG_HEADING`. The log is what gives way: a field cut to fit
-/// gets no log. When some of `log`'s lines are left out, the link ends with `LOG_HINT`: a field
-/// already cut gives way for it, a field that fits whole never does.
-fn with_log(template: &str, fields: &[(&str, &str)], log: &str, max_len: usize) -> String {
-    let lines: Vec<String> = log
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| encode(&format!("\n{line}")))
-        .collect();
-    if lines.is_empty() {
-        return page_url(template, fields, max_len);
-    }
-    let url = page_url(template, fields, usize::MAX);
-    let heading = encode(LOG_HEADING);
-    let whole = heading.len() + lines.iter().map(String::len).sum::<usize>();
-    if url.len() + whole <= max_len {
-        return url + &heading + &lines.concat();
-    }
-    let hint = encode(LOG_HINT);
-    let budget = max_len.saturating_sub(hint.len());
-    if url.len() > max_len {
-        let cut = page_url(template, fields, budget);
-        return if cut.len() > page_url(template, &[], usize::MAX).len() {
-            cut + &hint
-        } else {
-            page_url(template, fields, max_len)
-        };
-    }
-    let Some(mut room) = budget.checked_sub(url.len()) else {
-        return url;
-    };
-    let mut kept = Vec::new();
-    if let Some(left) = room.checked_sub(heading.len()) {
-        room = left;
-        for line in lines.iter().rev() {
-            if line.len() > room {
-                break;
-            }
-            room -= line.len();
-            kept.push(line.as_str());
-        }
-    }
-    if kept.is_empty() {
-        return url + &hint;
-    }
-    kept.reverse();
-    url + &heading + &kept.concat() + &hint
-}
-
-/// The new-issue link for `template` with `fields` as query parameters, in order. When the link
-/// would pass `max_len` bytes, the field that does not fit is cut between characters and ends
-/// with `TRUNCATED`, and the fields after it are left out; below the bare template link, that
-/// link alone.
-fn page_url(template: &str, fields: &[(&str, &str)], max_len: usize) -> String {
-    let mut url = format!("{NEW_ISSUE}?template={template}");
-    let marker = encode(TRUNCATED);
-    for (id, value) in fields {
-        let key = format!("&{id}=");
-        let value = encode(value);
-        if url.len() + key.len() + value.len() <= max_len {
-            url += &key;
-            url += &value;
-            continue;
-        }
-        if url.len() + key.len() + marker.len() <= max_len {
-            let room = max_len - url.len() - key.len() - marker.len();
-            url += &key;
-            url += encoded_prefix(&value, room);
-            url += &marker;
-        }
-        break;
-    }
-    url
+/// Text to paste into an issue form: each non-blank section under `### <heading>`, then the
+/// non-blank lines of `log` under `LOG_HEADING`.
+fn details(sections: &[(&str, &str)], log: &str) -> String {
+    let lines: Vec<&str> = log.lines().filter(|line| !line.trim().is_empty()).collect();
+    let log = lines.join("\n");
+    sections
+        .iter()
+        .copied()
+        .chain((!lines.is_empty()).then_some((LOG_HEADING, log.as_str())))
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(heading, text)| format!("### {heading}\n\n{}\n", text.trim_end()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Percent-encoding of `text` as UTF-8, all but `A-Z a-z 0-9 - . _ ~` escaped.
@@ -856,68 +797,34 @@ fn encode(text: &str) -> String {
     out
 }
 
-/// The longest start of the `encode`d `encoded` of at most `room` bytes that ends between two
-/// characters of the text: never inside an escape or a character's bytes.
-fn encoded_prefix(encoded: &str, room: usize) -> &str {
-    let bytes = encoded.as_bytes();
-    let mut end = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        let width = if bytes[at] == b'%' {
-            let lead = encoded
-                .get(at + 1..at + 3)
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                .unwrap_or(0);
-            3 * match lead {
-                0xF0..=0xFF => 4,
-                0xE0..=0xEF => 3,
-                0xC0..=0xDF => 2,
-                _ => 1,
-            }
-        } else {
-            1
-        };
-        if at + width > room {
-            break;
-        }
-        at += width;
-        end = at;
-    }
-    &encoded[..end]
-}
-
-/// `toolcrab report [--print]`: opens (or prints) the issue page for the newest report, or a
-/// bug page with this system's details when there is none.
+/// `toolcrab report [--print]`: prints the details of the newest report, or this system's when
+/// there is none, and opens the empty issue form for them (`--print`: prints its link).
 pub fn run_cli(print: bool) -> i32 {
     let newest = pending().into_iter().next();
-    let (text, url) = match &newest {
-        Some(report) => (
-            report.text(),
-            issue_url(report, &crate::app_log::tail(), URL_MAX),
-        ),
-        None => {
-            let summary = doctor::summary(&doctor::facts(doctor::app_state()));
-            let url = bug_url(&summary, &crate::app_log::tail(), URL_MAX);
-            (summary, url)
-        }
+    let filing = match &newest {
+        Some(report) => issue_filing(report, &crate::app_log::tail()),
+        None => bug_page(doctor::app_state()),
     };
+    println!("{}", filing.details);
     if print {
-        print!("{text}\nIssue page:\n{url}\n");
+        println!("Issue form:\n{}", filing.url);
         return EXIT_OK;
     }
-    if let Err(error) = toolcrab_platform::open_url(&url) {
-        eprintln!("toolcrab: cannot open the browser ({error:#}); open this page:\n{url}");
+    if let Err(error) = toolcrab_platform::open_url(&filing.url) {
+        eprintln!(
+            "toolcrab: cannot open the browser ({error:#}); open this form:\n{}",
+            filing.url
+        );
         return EXIT_COMMAND_ERROR;
     }
-    match newest {
-        Some(report) => println!(
-            "Opened the issue page for the error of {}. Read it before you submit it; if a field \
-             says it is truncated, attach {}.",
-            utc(report.time),
-            report.path.display()
-        ),
-        None => println!("No error report. Opened a bug page with this system's details."),
-    }
+    let what = match &newest {
+        Some(report) => format!("the error of {}", utc(report.time)),
+        None => "this system".to_string(),
+    };
+    println!(
+        "Opened an empty issue form; nothing was sent. Copy the details of {what} above into its \
+         Details field, read them and remove anything private, then submit."
+    );
     EXIT_OK
 }
 

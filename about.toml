@@ -1,0 +1,38 @@
+# cargo-about: the licences of the crates shipped in the packages, written by
+# packaging/licenses.sh (and packaging/windows/build-installer.ps1) with packaging/about.hbs.
+# Where a crate offers a choice, the first accepted licence in this list is the one shown.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unicode-3.0",
+    "Unlicense",
+    "CC0-1.0",
+    "MPL-2.0",
+    "NCSA",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+
+# The vendored whisper.cpp inside it is MIT; the crate's metadata names only its own licence.
+[whisper-rs-sys.clarify]
+license = "Unlicense AND MIT"
+
+[[whisper-rs-sys.clarify.files]]
+path = "whisper.cpp/LICENSE"
+license = "MIT"
+checksum = "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d"
