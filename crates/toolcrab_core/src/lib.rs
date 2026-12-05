@@ -24,7 +24,7 @@ pub use commands::{
     LogArgs, Rules, When, acting_agent, as_agent, validate_args,
 };
 pub use files::{
-    broken_copies, has_broken_copy, keep_bytes, keep_copy, keep_copy_as, move_aside,
+    has_broken_copy, keep_bytes_as, keep_copy, keep_copy_as, kept_copies, move_aside,
     write_atomically,
 };
 pub use migrate::{Migrated, Step, VERSION_KEY, migrate, rename_key};

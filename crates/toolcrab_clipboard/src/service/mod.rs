@@ -170,7 +170,7 @@ pub struct LoadDamage {
     /// How many entries were left out; `None`: the file could not be read at all, so the
     /// history started empty.
     pub dropped: Option<usize>,
-    /// Where the file as it was is kept.
+    /// Where the unread entries are kept, or with `dropped` `None` the file as it was.
     pub kept: PathBuf,
 }
 
@@ -912,18 +912,21 @@ impl ClipboardService {
         Ok(changed.is_some())
     }
 
-    /// Removes unpinned entries, or all when `all`, and saves; the entries a damaged load kept
-    /// aside (`history.json.broken*`) go too, with their notice. Returns how many entries went.
-    /// Inside `as_agent`, held instead, and the kept files stay.
+    /// Removes unpinned entries, or all when `all`, and saves; with `all` the entries a damaged
+    /// load could not read and kept aside (`history.json.unread*`) go too, with their notice.
+    /// A whole history moved aside is never deleted. Returns how many entries went. Inside
+    /// `as_agent`, held instead, and the kept files stay.
     pub fn clear(&self, all: bool) -> Result<usize> {
         if let Some(agent) = acting_agent() {
             return self.hold_taken(agent, |history| history.take_cleared(all));
         }
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
-        self.store.delete_kept();
-        let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
-        if gone.is_some() {
-            self.shared.notify();
+        if all {
+            self.store.delete_unread();
+            let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
+            if gone.is_some() {
+                self.shared.notify();
+            }
         }
         Ok(removed.unwrap_or(0))
     }
@@ -1921,7 +1924,7 @@ mod tests {
         let content = serde_json::to_vec(&file).unwrap();
         fs::write(dir.join("history.json"), &content).unwrap();
         let service = start_with(&pasteboard, &dir, &shared);
-        let kept = dir.join("history.json.broken");
+        let kept = dir.join("history.json.unread");
         let damaged = LoadDamage {
             dropped: Some(2),
             kept: kept.clone(),
@@ -1949,22 +1952,42 @@ mod tests {
     }
 
     #[test]
-    fn the_users_clear_deletes_the_kept_entries_and_their_notice_an_agents_does_not() {
+    fn only_the_users_clear_all_deletes_kept_unread_entries_never_a_history_moved_aside() {
         let partial = br#"{"version":1,"entries":[{"id":"bad"}]}"#;
-        for (name, content) in [("reset", &b"{ not json"[..]), ("partial", &partial[..])] {
+        for (name, content, kept_name, deleted) in [
+            ("reset", &b"{ not json"[..], "history.json.broken", false),
+            (
+                "newer",
+                &br#"{"version":99,"entries":[]}"#[..],
+                "history.json.broken",
+                false,
+            ),
+            ("partial", &partial[..], "history.json.unread", true),
+        ] {
             let dir = test_dir(&format!("svc-damage-clear-{name}"));
             fs::write(dir.join("history.json"), content).unwrap();
+            // A whole copy an older version made stays through every clear.
+            let older = dir.join("history.json.broken.7");
+            fs::write(&older, br#"{"version":1,"entries":[]}"#).unwrap();
             let pasteboard = FakePasteboard::new();
             let shared = Arc::new(Shared::default());
             let service = start_with(&pasteboard, &dir, &shared);
             let kept = wait_damage(&shared).expect(name).kept;
-            assert_eq!(kept, dir.join("history.json.broken"), "{name}");
+            assert_eq!(kept, dir.join(kept_name), "{name}");
             as_agent("claude", || service.clear(true)).unwrap();
             assert!(kept.exists(), "{name}: an agent's clear leaves it");
             assert!(shared.load_damage().is_some(), "{name}");
             assert_eq!(service.clear(false).unwrap(), 0, "{name}: nothing listed");
-            assert!(!kept.exists(), "{name}: the user's clear deletes it");
-            assert_eq!(shared.load_damage(), None, "{name}: and its notice");
+            assert!(kept.exists(), "{name}: a plain clear leaves it");
+            assert!(shared.load_damage().is_some(), "{name}: and its notice");
+            assert_eq!(service.clear(true).unwrap(), 0, "{name}");
+            assert_eq!(kept.exists(), !deleted, "{name}: clear all");
+            assert_eq!(
+                shared.load_damage().is_none(),
+                deleted,
+                "{name}: the notice goes with its file only"
+            );
+            assert!(older.exists(), "{name}: an older whole copy stays");
             drop(service);
         }
     }

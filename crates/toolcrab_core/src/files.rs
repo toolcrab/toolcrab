@@ -22,16 +22,12 @@ pub fn keep_copy(path: &Path) -> Result<PathBuf> {
 /// `keep_copy` with the copy named `<path>.<suffix>` (`.1`, `.2`, … when taken).
 pub fn keep_copy_as(path: &Path, suffix: &str) -> Result<PathBuf> {
     let bytes = fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-    keep_as(path, suffix, &bytes)
+    keep_bytes_as(path, suffix, &bytes)
 }
 
-/// Keeps `bytes` where `keep_copy` would keep a copy of `path`, and as it does: never over
+/// Keeps `bytes` where `keep_copy_as` would keep a copy of `path`, and as it does: never over
 /// another copy, and once when a copy with the same bytes is there.
-pub fn keep_bytes(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
-    keep_as(path, "broken", bytes)
-}
-
-fn keep_as(path: &Path, suffix: &str, bytes: &[u8]) -> Result<PathBuf> {
+pub fn keep_bytes_as(path: &Path, suffix: &str, bytes: &[u8]) -> Result<PathBuf> {
     for number in 0u32.. {
         let mut name = path.as_os_str().to_owned();
         name.push(format!(".{suffix}"));
@@ -87,20 +83,20 @@ pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
 /// `<path>.broken.1`, …) is still next to it. A folder that cannot be read counts as having
 /// one, so its files are kept.
 pub fn has_broken_copy(path: &Path) -> bool {
-    match broken_copies(path) {
+    match kept_copies(path, "broken") {
         Ok(copies) => !copies.is_empty(),
         Err(error) => error.kind() != ErrorKind::NotFound,
     }
 }
 
-/// The copies of `path` that `move_aside` or `keep_copy` made, next to it; none for a `path`
-/// without a folder or a name.
-pub fn broken_copies(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// The copies of `path` named `<path>.<suffix>*` next to it: with `"broken"`, those
+/// `move_aside` or `keep_copy` made. None for a `path` without a folder or a name.
+pub fn kept_copies(path: &Path, suffix: &str) -> std::io::Result<Vec<PathBuf>> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Ok(Vec::new());
     };
     let mut prefix = name.to_owned();
-    prefix.push(".broken");
+    prefix.push(format!(".{suffix}"));
     let prefix = prefix.as_encoded_bytes();
     let mut copies = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -211,23 +207,29 @@ mod tests {
     }
 
     #[test]
-    fn kept_bytes_take_the_copy_names_once_each_and_are_listed_as_copies() {
+    fn kept_bytes_take_the_copy_names_once_each_and_are_listed_by_their_suffix() {
         let dir = test_dir("keep-bytes");
         let path = dir.join("history.json");
         fs::write(&path, b"whole").unwrap();
-        let first = keep_bytes(&path, b"part").unwrap();
-        assert_eq!(first, dir.join("history.json.broken"));
-        assert_eq!(keep_bytes(&path, b"part").unwrap(), first, "kept once");
-        let other = keep_bytes(&path, b"other").unwrap();
-        assert_eq!(other, dir.join("history.json.broken.1"));
+        let first = keep_bytes_as(&path, "unread", b"part").unwrap();
+        assert_eq!(first, dir.join("history.json.unread"));
+        assert_eq!(
+            keep_bytes_as(&path, "unread", b"part").unwrap(),
+            first,
+            "kept once"
+        );
+        let other = keep_bytes_as(&path, "unread", b"other").unwrap();
+        assert_eq!(other, dir.join("history.json.unread.1"));
         assert_eq!(fs::read(&first).unwrap(), b"part");
         assert_eq!(fs::read(&path).unwrap(), b"whole", "the file stays");
         fs::write(dir.join("history.jsonx"), b"").unwrap();
-        let mut copies = broken_copies(&path).unwrap();
+        let broken = keep_copy(&path).unwrap();
+        let mut copies = kept_copies(&path, "unread").unwrap();
         copies.sort();
         assert_eq!(copies, [first, other]);
+        assert_eq!(kept_copies(&path, "broken").unwrap(), [broken]);
         assert_eq!(
-            broken_copies(&dir.join("none").join("a"))
+            kept_copies(&dir.join("none").join("a"), "unread")
                 .unwrap_err()
                 .kind(),
             ErrorKind::NotFound
