@@ -22,6 +22,8 @@ pub struct Ramp {
     pub to: f32,
     pub start: Instant,
     pub length: Duration,
+    /// Held at `from` until `go`: its taps are being made, and no gain is written meanwhile.
+    pub waiting: bool,
     /// The length of a full fall (see `FALL`).
     pub fall: Duration,
     /// The length of a full rise (see `RISE`).
@@ -41,27 +43,60 @@ impl Ramp {
             to: 1.0,
             start: now,
             length: Duration::ZERO,
+            waiting: false,
             fall,
             rise,
         }
     }
 
-    /// The factor at `now`: `from` until `start`, `to` from the end on.
+    /// The factor at `now`: `from` until `start` (and while waiting), `to` from the end on.
     pub fn factor(&self, now: Instant) -> f32 {
+        if self.waiting {
+            return self.from;
+        }
         if self.settled(now) {
             return self.to;
         }
         self.from + (self.to - self.from) * progress(now, self.start, self.length)
     }
 
+    /// The factor at `now` of a tap that joined the ducking at `joined` (`None`: it was there
+    /// when the ramp began): it fades from 1 to `factor` over a full fall from then, so a tap
+    /// that starts late never starts low.
+    pub fn factor_joined(&self, now: Instant, joined: Option<Instant>) -> f32 {
+        let factor = self.factor(now);
+        match joined.map(|joined| progress(now, joined, self.fall)) {
+            Some(done) if done < 1.0 => 1.0 - (1.0 - factor) * done,
+            _ => factor,
+        }
+    }
+
     /// True once the ramp has reached `to`.
     pub fn settled(&self, now: Instant) -> bool {
-        now >= self.end()
+        !self.waiting && now >= self.end()
     }
 
     /// When the ramp reaches `to` (once it goes).
     pub fn end(&self) -> Instant {
         self.start + self.length
+    }
+
+    /// True once the ramp and the fades of the taps that joined at `joined` (`factor_joined`)
+    /// are over: no gain changes any more.
+    pub fn quiet(&self, now: Instant, joined: impl IntoIterator<Item = Instant>) -> bool {
+        let end = joined
+            .into_iter()
+            .map(|at| at + self.fall)
+            .fold(self.end(), Instant::max);
+        self.settled(now) && now >= end
+    }
+
+    /// Starts a waiting ramp at `now`.
+    pub fn go(&mut self, now: Instant) {
+        if self.waiting {
+            self.waiting = false;
+            self.start = now;
+        }
     }
 
     /// Heads for `target` (see `toolcrab_core::duck::fraction`) from the factor at `now`, so a
@@ -79,6 +114,7 @@ impl Ramp {
             to: target,
             start: now,
             length: full.mul_f32((target - from).abs()),
+            waiting: false,
             ..*self
         };
     }
@@ -251,6 +287,75 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_ramp_holds_its_start_value_until_it_goes() {
+        let t0 = Instant::now();
+        let mut ramp = Ramp::idle(t0);
+        ramp.toward(0.2, t0);
+        ramp.waiting = true;
+        let later = t0 + FALL * 3;
+        assert_eq!(ramp.factor(later), 1.0, "held while its taps are made");
+        assert!(!ramp.settled(later));
+        assert!(ramp.duck(later, BTreeSet::new()).active, "taps are wanted");
+        ramp.go(later);
+        assert_eq!(ramp.start, later);
+        assert_eq!(ramp.factor(later), 1.0, "the fall starts now");
+        assert!(close(ramp.factor(later + FALL.mul_f32(0.4)), 0.6));
+        assert_eq!(ramp.end(), later + ramp.length);
+        ramp.go(later + FALL);
+        assert_eq!(ramp.start, later, "a ramp that goes is not restarted");
+        let mut reversed = Ramp::idle(t0);
+        reversed.toward(0.2, t0);
+        reversed.waiting = true;
+        reversed.toward(1.0, later);
+        assert_eq!(reversed.length, Duration::ZERO, "back where it waited");
+        assert!(!reversed.waiting);
+        assert!(reversed.settled(later));
+    }
+
+    #[test]
+    fn a_tap_that_joins_late_fades_from_1_to_the_factor() {
+        let t0 = Instant::now();
+        let mut ramp = Ramp::idle(t0);
+        ramp.toward(0.2, t0);
+        assert_eq!(ramp.factor_joined(t0, None), 1.0);
+        let settled = t0 + FALL;
+        assert_eq!(
+            ramp.factor_joined(settled, None),
+            0.2,
+            "there from the start"
+        );
+        let joined = settled + FALL;
+        assert_eq!(ramp.factor_joined(joined, Some(joined)), 1.0, "starts at 1");
+        assert!(ramp.factor_joined(joined + MS, Some(joined)) > 0.999);
+        assert!(close(
+            ramp.factor_joined(joined + FALL / 2, Some(joined)),
+            0.6
+        ));
+        assert_eq!(ramp.factor_joined(joined + FALL, Some(joined)), 0.2);
+        assert_eq!(ramp.factor_joined(joined + FALL * 9, Some(joined)), 0.2);
+        let mid_fall = t0 + FALL / 4;
+        let early = ramp.factor_joined(mid_fall + MS, Some(mid_fall));
+        assert!(
+            early <= 1.0 && early > ramp.factor(mid_fall + MS),
+            "never below the ramp's"
+        );
+        ramp.toward(1.0, joined + FALL);
+        let up = joined + FALL + RISE;
+        assert_eq!(
+            ramp.factor_joined(up, Some(joined)),
+            1.0,
+            "back with the rest"
+        );
+        let mut instant = Ramp::with_lengths(t0, Duration::ZERO, Duration::ZERO);
+        instant.toward(0.3, t0);
+        assert_eq!(
+            instant.factor_joined(t0, Some(t0)),
+            0.3,
+            "no fade without a length"
+        );
+    }
+
+    #[test]
     fn heading_where_it_already_is_settles_at_once() {
         let t0 = Instant::now();
         let mut ramp = Ramp::idle(t0);
@@ -312,6 +417,23 @@ mod tests {
         let back = ramp.end();
         assert!(ramp.duck(back - MS, BTreeSet::new()).active, "still rising");
         assert!(!ramp.duck(back, BTreeSet::new()).active, "back and settled");
+    }
+
+    #[test]
+    fn quiet_once_the_ramp_and_late_fades_are_over() {
+        let t0 = Instant::now();
+        let mut ramp = Ramp::idle(t0);
+        assert!(ramp.quiet(t0, []), "idle");
+        ramp.toward(0.2, t0);
+        let end = ramp.end();
+        assert!(!ramp.quiet(end - MS, []));
+        assert!(ramp.quiet(end, []));
+        let joined = end - 10 * MS;
+        assert!(!ramp.quiet(end, [joined]), "a late tap still fades");
+        assert!(!ramp.quiet(joined + FALL - MS, [t0, joined]));
+        assert!(ramp.quiet(joined + FALL, [t0, joined]));
+        ramp.waiting = true;
+        assert!(!ramp.quiet(joined + FALL * 9, []), "waiting is not quiet");
     }
 
     #[test]

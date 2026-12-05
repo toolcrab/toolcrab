@@ -4854,6 +4854,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_app_that_starts_playing_after_the_fall_fades_down_from_its_own_volume() {
+        let fall = Duration::from_millis(400);
+        let (mut setup, ducking) = ducking_setup("au-duck-join", fall, fall);
+        started(&mut setup);
+        ducking.hold(Some(0.3));
+        wait_until("browser", || gain_on(&setup, BROWSER) == Some(0.09));
+        setup.source.emit(loud_scene(), Some("speakers"));
+        let (first, between) = (std::cell::Cell::new(None), std::cell::Cell::new(false));
+        wait_until("music lowered", || {
+            let Some(gain) = gain_on(&setup, &[200]) else {
+                return false;
+            };
+            first.set(first.get().or(Some(gain)));
+            between.set(between.get() || (gain > 0.09 && gain < 0.9));
+            gain == 0.09
+        });
+        assert!(first.get().unwrap() > 0.9, "starts at its own volume");
+        assert!(between.get(), "a fade, not a jump");
+        assert_eq!(gain_on(&setup, BROWSER), Some(0.09), "the others stay");
+    }
+
+    #[test]
+    fn the_fall_starts_once_the_new_taps_run() {
+        let slow = Duration::from_millis(800);
+        let (mut setup, ducking) = ducking_setup("au-duck-slow", slow * 2, slow * 2);
+        started(&mut setup);
+        set_volume(&mut setup, "Music", 50);
+        let made = Arc::new(Mutex::new(false));
+        let done = made.clone();
+        setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+            std::thread::sleep(slow);
+            *done.lock().unwrap() = true;
+        }));
+        ducking.hold(Some(0.2));
+        wait_until("the browser tap made", || *made.lock().unwrap());
+        assert_eq!(
+            gain_on(&setup, &[200]),
+            Some(0.25),
+            "nothing moved meanwhile"
+        );
+        wait_until("the fall begun", || gain_on(&setup, &[200]) != Some(0.25));
+        let music = gain_on(&setup, &[200]).unwrap();
+        assert!(
+            music > 0.2,
+            "from the top, not {slow:?} into the fall: {music}"
+        );
+        assert!(gain_on(&setup, BROWSER).unwrap() > 0.8);
+        wait_until("lowered", || gain_on(&setup, &[200]) == Some(0.01));
+    }
+
+    #[test]
     fn a_failed_duck_tap_shows_no_error_and_is_retried_by_itself() {
         let (setup, ducking) = ducked_at_once("au-duck-fail");
         setup.source.fail_taps(Some(TapError::Refused {

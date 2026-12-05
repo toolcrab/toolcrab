@@ -353,6 +353,9 @@ pub struct Shared {
     /// The ducking's factor over time (`None`: never ducked, as idle). The controller moves
     /// it; every gain write reads it.
     ramp: Mutex<Option<Ramp>>,
+    /// When each tap made only for the ducking after its ramp began started (see
+    /// `Ramp::factor_joined`), by app; dropped with the tap.
+    duck_joined: Mutex<BTreeMap<String, Instant>>,
 }
 
 enum PlayerMessage {
@@ -1217,7 +1220,7 @@ impl Shared {
                 .unwrap_or_default()
                 .capped(self.max_volume());
             let factor = if duckable(app) {
-                self.duck_factor(Instant::now())
+                self.duck_factor(app, Instant::now())
             } else {
                 1.0
             };
@@ -1229,9 +1232,21 @@ impl Shared {
         meter.is_some()
     }
 
-    /// The factor ducked apps' volumes are multiplied with at `now` (1: not lowered).
-    fn duck_factor(&self, now: Instant) -> f32 {
-        lock(&self.ramp).map_or(1.0, |ramp| ramp.factor(now))
+    /// The factor `app`'s volume is multiplied with at `now` (1: not lowered).
+    fn duck_factor(&self, app: &str, now: Instant) -> f32 {
+        let joined = lock(&self.duck_joined).get(app).copied();
+        lock(&self.ramp).map_or(1.0, |ramp| ramp.factor_joined(now, joined))
+    }
+
+    /// True while the ramp waits for its taps (see `Ramp::waiting`).
+    fn duck_waiting(&self) -> bool {
+        lock(&self.ramp).is_some_and(|ramp| ramp.waiting)
+    }
+
+    /// True once no ducked gain changes any more (see `Ramp::quiet`).
+    fn duck_quiet(&self, now: Instant) -> bool {
+        let joined: Vec<Instant> = lock(&self.duck_joined).values().copied().collect();
+        lock(&self.ramp).is_none_or(|ramp| ramp.quiet(now, joined))
     }
 
     /// The ducking as the planner sees it at `now`, with the apps that play now.
@@ -1382,6 +1397,7 @@ impl AudioService {
             levels: BTreeMap::new(),
             mic_refused_missing: false,
             duck_moving: false,
+            duck_began: None,
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -1468,6 +1484,7 @@ impl Drop for AudioService {
         *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
         lock(&self.shared.previous).clear();
+        lock(&self.shared.duck_joined).clear();
         // Its taps are gone, so nothing is lowered; a later start gets the held level again.
         if let Some(ramp) = lock(&self.shared.ramp).as_mut() {
             *ramp = Ramp::with_lengths(Instant::now(), ramp.fall, ramp.rise);
@@ -1516,6 +1533,8 @@ struct Controller {
     /// The ducking ramp has moved and its end is not written yet: gains are written each
     /// `DUCK_STEP`.
     duck_moving: bool,
+    /// When the last duck message came (for the timing in the debug log).
+    duck_began: Option<Instant>,
 }
 
 impl Controller {
@@ -1765,12 +1784,35 @@ impl Controller {
                 Message::SaveSoon => saving.poke(Instant::now()),
                 Message::Duck(level) => {
                     let now = Instant::now();
-                    lock(&self.shared.ramp)
-                        .get_or_insert_with(|| Ramp::idle(now))
-                        .toward(level.unwrap_or(1.0), now);
+                    self.duck_began = Some(now);
+                    log::debug!("duck: level {level:?}");
+                    {
+                        let mut ramp = lock(&self.shared.ramp);
+                        let ramp = ramp.get_or_insert_with(|| Ramp::idle(now));
+                        let before = *ramp;
+                        ramp.toward(level.unwrap_or(1.0), now);
+                        // A repeat of the target keeps its ramp running.
+                        ramp.waiting = *ramp != before;
+                    }
                     self.duck_moving = true;
-                    // Apps that play get their taps now, so the fall starts on time.
+                    // Apps that play get their taps first; no gain is written while they are
+                    // made, so the ramp's clock starts only once they run.
                     self.reconcile();
+                    let start = Instant::now();
+                    let ramp = lock(&self.shared.ramp).as_mut().and_then(|ramp| {
+                        let waited = ramp.waiting;
+                        ramp.go(start);
+                        waited.then_some(*ramp)
+                    });
+                    if let Some(ramp) = ramp {
+                        log::debug!(
+                            "duck: ramp {:.2} -> {:.2} over {} ms starts {} ms after the duck",
+                            ramp.from,
+                            ramp.to,
+                            ramp.length.as_millis(),
+                            start.duration_since(now).as_millis()
+                        );
+                    }
                     self.shared.notify();
                 }
                 Message::Stop => break,
@@ -1828,17 +1870,26 @@ impl Controller {
     /// steps, and back at 1 the taps that only lowered an app go.
     fn step_duck(&mut self) {
         // Read before the writes, so an ended ramp's last write is at its end value.
-        let settled = lock(&self.shared.ramp).is_none_or(|ramp| ramp.settled(Instant::now()));
+        let now = Instant::now();
+        let quiet = self.shared.duck_quiet(now);
         {
             let settings = lock(&self.shared.settings);
             for app in self.taps.keys() {
                 self.shared.sync_gain(&settings, app);
             }
         }
-        if settled {
+        if quiet {
             self.duck_moving = false;
+            if let Some(ramp) = *lock(&self.shared.ramp) {
+                log::debug!("duck: settled at {:.2}", ramp.factor(now));
+            }
             if !self.shared.ducked() {
+                let before = self.taps.len();
                 self.reconcile();
+                log::debug!(
+                    "duck: {} taps removed",
+                    before.saturating_sub(self.taps.len())
+                );
             }
             self.shared.notify();
         }
@@ -1922,6 +1973,7 @@ impl Controller {
                 }
             }
         }
+        lock(&self.shared.duck_joined).retain(|app, _| self.taps.contains_key(app));
         // A failed tap may have put its earlier setting back or given up its route.
         let fresh_routes = self.routes();
         if fresh_routes != routes {
@@ -2120,6 +2172,16 @@ impl Controller {
     /// the user changed nothing.
     fn create(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) -> bool {
         let routed = target.routed;
+        // A duck tap made after the ramp began starts at the app's own volume and fades down
+        // (`Ramp::factor_joined`); one made again (a new device) keeps its fade.
+        let joins = duck_only
+            && !self.shared.duck_waiting()
+            && !lock(&self.shared.duck_joined).contains_key(&app);
+        let gain = if joins {
+            Setting::default().gain()
+        } else {
+            gain
+        };
         let started = if duck_only {
             self.source
                 .start_relative_tap(&target.pids, gain, &target.output)
@@ -2128,6 +2190,16 @@ impl Controller {
         };
         match started {
             Ok(tap) => {
+                if duck_only && let Some(began) = self.duck_began {
+                    log::debug!(
+                        "duck: a tap is ready {} ms after the duck",
+                        began.elapsed().as_millis()
+                    );
+                }
+                if joins {
+                    lock(&self.shared.duck_joined).insert(app.clone(), Instant::now());
+                    self.duck_moving = true;
+                }
                 {
                     let settings = lock(&self.shared.settings);
                     let mut routed_taps = lock(&self.shared.routed_taps);
