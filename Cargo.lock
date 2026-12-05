@@ -7312,7 +7312,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "toolcrab"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7346,7 +7346,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_audio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7362,7 +7362,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_awake"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7376,11 +7376,11 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_cli"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "toolcrab_clipboard"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7399,7 +7399,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_color"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7415,7 +7415,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "log",
@@ -7427,7 +7427,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_dictation"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7449,7 +7449,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_fetch"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sha2 0.11.1",
  "ureq",
@@ -7457,7 +7457,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_homebrew"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7474,7 +7474,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -7488,7 +7488,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_island"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7504,7 +7504,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_llm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "llama-cpp-2",
@@ -7513,7 +7513,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_media"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "gpui-component",
@@ -7526,7 +7526,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_monitor"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7542,7 +7542,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_platform"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -7573,7 +7573,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_processes"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7588,14 +7588,14 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_secret"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "zxcvbn",
 ]
 
 [[package]]
 name = "toolcrab_speech"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cpal",
  "rtrb",
@@ -7606,7 +7606,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_timer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7622,7 +7622,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -7640,7 +7640,7 @@ dependencies = [
 
 [[package]]
 name = "toolcrab_update"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "log",
