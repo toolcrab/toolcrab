@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use toolcrab_core::duck::fraction;
 use toolcrab_platform::AppId;
 
-use super::volume::{Setting, denial, gain_of_percent};
+use super::volume::{Setting, duck_denial, gain_of_percent};
 
 /// How long a full fall from 1 to 0 takes; a shorter one takes its share.
 pub const FALL: Duration = Duration::from_millis(200);
@@ -111,9 +111,9 @@ impl Duck {
 }
 
 /// True when the app (key) is lowered by a duck: never call apps (even where the user allows
-/// controlling them), music production apps or Toolcrab.
+/// controlling them), music production apps or Toolcrab (see `duck_denial`).
 pub fn duckable(app: &str) -> bool {
-    denial(Some(&AppId::parse(app)), false).is_none()
+    duck_denial(&AppId::parse(app)).is_none()
 }
 
 /// The gain of an app at `setting` lowered by `factor` (clamped to 0..=1): the volume curve

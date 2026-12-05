@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use toolcrab_platform::{AppId, Capabilities, Capability, Pid, TapError};
+use toolcrab_platform::{AppId, AppIdKind, Capabilities, Capability, Pid, TapError};
 
 use serde::{Deserialize, Serialize};
 
@@ -278,6 +278,61 @@ pub const NEVER_CONTROLLED: &[(&str, Denial)] = &[
     ("com.presonus.studioone", Denial::ProAudio),
     ("com.steinberg.cubase", Denial::ProAudio),
 ];
+
+/// The apps of `NEVER_CONTROLLED` that run on Linux or Windows, as those name them: a
+/// desktop-file or Flatpak id, an AUMID, or an executable's file name without `.exe`, in
+/// lowercase; a trailing `*` matches any rest. Only the ducking leaves them alone
+/// (`duck_denial`): the user may control them there.
+pub const NEVER_DUCKED: &[(&str, Denial)] = &[
+    ("zoom", Denial::CallApp),
+    ("us.zoom.zoom", Denial::CallApp),
+    ("zoom-client_*", Denial::CallApp),
+    ("ms-teams", Denial::CallApp),
+    ("teams", Denial::CallApp),
+    ("msteams_*", Denial::CallApp),
+    ("teams-for-linux*", Denial::CallApp),
+    ("com.github.ismaelmartinez.teams_for_linux", Denial::CallApp),
+    ("discord*", Denial::CallApp),
+    ("com.discordapp.discord*", Denial::CallApp),
+    ("skype*", Denial::CallApp),
+    ("com.skype.client", Denial::CallApp),
+    ("microsoft.skypeapp_*", Denial::CallApp),
+    ("webex*", Denial::CallApp),
+    ("ciscocollabhost", Denial::CallApp),
+    ("atmgr", Denial::CallApp),
+    ("ableton live*", Denial::ProAudio),
+    ("bitwig studio*", Denial::ProAudio),
+    ("bitwig-studio", Denial::ProAudio),
+    ("bitwigaudioengine*", Denial::ProAudio),
+    ("com.bitwig.bitwigstudio", Denial::ProAudio),
+    ("fl", Denial::ProAudio),
+    ("fl64", Denial::ProAudio),
+    ("protools", Denial::ProAudio),
+    ("reaper", Denial::ProAudio),
+    ("fm.reaper.reaper", Denial::ProAudio),
+    ("studio one*", Denial::ProAudio),
+    ("cubase*", Denial::ProAudio),
+];
+
+/// Why the ducking never lowers `app`: `denial` (call apps whatever the user allows), else a
+/// Linux or Windows id in `NEVER_DUCKED`, compared without regard to case.
+pub fn duck_denial(app: &AppId) -> Option<Denial> {
+    denial(Some(app), false).or_else(|| {
+        let name = match app.kind {
+            AppIdKind::Bundle => return None,
+            AppIdKind::Exe => app.exe_name()?,
+            AppIdKind::Desktop | AppIdKind::Aumid => app.value.as_str(),
+        }
+        .to_lowercase();
+        NEVER_DUCKED
+            .iter()
+            .find(|(listed, _)| match listed.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix),
+                None => name == *listed,
+            })
+            .map(|(_, denial)| *denial)
+    })
+}
 
 /// Why an app with `app` (`None`: it has no id) is never controlled, if so; with
 /// `allow_calls`, call apps are controlled like any other. The lists are of macOS bundle ids;
@@ -1040,6 +1095,80 @@ mod tests {
         );
         assert_eq!(bundle_denial("com.google.Chrome", true), None);
         assert_eq!(bundle_denial("com.google.Chrome", false), None);
+    }
+
+    #[test]
+    fn the_ducking_knows_call_and_music_production_apps_by_their_linux_and_windows_ids() {
+        let ducking = |app: &str| duck_denial(&AppId::parse(app));
+        for app in [
+            "desktop:us.zoom.Zoom",
+            "desktop:Zoom",
+            "desktop:zoom-client_zoom-client",
+            "exe:/opt/zoom/zoom",
+            r"exe:C:\Users\a\AppData\Roaming\Zoom\bin\Zoom.exe",
+            r"exe:C:\Users\a\AppData\Local\Microsoft\WindowsApps\ms-teams.exe",
+            "aumid:MSTeams_8wekyb3d8bbwe!MSTeams",
+            "desktop:com.github.IsmaelMartinez.teams_for_linux",
+            "desktop:teams-for-linux",
+            "desktop:com.discordapp.Discord",
+            "desktop:com.discordapp.DiscordCanary",
+            "exe:/usr/share/discord/Discord",
+            r"exe:C:\Users\a\AppData\Local\DiscordPTB\app-1.0\DiscordPTB.exe",
+            "desktop:skypeforlinux",
+            "desktop:com.skype.Client",
+            "aumid:Microsoft.SkypeApp_kzf8qxf38zg5c!App",
+            "desktop:webex",
+            r"exe:C:\Program Files\Cisco Spark\CiscoCollabHost.exe",
+            "us.zoom.xos",
+        ] {
+            assert_eq!(ducking(app), Some(Denial::CallApp), "{app}");
+        }
+        for app in [
+            r"exe:C:\ProgramData\Ableton\Live 12 Suite\Program\Ableton Live 12 Suite.exe",
+            r"exe:C:\Program Files\Bitwig Studio\5.2\Bitwig Studio.exe",
+            r"exe:C:\Program Files\Bitwig Studio\5.2\bin\BitwigAudioEngine-X64.exe",
+            "desktop:com.bitwig.BitwigStudio",
+            "desktop:bitwig-studio",
+            r"exe:C:\Program Files\Image-Line\FL Studio 2024\FL64.exe",
+            r"exe:C:\Program Files\Avid\Pro Tools\ProTools.exe",
+            "desktop:fm.reaper.Reaper",
+            "exe:/opt/REAPER/reaper",
+            r"exe:C:\Program Files\PreSonus\Studio One 6\Studio One.exe",
+            r"exe:C:\Program Files\Steinberg\Cubase 14\Cubase14.exe",
+            "com.apple.logic10",
+        ] {
+            assert_eq!(ducking(app), Some(Denial::ProAudio), "{app}");
+        }
+        for app in [
+            "exe:/usr/bin/mpv",
+            "exe:/usr/bin/zoomit",
+            "exe:/usr/bin/flameshot",
+            "desktop:org.mozilla.firefox",
+            "desktop:us.zoom",
+            "zoom",
+            "desktop:",
+            "exe:",
+            r"exe:C:\Program Files\Spotify\Spotify.exe",
+            "com.spotify.client",
+        ] {
+            assert_eq!(ducking(app), None, "{app}");
+        }
+        assert_eq!(
+            ducking("org.toolcrab.Toolcrab"),
+            Some(Denial::Toolcrab),
+            "the bundle list too"
+        );
+        for (listed, _) in NEVER_DUCKED {
+            assert!(
+                !listed.is_empty() && listed.to_lowercase() == *listed,
+                "{listed}"
+            );
+        }
+        assert_eq!(
+            denial(Some(&AppId::parse("desktop:us.zoom.Zoom")), false),
+            None,
+            "the user may still control it"
+        );
     }
 
     fn rows() -> Vec<AppRow> {
@@ -1936,12 +2065,25 @@ mod tests {
             (LOGIC, pids_of(&[5])),
             (TOOLCRAB, pids_of(&[6])),
             ("exe:/usr/bin/mpv", pids_of(&[7])),
+            ("desktop:us.zoom.Zoom", pids_of(&[8])),
+            (r"exe:C:\Apps\Discord.exe", pids_of(&[9])),
+            ("exe:/opt/REAPER/reaper", pids_of(&[10])),
             ("gone", Vec::<Pid>::new()),
         ]);
         let taps = map(&[(MUSIC, target(&[3], "out"))]);
         let duck = ducking(
             0.2,
-            &[SPOTIFY, ZOOM, LOGIC, TOOLCRAB, "exe:/usr/bin/mpv", "gone"],
+            &[
+                SPOTIFY,
+                ZOOM,
+                LOGIC,
+                TOOLCRAB,
+                "exe:/usr/bin/mpv",
+                "desktop:us.zoom.Zoom",
+                r"exe:C:\Apps\Discord.exe",
+                "exe:/opt/REAPER/reaper",
+                "gone",
+            ],
         );
         let low = ducked_gain(&Setting::default(), 0.2);
         assert!((low - 0.04).abs() < 1e-6);
@@ -1961,7 +2103,8 @@ mod tests {
                 create(SPOTIFY, 1),
                 create("exe:/usr/bin/mpv", 7),
             ],
-            "silent Safari, call and music production apps, Toolcrab and pid-less rows stay"
+            "silent Safari, call and music production apps (also by their Linux and Windows ids), \
+             Toolcrab and pid-less rows stay"
         );
         assert_eq!(
             plan(
