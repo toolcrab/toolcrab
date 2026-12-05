@@ -110,7 +110,7 @@
   "f.select": "Copier à la sélection",
   "f.select_d": "Le texte sélectionné va aussitôt dans le presse-papiers. Désactivé par défaut, terminaux préréglés ; les champs de mot de passe ne sont jamais lus. Sur macOS et dans les sessions X11 de Linux, pas sous Windows.",
   "f.audio": "Audio par app",
-  "f.audio_d": "Le volume de chaque app jusqu’à 200 %, sourdine, balance, niveau en direct et sa propre sortie audio.",
+  "f.audio_d": "Le volume de chaque app jusqu’à 200 % (sous Windows, à activer), sourdine, balance, niveau en direct et sa propre sortie audio.",
   "f.awake": "Garder éveillé",
   "f.awake_d": "Garde l’écran et le système éveillés tant que c’est activé.",
   "f.color": "Sélecteur de couleurs",

@@ -110,7 +110,7 @@
   "f.select": "Kopieren beim Markieren",
   "f.select_d": "Markierter Text landet sofort in der Zwischenablage. Standardmäßig aus, Terminals voreingestellt; Passwortfelder werden nie gelesen. Unter macOS und in Linux-X11-Sitzungen, nicht unter Windows.",
   "f.audio": "Audio pro App",
-  "f.audio_d": "Lautstärke jeder App bis 200 %, Stummschalten, Balance, Live-Pegel und ein eigenes Ausgabegerät.",
+  "f.audio_d": "Lautstärke jeder App bis 200 % (unter Windows nach Aktivierung), Stummschalten, Balance, Live-Pegel und ein eigenes Ausgabegerät.",
   "f.awake": "Wach halten",
   "f.awake_d": "Hält Bildschirm und System wach, solange es an ist.",
   "f.color": "Farbwähler",

@@ -110,7 +110,7 @@
   "f.select": "Copiar al seleccionar",
   "f.select_d": "El texto seleccionado pasa al portapapeles al instante. Desactivado por defecto, con los terminales ya configurados; los campos de contraseña nunca se leen. En macOS y en sesiones X11 de Linux, no en Windows.",
   "f.audio": "Audio por app",
-  "f.audio_d": "El volumen de cada app hasta el 200 %, silencio, balance, nivel en directo y su propio dispositivo de salida.",
+  "f.audio_d": "El volumen de cada app hasta el 200 % (en Windows, si lo activas), silencio, balance, nivel en directo y su propio dispositivo de salida.",
   "f.awake": "Mantener activo",
   "f.awake_d": "Mantiene la pantalla y el sistema despiertos mientras está activado.",
   "f.color": "Selector de color",

@@ -110,7 +110,7 @@
   "f.select": "Copiar ao selecionar",
   "f.select_d": "O texto selecionado vai na hora para a área de transferência. Desligado por padrão, com os terminais já configurados; campos de senha nunca são lidos. No macOS e em sessões X11 do Linux, não no Windows.",
   "f.audio": "Áudio por app",
-  "f.audio_d": "O volume de cada app até 200 %, mudo, balanço, nível ao vivo e um dispositivo de saída próprio.",
+  "f.audio_d": "O volume de cada app até 200 % (no Windows, se você ativar), mudo, balanço, nível ao vivo e um dispositivo de saída próprio.",
   "f.awake": "Manter ativo",
   "f.awake_d": "Mantém a tela e o sistema acordados enquanto estiver ligado.",
   "f.color": "Seletor de cores",

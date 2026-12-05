@@ -110,7 +110,7 @@
   "f.select": "Copy on select",
   "f.select_d": "Selected text goes to the clipboard at once. Off by default, terminals preset; password fields are never read. On macOS and in Linux X11 sessions, not on Windows.",
   "f.audio": "Per-app audio",
-  "f.audio_d": "Each app's volume up to 200 %, mute, balance, a live level and its own output device.",
+  "f.audio_d": "Each app's volume up to 200 % (opt-in on Windows), mute, balance, a live level and its own output device.",
   "f.awake": "Keep awake",
   "f.awake_d": "Keeps the display and the system awake while it is on.",
   "f.color": "Colour picker",

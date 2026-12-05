@@ -110,7 +110,7 @@
   "f.select": "Copia alla selezione",
   "f.select_d": "Il testo selezionato va subito negli appunti. Disattivato di default, terminali già impostati; i campi password non vengono mai letti. Su macOS e nelle sessioni X11 di Linux, non su Windows.",
   "f.audio": "Audio per app",
-  "f.audio_d": "Il volume di ogni app fino al 200 %, muto, bilanciamento, livello in tempo reale e un proprio dispositivo di uscita.",
+  "f.audio_d": "Il volume di ogni app fino al 200 % (su Windows, da attivare), muto, bilanciamento, livello in tempo reale e un proprio dispositivo di uscita.",
   "f.awake": "Mantieni attivo",
   "f.awake_d": "Tiene sveglio lo schermo e il sistema finché è attivo.",
   "f.color": "Selettore colore",

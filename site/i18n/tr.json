@@ -110,7 +110,7 @@
   "f.select": "Seçince kopyala",
   "f.select_d": "Seçilen metin hemen panoya gider. Varsayılan olarak kapalı, terminaller hazır ayarlı; parola alanları asla okunmaz. macOS’ta ve Linux X11 oturumlarında, Windows’ta değil.",
   "f.audio": "Uygulama başına ses",
-  "f.audio_d": "Her uygulamanın sesi %200’e kadar, sessize alma, denge, canlı seviye ve kendi çıkış aygıtı.",
+  "f.audio_d": "Her uygulamanın sesi %200’e kadar (Windows’ta açmanız gerekir), sessize alma, denge, canlı seviye ve kendi çıkış aygıtı.",
   "f.awake": "Uyanık tut",
   "f.awake_d": "Açık olduğu sürece ekranı ve sistemi uyanık tutar.",
   "f.color": "Renk seçici",
