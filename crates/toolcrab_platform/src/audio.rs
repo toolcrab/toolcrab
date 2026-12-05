@@ -645,6 +645,8 @@ pub fn relative_level(before: f32, gain: f32) -> f32 {
 /// boosting never clips and the balance between the sides stays).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mixdown {
+    /// The gains at the first frame (see `gliding`) and at the last.
+    from: ChannelGains,
     gains: ChannelGains,
     in_channels: usize,
     mono_device: bool,
@@ -666,8 +668,30 @@ impl Mixdown {
         device_channels: usize,
         out_frames: usize,
     ) -> Self {
+        Self::gliding(
+            input,
+            in_channels,
+            gains,
+            gains,
+            device_channels,
+            out_frames,
+        )
+    }
+
+    /// Like `new`, with the gains moving evenly from `from` to `gains` over the frames
+    /// played (`gains` exactly at the last), so a gain changed since the previous cycle
+    /// is no step in the sound. No allocation: the realtime audio thread can call it.
+    pub fn gliding(
+        input: &[f32],
+        in_channels: usize,
+        from: ChannelGains,
+        gains: ChannelGains,
+        device_channels: usize,
+        out_frames: usize,
+    ) -> Self {
         let in_channels = in_channels.max(1);
         let mut mix = Self {
+            from,
             gains,
             in_channels,
             mono_device: device_channels < 2,
@@ -676,9 +700,9 @@ impl Mixdown {
             peak_in: 0.0,
         };
         let mut loudest = 0.0f32;
-        for frame in input.chunks_exact(in_channels).take(mix.frames) {
+        for (index, frame) in input.chunks_exact(in_channels).take(mix.frames).enumerate() {
             mix.peak_in = mix.peak_in.max(peak_of(frame));
-            let (left, right) = mix.sides(frame);
+            let (left, right) = mix.sides(frame, index);
             loudest = loudest.max(left.abs()).max(right.abs());
         }
         if loudest > 1.0 {
@@ -687,14 +711,29 @@ impl Mixdown {
         mix
     }
 
-    /// One frame's left and right × gains, before the limiter (a mono device: the mean twice).
-    fn sides(&self, frame: &[f32]) -> (f32, f32) {
+    /// The gains at frame `index` of the frames played.
+    fn gains_at(&self, index: usize) -> ChannelGains {
+        if self.from == self.gains {
+            return self.gains;
+        }
+        let done = (index + 1) as f32 / self.frames.max(1) as f32;
+        let glide = |from: f32, to: f32| from + (to - from) * done.min(1.0);
+        ChannelGains {
+            left: glide(self.from.left, self.gains.left),
+            right: glide(self.from.right, self.gains.right),
+        }
+    }
+
+    /// Frame `index`'s left and right × its gains, before the limiter (a mono device: the
+    /// mean twice).
+    fn sides(&self, frame: &[f32], index: usize) -> (f32, f32) {
+        let gains = self.gains_at(index);
         let (left, right) = (frame[0], frame[1.min(frame.len() - 1)]);
         if self.mono_device {
-            let mean = (left + right) / 2.0 * self.gains.left;
+            let mean = (left + right) / 2.0 * gains.left;
             (mean, mean)
         } else {
-            (left * self.gains.left, right * self.gains.right)
+            (left * gains.left, right * gains.right)
         }
     }
 
@@ -706,8 +745,9 @@ impl Mixdown {
         let frames = self.frames.min(output.len() / channels);
         let mut peak = 0.0f32;
         let source = input.chunks_exact(self.in_channels);
-        for (target, frame) in output.chunks_exact_mut(channels).zip(source).take(frames) {
-            let (left, right) = self.sides(frame);
+        let frames_out = output.chunks_exact_mut(channels).zip(source).take(frames);
+        for (index, (target, frame)) in frames_out.enumerate() {
+            let (left, right) = self.sides(frame, index);
             for (offset, sample) in target.iter_mut().enumerate() {
                 *sample = match first + offset {
                     0 => left * self.scale,
@@ -1373,6 +1413,66 @@ mod tests {
         assert_eq!(&out[0][..2], &[0.1, -0.2]);
         assert_eq!(&out[0][12..14], &[0.5, -0.6]);
         assert_eq!(&out[0][18..], &[0.0; 6], "fourth frame: no input");
+    }
+
+    #[test]
+    fn a_gliding_mix_moves_its_gains_evenly_to_the_new_ones() {
+        let input = [1.0f32; 8];
+        let silent = ChannelGains::new(0.0, 0.0, 2);
+        let full = ChannelGains::new(1.0, 0.0, 2);
+        let mix = Mixdown::gliding(&input, 2, silent, full, 2, 4);
+        let mut out = [9.0f32; 8];
+        let peak = mix.render(&input, &mut out, 0, 2);
+        assert_eq!(out, [0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0]);
+        assert_eq!(peak, 1.0, "the new gain at the last frame");
+        let down = Mixdown::gliding(&input, 2, full, ChannelGains::new(0.5, 0.0, 2), 2, 4);
+        down.render(&input, &mut out, 0, 2);
+        assert_eq!(out, [0.875, 0.875, 0.75, 0.75, 0.625, 0.625, 0.5, 0.5]);
+        let steady = Mixdown::gliding(&input, 2, full, full, 2, 4);
+        assert_eq!(
+            steady,
+            Mixdown::new(&input, 2, full, 2, 4),
+            "no glide: as before"
+        );
+    }
+
+    #[test]
+    fn a_gliding_mix_moves_each_side_and_spans_only_the_frames_played() {
+        let input = [1.0f32; 8];
+        let centre = ChannelGains::new(1.0, 0.0, 2);
+        let right = ChannelGains::new(1.0, 1.0, 2);
+        let mix = Mixdown::gliding(&input, 2, centre, right, 2, 2);
+        let mut out = [9.0f32; 8];
+        mix.render(&input, &mut out, 0, 2);
+        assert_eq!(out, [0.5, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        let mut planar = ([9.0f32; 2], [9.0f32; 2]);
+        let half = ChannelGains::new(0.5, 0.0, 2);
+        let split = Mixdown::gliding(&input, 2, centre, half, 2, 2);
+        split.render(&input, &mut planar.0, 0, 1);
+        split.render(&input, &mut planar.1, 1, 1);
+        assert_eq!(planar, ([0.75, 0.5], [0.75, 0.5]), "the same glide on both");
+        let mono = Mixdown::gliding(&input, 2, centre, half, 1, 2);
+        let mut one = [9.0f32; 2];
+        mono.render(&input, &mut one, 0, 1);
+        assert_eq!(one, [0.75, 0.5]);
+        let none = Mixdown::gliding(&[], 2, centre, half, 2, 2);
+        let mut empty = [9.0f32; 4];
+        assert_eq!(none.render(&[], &mut empty, 0, 2), 0.0);
+        assert_eq!(empty, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_gliding_boost_is_limited_over_the_glide() {
+        let input = [0.8f32; 4];
+        let unity = ChannelGains::new(1.0, 0.0, 2);
+        let boost = ChannelGains::new(2.0, 0.0, 2);
+        let mix = Mixdown::gliding(&input, 2, unity, boost, 2, 2);
+        let mut out = [9.0f32; 4];
+        assert!((mix.render(&input, &mut out, 0, 2) - 1.0).abs() < 1e-6);
+        assert!(
+            (out[0] - 0.75).abs() < 1e-6 && (out[2] - 1.0).abs() < 1e-6,
+            "{out:?}"
+        );
     }
 
     #[test]
