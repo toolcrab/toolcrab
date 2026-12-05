@@ -1114,6 +1114,7 @@ audio:
     empty: "Aucune app n’utilise l’audio"
     sort_on: "Apps en lecture en premier : oui"
     sort_off: "Apps en lecture en premier : non"
+    ducked: "Les autres apps sont baissées pendant que vous dictez."
   row:
     mute: "Couper le son (M)"
     unmute: "Rétablir le son (M)"

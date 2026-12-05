@@ -928,6 +928,13 @@ impl Render for MixerSection {
         );
         let notice = permission_refused(&apps)
             .then(|| render_notice(audio_capture_notice(self.model.read(cx).handle.clone()), cx));
+        let ducked = self.model.read(cx).handle.ducked().then(|| {
+            div()
+                .flex_none()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("audio.mixer.ducked"))
+        });
         let body = if self.order.is_empty() {
             div()
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -1009,6 +1016,7 @@ impl Render for MixerSection {
             .children(master)
             .child(self.render_divider(cx))
             .children(notice)
+            .children(ducked)
             .child(body)
     }
 }

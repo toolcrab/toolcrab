@@ -1081,6 +1081,7 @@ audio:
     empty: "Keine Apps nutzen Audio"
     sort_on: "Spielende Apps zuerst: ein"
     sort_off: "Spielende Apps zuerst: aus"
+    ducked: "Andere Apps sind leiser, während du diktierst."
   row:
     mute: "Stummschalten (M)"
     unmute: "Ton an (M)"

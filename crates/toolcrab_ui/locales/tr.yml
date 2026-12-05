@@ -1081,6 +1081,7 @@ audio:
     empty: "Ses kullanan uygulama yok"
     sort_on: "Önce çalan uygulamalar: açık"
     sort_off: "Önce çalan uygulamalar: kapalı"
+    ducked: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır."
   row:
     mute: "Sesi kapat (M)"
     unmute: "Sesi aç (M)"

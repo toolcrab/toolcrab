@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::apps::AppRow;
 use super::balance::{MAX_BALANCE, snap_balance};
-use super::duck::{Duck, ducked_gain};
+use super::duck::{Duck, duckable, ducked_gain};
 
 /// Highest volume in percent (200 = twice as loud).
 pub const MAX_VOLUME: u16 = 200;
@@ -559,7 +559,7 @@ pub fn wanted_taps(
     apps.iter()
         .filter(|(_, pids)| !pids.is_empty())
         .filter_map(|(app, pids)| {
-            let ducked = duck.active && denial(Some(&AppId::parse(app)), false).is_none();
+            let ducked = duck.active && duckable(app);
             let (setting, duck_only) = match settings.get(app) {
                 Some(setting) if !setting.is_default() => (*setting, false),
                 _ if routes.contains_key(app) => (Setting::default(), false),

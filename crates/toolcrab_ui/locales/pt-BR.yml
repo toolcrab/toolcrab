@@ -1114,6 +1114,7 @@ audio:
     empty: "Nenhum app está usando áudio"
     sort_on: "Apps em reprodução primeiro: ativado"
     sort_off: "Apps em reprodução primeiro: desativado"
+    ducked: "Os outros apps ficam mais baixos enquanto você dita."
   row:
     mute: "Silenciar (M)"
     unmute: "Ativar som (M)"

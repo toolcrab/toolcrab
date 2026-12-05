@@ -1102,6 +1102,7 @@ audio:
     empty: No apps are using audio
     sort_on: "Playing apps first: on"
     sort_off: "Playing apps first: off"
+    ducked: "Other apps are lowered while you dictate."
   row:
     mute: Mute (M)
     unmute: Unmute (M)
