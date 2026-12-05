@@ -1798,6 +1798,14 @@ timer:
       other: "%{tooltip} ; %{count} autres minuteurs en cours"
   notice:
     done: "Minuteur terminé"
+    done_many:
+      one: "%{count} minuteur terminé"
+      many: "%{count} minuteurs terminés"
+      other: "%{count} minuteurs terminés"
+    more:
+      one: "%{labels} et %{count} autre"
+      many: "%{labels} et %{count} autres"
+      other: "%{labels} et %{count} autres"
   widget:
     none: "Aucun minuteur"
     none_tooltip: "Ouvrir l’onglet Minuteur"

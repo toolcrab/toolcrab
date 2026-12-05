@@ -1798,6 +1798,14 @@ timer:
       other: "%{tooltip}; mais %{count} timers em andamento"
   notice:
     done: "Fim do timer"
+    done_many:
+      one: "%{count} timer terminado"
+      many: "%{count} timers terminados"
+      other: "%{count} timers terminados"
+    more:
+      one: "%{labels} e mais %{count}"
+      many: "%{labels} e mais %{count}"
+      other: "%{labels} e mais %{count}"
   widget:
     none: "Nenhum timer"
     none_tooltip: "Abrir a aba Timer"

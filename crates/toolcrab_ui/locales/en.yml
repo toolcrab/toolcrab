@@ -1778,6 +1778,12 @@ timer:
       other: "%{tooltip}; %{count} other timers running"
   notice:
     done: Timer done
+    done_many:
+      one: "%{count} timer done"
+      other: "%{count} timers done"
+    more:
+      one: "%{labels} +%{count} more"
+      other: "%{labels} +%{count} more"
   widget:
     none: No timer
     none_tooltip: Open the Timer tab

@@ -1706,6 +1706,10 @@ timer:
       other: "%{tooltip}。ほかに%{count}個のタイマーが実行中"
   notice:
     done: "タイマー終了"
+    done_many:
+      other: "%{count}個のタイマーが終了"
+    more:
+      other: "%{labels} ほか%{count}個"
   widget:
     none: "タイマーなし"
     none_tooltip: "「タイマー」タブを開く"

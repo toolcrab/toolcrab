@@ -1798,6 +1798,14 @@ timer:
       other: "%{tooltip}; %{count} autres minuteries en cours"
   notice:
     done: "Minuterie terminée"
+    done_many:
+      one: "%{count} minuterie terminée"
+      many: "%{count} minuteries terminées"
+      other: "%{count} minuteries terminées"
+    more:
+      one: "%{labels} et %{count} autre"
+      many: "%{labels} et %{count} autres"
+      other: "%{labels} et %{count} autres"
   widget:
     none: "Aucune minuterie"
     none_tooltip: "Ouvrir l’onglet Minuterie"

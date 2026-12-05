@@ -1798,6 +1798,14 @@ timer:
       other: "%{tooltip}; %{count} temporizadores más en curso"
   notice:
     done: "Temporizador terminado"
+    done_many:
+      one: "%{count} temporizador terminado"
+      many: "%{count} temporizadores terminados"
+      other: "%{count} temporizadores terminados"
+    more:
+      one: "%{labels} y %{count} más"
+      many: "%{labels} y %{count} más"
+      other: "%{labels} y %{count} más"
   widget:
     none: "Sin temporizador"
     none_tooltip: "Abrir la pestaña Temporizador"

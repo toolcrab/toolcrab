@@ -1844,6 +1844,16 @@ timer:
       other: "%{tooltip}; ще %{count} таймера працюють"
   notice:
     done: "Час вийшов"
+    done_many:
+      one: "Завершено %{count} таймер"
+      few: "Завершено %{count} таймери"
+      many: "Завершено %{count} таймерів"
+      other: "Завершено %{count} таймера"
+    more:
+      one: "%{labels} і ще %{count}"
+      few: "%{labels} і ще %{count}"
+      many: "%{labels} і ще %{count}"
+      other: "%{labels} і ще %{count}"
   widget:
     none: "Немає таймера"
     none_tooltip: "Відкрити вкладку «Таймер»"

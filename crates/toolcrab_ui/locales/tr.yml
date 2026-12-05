@@ -1752,6 +1752,12 @@ timer:
       other: "%{tooltip}; %{count} başka zamanlayıcı çalışıyor"
   notice:
     done: "Süre doldu"
+    done_many:
+      one: "%{count} zamanlayıcı bitti"
+      other: "%{count} zamanlayıcı bitti"
+    more:
+      one: "%{labels} ve %{count} tane daha"
+      other: "%{labels} ve %{count} tane daha"
   widget:
     none: "Zamanlayıcı yok"
     none_tooltip: "Zamanlayıcı sekmesini aç"

@@ -1801,6 +1801,14 @@ timer:
       other: "%{tooltip}; altri %{count} timer attivi"
   notice:
     done: Timer terminato
+    done_many:
+      one: "%{count} timer finito"
+      many: "%{count} timer finiti"
+      other: "%{count} timer finiti"
+    more:
+      one: "%{labels} e altro %{count}"
+      many: "%{labels} e altri %{count}"
+      other: "%{labels} e altri %{count}"
   widget:
     none: Nessun timer
     none_tooltip: Apri la scheda Timer
