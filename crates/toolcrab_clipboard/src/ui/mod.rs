@@ -38,6 +38,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::AppId;
 
+use toolcrab_ui::paging::{self, Paging};
 use toolcrab_ui::paste::{effective_paste, paste_after_close};
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{
@@ -1003,6 +1004,8 @@ pub struct ClipboardSection {
     query: String,
     selection: Selection,
     scroll: ScrollHandle,
+    /// How many of the matching rows are drawn; down to the selected one at least.
+    paging: Paging,
     /// Likely passwords whose text this window shows (in memory, until it closes).
     revealed: BTreeSet<String>,
     /// Whether the files the Open buttons point at are there.
@@ -1031,6 +1034,7 @@ impl ClipboardSection {
                 if matches!(event, InputEvent::Change) {
                     this.query = search.read(cx).value().to_string();
                     this.selection.reset();
+                    this.paging.reset();
                     this.scroll.scroll_to_item(0);
                     cx.notify();
                 }
@@ -1047,6 +1051,7 @@ impl ClipboardSection {
             query: String::new(),
             selection: Selection::default(),
             scroll: ScrollHandle::new(),
+            paging: Paging::default(),
             revealed: BTreeSet::new(),
             files: FileChecks::default(),
             hovered: None,
@@ -1074,6 +1079,7 @@ impl ClipboardSection {
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let visible = self.visible(cx);
         if let Some(index) = self.selection.move_by(delta, &ids(&visible)) {
+            self.paging.reveal(index);
             self.scroll.scroll_to_item(index);
         }
         cx.notify();
@@ -1270,6 +1276,19 @@ impl Render for ClipboardSection {
         set_placeholder(&self.search, &mut self.placeholder, window, cx);
         let visible = self.visible(cx);
         let selected = self.selection.sync(&ids(&visible));
+        if let Some(index) = selected {
+            self.paging.reveal(index);
+        }
+        let more = self.paging.has_more(visible.len()).then(|| {
+            paging::show_more(
+                "clipboard-rows-more",
+                cx.listener(|this, _, _, cx| {
+                    this.paging.more();
+                    cx.notify();
+                }),
+            )
+        });
+        let drawn = &visible[..self.paging.visible(visible.len())];
         // A row that went away sends no leave; it must not come back shown.
         if let Some(hovered) = &self.hovered
             && !visible.iter().any(|entry| &entry.id == hovered)
@@ -1278,7 +1297,7 @@ impl Render for ClipboardSection {
         }
         let looks: Vec<PathBuf> = {
             let model = self.model.read(cx);
-            visible
+            drawn
                 .iter()
                 .filter_map(|entry| open_target(entry, model.handle.image_path(entry)))
                 .flat_map(|target| self.files.to_look_at(&target, Instant::now()))
@@ -1289,7 +1308,7 @@ impl Render for ClipboardSection {
         let history_is_empty = model.entries.is_empty();
         let now = unix_now();
         let paste = model.pastes();
-        let rows: Vec<_> = visible
+        let rows: Vec<_> = drawn
             .iter()
             .map(|entry| {
                 let image = model.handle.image_path(entry);
@@ -1350,6 +1369,7 @@ impl Render for ClipboardSection {
                     .overflow_y_chained()
                     .track_scroll(&self.scroll)
                     .children(items)
+                    .children(more)
                     .into_any_element()
             }
         };
