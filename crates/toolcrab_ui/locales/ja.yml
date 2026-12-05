@@ -625,6 +625,7 @@ settings:
     pause_reminder_minutes: "%{minutes} 分"
     pause_sound_description: "録音の一時停止中に話すと短い音が鳴ります（30 秒に 1 回まで）。"
     duck_others_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。通話と音楽制作アプリは変わりません。"
+    duck_others_headset_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。通話と音楽制作アプリは変わりません。Bluetooth ヘッドフォンが再生しながら自身のマイクで録音しているときは別です。そのときはシステムがすでに音を小さくしています。"
     duck_silent: "無音"
   timer:
     sound_description:

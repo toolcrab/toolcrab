@@ -104,6 +104,9 @@ pub const LIVE_STEP_SHARE: u32 = 32;
 /// How often a recording's length is looked at for `LIVE_FROM`, by the clock, besides each
 /// `RecEvent::Flushed`.
 pub const LIVE_CHECK_MS: u64 = 1_000;
+/// How often a recording looks again whether a headset plays in its call mode (`CallMode`),
+/// by the clock: the default output can change while it records.
+pub const CALL_MODE_CHECK_MS: u64 = 2_000;
 /// Retention runs at the start and this often after it, by the clock.
 pub const RETENTION_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
 /// From putting the text on the pasteboard to sending the paste keys: `PASTE_DELAY` in the
@@ -294,6 +297,22 @@ pub trait KeepAwake: Send {
     fn hold(&self, on: bool);
 }
 
+/// Tells whether the Bluetooth headset that plays is in its call mode because its own
+/// microphone records; it is already quieter then, so other apps are not lowered as well.
+pub trait CallMode: Send {
+    /// `input`: the recording's device (`Capture::device_id`); `None` when unknown.
+    fn on(&self, input: Option<&str>) -> bool;
+}
+
+/// `toolcrab_platform::headset_call_mode`.
+pub struct SystemCallMode;
+
+impl CallMode for SystemCallMode {
+    fn on(&self, input: Option<&str>) -> bool {
+        toolcrab_platform::headset_call_mode(input)
+    }
+}
+
 /// A random id part from the standard library's hasher keys and the time.
 pub fn random_part() -> u16 {
     use std::hash::BuildHasher;
@@ -318,6 +337,8 @@ pub struct Deps {
     pub keep_awake: Box<dyn KeepAwake>,
     /// Lowers other apps while a dictation records (`DictationSettings::duck_level`).
     pub ducking: Ducking,
+    /// Keeps `ducking` off while a headset plays in its call mode.
+    pub call_mode: Box<dyn CallMode>,
     /// Plays `HEARD_SOUND`.
     pub sounder: Box<dyn Sounder>,
     /// The language model of the text actions, told whether the chosen text model is there
@@ -1019,6 +1040,7 @@ impl DictationHandle {
             glances: deps.glances,
             keep_awake: deps.keep_awake,
             ducking: deps.ducking,
+            call_mode: deps.call_mode,
             sounder: deps.sounder,
             settings,
             remembered: Remembered::default(),
@@ -1596,6 +1618,12 @@ struct Recording {
     paused: Option<Paused>,
     /// When `HEARD_SOUND` last played in this recording, Unix ms.
     sounded_at: Option<u64>,
+    /// The microphone's device (`Capture::device_id`).
+    input: Option<String>,
+    /// `CallMode` said so when last asked; other apps are not lowered.
+    call_mode: bool,
+    /// When `CallMode` was last asked, Unix ms.
+    call_checked_at: u64,
 }
 
 struct Paused {
@@ -1673,6 +1701,7 @@ struct Controller {
     glances: Box<dyn Glances>,
     keep_awake: Box<dyn KeepAwake>,
     ducking: Ducking,
+    call_mode: Box<dyn CallMode>,
     sounder: Box<dyn Sounder>,
     settings: DictationSettings,
     remembered: Remembered,
@@ -2357,6 +2386,7 @@ impl Controller {
         keep: Option<u32>,
         in_toolcrab: bool,
     ) -> Result<(), Error> {
+        let input = capture.device_id();
         let recorder = self.start_recorder(audio, capture, id, keep)?;
         *lock(&self.shared.meter) = Some(recorder.meter());
         *lock(&self.shared.timing) = Some(Timing {
@@ -2365,7 +2395,6 @@ impl Controller {
         });
         self.glances.set_activity(recording_activity(None));
         self.keep_awake.hold(true);
-        self.ducking.hold(self.settings.duck_level());
         self.mic = None;
         let from = keep.unwrap_or(0);
         let mut drafts = self.new_drafts();
@@ -2388,13 +2417,41 @@ impl Controller {
             in_toolcrab,
             paused: None,
             sounded_at: None,
+            input,
+            call_mode: false,
+            call_checked_at: 0,
         });
+        self.hold_ducking();
         if self.model == ModelState::Ready
             && let Some(worker) = &self.worker
         {
             worker.preload(self.files());
         }
         Ok(())
+    }
+
+    /// Holds the settings' ducking level while a recording runs, none while a headset plays in
+    /// its call mode (`CallMode`, asked only with the switch on).
+    fn hold_ducking(&mut self) {
+        let now = self.clock.now_ms();
+        let Some(recording) = self.recording.as_mut() else {
+            return;
+        };
+        let level = self.settings.duck_level();
+        let call_mode = level.is_some() && self.call_mode.on(recording.input.as_deref());
+        if call_mode != recording.call_mode && level.is_some() {
+            let id = &recording.id;
+            if call_mode {
+                log::debug!(
+                    "dictation {id}: other apps stay as they are, the headset is in call mode"
+                );
+            } else {
+                log::debug!("dictation {id}: the headset left call mode, other apps are lowered");
+            }
+        }
+        recording.call_mode = call_mode;
+        recording.call_checked_at = now;
+        self.ducking.hold(level.filter(|_| !call_mode));
     }
 
     /// Ends the recording on the recorder's side: the file is closed, the activity, the keep
@@ -4005,6 +4062,14 @@ impl Controller {
         self.preview_ended(now);
         self.note_due(now);
         self.remind_paused(now);
+        if self.settings.duck_level().is_some()
+            && self
+                .recording
+                .as_ref()
+                .is_some_and(|r| now.abs_diff(r.call_checked_at) >= CALL_MODE_CHECK_MS)
+        {
+            self.hold_ducking();
+        }
         if self.retention_at <= now {
             self.retention();
         }
@@ -4103,9 +4168,7 @@ impl Controller {
         {
             paused.remind_at = next_reminder(paused.since_ms, every, self.clock.now_ms());
         }
-        if self.recording.is_some() {
-            self.ducking.hold(self.settings.duck_level());
-        }
+        self.hold_ducking();
         self.configure_text();
         self.refresh_model();
         self.rewait();

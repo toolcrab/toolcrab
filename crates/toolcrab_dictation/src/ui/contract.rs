@@ -1044,6 +1044,11 @@ fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group>
     if !settings.feature_enabled(AUDIO) {
         return None;
     }
+    let description = if toolcrab_ui::i18n::words().headset_call_mode {
+        key!("settings.dictation.duck_others_headset_description")
+    } else {
+        key!("settings.dictation.duck_others_description")
+    };
     let group = Group::new().row(
         Row::new(
             Text::SettingLabel("dictation.duck_others"),
@@ -1051,9 +1056,7 @@ fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group>
                 dictation_settings(cx).duck_others
             }),
         )
-        .description(Text::Key(key!(
-            "settings.dictation.duck_others_description"
-        )))
+        .description(Text::Key(description))
         .needs(Some(Capability::PerAppVolume)),
     );
     if !current.duck_others {

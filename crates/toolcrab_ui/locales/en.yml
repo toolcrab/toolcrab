@@ -641,6 +641,7 @@ settings:
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
     duck_others_description: "Other apps play quieter while you dictate and come back when you stop. Calls and music production apps are not changed."
+    duck_others_headset_description: "Other apps play quieter while you dictate and come back when you stop. Calls and music production apps are not changed. Nothing is lowered while Bluetooth headphones play and record with their own microphone: the system already makes them quieter then."
     duck_silent: "Silent"
   timer:
     sound_description:

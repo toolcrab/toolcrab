@@ -632,6 +632,7 @@ settings:
     pause_reminder_minutes: "%{minutes} dk"
     pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
     duck_others_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Aramalar ve müzik prodüksiyonu uygulamaları değişmez."
+    duck_others_headset_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Aramalar ve müzik prodüksiyonu uygulamaları değişmez. Bluetooth kulaklık hem çalıp hem kendi mikrofonuyla kayıt yaparken değil: sistem o sırada sesini zaten kısar."
     duck_silent: "Sessiz"
   timer:
     sound_description:

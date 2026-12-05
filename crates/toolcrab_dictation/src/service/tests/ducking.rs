@@ -130,3 +130,129 @@ fn a_settings_change_while_recording_moves_the_level_and_one_while_idle_holds_no
     );
     handle.shutdown();
 }
+
+/// Waits until the controller took every message sent so far.
+fn settle(handle: &DictationHandle) {
+    handle.dismiss_language_hint().unwrap();
+}
+
+fn call_mode(rig: &Rig, on: bool) {
+    rig.call_mode.on.store(on, Ordering::SeqCst);
+}
+
+fn asked(rig: &Rig) -> usize {
+    lock(&rig.call_mode.asked).len()
+}
+
+#[test]
+fn a_headset_in_call_mode_from_the_start_is_not_lowered_and_is_asked_about_the_microphone() {
+    let rig = rig("duck-call");
+    call_mode(&rig, true);
+    let handle = rig.start();
+    let levels = levels(&rig);
+    let id = handle.start_recording().unwrap();
+    assert_eq!(rig.ducking.level(), None);
+    assert_eq!(*lock(&rig.call_mode.asked), [Some(FAKE_MIC.to_string())]);
+    handle.pause().unwrap();
+    handle.resume().unwrap();
+    assert_eq!(handle.stop(), Ok(id));
+    assert_eq!(
+        *lock(&levels),
+        [None],
+        "only the replay: nothing was ever lowered"
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn the_call_mode_is_looked_at_again_every_check_while_it_records_and_flips_the_level() {
+    let rig = rig("duck-call-flip");
+    let handle = rig.start();
+    let levels = levels(&rig);
+    let id = handle.start_recording().unwrap();
+    assert_eq!(rig.ducking.level(), Some(0.2), "another microphone records");
+    call_mode(&rig, true);
+    rig.clock.advance(CALL_MODE_CHECK_MS - 1);
+    settle(&handle);
+    assert_eq!(rig.ducking.level(), Some(0.2), "not yet looked at again");
+    assert_eq!(asked(&rig), 1);
+    rig.clock.advance(1);
+    wait_for("the call mode", || rig.ducking.level().is_none());
+    handle.pause().unwrap();
+    call_mode(&rig, false);
+    rig.clock.advance(CALL_MODE_CHECK_MS);
+    wait_for("the lowering again while paused", || {
+        rig.ducking.level() == Some(0.2)
+    });
+    let before = asked(&rig);
+    settle(&handle);
+    assert_eq!(asked(&rig), before, "a message is no reason to ask");
+    assert_eq!(handle.stop(), Ok(id));
+    rig.clock.advance(10 * CALL_MODE_CHECK_MS);
+    settle(&handle);
+    assert_eq!(asked(&rig), before, "nothing records");
+    assert_eq!(*lock(&levels), [None, Some(0.2), None, Some(0.2), None]);
+    handle.shutdown();
+}
+
+#[test]
+fn a_clock_jumping_back_looks_again_at_once() {
+    let rig = rig("duck-call-jump");
+    let handle = rig.start();
+    rig.clock.advance(10 * CALL_MODE_CHECK_MS);
+    handle.start_recording().unwrap();
+    call_mode(&rig, true);
+    rig.clock
+        .now
+        .fetch_sub(CALL_MODE_CHECK_MS, Ordering::SeqCst);
+    rig.clock.advance(0);
+    wait_for("the call mode", || rig.ducking.level().is_none());
+    handle.shutdown();
+}
+
+#[test]
+fn a_settings_change_looks_at_the_call_mode_and_the_switch_off_never_asks() {
+    let rig = rig("duck-call-settings");
+    let handle = rig.start_with(ducking(false, 20));
+    handle.start_recording().unwrap();
+    rig.clock.advance(3 * CALL_MODE_CHECK_MS);
+    settle(&handle);
+    assert_eq!(asked(&rig), 0, "the switch is off");
+    call_mode(&rig, true);
+    handle.apply_settings(ducking(true, 50)).unwrap();
+    assert_eq!(asked(&rig), 1);
+    assert_eq!(rig.ducking.level(), None, "switched on in call mode");
+    call_mode(&rig, false);
+    handle.apply_settings(ducking(true, 35)).unwrap();
+    assert_eq!(rig.ducking.level(), Some(0.35), "out of call mode");
+    handle.apply_settings(ducking(false, 35)).unwrap();
+    assert_eq!(rig.ducking.level(), None);
+    assert_eq!(asked(&rig), 2, "not asked with the switch off");
+    handle.shutdown();
+}
+
+#[test]
+fn a_continuation_asks_again() {
+    let rig = rig("duck-call-continuation");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.Terminal"));
+    *lock(&rig.outlet.can_paste) = true;
+    let handle = rig.start_with(DictationSettings {
+        after_stop: AfterStop::Review.as_config().into(),
+        ..ducking(true, 50)
+    });
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(asked(&rig), 1);
+    call_mode(&rig, true);
+    handle.review_continue(&id, None, None).unwrap();
+    assert_eq!(asked(&rig), 2);
+    assert_eq!(
+        rig.ducking.level(),
+        None,
+        "the headset records the continuation"
+    );
+    rig.record(&id, &one(2), 2 * ONE);
+    assert_eq!(handle.stop(), Ok(id));
+    handle.shutdown();
+}

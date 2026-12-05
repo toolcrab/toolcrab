@@ -117,6 +117,10 @@ impl Capture for MicCapture {
     fn stop(&mut self) {
         *lock(&self.0.ring) = None;
     }
+
+    fn device_id(&self) -> Option<String> {
+        Some(FAKE_MIC.into())
+    }
 }
 
 impl Microphone for FakeMic {
@@ -522,6 +526,23 @@ impl FakeGlances {
 #[derive(Clone, Default)]
 struct FakeAwake(Arc<Mutex<Vec<bool>>>);
 
+/// The device id of every `MicCapture`.
+pub(crate) const FAKE_MIC: &str = "fake-mic";
+
+/// A headset's call mode the test turns on and off; it keeps each input it was asked about.
+#[derive(Clone, Default)]
+pub(crate) struct FakeCallMode {
+    pub(crate) on: Arc<AtomicBool>,
+    pub(crate) asked: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl CallMode for FakeCallMode {
+    fn on(&self, input: Option<&str>) -> bool {
+        lock(&self.asked).push(input.map(Into::into));
+        self.on.load(Ordering::SeqCst)
+    }
+}
+
 /// How many sounds played.
 #[derive(Clone, Default)]
 pub(crate) struct FakeSounder(Arc<AtomicUsize>);
@@ -555,6 +576,7 @@ pub(crate) struct Rig {
     glances: FakeGlances,
     awake: FakeAwake,
     ducking: Ducking,
+    call_mode: FakeCallMode,
     pub(crate) sounds: FakeSounder,
     randoms: Arc<Mutex<VecDeque<u16>>>,
     pub(crate) rewrite: Arc<rewrite::fake::Script>,
@@ -581,6 +603,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
         ducking: Ducking::default(),
+        call_mode: FakeCallMode::default(),
         sounds: FakeSounder::default(),
         randoms: Arc::default(),
         rewrite: Arc::default(),
@@ -647,6 +670,7 @@ impl Rig {
             glances: Box::new(self.glances.clone()),
             keep_awake: Box::new(self.awake.clone()),
             ducking: self.ducking.clone(),
+            call_mode: Box::new(self.call_mode.clone()),
             sounder: Box::new(self.sounds.clone()),
             rewriter: Arc::new(rewrite::fake::FakeRewriter {
                 script: self.rewrite.clone(),
