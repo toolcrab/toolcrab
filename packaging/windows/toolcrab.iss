@@ -95,6 +95,9 @@ Source: "{#RepoRoot}\target\release\toolcrab.exe"; DestDir: "{app}"; Flags: igno
 Source: "{#RepoRoot}\target\release\toolcrab-cli.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\target\release\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\THIRD-PARTY-THEMES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Toolcrab"; Filename: "{app}\toolcrab.exe"

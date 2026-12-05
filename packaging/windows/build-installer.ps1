@@ -5,7 +5,8 @@
 #
 # The arch is the machine's own: there is no cross build. ARM64 builds with clang-cl, since
 # whisper.cpp refuses MSVC there; it needs LLVM (C:\Program Files\LLVM) and Ninja on PATH.
-# Needs Inno Setup 6.3 or later (ISCC.exe on PATH or in its default folder).
+# Needs Inno Setup 6.3 or later (ISCC.exe on PATH or in its default folder), and cargo-about
+# unless $env:TOOLCRAB_LICENSES names the licences file (see packaging/licenses.sh).
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("x64", "arm64")]
@@ -40,6 +41,18 @@ if (-not $version) { throw "cargo metadata names no toolcrab package" }
 
 cargo build --release -p toolcrab -p toolcrab_cli
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+
+# The third-party licences, as packaging/licenses.sh writes them.
+$licenses = "target\release\THIRD-PARTY-LICENSES.txt"
+if ($env:TOOLCRAB_LICENSES) {
+    Copy-Item $env:TOOLCRAB_LICENSES $licenses
+} else {
+    if (-not (Get-Command cargo-about -ErrorAction SilentlyContinue)) {
+        throw "no cargo-about, which writes the third-party licences into the installer: cargo install cargo-about --locked --features cli"
+    }
+    cargo about generate --workspace --locked --fail -c about.toml packaging\about.hbs -o $licenses
+    if ($LASTEXITCODE -ne 0) { throw "cargo about failed" }
+}
 
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }

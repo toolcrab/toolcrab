@@ -11,6 +11,9 @@
 # The app icon is the prebuilt bundle/icon/Toolcrab.icns; scripts/make-icon.sh regenerates it
 # from bundle/icon/toolcrab.png.
 #
+# A release bundle carries the third-party licences in Contents/Resources, which needs
+# cargo-about (see packaging/licenses.sh); a debug bundle leaves them out.
+#
 # Signing: with the "Toolcrab Dev" identity when it exists (see scripts/create-dev-cert.sh),
 # otherwise ad-hoc. macOS remembers privacy permissions per signing identity, so only the
 # first keeps them across rebuilds. With TOOLCRAB_SIGN_IDENTITY set (the release, see
@@ -76,6 +79,10 @@ for lproj in bundle/lproj/*.lproj; do
     cp "$lproj/InfoPlist.strings" "$app/Contents/Resources/$(basename "$lproj")/InfoPlist.strings"
     plutil -lint -s "$app/Contents/Resources/$(basename "$lproj")/InfoPlist.strings"
 done
+if [[ "$profile" == release ]]; then
+    packaging/licenses.sh "$app/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+    cp THIRD-PARTY-NOTICES.md THIRD-PARTY-THEMES.md "$app/Contents/Resources/"
+fi
 
 options=()
 entitlements=()

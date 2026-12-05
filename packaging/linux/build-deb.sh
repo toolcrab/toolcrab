@@ -6,7 +6,8 @@
 #   packaging/linux/build-deb.sh
 #
 # Needs the build packages (packaging/linux/install-build-deps.sh), cargo-deb
-# (cargo install cargo-deb) and dpkg-shlibdeps (dpkg-dev) for the automatic Depends.
+# (cargo install cargo-deb), dpkg-shlibdeps (dpkg-dev) for the automatic Depends and cargo-about
+# (packaging/licenses.sh).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

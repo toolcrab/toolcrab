@@ -1,5 +1,6 @@
 # Sourced by build-deb.sh and build-appimage.sh, from the repository root: builds the release
-# binary for this machine's architecture and renders the release desktop entry next to it.
+# binary for this machine's architecture, renders the release desktop entry next to it and writes
+# the third-party licences there (packaging/licenses.sh).
 # Sets: version, app_id, binary, desktop, icon, deb_arch, appimage_arch.
 # shellcheck shell=bash disable=SC2034
 
@@ -15,6 +16,7 @@ case "$(uname -m)" in
 esac
 
 cargo build --release -p toolcrab
+packaging/licenses.sh target/release/THIRD-PARTY-LICENSES.txt
 
 binary=target/release/toolcrab
 desktop="target/release/$app_id.desktop"
