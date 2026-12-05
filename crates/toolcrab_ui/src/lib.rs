@@ -36,6 +36,7 @@ pub mod paging;
 pub mod paste;
 pub mod permission;
 pub mod playback;
+pub mod rows;
 pub mod scroll;
 pub mod settings_page;
 pub mod sortable;

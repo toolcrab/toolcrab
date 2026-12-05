@@ -1,0 +1,592 @@
+//! A virtual list of rows: only the rows in view (and a little around them) are built each frame,
+//! however long the list is.
+//!
+//! [`Rows`] lives on the view and follows the rows by key ([`Rows::sync`]); [`Rows::list`] draws
+//! them with gpui's [`list`]. Inside another scroll area the wheel moves the list while it can
+//! move and the area around it after that, as [`crate::scroll::ChainScroll`] does for a div.
+
+use crate::scroll::hand_off_wheel;
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, IntoElement, LayoutId, List, ListAlignment, ListOffset, ListState,
+    ParentElement, Pixels, StyleRefinement, Styled, Window, div, list, px,
+};
+use gpui_component::scroll::ScrollableElement;
+use std::{cell::Cell, mem, rc::Rc};
+
+/// Built beyond each end of the view, so rows do not pop in while scrolling.
+const OVERDRAW: Pixels = px(200.);
+
+/// The state of a virtual list, kept on the view across frames.
+///
+/// `K` identifies a row (an entity id, a path): [`Rows::sync`] compares keys to tell which rows
+/// were added or removed, so the scroll position stays on the same rows.
+pub struct Rows<K> {
+    state: ListState,
+    row_height: Pixels,
+    keys: Vec<K>,
+    /// The width the height hint was last given at; gpui forgets measured heights and hints when
+    /// the list's width changes.
+    hinted_width: Rc<Cell<Option<Pixels>>>,
+}
+
+impl<K: PartialEq> Rows<K> {
+    /// An empty list whose rows are about `row_height` tall (gap included). The height stands in
+    /// for rows not built yet, so the scrollbar and jumps to far rows are about right.
+    pub fn new(row_height: Pixels) -> Self {
+        Self {
+            state: ListState::new(0, ListAlignment::Top, OVERDRAW),
+            row_height,
+            keys: Vec::new(),
+            hinted_width: Rc::default(),
+        }
+    }
+
+    /// How many rows the list has.
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Whether the list has no rows.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The keys of the rows, in order, as last synced.
+    pub fn keys(&self) -> &[K] {
+        &self.keys
+    }
+
+    /// Takes the rows' keys after the rows changed; returns whether anything changed. Rows kept
+    /// before and after the changed run keep their place on screen, and a list at its very top
+    /// stays at its top (new rows there show). Costs one pass over the keys: call it when the
+    /// rows change, not on every frame.
+    pub fn sync(&mut self, keys: Vec<K>) -> bool {
+        if keys == self.keys {
+            return false;
+        }
+        let at_top = self.state.logical_scroll_top() == ListOffset::default();
+        let prefix = self
+            .keys
+            .iter()
+            .zip(&keys)
+            .take_while(|(old, new)| old == new)
+            .count();
+        let room = self.keys.len().min(keys.len()) - prefix;
+        let suffix = self
+            .keys
+            .iter()
+            .rev()
+            .zip(keys.iter().rev())
+            .take(room)
+            .take_while(|(old, new)| old == new)
+            .count();
+        self.state.splice(
+            prefix..self.keys.len() - suffix,
+            keys.len() - prefix - suffix,
+        );
+        // New rows come without a height hint and would count as 0 px until built.
+        self.state.clone().with_uniform_item_height(self.row_height);
+        if at_top {
+            self.state.scroll_to(ListOffset::default());
+        }
+        self.keys = keys;
+        true
+    }
+
+    /// Scrolls just enough to show row `ix` whole. Redraw the view after it.
+    pub fn reveal(&self, ix: usize) {
+        self.state.scroll_to_reveal_item(ix);
+    }
+
+    /// Scrolls to the first row. Redraw the view after it.
+    pub fn to_top(&self) {
+        self.state.scroll_to(ListOffset::default());
+    }
+
+    /// The list element; `render_row` builds row `ix` and is called only for rows in or near the
+    /// view. Give the element a height (`flex_1().min_h_0()`, `h(..)`): it has none of its own.
+    /// Padding on it goes around the scrolling rows; space between rows belongs to the rows.
+    pub fn list(
+        &self,
+        render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> RowList {
+        RowList {
+            state: self.state.clone(),
+            row_height: self.row_height,
+            hinted_width: self.hinted_width.clone(),
+            list: Some(list(self.state.clone(), render_row)),
+            style: StyleRefinement::default(),
+            scrollbar: false,
+        }
+    }
+}
+
+/// The element of a [`Rows`] list; see [`Rows::list`].
+pub struct RowList {
+    state: ListState,
+    row_height: Pixels,
+    hinted_width: Rc<Cell<Option<Pixels>>>,
+    list: Option<List>,
+    style: StyleRefinement,
+    scrollbar: bool,
+}
+
+impl RowList {
+    /// Shows a scrollbar over the rows' right edge.
+    pub fn scrollbar(mut self) -> Self {
+        self.scrollbar = true;
+        self
+    }
+}
+
+impl Styled for RowList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl IntoElement for RowList {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for RowList {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, AnyElement) {
+        let list = self.list.take().expect("an element is laid out once");
+        let mut frame = div();
+        *frame.style() = mem::take(&mut self.style);
+        let frame = frame
+            .relative()
+            .flex()
+            .flex_col()
+            .child(list.flex_1().min_h_0());
+        let mut child = if self.scrollbar {
+            frame.vertical_scrollbar(&self.state).into_any_element()
+        } else {
+            frame.into_any_element()
+        };
+        (child.request_layout(window, cx), child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Hitbox {
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        child.prepaint(window, cx);
+        let width = self.state.viewport_bounds().size.width;
+        if self.hinted_width.get() != Some(width) {
+            self.state.clone().with_uniform_item_height(self.row_height);
+            self.hinted_width.set(Some(width));
+        }
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        child: &mut AnyElement,
+        hitbox: &mut Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        child.paint(window, cx);
+        hand_off_wheel(self.state.clone(), hitbox.id, window);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        Context, Entity, Modifiers, Render, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, canvas, point, prelude::FluentBuilder as _,
+    };
+    use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
+
+    const ROW: f32 = 15.0;
+    const MANY: u64 = 10_000;
+
+    fn keys(range: std::ops::Range<u64>) -> Vec<u64> {
+        range.collect()
+    }
+
+    fn rows(range: std::ops::Range<u64>) -> Rows<u64> {
+        let mut rows = Rows::new(px(ROW));
+        rows.sync(keys(range));
+        rows
+    }
+
+    fn top(rows: &Rows<u64>) -> ListOffset {
+        rows.state.logical_scroll_top()
+    }
+
+    fn at(item_ix: usize, offset: f32) -> ListOffset {
+        ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        }
+    }
+
+    #[test]
+    fn unchanged_keys_change_nothing() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        assert!(!rows.sync(keys(0..100)));
+        assert_eq!(top(&rows), at(40, 3.0));
+        assert_eq!(rows.state.item_count(), 100);
+    }
+
+    #[test]
+    fn rows_added_above_while_at_the_top_show() {
+        for scrolled_once in [false, true] {
+            let mut rows = rows(0..100);
+            if scrolled_once {
+                rows.state.scroll_to(at(0, 0.0));
+            }
+            let mut new = vec![1000, 1001, 1002];
+            new.extend(0..100);
+            assert!(rows.sync(new));
+            assert_eq!(rows.len(), 103);
+            assert_eq!(top(&rows), at(0, 0.0), "{scrolled_once}");
+        }
+    }
+
+    #[test]
+    fn rows_added_above_while_scrolled_keep_the_view_on_the_same_rows() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        let mut new = vec![500, 501, 502];
+        new.extend(0..100);
+        assert!(rows.sync(new));
+        assert_eq!(top(&rows), at(43, 3.0));
+        assert_eq!(rows.state.item_count(), 103);
+    }
+
+    #[test]
+    fn rows_added_below_the_view_leave_it_alone() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.sync(keys(0..150));
+        assert_eq!(top(&rows), at(40, 3.0));
+        assert_eq!(rows.state.item_count(), 150);
+    }
+
+    #[test]
+    fn removing_the_top_row_in_view_moves_the_view_to_the_next_one() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.sync((0..100).filter(|&k| k != 40).collect());
+        assert_eq!(top(&rows), at(40, 0.0));
+        assert_eq!(rows.keys()[40], 41);
+        assert_eq!(rows.state.item_count(), 99);
+    }
+
+    #[test]
+    fn removing_rows_above_the_view_keeps_it_on_the_same_rows() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.sync(keys(10..100));
+        assert_eq!(top(&rows), at(30, 3.0));
+    }
+
+    #[test]
+    fn a_middle_row_replaced_is_one_splice_of_one() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        let mut new = keys(0..100);
+        new[70] = 7000;
+        rows.sync(new);
+        assert_eq!(top(&rows), at(40, 3.0));
+        assert_eq!(rows.state.item_count(), 100);
+    }
+
+    #[test]
+    fn repeated_keys_at_both_ends_do_not_overlap() {
+        // [1, 1] → [1, 1, 1]: the common prefix and suffix must not count the same rows twice.
+        let mut rows = rows(0..0);
+        rows.sync(vec![1, 1]);
+        rows.sync(vec![1, 1, 1]);
+        assert_eq!(rows.state.item_count(), 3);
+        rows.sync(vec![1]);
+        assert_eq!(rows.state.item_count(), 1);
+    }
+
+    #[test]
+    fn all_rows_replaced_empty_and_one_row() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.sync(keys(200..250));
+        assert_eq!(rows.state.item_count(), 50);
+        assert_eq!(top(&rows), at(0, 0.0));
+        rows.sync(Vec::new());
+        assert!(rows.is_empty());
+        assert_eq!(rows.state.item_count(), 0);
+        rows.sync(vec![9]);
+        assert_eq!(rows.state.item_count(), 1);
+        assert_eq!(top(&rows), at(0, 0.0));
+    }
+
+    /// A 100 px page: 80 px, then a 50 px list of rows, then 300 px.
+    struct Nested {
+        rows: Rows<u64>,
+        built: Rc<Cell<usize>>,
+        page_top: Rc<Cell<f32>>,
+        component: bool,
+        scrollbar: bool,
+    }
+
+    impl Render for Nested {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let page_top = self.page_top.clone();
+            let top = canvas(
+                move |bounds, _, _| page_top.set(bounds.origin.y.as_f32()),
+                |_, _, _, _| {},
+            )
+            .flex_none()
+            .h(px(80.))
+            .w_full();
+            let built = self.built.clone();
+            let list = self
+                .rows
+                .list(move |ix, _, _| {
+                    built.set(built.get() + 1);
+                    div().id(ix).h(px(ROW)).w_full().into_any_element()
+                })
+                .flex_none()
+                .h(px(50.))
+                .w_full()
+                .when(self.scrollbar, RowList::scrollbar);
+            let page = div()
+                .id("outer")
+                .flex()
+                .flex_col()
+                .w(px(200.))
+                .h(px(100.))
+                .child(top)
+                .child(list)
+                .child(div().flex_none().h(px(300.)).w_full());
+            div().w(px(200.)).h(px(100.)).map(|frame| {
+                if self.component {
+                    frame.child(page.overflow_y_scrollbar())
+                } else {
+                    frame.child(page.overflow_y_scroll())
+                }
+            })
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// One wheel notch at `y`; negative `lines` scroll down, `sideways` swipes across instead.
+    fn wheel_at(cx: &mut VisualTestContext, y: f32, lines: f32, sideways: bool) {
+        let position = point(px(100.), px(y));
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        let delta = if sideways {
+            point(lines, 0.)
+        } else {
+            point(0., lines)
+        };
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(delta),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    fn wheel(cx: &mut VisualTestContext, y: f32, lines: f32) {
+        wheel_at(cx, y, lines, false);
+    }
+
+    /// The list's offset, its max offset and where the page's top is drawn.
+    fn positions(cx: &mut VisualTestContext, view: &Entity<Nested>) -> (f32, f32, f32) {
+        cx.update(|_, cx| {
+            let view = view.read(cx);
+            let state = &view.rows.state;
+            (
+                state.scroll_px_offset_for_scrollbar().y.as_f32(),
+                state.max_offset_for_scrollbar().y.as_f32(),
+                view.page_top.get(),
+            )
+        })
+    }
+
+    fn nested(
+        cx: &mut TestAppContext,
+        count: u64,
+        component: bool,
+        scrollbar: bool,
+    ) -> (Entity<Nested>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let (view, window) = cx.add_window_view(|_, _| Nested {
+            rows: rows(0..count),
+            built: Rc::default(),
+            page_top: Rc::default(),
+            component,
+            scrollbar,
+        });
+        draw(window);
+        (view, window)
+    }
+
+    #[gpui::test]
+    fn a_frame_builds_only_the_rows_in_and_near_the_view(cx: &mut TestAppContext) {
+        let (view, cx) = nested(cx, MANY, false, true);
+        // 50 px of view and the overdraw on each side, in 15 px rows, with one partly shown at
+        // each edge.
+        let most = ((50.0 + 2.0 * OVERDRAW.as_f32()) / ROW).ceil() as usize + 2;
+        let built = cx.update(|_, cx| view.read(cx).built.clone());
+        for _ in 0..3 {
+            built.set(0);
+            cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+            draw(cx);
+            assert!(built.get() <= most, "{} rows built", built.get());
+            assert!(built.get() >= 4, "the rows in view were not built");
+            wheel(cx, 90.0, -1.0);
+        }
+        cx.update(|_, cx| view.read(cx).rows.reveal(5_000));
+        built.set(0);
+        draw(cx);
+        assert!(built.get() <= most, "{} rows built", built.get());
+    }
+
+    #[gpui::test]
+    fn the_list_scrolls_to_its_end_then_the_page(cx: &mut TestAppContext) {
+        for component in [false, true] {
+            let (view, cx) = nested(cx, MANY, component, false);
+            wheel(cx, 90.0, -1.0);
+            let (offset, _, page) = positions(cx, &view);
+            assert!(offset < 0.0, "the list kept still: {offset}");
+            assert_eq!(page, 0.0, "the page moved with the list");
+            // Near the end of the 10,000 rows, then wheel to the last one.
+            cx.update(|_, cx| view.read(cx).rows.reveal(MANY as usize - 3));
+            draw(cx);
+            loop {
+                let (offset, max, page) = positions(cx, &view);
+                assert_eq!(page, 0.0, "the page moved before the list's end");
+                if offset <= -max + 0.5 {
+                    break;
+                }
+                wheel(cx, 90.0, -1.0);
+            }
+            let (offset, max, _) = positions(cx, &view);
+            assert_eq!(max, MANY as f32 * ROW - 50.0, "component {component}");
+            wheel(cx, 90.0, -1.0);
+            assert!(
+                positions(cx, &view).2 < 0.0,
+                "the page stayed put at the list's end"
+            );
+            assert_eq!(positions(cx, &view).0, offset);
+        }
+    }
+
+    #[gpui::test]
+    fn at_the_list_top_an_upward_wheel_scrolls_the_page(cx: &mut TestAppContext) {
+        for component in [false, true] {
+            let (view, cx) = nested(cx, MANY, component, true);
+            // Over the page's top part: the page moves until the list is under (100, 20).
+            while positions(cx, &view).2 > -60.0 {
+                wheel(cx, 20.0, -1.0);
+            }
+            let (offset, _, page) = positions(cx, &view);
+            assert_eq!(offset, 0.0);
+            wheel(cx, 20.0, 1.0);
+            assert!(positions(cx, &view).2 > page, "component {component}");
+            assert_eq!(positions(cx, &view).0, 0.0);
+        }
+    }
+
+    #[gpui::test]
+    fn a_short_list_passes_the_first_wheel_on(cx: &mut TestAppContext) {
+        // Three 15 px rows fit in 50 px.
+        let (view, cx) = nested(cx, 3, false, true);
+        assert_eq!(positions(cx, &view).1, 0.0);
+        wheel(cx, 90.0, -1.0);
+        assert!(positions(cx, &view).2 < 0.0, "the page stayed put");
+    }
+
+    #[gpui::test]
+    fn an_empty_list_draws_and_passes_the_wheel_on(cx: &mut TestAppContext) {
+        let (view, cx) = nested(cx, 0, false, true);
+        wheel(cx, 90.0, -1.0);
+        assert!(positions(cx, &view).2 < 0.0, "the page stayed put");
+    }
+
+    #[gpui::test]
+    fn a_sideways_swipe_does_not_scroll_the_list(cx: &mut TestAppContext) {
+        let (view, cx) = nested(cx, MANY, false, false);
+        wheel_at(cx, 90.0, -1.0, true);
+        assert_eq!(positions(cx, &view).0, 0.0);
+    }
+
+    #[gpui::test]
+    fn reveal_shows_a_row_far_below_and_far_above(cx: &mut TestAppContext) {
+        let (view, cx) = nested(cx, MANY, false, true);
+        let shown = |cx: &mut VisualTestContext, ix: usize| {
+            cx.update(|_, cx| {
+                let state = &view.read(cx).rows.state;
+                (
+                    state.item_is_above_viewport(ix),
+                    state.item_is_below_viewport(ix),
+                    state.bounds_for_item(ix),
+                    state.viewport_bounds(),
+                )
+            })
+        };
+        cx.update(|_, cx| view.read(cx).rows.reveal(9_000));
+        draw(cx);
+        let (above, below, row, viewport) = shown(cx, 9_000);
+        assert_eq!((above, below), (Some(false), Some(false)));
+        let row = row.expect("row 9000 built");
+        assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
+        // The row shows at the bottom edge: scrolled just enough.
+        assert_eq!(row.bottom(), viewport.bottom());
+
+        cx.update(|_, cx| view.read(cx).rows.reveal(10));
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| top(&view.read(cx).rows)), at(10, 0.0));
+        let (above, below, _, _) = shown(cx, 10);
+        assert_eq!((above, below), (Some(false), Some(false)));
+
+        cx.update(|_, cx| view.read(cx).rows.to_top());
+        draw(cx);
+        assert_eq!(positions(cx, &view).0, 0.0);
+    }
+
+    #[gpui::test]
+    fn the_scrollbar_spans_the_whole_list_from_the_first_frame(cx: &mut TestAppContext) {
+        let (view, cx) = nested(cx, MANY, false, true);
+        assert_eq!(positions(cx, &view).1, MANY as f32 * ROW - 50.0);
+    }
+}

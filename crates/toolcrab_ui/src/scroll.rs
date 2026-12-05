@@ -7,8 +7,8 @@
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, HitboxId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    ParentElement, Pixels, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, div, px,
+    ListState, ParentElement, Pixels, ScrollEvent, ScrollHandle, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, point, px,
 };
 use gpui_component::scroll::ScrollableElement;
 use std::mem;
@@ -55,6 +55,20 @@ impl WheelArea for ScrollHandle {
         let mut offset = self.offset();
         offset.y = y;
         self.set_offset(offset);
+    }
+}
+
+impl WheelArea for ListState {
+    fn scroll_y(&self) -> Pixels {
+        self.scroll_px_offset_for_scrollbar().y
+    }
+
+    fn max_scroll_y(&self) -> Pixels {
+        self.max_offset_for_scrollbar().y
+    }
+
+    fn set_scroll_y(&self, y: Pixels) {
+        self.set_offset_from_scrollbar(point(px(0.), y));
     }
 }
 
