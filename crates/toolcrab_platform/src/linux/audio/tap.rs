@@ -193,14 +193,16 @@ impl Hub {
         }
     }
 
-    /// Makes the calls of `Ledger::give_back_remembered`, forgetting the keys of each whose call went
-    /// through.
+    /// Makes the calls of `Ledger::give_back_remembered`, forgetting the keys of each whose
+    /// call went through, and forgets the keys the server no longer keeps lowered
+    /// (`Ledger::forget_moved`).
     fn give_back_remembered(&self, ledger: &mut Ledger, streams: &[Stream], covered: &[u32]) {
         for (keys, call) in ledger.give_back_remembered(streams, covered) {
             if self.server.call(&call).is_ok() {
                 ledger.forget(&keys);
             }
         }
+        ledger.forget_moved(streams, covered);
     }
 
     fn sink_names(&self) -> Vec<String> {

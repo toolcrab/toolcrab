@@ -9,9 +9,11 @@
 //! server starts the app's next stream at that lowered volume. So its app (and its media
 //! role, `memory_keys`) is remembered with the volume before and the one left (`Remembered`),
 //! also in the file and across server sessions (the server's own memory outlives them), until
-//! a later stream of the app shows up at exactly that volume and gets the one before.
+//! a later stream of the app shows up at exactly that volume and gets the one before, or at
+//! another one (the server did not keep it), or `REMEMBER_FOR` passed.
 
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -57,6 +59,21 @@ pub struct Remembered {
     pub before: Vec<u32>,
     /// The volumes it ended at, which the server gives the app's next stream.
     pub lowered: Vec<u32>,
+    /// When it was remembered, in seconds since the Unix epoch.
+    pub at: u64,
+}
+
+/// At most this many keys are remembered, the oldest going first: far more than one dictation
+/// can leave, few enough that each look through them stays cheap.
+const REMEMBER_MOST: usize = 32;
+/// How long a key stays remembered: an app or role not heard again within a week most likely
+/// got another volume since, and each remembered key costs a stream read per server event.
+const REMEMBER_FOR: u64 = 7 * 24 * 60 * 60;
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// A stream's volumes now: one per channel when its map is known, else the loudest for all.
@@ -298,10 +315,36 @@ impl Ledger {
         if touched.lowered.is_empty() || touched.lowered == touched.volumes {
             return;
         }
+        let at = unix_now();
         for key in touched.keys {
             let before = touched.volumes.clone();
             let lowered = touched.lowered.clone();
-            self.remembered.insert(key, Remembered { before, lowered });
+            self.remembered.insert(
+                key,
+                Remembered {
+                    before,
+                    lowered,
+                    at,
+                },
+            );
+        }
+        self.prune(at);
+    }
+
+    /// Forgets the keys remembered `REMEMBER_FOR` before `now`, then the oldest beyond
+    /// `REMEMBER_MOST`.
+    fn prune(&mut self, now: u64) {
+        self.remembered
+            .retain(|_, remembered| remembered.at.saturating_add(REMEMBER_FOR) > now);
+        while self.remembered.len() > REMEMBER_MOST {
+            let oldest = self
+                .remembered
+                .iter()
+                .min_by_key(|(_, remembered)| remembered.at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.remembered.remove(&oldest);
+            }
         }
     }
 
@@ -337,6 +380,29 @@ impl Ledger {
                 })
             })
             .collect()
+    }
+
+    /// Forgets each remembered key that a stream of `streams` no tap holds (or covers, see
+    /// `give_back_remembered`) shows at another volume than its lowered one: the server did
+    /// not give it the lowered volume, so it no longer would.
+    pub fn forget_moved(&mut self, streams: &[Stream], covered: &[u32]) {
+        let mut moved = Vec::new();
+        for stream in streams {
+            let free = stream
+                .index
+                .is_some_and(|index| !self.streams.contains_key(&index))
+                && !stream.pid().is_some_and(|pid| covered.contains(&pid));
+            if !free {
+                continue;
+            }
+            let now = current(stream);
+            moved.extend(memory_keys(stream).into_iter().filter(|key| {
+                self.remembered
+                    .get(key)
+                    .is_some_and(|remembered| remembered.lowered != now)
+            }));
+        }
+        self.forget(&moved);
     }
 
     /// Forgets the remembered `keys`: their stream got its volume back.
@@ -418,6 +484,7 @@ impl Ledger {
             }
             self.file.remove();
         }
+        self.prune(unix_now());
         self.server = server;
         self.save();
     }
@@ -456,6 +523,7 @@ fn encode(
                 "app": app,
                 "before": remembered.before,
                 "lowered": remembered.lowered,
+                "at": remembered.at,
             })
         })
         .collect();
@@ -521,6 +589,10 @@ pub fn decode(text: &str) -> Option<LeftOver> {
             let remembered = Remembered {
                 before: read_volumes(entry.get("before"))?,
                 lowered: read_volumes(entry.get("lowered"))?,
+                at: entry
+                    .get("at")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(unix_now),
             };
             let fits = remembered.before.len() == remembered.lowered.len();
             (!app.is_empty() && fits).then(|| (app.to_owned(), remembered))
@@ -657,14 +729,13 @@ pub(crate) mod tests {
         assert!(ledger.remembers());
         let left = decode(&file.read().unwrap()).unwrap();
         assert!(left.streams.is_empty());
+        let kept = &left.remembered["Player"];
         assert_eq!(
-            left.remembered["Player"],
-            Remembered {
-                before: vec![19661, 19661],
-                lowered: vec![5000, 5000]
-            },
+            (&kept.before[..], &kept.lowered[..]),
+            (&[19661, 19661][..], &[5000, 5000][..]),
             "kept in the file"
         );
+        assert!(kept.at.abs_diff(unix_now()) < 60, "with when");
         let next = of_app(81, 43, Some("Player"), &[5000, 5000]);
         let back = Call::StreamVolume {
             index: 81,
@@ -773,6 +844,75 @@ pub(crate) mod tests {
         assert!(ledger.claim(2, 82, 44, &memory_keys(&chat), &[5000], None));
         assert_eq!(ledger.get(82).unwrap().volumes, [19661]);
         assert!(!ledger.remembers());
+    }
+
+    #[test]
+    fn a_free_stream_of_a_remembered_key_at_another_volume_ends_the_remembering() {
+        let (mut ledger, file) = ended_at(Some("Player"), &[19661], &[5000], true);
+        ledger.claim(3, 70, 50, &keys(None), &[9000], None);
+        let streams = [
+            of_app(70, 50, Some("Player"), &[9000]),
+            of_app(71, 51, Some("Player"), &[9000]),
+            of_app(72, 52, Some("Other"), &[9000]),
+            of_app(73, 52, Some("Player"), &[5000]),
+        ];
+        ledger.forget_moved(&streams, &[51]);
+        assert!(
+            ledger.remembers(),
+            "held, covered, another app, at the lowered volume"
+        );
+        ledger.forget_moved(&[of_app(74, 53, Some("Player"), &[5000, 5000])], &[]);
+        assert!(!ledger.remembers(), "another layout is another volume");
+        assert!(decode(&file.read().unwrap()).unwrap().remembered.is_empty());
+    }
+
+    #[test]
+    fn remembered_keys_go_after_a_week_and_beyond_the_most() {
+        let (mut ledger, file) = ledger();
+        let remembered = |at| Remembered {
+            before: vec![19661],
+            lowered: vec![5000],
+            at,
+        };
+        let now = unix_now();
+        ledger
+            .remembered
+            .insert("old".into(), remembered(now - REMEMBER_FOR));
+        ledger
+            .remembered
+            .insert("new".into(), remembered(now - REMEMBER_FOR + 1));
+        ledger
+            .remembered
+            .insert("ahead".into(), remembered(now + 3600));
+        ledger.prune(now);
+        let kept: Vec<&String> = ledger.remembered.keys().collect();
+        assert_eq!(kept, ["ahead", "new"], "a clock set back keeps it");
+        for index in 0..REMEMBER_MOST as u32 + 1 {
+            let app = format!("app {index}");
+            ledger.claim(1, index, 42, &keys(Some(&app)), &[19661], None);
+            ledger.set_on(index, 42, &[5000], true);
+            ledger.ended(1, index);
+        }
+        assert_eq!(ledger.remembered.len(), REMEMBER_MOST);
+        assert!(
+            !ledger.remembered.contains_key("new"),
+            "the oldest went first"
+        );
+        let left = decode(&file.read().unwrap()).unwrap();
+        assert_eq!(left.remembered.len(), REMEMBER_MOST);
+        let old = format!(
+            r#"{{"server":"s","streams":[],"remembered":[
+                {{"app":"gone","before":[1],"lowered":[0],"at":{}}},
+                {{"app":"older file","before":[1],"lowered":[0]}}]}}"#,
+            now - REMEMBER_FOR - 1
+        );
+        let file = MemoryFile::default();
+        *file.text.lock().unwrap() = Some(old);
+        let mut ledger = Ledger::new(Box::new(file));
+        let left = ledger.left_over().unwrap();
+        ledger.adopt(left, Some("s".into()));
+        let kept: Vec<&String> = ledger.remembered.keys().collect();
+        assert_eq!(kept, ["older file"], "an older file's keys count from now");
     }
 
     #[test]
@@ -932,12 +1072,10 @@ pub(crate) mod tests {
         assert_eq!(ledger.held(ORPHAN), [], "indexes of another session");
         let left = decode(&file.read().unwrap()).unwrap();
         assert!(left.streams.is_empty());
+        let kept = &left.remembered["Player"];
         assert_eq!(
-            left.remembered["Player"],
-            Remembered {
-                before: vec![60000],
-                lowered: vec![30000]
-            },
+            (&kept.before[..], &kept.lowered[..]),
+            (&[60000][..], &[30000][..]),
             "its app is remembered all the same"
         );
         assert_eq!(left.remembered.len(), 1);
