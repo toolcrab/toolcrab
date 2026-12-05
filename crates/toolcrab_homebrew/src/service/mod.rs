@@ -44,6 +44,8 @@ pub struct Log {
     limit: usize,
     /// Lines dropped from the front so far.
     pub dropped: usize,
+    /// Lines pushed so far, cleared ones too.
+    pushed: usize,
 }
 
 impl Log {
@@ -52,6 +54,7 @@ impl Log {
             lines: VecDeque::new(),
             limit: limit.max(1),
             dropped: 0,
+            pushed: 0,
         }
     }
 
@@ -61,6 +64,7 @@ impl Log {
             self.dropped += 1;
         }
         self.lines.push_back(line);
+        self.pushed += 1;
     }
 
     pub fn lines(&self) -> impl Iterator<Item = &str> {
@@ -69,6 +73,18 @@ impl Log {
 
     pub fn len(&self) -> usize {
         self.lines.len()
+    }
+
+    /// The number of the oldest kept line, counting every line pushed (0 is the first ever);
+    /// a line keeps its number while older ones drop or are cleared.
+    pub fn first_number(&self) -> usize {
+        self.pushed - self.lines.len()
+    }
+
+    /// The kept line numbered `number` (see [`Self::first_number`]).
+    pub fn numbered(&self, number: usize) -> Option<&str> {
+        let ix = number.checked_sub(self.first_number())?;
+        self.lines.get(ix).map(String::as_str)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -460,6 +476,11 @@ impl Shared {
     /// A copy of the state now.
     pub fn state(&self) -> State {
         lock(&self.inner).state.clone()
+    }
+
+    /// `f` on the state now, without copying it. `f` holds the lock: it must not call `Shared`.
+    pub fn read<R>(&self, f: impl FnOnce(&State) -> R) -> R {
+        f(&lock(&self.inner).state)
     }
 
     /// The timer's interval (`None`: no timed checks).

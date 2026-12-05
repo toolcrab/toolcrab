@@ -7,9 +7,9 @@
 
 use crate::scroll::hand_off_wheel;
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, List, ListAlignment, ListOffset, ListState,
-    ParentElement, Pixels, StyleRefinement, Styled, Window, div, list, px,
+    AnyElement, App, Bounds, Element, ElementId, FollowMode, GlobalElementId, Hitbox,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, List, ListAlignment, ListOffset,
+    ListState, ParentElement, Pixels, StyleRefinement, Styled, Window, div, list, px,
 };
 use gpui_component::scroll::ScrollableElement;
 use std::{cell::Cell, mem, rc::Rc};
@@ -58,33 +58,47 @@ impl<K: PartialEq> Rows<K> {
     }
 
     /// Takes the rows' keys after the rows changed; returns whether anything changed. Rows kept
-    /// before and after the changed run keep their place on screen, and a list at its very top
-    /// stays at its top (new rows there show). Costs one pass over the keys: call it when the
-    /// rows change, not on every frame.
+    /// before and after the changed run (or after a removed run, with rows added at the end) keep
+    /// their place on screen, and a list at its very top stays at its top (new rows there show)
+    /// unless it follows its tail. Costs a pass or two over the keys: call it when the rows
+    /// change, not on every frame.
     pub fn sync(&mut self, keys: Vec<K>) -> bool {
         if keys == self.keys {
             return false;
         }
-        let at_top = self.state.logical_scroll_top() == ListOffset::default();
+        let at_top = !self.state.is_following_tail()
+            && self.state.logical_scroll_top() == ListOffset::default();
         let prefix = self
             .keys
             .iter()
             .zip(&keys)
             .take_while(|(old, new)| old == new)
             .count();
-        let room = self.keys.len().min(keys.len()) - prefix;
-        let suffix = self
-            .keys
-            .iter()
-            .rev()
-            .zip(keys.iter().rev())
-            .take(room)
-            .take_while(|(old, new)| old == new)
-            .count();
-        self.state.splice(
-            prefix..self.keys.len() - suffix,
-            keys.len() - prefix - suffix,
-        );
+        let (old_rest, new_rest) = (&self.keys[prefix..], &keys[prefix..]);
+        // One run removed and rows added at the end, as a log that drops its oldest lines: two
+        // splices keep the rows after the run in place, where one splice would replace them all.
+        let cut = new_rest.first().and_then(|first| {
+            let cut = old_rest.iter().skip(1).position(|old| old == first)? + 1;
+            new_rest.starts_with(&old_rest[cut..]).then_some(cut)
+        });
+        if let Some(cut) = cut {
+            self.state.splice(prefix..prefix + cut, 0);
+            let kept = self.keys.len() - cut;
+            self.state.splice(kept..kept, keys.len() - kept);
+        } else {
+            let room = old_rest.len().min(new_rest.len());
+            let suffix = old_rest
+                .iter()
+                .rev()
+                .zip(new_rest.iter().rev())
+                .take(room)
+                .take_while(|(old, new)| old == new)
+                .count();
+            self.state.splice(
+                prefix..self.keys.len() - suffix,
+                keys.len() - prefix - suffix,
+            );
+        }
         // New rows come without a height hint and would count as 0 px until built.
         self.state.clone().with_uniform_item_height(self.row_height);
         if at_top {
@@ -110,6 +124,12 @@ impl<K: PartialEq> Rows<K> {
     /// Scrolls to the first row. Redraw the view after it.
     pub fn to_top(&self) {
         self.state.scroll_to(ListOffset::default());
+    }
+
+    /// Scrolls to the end and follows it from now on: while the view is at the end, rows added
+    /// there keep it at the end; scrolled away, it stays put until scrolled back to the end.
+    pub fn follow_tail(&self) {
+        self.state.set_follow_mode(FollowMode::Tail);
     }
 
     /// The list element; `render_row` builds row `ix` and is called only for rows in or near the
@@ -346,6 +366,30 @@ mod tests {
         assert_eq!(rows.state.item_count(), 3);
         rows.sync(vec![1]);
         assert_eq!(rows.state.item_count(), 1);
+    }
+
+    #[test]
+    fn oldest_rows_dropped_and_new_ones_added_keep_the_view_on_the_same_rows() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        assert!(rows.sync(keys(10..110)));
+        assert_eq!(top(&rows), at(30, 3.0));
+        assert_eq!(rows.state.item_count(), 100);
+        // A fixed first row stays; the run after it drops, as a capped log with a header.
+        let mut old = vec![9999];
+        old.extend(10..110);
+        rows.sync(old);
+        rows.state.scroll_to(at(50, 1.0));
+        let mut new = vec![9999];
+        new.extend(15..120);
+        rows.sync(new);
+        assert_eq!(top(&rows), at(45, 1.0));
+        assert_eq!(rows.state.item_count(), 106);
+        // The row on top dropped: the view moves to the first row kept after the run.
+        rows.sync(keys(60..130));
+        assert_eq!(top(&rows), at(0, 0.0));
+        assert_eq!(rows.keys()[0], 60);
+        assert_eq!(rows.state.item_count(), 70);
     }
 
     #[test]
@@ -598,6 +642,48 @@ mod tests {
         cx.update(|_, cx| view.read(cx).rows.to_top());
         draw(cx);
         assert_eq!(positions(cx, &view).0, 0.0);
+    }
+
+    #[gpui::test]
+    fn a_list_following_its_tail_stays_at_the_end_until_scrolled_away(cx: &mut TestAppContext) {
+        let (view, cx) = nested(cx, 0, false, true);
+        let sync = |cx: &mut VisualTestContext, range| {
+            cx.update(|_, cx| view.update(cx, |view, _| view.rows.sync(keys(range))));
+            draw(cx);
+        };
+        let at_end = |cx: &mut VisualTestContext| {
+            let (offset, max, _) = positions(cx, &view);
+            max > 0.0 && offset == -max
+        };
+        cx.update(|_, cx| view.read(cx).rows.follow_tail());
+        // Rows that fit, then rows that overflow at once: the view goes to the end.
+        sync(cx, 0..2);
+        sync(cx, 0..40);
+        assert!(at_end(cx));
+        sync(cx, 0..60);
+        assert!(at_end(cx));
+        // A capped log: the oldest rows drop as new ones come.
+        sync(cx, 20..80);
+        assert!(at_end(cx));
+
+        wheel(cx, 90.0, 1.0);
+        let (offset, ..) = positions(cx, &view);
+        assert!(!at_end(cx));
+        sync(cx, 20..90);
+        assert_eq!(
+            positions(cx, &view).0,
+            offset,
+            "the view moved while scrolled away"
+        );
+        sync(cx, 30..100);
+        // Ten rows dropped above the view: it stays on the same rows, ten rows nearer the top.
+        assert_eq!(positions(cx, &view).0, offset + 10.0 * ROW);
+
+        while !at_end(cx) {
+            wheel(cx, 90.0, -1.0);
+        }
+        sync(cx, 30..120);
+        assert!(at_end(cx), "following did not resume at the end");
     }
 
     #[gpui::test]
