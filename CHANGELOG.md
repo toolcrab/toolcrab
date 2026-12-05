@@ -7,6 +7,16 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Dictation: other apps play quieter while a dictation records and come back to their own
+  volume when it stops, is cancelled or fails; a pause keeps them lower. "Lower other apps while
+  dictating" (on at first) and "Level of other apps" (Silent, 20% or 50% of each app's own
+  volume; 20% at first) are in Settings → Dictation. It needs the Per-app audio module. Calls
+  and music production apps are not changed. On macOS and Linux nothing is lowered while
+  Bluetooth headphones play and record with their own microphone, as the system already makes
+  them quieter then.
+
 ### Changed
 
 - Dictation (Windows and Linux): speech recognition now uses at most half the processor cores
@@ -22,8 +32,14 @@ pre-release.
 
 ### Fixed
 
+- Per-app audio (macOS): an app whose volume goes back to 100 %, or that a dictation stops
+  lowering, no longer drops out for a moment with a slight crackle while it plays; Toolcrab
+  lets go of it once it has been paused for a second. The short dip when control starts is
+  shorter.
 - Island: the volume notice no longer shows when nothing was pressed because the output
   device's mute could not be read for a moment, as seen with AirPods while a film plays.
+- Settings: a saved value that is none of a dropdown's choices, such as an island open delay
+  of 800 ms, now shows with its unit ("0.8 s") among the choices instead of as a bare number.
 - Dictation: a dictation now also stops when the speech model writes the stop phrase with
   another word ending, such as «закончить записи» for «закончить запись».
 - Dictation: a paste, and the Enter of paste and send, no longer go to another app when you

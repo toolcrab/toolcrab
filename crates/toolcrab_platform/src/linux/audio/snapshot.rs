@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use super::server::{ServerInfo, Sink, Source, Stream, VOLUME_NORM, is_unknown_process};
 use crate::linux::apps::DesktopEntry;
-use crate::{AppId, AppIdKind, AppInfo, AudioProcess, AudioSnapshot, OutputDevice, Pid, Transport};
+use crate::{
+    AppId, AppIdKind, AppInfo, AudioProcess, AudioSnapshot, DeviceFacts, OutputDevice, Pid,
+    Transport,
+};
 
 /// Everything one snapshot is made of.
 #[derive(Debug, Clone, Default)]
@@ -230,6 +233,26 @@ pub fn default_input<'a>(info: &ServerInfo, sources: &'a [Source]) -> Option<&'a
         .find(|source| source.name == name && !source.monitor)
 }
 
+/// `crate::headset_call_mode` from the names of the default source and sink: a BlueZ node's
+/// name holds its headset's address. A monitor of a sink is no microphone.
+pub fn headset_call_mode(info: &ServerInfo) -> bool {
+    let facts = |name: &str| DeviceFacts {
+        uid: name.into(),
+        transport: if name.starts_with("bluez_") {
+            Transport::Bluetooth
+        } else {
+            Transport::Other
+        },
+        related: Vec::new(),
+    };
+    match (info.default_source.as_deref(), info.default_sink.as_deref()) {
+        (Some(source), Some(sink)) if !source.ends_with(".monitor") => {
+            crate::audio::one_bluetooth_headset(&facts(source), &facts(sink))
+        }
+        _ => false,
+    }
+}
+
 pub fn snapshot(lists: &Lists, apps: &dyn Fn(&str) -> Option<DesktopEntry>) -> AudioSnapshot {
     let output = default_sink(&lists.info, &lists.sinks);
     let input = default_input(&lists.info, &lists.sources);
@@ -253,6 +276,55 @@ mod tests {
     use super::*;
     use crate::linux::audio::server::tests::{pipewire_sinks, pulse_sinks};
     use crate::linux::audio::server::{Channel, Port, identity_pid};
+
+    #[test]
+    fn a_headsets_own_source_and_its_sink_put_it_in_call_mode() {
+        let info = |source: Option<&str>, sink: Option<&str>| ServerInfo {
+            default_source: source.map(Into::into),
+            default_sink: sink.map(Into::into),
+            ..ServerInfo::default()
+        };
+        let pipewire_out = Some("bluez_output.00_1B_66_AA_BB_CC.1");
+        let pulse_out = Some("bluez_sink.00_1B_66_AA_BB_CC.headset_head_unit");
+        for (source, sink) in [
+            (Some("bluez_input.00_1B_66_AA_BB_CC.0"), pipewire_out),
+            (Some("bluez_input.00:1B:66:AA:BB:CC.0"), pipewire_out),
+            (
+                Some("bluez_source.00_1B_66_AA_BB_CC.headset_head_unit"),
+                pulse_out,
+            ),
+        ] {
+            assert!(headset_call_mode(&info(source, sink)), "{source:?}");
+        }
+        let built_in_mic = Some("alsa_input.pci-0000_00_1f.3.analog-stereo");
+        for (source, sink, why) in [
+            (built_in_mic, pipewire_out, "another microphone"),
+            (
+                Some("bluez_input.00_1B_66_AA_BB_CC.0"),
+                Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
+                "the speakers play",
+            ),
+            (
+                Some("bluez_input.11_22_33_44_55_66.0"),
+                pipewire_out,
+                "two headsets",
+            ),
+            (
+                Some("bluez_output.00_1B_66_AA_BB_CC.1.monitor"),
+                pipewire_out,
+                "the headset's monitor",
+            ),
+            (None, pipewire_out, "no source"),
+            (Some("bluez_input.00_1B_66_AA_BB_CC.0"), None, "no sink"),
+            (
+                Some("bluez_input.headset"),
+                Some("bluez_output.headset"),
+                "no address",
+            ),
+        ] {
+            assert!(!headset_call_mode(&info(source, sink)), "{why}");
+        }
+    }
 
     fn sink(name: &str, props: &[(&str, &str)], port: Option<(&str, Option<&str>)>) -> Sink {
         Sink {

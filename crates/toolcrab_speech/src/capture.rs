@@ -87,6 +87,10 @@ pub trait Capture: Send {
     fn start(&mut self, ring: Producer<f32>, signals: Arc<Signals>) -> Result<()>;
     /// Stops pushing; no sample arrives after it returns.
     fn stop(&mut self);
+    /// The input device's unique id as the audio backend names it; `None` when unknown.
+    fn device_id(&self) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]

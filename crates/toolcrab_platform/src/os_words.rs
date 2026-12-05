@@ -67,6 +67,9 @@ pub struct OsWords {
     /// The system settings page (a URL for `open_url`) where the user keeps the tray icon from
     /// being hidden; `None` where the tray shows every app's icon.
     pub tray_icon_settings: Option<&'static str>,
+    /// Whether `crate::headset_call_mode` can tell a Bluetooth headset in its call mode, so
+    /// the Settings say that a dictation does not lower other apps then.
+    pub headset_call_mode: bool,
 }
 
 /// The processes macOS needs for the session.
@@ -165,6 +168,7 @@ pub const MACOS: OsWords = OsWords {
     ],
     function_keys_need_fn: true,
     tray_icon_settings: None,
+    headset_call_mode: true,
     stop_signals: ["SIGTERM", "SIGKILL"],
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
 };
@@ -193,6 +197,7 @@ pub const LINUX: OsWords = OsWords {
     hotkey_suggestions: &[],
     function_keys_need_fn: false,
     tray_icon_settings: None,
+    headset_call_mode: true,
     stop_signals: ["SIGTERM", "SIGKILL"],
     stop_sent: ["Sent SIGTERM to", "Sent SIGKILL to"],
 };
@@ -218,6 +223,7 @@ pub const WINDOWS: OsWords = OsWords {
         ),
     ],
     tray_icon_settings: Some("ms-settings:taskbar"),
+    headset_call_mode: false,
     stop_signals: ["WM_CLOSE", "TerminateProcess"],
     stop_sent: ["Asked to close", "Force stopped"],
     ..LINUX

@@ -2,7 +2,7 @@
 //! types and pure sample math only; the macOS backend talks to the Core Audio HAL.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -81,6 +81,58 @@ pub struct OutputDevice {
     pub transport: Transport,
 }
 
+/// A device as `one_bluetooth_headset` sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceFacts {
+    /// `OutputDevice::uid`; empty when unknown.
+    pub uid: String,
+    pub transport: Transport,
+    /// The uids of the devices the system names as parts of the same hardware (macOS: the
+    /// related devices); may be empty.
+    pub related: Vec<String>,
+}
+
+/// The Bluetooth address inside a device uid (`00-1B-66-AA-BB-CC:input` on macOS,
+/// `bluez_output.00_1B_66_AA_BB_CC.1` on Linux): six hex pairs joined by one of `-`, `_`, `:`,
+/// not part of a longer hex run. Upper case without separators.
+pub fn bluetooth_address(uid: &str) -> Option<String> {
+    const LEN: usize = 17;
+    let bytes = uid.as_bytes();
+    let hex = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_hexdigit);
+    (0..=bytes.len().checked_sub(LEN)?).find_map(|start| {
+        let separator = bytes[start + 2];
+        let fits = matches!(separator, b'-' | b'_' | b':')
+            && (0..LEN).all(|i| match i % 3 {
+                2 => bytes[start + i] == separator,
+                _ => hex(start + i),
+            })
+            && !(start > 0 && hex(start - 1))
+            && !hex(start + LEN);
+        fits.then(|| {
+            uid[start..start + LEN]
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .map(|c| c.to_ascii_uppercase())
+                .collect()
+        })
+    })
+}
+
+/// Whether the recording `input` and the playing `output` are one Bluetooth headset. Its own
+/// microphone puts such a headset in its call mode (hands-free), where everything it plays is
+/// already quieter and of lower quality. Unknown ids are never the same device.
+pub fn one_bluetooth_headset(input: &DeviceFacts, output: &DeviceFacts) -> bool {
+    if input.transport != Transport::Bluetooth || output.transport != Transport::Bluetooth {
+        return false;
+    }
+    let known = |uid: &String| !uid.is_empty();
+    let same_uid = known(&input.uid) && input.uid == output.uid;
+    let related = (known(&output.uid) && input.related.contains(&output.uid))
+        || (known(&input.uid) && output.related.contains(&input.uid));
+    let address = bluetooth_address(&input.uid);
+    same_uid || related || (address.is_some() && address == bluetooth_address(&output.uid))
+}
+
 /// The unique id prefix of Toolcrab's own private aggregate devices (see the tap).
 pub const OWN_DEVICE_PREFIX: &str = "org.toolcrab.Toolcrab.";
 
@@ -141,6 +193,32 @@ pub trait AudioSource: Send {
         gain: f32,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError>;
+
+    /// `start_tap` with `TapMeter::relative` on from the start, so the processes' own volume
+    /// is never replaced, not even before the first gain arrives. A macOS tap is always
+    /// relative, so by default this is `start_tap`.
+    fn start_relative_tap(
+        &self,
+        pids: &[crate::Pid],
+        gain: f32,
+        output: &str,
+    ) -> Result<Box<dyn VolumeTap>, TapError> {
+        self.start_tap(pids, gain, output)
+    }
+
+    /// True where starting or removing a volume tap while its app plays is heard (the app's
+    /// sound is handed over with a short gap), so a tap no longer needed is better kept until
+    /// the app pauses.
+    fn tap_handover_gap(&self) -> bool {
+        false
+    }
+
+    /// The UIDs of the output devices the processes `pids` play to themselves now, which a
+    /// volume tap would move to its own output; empty where this is not known. Not on the
+    /// main thread.
+    fn own_outputs(&self, _pids: &[crate::Pid]) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Makes the output device `uid` the system default (what the Sound settings do). The new
     /// state arrives through `watch`. Not on the main thread.
@@ -295,6 +373,8 @@ pub const SAMPLE_RING: usize = 4096;
 #[derive(Debug)]
 pub struct TapMeter {
     gain: AtomicU32,
+    /// See `relative`.
+    relative: AtomicBool,
     /// -1 (full left) ..= 1 (full right), as f32 bits.
     balance: AtomicU32,
     peak_in: AtomicU32,
@@ -331,6 +411,7 @@ impl TapMeter {
     pub fn new(gain: f32) -> Self {
         Self {
             gain: AtomicU32::new(gain.to_bits()),
+            relative: AtomicBool::new(false),
             balance: AtomicU32::new(0.0f32.to_bits()),
             peak_in: AtomicU32::new(0),
             peak_out: AtomicU32::new(0),
@@ -468,6 +549,17 @@ impl TapMeter {
         self.gain.store(gain.max(0.0).to_bits(), Ordering::Relaxed);
     }
 
+    /// Whether the gain scales the volume the tapped streams (Linux) or sessions (Windows) had
+    /// before the tap (`relative_level`) instead of replacing it. A macOS tap always scales the
+    /// app's own sound, so there it changes nothing.
+    pub fn relative(&self) -> bool {
+        self.relative.load(Ordering::Relaxed)
+    }
+
+    pub fn set_relative(&self, relative: bool) {
+        self.relative.store(relative, Ordering::Relaxed);
+    }
+
     /// The left/right balance, -1 (full left) through 0 (centre) to 1 (full right).
     pub fn balance(&self) -> f32 {
         f32::from_bits(self.balance.load(Ordering::Relaxed))
@@ -600,6 +692,32 @@ impl ChannelGains {
     }
 }
 
+/// The amplitude factor a relative tap (`TapMeter::relative`) leaves on a stream or session
+/// that had the factor `before`: `before × gain`, so the app's own volume stays in the result.
+/// NaN or below 0 in either is silence.
+pub fn relative_level(before: f32, gain: f32) -> f32 {
+    if before.is_nan() || gain.is_nan() {
+        return 0.0;
+    }
+    before.max(0.0) * gain.max(0.0)
+}
+
+/// The volume a relative tap keeps as an app's own (`before`) once it reads `observed` where
+/// it last wrote `written`, `before × factor`, all on one scale whose 100 % is `norm`: `before`
+/// while the two are within half a percent; else the volume was changed from outside, so
+/// `observed ÷ factor`, at most `before` or 100 % (whichever is more): the app stays lowered
+/// from the new volume and gets it back. A factor of 0 (or NaN) cannot be divided back, so
+/// `observed` is the app's own then.
+pub fn rebased_before(before: f64, written: f64, observed: f64, factor: f64, norm: f64) -> f64 {
+    if (observed - written).abs() <= norm / 200.0 {
+        return before;
+    }
+    if factor.is_nan() || factor <= 0.0 {
+        return observed.max(0.0);
+    }
+    (observed.max(0.0) / factor).min(before.max(norm))
+}
+
 /// How one IO cycle of a volume tap plays the tap's frames on the output device, whatever
 /// its layout (interleaved, one buffer per channel, or a mix). The device's channel 0 gets
 /// the input's left, channel 1 its right (a mono input feeds both), each × its
@@ -609,7 +727,10 @@ impl ChannelGains {
 /// boosting never clips and the balance between the sides stays).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mixdown {
+    /// The gains at the first frame (see `gliding`) and from frame `span` on.
+    from: ChannelGains,
     gains: ChannelGains,
+    span: usize,
     in_channels: usize,
     mono_device: bool,
     /// Frames played: those both the input and the longest output buffer hold.
@@ -630,9 +751,35 @@ impl Mixdown {
         device_channels: usize,
         out_frames: usize,
     ) -> Self {
+        Self::gliding(
+            input,
+            in_channels,
+            gains,
+            gains,
+            usize::MAX,
+            device_channels,
+            out_frames,
+        )
+    }
+
+    /// Like `new`, with the gains moving evenly from `from` to `gains` over the first `span`
+    /// frames played (over all of them when they are fewer; `gains` exactly at the last of
+    /// the span and after it), so a gain changed since the previous cycle is no step in the
+    /// sound. No allocation: the realtime audio thread can call it.
+    pub fn gliding(
+        input: &[f32],
+        in_channels: usize,
+        from: ChannelGains,
+        gains: ChannelGains,
+        span: usize,
+        device_channels: usize,
+        out_frames: usize,
+    ) -> Self {
         let in_channels = in_channels.max(1);
         let mut mix = Self {
+            from,
             gains,
+            span,
             in_channels,
             mono_device: device_channels < 2,
             frames: (input.len() / in_channels).min(out_frames),
@@ -640,9 +787,9 @@ impl Mixdown {
             peak_in: 0.0,
         };
         let mut loudest = 0.0f32;
-        for frame in input.chunks_exact(in_channels).take(mix.frames) {
+        for (index, frame) in input.chunks_exact(in_channels).take(mix.frames).enumerate() {
             mix.peak_in = mix.peak_in.max(peak_of(frame));
-            let (left, right) = mix.sides(frame);
+            let (left, right) = mix.sides(frame, index);
             loudest = loudest.max(left.abs()).max(right.abs());
         }
         if loudest > 1.0 {
@@ -651,14 +798,30 @@ impl Mixdown {
         mix
     }
 
-    /// One frame's left and right × gains, before the limiter (a mono device: the mean twice).
-    fn sides(&self, frame: &[f32]) -> (f32, f32) {
+    /// The gains at frame `index` of the frames played.
+    fn gains_at(&self, index: usize) -> ChannelGains {
+        if self.from == self.gains {
+            return self.gains;
+        }
+        let span = self.span.min(self.frames).max(1);
+        let done = (index + 1) as f32 / span as f32;
+        let glide = |from: f32, to: f32| from + (to - from) * done.min(1.0);
+        ChannelGains {
+            left: glide(self.from.left, self.gains.left),
+            right: glide(self.from.right, self.gains.right),
+        }
+    }
+
+    /// Frame `index`'s left and right × its gains, before the limiter (a mono device: the
+    /// mean twice).
+    fn sides(&self, frame: &[f32], index: usize) -> (f32, f32) {
+        let gains = self.gains_at(index);
         let (left, right) = (frame[0], frame[1.min(frame.len() - 1)]);
         if self.mono_device {
-            let mean = (left + right) / 2.0 * self.gains.left;
+            let mean = (left + right) / 2.0 * gains.left;
             (mean, mean)
         } else {
-            (left * self.gains.left, right * self.gains.right)
+            (left * gains.left, right * gains.right)
         }
     }
 
@@ -670,8 +833,9 @@ impl Mixdown {
         let frames = self.frames.min(output.len() / channels);
         let mut peak = 0.0f32;
         let source = input.chunks_exact(self.in_channels);
-        for (target, frame) in output.chunks_exact_mut(channels).zip(source).take(frames) {
-            let (left, right) = self.sides(frame);
+        let frames_out = output.chunks_exact_mut(channels).zip(source).take(frames);
+        for (index, (target, frame)) in frames_out.enumerate() {
+            let (left, right) = self.sides(frame, index);
             for (offset, sample) in target.iter_mut().enumerate() {
                 *sample = match first + offset {
                     0 => left * self.scale,
@@ -684,6 +848,21 @@ impl Mixdown {
         output[frames * channels..].fill(0.0);
         peak
     }
+}
+
+/// How long a volume tap fades its sound in when it starts and out when it closes.
+pub const TAP_FADE: Duration = Duration::from_millis(3);
+
+/// The frames a `TAP_FADE` fade takes at `sample_rate` within a buffer of `frames`: at least
+/// 1, at most `frames` (a buffer shorter than the fade fades over all of it). A rate that is
+/// not a positive number fades over the whole buffer.
+pub fn fade_frames(sample_rate: f32, frames: usize) -> usize {
+    let frames = frames.max(1);
+    if !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return frames;
+    }
+    let fade = (sample_rate * TAP_FADE.as_secs_f32()).round() as usize;
+    fade.clamp(1, frames)
 }
 
 /// An active watch; dropping it removes the listeners.
@@ -759,6 +938,131 @@ mod tests {
 
     const FRESH: Duration = Duration::from_millis(200);
 
+    fn device(uid: &str, transport: Transport) -> DeviceFacts {
+        DeviceFacts {
+            uid: uid.into(),
+            transport,
+            related: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_bluetooth_address_is_found_in_every_systems_uid() {
+        let address = Some("001B66AABBCC".to_string());
+        for uid in [
+            "00-1B-66-AA-BB-CC:input",
+            "00-1b-66-aa-bb-cc:output",
+            "00-1B-66-AA-BB-CC",
+            "bluez_output.00_1B_66_AA_BB_CC.1",
+            "bluez_input.00:1B:66:AA:BB:CC.0",
+            "bluez_source.00_1B_66_AA_BB_CC.headset_head_unit",
+            "bluez_sink.00_1B_66_AA_BB_CC.a2dp_sink",
+        ] {
+            assert_eq!(bluetooth_address(uid), address, "{uid}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_six_hex_pairs_with_one_separator_is_an_address() {
+        for uid in [
+            "",
+            "BuiltInMicrophoneDevice",
+            "00-1B-66-AA-BB",
+            "00-1B-66-AA-BB-C",
+            "00-1B-66_AA-BB-CC",
+            "00 1B 66 AA BB CC",
+            "001B66AABBCC",
+            "00-1B-66-AA-BB-CG",
+            "A00-1B-66-AA-BB-CC",
+            "00-1B-66-AA-BB-CCD",
+            "AppleUSBAudioEngine:Vendor:Headset:1234:1,2",
+            "é-00-1B-66-AA-BB",
+        ] {
+            assert_eq!(bluetooth_address(uid), None, "{uid}");
+        }
+        assert_eq!(
+            bluetooth_address("é00-1B-66-AA-BB-CCé").as_deref(),
+            Some("001B66AABBCC"),
+            "non-hex neighbours, also outside ASCII"
+        );
+        assert_eq!(
+            bluetooth_address("x:00-1B-66-AA-BB-CC:y:11-22-33-44-55-66").as_deref(),
+            Some("001B66AABBCC"),
+            "the first"
+        );
+    }
+
+    #[test]
+    fn a_headsets_own_microphone_and_its_output_are_one_headset() {
+        use Transport::Bluetooth;
+        let output = device("00-1B-66-AA-BB-CC:output", Bluetooth);
+        let input = device("00-1B-66-AA-BB-CC:input", Bluetooth);
+        assert!(one_bluetooth_headset(&input, &output), "by the address");
+        assert!(
+            one_bluetooth_headset(&output, &output),
+            "one device, both ways"
+        );
+        let linux_in = device("bluez_input.00_1B_66_AA_BB_CC.0", Bluetooth);
+        let linux_out = device("bluez_output.00_1B_66_AA_BB_CC.1", Bluetooth);
+        assert!(one_bluetooth_headset(&linux_in, &linux_out));
+        let related_in = DeviceFacts {
+            related: vec!["opaque-out".into()],
+            ..device("opaque-in", Bluetooth)
+        };
+        let related_out = device("opaque-out", Bluetooth);
+        assert!(one_bluetooth_headset(&related_in, &related_out), "related");
+        assert!(
+            one_bluetooth_headset(&related_out, &related_in),
+            "either way"
+        );
+    }
+
+    #[test]
+    fn any_other_pair_is_no_headset_in_call_mode() {
+        use Transport::*;
+        let headset_out = device("00-1B-66-AA-BB-CC:output", Bluetooth);
+        let headset_in = device("00-1B-66-AA-BB-CC:input", Bluetooth);
+        let built_in_mic = device("BuiltInMicrophoneDevice", Other);
+        let speakers = DeviceFacts {
+            related: vec!["BuiltInMicrophoneDevice".into()],
+            ..device("BuiltInSpeakerDevice", BuiltInSpeakers)
+        };
+        assert!(
+            !one_bluetooth_headset(&built_in_mic, &headset_out),
+            "the headset plays, another microphone records"
+        );
+        assert!(
+            !one_bluetooth_headset(&headset_in, &speakers),
+            "the headset records, the speakers play: they are not in a call mode"
+        );
+        let other_in = device("11-22-33-44-55-66:input", Bluetooth);
+        assert!(
+            !one_bluetooth_headset(&other_in, &headset_out),
+            "two headsets"
+        );
+        let usb = device("AppleUSBAudioEngine:Vendor:Headset:1234:1,2", Usb);
+        assert!(!one_bluetooth_headset(&usb, &usb), "a USB headset");
+        let wired = device("BuiltInHeadphoneOutputDevice", Headphones);
+        assert!(!one_bluetooth_headset(&built_in_mic, &wired), "wired");
+        let mut unknown_transport = headset_in.clone();
+        unknown_transport.transport = Other;
+        assert!(!one_bluetooth_headset(&unknown_transport, &headset_out));
+        let no_ids = device("", Bluetooth);
+        assert!(!one_bluetooth_headset(&no_ids, &no_ids), "no ids");
+        let related_to_nothing = DeviceFacts {
+            related: vec![String::new()],
+            ..device("opaque", Bluetooth)
+        };
+        assert!(!one_bluetooth_headset(&related_to_nothing, &no_ids));
+        assert!(!one_bluetooth_headset(&no_ids, &related_to_nothing));
+        let unrelated = device("opaque-2", Bluetooth);
+        assert!(!one_bluetooth_headset(&unrelated, &related_to_nothing));
+        assert!(
+            !one_bluetooth_headset(&speakers, &built_in_mic),
+            "related but not Bluetooth"
+        );
+    }
+
     #[test]
     fn the_meter_keeps_each_boost_problem_until_it_is_cleared() {
         let meter = TapMeter::new(1.5);
@@ -769,6 +1073,69 @@ mod tests {
         }
         meter.set_boost_problem(None);
         assert_eq!(meter.boost_problem(), None);
+    }
+
+    #[test]
+    fn a_volume_changed_from_outside_under_a_relative_tap_becomes_the_apps_own() {
+        let near = |got: f64, want: f64| (got - want).abs() < 1e-9;
+        assert_eq!(rebased_before(0.6, 0.12, 0.12, 0.2, 1.0), 0.6, "as written");
+        assert_eq!(
+            rebased_before(0.6, 0.12, 0.124, 0.2, 1.0),
+            0.6,
+            "within half a percent: rounding"
+        );
+        assert!(near(rebased_before(0.6, 0.12, 0.126, 0.2, 1.0), 0.63));
+        assert!(
+            near(rebased_before(0.6, 0.12, 0.06, 0.2, 1.0), 0.3),
+            "turned down"
+        );
+        assert_eq!(rebased_before(0.6, 0.12, 0.0, 0.2, 1.0), 0.0, "muted");
+        assert_eq!(
+            rebased_before(0.6, 0.12, 0.5, 0.2, 1.0),
+            1.0,
+            "no louder than 100 %"
+        );
+        assert_eq!(
+            rebased_before(1.5, 0.3, 0.4, 0.2, 1.0),
+            1.5,
+            "or than it was, when that was more"
+        );
+        assert_eq!(
+            rebased_before(0.6, 0.0, 0.3, 0.0, 1.0),
+            0.3,
+            "silenced: as is"
+        );
+        assert_eq!(rebased_before(0.6, 0.0, 0.3, f64::NAN, 1.0), 0.3);
+        assert_eq!(rebased_before(0.6, 0.0, 0.3, -1.0, 1.0), 0.3);
+        assert_eq!(rebased_before(0.6, 0.0, -0.3, 0.0, 1.0), 0.0);
+        assert_eq!(
+            rebased_before(39321.0, 19661.0, 13107.0, 0.5, 65536.0),
+            26214.0,
+            "a raw scale"
+        );
+    }
+
+    #[test]
+    fn a_relative_level_scales_the_volume_before() {
+        assert_eq!(relative_level(0.3, 1.0), 0.3, "gain 1 is the identity");
+        assert_eq!(relative_level(0.3, 0.0), 0.0);
+        assert_eq!(relative_level(0.0, 0.5), 0.0, "silent before stays silent");
+        assert!((relative_level(0.3, 0.04) - 0.012).abs() < 1e-7);
+        assert_eq!(
+            relative_level(1.0, 0.04),
+            0.04,
+            "as an absolute gain at 100 %"
+        );
+        assert_eq!(relative_level(1.5, 0.5), 0.75, "above 1 before is kept");
+        for (before, gain) in [(f32::NAN, 1.0), (1.0, f32::NAN), (-1.0, 1.0), (1.0, -1.0)] {
+            assert_eq!(relative_level(before, gain), 0.0, "{before} × {gain}");
+        }
+        let meter = TapMeter::new(0.5);
+        assert!(!meter.relative(), "absolute until asked");
+        meter.set_relative(true);
+        assert!(meter.relative());
+        meter.set_relative(false);
+        assert!(!meter.relative());
     }
 
     #[test]
@@ -1314,6 +1681,143 @@ mod tests {
         assert_eq!(&out[0][..2], &[0.1, -0.2]);
         assert_eq!(&out[0][12..14], &[0.5, -0.6]);
         assert_eq!(&out[0][18..], &[0.0; 6], "fourth frame: no input");
+    }
+
+    #[test]
+    fn a_gliding_mix_moves_its_gains_evenly_to_the_new_ones() {
+        let input = [1.0f32; 8];
+        let silent = ChannelGains::new(0.0, 0.0, 2);
+        let full = ChannelGains::new(1.0, 0.0, 2);
+        let mix = Mixdown::gliding(&input, 2, silent, full, usize::MAX, 2, 4);
+        let mut out = [9.0f32; 8];
+        let peak = mix.render(&input, &mut out, 0, 2);
+        assert_eq!(out, [0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0]);
+        assert_eq!(peak, 1.0, "the new gain at the last frame");
+        let down = Mixdown::gliding(
+            &input,
+            2,
+            full,
+            ChannelGains::new(0.5, 0.0, 2),
+            usize::MAX,
+            2,
+            4,
+        );
+        down.render(&input, &mut out, 0, 2);
+        assert_eq!(out, [0.875, 0.875, 0.75, 0.75, 0.625, 0.625, 0.5, 0.5]);
+        let steady = Mixdown::gliding(&input, 2, full, full, usize::MAX, 2, 4);
+        assert_eq!(
+            steady,
+            Mixdown::new(&input, 2, full, 2, 4),
+            "no glide: as before"
+        );
+    }
+
+    #[test]
+    fn a_fade_takes_3_ms_at_every_rate_and_at_most_the_buffer() {
+        for (rate, frames) in [
+            (44_100.0, 132),
+            (48_000.0, 144),
+            (88_200.0, 265),
+            (96_000.0, 288),
+            (192_000.0, 576),
+        ] {
+            assert_eq!(fade_frames(rate, 4096), frames, "{rate} Hz");
+        }
+        assert_eq!(
+            fade_frames(192_000.0, 512),
+            512,
+            "a short buffer fades over all of it"
+        );
+        for frames in [1, 2, 15, 64, 143] {
+            assert_eq!(
+                fade_frames(48_000.0, frames),
+                frames,
+                "tiny buffer of {frames}"
+            );
+        }
+        assert_eq!(fade_frames(48_000.0, 144), 144, "exactly the fade");
+        assert_eq!(fade_frames(48_000.0, 145), 144);
+        assert_eq!(fade_frames(48_000.0, 0), 1, "never 0");
+        assert_eq!(
+            fade_frames(100.0, 512),
+            1,
+            "a very low rate still fades over a frame"
+        );
+        for rate in [0.0, -48_000.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(fade_frames(rate, 512), 512, "{rate}: the whole buffer");
+        }
+    }
+
+    #[test]
+    fn a_short_span_glides_then_holds_the_new_gains() {
+        let input = [1.0f32; 16];
+        let silent = ChannelGains::new(0.0, 0.0, 2);
+        let full = ChannelGains::new(1.0, 0.0, 2);
+        let left = |mix: Mixdown| {
+            let mut out = [9.0f32; 16];
+            mix.render(&input, &mut out, 0, 2);
+            out.iter().step_by(2).copied().collect::<Vec<f32>>()
+        };
+        let fade_in = Mixdown::gliding(&input, 2, silent, full, 4, 2, 8);
+        assert_eq!(left(fade_in), [0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        let fade_out = Mixdown::gliding(&input, 2, full, silent, 2, 2, 8);
+        assert_eq!(left(fade_out), [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let one = Mixdown::gliding(&input, 2, full, silent, 1, 2, 8);
+        assert_eq!(left(one), [0.0; 8], "a span of one frame is a step");
+        let zero = Mixdown::gliding(&input, 2, full, silent, 0, 2, 8);
+        assert_eq!(left(zero), [0.0; 8], "0 counts as 1");
+        let whole = Mixdown::gliding(&input, 2, silent, full, usize::MAX, 2, 8);
+        let exact = Mixdown::gliding(&input, 2, silent, full, 8, 2, 8);
+        assert_eq!(
+            left(whole),
+            left(exact),
+            "a span past the buffer is the buffer"
+        );
+        let short = Mixdown::gliding(&input[..4], 2, silent, full, 8, 2, 8);
+        assert_eq!(
+            left(short)[..2],
+            [0.5, 1.0],
+            "a span past the frames played"
+        );
+    }
+
+    #[test]
+    fn a_gliding_mix_moves_each_side_and_spans_only_the_frames_played() {
+        let input = [1.0f32; 8];
+        let centre = ChannelGains::new(1.0, 0.0, 2);
+        let right = ChannelGains::new(1.0, 1.0, 2);
+        let mix = Mixdown::gliding(&input, 2, centre, right, usize::MAX, 2, 2);
+        let mut out = [9.0f32; 8];
+        mix.render(&input, &mut out, 0, 2);
+        assert_eq!(out, [0.5, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        let mut planar = ([9.0f32; 2], [9.0f32; 2]);
+        let half = ChannelGains::new(0.5, 0.0, 2);
+        let split = Mixdown::gliding(&input, 2, centre, half, usize::MAX, 2, 2);
+        split.render(&input, &mut planar.0, 0, 1);
+        split.render(&input, &mut planar.1, 1, 1);
+        assert_eq!(planar, ([0.75, 0.5], [0.75, 0.5]), "the same glide on both");
+        let mono = Mixdown::gliding(&input, 2, centre, half, usize::MAX, 1, 2);
+        let mut one = [9.0f32; 2];
+        mono.render(&input, &mut one, 0, 1);
+        assert_eq!(one, [0.75, 0.5]);
+        let none = Mixdown::gliding(&[], 2, centre, half, usize::MAX, 2, 2);
+        let mut empty = [9.0f32; 4];
+        assert_eq!(none.render(&[], &mut empty, 0, 2), 0.0);
+        assert_eq!(empty, [0.0; 4]);
+    }
+
+    #[test]
+    fn a_gliding_boost_is_limited_over_the_glide() {
+        let input = [0.8f32; 4];
+        let unity = ChannelGains::new(1.0, 0.0, 2);
+        let boost = ChannelGains::new(2.0, 0.0, 2);
+        let mix = Mixdown::gliding(&input, 2, unity, boost, usize::MAX, 2, 2);
+        let mut out = [9.0f32; 4];
+        assert!((mix.render(&input, &mut out, 0, 2) - 1.0).abs() < 1e-6);
+        assert!(
+            (out[0] - 0.75).abs() < 1e-6 && (out[2] - 1.0).abs() < 1e-6,
+            "{out:?}"
+        );
     }
 
     #[test]

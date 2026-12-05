@@ -127,6 +127,10 @@ impl Capture for CpalCapture {
     fn stop(&mut self) {
         self.stream = None;
     }
+
+    fn device_id(&self) -> Option<String> {
+        self.device.id().ok().map(|id| id.id().to_owned())
+    }
 }
 
 #[cfg(test)]

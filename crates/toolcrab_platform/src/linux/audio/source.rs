@@ -114,6 +114,14 @@ impl PulseAudioSource {
         self.reader.default_sink().ok()??.mute
     }
 
+    /// `crate::headset_call_mode`; `false` when the server does not answer.
+    pub fn headset_call_mode(&self) -> bool {
+        self.reader
+            .server
+            .info()
+            .is_ok_and(|info| snapshot::headset_call_mode(&info))
+    }
+
     /// The mute of the default input device; `None` when there is none (a monitor is none).
     pub fn input_mute(&self) -> Option<bool> {
         let lists = self.reader.lists().ok()?;
@@ -166,7 +174,16 @@ impl AudioSource for PulseAudioSource {
         gain: f32,
         output: &str,
     ) -> Result<Box<dyn VolumeTap>, TapError> {
-        tap::start_volume(&self.taps, pids, gain, output)
+        tap::start_volume(&self.taps, pids, gain, false, output)
+    }
+
+    fn start_relative_tap(
+        &self,
+        pids: &[crate::Pid],
+        gain: f32,
+        output: &str,
+    ) -> Result<Box<dyn VolumeTap>, TapError> {
+        tap::start_volume(&self.taps, pids, gain, true, output)
     }
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -538,6 +555,10 @@ mod tests {
         hang: AtomicBool,
         /// Runs once after the next `streams` answer.
         after_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// While set, a stream volume call announces itself, and the streams show the volume
+        /// written the time before (a server that applies writes late).
+        lags: AtomicBool,
+        written: Mutex<HashMap<u32, Vec<u32>>>,
     }
 
     impl FakeServer {
@@ -573,6 +594,21 @@ mod tests {
             lock(&self.events)
                 .as_ref()
                 .is_some_and(|events| events.send(facility).is_ok())
+        }
+
+        /// Shows the volumes written before `volumes` on stream `index` (see `lags`).
+        fn lag(&self, index: u32, volumes: &[u32]) {
+            let shown = lock(&self.written).insert(index, volumes.to_vec());
+            if let Some(shown) = shown
+                && let Some(Ok(Answer::Streams(streams))) = lock(&self.answers).get_mut("streams")
+            {
+                for stream in streams.iter_mut().filter(|s| s.index == Some(index)) {
+                    for (channel, volume) in stream.channels.iter_mut().zip(shown.iter().cycle()) {
+                        channel.volume = *volume;
+                    }
+                }
+            }
+            self.send(Facility::SinkInput);
         }
 
         /// Ends the current subscription as if the server went away.
@@ -632,10 +668,15 @@ mod tests {
                 thread::sleep(Duration::from_millis(2));
             }
             lock(&self.calls).push(key.clone());
-            match lock(&self.answers).get(&key) {
-                Some(Err(message)) => bail!("{message}"),
-                _ => Ok(()),
+            if let Some(Err(message)) = lock(&self.answers).get(&key) {
+                bail!("{message}");
             }
+            if let Call::StreamVolume { index, volumes } = call
+                && self.lags.load(Ordering::SeqCst)
+            {
+                self.lag(*index, volumes);
+            }
+            Ok(())
         }
 
         fn record(&self, what: Recorded) -> Result<Recording> {
@@ -1073,6 +1114,223 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_tap_scales_each_stream_from_its_own_volume_and_can_turn_absolute() {
+        let fake = tap_fake();
+        let source = source(&fake);
+        let tap = source
+            .start_relative_tap(&[crate::Pid(42)], 0.125, SPEAKERS)
+            .unwrap();
+        assert_eq!(
+            fake.setters(),
+            [
+                "set-sink-input-volume 80 32768 30000",
+                "set-sink-input-volume 81 25000"
+            ],
+            "half of each stream's own volume, never 100 % first"
+        );
+        let meter = tap.meter();
+        assert!(meter.relative());
+        meter.set_relative(false);
+        wait_for_setter(&fake, "set-sink-input-volume 80 32768 32768");
+        wait_for_setter(&fake, "set-sink-input-volume 81 32768");
+        meter.set_relative(true);
+        meter.set_gain(1.0);
+        wait_for_setter(&fake, "set-sink-input-volume 81 50000");
+        wait_for_setter(&fake, "set-sink-input-volume 80 65536 60000");
+        drop(tap);
+        assert_eq!(
+            fake.setters()[fake.setters().len() - 2..],
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 50000"
+            ]
+        );
+    }
+
+    /// The volumes before of stream `index` in `file`.
+    fn listed_before(file: &MemoryFile, index: u32) -> Option<Vec<u32>> {
+        let left = crate::linux::audio::restore::decode(&file.read()?)?;
+        Some(left.streams.get(&index)?.volumes.clone())
+    }
+
+    /// A tap on pid 42 at `gain`, relative or not, whose stream 81 the user then sets to
+    /// `volume` in the mixer (80 keeps what the tap set); the setters from then on, through
+    /// the tap's end, and what 81 was listed with meanwhile.
+    fn changed_in_the_mixer(gain: f32, relative: bool, volume: u32) -> (Vec<String>, Vec<u32>) {
+        let fake = tap_fake();
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let tap = if relative {
+            source.start_relative_tap(&[crate::Pid(42)], gain, SPEAKERS)
+        } else {
+            source.start_tap(&[crate::Pid(42)], gain, SPEAKERS)
+        }
+        .unwrap();
+        let set = fake.setters();
+        let volumes = |setter: &str| -> Vec<u32> {
+            setter
+                .split(' ')
+                .skip(2)
+                .map(|volume| volume.parse().unwrap())
+                .collect()
+        };
+        let mut streams = tap_streams_on(53);
+        streams[0] = on(80, 53, 42, FL_FR, &volumes(&set[0]));
+        streams[1].channels[0].volume = volume;
+        fake.answer("streams", Answer::Streams(streams));
+        let reads = || {
+            fake.calls()
+                .iter()
+                .filter(|call| *call == "streams")
+                .count()
+        };
+        let before = reads();
+        assert!(fake.send(Facility::SinkInput));
+        wait_for(|| reads() > before);
+        thread::sleep(Duration::from_millis(50));
+        let listed = listed_before(&file, 81).unwrap();
+        drop(tap);
+        (fake.setters()[set.len()..].to_vec(), listed)
+    }
+
+    #[test]
+    fn a_volume_set_in_the_mixer_under_a_relative_tap_is_kept_and_given_back() {
+        let (setters, listed) = changed_in_the_mixer(0.125, true, 20000);
+        assert_eq!(listed, [40000], "20000 at half: 40000 its own, in the file");
+        assert_eq!(
+            setters,
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 40000"
+            ],
+            "nothing set meanwhile (still lowered from it), then given back"
+        );
+        let (setters, listed) = changed_in_the_mixer(0.125, true, 25100);
+        assert_eq!(listed, [50000], "a rounding difference is no change");
+        assert_eq!(setters[1], "set-sink-input-volume 81 50000");
+        let (setters, listed) = changed_in_the_mixer(0.125, true, 60000);
+        assert_eq!(listed, [65536], "no louder than 100 % (it had less)");
+        assert_eq!(
+            [setters[0].as_str(), setters[2].as_str()],
+            [
+                "set-sink-input-volume 81 32768",
+                "set-sink-input-volume 81 65536"
+            ],
+            "lowered from that"
+        );
+        let (setters, listed) = changed_in_the_mixer(0.0, true, 30000);
+        assert_eq!(listed, [30000], "silenced: taken as is");
+        assert_eq!(
+            setters,
+            [
+                "set-sink-input-volume 81 0",
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 30000"
+            ],
+            "silenced again, then given the new volume back"
+        );
+    }
+
+    #[test]
+    fn a_volume_set_in_the_mixer_under_an_absolute_tap_is_not_its_own() {
+        let (setters, listed) = changed_in_the_mixer(0.125, false, 20000);
+        assert_eq!(listed, [50000]);
+        assert_eq!(setters[1], "set-sink-input-volume 81 50000");
+    }
+
+    #[test]
+    fn a_ramp_on_a_server_that_shows_its_writes_late_is_not_taken_for_the_mixer() {
+        let fake = tap_fake();
+        fake.lags.store(true, Ordering::SeqCst);
+        let source = source(&fake);
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let taps = [crate::Pid(42), crate::Pid(7)]
+            .map(|pid| source.start_relative_tap(&[pid], 1.0, SPEAKERS).unwrap());
+        for step in 1..=12 {
+            for tap in &taps {
+                tap.meter().set_gain(1.0 - step as f32 * 0.07);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        thread::sleep(Duration::from_millis(400));
+        let given = fake.setters().len();
+        drop(taps);
+        let mut back = fake.setters()[given..].to_vec();
+        back.sort();
+        assert_eq!(
+            back,
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 50000",
+                "set-sink-input-volume 90 65536 65536"
+            ],
+            "each stream gets exactly what it had"
+        );
+    }
+
+    /// `stream` of the app named Player.
+    fn player(mut stream: Stream) -> Stream {
+        stream
+            .properties
+            .insert("application.name".into(), "Player".into());
+        stream
+    }
+
+    #[test]
+    fn a_stream_that_ends_lowered_gives_its_volume_back_to_the_apps_next_stream() {
+        let fake = FakeServer::standard();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![
+                player(on(80, 53, 42, FL_FR, &[65536, 60000])),
+                player(on(81, 53, 42, &[0], &[50000])),
+            ]),
+        );
+        let source = source(&fake);
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let tap = source
+            .start_relative_tap(&[crate::Pid(42)], 0.125, SPEAKERS)
+            .unwrap();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![player(on(80, 53, 42, FL_FR, &[32768, 30000]))]),
+        );
+        assert!(fake.send(Facility::SinkInput));
+        wait_for(|| !lock(&fake.feeds).contains_key(&81));
+        drop(tap);
+        let given = fake.setters().len();
+        // The app's next stream, of another process, starts where the server kept 81.
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![
+                player(on(80, 53, 42, FL_FR, &[65536, 60000])),
+                player(on(95, 53, 7, &[0], &[25000])),
+            ]),
+        );
+        assert!(fake.send(Facility::SinkInput));
+        wait_for_setter(&fake, "set-sink-input-volume 95 50000");
+        assert_eq!(fake.setters()[given..], ["set-sink-input-volume 95 50000"]);
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![player(on(96, 53, 7, &[0], &[25000]))]),
+        );
+        assert!(fake.send(Facility::SinkInput));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            fake.setters().len(),
+            given + 1,
+            "given back once, then forgotten"
+        );
+    }
+
+    #[test]
     fn a_new_stream_of_a_tapped_process_gets_the_volume_and_an_ended_one_is_let_go() {
         let fake = tap_fake();
         let source = source(&fake);
@@ -1268,6 +1526,45 @@ mod tests {
     }
 
     #[test]
+    fn a_remembered_app_from_an_earlier_server_run_gets_its_volume_back_at_the_next_start() {
+        let fake = FakeServer::standard();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![
+                player(on(95, 53, 7, &[0], &[25000])),
+                player(on(96, 53, 8, &[0], &[30000])),
+            ]),
+        );
+        let file = MemoryFile::default();
+        *lock(&file.text) = Some(
+            r#"{"server":"pw|9:9","streams":[],"remembered":[
+                {"app":"Player","before":[50000],"lowered":[25000]}]}"#
+                .into(),
+        );
+        source_with(&fake, file.clone()).hub().recover();
+        assert_eq!(fake.setters(), ["set-sink-input-volume 95 50000"]);
+        assert_eq!(file.read(), None, "given back: nothing left");
+    }
+
+    #[test]
+    fn a_stream_a_crash_left_lowered_that_ended_gives_its_volume_to_the_apps_next_stream() {
+        let fake = FakeServer::standard();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![player(on(95, 53, 7, &[0], &[25000]))]),
+        );
+        let file = MemoryFile::default();
+        *lock(&file.text) = Some(
+            r#"{"server":"pw|1:2","streams":[
+                {"index":81,"pid":42,"volumes":[50000],"keys":["Player"],"lowered":[25000]}]}"#
+                .into(),
+        );
+        source_with(&fake, file.clone()).hub().recover();
+        assert_eq!(fake.setters(), ["set-sink-input-volume 95 50000"]);
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
     fn what_a_crashed_run_changed_on_another_server_run_is_dropped() {
         let fake = tap_fake();
         let file = crashed("pw|9:9");
@@ -1432,6 +1729,19 @@ mod tests {
         fake.fail("set-sink-input-volume 80 65536 60000", "No such entity");
         fake.answer("streams", Answer::Streams(Vec::new()));
         drop(tap);
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn a_hub_that_finds_the_file_taken_gives_nothing_back() {
+        let fake = tap_fake();
+        let file = crashed("pw|1:2");
+        let hub = crate::linux::audio::tap::Hub::new(fake.clone(), Box::new(file.clone()));
+        hub.recover_unless(|| true);
+        assert!(fake.setters().is_empty());
+        assert!(file.read().is_some(), "kept for the hub that has it");
+        hub.recover_unless(|| false);
+        assert_eq!(fake.setters(), ["set-sink-input-volume 80 1000 2000"]);
         assert_eq!(file.read(), None);
     }
 

@@ -9,6 +9,7 @@
 mod apps;
 mod balance;
 mod debounce;
+mod duck;
 mod meters;
 mod players;
 pub mod spectrum;
@@ -24,6 +25,7 @@ pub use balance::{
     BALANCE_SNAP, MAX_BALANCE, balance_from_platform, balance_to_platform, snap_balance,
 };
 pub use debounce::Debounce;
+pub use duck::{Duck, FALL, RISE, Ramp, duckable, ducked_gain};
 pub use meters::{
     ANSWER_POLL, DeviceLevel, FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction,
     awaiting_answer, display_level, keep_wanted, lease_active, level_reason, next_retry,
@@ -35,10 +37,11 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
-    Action, Change, Denial, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget,
-    active_routes, bundle_denial, can_heal, denial, device_percent, max_volume, mute_at_zero, plan,
-    resolve, resolve_device, wanted_taps,
+    Action, Change, Denial, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting,
+    TapTarget, Wanted, active_routes, bundle_denial, can_heal, denial, device_percent,
+    gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device, wanted_taps,
 };
+use volume::{linger, linger_end, plays_elsewhere, track_quiet};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -71,6 +74,9 @@ pub const PLAYERS_REFRESH: Duration = Duration::from_secs(2);
 
 /// How long after the last change (a dragged slider) the volumes file is written.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// How often the gains are written while the ducking ramp moves.
+const DUCK_STEP: Duration = Duration::from_millis(20);
 
 /// How a change is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +254,8 @@ enum Message {
     SetInput(String),
     /// Write the volumes file once changes have paused.
     SaveSoon,
+    /// Lower other apps to this fraction of their own volume (`None`: bring them back).
+    Duck(Option<f32>),
     Stop,
 }
 
@@ -279,6 +287,9 @@ pub struct Shared {
     rows: Mutex<Vec<AppRow>>,
     settings: Mutex<BTreeMap<String, Setting>>,
     meters: Mutex<BTreeMap<String, Arc<TapMeter>>>,
+    /// The apps whose volume tap sends them to their chosen device: such a tap sets their
+    /// volume also at the default setting, so it is never relative.
+    routed_taps: Mutex<BTreeSet<String>>,
     /// Meters of the passive taps (level only, sound untouched), by bundle id.
     passive: Mutex<BTreeMap<String, Arc<TapMeter>>>,
     /// Until when the UI wants passive meters (see `keep_metering`).
@@ -340,6 +351,12 @@ pub struct Shared {
     players_control: Mutex<Option<mpsc::Sender<PlayerMessage>>>,
     /// When the mixer last had the players read (see `refresh_players`).
     players_asked: Mutex<Option<Instant>>,
+    /// The ducking's factor over time (`None`: never ducked, as idle). The controller moves
+    /// it; every gain write reads it.
+    ramp: Mutex<Option<Ramp>>,
+    /// When each tap made only for the ducking after its ramp began started (see
+    /// `Ramp::factor_joined`), by app; dropped with the tap.
+    duck_joined: Mutex<BTreeMap<String, Instant>>,
 }
 
 enum PlayerMessage {
@@ -1188,10 +1205,13 @@ impl Shared {
         Ok(reset)
     }
 
-    /// Sets the gain and balance of `app`'s tap, if it has one, from its current setting; true when it has
-    /// one. Every gain write goes through here with the settings lock held (lock order:
-    /// settings, then meters, then previous), so the last write always matches the last setting
-    /// and a tap created meanwhile never keeps an older gain.
+    /// Sets the gain and balance of `app`'s tap, if it has one, from its current setting
+    /// lowered by the ducking now; true when it has one. At the default setting an unrouted
+    /// tap is there only to lower the app, so it is relative (`TapMeter::relative`): the app
+    /// keeps its own volume in the system mixer, lowered. Every gain write goes through here
+    /// with the settings lock held (lock order: settings, then meters, then previous; the ramp
+    /// last), so the last write always matches the last setting and a tap created meanwhile
+    /// never keeps an older gain.
     fn sync_gain(&self, settings: &BTreeMap<String, Setting>, app: &str) -> bool {
         let meter = lock(&self.meters).get(app).cloned();
         if let Some(meter) = &meter {
@@ -1200,10 +1220,68 @@ impl Shared {
                 .copied()
                 .unwrap_or_default()
                 .capped(self.max_volume());
-            meter.set_gain(setting.gain());
+            let factor = if duckable(app) {
+                self.duck_factor(app, Instant::now())
+            } else {
+                1.0
+            };
+            let routed = lock(&self.routed_taps).contains(app);
+            meter.set_relative(setting.is_default() && !routed);
+            meter.set_gain(ducked_gain(&setting, factor));
             meter.set_balance(setting.balance_factor());
         }
         meter.is_some()
+    }
+
+    /// The factor `app`'s volume is multiplied with at `now` (1: not lowered).
+    fn duck_factor(&self, app: &str, now: Instant) -> f32 {
+        let joined = lock(&self.duck_joined).get(app).copied();
+        lock(&self.ramp).map_or(1.0, |ramp| ramp.factor_joined(now, joined))
+    }
+
+    /// True while the ramp waits for its taps (see `Ramp::waiting`).
+    fn duck_waiting(&self) -> bool {
+        lock(&self.ramp).is_some_and(|ramp| ramp.waiting)
+    }
+
+    /// True once no ducked gain changes any more (see `Ramp::quiet`).
+    fn duck_quiet(&self, now: Instant) -> bool {
+        let joined: Vec<Instant> = lock(&self.duck_joined).values().copied().collect();
+        lock(&self.ramp).is_none_or(|ramp| ramp.quiet(now, joined))
+    }
+
+    /// The ducking as the planner sees it at `now`, with the apps that play now.
+    fn duck_at(&self, now: Instant) -> Duck {
+        let playing = lock(&self.rows)
+            .iter()
+            .filter(|row| row.playing)
+            .filter_map(AppRow::key)
+            .collect();
+        lock(&self.ramp).map_or(Duck::NONE, |ramp| ramp.duck(now, playing))
+    }
+
+    /// True while other apps are lowered or coming back.
+    pub fn ducked(&self) -> bool {
+        lock(&self.ramp).is_some_and(|ramp| ramp.duck(Instant::now(), BTreeSet::new()).active)
+    }
+
+    /// Lowers every other app to `level` of its own volume (`None`: brings them back); does
+    /// nothing while the service is stopped. The saved volumes never change.
+    pub fn duck(&self, level: Option<f32>) {
+        if let Some(control) = lock(&self.control).clone() {
+            let _ = control.send(Message::Duck(level));
+        }
+    }
+
+    /// Ramps of these lengths from now on (see `Ramp::with_lengths`).
+    #[cfg(test)]
+    pub(crate) fn set_duck_lengths(&self, fall: Duration, rise: Duration) {
+        *lock(&self.ramp) = Some(Ramp::with_lengths(Instant::now(), fall, rise));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn duck_ramp(&self) -> Option<Ramp> {
+        *lock(&self.ramp)
     }
 
     fn persist(&self, apply: Apply) {
@@ -1324,6 +1402,10 @@ impl AudioService {
             route_attempts: BTreeMap::new(),
             levels: BTreeMap::new(),
             mic_refused_missing: false,
+            duck_moving: false,
+            duck_began: None,
+            quiet_since: BTreeMap::new(),
+            lingering: BTreeSet::new(),
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -1410,6 +1492,11 @@ impl Drop for AudioService {
         *lock(&self.shared.default_input) = None;
         lock(&self.shared.errors).clear();
         lock(&self.shared.previous).clear();
+        lock(&self.shared.duck_joined).clear();
+        // Its taps are gone, so nothing is lowered; a later start gets the held level again.
+        if let Some(ramp) = lock(&self.shared.ramp).as_mut() {
+            *ramp = Ramp::with_lengths(Instant::now(), ramp.fall, ramp.rise);
+        }
         self.shared.notify();
     }
 }
@@ -1451,6 +1538,15 @@ struct Controller {
     /// The microphone level was refused access while the permission read missing; it starts
     /// again once the permission reads allowed.
     mic_refused_missing: bool,
+    /// The ducking ramp has moved and its end is not written yet: gains are written each
+    /// `DUCK_STEP`.
+    duck_moving: bool,
+    /// When the last duck message came (for the timing in the debug log).
+    duck_began: Option<Instant>,
+    /// When each controllable app was first seen not playing (see `track_quiet`).
+    quiet_since: BTreeMap<String, Instant>,
+    /// The apps whose tap is no longer needed but stays for now (see `linger`).
+    lingering: BTreeSet<String>,
 }
 
 impl Controller {
@@ -1473,14 +1569,27 @@ impl Controller {
                 || self.mic_refused_missing
                 || (!self.refused.is_empty() && self.shared.retrying_refused(now)))
             .then_some(ANSWER_POLL);
-            let wait = [saving.wait(now), lease, panel, retry, answer]
+            let lingered = self
+                .linger_end()
+                .map(|end| end.saturating_duration_since(now));
+            let others = [saving.wait(now), lease, panel, retry, answer, lingered]
                 .into_iter()
                 .flatten()
                 .min();
+            let duck = self.duck_moving.then_some(DUCK_STEP);
+            let wait = others.into_iter().chain(duck).min();
             let message = match wait {
                 Some(wait) => match messages.recv_timeout(wait) {
                     Ok(message) => message,
                     Err(RecvTimeoutError::Timeout) => {
+                        if self.duck_moving {
+                            self.step_duck();
+                        }
+                        if duck.is_some()
+                            && others.is_none_or(|others| Instant::now() < now + others)
+                        {
+                            continue;
+                        }
                         if saving.take_due(Instant::now()) {
                             self.shared.save();
                         }
@@ -1488,7 +1597,9 @@ impl Controller {
                         if self.shared.retrying_refused(now) {
                             self.try_refused();
                         }
-                        if self.failed.values().any(|failed| failed.retry_at <= now) {
+                        if self.failed.values().any(|failed| failed.retry_at <= now)
+                            || self.linger_end().is_some_and(|end| end <= now)
+                        {
                             // Also re-plans the meters.
                             self.reconcile();
                             self.shared.notify();
@@ -1688,6 +1799,39 @@ impl Controller {
                     }
                 }
                 Message::SaveSoon => saving.poke(Instant::now()),
+                Message::Duck(level) => {
+                    let now = Instant::now();
+                    self.duck_began = Some(now);
+                    log::debug!("duck: level {level:?}");
+                    {
+                        let mut ramp = lock(&self.shared.ramp);
+                        let ramp = ramp.get_or_insert_with(|| Ramp::idle(now));
+                        let before = *ramp;
+                        ramp.toward(level.unwrap_or(1.0), now);
+                        // A repeat of the target keeps its ramp running.
+                        ramp.waiting = *ramp != before;
+                    }
+                    self.duck_moving = true;
+                    // Apps that play get their taps first; no gain is written while they are
+                    // made, so the ramp's clock starts only once they run.
+                    self.reconcile();
+                    let start = Instant::now();
+                    let ramp = lock(&self.shared.ramp).as_mut().and_then(|ramp| {
+                        let waited = ramp.waiting;
+                        ramp.go(start);
+                        waited.then_some(*ramp)
+                    });
+                    if let Some(ramp) = ramp {
+                        log::debug!(
+                            "duck: ramp {:.2} -> {:.2} over {} ms starts {} ms after the duck",
+                            ramp.from,
+                            ramp.to,
+                            ramp.length.as_millis(),
+                            start.duration_since(now).as_millis()
+                        );
+                    }
+                    self.shared.notify();
+                }
                 Message::Stop => break,
             }
         }
@@ -1739,6 +1883,36 @@ impl Controller {
         Ok(())
     }
 
+    /// Writes every tap's gain at the ramp's factor now; once the ramp has ended, stops the
+    /// steps, and back at 1 the taps that only lowered an app go (or linger, see `linger`).
+    fn step_duck(&mut self) {
+        // Read before the writes, so an ended ramp's last write is at its end value.
+        let now = Instant::now();
+        let quiet = self.shared.duck_quiet(now);
+        {
+            let settings = lock(&self.shared.settings);
+            for app in self.taps.keys() {
+                self.shared.sync_gain(&settings, app);
+            }
+        }
+        if quiet {
+            self.duck_moving = false;
+            if let Some(ramp) = *lock(&self.shared.ramp) {
+                log::debug!("duck: settled at {:.2}", ramp.factor(now));
+            }
+            if !self.shared.ducked() {
+                let before = self.taps.len();
+                self.reconcile();
+                log::debug!(
+                    "duck: {} taps removed, {} linger",
+                    before.saturating_sub(self.taps.len()),
+                    self.lingering.len()
+                );
+            }
+            self.shared.notify();
+        }
+    }
+
     fn reconcile(&mut self) {
         let apps: BTreeMap<String, Vec<Pid>> = lock(&self.shared.rows)
             .iter()
@@ -1746,44 +1920,34 @@ impl Controller {
             .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
         let settings = self.shared.effective_settings();
-        // Apps that keep or get a volume tap lose their meter before it starts, so no app has
-        // two taps.
-        let volume_apps: BTreeSet<String> = self
-            .taps
-            .keys()
-            .cloned()
-            .chain(
-                settings
-                    .iter()
-                    // An app whose volume tap failed gets no tap now, so it keeps its meter.
-                    .filter(|(app, setting)| {
-                        !setting.is_default()
-                            && apps.contains_key(*app)
-                            && !self.failed.contains_key(*app)
-                            && !self.refused.contains_key(*app)
-                    })
-                    .map(|(app, _)| app.clone()),
-            )
-            .collect();
-        self.reconcile_meters(&volume_apps);
-        let current: BTreeMap<String, TapTarget> = self
-            .taps
+        let now = Instant::now();
+        let mut duck = self.shared.duck_at(now);
+        let current = self.current_taps();
+        let output = self.output.as_deref();
+        duck.elsewhere = apps
             .iter()
-            .map(|(app, tap)| (app.clone(), tap.target.clone()))
+            .filter(|(app, _)| duck.active || current.contains_key(*app))
+            .filter(|(_, pids)| plays_elsewhere(&self.source.own_outputs(pids), output))
+            .map(|(app, _)| app.clone())
             .collect();
+        let playing: BTreeSet<String> = lock(&self.shared.rows)
+            .iter()
+            .filter(|row| row.playing)
+            .filter_map(AppRow::key)
+            .collect();
+        track_quiet(&mut self.quiet_since, &apps, &playing, now);
+        let routes = self.routes();
         // Failed taps that must still wait: refused ones until the user changes something,
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
         blocked.extend(self.refused.clone());
-        let routes = self.routes();
-        for action in plan(
-            &apps,
-            &settings,
-            &routes,
-            &current,
-            &blocked,
-            self.output.as_deref(),
-        ) {
+        let mut actions = plan(&apps, &settings, &routes, &current, &blocked, output, &duck);
+        if self.source.tap_handover_gap() {
+            let (elsewhere, quiet) = (&duck.elsewhere, &self.quiet_since);
+            actions = linger(actions, &apps, &current, output, elsewhere, quiet, now);
+        }
+        self.lingering.clear();
+        for action in actions {
             match action {
                 // The planned gain comes from a settings copy that a caller may have changed
                 // since; the current setting is applied instead.
@@ -1791,23 +1955,40 @@ impl Controller {
                     let settings = lock(&self.shared.settings);
                     self.shared.sync_gain(&settings, &app);
                 }
+                Action::Linger { app } => {
+                    let settings = lock(&self.shared.settings);
+                    self.shared.sync_gain(&settings, &app);
+                    drop(settings);
+                    self.lingering.insert(app);
+                }
                 Action::Destroy { app } => {
                     self.taps.remove(&app);
                     lock(&self.shared.meters).remove(&app);
                 }
                 // The new tap starts before the old one goes, so the app is never silent
                 // between them (and a failed new one leaves it on its normal output).
-                Action::Rebuild { app, target, gain } => {
-                    if !self.create(app.clone(), target, gain) {
+                Action::Rebuild {
+                    app,
+                    target,
+                    gain,
+                    duck_only,
+                } => {
+                    if !self.create(app.clone(), target, gain, duck_only) {
                         self.taps.remove(&app);
                         lock(&self.shared.meters).remove(&app);
                     }
                 }
-                Action::Create { app, target, gain } => {
-                    self.create(app, target, gain);
+                Action::Create {
+                    app,
+                    target,
+                    gain,
+                    duck_only,
+                } => {
+                    self.create(app, target, gain, duck_only);
                 }
             }
         }
+        lock(&self.shared.duck_joined).retain(|app, _| self.taps.contains_key(app));
         // A failed tap may have put its earlier setting back or given up its route.
         let fresh_routes = self.routes();
         if fresh_routes != routes {
@@ -1819,15 +2000,35 @@ impl Controller {
             &apps,
             &self.shared.effective_settings(),
             &fresh_routes,
+            &self.current_taps(),
             self.output.as_deref(),
+            &duck,
         );
         keep_wanted(&mut self.failed, |app| {
-            wanted.get(app).map(|(target, _)| target)
+            wanted.get(app).map(|wanted| &wanted.target)
         });
-        // An app whose volume tap just went (reset to 100 %) gets its meter back now.
+        // An app whose volume tap just started loses its meter only now, so starting and
+        // stopping a meter never comes near the volume tap's start; one whose volume tap just
+        // went gets its meter back while it plays.
         let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
         self.reconcile_meters(&volume_apps);
         self.reconcile_levels();
+    }
+
+    /// When the first lingering tap is due to go (see `linger_end`).
+    fn linger_end(&self) -> Option<Instant> {
+        self.lingering
+            .iter()
+            .filter_map(|app| linger_end(self.quiet_since.get(app).copied()))
+            .min()
+    }
+
+    /// The target of each volume tap now.
+    fn current_taps(&self) -> BTreeMap<String, TapTarget> {
+        self.taps
+            .iter()
+            .map(|(app, tap)| (app.clone(), tap.target.clone()))
+            .collect()
     }
 
     /// The devices apps are routed to now (see `active_routes`).
@@ -1969,17 +2170,14 @@ impl Controller {
         keep_wanted(&mut self.meter_failed, |app| wanted.get(app));
     }
 
-    /// Tries one refused target at unity gain: a tap that starts shows audio capture is allowed
-    /// now, so the refusals are dropped (their notice clears) and the wanted taps start.
+    /// Tries a meter on one refused target: one that starts shows audio capture is allowed
+    /// now, so the refusals are dropped (their notice clears) and the wanted taps start. A
+    /// meter leaves the app's sound alone, where a volume tap would hand it over twice.
     fn try_refused(&mut self) {
         let Some(target) = self.refused.values().next().cloned() else {
             return;
         };
-        if self
-            .source
-            .start_tap(&target.pids, 1.0, &target.output)
-            .is_err()
-        {
+        if self.source.start_meter(&target.pids).is_err() {
             return;
         }
         for app in std::mem::take(&mut self.refused).into_keys() {
@@ -1991,13 +2189,49 @@ impl Controller {
         self.reconcile();
     }
 
-    /// Starts the tap of `app`; true when it runs.
-    fn create(&mut self, app: String, target: TapTarget, gain: f32) -> bool {
+    /// Starts the tap of `app`; true when it runs. A `duck_only` tap is relative from the start
+    /// (see `Shared::sync_gain`); one that fails is retried with a backoff but shows no error:
+    /// the user changed nothing.
+    fn create(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) -> bool {
         let routed = target.routed;
-        match self.source.start_tap(&target.pids, gain, &target.output) {
+        // A duck tap made after the ramp began starts at the app's own volume and fades down
+        // (`Ramp::factor_joined`); one made again (a new device, new pids) keeps its fade.
+        let joins = duck_only
+            && !self.taps.contains_key(&app)
+            && !self.shared.duck_waiting()
+            && !lock(&self.shared.duck_joined).contains_key(&app);
+        let gain = if joins {
+            Setting::default().gain()
+        } else {
+            gain
+        };
+        let started = if duck_only {
+            self.source
+                .start_relative_tap(&target.pids, gain, &target.output)
+        } else {
+            self.source.start_tap(&target.pids, gain, &target.output)
+        };
+        match started {
             Ok(tap) => {
+                if duck_only && let Some(began) = self.duck_began {
+                    log::debug!(
+                        "duck: a tap is ready {} ms after the duck",
+                        began.elapsed().as_millis()
+                    );
+                }
+                if joins {
+                    lock(&self.shared.duck_joined).insert(app.clone(), Instant::now());
+                    self.duck_moving = true;
+                }
                 {
                     let settings = lock(&self.shared.settings);
+                    let mut routed_taps = lock(&self.shared.routed_taps);
+                    if routed {
+                        routed_taps.insert(app.clone());
+                    } else {
+                        routed_taps.remove(&app);
+                    }
+                    drop(routed_taps);
                     lock(&self.shared.meters).insert(app.clone(), tap.meter());
                     self.shared.sync_gain(&settings, &app);
                     lock(&self.shared.previous).remove(&app);
@@ -2008,6 +2242,15 @@ impl Controller {
                 self.route_attempts.remove(&app);
                 self.taps.insert(app, ActiveTap { _tap: tap, target });
                 true
+            }
+            Err(error) if duck_only => {
+                let failed = record_failure(self.failed.get(&app), target, Instant::now());
+                log::warn!(
+                    "cannot lower {app} ({error}); trying again in {:?}",
+                    retry_delay(failed.attempts)
+                );
+                self.failed.insert(app, failed);
+                false
             }
             Err(error) if routed => {
                 // One retry on the chosen device, then the app falls back to the default.

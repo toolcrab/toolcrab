@@ -268,6 +268,10 @@ settings:
         label: "Remind that the recording is paused"
       pause_sound:
         label: "Sound when speaking while paused"
+      duck_others:
+        label: "Lower other apps while dictating"
+      duck_percent:
+        label: "Level of other apps"
     timer:
       sound:
         label: "Sound at the end"
@@ -636,6 +640,9 @@ settings:
     pause_reminder_off: "Off"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
+    duck_others_description: "Other apps play quieter while you dictate and come back when you stop. Calls and music production apps are not changed."
+    duck_others_headset_description: "Other apps play quieter while you dictate and come back when you stop. Calls and music production apps are not changed. Nothing is lowered while Bluetooth headphones play and record with their own microphone: the system already makes them quieter then."
+    duck_silent: "Silent"
   timer:
     sound_description:
       macos: "Plays the system sound “Glass” once, at the system volume."
@@ -1102,6 +1109,7 @@ audio:
     empty: No apps are using audio
     sort_on: "Playing apps first: on"
     sort_off: "Playing apps first: off"
+    ducked: "Other apps are lowered while you dictate."
   row:
     mute: Mute (M)
     unmute: Unmute (M)

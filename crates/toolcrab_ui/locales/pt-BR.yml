@@ -266,6 +266,10 @@ settings:
         label: "Lembrar que a gravação está pausada"
       pause_sound:
         label: "Som ao falar durante a pausa"
+      duck_others:
+        label: "Abaixar outros apps ao ditar"
+      duck_percent:
+        label: "Nível dos outros apps"
     timer:
       sound:
         label: "Som no final"
@@ -634,6 +638,9 @@ settings:
     pause_reminder_off: "Desativado"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos."
+    duck_others_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Chamadas e apps de produção musical não mudam."
+    duck_others_headset_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Chamadas e apps de produção musical não mudam. Não enquanto fones de ouvido Bluetooth tocam e gravam com o próprio microfone: o sistema já os deixa mais baixos."
+    duck_silent: "Mudo"
   timer:
     sound_description:
       macos: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."
@@ -1114,6 +1121,7 @@ audio:
     empty: "Nenhum app está usando áudio"
     sort_on: "Apps em reprodução primeiro: ativado"
     sort_off: "Apps em reprodução primeiro: desativado"
+    ducked: "Os outros apps ficam mais baixos enquanto você dita."
   row:
     mute: "Silenciar (M)"
     unmute: "Ativar som (M)"

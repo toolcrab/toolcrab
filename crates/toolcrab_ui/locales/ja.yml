@@ -254,6 +254,10 @@ settings:
         label: "録音の一時停止中に通知"
       pause_sound:
         label: "一時停止中に話すと音を鳴らす"
+      duck_others:
+        label: "音声入力中はほかのアプリの音量を下げる"
+      duck_percent:
+        label: "ほかのアプリの音量"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -620,6 +624,9 @@ settings:
     pause_reminder_off: "オフ"
     pause_reminder_minutes: "%{minutes} 分"
     pause_sound_description: "録音の一時停止中に話すと短い音が鳴ります（30 秒に 1 回まで）。"
+    duck_others_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。通話と音楽制作アプリは変わりません。"
+    duck_others_headset_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。通話と音楽制作アプリは変わりません。Bluetooth ヘッドフォンが再生しながら自身のマイクで録音しているときは別です。そのときはシステムがすでに音を小さくしています。"
+    duck_silent: "無音"
   timer:
     sound_description:
       macos: "システムサウンド「Glass」を、システムの音量で1回再生します。"
@@ -1048,6 +1055,7 @@ audio:
     empty: "オーディオを使用しているアプリはありません"
     sort_on: "再生中のアプリを先頭に：オン"
     sort_off: "再生中のアプリを先頭に：オフ"
+    ducked: "音声入力中はほかのアプリの音量が下がります。"
   row:
     mute: "消音（M）"
     unmute: "消音解除（M）"

@@ -17,13 +17,14 @@ use std::thread::{self, JoinHandle};
 use anyhow::{Context, Result, bail};
 use objc2_core_audio::{
     AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
-    AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertySelector,
-    AudioObjectRemovePropertyListener, kAudioDevicePropertyDeviceUID,
-    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyDevices, kAudioHardwarePropertyProcessObjectList,
-    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
-    kAudioProcessPropertyBundleID, kAudioProcessPropertyDevices, kAudioProcessPropertyIsRunning,
+    AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyScope,
+    AudioObjectPropertySelector, AudioObjectRemovePropertyListener, AudioObjectSetPropertyData,
+    kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
+    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyTranslatePIDToProcessObject,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
+    kAudioProcessPropertyDevices, kAudioProcessPropertyIsRunning,
     kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
 };
 use objc2_core_foundation::{CFRetained, CFString};
@@ -53,6 +54,18 @@ impl AudioSource for MacAudioSource {
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         super::tap::start(pids, 1.0, super::tap::Kind::Meter, None)
+    }
+
+    /// A "muted when tapped" process tap cuts the app's direct sound at once, and its copy
+    /// comes back only after the aggregate's latency.
+    fn tap_handover_gap(&self) -> bool {
+        true
+    }
+
+    fn own_outputs(&self, pids: &[crate::Pid]) -> Vec<String> {
+        let objects: Vec<AudioObjectID> =
+            pids.iter().filter_map(|&pid| process_object(pid)).collect();
+        super::devices::process_outputs(&objects)
     }
 
     fn set_default_output(&self, uid: &str) -> Result<()> {
@@ -410,7 +423,19 @@ pub(crate) fn read_value<T: Copy + Default>(
     object: AudioObjectID,
     selector: AudioObjectPropertySelector,
 ) -> Result<T> {
-    let address = address(selector);
+    read_scoped(object, selector, kAudioObjectPropertyScopeGlobal)
+}
+
+/// `read_value` in `scope` (input or output, for a device property that differs by side).
+pub(crate) fn read_scoped<T: Copy + Default>(
+    object: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope,
+) -> Result<T> {
+    let address = AudioObjectPropertyAddress {
+        mScope: scope,
+        ..address(selector)
+    };
     let mut value = T::default();
     let mut size = size_of::<T>() as u32;
     // SAFETY: `value` is a writable buffer of exactly `size` bytes; the address is valid.
@@ -426,6 +451,27 @@ pub(crate) fn read_value<T: Copy + Default>(
     };
     check(status, "a property")?;
     Ok(value)
+}
+
+/// Sets a global property of a plain type such as `u32`.
+pub(crate) fn write_value<T: Copy>(
+    object: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+    value: T,
+) -> Result<()> {
+    let address = address(selector);
+    // SAFETY: `value` is a readable buffer of exactly the size passed; the address is valid.
+    let status = unsafe {
+        AudioObjectSetPropertyData(
+            object,
+            NonNull::from(&address),
+            0,
+            null(),
+            size_of::<T>() as u32,
+            NonNull::from(&value).cast(),
+        )
+    };
+    check(status, "a property")
 }
 
 /// The ids of all process objects.

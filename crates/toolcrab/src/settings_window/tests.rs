@@ -301,7 +301,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
-            ("dictation", 28),
+            ("dictation", 30),
             ("processes", 1),
             ("homebrew", 2),
             ("about", 8),
@@ -1703,12 +1703,14 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "audio.order",
             "audio.sort",
             "audio.volumes",
+            "dictation.duck_others",
+            "dictation.duck_percent",
             "features.audio",
             "island.notify_volume",
         ]
         .map(String::from)
         .into(),
-        "the feature's switch, its settings and the island option that is its"
+        "the feature's switch, its settings and the options of others that are its"
     );
     assert_eq!(
         hidden(Capability::InputLevel),
@@ -1905,6 +1907,41 @@ fn the_strip_thickness_row_shows_only_where_the_closed_island_is_a_strip() {
     assert!(has(&rows(true)), "a strip over a desktop panel");
     assert!(!has(&rows(false)), "a notch or a capsule");
     assert_eq!(rows(true).len(), rows(false).len() + 1, "nothing else goes");
+}
+
+#[test]
+fn a_saved_open_delay_outside_the_choices_reads_in_seconds_in_its_place() {
+    let options = |ms: i64| -> Vec<(String, String)> {
+        let mut settings = Config::default();
+        settings.set_key("island", "open_on_hover", true);
+        settings.set_key("island", "open_delay_ms", ms);
+        super::app_pages::island_groups(&settings, &Capabilities::ALL, false)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find_map(|row| match row.control {
+                toolcrab_ui::settings_page::Control::Dropdown {
+                    setting: "island.open_delay_ms",
+                    options,
+                    ..
+                } => Some(options),
+                _ => None,
+            })
+            .expect("the open delay row")
+            .iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect()
+    };
+    let labels = |ms: i64| -> Vec<String> { options(ms).into_iter().map(|(_, l)| l).collect() };
+    let listed = ["0.25 s", "0.5 s", "0.75 s", "1 s", "1.2 s"];
+    assert_eq!(labels(750), listed);
+    assert_eq!(labels(250), listed);
+    assert_eq!(labels(1200), listed);
+    assert_eq!(
+        labels(800),
+        ["0.25 s", "0.5 s", "0.75 s", "0.8 s", "1 s", "1.2 s"],
+        "the old default, still in use"
+    );
+    assert!(options(800).contains(&("800".into(), "0.8 s".into())));
 }
 
 #[test]

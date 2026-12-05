@@ -1,14 +1,16 @@
 //! Volume settings, which apps may be controlled, and the plan of which taps to create,
 //! rebuild or remove. Pure logic, no Core Audio.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
-use toolcrab_platform::{AppId, Capabilities, Capability, Pid, TapError};
+use toolcrab_platform::{AppId, AppIdKind, Capabilities, Capability, Pid, TapError};
 
 use serde::{Deserialize, Serialize};
 
 use super::apps::AppRow;
 use super::balance::{MAX_BALANCE, snap_balance};
+use super::duck::{Duck, duckable, ducked_gain};
 
 /// Highest volume in percent (200 = twice as loud).
 pub const MAX_VOLUME: u16 = 200;
@@ -213,18 +215,23 @@ impl Setting {
         snap_balance(self.balance) as f32 / MAX_BALANCE as f32
     }
 
-    /// The factor samples are multiplied with: (v/100)² up to 100 % (so the slider feels even
-    /// to the ear), then linear up to 2.0 at 200 %; 0 when muted.
+    /// The factor samples are multiplied with (see `gain_of_percent`); 0 when muted.
     pub fn gain(&self) -> f32 {
         if self.muted {
             return 0.0;
         }
-        let volume = f32::from(self.volume.min(MAX_VOLUME));
-        if volume <= 100.0 {
-            (volume / 100.0).powi(2)
-        } else {
-            1.0 + (volume - 100.0) / 100.0
-        }
+        gain_of_percent(f32::from(self.volume))
+    }
+}
+
+/// The factor samples are multiplied with at `volume` percent, clamped to 0..=`MAX_VOLUME`:
+/// (v/100)² up to 100 % (so the slider feels even to the ear), then linear up to 2.0 at 200 %.
+pub fn gain_of_percent(volume: f32) -> f32 {
+    let volume = volume.clamp(0.0, f32::from(MAX_VOLUME));
+    if volume <= 100.0 {
+        (volume / 100.0).powi(2)
+    } else {
+        1.0 + (volume - 100.0) / 100.0
     }
 }
 
@@ -272,6 +279,61 @@ pub const NEVER_CONTROLLED: &[(&str, Denial)] = &[
     ("com.presonus.studioone", Denial::ProAudio),
     ("com.steinberg.cubase", Denial::ProAudio),
 ];
+
+/// The apps of `NEVER_CONTROLLED` that run on Linux or Windows, as those name them: a
+/// desktop-file or Flatpak id, an AUMID, or an executable's file name without `.exe`, in
+/// lowercase; a trailing `*` matches any rest. Only the ducking leaves them alone
+/// (`duck_denial`): the user may control them there.
+pub const NEVER_DUCKED: &[(&str, Denial)] = &[
+    ("zoom", Denial::CallApp),
+    ("us.zoom.zoom", Denial::CallApp),
+    ("zoom-client_*", Denial::CallApp),
+    ("ms-teams", Denial::CallApp),
+    ("teams", Denial::CallApp),
+    ("msteams_*", Denial::CallApp),
+    ("teams-for-linux*", Denial::CallApp),
+    ("com.github.ismaelmartinez.teams_for_linux", Denial::CallApp),
+    ("discord*", Denial::CallApp),
+    ("com.discordapp.discord*", Denial::CallApp),
+    ("skype*", Denial::CallApp),
+    ("com.skype.client", Denial::CallApp),
+    ("microsoft.skypeapp_*", Denial::CallApp),
+    ("webex*", Denial::CallApp),
+    ("ciscocollabhost", Denial::CallApp),
+    ("atmgr", Denial::CallApp),
+    ("ableton live*", Denial::ProAudio),
+    ("bitwig studio*", Denial::ProAudio),
+    ("bitwig-studio", Denial::ProAudio),
+    ("bitwigaudioengine*", Denial::ProAudio),
+    ("com.bitwig.bitwigstudio", Denial::ProAudio),
+    ("fl", Denial::ProAudio),
+    ("fl64", Denial::ProAudio),
+    ("protools", Denial::ProAudio),
+    ("reaper", Denial::ProAudio),
+    ("fm.reaper.reaper", Denial::ProAudio),
+    ("studio one*", Denial::ProAudio),
+    ("cubase*", Denial::ProAudio),
+];
+
+/// Why the ducking never lowers `app`: `denial` (call apps whatever the user allows), else a
+/// Linux or Windows id in `NEVER_DUCKED`, compared without regard to case.
+pub fn duck_denial(app: &AppId) -> Option<Denial> {
+    denial(Some(app), false).or_else(|| {
+        let name = match app.kind {
+            AppIdKind::Bundle => return None,
+            AppIdKind::Exe => app.exe_name()?,
+            AppIdKind::Desktop | AppIdKind::Aumid => app.value.as_str(),
+        }
+        .to_lowercase();
+        NEVER_DUCKED
+            .iter()
+            .find(|(listed, _)| match listed.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix),
+                None => name == *listed,
+            })
+            .map(|(_, denial)| *denial)
+    })
+}
 
 /// Why an app with `app` (`None`: it has no id) is never controlled, if so; with
 /// `allow_calls`, call apps are controlled like any other. The lists are of macOS bundle ids;
@@ -460,12 +522,16 @@ pub enum Action {
         app: String,
         target: TapTarget,
         gain: f32,
+        /// Only for the ducking (see `Wanted::duck_only`).
+        duck_only: bool,
     },
     /// Remove the tap, then create it again for the new target.
     Rebuild {
         app: String,
         target: TapTarget,
         gain: f32,
+        /// Only for the ducking (see `Wanted::duck_only`).
+        duck_only: bool,
     },
     Destroy {
         app: String,
@@ -474,13 +540,26 @@ pub enum Action {
         app: String,
         gain: f32,
     },
+    /// The tap is no longer needed but stays at the app's default setting (see `linger`).
+    Linger {
+        app: String,
+    },
+}
+
+/// The tap an app should have now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wanted {
+    pub target: TapTarget,
+    pub gain: f32,
+    /// The app's own setting and route need no tap; it is there only to lower the app.
+    pub duck_only: bool,
 }
 
 /// The steps from the current taps to the wanted ones. `apps` maps a bundle id to the pids of
 /// that controllable app now; `failed` holds the targets whose tap could not start, which are
 /// not retried until their target changes (no retry loop).
 /// `routes` (see `active_routes`) sends an app to another device; such an app is tapped even at
-/// 100 %, so its sound can go there.
+/// 100 %, so its sound can go there. `duck` lowers the apps (see `wanted_taps`).
 pub fn plan(
     apps: &BTreeMap<String, Vec<Pid>>,
     settings: &BTreeMap<String, Setting>,
@@ -488,54 +567,135 @@ pub fn plan(
     taps: &BTreeMap<String, TapTarget>,
     failed: &BTreeMap<String, TapTarget>,
     output: Option<&str>,
+    duck: &Duck,
 ) -> Vec<Action> {
-    let wanted = wanted_taps(apps, settings, routes, output);
+    let wanted = wanted_taps(apps, settings, routes, taps, output, duck);
     let mut actions = Vec::new();
     for (app, current) in taps {
         match wanted.get(app) {
-            Some((target, setting)) if target == current => {
+            Some(wanted) if wanted.target == *current => {
                 actions.push(Action::Gain {
                     app: app.clone(),
-                    gain: setting.gain(),
+                    gain: wanted.gain,
                 });
             }
-            Some((target, setting)) => {
+            Some(wanted) => {
                 actions.push(Action::Rebuild {
                     app: app.clone(),
-                    target: target.clone(),
-                    gain: setting.gain(),
+                    target: wanted.target.clone(),
+                    gain: wanted.gain,
+                    duck_only: wanted.duck_only,
                 });
             }
             None => actions.push(Action::Destroy { app: app.clone() }),
         }
     }
-    for (app, (target, setting)) in &wanted {
-        if !taps.contains_key(app) && failed.get(app) != Some(target) {
+    for (app, wanted) in &wanted {
+        if !taps.contains_key(app) && failed.get(app) != Some(&wanted.target) {
             actions.push(Action::Create {
                 app: app.clone(),
-                target: target.clone(),
-                gain: setting.gain(),
+                target: wanted.target.clone(),
+                gain: wanted.gain,
+                duck_only: wanted.duck_only,
             });
         }
     }
     actions
 }
 
-/// The tap each app should have now, with its setting: apps with a volume other than the
-/// default and routed ones (at 100 %), while they run and have a device to play to (see `plan`
-/// for the arguments).
+/// How long a tap no longer needed stays once its app stopped playing (see `linger`).
+pub const LINGER_HOLD: Duration = Duration::from_secs(1);
+
+/// When each app was first seen not playing since it last played, at `now`; apps not in the
+/// map play now. Only apps in `apps` are kept.
+pub fn track_quiet(
+    quiet_since: &mut BTreeMap<String, Instant>,
+    apps: &BTreeMap<String, Vec<Pid>>,
+    playing: &BTreeSet<String>,
+    now: Instant,
+) {
+    quiet_since.retain(|app, _| apps.contains_key(app) && !playing.contains(app));
+    for app in apps.keys().filter(|app| !playing.contains(*app)) {
+        quiet_since.entry(app.clone()).or_insert(now);
+    }
+}
+
+/// True while a tap no longer needed stays: its app plays (`quiet` is `None`) or stopped
+/// less than `LINGER_HOLD` before `now`.
+pub fn lingers(quiet: Option<Instant>, now: Instant) -> bool {
+    quiet.is_none_or(|since| now < since + LINGER_HOLD)
+}
+
+/// When the tap of an app quiet since `quiet` stops lingering (`None`: it plays).
+pub fn linger_end(quiet: Option<Instant>) -> Option<Instant> {
+    quiet.map(|since| since + LINGER_HOLD)
+}
+
+/// Whether an app whose processes play to the devices `own` (`AudioSource::own_outputs`;
+/// empty: not known) plays elsewhere than to the default `output` itself, so a tap towards
+/// `output` would move its sound.
+pub fn plays_elsewhere(own: &[String], output: Option<&str>) -> bool {
+    own.iter().any(|uid| Some(uid.as_str()) != output)
+}
+
+/// `actions` (from `plan`) where removing a tap while its app plays is heard: a tap no longer
+/// needed stays (`Action::Linger`, at the app's default setting) while `lingers` holds for its
+/// app (`quiet_since`, see `track_quiet`), unless it would need rebuilding to stay (the app's
+/// processes changed, it went, or the tap plays elsewhere than to the default `output`) or the
+/// app itself plays elsewhere (`elsewhere`, see `Duck::elsewhere`): its sound goes back there.
+pub fn linger(
+    actions: Vec<Action>,
+    apps: &BTreeMap<String, Vec<Pid>>,
+    taps: &BTreeMap<String, TapTarget>,
+    output: Option<&str>,
+    elsewhere: &BTreeSet<String>,
+    quiet_since: &BTreeMap<String, Instant>,
+    now: Instant,
+) -> Vec<Action> {
+    let stays = |app: &str| {
+        taps.get(app).is_some_and(|current| {
+            !current.routed
+                && Some(current.output.as_str()) == output
+                && apps.get(app) == Some(&current.pids)
+        }) && !elsewhere.contains(app)
+            && lingers(quiet_since.get(app).copied(), now)
+    };
+    actions
+        .into_iter()
+        .map(|action| match action {
+            Action::Destroy { app } if stays(&app) => Action::Linger { app },
+            action => action,
+        })
+        .collect()
+}
+
+/// The tap each app should have now: apps with a volume other than the default and routed
+/// ones (at 100 %), while they run and have a device to play to (see `plan` for the
+/// arguments). While `duck` is active, every other app that plays or has a tap (`taps`) gets
+/// one too (not one that plays elsewhere itself, `Duck::elsewhere`: a tap would move it), and
+/// each gain is lowered by its factor; call apps, music production apps and Toolcrab are
+/// never lowered.
 pub fn wanted_taps(
     apps: &BTreeMap<String, Vec<Pid>>,
     settings: &BTreeMap<String, Setting>,
     routes: &BTreeMap<String, String>,
+    taps: &BTreeMap<String, TapTarget>,
     output: Option<&str>,
-) -> BTreeMap<String, (TapTarget, Setting)> {
+    duck: &Duck,
+) -> BTreeMap<String, Wanted> {
     apps.iter()
         .filter(|(_, pids)| !pids.is_empty())
         .filter_map(|(app, pids)| {
-            let setting = match settings.get(app) {
-                Some(setting) if !setting.is_default() => *setting,
-                _ if routes.contains_key(app) => Setting::default(),
+            let ducked = duck.active && duckable(app);
+            let (setting, duck_only) = match settings.get(app) {
+                Some(setting) if !setting.is_default() => (*setting, false),
+                _ if routes.contains_key(app) => (Setting::default(), false),
+                _ if ducked
+                    && !duck.elsewhere.contains(app)
+                    && (duck.playing.contains(app) || taps.contains_key(app)) =>
+                {
+                    (Setting::default(), true)
+                }
                 _ => return None,
             };
             let route = routes.get(app);
@@ -544,7 +704,19 @@ pub fn wanted_taps(
                 output: route.map(String::as_str).or(output)?.to_string(),
                 routed: route.is_some(),
             };
-            Some((app.clone(), (target, setting)))
+            let gain = if ducked {
+                ducked_gain(&setting, duck.factor)
+            } else {
+                setting.gain()
+            };
+            Some((
+                app.clone(),
+                Wanted {
+                    target,
+                    gain,
+                    duck_only,
+                },
+            ))
         })
         .collect()
 }
@@ -1000,6 +1172,80 @@ mod tests {
         assert_eq!(bundle_denial("com.google.Chrome", false), None);
     }
 
+    #[test]
+    fn the_ducking_knows_call_and_music_production_apps_by_their_linux_and_windows_ids() {
+        let ducking = |app: &str| duck_denial(&AppId::parse(app));
+        for app in [
+            "desktop:us.zoom.Zoom",
+            "desktop:Zoom",
+            "desktop:zoom-client_zoom-client",
+            "exe:/opt/zoom/zoom",
+            r"exe:C:\Users\a\AppData\Roaming\Zoom\bin\Zoom.exe",
+            r"exe:C:\Users\a\AppData\Local\Microsoft\WindowsApps\ms-teams.exe",
+            "aumid:MSTeams_8wekyb3d8bbwe!MSTeams",
+            "desktop:com.github.IsmaelMartinez.teams_for_linux",
+            "desktop:teams-for-linux",
+            "desktop:com.discordapp.Discord",
+            "desktop:com.discordapp.DiscordCanary",
+            "exe:/usr/share/discord/Discord",
+            r"exe:C:\Users\a\AppData\Local\DiscordPTB\app-1.0\DiscordPTB.exe",
+            "desktop:skypeforlinux",
+            "desktop:com.skype.Client",
+            "aumid:Microsoft.SkypeApp_kzf8qxf38zg5c!App",
+            "desktop:webex",
+            r"exe:C:\Program Files\Cisco Spark\CiscoCollabHost.exe",
+            "us.zoom.xos",
+        ] {
+            assert_eq!(ducking(app), Some(Denial::CallApp), "{app}");
+        }
+        for app in [
+            r"exe:C:\ProgramData\Ableton\Live 12 Suite\Program\Ableton Live 12 Suite.exe",
+            r"exe:C:\Program Files\Bitwig Studio\5.2\Bitwig Studio.exe",
+            r"exe:C:\Program Files\Bitwig Studio\5.2\bin\BitwigAudioEngine-X64.exe",
+            "desktop:com.bitwig.BitwigStudio",
+            "desktop:bitwig-studio",
+            r"exe:C:\Program Files\Image-Line\FL Studio 2024\FL64.exe",
+            r"exe:C:\Program Files\Avid\Pro Tools\ProTools.exe",
+            "desktop:fm.reaper.Reaper",
+            "exe:/opt/REAPER/reaper",
+            r"exe:C:\Program Files\PreSonus\Studio One 6\Studio One.exe",
+            r"exe:C:\Program Files\Steinberg\Cubase 14\Cubase14.exe",
+            "com.apple.logic10",
+        ] {
+            assert_eq!(ducking(app), Some(Denial::ProAudio), "{app}");
+        }
+        for app in [
+            "exe:/usr/bin/mpv",
+            "exe:/usr/bin/zoomit",
+            "exe:/usr/bin/flameshot",
+            "desktop:org.mozilla.firefox",
+            "desktop:us.zoom",
+            "zoom",
+            "desktop:",
+            "exe:",
+            r"exe:C:\Program Files\Spotify\Spotify.exe",
+            "com.spotify.client",
+        ] {
+            assert_eq!(ducking(app), None, "{app}");
+        }
+        assert_eq!(
+            ducking("org.toolcrab.Toolcrab"),
+            Some(Denial::Toolcrab),
+            "the bundle list too"
+        );
+        for (listed, _) in NEVER_DUCKED {
+            assert!(
+                !listed.is_empty() && listed.to_lowercase() == *listed,
+                "{listed}"
+            );
+        }
+        assert_eq!(
+            denial(Some(&AppId::parse("desktop:us.zoom.Zoom")), false),
+            None,
+            "the user may still control it"
+        );
+    }
+
     fn rows() -> Vec<AppRow> {
         vec![
             row("Google Chrome", Some("com.google.Chrome"), true),
@@ -1200,12 +1446,14 @@ mod tests {
                 &routes,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [Action::Create {
                 app: "a".into(),
                 target: routed(&[1], "desk"),
-                gain: 1.0
+                gain: 1.0,
+                duck_only: false
             }]
         );
         let settings = map(&[("b", Setting::new(50, false))]);
@@ -1217,12 +1465,14 @@ mod tests {
             &BTreeMap::new(),
             &BTreeMap::new(),
             Some("out"),
+            &Duck::NONE,
         );
         assert_eq!(actions.len(), 2, "two apps to two devices");
         assert!(actions.contains(&Action::Create {
             app: "b".into(),
             target: routed(&[2], "tv"),
-            gain: Setting::new(50, false).gain()
+            gain: Setting::new(50, false).gain(),
+            duck_only: false
         }));
     }
 
@@ -1238,6 +1488,7 @@ mod tests {
             &taps,
             &BTreeMap::new(),
             Some("out"),
+            &Duck::NONE,
         );
         assert!(
             actions.contains(&Action::Destroy { app: "a".into() }),
@@ -1247,7 +1498,8 @@ mod tests {
             actions.contains(&Action::Rebuild {
                 app: "b".into(),
                 target: target(&[2], "out"),
-                gain: Setting::new(50, false).gain()
+                gain: Setting::new(50, false).gain(),
+                duck_only: false
             }),
             "a volume keeps its tap, now on the default"
         );
@@ -1269,6 +1521,7 @@ mod tests {
                 taps,
                 &BTreeMap::new(),
                 Some(default),
+                &Duck::NONE,
             )
         };
         let on_desk = plan_on("desk", &BTreeMap::new());
@@ -1277,7 +1530,8 @@ mod tests {
             [Action::Create {
                 app: "a".into(),
                 target: target(&[1], "desk"),
-                gain
+                gain,
+                duck_only: false
             }],
             "the chosen device is the default: the tap follows the default"
         );
@@ -1287,7 +1541,8 @@ mod tests {
             [Action::Rebuild {
                 app: "a".into(),
                 target: routed(&[1], "desk"),
-                gain
+                gain,
+                duck_only: false
             }],
             "the default moved away: now a route to the chosen device"
         );
@@ -1297,7 +1552,8 @@ mod tests {
             [Action::Rebuild {
                 app: "a".into(),
                 target: target(&[1], "desk"),
-                gain
+                gain,
+                duck_only: false
             }],
             "the default came back: one more rebuild"
         );
@@ -1351,7 +1607,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             []
         );
@@ -1362,7 +1619,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             []
         );
@@ -1379,12 +1637,14 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [Action::Create {
                 app: "a".into(),
                 target: target(&[1, 2], "out"),
-                gain: Setting::new(20, false).gain()
+                gain: Setting::new(20, false).gain(),
+                duck_only: false
             }]
         );
     }
@@ -1399,7 +1659,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             []
         );
@@ -1411,7 +1672,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             []
         );
@@ -1432,7 +1694,8 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
-                None
+                None,
+                &Duck::NONE
             ),
             [Action::Destroy { app: "a".into() }]
         );
@@ -1450,7 +1713,8 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [Action::Gain {
                 app: "a".into(),
@@ -1472,12 +1736,14 @@ mod tests {
                     &BTreeMap::new(),
                     &taps,
                     &BTreeMap::new(),
-                    Some("out")
+                    Some("out"),
+                    &Duck::NONE
                 ),
                 [Action::Rebuild {
                     app: "a".into(),
                     target: target(pids, "out"),
-                    gain: 0.25
+                    gain: 0.25,
+                    duck_only: false
                 }],
                 "{pids:?}"
             );
@@ -1502,18 +1768,21 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
-                Some("headphones")
+                Some("headphones"),
+                &Duck::NONE
             ),
             [
                 Action::Rebuild {
                     app: "a".into(),
                     target: target(&[1], "headphones"),
-                    gain: 0.25
+                    gain: 0.25,
+                    duck_only: false
                 },
                 Action::Rebuild {
                     app: "b".into(),
                     target: target(&[2], "headphones"),
-                    gain: 0.0
+                    gain: 0.0,
+                    duck_only: false
                 },
             ]
         );
@@ -1530,7 +1799,8 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [Action::Destroy { app: "a".into() }],
             "quit"
@@ -1544,7 +1814,8 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [Action::Destroy { app: "a".into() }],
             "reset"
@@ -1556,7 +1827,8 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [Action::Destroy { app: "a".into() }],
             "setting removed"
@@ -1575,7 +1847,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &failed,
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [],
             "same target"
@@ -1587,7 +1860,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &failed,
-                Some("other")
+                Some("other"),
+                &Duck::NONE
             )
             .len(),
             1,
@@ -1601,7 +1875,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &failed,
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             )
             .len(),
             1,
@@ -1628,7 +1903,8 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 &BTreeMap::new(),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [
                 Action::Gain {
@@ -1639,7 +1915,8 @@ mod tests {
                 Action::Create {
                     app: "c".into(),
                     target: target(&[3], "out"),
-                    gain: 0.0
+                    gain: 0.0,
+                    duck_only: false
                 },
             ]
         );
@@ -1662,8 +1939,17 @@ mod tests {
             .iter()
             .map(|(app, target)| (app.to_string(), record_failure(None, target.clone(), now)))
             .collect();
-        let wanted = wanted_taps(apps, settings, routes, Some("out"));
-        keep_wanted(&mut failed, |app| wanted.get(app).map(|(target, _)| target));
+        let wanted = wanted_taps(
+            apps,
+            settings,
+            routes,
+            &BTreeMap::new(),
+            Some("out"),
+            &Duck::NONE,
+        );
+        keep_wanted(&mut failed, |app| {
+            wanted.get(app).map(|wanted| &wanted.target)
+        });
         failed
     }
 
@@ -1709,12 +1995,14 @@ mod tests {
                 &routes,
                 &BTreeMap::new(),
                 &waiting_targets(&left, now),
-                Some("out")
+                Some("out"),
+                &Duck::NONE
             ),
             [Action::Create {
                 app: "b".into(),
                 target: target(&[2], "out"),
-                gain: 0.25
+                gain: 0.25,
+                duck_only: false
             }],
             "100 %: no tap; a volume plays on the default at once"
         );
@@ -1738,6 +2026,7 @@ mod tests {
                 &BTreeMap::new(),
                 &waiting_targets(&left, at),
                 Some("out"),
+                &Duck::NONE,
             )
         };
         assert!(plan_at(now + RETRY_FIRST - Duration::from_millis(1)).is_empty());
@@ -1762,21 +2051,609 @@ mod tests {
             ("gone", Setting::new(50, false)),
         ]);
         let routes = map(&[("routed", "desk".to_string())]);
-        let wanted = wanted_taps(&apps, &settings, &routes, Some("out"));
+        let wanted = wanted_taps(
+            &apps,
+            &settings,
+            &routes,
+            &BTreeMap::new(),
+            Some("out"),
+            &Duck::NONE,
+        );
         assert_eq!(
             wanted.keys().collect::<Vec<_>>(),
             ["muted", "routed"],
             "muted at 100 % needs a tap; 100 % unmuted and no pids do not"
         );
-        let without_output = wanted_taps(&apps, &settings, &routes, None);
+        let without_output = wanted_taps(
+            &apps,
+            &settings,
+            &routes,
+            &BTreeMap::new(),
+            None,
+            &Duck::NONE,
+        );
         assert_eq!(
             without_output.into_iter().collect::<Vec<_>>(),
             [(
                 "routed".to_string(),
-                (routed(&[3], "desk"), Setting::default())
+                Wanted {
+                    target: routed(&[3], "desk"),
+                    gain: 1.0,
+                    duck_only: false
+                }
             )],
             "a route needs no default device"
         );
-        assert!(wanted_taps(&BTreeMap::new(), &settings, &routes, Some("out")).is_empty());
+        assert!(
+            wanted_taps(
+                &BTreeMap::new(),
+                &settings,
+                &routes,
+                &BTreeMap::new(),
+                Some("out"),
+                &Duck::NONE
+            )
+            .is_empty()
+        );
+    }
+
+    const SPOTIFY: &str = "com.spotify.client";
+    const SAFARI: &str = "com.apple.Safari";
+    const MUSIC: &str = "com.apple.Music";
+    const ZOOM: &str = "us.zoom.xos";
+    const LOGIC: &str = "com.apple.logic10";
+    const TOOLCRAB: &str = "org.toolcrab.Toolcrab";
+
+    fn ducking(factor: f32, playing: &[&str]) -> Duck {
+        Duck {
+            factor,
+            active: true,
+            playing: playing.iter().map(|app| app.to_string()).collect(),
+            elsewhere: BTreeSet::new(),
+        }
+    }
+
+    fn duck_plan(
+        apps: &BTreeMap<String, Vec<Pid>>,
+        settings: &BTreeMap<String, Setting>,
+        routes: &BTreeMap<String, String>,
+        taps: &BTreeMap<String, TapTarget>,
+        duck: &Duck,
+    ) -> Vec<Action> {
+        plan(
+            apps,
+            settings,
+            routes,
+            taps,
+            &BTreeMap::new(),
+            Some("out"),
+            duck,
+        )
+    }
+
+    #[test]
+    fn a_duck_taps_only_controllable_apps_that_play_or_are_tapped() {
+        let apps = map(&[
+            (SPOTIFY, pids_of(&[1])),
+            (SAFARI, pids_of(&[2])),
+            (MUSIC, pids_of(&[3])),
+            (ZOOM, pids_of(&[4])),
+            (LOGIC, pids_of(&[5])),
+            (TOOLCRAB, pids_of(&[6])),
+            ("exe:/usr/bin/mpv", pids_of(&[7])),
+            ("desktop:us.zoom.Zoom", pids_of(&[8])),
+            (r"exe:C:\Apps\Discord.exe", pids_of(&[9])),
+            ("exe:/opt/REAPER/reaper", pids_of(&[10])),
+            ("gone", Vec::<Pid>::new()),
+        ]);
+        let taps = map(&[(MUSIC, target(&[3], "out"))]);
+        let duck = ducking(
+            0.2,
+            &[
+                SPOTIFY,
+                ZOOM,
+                LOGIC,
+                TOOLCRAB,
+                "exe:/usr/bin/mpv",
+                "desktop:us.zoom.Zoom",
+                r"exe:C:\Apps\Discord.exe",
+                "exe:/opt/REAPER/reaper",
+                "gone",
+            ],
+        );
+        let low = ducked_gain(&Setting::default(), 0.2);
+        assert!((low - 0.04).abs() < 1e-6);
+        let create = |app: &str, pid| Action::Create {
+            app: app.into(),
+            target: target(&[pid], "out"),
+            gain: low,
+            duck_only: true,
+        };
+        assert_eq!(
+            duck_plan(&apps, &BTreeMap::new(), &BTreeMap::new(), &taps, &duck),
+            [
+                Action::Gain {
+                    app: MUSIC.into(),
+                    gain: low
+                },
+                create(SPOTIFY, 1),
+                create("exe:/usr/bin/mpv", 7),
+            ],
+            "silent Safari, call and music production apps (also by their Linux and Windows ids), \
+             Toolcrab and pid-less rows stay"
+        );
+        assert_eq!(
+            plan(
+                &apps,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &taps,
+                &BTreeMap::new(),
+                None,
+                &duck
+            ),
+            [Action::Destroy { app: MUSIC.into() }],
+            "no output device: no duck taps"
+        );
+        let failed = map(&[(SPOTIFY, target(&[1], "out"))]);
+        let blocked = plan(
+            &apps,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &failed,
+            Some("out"),
+            &duck,
+        );
+        assert_eq!(
+            blocked,
+            [create("exe:/usr/bin/mpv", 7)],
+            "a failed duck tap waits"
+        );
+    }
+
+    #[test]
+    fn a_duck_lowers_user_taps_and_keeps_their_output() {
+        let apps = map(&[
+            (SPOTIFY, pids_of(&[1])),
+            (SAFARI, pids_of(&[2])),
+            (MUSIC, pids_of(&[3])),
+            (ZOOM, pids_of(&[4])),
+        ]);
+        let settings = map(&[
+            (SPOTIFY, Setting::new(150, false)),
+            (MUSIC, Setting::new(40, true)),
+            (ZOOM, Setting::new(50, false)),
+        ]);
+        let routes = map(&[(SAFARI, "desk".to_string())]);
+        let taps = map(&[(SPOTIFY, target(&[1], "out"))]);
+        let actions = duck_plan(&apps, &settings, &routes, &taps, &ducking(0.2, &[]));
+        assert_eq!(
+            actions,
+            [
+                Action::Gain {
+                    app: SPOTIFY.into(),
+                    gain: gain_of_percent(30.0)
+                },
+                Action::Create {
+                    app: MUSIC.into(),
+                    target: target(&[3], "out"),
+                    gain: 0.0,
+                    duck_only: false
+                },
+                Action::Create {
+                    app: SAFARI.into(),
+                    target: routed(&[2], "desk"),
+                    gain: ducked_gain(&Setting::default(), 0.2),
+                    duck_only: false
+                },
+                Action::Create {
+                    app: ZOOM.into(),
+                    target: target(&[4], "out"),
+                    gain: Setting::new(50, false).gain(),
+                    duck_only: false
+                },
+            ],
+            "150 % × 0.2 = 30 %; muted stays 0; routed stays routed; a call app keeps its volume"
+        );
+        let wanted = wanted_taps(
+            &apps,
+            &settings,
+            &routes,
+            &taps,
+            Some("out"),
+            &ducking(0.0, &[SAFARI]),
+        );
+        assert_eq!(wanted[SPOTIFY].gain, 0.0, "fully lowered");
+        assert_eq!(wanted[SAFARI].target, routed(&[2], "desk"));
+    }
+
+    #[test]
+    fn a_duck_that_starts_taps_at_full_gain() {
+        let apps = map(&[(SPOTIFY, pids_of(&[1]))]);
+        let settings = map(&[(SPOTIFY, Setting::new(80, false))]);
+        let wanted = wanted_taps(
+            &apps,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Some("out"),
+            &ducking(1.0, &[SPOTIFY]),
+        );
+        assert_eq!(
+            wanted[SPOTIFY],
+            Wanted {
+                target: target(&[1], "out"),
+                gain: 1.0,
+                duck_only: true
+            }
+        );
+        let own = wanted_taps(
+            &apps,
+            &settings,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Some("out"),
+            &ducking(1.0, &[SPOTIFY]),
+        );
+        assert_eq!(own[SPOTIFY].gain, Setting::new(80, false).gain());
+        assert!(!own[SPOTIFY].duck_only, "its own setting wants the tap");
+    }
+
+    #[test]
+    fn an_inactive_duck_plans_as_without_one() {
+        let apps = map(&[
+            (SPOTIFY, pids_of(&[1])),
+            (SAFARI, pids_of(&[2])),
+            (MUSIC, pids_of(&[3])),
+        ]);
+        let settings = map(&[(SAFARI, Setting::new(150, false))]);
+        let routes = map(&[(MUSIC, "desk".to_string())]);
+        let taps = map(&[
+            (SPOTIFY, target(&[1], "out")),
+            (SAFARI, target(&[2], "out")),
+        ]);
+        let idle = Duck {
+            factor: 1.0,
+            active: false,
+            playing: [SPOTIFY, SAFARI, MUSIC]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            elsewhere: BTreeSet::new(),
+        };
+        let without = duck_plan(&apps, &settings, &routes, &taps, &Duck::NONE);
+        assert_eq!(duck_plan(&apps, &settings, &routes, &taps, &idle), without);
+        assert_eq!(
+            without,
+            [
+                Action::Gain {
+                    app: SAFARI.into(),
+                    gain: 1.5
+                },
+                Action::Destroy {
+                    app: SPOTIFY.into()
+                },
+                Action::Create {
+                    app: MUSIC.into(),
+                    target: routed(&[3], "desk"),
+                    gain: 1.0,
+                    duck_only: false
+                },
+            ],
+            "a duck tap goes once the duck is over"
+        );
+    }
+
+    const HOLD_MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_tap_lingers_while_its_app_plays_and_less_than_the_hold_after() {
+        let t0 = Instant::now();
+        assert!(lingers(None, t0), "playing");
+        assert!(lingers(None, t0 + LINGER_HOLD * 100), "playing for long");
+        assert!(lingers(Some(t0), t0), "just stopped");
+        assert!(lingers(Some(t0), t0 + LINGER_HOLD - HOLD_MS), "just under");
+        assert!(!lingers(Some(t0), t0 + LINGER_HOLD), "at the hold");
+        assert!(!lingers(Some(t0), t0 + LINGER_HOLD + HOLD_MS), "over");
+        assert_eq!(linger_end(None), None);
+        assert_eq!(linger_end(Some(t0)), Some(t0 + LINGER_HOLD));
+    }
+
+    #[test]
+    fn quiet_is_counted_from_the_first_snapshot_without_playing() {
+        let t0 = Instant::now();
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
+        let playing = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        let mut quiet = BTreeMap::new();
+        track_quiet(&mut quiet, &apps, &playing(&["a"]), t0);
+        assert_eq!(quiet, map(&[("b", t0)]), "a plays");
+        let t1 = t0 + Duration::from_millis(300);
+        track_quiet(&mut quiet, &apps, &playing(&[]), t1);
+        assert_eq!(
+            quiet,
+            map(&[("a", t1), ("b", t0)]),
+            "b keeps its first quiet"
+        );
+        let t2 = t1 + Duration::from_millis(300);
+        track_quiet(&mut quiet, &apps, &playing(&["a"]), t2);
+        assert_eq!(quiet, map(&[("b", t0)]), "a plays again: its quiet is over");
+        track_quiet(&mut quiet, &map(&[("a", pids_of(&[1]))]), &playing(&[]), t2);
+        assert_eq!(quiet, map(&[("a", t2)]), "b went");
+    }
+
+    /// `plan` then `linger` with the app "a" (pid 1) on "out", tapped on `tap`.
+    fn lingered(
+        settings: &BTreeMap<String, Setting>,
+        tap: TapTarget,
+        output: Option<&str>,
+        quiet: Option<Instant>,
+        now: Instant,
+    ) -> Vec<Action> {
+        let apps = map(&[("a", pids_of(&[1]))]);
+        let taps = map(&[("a", tap)]);
+        let quiet_since: BTreeMap<String, Instant> =
+            quiet.map(|at| ("a".into(), at)).into_iter().collect();
+        let actions = plan(
+            &apps,
+            settings,
+            &BTreeMap::new(),
+            &taps,
+            &BTreeMap::new(),
+            output,
+            &Duck::NONE,
+        );
+        linger(
+            actions,
+            &apps,
+            &taps,
+            output,
+            &BTreeSet::new(),
+            &quiet_since,
+            now,
+        )
+    }
+
+    #[test]
+    fn a_tap_no_longer_needed_lingers_until_its_app_was_quiet_for_the_hold() {
+        let t0 = Instant::now();
+        let reset = map(&[("a", Setting::default())]);
+        let tap = || target(&[1], "out");
+        let stays = [Action::Linger { app: "a".into() }];
+        let goes = [Action::Destroy { app: "a".into() }];
+        assert_eq!(
+            lingered(&reset, tap(), Some("out"), None, t0),
+            stays,
+            "back to default while playing"
+        );
+        assert_eq!(
+            lingered(&BTreeMap::new(), tap(), Some("out"), None, t0),
+            stays,
+            "setting removed"
+        );
+        let quiet = Some(t0);
+        let at = |after: Duration| lingered(&reset, tap(), Some("out"), quiet, t0 + after);
+        assert_eq!(
+            at(LINGER_HOLD - HOLD_MS),
+            stays,
+            "quiet just under the hold"
+        );
+        assert_eq!(at(LINGER_HOLD), goes, "quiet for the hold");
+        assert_eq!(at(LINGER_HOLD * 5), goes, "quiet for longer");
+        assert_eq!(
+            lingered(&reset, tap(), Some("out"), None, t0 + LINGER_HOLD * 5),
+            stays,
+            "playing again inside the hold counts from the next quiet"
+        );
+    }
+
+    #[test]
+    fn a_lingering_tap_needed_again_is_reused() {
+        let t0 = Instant::now();
+        let lowered = map(&[("a", Setting::new(40, false))]);
+        assert_eq!(
+            lingered(&lowered, target(&[1], "out"), Some("out"), None, t0),
+            [Action::Gain {
+                app: "a".into(),
+                gain: Setting::new(40, false).gain()
+            }],
+            "moved off 100 %: no new tap"
+        );
+        let apps = map(&[("a", pids_of(&[1]))]);
+        let taps = map(&[("a", target(&[1], "out"))]);
+        assert_eq!(
+            duck_plan(
+                &apps,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &taps,
+                &ducking(0.5, &[])
+            ),
+            [Action::Gain {
+                app: "a".into(),
+                gain: ducked_gain(&Setting::default(), 0.5)
+            }],
+            "the next duck takes it over, even before the app shows as playing"
+        );
+    }
+
+    #[test]
+    fn a_tap_that_would_need_rebuilding_to_linger_goes() {
+        let t0 = Instant::now();
+        let reset = BTreeMap::new();
+        let goes = [Action::Destroy { app: "a".into() }];
+        assert_eq!(
+            lingered(&reset, target(&[1], "out"), Some("headphones"), None, t0),
+            goes,
+            "the default output moved"
+        );
+        assert_eq!(
+            lingered(&reset, target(&[1], "out"), None, None, t0),
+            goes,
+            "no output"
+        );
+        assert_eq!(
+            lingered(&reset, target(&[1, 2], "out"), Some("out"), None, t0),
+            goes,
+            "a helper went"
+        );
+        assert_eq!(
+            lingered(&reset, routed(&[1], "out"), Some("out"), None, t0),
+            goes,
+            "a route that ended"
+        );
+        let taps = map(&[("a", target(&[1], "out"))]);
+        let quit = plan(
+            &BTreeMap::new(),
+            &reset,
+            &BTreeMap::new(),
+            &taps,
+            &BTreeMap::new(),
+            Some("out"),
+            &Duck::NONE,
+        );
+        assert_eq!(
+            linger(
+                quit,
+                &BTreeMap::new(),
+                &taps,
+                Some("out"),
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                t0
+            ),
+            goes,
+            "the app quit"
+        );
+    }
+
+    #[test]
+    fn a_duck_tap_lingers_after_the_duck_while_its_app_plays_then_goes() {
+        let t0 = Instant::now();
+        let apps = map(&[(SPOTIFY, pids_of(&[1])), (SAFARI, pids_of(&[2]))]);
+        let taps = map(&[
+            (SPOTIFY, target(&[1], "out")),
+            (SAFARI, target(&[2], "out")),
+        ]);
+        let over = duck_plan(
+            &apps,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &taps,
+            &Duck::NONE,
+        );
+        let quiet = map(&[(SAFARI, t0)]);
+        let none = BTreeSet::new();
+        assert_eq!(
+            linger(over.clone(), &apps, &taps, Some("out"), &none, &quiet, t0),
+            [
+                Action::Linger { app: SAFARI.into() },
+                Action::Linger {
+                    app: SPOTIFY.into()
+                },
+            ],
+            "the duck is over: both stay"
+        );
+        let paused = map(&[(SAFARI, t0), (SPOTIFY, t0 + Duration::from_millis(500))]);
+        let later = t0 + LINGER_HOLD;
+        assert_eq!(
+            linger(
+                over.clone(),
+                &apps,
+                &taps,
+                Some("out"),
+                &none,
+                &paused,
+                later
+            ),
+            [
+                Action::Destroy { app: SAFARI.into() },
+                Action::Linger {
+                    app: SPOTIFY.into()
+                },
+            ],
+            "each goes a hold after its own pause"
+        );
+        let hdmi = [SPOTIFY.to_string()].into();
+        assert_eq!(
+            linger(over, &apps, &taps, Some("out"), &hdmi, &quiet, t0),
+            [
+                Action::Linger { app: SAFARI.into() },
+                Action::Destroy {
+                    app: SPOTIFY.into()
+                },
+            ],
+            "an app that plays elsewhere itself goes back there at once"
+        );
+    }
+
+    #[test]
+    fn an_app_plays_elsewhere_when_one_of_its_devices_is_not_the_default() {
+        let own = |uids: &[&str]| uids.iter().map(|uid| uid.to_string()).collect::<Vec<_>>();
+        assert!(!plays_elsewhere(&own(&[]), Some("out")), "not known");
+        assert!(!plays_elsewhere(&own(&["out"]), Some("out")));
+        assert!(plays_elsewhere(&own(&["hdmi"]), Some("out")));
+        assert!(plays_elsewhere(&own(&["out", "hdmi"]), Some("out")));
+        assert!(plays_elsewhere(&own(&["out"]), None), "no default output");
+        assert!(!plays_elsewhere(&own(&[]), None));
+    }
+
+    #[test]
+    fn a_duck_leaves_an_app_that_plays_elsewhere_itself_untapped() {
+        let apps = map(&[
+            (SPOTIFY, pids_of(&[1])),
+            (SAFARI, pids_of(&[2])),
+            (MUSIC, pids_of(&[3])),
+        ]);
+        let settings = map(&[(MUSIC, Setting::new(50, false))]);
+        let taps = map(&[(SAFARI, target(&[2], "out")), (MUSIC, target(&[3], "out"))]);
+        let mut duck = ducking(0.5, &[SPOTIFY, SAFARI, MUSIC]);
+        duck.elsewhere = [SPOTIFY, SAFARI, MUSIC].map(String::from).into();
+        assert_eq!(
+            duck_plan(&apps, &settings, &BTreeMap::new(), &taps, &duck),
+            [
+                Action::Gain {
+                    app: MUSIC.into(),
+                    gain: ducked_gain(&Setting::new(50, false), 0.5)
+                },
+                Action::Destroy { app: SAFARI.into() },
+            ],
+            "no duck tap, a running one goes; a tap of the user's own setting is lowered"
+        );
+    }
+
+    #[test]
+    fn needed_taps_are_never_turned_into_lingering_ones() {
+        let t0 = Instant::now();
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
+        let taps = map(&[("a", target(&[1], "out"))]);
+        let settings = map(&[
+            ("a", Setting::new(50, false)),
+            ("b", Setting::new(20, false)),
+        ]);
+        let actions = plan(
+            &apps,
+            &settings,
+            &BTreeMap::new(),
+            &taps,
+            &BTreeMap::new(),
+            Some("headphones"),
+            &Duck::NONE,
+        );
+        assert_eq!(
+            linger(
+                actions.clone(),
+                &apps,
+                &taps,
+                Some("headphones"),
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                t0
+            ),
+            actions,
+            "rebuilds and creates stay"
+        );
     }
 }

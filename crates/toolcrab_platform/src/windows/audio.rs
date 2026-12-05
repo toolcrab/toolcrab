@@ -15,7 +15,7 @@
 //! `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
 //! `session_model`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -62,7 +62,7 @@ use super::audio_model::{
     SessionRecord,
 };
 use super::imaging::Com;
-use super::session_model::{self as sessions, AppDevice, Ledger, Original};
+use super::session_model::{self as sessions, AppDevice, Ledger, Original, Written};
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
     TapError, TapMeter, VolumeTap, peak_of,
@@ -740,6 +740,8 @@ struct Session {
     /// Whether Toolcrab last left it lowered for a boost (or could not tell that it got its
     /// volume back before it ended).
     lowered: Cell<bool>,
+    /// What a relative tap last wrote on it (`None` after any other write).
+    written: RefCell<Option<Written>>,
 }
 
 impl Session {
@@ -780,6 +782,7 @@ impl Session {
             events: registered.then_some(callback),
             boosted,
             lowered: Cell::new(false),
+            written: RefCell::new(None),
             control,
         })
     }
@@ -830,6 +833,7 @@ impl Session {
     }
 
     fn restore(&self, original: &Original) -> bool {
+        self.written.replace(None);
         let channels = (!original.channels.is_empty()).then_some(original.channels.as_slice());
         self.set(original.volume, channels)
     }
@@ -899,8 +903,9 @@ struct Hold {
     meter: Arc<TapMeter>,
     /// A volume tap (else it only measures).
     volume: bool,
-    /// The gain, balance and boost last applied (`None`: apply on the next tick).
-    applied: Option<(f32, f32, bool)>,
+    /// The gain, balance, boost and relative mode last applied (`None`: apply on the next
+    /// tick).
+    applied: Option<(f32, f32, bool, bool)>,
     boost: Option<Boost>,
     /// After a boost failed or ended by itself: when it may be tried again.
     boost_retry_at: Option<Instant>,
@@ -1304,8 +1309,9 @@ impl State {
     }
 
     /// Reads the sessions again, lets every tap take its new sessions, gives back what a
-    /// crashed run left, puts the taps' volumes back where they were changed from outside,
-    /// and pushes the snapshot when it changed.
+    /// crashed run left, puts the taps' volumes back where they were changed from outside (a
+    /// relative tap keeps the change as the app's own, `rebase`), and pushes the snapshot when
+    /// it changed.
     fn refresh(&mut self) {
         self.take_hush();
         let read = self.read_sessions();
@@ -1505,6 +1511,7 @@ impl State {
                         continue;
                     };
                     noted |= self.ledger.note(&session.identifier, original.clone());
+                    session.written.replace(None);
                     self.claims.insert(
                         instance.clone(),
                         Claim {
@@ -1603,6 +1610,7 @@ impl State {
         };
         let gain = hold.meter.gain();
         let balance = hold.meter.balance();
+        let relative = hold.meter.relative();
         let retry_wait = hold.boost_retry_at.is_some_and(|at| now < at);
         let dead = hold
             .boost
@@ -1629,7 +1637,7 @@ impl State {
             log::warn!("a boosted app's capture ended; it plays at 100 % for now");
         }
         let starting = want && !boosted && !retry_wait && !dead && !refused;
-        let state = (gain, balance, want && (boosted || starting));
+        let state = (gain, balance, want && (boosted || starting), relative);
         let changed = hold.applied != Some(state);
         let leading = hold.boost.as_ref().is_some_and(|boost| !boost.lowered);
         if !changed && !force && !dead && !leading {
@@ -1705,6 +1713,9 @@ impl State {
                         audio_boost::hushing(),
                     )
             });
+        if relative && !boosted {
+            self.rebase(id);
+        }
         let mut quiet = None;
         let mut lowering = Vec::new();
         for (session, claim) in self.held(id) {
@@ -1730,7 +1741,22 @@ impl State {
             } else {
                 sessions::channel_volumes(count, balance)
             };
+            let (volume, levels) = if relative && !boosted {
+                sessions::relative_volumes(&claim.original, gain, balance)
+            } else {
+                (volume, levels)
+            };
             let written = session.set(volume, (count > 0).then_some(levels.as_slice()));
+            session
+                .written
+                .replace((relative && !boosted && written).then(|| Written {
+                    gain,
+                    balance,
+                    volumes: Original {
+                        volume,
+                        channels: levels.clone(),
+                    },
+                }));
             session.lowered.set(boosted);
             if boosted {
                 lowering.push((active, written));
@@ -1741,7 +1767,7 @@ impl State {
             }
         }
         if let Some(hold) = self.holds.get_mut(&id) {
-            hold.applied = Some((gain, balance, boosted));
+            hold.applied = Some((gain, balance, boosted, relative));
             if let (Some(boost), Some(quiet)) = (&mut hold.boost, quiet)
                 && !boost.lowered
                 && sessions::all_lowered(lowering)
@@ -1754,6 +1780,29 @@ impl State {
                 boost.level.lower(quiet, from, gone);
                 boost.lowered = true;
             }
+        }
+    }
+
+    /// Keeps a volume changed from outside on a session hold `id` lowered relatively as the
+    /// session's own (`session_model::rebased_original`), in its claim and in the list.
+    fn rebase(&mut self, id: u64) {
+        let mut noted = false;
+        for (instance, claim) in &mut self.claims {
+            let Some(session) = self.sessions.get(instance).filter(|_| claim.owner == id) else {
+                continue;
+            };
+            let written = session.written.borrow().clone();
+            let (Some(written), Some(observed)) = (written, session.read()) else {
+                continue;
+            };
+            let original = sessions::rebased_original(&claim.original, &written, &observed);
+            if original != claim.original {
+                noted |= self.ledger.replace(&claim.identifier, original.clone());
+                claim.original = original;
+            }
+        }
+        if noted {
+            self.save_ledger();
         }
     }
 
@@ -1933,12 +1982,13 @@ impl State {
     }
 
     /// Starts a volume tap (`volume`) or a passive meter on `pids`; a tap whose `output` is
-    /// not the default output sends its apps there.
+    /// not the default output sends its apps there; `relative` as `TapMeter::relative`.
     fn start_hold(
         &mut self,
         pids: &[crate::Pid],
         gain: f32,
         volume: bool,
+        relative: bool,
         output: Option<&str>,
     ) -> Result<(u64, Arc<TapMeter>), TapError> {
         let hushed = self.take_hush();
@@ -1957,6 +2007,7 @@ impl State {
         self.next_id += 1;
         let id = self.next_id;
         let meter = Arc::new(TapMeter::new(gain));
+        meter.set_relative(relative);
         self.holds.insert(
             id,
             Hold {
@@ -2808,7 +2859,18 @@ impl AudioSource for WindowsAudioSource {
     ) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
         let output = output.to_owned();
-        ask_tap(move |state| state.start_hold(&pids, gain, true, Some(&output))).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, gain, true, false, Some(&output))).map(tap)
+    }
+
+    fn start_relative_tap(
+        &self,
+        pids: &[crate::Pid],
+        gain: f32,
+        output: &str,
+    ) -> Result<Box<dyn VolumeTap>, TapError> {
+        let pids = pids.to_vec();
+        let output = output.to_owned();
+        ask_tap(move |state| state.start_hold(&pids, gain, true, true, Some(&output))).map(tap)
     }
 
     fn set_default_output(&self, uid: &str) -> Result<()> {
@@ -2818,7 +2880,7 @@ impl AudioSource for WindowsAudioSource {
 
     fn start_meter(&self, pids: &[crate::Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
         let pids = pids.to_vec();
-        ask_tap(move |state| state.start_hold(&pids, 1.0, false, None)).map(tap)
+        ask_tap(move |state| state.start_hold(&pids, 1.0, false, false, None)).map(tap)
     }
 
     fn set_output_mute(&self, muted: bool) -> Result<()> {

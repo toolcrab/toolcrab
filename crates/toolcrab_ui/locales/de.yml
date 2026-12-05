@@ -260,6 +260,10 @@ settings:
         label: "Erinnern, dass die Aufnahme pausiert ist"
       pause_sound:
         label: "Ton beim Sprechen in der Pause"
+      duck_others:
+        label: "Andere Apps beim Diktieren leiser"
+      duck_percent:
+        label: "Lautstärke anderer Apps"
     timer:
       sound:
         label: "Ton am Ende"
@@ -627,6 +631,9 @@ settings:
     pause_reminder_off: "Aus"
     pause_reminder_minutes: "%{minutes} Min."
     pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden."
+    duck_others_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Anrufe und Apps zur Musikproduktion bleiben unverändert."
+    duck_others_headset_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Anrufe und Apps zur Musikproduktion bleiben unverändert. Nicht, während Bluetooth-Kopfhörer abspielen und mit ihrem eigenen Mikrofon aufnehmen: Das System macht sie dann schon leiser."
+    duck_silent: "Stumm"
   timer:
     sound_description:
       macos: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."
@@ -1081,6 +1088,7 @@ audio:
     empty: "Keine Apps nutzen Audio"
     sort_on: "Spielende Apps zuerst: ein"
     sort_off: "Spielende Apps zuerst: aus"
+    ducked: "Andere Apps sind leiser, während du diktierst."
   row:
     mute: "Stummschalten (M)"
     unmute: "Ton an (M)"

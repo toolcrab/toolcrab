@@ -266,6 +266,10 @@ settings:
         label: "Rappeler que l’enregistrement est en pause"
       pause_sound:
         label: "Son quand vous parlez pendant la pause"
+      duck_others:
+        label: "Baisser les autres apps pendant la dictée"
+      duck_percent:
+        label: "Niveau des autres apps"
     timer:
       sound:
         label: "Son à la fin"
@@ -634,6 +638,9 @@ settings:
     pause_reminder_off: "Désactivé"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un son bref quand vous parlez pendant que l’enregistrement est en pause, au plus une fois toutes les 30 secondes."
+    duck_others_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les appels et les apps de production musicale ne changent pas."
+    duck_others_headset_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les appels et les apps de production musicale ne changent pas. Pas pendant que des écouteurs Bluetooth jouent et enregistrent avec leur propre micro : le système les rend déjà moins forts."
+    duck_silent: "Muet"
   timer:
     sound_description:
       macos: "Joue une fois le son système « Verre », au volume du système."
@@ -1114,6 +1121,7 @@ audio:
     empty: "Aucune app n’utilise l’audio"
     sort_on: "Apps en lecture en premier : oui"
     sort_off: "Apps en lecture en premier : non"
+    ducked: "Les autres apps sont baissées pendant que vous dictez."
   row:
     mute: "Couper le son (M)"
     unmute: "Rétablir le son (M)"

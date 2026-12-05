@@ -247,16 +247,28 @@ impl Control {
         }
     }
 
-    /// A dropdown of whole numbers that stores the chosen one as a number.
-    pub fn integers(
+    /// A dropdown of whole numbers that stores the chosen one as a number: `choices`, with
+    /// `current` (the value in use) put among them in order when it is none of them, each shown
+    /// as `label` gives it.
+    pub fn integers<L: Into<SharedString>>(
         setting: &'static str,
-        options: Vec<(SharedString, SharedString)>,
-        read: impl Fn(&App) -> SharedString + 'static,
+        choices: impl IntoIterator<Item = i64>,
+        current: i64,
+        label: impl Fn(i64) -> L,
     ) -> Self {
+        let mut values: Vec<i64> = choices.into_iter().collect();
+        if !values.contains(&current) {
+            values.push(current);
+            values.sort_unstable();
+        }
+        let shown = SharedString::from(current.to_string());
         Control::Dropdown {
             setting,
-            options,
-            read: Rc::new(read),
+            options: values
+                .into_iter()
+                .map(|value| (SharedString::from(value.to_string()), label(value).into()))
+                .collect(),
+            read: Rc::new(move |_| shown.clone()),
             write: Rc::new(|value, _| value.parse::<i64>().ok().map(|number| json!(number))),
         }
     }
@@ -792,5 +804,56 @@ mod tests {
             "Press Fn + F5."
         );
         assert!(custom(None).describe().get("note").is_none());
+    }
+
+    #[gpui::test]
+    fn a_whole_number_outside_the_choices_is_offered_in_its_place_with_its_unit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let choices = [250, 500, 750, 1000, 1200];
+        let seconds = |ms: i64| format!("{} s", ms as f64 / 1000.0);
+        // The values offered and the label the dropdown shows for the value in use.
+        let offered = |current: i64| {
+            let Control::Dropdown {
+                options,
+                read,
+                write,
+                ..
+            } = Control::integers("island.open_delay_ms", choices, current, seconds)
+            else {
+                panic!("a dropdown");
+            };
+            let shown = cx.update(|cx| read(cx));
+            assert_eq!(cx.update(|cx| write(&shown, cx)), Some(json!(current)));
+            let label = options
+                .iter()
+                .find(|(value, _)| *value == shown)
+                .map(|(_, label)| label.to_string())
+                .expect("the value in use is among the options");
+            let values: Vec<i64> = options
+                .iter()
+                .map(|(value, _)| value.parse().unwrap())
+                .collect();
+            (values, label)
+        };
+        assert_eq!(
+            offered(800),
+            (vec![250, 500, 750, 800, 1000, 1200], "0.8 s".into())
+        );
+        assert_eq!(offered(750), (choices.to_vec(), "0.75 s".into()));
+        assert_eq!(offered(250), (choices.to_vec(), "0.25 s".into()));
+        assert_eq!(offered(1200), (choices.to_vec(), "1.2 s".into()));
+        assert_eq!(
+            offered(751),
+            (vec![250, 500, 750, 751, 1000, 1200], "0.751 s".into())
+        );
+        assert_eq!(
+            offered(249),
+            (vec![249, 250, 500, 750, 1000, 1200], "0.249 s".into())
+        );
+        assert_eq!(
+            offered(1201),
+            (vec![250, 500, 750, 1000, 1200, 1201], "1.201 s".into())
+        );
     }
 }
