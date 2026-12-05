@@ -40,12 +40,24 @@ struct FakeClock {
     now: AtomicU64,
     /// `Clock::steady_ms`, moved only by a fake draft (`EngineState::preview_took_ms`).
     steady: Arc<AtomicU64>,
+    /// How far `jump` moved `now` past `Clock::monotonic_ms`.
+    jumped: AtomicU64,
     wakers: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl FakeClock {
     fn advance(&self, ms: u64) {
         self.now.fetch_add(ms, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Moves the wall clock alone by `ms`, as a suspend or a clock step does.
+    fn jump(&self, ms: u64) {
+        self.jumped.fetch_add(ms, Ordering::SeqCst);
+        self.advance(ms);
+    }
+
+    fn wake(&self) {
         for wake in lock(&self.wakers).iter() {
             wake();
         }
@@ -59,6 +71,10 @@ impl Clock for FakeClock {
 
     fn steady_ms(&self) -> u64 {
         self.steady.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        self.now.load(Ordering::SeqCst) - self.jumped.load(Ordering::SeqCst)
     }
 
     fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {

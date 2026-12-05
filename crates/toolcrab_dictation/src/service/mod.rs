@@ -174,6 +174,12 @@ pub trait Clock: Send + Sync {
     /// Milliseconds that only move forward, to measure how long work takes; the real clock's
     /// do not follow changes of the wall clock.
     fn steady_ms(&self) -> u64;
+    /// Milliseconds that only move forward, on the clock the system's paste keys measure their
+    /// limit by (`KEYS_LIMIT`, an `Instant`): a deadline on it holds across a suspend or a step
+    /// of the wall clock. `steady_ms`, unless a test clock moves them apart.
+    fn monotonic_ms(&self) -> u64 {
+        self.steady_ms()
+    }
     /// Calls `wake` each time the time moves other than by passing (a test clock), so waiting
     /// threads look at it again. The real clock never calls it.
     fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
@@ -1100,6 +1106,7 @@ impl DictationHandle {
             speaker_problem: None,
             pending: None,
             answer: None,
+            answer_asked: 0,
             kept: None,
             put_back_at: None,
             review: None,
@@ -1781,6 +1788,8 @@ struct Controller {
     pending: Option<Pending>,
     /// Where the answer to the keys of `Phase::Answer` comes, from the thread that sent them.
     answer: Option<Receiver<anyhow::Result<()>>>,
+    /// `Clock::monotonic_ms` when those keys were asked for.
+    answer_asked: u64,
     /// The copy of the paste under way or just done, with what the pasteboard held before.
     kept: Option<Kept>,
     /// When `kept` goes back on the pasteboard (or it is cleared), once pasted.

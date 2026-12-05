@@ -826,6 +826,56 @@ fn a_paste_dropped_or_unanswered_is_not_a_prompt_sends_no_enter_and_stays_copied
 }
 
 #[test]
+fn a_wall_clock_jump_while_keys_are_awaited_never_fails_a_paste_that_may_still_go_out() {
+    // (case, the jump of the wall clock alone, whether the keys are answered after it)
+    for (case, jump, answered) in [
+        ("suspend, then pasted", KEYS_ANSWER_MS * 100, true),
+        (
+            "step just past the limit, then pasted",
+            KEYS_ANSWER_MS,
+            true,
+        ),
+        ("suspend, never answered", KEYS_ANSWER_MS * 100, false),
+    ] {
+        let name = format!("answer-jump-{}", case.replace([' ', ','], "-"));
+        let (rig, h) = started(&name, with(AfterStop::Paste), text("Mine."));
+        *lock(&rig.outlet.answer_later) = true;
+        let id = delivered(&rig, &h, 1);
+        h.tick(&rig, PASTE_DELAY_MS);
+        wait_for("the paste", || {
+            rig.outlet.calls().last() == Some(&Out::Paste)
+        });
+        h.tick(&rig, 1);
+        rig.clock.jump(jump);
+        h.tick(&rig, 0);
+        assert!(
+            rig.glances.notices().is_empty(),
+            "{case}: not failed while the system may still send the keys"
+        );
+        if answered {
+            answer(&rig, &h, Out::Paste, Ok(()));
+            assert!(prompt(&h, &id), "{case}: pasted");
+            h.tick(&rig, RESTORE_DELAY_MS);
+            assert_eq!(put_backs(&rig), 1, "{case}");
+            assert!(
+                rig.glances.notices().is_empty(),
+                "{case}: a paste says nothing"
+            );
+        } else {
+            h.tick(&rig, KEYS_ANSWER_MS - 2);
+            assert!(
+                rig.glances.notices().is_empty(),
+                "{case}: 1 ms before the limit"
+            );
+            h.tick(&rig, 1);
+            wait_for("the failure", || rig.glances.notices() == [PASTE_FAILED]);
+            assert!(!prompt(&h, &id), "{case}");
+        }
+        h.handle.shutdown();
+    }
+}
+
+#[test]
 fn a_paste_from_review_ends_as_its_answer_says() {
     for ok in [true, false] {
         let (rig, h) = started(

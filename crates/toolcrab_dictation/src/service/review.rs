@@ -156,8 +156,9 @@ pub const ACTIVATE_WAIT_MS: u64 = 1_000;
 /// From the paste keys to the Enter of a paste-and-send (review or `AfterStop::PasteAndSend`): 250 ms, so that the app has taken the
 /// pasted text (some read the clipboard asynchronously) before Enter sends it. Ours.
 pub const SEND_DELAY_MS: u64 = 250;
-/// How long the answer to sent keys may take before they count as not sent: the Linux portal's
-/// limit for sending them after the ask plus `KEYS_SEND_MS`, 3 s; the keys never go out later.
+/// How long the answer to sent keys may take before they count as not sent, on
+/// `Clock::monotonic_ms`: the Linux portal's limit for sending them after the ask, on the same
+/// clock, plus `KEYS_SEND_MS`, 3 s; the keys never go out later.
 pub const KEYS_ANSWER_MS: u64 =
     toolcrab_platform::linux::remote_desktop::KEYS_LIMIT.as_millis() as u64 + KEYS_SEND_MS;
 /// From the portal's decision to send the keys to their answer here: the key presses and the
@@ -394,12 +395,22 @@ impl Controller {
         match pending.phase {
             Phase::Answer { enter } => {
                 // The answer may have come before its wake-up was handled.
-                let result = match self.answer.take().map(|a| a.try_recv()) {
-                    Some(Ok(result)) => result,
-                    _ => Err(anyhow::anyhow!(
+                let answered = self.answer.as_ref().and_then(|a| a.try_recv().ok());
+                let waited = self.clock.monotonic_ms().saturating_sub(self.answer_asked);
+                let result = match answered {
+                    Some(result) => result,
+                    // The wall clock jumped (a suspend, a clock step): the system's limit for
+                    // the keys has not run out on its own clock, so they may still go out.
+                    None if waited < KEYS_ANSWER_MS && self.answer.is_some() => {
+                        let left = KEYS_ANSWER_MS - waited;
+                        self.pending = Some(next(pending.phase, now + left));
+                        return;
+                    }
+                    None => Err(anyhow::anyhow!(
                         "the system did not say whether the keys were sent"
                     )),
                 };
+                self.answer = None;
                 self.keys_answered(pending, enter, result, now);
             }
             Phase::Activating { since } => {
@@ -452,6 +463,7 @@ impl Controller {
             Ok(result) => self.keys_answered(pending, enter, result, now),
             Err(_) => {
                 self.answer = Some(answer);
+                self.answer_asked = self.clock.monotonic_ms();
                 self.pending = Some(Pending {
                     phase: Phase::Answer { enter },
                     at: now + KEYS_ANSWER_MS,
