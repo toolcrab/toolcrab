@@ -178,17 +178,16 @@ impl Hub {
     }
 
     /// Tells every tap that streams came or went, and gives the remembered volumes back
-    /// (`give_back_remembered`).
+    /// (`give_back_remembered`). Lock order: the ledger, then the wakers.
     pub fn wake(&self) {
-        let covered = {
-            let mut wakers = lock(&self.wakers);
-            wakers.retain(|waker| waker.sender.send(Message::Streams).is_ok());
-            covered(&wakers)
-        };
+        lock(&self.wakers).retain(|waker| waker.sender.send(Message::Streams).is_ok());
         let mut ledger = lock(&self.ledger);
         if !ledger.remembers() {
             return;
         }
+        // Read under the ledger lock: a tap that starts now is either covered here or reads
+        // the streams after the give-back (see `start`).
+        let covered = covered(&lock(&self.wakers));
         if let Ok(streams) = self.server.streams() {
             self.give_back_remembered(&mut ledger, &streams, &covered);
         }
@@ -238,8 +237,8 @@ impl Hub {
         if taken() {
             return;
         }
-        let covered = covered(&lock(&self.wakers));
         let mut ledger = lock(&self.ledger);
+        let covered = covered(&lock(&self.wakers));
         let left = ledger.left_over();
         if left.is_none() && ledger.held(restore::ORPHAN).is_empty() && !ledger.remembers() {
             return;
@@ -711,16 +710,21 @@ fn start(
         applied: (meter.gain().to_bits(), meter.balance().to_bits(), relative),
         changed_at: None,
     };
-    // Before the first read, so a stream that starts during it wakes the worker.
+    // Before the first read, so a stream that starts during it wakes the worker; under the
+    // ledger lock, so a give-back of a remembered app (`Hub::wake`) either leaves the
+    // processes to this tap or is done before the read.
     let (sender, messages) = mpsc::channel();
     let covers = match worker.kind {
         Kind::Volume { .. } => worker.pids.clone(),
         Kind::Meter => Vec::new(),
     };
-    lock(&hub.wakers).push(Waker {
-        sender: sender.clone(),
-        covers,
-    });
+    {
+        let _ledger = lock(&hub.ledger);
+        lock(&hub.wakers).push(Waker {
+            sender: sender.clone(),
+            covers,
+        });
+    }
     worker.refresh()?;
     if worker.streams.is_empty() {
         return Err(TapError::ProcessesGone);
