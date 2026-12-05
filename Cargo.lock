@@ -7463,6 +7463,7 @@ dependencies = [
  "futures",
  "gpui-component",
  "gpui-pre",
+ "libc",
  "log",
  "serde",
  "serde_json",

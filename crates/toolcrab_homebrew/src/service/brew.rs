@@ -4,7 +4,7 @@
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -31,6 +31,7 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// After a cancel's SIGTERM, how long the child may take before it is killed.
 pub const CANCEL_GRACE: Duration = Duration::from_secs(3);
 /// After the child ended, how long its output is still read (a grandchild may hold the pipe).
+/// A read waits no longer for it either.
 const DRAIN: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(50);
 
@@ -138,8 +139,9 @@ pub struct Output {
 pub trait Runner: Send + Sync {
     /// Where `brew` is now; `None` when Homebrew is not installed.
     fn locate(&self) -> Option<PathBuf>;
-    /// Runs `brew args` to its end, at most `timeout`. Once `stop` is true the child is killed
-    /// and the read fails with `ErrorKind::Interrupted`, without waiting for its output.
+    /// Runs `brew args` to its end, at most `timeout`. On a timeout, or once `stop` is true, the
+    /// child and every process it started are killed; a stopped read fails with
+    /// `ErrorKind::Interrupted`, without waiting for its output.
     fn read(
         &self,
         brew: &Path,
@@ -184,12 +186,27 @@ fn clean(bytes: &[u8]) -> String {
     text.rsplit('\r').next().unwrap_or_default().to_string()
 }
 
-fn read_all(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+/// The whole text of `pipe`, once it closes.
+fn read_all(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<String> {
+    let (sender, text) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = pipe.read_to_end(&mut bytes);
-        String::from_utf8_lossy(&bytes).into_owned()
-    })
+        let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+    });
+    text
+}
+
+/// Kills `child` and, on Unix, its process group: the read's own (`process_group(0)`), so a
+/// grandchild such as `brew update`'s `git fetch` does not live on holding the pipes.
+fn kill_group(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: a plain signal to the group this read started; the child is not reaped yet,
+        // so its pid, the group's id, is still its own.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
 }
 
 fn send_lines(pipe: impl Read + Send + 'static, sender: mpsc::Sender<String>) {
@@ -218,7 +235,10 @@ impl Runner for SystemRunner {
         timeout: Duration,
         stop: &AtomicBool,
     ) -> io::Result<Output> {
-        let mut child = command(brew, args).spawn()?;
+        let mut command = command(brew, args);
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()?;
         let stdout = read_all(child.stdout.take().expect("piped"));
         let stderr = read_all(child.stderr.take().expect("piped"));
         let deadline = Instant::now() + timeout;
@@ -228,22 +248,22 @@ impl Runner for SystemRunner {
                 break status;
             }
             if stop.load(Ordering::SeqCst) {
-                // A read changes nothing, so a kill is safe; a grandchild may hold the pipes.
-                let _ = child.kill();
+                // A read changes nothing, so a kill is safe.
+                kill_group(&mut child);
                 let _ = child.wait();
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
             }
             if Instant::now() >= deadline {
                 timed_out = true;
-                let _ = child.kill();
+                kill_group(&mut child);
                 break child.wait()?;
             }
             thread::sleep(POLL);
         };
         Ok(Output {
             code: status.code(),
-            stdout: stdout.join().unwrap_or_default(),
-            stderr: stderr.join().unwrap_or_default(),
+            stdout: stdout.recv_timeout(DRAIN).unwrap_or_default(),
+            stderr: stderr.recv_timeout(DRAIN).unwrap_or_default(),
             timed_out,
         })
     }
@@ -521,5 +541,68 @@ mod tests {
         let code = runner.stream(sh, &args, &cancel, &mut |_| {}).unwrap();
         assert_eq!(code, None, "ended by SIGTERM");
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A child that leaves a grandchild holding its pipes (as `brew update` leaves `git
+    /// fetch`): a timeout or a stop ends both at once, and the read does not wait on the pipes.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_or_a_stop_ends_the_grandchildren_too() {
+        let sh = Path::new("/bin/sh");
+        let runner = SystemRunner;
+        let gone = |pid: libc::pid_t| {
+            let until = Instant::now() + Duration::from_secs(2);
+            // SAFETY: signal 0 only asks whether the pid exists.
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                if Instant::now() >= until {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            true
+        };
+
+        let never = AtomicBool::new(false);
+        let started = Instant::now();
+        let output = runner
+            .read(
+                sh,
+                &["-c", "sleep 30 & echo $!; wait"],
+                Duration::from_millis(300),
+                &never,
+            )
+            .unwrap();
+        assert!(output.timed_out && output.code.is_none());
+        assert!(
+            started.elapsed() < DRAIN,
+            "the pipes closed with the group: {:?}",
+            started.elapsed()
+        );
+        let grandchild: libc::pid_t = output.stdout.trim().parse().unwrap();
+        assert!(gone(grandchild), "the grandchild {grandchild} was killed");
+
+        let file = std::env::temp_dir().join(format!("toolcrab-brew-stop-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let stop = AtomicBool::new(false);
+        let script = format!("sleep 30 & echo $! > '{}'; wait", file.display());
+        let started = Instant::now();
+        let stopped = thread::scope(|scope| {
+            scope.spawn(|| {
+                while std::fs::read_to_string(&file).map_or(true, |pid| !pid.ends_with('\n')) {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                stop.store(true, Ordering::SeqCst);
+            });
+            runner.read(sh, &["-c", &script], READ_TIMEOUT, &stop)
+        });
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let grandchild: libc::pid_t = std::fs::read_to_string(&file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(gone(grandchild), "the grandchild {grandchild} was killed");
     }
 }
