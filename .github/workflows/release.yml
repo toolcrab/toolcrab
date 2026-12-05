@@ -13,6 +13,10 @@
 # text is that section. A pull request that changes the packaging, or a manual run, only
 # uploads the packages as workflow artifacts.
 #
+# Before tagging, run this workflow by hand on main (Actions → Release → Run workflow): it builds
+# every package, the ARM64 ones included, signs and notarizes the macOS app and publishes
+# nothing, so a broken build shows up before the tag.
+#
 # Every released file carries build provenance; verify one with
 # `gh attestation verify <file> -R toolcrab/toolcrab`.
 name: Release
