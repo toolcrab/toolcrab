@@ -13,7 +13,7 @@
 //! another one (the server did not keep it), or `REMEMBER_FOR` passed.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -72,6 +72,9 @@ const REMEMBER_MOST: usize = 32;
 /// How long a key stays remembered: an app or role not heard again within a week most likely
 /// got another volume since, and each remembered key costs a stream read per server event.
 const REMEMBER_FOR: u64 = 7 * 24 * 60 * 60;
+/// How long a new stream may show another volume before the server's own restore (which
+/// can come after the stream, as on PipeWire) gives it the remembered one.
+const RESTORE_WAIT: Duration = Duration::from_secs(1);
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -125,6 +128,9 @@ pub struct Ledger {
     remembered: BTreeMap<String, Remembered>,
     /// A `lowered` changed since the file was last written.
     unsaved: bool,
+    /// When each free stream of a remembered key was first seen at another volume than the
+    /// remembered one (`forget_moved`).
+    unrestored: BTreeMap<u32, Instant>,
 }
 
 impl Ledger {
@@ -137,6 +143,7 @@ impl Ledger {
             last_set: BTreeMap::new(),
             remembered: BTreeMap::new(),
             unsaved: false,
+            unrestored: BTreeMap::new(),
         }
     }
 
@@ -386,25 +393,40 @@ impl Ledger {
     }
 
     /// Forgets each remembered key that a stream of `streams` no tap holds (or covers, see
-    /// `give_back_remembered`) shows at another volume than its lowered one: the server did
-    /// not give it the lowered volume, so it no longer would.
-    pub fn forget_moved(&mut self, streams: &[Stream], covered: &[u32]) {
+    /// `give_back_remembered`) still shows at another volume than its lowered one
+    /// `RESTORE_WAIT` after it was first seen so (at `now`): the server did not give it the
+    /// lowered volume, so it no longer would.
+    pub fn forget_moved(&mut self, streams: &[Stream], covered: &[u32], now: Instant) {
         let mut moved = Vec::new();
+        let mut seen = BTreeMap::new();
         for stream in streams {
-            let free = stream
-                .index
-                .is_some_and(|index| !self.streams.contains_key(&index))
+            let Some(index) = stream.index else {
+                continue;
+            };
+            let free = !self.streams.contains_key(&index)
                 && !stream.pid().is_some_and(|pid| covered.contains(&pid));
             if !free {
                 continue;
             }
-            let now = current(stream);
-            moved.extend(memory_keys(stream).into_iter().filter(|key| {
-                self.remembered
-                    .get(key)
-                    .is_some_and(|remembered| remembered.lowered != now)
-            }));
+            let volumes = current(stream);
+            let keys: Vec<String> = memory_keys(stream)
+                .into_iter()
+                .filter(|key| {
+                    self.remembered
+                        .get(key)
+                        .is_some_and(|remembered| remembered.lowered != volumes)
+                })
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            let since = self.unrestored.get(&index).copied().unwrap_or(now);
+            seen.insert(index, since);
+            if now.saturating_duration_since(since) >= RESTORE_WAIT {
+                moved.extend(keys);
+            }
         }
+        self.unrestored = seen;
         self.forget(&moved);
     }
 
@@ -860,14 +882,55 @@ pub(crate) mod tests {
             of_app(72, 52, Some("Other"), &[9000]),
             of_app(73, 52, Some("Player"), &[5000]),
         ];
-        ledger.forget_moved(&streams, &[51]);
+        let start = Instant::now();
+        let later = start + RESTORE_WAIT;
+        ledger.forget_moved(&streams, &[51], start);
+        ledger.forget_moved(&streams, &[51], later);
         assert!(
             ledger.remembers(),
             "held, covered, another app, at the lowered volume"
         );
-        ledger.forget_moved(&[of_app(74, 53, Some("Player"), &[5000, 5000])], &[]);
+        let other_layout = [of_app(74, 53, Some("Player"), &[5000, 5000])];
+        ledger.forget_moved(&other_layout, &[], start);
+        assert!(
+            ledger.remembers(),
+            "first seen: the server may restore it yet"
+        );
+        ledger.forget_moved(&other_layout, &[], later - Duration::from_millis(1));
+        assert!(ledger.remembers(), "not yet");
+        ledger.forget_moved(&other_layout, &[], later);
         assert!(!ledger.remembers(), "another layout is another volume");
         assert!(decode(&file.read().unwrap()).unwrap().remembered.is_empty());
+    }
+
+    #[test]
+    fn a_new_stream_the_server_restores_late_keeps_the_remembering() {
+        let (mut ledger, _) = ended_at(Some("Player"), &[19661], &[5000], true);
+        let start = Instant::now();
+        ledger.forget_moved(&[of_app(74, 53, Some("Player"), &[65536])], &[], start);
+        let restored = [of_app(74, 53, Some("Player"), &[5000])];
+        ledger.forget_moved(&restored, &[], start + Duration::from_millis(300));
+        assert_eq!(
+            ledger.give_back_remembered(&restored, &[]).len(),
+            1,
+            "lowered by the server a moment later: given back"
+        );
+        let next = [of_app(75, 54, Some("Player"), &[65536])];
+        ledger.forget_moved(&next, &[], start + RESTORE_WAIT * 2);
+        ledger.forget_moved(
+            &next,
+            &[],
+            start + RESTORE_WAIT * 3 - Duration::from_millis(1),
+        );
+        assert!(
+            ledger.remembers(),
+            "a stream seen again counts from its own first sight"
+        );
+        ledger.forget_moved(&[], &[], start + RESTORE_WAIT * 3);
+        ledger.forget_moved(&next, &[], start + RESTORE_WAIT * 4);
+        assert!(ledger.remembers(), "a gap without it starts the wait again");
+        ledger.forget_moved(&next, &[], start + RESTORE_WAIT * 5);
+        assert!(!ledger.remembers());
     }
 
     #[test]

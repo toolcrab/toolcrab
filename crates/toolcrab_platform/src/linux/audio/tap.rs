@@ -210,7 +210,7 @@ impl Hub {
                 ledger.forget(&keys);
             }
         }
-        ledger.forget_moved(streams, covered);
+        ledger.forget_moved(streams, covered, Instant::now());
     }
 
     fn sink_names(&self) -> Vec<String> {
