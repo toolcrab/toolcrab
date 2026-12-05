@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use toolcrab_core::{VersionedFile, has_broken_copy, write_atomically};
+use toolcrab_core::{VersionedFile, has_broken_copy, keep_copy, write_atomically};
 
 use super::history::Entry;
 
@@ -22,9 +22,20 @@ const FILE: VersionedFile = VersionedFile {
 };
 
 #[derive(Serialize, Deserialize)]
-struct HistoryFile {
+struct HistoryFile<E = Entry> {
     version: u32,
-    entries: Vec<Entry>,
+    entries: Vec<E>,
+}
+
+/// What `Store::load` read.
+#[derive(Debug)]
+pub struct Loaded {
+    pub entries: Vec<Entry>,
+    /// How many saved entries could not be read and were left out.
+    pub dropped: usize,
+    /// Where the file as it was is kept when `dropped` is not 0: its copy, or `history.json`
+    /// itself when no copy could be made.
+    pub kept: Option<PathBuf>,
 }
 
 /// Reads and writes one history directory.
@@ -36,10 +47,6 @@ pub struct Store {
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
-    }
-
-    fn history_path(&self) -> PathBuf {
-        self.dir.join("history.json")
     }
 
     fn images_dir(&self) -> PathBuf {
@@ -67,20 +74,47 @@ impl Store {
     /// `images/` and `rich/` no entry owns are deleted, unless a `history.json.broken*` copy is
     /// there: its entries may own them.
     ///
+    /// Entries are read one by one: one that cannot be read is left out, and the file as it was
+    /// is copied to `history.json.broken` (see `keep_copy`) first; when even that fails, the
+    /// file stays and `Loaded::kept` names it, so the caller must not save over it.
+    ///
     /// On error (unreadable, not JSON, unknown version) the file is renamed to
-    /// `history.json.broken` (or `.broken.1`, … when taken, see `move_aside`) so a later save
-    /// cannot overwrite it, images are left alone so
+    /// `history.json.broken` (or `.broken.1`, … when taken, see `move_aside`; the error's
+    /// `MovedAside` context) so a later save cannot overwrite it, images are left alone so
     /// nothing more is lost, and the caller starts with an empty history. If even the rename
     /// fails, `history.json` stays and `has_history_file` tells the caller not to save.
-    pub fn load(&self) -> Result<Vec<Entry>> {
+    pub fn load(&self) -> Result<Loaded> {
         let path = self.history_path();
-        let entries = FILE
-            .load(&path, |file: HistoryFile| Ok(file.entries))?
+        let values = FILE
+            .load(&path, |file: HistoryFile<serde_json::Value>| {
+                Ok(file.entries)
+            })?
             .unwrap_or_default();
+        let total = values.len();
+        let entries: Vec<Entry> = values
+            .into_iter()
+            .filter_map(|value| serde_json::from_value(value).ok())
+            .collect();
+        let dropped = total - entries.len();
+        let kept = (dropped > 0).then(|| {
+            keep_copy(&path).unwrap_or_else(|error| {
+                log::error!("the clipboard history cannot be copied aside: {error:#}");
+                path.clone()
+            })
+        });
         if !has_broken_copy(&path) {
             self.delete_orphan_files(&entries);
         }
-        Ok(entries)
+        Ok(Loaded {
+            entries,
+            dropped,
+            kept,
+        })
+    }
+
+    /// The path of `history.json`.
+    pub fn history_path(&self) -> PathBuf {
+        self.dir.join("history.json")
     }
 
     /// Whether `history.json` exists (after a failed `load`: it could not be moved aside).
@@ -228,7 +262,7 @@ mod tests {
         const FIXTURE: &str = include_str!("fixtures/history_v1.json");
         let (dir, store) = store("store-released");
         fs::write(dir.join("history.json"), FIXTURE).unwrap();
-        let entries = store.load().unwrap();
+        let entries = store.load().unwrap().entries;
         assert_eq!(entries.len(), 7);
         assert_eq!(names_in(&dir), ["history.json"], "no .broken file");
         assert!(entries.iter().any(|entry| entry.pinned));
@@ -240,7 +274,7 @@ mod tests {
                 .any(|entry| entry.secret == Some(SecretMark::Kept))
         );
         store.save(&entries).unwrap();
-        assert_eq!(store.load().unwrap(), entries);
+        assert_eq!(store.load().unwrap().entries, entries);
         let saved = fs::read_to_string(dir.join("history.json")).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
@@ -253,7 +287,7 @@ mod tests {
     fn missing_directory_loads_empty() {
         let tmp = test_dir("store-missing");
         let store = Store::new(tmp.join("nope"));
-        assert_eq!(store.load().unwrap(), []);
+        assert_eq!(store.load().unwrap().entries, []);
     }
 
     #[test]
@@ -265,7 +299,7 @@ mod tests {
         let entries = vec![text("a", "first"), pinned, image("img", "h")];
         store.write_image("img.png", b"png").unwrap();
         store.save(&entries).unwrap();
-        assert_eq!(store.load().unwrap(), entries);
+        assert_eq!(store.load().unwrap().entries, entries);
         assert_eq!(names_in(&store.dir().join("images")), ["img.png"]);
     }
 
@@ -297,7 +331,7 @@ mod tests {
         for (index, (_, text)) in apps.iter().enumerate() {
             assert_eq!(json["entries"][index]["source_app"], *text);
         }
-        assert_eq!(store.load().unwrap(), entries);
+        assert_eq!(store.load().unwrap().entries, entries);
     }
 
     fn rich(id: &str, rtf: bool, html: bool) -> Entry {
@@ -315,7 +349,7 @@ mod tests {
         let old = br#"{"version":1,"entries":[{"id":"a","kind":{"type":"text","text":"old"},"created_at":5,"pinned":false,"source_app":null}]}"#;
         fs::create_dir_all(store.dir()).unwrap();
         fs::write(store.history_path(), old).unwrap();
-        let entries = store.load().unwrap();
+        let entries = store.load().unwrap().entries;
         assert_eq!(
             entries,
             [Entry {
@@ -347,7 +381,7 @@ mod tests {
             }
         }
         store.save(&entries).unwrap();
-        assert_eq!(store.load().unwrap(), entries);
+        assert_eq!(store.load().unwrap().entries, entries);
         assert_eq!(
             names_in(&store.dir().join("rich")),
             ["a.html", "a.rtf", "b.html", "c.rtf"]
@@ -364,7 +398,7 @@ mod tests {
         let newer = br#"{"version":1,"entries":[{"id":"a","kind":{"type":"text","text":"x"},"created_at":1,"pinned":false,"source_app":null,"rich":{"rtf":"a.rtf","future":"y"},"future":1}]}"#;
         fs::create_dir_all(store.dir()).unwrap();
         fs::write(store.history_path(), newer).unwrap();
-        let entries = store.load().unwrap();
+        let entries = store.load().unwrap().entries;
         assert_eq!(
             entries[0].rich.as_ref().unwrap().rtf.as_deref(),
             Some("a.rtf")
@@ -382,7 +416,7 @@ mod tests {
             text("b", "typed"),
         ];
         store.save(&entries).unwrap();
-        assert_eq!(store.load().unwrap(), entries);
+        assert_eq!(store.load().unwrap().entries, entries);
         let json: serde_json::Value =
             serde_json::from_slice(&fs::read(store.history_path()).unwrap()).unwrap();
         assert_eq!(json["version"], 1, "an additive field, no new version");
@@ -454,7 +488,7 @@ mod tests {
     fn entry_whose_image_is_missing_is_still_loaded() {
         let (_dir, store) = store("store-missing-image");
         store.save(&[image("gone", "h")]).unwrap();
-        assert_eq!(store.load().unwrap(), [image("gone", "h")]);
+        assert_eq!(store.load().unwrap().entries, [image("gone", "h")]);
     }
 
     /// Writes `content` as `history.json`, loads it, and checks the broken-file handling.
@@ -495,15 +529,100 @@ mod tests {
             "not a history file",
         );
         assert_broken(
-            "store-bad-entry",
-            br#"{"version":1,"entries":[{"id":"a"}]}"#,
+            "store-entries-not-a-list",
+            br#"{"version":1,"entries":{"id":"a"}}"#,
             "invalid history entries",
         );
-        assert_broken(
-            "store-bad-kind",
-            br#"{"version":1,"entries":[{"id":"a","kind":{"type":"video"},"created_at":1,"pinned":false,"source_app":null}]}"#,
-            "invalid history entries",
+    }
+
+    fn good(id: &str, pinned: bool) -> String {
+        format!(
+            r#"{{"id":"{id}","kind":{{"type":"text","text":"{id}"}},"created_at":1,"pinned":{pinned},"source_app":null}}"#
+        )
+    }
+
+    #[test]
+    fn bad_entries_are_left_out_and_the_file_is_copied_aside_first() {
+        let bad = [
+            r#"{"id":"a"}"#,
+            r#"{"id":"v","kind":{"type":"video"},"created_at":1,"pinned":false,"source_app":null}"#,
+            "7",
+        ];
+        for (name, list, kept_ids) in [
+            (
+                "first",
+                vec![bad[0].into(), good("x", true), good("y", false)],
+                vec!["x", "y"],
+            ),
+            (
+                "middle",
+                vec![good("x", false), bad[1].into(), good("y", true)],
+                vec!["x", "y"],
+            ),
+            ("last", vec![good("x", false), bad[2].into()], vec!["x"]),
+            ("all", bad.iter().map(|b| b.to_string()).collect(), vec![]),
+        ] {
+            let (_dir, store) = store(&format!("store-partial-{name}"));
+            store.write_image("keep.png", b"1").unwrap();
+            let content = format!(r#"{{"version":1,"entries":[{}]}}"#, list.join(","));
+            fs::write(store.history_path(), &content).unwrap();
+            let loaded = store.load().unwrap();
+            let ids: Vec<&str> = loaded.entries.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, kept_ids, "{name}: the good ones in their order");
+            assert_eq!(loaded.dropped, list.len() - kept_ids.len(), "{name}");
+            let copy = store.dir().join("history.json.broken");
+            assert_eq!(loaded.kept.as_deref(), Some(copy.as_path()), "{name}");
+            assert_eq!(fs::read_to_string(&copy).unwrap(), content, "{name}");
+            assert_eq!(fs::read_to_string(store.history_path()).unwrap(), content);
+            assert_eq!(
+                names_in(&store.dir().join("images")),
+                ["keep.png"],
+                "{name}"
+            );
+            assert!(
+                loaded.entries.iter().any(|e| e.pinned) == (name != "last" && name != "all"),
+                "{name}: pins survive"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_damage_is_copied_once_and_a_whole_file_makes_no_copy() {
+        let (_dir, damaged) = store("store-partial-again");
+        let content = format!(r#"{{"version":1,"entries":[{},7]}}"#, good("x", false));
+        fs::write(damaged.history_path(), &content).unwrap();
+        let first = damaged.load().unwrap().kept;
+        let again = damaged.load().unwrap();
+        assert_eq!((again.dropped, again.kept), (1, first));
+        assert_eq!(
+            names_in(damaged.dir()),
+            ["history.json", "history.json.broken"]
         );
+
+        let (_dir, whole) = store("store-partial-none");
+        let content = format!(r#"{{"version":1,"entries":[{}]}}"#, good("x", true));
+        fs::write(whole.history_path(), content).unwrap();
+        let loaded = whole.load().unwrap();
+        assert_eq!(
+            (loaded.entries.len(), loaded.dropped, loaded.kept),
+            (1, 0, None)
+        );
+        assert_eq!(names_in(whole.dir()), ["history.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bad_entries_with_no_room_for_a_copy_name_the_file_itself() {
+        let (dir, store) = store("store-partial-stuck");
+        let content = format!(r#"{{"version":1,"entries":[{},7]}}"#, good("x", false));
+        fs::write(store.history_path(), &content).unwrap();
+        set_mode(&dir, 0o500);
+        let loaded = store.load();
+        set_mode(&dir, 0o700);
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.kept, Some(store.history_path()));
+        assert_eq!(fs::read_to_string(store.history_path()).unwrap(), content);
     }
 
     #[test]
@@ -536,7 +655,7 @@ mod tests {
             let copy = store.dir().join(format!("history.json.broken{copy}"));
             assert_eq!(fs::read(copy).unwrap(), content);
         }
-        assert_eq!(store.load().unwrap(), []);
+        assert_eq!(store.load().unwrap().entries, []);
     }
 
     /// Writes `images/old.png`, `rich/old.rtf` and `rich/old.html`, owned by no saved entry.
@@ -559,16 +678,16 @@ mod tests {
         assert!(store.load().is_err());
         let old_images = ["old.png"];
         let old_rich = ["old.html", "old.rtf"];
-        assert_eq!(store.load().unwrap(), [], "no history.json now");
+        assert_eq!(store.load().unwrap().entries, [], "no history.json now");
         assert_files(&store, &old_images, &old_rich, "a start without a history");
 
         store.write_image("new.png", b"4").unwrap();
         store.save(&[image("new", "h")]).unwrap();
-        assert_eq!(store.load().unwrap(), [image("new", "h")]);
+        assert_eq!(store.load().unwrap().entries, [image("new", "h")]);
         assert_files(&store, &["new.png", "old.png"], &old_rich, "after a copy");
 
         fs::remove_file(dir.join("history.json.broken")).unwrap();
-        assert_eq!(store.load().unwrap(), [image("new", "h")]);
+        assert_eq!(store.load().unwrap().entries, [image("new", "h")]);
         assert_files(
             &store,
             &["new.png"],
@@ -605,7 +724,7 @@ mod tests {
         store.write_rich("a.rtf", b"6").unwrap();
         store.write_rich("a.html", b"7").unwrap();
         store.save(&entries).unwrap();
-        let mut history = History::from_entries(store.load().unwrap());
+        let mut history = History::from_entries(store.load().unwrap().entries);
         for id in ["a", "img"] {
             store.delete_files(&history.delete(id).unwrap());
         }
@@ -666,7 +785,7 @@ mod tests {
         store.write_rich("a.rtf", b"rtf").unwrap();
         store.write_rich("orphan.html", b"x").unwrap();
         fs::write(store.history_path(), FIXTURE).unwrap();
-        assert_eq!(store.load().unwrap(), fixture_entries());
+        assert_eq!(store.load().unwrap().entries, fixture_entries());
         assert_eq!(names_in(&store.dir().join("rich")), ["a.rtf"], "swept");
         assert_eq!(names_in(&store.images_dir()), ["img.png"]);
     }
@@ -704,7 +823,7 @@ mod tests {
                  `entries` at line 1 column 13"
             )
         );
-        assert_eq!(store.load().unwrap(), []);
+        assert_eq!(store.load().unwrap().entries, []);
         assert_eq!(
             names_in(&store.images_dir()),
             ["keep.png"],

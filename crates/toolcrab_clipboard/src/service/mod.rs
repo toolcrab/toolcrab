@@ -33,7 +33,7 @@ use toolcrab_platform::{
 };
 
 use history::{History, Taken};
-use store::Store;
+use store::{Loaded, Store};
 
 /// Called after the history changed, on the thread that changed it (the service thread for
 /// new copies and the initial load, the caller's thread for pin / delete / clear).
@@ -184,6 +184,16 @@ impl SecretSettings {
     }
 }
 
+/// A saved history that did not load whole, for the user to be told; never its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadDamage {
+    /// How many entries were left out; `None`: the file could not be read at all, so the
+    /// history started empty.
+    pub dropped: Option<usize>,
+    /// Where the file as it was is kept.
+    pub kept: PathBuf,
+}
+
 /// A likely password held back now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldCopy {
@@ -226,6 +236,7 @@ pub struct Shared {
     /// Apart from `pending`, so neither undo ends the other.
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
+    load_damage: Mutex<Option<LoadDamage>>,
     /// The time `now` answers while a test holds it.
     #[cfg(test)]
     held_time: Mutex<Option<Instant>>,
@@ -337,6 +348,11 @@ impl Shared {
     /// A copy of the current entries: pinned first, then newest first.
     pub fn entries(&self) -> Vec<Entry> {
         lock(&self.history).entries()
+    }
+
+    /// What the last start could not load of the saved history.
+    pub fn load_damage(&self) -> Option<LoadDamage> {
+        lock(&self.load_damage).clone()
     }
 
     /// Where the PNG of an image entry is stored, while the service runs (see
@@ -836,6 +852,7 @@ impl ClipboardService {
         *lock(&shared.dir) = Some(dir.clone());
         shared.save_enabled.store(false, Ordering::SeqCst);
         shared.live.store(false, Ordering::SeqCst);
+        *lock(&shared.load_damage) = None;
         let worker = Worker {
             pasteboard,
             store: store.clone(),
@@ -1028,18 +1045,50 @@ impl Worker {
         {
             // Under the history lock, so no change sees the loaded history unsaveable.
             let mut history = lock(&self.shared.history);
-            let can_save = match loaded {
-                Ok(entries) => {
+            let damage = match loaded {
+                Ok(Loaded {
+                    entries,
+                    dropped,
+                    kept,
+                }) => {
                     log::info!("clipboard history opened: {} entries", entries.len());
                     *history = History::from_entries(entries);
-                    true
+                    kept.map(|kept| {
+                        log::warn!(
+                            "clipboard history: {dropped} entries could not be read, the file \
+                             is kept at {}",
+                            kept.display()
+                        );
+                        LoadDamage {
+                            dropped: Some(dropped),
+                            kept,
+                        }
+                    })
                 }
                 Err(error) => {
                     log::warn!("clipboard history starts empty: {error:#}");
-                    !self.store.has_history_file()
+                    let kept = error
+                        .downcast_ref::<toolcrab_core::MovedAside>()
+                        .map_or_else(|| self.store.history_path(), |moved| moved.0.clone());
+                    Some(LoadDamage {
+                        dropped: None,
+                        kept,
+                    })
                 }
             };
+            // A file that could not be moved or copied aside stays, never saved over.
+            let can_save = damage.as_ref().is_none_or(|damage| {
+                damage.kept != self.store.history_path() || !self.store.has_history_file()
+            });
             self.shared.save_enabled.store(can_save, Ordering::SeqCst);
+            if damage
+                .as_ref()
+                .is_some_and(|damage| damage.dropped.is_some())
+                && let Err(error) = save(&self.shared, &self.store, &history)
+            {
+                log::error!("clipboard history not saved: {error:#}");
+            }
+            *lock(&self.shared.load_damage) = damage;
             self.shared.live.store(true, Ordering::SeqCst);
         }
         self.shared.notify();
@@ -1627,7 +1676,10 @@ mod tests {
             let entries = wait_for(&service, |e| e.len() == saved.len());
             assert_eq!(entries.len(), saved.len(), "round {round}");
             drop(service);
-            assert_eq!(Store::new(dir.to_path_buf()).load().unwrap().len(), 4);
+            assert_eq!(
+                Store::new(dir.to_path_buf()).load().unwrap().entries.len(),
+                4
+            );
         }
     }
 
@@ -1848,6 +1900,60 @@ mod tests {
             b"{ not json"
         );
         assert_eq!(saved_texts(&dir), ["fresh"]);
+    }
+
+    fn wait_damage(shared: &Shared) -> Option<LoadDamage> {
+        let deadline = Instant::now() + PATIENCE;
+        while shared.load_damage().is_none() && Instant::now() < deadline {
+            thread::sleep(POLL);
+        }
+        shared.load_damage()
+    }
+
+    #[test]
+    fn a_history_that_does_not_load_whole_says_so_and_names_its_kept_file() {
+        let dir = test_dir("svc-damage-reset");
+        fs::write(dir.join("history.json"), b"{ not json").unwrap();
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        let reset = LoadDamage {
+            dropped: None,
+            kept: dir.join("history.json.broken"),
+        };
+        assert_eq!(wait_damage(&shared), Some(reset));
+        drop(service);
+
+        let dir = test_dir("svc-damage-partial");
+        let good = |id: &str, pinned: bool| {
+            serde_json::json!({"id": id, "kind": {"type": "text", "text": id},
+                "created_at": 1, "pinned": pinned, "source_app": null})
+        };
+        let file = serde_json::json!({"version": 1, "entries":
+            [good("pin", true), {"id": "bad"}, good("plain", false), 7]});
+        let content = serde_json::to_vec(&file).unwrap();
+        fs::write(dir.join("history.json"), &content).unwrap();
+        let service = start_with(&pasteboard, &dir, &shared);
+        let kept = dir.join("history.json.broken");
+        let damaged = LoadDamage {
+            dropped: Some(2),
+            kept: kept.clone(),
+        };
+        assert_eq!(wait_damage(&shared), Some(damaged));
+        let entries = service.entries();
+        assert_eq!(texts(&entries), ["pin", "plain"]);
+        assert!(entries[0].pinned, "the pin survives");
+        assert_eq!(fs::read(&kept).unwrap(), content, "the old file as it was");
+        assert_eq!(
+            saved_texts(&dir),
+            ["pin", "plain"],
+            "saved without the bad ones"
+        );
+        drop(service);
+
+        let service = start_with(&pasteboard, &dir, &shared);
+        wait_for(&service, |e| e.len() == 2);
+        assert_eq!(shared.load_damage(), None, "the next start loads it whole");
     }
 
     #[test]

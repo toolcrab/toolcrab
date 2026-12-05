@@ -995,6 +995,10 @@ attention:
     likely_passwords:
       one: "%{count} kopya parolaya benziyor"
       other: "%{count} kopya parolaya benziyor"
+    history_reset: "Pano geçmişi okunamadı ve sıfırlandı; eski dosya %{file} konumunda saklanıyor"
+    history_damaged:
+      one: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; eski dosya %{file} konumunda saklanıyor"
+      other: "Panodaki %{count} öğe okunamadı ve dışarıda bırakıldı; eski dosya %{file} konumunda saklanıyor"
     agent_delete:
       one: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"
       other: "Bir ajan panodan %{count} öğeyi sildi — geri getirebilirsin"

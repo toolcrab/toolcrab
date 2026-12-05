@@ -1019,6 +1019,11 @@ attention:
       one: "%{count} copie ressemble à un mot de passe"
       many: "%{count} copies ressemblent à des mots de passe"
       other: "%{count} copies ressemblent à des mots de passe"
+    history_reset: "Impossible de lire l'historique du presse-papiers, il a été réinitialisé. L'ancien fichier est conservé ici : %{file}"
+    history_damaged:
+      one: "Impossible de lire %{count} entrée du presse-papiers, elle a été ignorée. L'ancien fichier est conservé ici : %{file}"
+      many: "Impossible de lire %{count} entrées du presse-papiers, elles ont été ignorées. L'ancien fichier est conservé ici : %{file}"
+      other: "Impossible de lire %{count} entrées du presse-papiers, elles ont été ignorées. L'ancien fichier est conservé ici : %{file}"
     agent_delete:
       one: "Un agent a supprimé %{count} entrée du presse-papiers — vous pouvez la récupérer"
       many: "Un agent a supprimé %{count} entrées du presse-papiers — vous pouvez les récupérer"

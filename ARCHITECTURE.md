@@ -449,7 +449,7 @@ audio feature (which lowers other apps while one is held), so neither crate depe
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
-held deletes), then the app's (missing Accessibility, a broken `config.toml`, one question per
+held deletes; a clipboard history that did not load whole), then the app's (missing Accessibility, a broken `config.toml`, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
 whose notice the user has not seen, never a failed timed check; an error report whose newest the
 About page has not shown in this run). `attention.list` stays English. Severity is shown by icon and count as
@@ -747,6 +747,9 @@ Invariants:
   empty; a broken file or another version is moved to `<name>.broken` (`.broken.1`, …, never
   replaced) and the feature starts empty. `VersionedFile` has no migration yet: a store's
   version is not bumped without a migration path, and the fixture tests fail when it is.
+  The clipboard history reads its entries one by one: a bad entry is left out after the file
+  is copied to `history.json.broken` (if no copy can be made, nothing is saved), and an
+  attention item names the kept file, as it does when the whole history was reset.
 - **Broken config.** A file that is not TOML or cannot be read is copied to `config.toml.broken`
   (numbered, never replaced) and the defaults are used; if no copy can be made, nothing is
   saved. A valid file is never dropped as a whole: a section read through `host::section` /

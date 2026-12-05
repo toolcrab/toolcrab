@@ -1019,6 +1019,11 @@ attention:
       one: "%{count} copia sembra una password"
       many: "%{count} copie sembrano password"
       other: "%{count} copie sembrano password"
+    history_reset: "Impossibile leggere la cronologia degli appunti, che è stata azzerata; il vecchio file è conservato in %{file}"
+    history_damaged:
+      one: "Impossibile leggere %{count} voce degli appunti, che è stata esclusa; il vecchio file è conservato in %{file}"
+      many: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; il vecchio file è conservato in %{file}"
+      other: "Impossibile leggere %{count} voci degli appunti, che sono state escluse; il vecchio file è conservato in %{file}"
     agent_delete:
       one: "Un agente ha eliminato %{count} voce degli appunti: puoi recuperarla"
       many: "Un agente ha eliminato %{count} voci degli appunti: puoi recuperarle"

@@ -428,6 +428,11 @@ impl ClipboardHandle {
         self.shared.selection_denied()
     }
 
+    /// What the last start could not load of the saved history (see `Shared::load_damage`).
+    pub fn load_damage(&self) -> Option<service::LoadDamage> {
+        self.shared.load_damage()
+    }
+
     /// The copy-on-select switches applied now.
     pub fn select_switches(&self) -> SelectSwitches {
         self.shared.select_switches()

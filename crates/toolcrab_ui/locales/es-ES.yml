@@ -1019,6 +1019,11 @@ attention:
       one: "%{count} copia parece una contraseña"
       many: "%{count} copias parecen contraseñas"
       other: "%{count} copias parecen contraseñas"
+    history_reset: "No se ha podido leer el historial del portapapeles y se ha restablecido; el archivo anterior se ha guardado en %{file}"
+    history_damaged:
+      one: "No se ha podido leer %{count} entrada del portapapeles y se ha omitido; el archivo anterior se ha guardado en %{file}"
+      many: "No se han podido leer %{count} entradas del portapapeles y se han omitido; el archivo anterior se ha guardado en %{file}"
+      other: "No se han podido leer %{count} entradas del portapapeles y se han omitido; el archivo anterior se ha guardado en %{file}"
     agent_delete:
       one: "Un agente ha eliminado %{count} entrada del portapapeles: puedes recuperarla"
       many: "Un agente ha eliminado %{count} entradas del portapapeles: puedes recuperarlas"
