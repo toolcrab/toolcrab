@@ -306,8 +306,11 @@ pub trait CallMode: Send {
     fn on(&self, input: Option<&str>) -> bool;
     /// `wake` is called when what `on` gives changed by itself (an answer that came aside);
     /// by default it never does.
-    fn on_change(&mut self, _wake: Box<dyn Fn() + Send>) {}
+    fn on_change(&mut self, _wake: Wake) {}
 }
+
+/// Called on another thread when something changed by itself.
+pub type Wake = Box<dyn Fn() + Send>;
 
 /// `toolcrab_platform::headset_call_mode`.
 pub struct SystemCallMode;

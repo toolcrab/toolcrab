@@ -535,7 +535,7 @@ pub(crate) struct FakeCallMode {
     pub(crate) on: Arc<AtomicBool>,
     pub(crate) asked: Arc<Mutex<Vec<Option<String>>>>,
     /// The service's `CallMode::on_change` wake.
-    pub(crate) wake: Arc<Mutex<Option<Box<dyn Fn() + Send>>>>,
+    pub(crate) wake: Arc<Mutex<Option<Wake>>>,
 }
 
 impl CallMode for FakeCallMode {
@@ -544,7 +544,7 @@ impl CallMode for FakeCallMode {
         self.on.load(Ordering::SeqCst)
     }
 
-    fn on_change(&mut self, wake: Box<dyn Fn() + Send>) {
+    fn on_change(&mut self, wake: Wake) {
         *lock(&self.wake) = Some(wake);
     }
 }

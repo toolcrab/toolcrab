@@ -5,9 +5,7 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use super::{CallMode, lock};
-
-type Wake = Box<dyn Fn() + Send>;
+use super::{CallMode, Wake, lock};
 
 /// The last answer and who hears that it changed.
 #[derive(Default)]
