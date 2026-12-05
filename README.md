@@ -12,7 +12,7 @@ panel's status icons on Linux. Launching it (on macOS also clicking its Dock ico
 main window with the tools and the settings. Closing the window keeps the app running.
 
 **Status:** early. Builds for macOS (Apple silicon, 14.4 or later), Windows (x64, ARM64) and
-Linux (x86_64, aarch64; .deb and AppImage) are on the
+Linux (x86_64, aarch64; .deb and AppImage, Ubuntu 24.04 or newer) are on the
 [releases page](https://github.com/toolcrab/toolcrab/releases). From 0.1.3,
 the macOS app is signed with a Developer ID and notarized by Apple, so it opens with a normal
 double click. On macOS, open the `.dmg` and drag Toolcrab to Applications in its window
@@ -99,6 +99,9 @@ what this system offers.
 ## Requirements
 
 - macOS 14.4 or later, Windows, or a Linux desktop with X11 or XWayland.
+- The Linux packages need Ubuntu 24.04 or newer. They are built on Ubuntu 24.04 (glibc 2.39), so
+  another distribution needs glibc 2.39 or newer: Debian 13 works, Debian 12 and Ubuntu 22.04
+  do not. Older systems can build from source.
 - Rust. `rust-toolchain.toml` pins the version, and `rustup` installs it on the first build.
 - CMake, a C and C++ compiler and libclang, to build whisper.cpp and llama.cpp from source:
   - macOS: the Xcode Command Line Tools and CMake (`brew install cmake`).
