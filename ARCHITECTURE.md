@@ -758,8 +758,9 @@ Invariants:
   (numbered, never replaced) and the defaults are used, and nothing is saved over it until the
   user picks Start fresh on its attention item (or fixes the file and restarts); Start fresh
   first copies a file that could not be copied at start, and without that copy still saves
-  nothing. A file whose values do not all fit and that cannot be copied is held the same way
-  (Save anyway). A valid file is never dropped as a whole: a section read through `host::section` /
+  nothing: the item then says no copy could be made, and in which folder, and stays. A file
+  whose values do not all fit and that cannot be copied is held the same way (Copy and save).
+  A valid file is never dropped as a whole: a section read through `host::section` /
   `read_section` falls back key by key (`[processes] agent_stop` reads its section whole, so a
   bad value means off; `[dictation] send_preview` reads a non-bool as on), and a dropped
   top-level value keeps a `.broken` copy of the file. A broken section is logged once, not at

@@ -949,13 +949,13 @@ move_app:
   move: "Mover a Aplicaciones"
   not_now: "Ahora no"
   not_moved: "Toolcrab no se ha movido"
-  running: "Toolcrab en %{folder} está abierto. Ciérralo y vuelve a abrir esta copia."
-  foreign: "%{folder} ya tiene otra app llamada Toolcrab.app, así que no se ha tocado. Cámbiale el nombre o quítala en el Finder y vuelve a abrir esta copia."
+  running: "Toolcrab en %{file} está abierto. Ciérralo y vuelve a abrir esta copia."
+  foreign: "%{file} ya tiene otra app llamada Toolcrab.app, así que no se ha tocado. Cámbiale el nombre o quítala en el Finder y vuelve a abrir esta copia."
   no_folder: "Toolcrab no puede escribir en Aplicaciones. Arrastra Toolcrab.app ahí en el Finder y ábrelo desde ahí."
   hidden: "macOS ejecuta esta copia desde un lugar oculto, así que Toolcrab no puede moverla. Arrastra Toolcrab.app a Aplicaciones en el Finder y ábrelo desde ahí."
   unverified: "La copia no es la app firmada de Toolcrab, así que se ha eliminado. Esta copia sigue abierta."
-  copy_failed: "No se ha podido copiar Toolcrab a %{folder}. Esta copia sigue abierta."
-  start_failed: "Toolcrab se ha copiado a %{folder}, pero no ha podido abrirse ahí. Ábrelo desde ahí."
+  copy_failed: "No se ha podido copiar Toolcrab a %{file}. Esta copia sigue abierta."
+  start_failed: "Toolcrab se ha copiado a %{file}, pero no ha podido abrirse ahí. Ábrelo desde ahí."
 home:
   title: "Inicio"
   version: "Toolcrab %{version}"
@@ -998,7 +998,7 @@ attention:
     dismiss: "Descartar"
     try_again: "Reintentar"
     start_fresh: "Empezar de cero"
-    save_anyway: "Guardar de todos modos"
+    copy_and_save: "Copiar y guardar"
   microphone:
     missing: "El acceso al micrófono está desactivado (dictado)"
   launch_at_login:
@@ -1074,7 +1074,8 @@ attention:
     config_migrated: "Los ajustes se han actualizado para esta versión de Toolcrab; el config.toml anterior se ha guardado como %{file}"
     not_saved: "No se han podido escribir los ajustes en config.toml, así que los cambios solo valen para esta sesión"
     config_unreadable: "No se ha podido leer config.toml, así que se usan los ajustes predeterminados y los cambios no se guardan; corrige el archivo y reinicia Toolcrab, o empieza de cero"
-    config_unfit: "Algunos valores de config.toml no son válidos y no se ha podido guardar una copia, así que los cambios no se guardan; corrige el archivo y reinicia Toolcrab, o guarda de todos modos"
+    config_unfit: "Algunos valores de config.toml no son válidos y no se ha podido guardar una copia, así que los cambios no se guardan; corrige el archivo y reinicia Toolcrab, o cópialo y guarda"
+    config_not_copied: "No se ha podido hacer una copia de config.toml en %{file}, así que no se ha guardado nada; libera espacio o permite escribir en esa carpeta y vuelve a intentarlo"
   agents:
     question: "¿Permitir que %{agent} use Toolcrab?"
     question_unnamed: "¿Permitir que los agentes sin nombre usen Toolcrab?"
@@ -1724,7 +1725,7 @@ processes:
     processes: "Ningún proceso coincide."
   port:
     tooltip: "%{name} en %{addresses} (PID %{pid})"
-    tooltip_folder: "%{name} en %{addresses} (PID %{pid})\n%{folder}"
+    tooltip_folder: "%{name} en %{addresses} (PID %{pid})\n%{file}"
   row:
     tooltip: "PID %{pid}"
     tooltip_path: "PID %{pid}\n%{path}"

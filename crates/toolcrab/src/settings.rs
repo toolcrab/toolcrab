@@ -35,6 +35,9 @@ struct AppSettings {
     failed: bool,
     /// Saving waits for the user's word (`save_again`) since the start.
     held: Option<Hold>,
+    /// The user's last word to save found that no copy of the held file could be made, so
+    /// nothing was written (`not_copied`).
+    not_copied: bool,
     /// The problems last logged per broken section (see `unlogged`).
     logged: RefCell<Logged>,
 }
@@ -294,6 +297,7 @@ fn store(cx: &mut App, settings: Settings, path: Option<PathBuf>, plan: Plan, lo
         loaded,
         failed: false,
         held: None,
+        not_copied: false,
         logged: RefCell::default(),
     });
     theme::init(cx);
@@ -317,6 +321,16 @@ pub fn finish_start(cx: &mut App) {
 /// Why saving is held since the start, until the user says to save (`save_again`).
 pub fn held(cx: &App) -> Option<Held> {
     cx.global::<AppSettings>().held.map(|hold| hold.held)
+}
+
+/// The config file a held start could not copy when the user said to save (`save_again`): still
+/// held, nothing written; `None` once a copy is made, or before the user tried.
+pub fn not_copied(cx: &App) -> Option<PathBuf> {
+    let app_settings = cx.global::<AppSettings>();
+    app_settings
+        .held
+        .filter(|_| app_settings.not_copied)
+        .and(app_settings.location.clone())
 }
 
 /// The copy kept of a config file that failed to load at start, until `forget_broken_copy`.
@@ -440,8 +454,9 @@ pub fn write_failed(cx: &App) -> bool {
 }
 
 /// Writes the current settings again where they are saved (the user's "Try again", "Start
-/// fresh" or "Save anyway"); gives whether that worked. A held start is let go first, once the
-/// file is copied (`copy_before_release`); otherwise nothing is written while saving is off.
+/// fresh" or "Copy and save"); gives whether that worked. A held start is let go first, once
+/// the file is copied (`copy_before_release`); otherwise nothing is written and it stays held
+/// (`not_copied`).
 pub fn save_again(cx: &mut App) -> bool {
     let app_settings = cx.global_mut::<AppSettings>();
     if let (Some(hold), Some(location)) = (app_settings.held, app_settings.location.clone()) {
@@ -454,10 +469,12 @@ pub fn save_again(cx: &mut App) -> bool {
                     }
                 }
                 app_settings.held = None;
+                app_settings.not_copied = false;
                 app_settings.path = Some(location);
             }
             Err(error) => {
                 log::error!("settings are still not saved: {error:#}");
+                app_settings.not_copied = true;
                 return false;
             }
         }
@@ -971,6 +988,50 @@ count = \"x\"
         assert_eq!(startup.broken_copy, None);
         assert!(!dir.join("config.toml.broken").exists());
         assert_eq!(fs::read_to_string(&path).unwrap(), "theme = \"purple\"\n");
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn copy_and_save_without_a_copy_writes_nothing_and_says_so(cx: &mut gpui::TestAppContext) {
+        use toolcrab_core::testing::set_mode;
+        let dir = TempDir::new("app-settings-release-no-copy");
+        let path = dir.join("config.toml");
+        let text = "theme = \"purple\"\n";
+        fs::write(&path, text).unwrap();
+        set_mode(&dir, 0o500);
+        let state =
+            |cx: &mut gpui::TestAppContext| cx.update(|cx| (held(cx), not_copied(cx), saved(cx)));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let (settings, plan) = load_start(&path, config_migrations::STEPS);
+            store(cx, settings, Some(path.clone()), plan, true);
+            finish_start(cx);
+        });
+        assert_eq!(
+            state(cx),
+            (Some(Held::Unfit), None, false),
+            "held, the user not asked yet"
+        );
+        for attempt in 1..=2 {
+            assert!(!cx.update(save_again), "attempt {attempt}");
+            assert_eq!(
+                state(cx),
+                (Some(Held::Unfit), Some(path.clone()), false),
+                "still held and says why, attempt {attempt}"
+            );
+        }
+        set_mode(&dir, 0o700);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text, "not saved over");
+        assert!(!dir.join("config.toml.broken").exists());
+
+        assert!(cx.update(save_again), "a copy can be made now");
+        assert_eq!(state(cx), (None, None, true));
+        assert_eq!(
+            fs::read_to_string(dir.join("config.toml.broken")).unwrap(),
+            text,
+            "copied before it is saved over"
+        );
+        assert_ne!(fs::read_to_string(&path).unwrap(), text);
     }
 
     #[cfg(unix)]

@@ -913,13 +913,13 @@ move_app:
   move: "「アプリケーション」に移動"
   not_now: "今はしない"
   not_moved: "Toolcrab は移動されませんでした"
-  running: "%{folder} の Toolcrab が実行中です。終了してから、このコピーをもう一度開いてください。"
-  foreign: "%{folder} には Toolcrab.app という別のアプリがすでにあるため、そのままにしました。Finder で名前を変えるか取り除いてから、このコピーをもう一度開いてください。"
+  running: "%{file} の Toolcrab が実行中です。終了してから、このコピーをもう一度開いてください。"
+  foreign: "%{file} には Toolcrab.app という別のアプリがすでにあるため、そのままにしました。Finder で名前を変えるか取り除いてから、このコピーをもう一度開いてください。"
   no_folder: "Toolcrab は「アプリケーション」に書き込めません。Finder で Toolcrab.app をそこへドラッグし、そこから開いてください。"
   hidden: "macOS がこのコピーを隠れた場所から実行しているため、Toolcrab は移動できません。Finder で Toolcrab.app を「アプリケーション」へドラッグし、そこから開いてください。"
   unverified: "コピーが Toolcrab の署名済みアプリではないため、削除しました。このコピーは実行を続けます。"
-  copy_failed: "Toolcrab を %{folder} にコピーできませんでした。このコピーは実行を続けます。"
-  start_failed: "Toolcrab を %{folder} にコピーしましたが、そこで起動できませんでした。そこから開いてください。"
+  copy_failed: "Toolcrab を %{file} にコピーできませんでした。このコピーは実行を続けます。"
+  start_failed: "Toolcrab を %{file} にコピーしましたが、そこで起動できませんでした。そこから開いてください。"
 home:
   title: "ホーム"
   version: "Toolcrab %{version}"
@@ -956,7 +956,7 @@ attention:
     dismiss: "非表示にする"
     try_again: "再試行"
     start_fresh: "最初からやり直す"
-    save_anyway: "そのまま保存"
+    copy_and_save: "コピーして保存"
   microphone:
     missing: "マイクへのアクセスがオフです（音声入力）"
   launch_at_login:
@@ -1010,7 +1010,8 @@ attention:
     config_migrated: "設定をこのバージョンの Toolcrab 向けに更新しました。以前の config.toml は %{file} として保存されました"
     not_saved: "設定を config.toml に書き込めませんでした。変更はこのセッションの間だけ有効です"
     config_unreadable: "config.toml を読み込めなかったため既定の設定を使用中で、変更は保存されません。ファイルを直して Toolcrab を再起動するか、最初からやり直してください"
-    config_unfit: "config.toml に合わない値があり、コピーも保存できなかったため変更は保存されません。ファイルを直して Toolcrab を再起動するか、そのまま保存してください"
+    config_unfit: "config.toml に合わない値があり、コピーも保存できなかったため変更は保存されません。ファイルを直して Toolcrab を再起動するか、コピーして保存してください"
+    config_not_copied: "%{file} に config.toml のコピーを作成できなかったため、何も保存されませんでした。空き容量を確保するか、このフォルダへの書き込みを許可してから、もう一度お試しください"
   agents:
     question: "%{agent} に Toolcrab の使用を許可しますか？"
     question_unnamed: "名前のないエージェントに Toolcrab の使用を許可しますか？"
@@ -1636,7 +1637,7 @@ processes:
     processes: "一致するプロセスはありません。"
   port:
     tooltip: "%{name}（%{addresses}、PID %{pid}）"
-    tooltip_folder: "%{name}（%{addresses}、PID %{pid}）\n%{folder}"
+    tooltip_folder: "%{name}（%{addresses}、PID %{pid}）\n%{file}"
   row:
     tooltip: "PID %{pid}"
     tooltip_path: "PID %{pid}\n%{path}"

@@ -967,13 +967,13 @@ move_app:
   move: "Перенести в «Программы»"
   not_now: "Не сейчас"
   not_moved: "Toolcrab не перенесён"
-  running: "Toolcrab в %{folder} запущен. Закройте его, затем снова откройте эту копию."
-  foreign: "В %{folder} уже есть другое приложение с именем Toolcrab.app, поэтому оно не тронуто. Переименуйте или уберите его в Finder, затем снова откройте эту копию."
+  running: "Toolcrab в %{file} запущен. Закройте его, затем снова откройте эту копию."
+  foreign: "В %{file} уже есть другое приложение с именем Toolcrab.app, поэтому оно не тронуто. Переименуйте или уберите его в Finder, затем снова откройте эту копию."
   no_folder: "Toolcrab не может писать в «Программы». Перетащите Toolcrab.app туда в Finder и откройте его оттуда."
   hidden: "macOS запускает эту копию из скрытого места, поэтому Toolcrab не может её перенести. Перетащите Toolcrab.app в «Программы» в Finder и откройте его оттуда."
   unverified: "Копия — не подписанное приложение Toolcrab, поэтому она удалена. Эта копия продолжает работать."
-  copy_failed: "Не удалось скопировать Toolcrab в %{folder}. Эта копия продолжает работать."
-  start_failed: "Toolcrab скопирован в %{folder}, но не запустился там. Откройте его оттуда."
+  copy_failed: "Не удалось скопировать Toolcrab в %{file}. Эта копия продолжает работать."
+  start_failed: "Toolcrab скопирован в %{file}, но не запустился там. Откройте его оттуда."
 home:
   title: "Главная"
   version: "Toolcrab %{version}"
@@ -1019,7 +1019,7 @@ attention:
     dismiss: "Скрыть"
     try_again: "Повторить"
     start_fresh: "Начать заново"
-    save_anyway: "Сохранить всё равно"
+    copy_and_save: "Скопировать и сохранить"
   microphone:
     missing: "Доступ к микрофону выключен (диктовка)"
   launch_at_login:
@@ -1106,7 +1106,8 @@ attention:
     config_migrated: "Настройки обновлены для этой версии Toolcrab; прежний config.toml сохранён как %{file}"
     not_saved: "Не удалось записать настройки в config.toml, поэтому изменения действуют только до выхода из Toolcrab"
     config_unreadable: "Не удалось прочитать config.toml, поэтому действуют настройки по умолчанию и изменения не сохраняются; исправьте файл и перезапустите Toolcrab или начните заново"
-    config_unfit: "В config.toml есть неподходящие значения, а его копию сохранить не удалось, поэтому изменения не сохраняются; исправьте файл и перезапустите Toolcrab или сохраните всё равно"
+    config_unfit: "В config.toml есть неподходящие значения, а его копию сохранить не удалось, поэтому изменения не сохраняются; исправьте файл и перезапустите Toolcrab или скопируйте его и сохраните"
+    config_not_copied: "Не удалось создать копию config.toml в %{file}, поэтому ничего не сохранено; освободите место или разрешите запись в эту папку и попробуйте снова"
   agents:
     question: "Разрешить %{agent} пользоваться Toolcrab?"
     question_unnamed: "Разрешить агентам без названия пользоваться Toolcrab?"
@@ -1768,7 +1769,7 @@ processes:
     processes: "Ни один процесс не подходит."
   port:
     tooltip: "%{name} на %{addresses} (pid %{pid})"
-    tooltip_folder: "%{name} на %{addresses} (pid %{pid})\n%{folder}"
+    tooltip_folder: "%{name} на %{addresses} (pid %{pid})\n%{file}"
   row:
     tooltip: "pid %{pid}"
     tooltip_path: "pid %{pid}\n%{path}"
