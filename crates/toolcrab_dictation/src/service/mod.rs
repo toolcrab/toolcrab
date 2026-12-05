@@ -855,14 +855,16 @@ type Reply<T> = Sender<Result<T, Error>>;
 enum Call {
     Start(Reply<String>),
     Toggle(Reply<Toggled>),
-    Stop(Ending, Reply<String>),
+    /// The ending, whether an agent calls.
+    Stop(Ending, bool, Reply<String>),
     StopQuietly(Reply<String>),
     Pause(Reply<()>),
     Resume(Reply<()>),
     NoteClose(Reply<()>),
     Discard(Reply<()>),
-    Retry(String, Reply<()>),
-    RetryFailed(Reply<usize>),
+    /// The id, whether an agent calls.
+    Retry(String, bool, Reply<()>),
+    RetryFailed(bool, Reply<usize>),
     Delete(String, Reply<()>),
     Copy(String, Reply<()>),
     Paste(String, Reply<()>),
@@ -1188,13 +1190,13 @@ impl DictationHandle {
 
     /// Stops the recording; its id. It is decoded once the model is there.
     pub fn stop(&self) -> Result<String, Error> {
-        self.stop_to(Ending::AsSet)
+        self.stop_to(Ending::AsSet, false)
     }
 
     /// Stops the recording to end as `ending` says, as an own command's `Effect::Stop` with
-    /// that ending does; its id.
-    pub fn stop_to(&self, ending: Ending) -> Result<String, Error> {
-        self.call(|reply| Call::Stop(ending, reply))
+    /// that ending does; its id. For an `agent`'s call it ends as `StopWith::for_agent` says.
+    pub fn stop_to(&self, ending: Ending, agent: bool) -> Result<String, Error> {
+        self.call(|reply| Call::Stop(ending, agent, reply))
     }
 
     /// Stops the recording to keep it without handing it on: it is decoded and stays in the
@@ -1229,15 +1231,16 @@ impl DictationHandle {
         self.call(Call::Discard)
     }
 
-    /// Queues a failed dictation again from where it stopped.
-    pub fn retry(&self, id: &str) -> Result<(), Error> {
-        self.call(|reply| Call::Retry(id.into(), reply))
+    /// Queues a failed dictation again from where it stopped. For an `agent`'s call its
+    /// delivery is pinned as `StopWith::for_agent` says: never with Enter.
+    pub fn retry(&self, id: &str, agent: bool) -> Result<(), Error> {
+        self.call(|reply| Call::Retry(id.into(), agent, reply))
     }
 
-    /// Queues again every dictation whose decode failed in this run (`Snapshot::troubles`);
-    /// how many.
-    pub fn retry_failed(&self) -> Result<usize, Error> {
-        self.call(Call::RetryFailed)
+    /// Queues again every dictation whose decode failed in this run (`Snapshot::troubles`), as
+    /// `retry` does; how many.
+    pub fn retry_failed(&self, agent: bool) -> Result<usize, Error> {
+        self.call(|reply| Call::RetryFailed(agent, reply))
     }
 
     /// Deletes a dictation with its folder; one that records is discarded, one being decoded is
@@ -2105,11 +2108,14 @@ impl Controller {
                 };
                 answer(reply, result)
             }
-            Call::Stop(ending, reply) => {
-                let with = StopWith {
+            Call::Stop(ending, agent, reply) => {
+                let mut with = StopWith {
                     action: None,
                     ending,
                 };
+                if agent {
+                    with = with.for_agent(self.settings.after_stop());
+                }
                 answer(reply, self.stop(with))
             }
             Call::StopQuietly(reply) => answer(reply, self.stop_quietly()),
@@ -2120,14 +2126,14 @@ impl Controller {
                 answer(reply, Ok(()))
             }
             Call::Discard(reply) => answer(reply, self.discard()),
-            Call::Retry(id, reply) => {
-                let result = self.change(&id, Dictation::retry);
+            Call::Retry(id, agent, reply) => {
+                let result = self.retry(&id, agent);
                 if result.is_ok() {
                     self.rewait();
                 }
                 answer(reply, result)
             }
-            Call::RetryFailed(reply) => {
+            Call::RetryFailed(agent, reply) => {
                 let failed: Vec<String> = self
                     .troubles
                     .iter()
@@ -2136,7 +2142,7 @@ impl Controller {
                     .collect();
                 let retried = failed
                     .iter()
-                    .filter(|id| self.change(id, Dictation::retry).is_ok())
+                    .filter(|id| self.retry(id, agent).is_ok())
                     .count();
                 if retried > 0 {
                     self.rewait();
@@ -2650,6 +2656,20 @@ impl Controller {
         }
         self.dispatch();
         Ok(id)
+    }
+
+    /// Queues failed dictation `id` again; for an `agent` with its delivery pinned
+    /// (`StopWith::for_agent`).
+    fn retry(&mut self, id: &str, agent: bool) -> Result<(), Error> {
+        let set = self.settings.after_stop();
+        self.change(id, |d| {
+            d.retry()?;
+            if agent {
+                let with = d.stopped_by.take().unwrap_or_default().for_agent(set);
+                d.stopped_by = Some(with);
+            }
+            Ok(())
+        })
     }
 
     /// Drops the recording: a new dictation goes whole, a continuation only its new part.

@@ -235,7 +235,11 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
 action; those commands are the user's only. An agent may stop a recording, but not with
-`ending` `paste_and_send`, which would press Enter in the app in front. Homebrew is read only for the CLI and agents
+`ending` `paste_and_send`, which would press Enter in the app in front. An agent's stop never
+presses Enter in any other way either: a stop with no `ending` that `dictation.after_stop`
+(`paste_and_send`) would send, and an agent's `dictation.retry` of a dictation stopped to be
+sent, only paste. The ending is fixed when the agent calls, so a later change of
+`after_stop` does not move it. Homebrew is read only for the CLI and agents
 (`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons. Agents may
 read `update.status` and run `update.check`; installing, skipping, putting off, cancelling
 and restarting an update are the user's only, and so are the `[update]` settings.

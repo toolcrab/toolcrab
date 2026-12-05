@@ -855,6 +855,7 @@ impl Feature for DictationFeature {
             result.map_err(|error| commands::start_reason(&error, explain()))
         };
         let id = id_arg(&command);
+        let agent = toolcrab_core::acting_agent().is_some();
         let number = match command.name.as_str() {
             STATUS => {
                 let Some(number) = command.args["call"].as_u64() else {
@@ -926,7 +927,7 @@ impl Feature for DictationFeature {
                     let stopped = if quiet {
                         handle.stop_quietly()
                     } else {
-                        handle.stop_to(ending)
+                        handle.stop_to(ending, agent)
                     };
                     answer(stopped.map(|id| json!({ "stopped": id })))
                 })
@@ -955,13 +956,12 @@ impl Feature for DictationFeature {
                         .map(|()| json!({ "id": id, "pasted": true })),
                 )
             }),
-            RETRY if id.is_empty() => {
-                calls.submit(move || answer(handle.retry_failed().map(|n| json!({ "queued": n }))))
-            }
+            RETRY if id.is_empty() => calls
+                .submit(move || answer(handle.retry_failed(agent).map(|n| json!({ "queued": n })))),
             RETRY => calls.submit(move || {
                 answer(
                     handle
-                        .retry(&id)
+                        .retry(&id, agent)
                         .map(|()| json!({ "id": id, "queued": true })),
                 )
             }),
@@ -1436,6 +1436,30 @@ mod feature_tests {
             error.message
         );
         registry.sync(&|_| false);
+    }
+
+    #[test]
+    fn an_agents_stop_through_the_command_is_pinned_without_enter_and_the_users_is_not() {
+        for agent in [false, true] {
+            let rig = Rc::new(rig(&format!("feature-agent-stop-{agent}")));
+            let mut registry = feature(&rig, granted, || false);
+            let started = call(&mut registry, TOGGLE, json!({})).unwrap();
+            let id = started["started"].as_str().unwrap().to_string();
+            let stop = |registry: &mut Registry| call(registry, STOP, json!({}));
+            let stopped = if agent {
+                toolcrab_core::as_agent("claude", || stop(&mut registry))
+            } else {
+                stop(&mut registry)
+            };
+            assert_eq!(stopped.unwrap(), json!({ "stopped": id }));
+            let saved = rig.store().load(&id).unwrap().expect("kept");
+            let pinned = service::StopWith {
+                action: None,
+                ending: service::Ending::Paste,
+            };
+            assert_eq!(saved.stopped_by, agent.then_some(pinned), "agent {agent}");
+            registry.sync(&|_| false);
+        }
     }
 
     #[test]

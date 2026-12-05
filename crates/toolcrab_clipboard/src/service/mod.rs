@@ -27,6 +27,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use toolcrab_core::acting_agent;
 use toolcrab_core::notice::{Glyph, Label, Notice, Notifier};
 use toolcrab_platform::{
     AppId, BackupExclusionError, Pasteboard, PasteboardContent, PasteboardRead, RichText,
@@ -88,27 +89,6 @@ pub struct AgentDelete {
     pub count: usize,
     /// When the entries go for good.
     pub until: Instant,
-}
-
-thread_local! {
-    static ACTING_AGENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Runs `run` with every `ClipboardService::delete` and `clear` on this thread held for agent
-/// `agent` (see `Shared::agent_delete`) instead of destroyed; answers stay the same.
-pub fn as_agent<R>(agent: &str, run: impl FnOnce() -> R) -> R {
-    struct Restore(Option<String>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ACTING_AGENT.set(self.0.take());
-        }
-    }
-    let _restore = Restore(ACTING_AGENT.replace(Some(agent.to_string())));
-    run()
-}
-
-fn acting_agent() -> Option<String> {
-    ACTING_AGENT.with_borrow(Clone::clone)
 }
 
 enum Why {
@@ -1394,6 +1374,7 @@ mod tests {
     use crate::test_support::{FakeBackup, FakePasteboard, PATIENCE, content, excluded, text_from};
     use std::fs;
     use std::time::Instant;
+    use toolcrab_core::as_agent;
 
     const POLL: Duration = Duration::from_millis(5);
 

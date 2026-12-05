@@ -631,7 +631,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         "enum": ["review", "paste", "paste_and_send"],
                         "description": "What then happens to the text, instead of the setting \
                                         dictation.after_stop; as set by default. Not with quiet. \
-                                        Only the user stops with paste_and_send.",
+                                        Only the user stops with paste_and_send; an agent's \
+                                        stop that the setting would send only pastes.",
                     },
                 },
             }),

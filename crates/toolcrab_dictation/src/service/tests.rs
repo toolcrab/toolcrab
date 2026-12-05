@@ -769,7 +769,10 @@ fn calls_that_do_not_apply_are_refused_and_change_nothing() {
     assert_eq!(handle.discard(), Err(Error::NotRecording));
     let unknown = "20261125T142233-0bad";
     assert_eq!(handle.delete(unknown), Err(Error::Unknown(unknown.into())));
-    assert_eq!(handle.retry(unknown), Err(Error::Unknown(unknown.into())));
+    assert_eq!(
+        handle.retry(unknown, false),
+        Err(Error::Unknown(unknown.into()))
+    );
     assert_eq!(handle.copy(unknown), Err(Error::Unknown(unknown.into())));
     assert_eq!(handle.delete("../x"), Err(Error::Unknown("../x".into())));
     assert_eq!(handle.snapshot(), empty);
@@ -782,7 +785,7 @@ fn calls_that_do_not_apply_are_refused_and_change_nothing() {
         Err(Error::Refused(Refusal::AlreadyRecording))
     );
     assert_eq!(
-        handle.retry(&id),
+        handle.retry(&id, false),
         Err(Error::Refused(Refusal::Wrong {
             action: Action::Retry,
             state: State::Recording
@@ -798,7 +801,7 @@ fn calls_that_do_not_apply_are_refused_and_change_nothing() {
         "recording never waits for the model"
     );
     assert_eq!(
-        handle.retry(&id),
+        handle.retry(&id, false),
         Err(Error::Refused(Refusal::Wrong {
             action: Action::Retry,
             state: State::Pending
@@ -1539,7 +1542,7 @@ fn each_saved_case_is_recovered_at_the_start_end_to_end() {
     let d = find(&handle, pending_lost);
     assert_eq!((d.state, d.audio), (State::Failed, Audio::Expired));
     assert_eq!(
-        handle.retry(pending_lost),
+        handle.retry(pending_lost, false),
         Err(Error::Refused(Refusal::NoAudio))
     );
     let d = find(&handle, done_lost);
@@ -1590,7 +1593,7 @@ fn a_failed_dictation_is_retried_from_where_it_stopped() {
     let handle = rig.start();
     assert_eq!(find(&handle, id).state, State::Failed);
     assert_eq!(troubles(&handle), [], "an earlier run's failure");
-    handle.retry(id).unwrap();
+    handle.retry(id, false).unwrap();
     let d = wait_state(&handle, id, State::Done);
     assert_eq!((d.text.as_str(), d.error.clone()), ("w4.", None));
     handle.shutdown();
@@ -2426,7 +2429,7 @@ fn an_edit_replaces_the_text_copy_and_search_use_keeps_the_chunks_and_survives_a
     );
 
     assert_eq!(
-        handle.retry(&id),
+        handle.retry(&id, false),
         Err(Error::Refused(Refusal::Wrong {
             action: Action::Retry,
             state: State::Done
@@ -3466,12 +3469,12 @@ fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
     );
 
     *lock(&rig.engines.fail) = None;
-    assert_eq!(handle.retry_failed(), Ok(2));
+    assert_eq!(handle.retry_failed(false), Ok(2));
     wait_state(&handle, &first, State::Done);
     wait_state(&handle, &second, State::Done);
     assert_eq!(troubles(&handle), [], "decoded: handled");
     assert_eq!(handle.noted_troubles(), Ok(0), "and forgotten");
-    assert_eq!(handle.retry_failed(), Ok(0), "nothing left to retry");
+    assert_eq!(handle.retry_failed(false), Ok(0), "nothing left to retry");
 
     *lock(&rig.engines.fail) = Some(5);
     let third = rig.dictate(&handle, &one(5));

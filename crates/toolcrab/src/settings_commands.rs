@@ -324,8 +324,9 @@ fn dispatch_as(
     if let Some(granted) = checked? {
         command.args = granted;
     }
-    // An agent's clipboard deletes are held so the user can bring them back.
-    toolcrab_clipboard::service::as_agent(agent, || cx.global_mut::<Features>().0.dispatch(command))
+    // An agent's clipboard deletes are held so the user can bring them back; its dictation
+    // stops and retries never press Enter.
+    toolcrab_core::as_agent(agent, || cx.global_mut::<Features>().0.dispatch(command))
 }
 
 /// Why feature command `name` cannot run where the session offers `capabilities`: its feature

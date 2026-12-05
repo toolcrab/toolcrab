@@ -350,6 +350,28 @@ impl Command {
     }
 }
 
+thread_local! {
+    static ACTING_AGENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `run` as a call of agent `agent` (its record key): meanwhile [`acting_agent`] names it
+/// on this thread, so a feature's command can treat an agent's call apart from the user's.
+pub fn as_agent<R>(agent: &str, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<String>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTING_AGENT.set(self.0.take());
+        }
+    }
+    let _restore = Restore(ACTING_AGENT.replace(Some(agent.to_string())));
+    run()
+}
+
+/// The agent whose call runs on this thread ([`as_agent`]); `None` for the user's.
+pub fn acting_agent() -> Option<String> {
+    ACTING_AGENT.with_borrow(Clone::clone)
+}
+
 /// Who sent a request over the socket: the user's CLI or an agent through `toolcrab mcp`.
 /// The client declares it; the server believes it only from toolcrab's own program, and any other
 /// program counts as an unnamed agent.

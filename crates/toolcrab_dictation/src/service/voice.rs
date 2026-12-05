@@ -146,6 +146,19 @@ pub struct StopWith {
     pub ending: Ending,
 }
 
+impl StopWith {
+    /// The same stop for an agent's call, with the setting `set` as it is now: its ending pinned
+    /// so a later change of the setting does not move it, and a paste-and-send made a plain
+    /// paste, since an agent never presses Enter.
+    pub fn for_agent(self, set: AfterStop) -> StopWith {
+        let ending = match self.ending.after(set) {
+            AfterStop::Review => Ending::Review,
+            AfterStop::Paste | AfterStop::PasteAndSend => Ending::Paste,
+        };
+        StopWith { ending, ..self }
+    }
+}
+
 /// The ending of a dictation stopped by an own command.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

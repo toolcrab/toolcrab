@@ -510,7 +510,7 @@ impl ClipboardHandle {
         self.shared.keep_held()
     }
 
-    /// What an agent's deletes hold now (see `service::as_agent`).
+    /// What an agent's deletes hold now (see `toolcrab_core::as_agent`).
     pub fn agent_delete(&self) -> Option<service::AgentDelete> {
         self.shared.agent_delete()
     }
@@ -1471,7 +1471,8 @@ mod tests {
             run(&mut registry, commands::PIN, json!({ "entry": "3" })).unwrap();
             let before = wait_list(&mut registry, |_| true);
 
-            let agent = service::as_agent("claude", || run(&mut registry, name, args.clone()));
+            let agent =
+                toolcrab_core::as_agent("claude", || run(&mut registry, name, args.clone()));
             let held = handle.agent_delete().map_or(0, |held| held.count);
             assert_eq!(
                 wait_list(&mut registry, |_| true).len(),
