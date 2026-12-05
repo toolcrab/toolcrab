@@ -34,7 +34,7 @@ for how to open them. You can also build from source (below).
 | Media controls | Play / pause, next and previous, like the keyboard's media keys. |
 | Dictation | Speak, and the speech becomes text on this computer (whisper.cpp). See below. |
 | Processes and ports | What listens on a port and what uses CPU or memory, with a safe Stop (then Force stop). |
-| Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info` only, never `brew update` by itself. |
+| Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info`, after `brew update` when the package index is older than the check interval (6 hours unless you change it). It never installs or upgrades by itself. |
 
 **Clipboard passwords.** A copy that looks like a password, a token or a private key (also
 inside longer text, such as `password=…` lines) is not saved by default. The bar above the

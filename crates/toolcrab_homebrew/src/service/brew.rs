@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Where Homebrew installs `brew`, checked before `PATH` (a GUI session's `PATH` often lacks
 /// it): Apple silicon, then Intel, then Linux (Homebrew on Linux).
@@ -116,6 +116,10 @@ impl Action {
     }
 }
 
+/// The file of the package index Homebrew reads from its API, under `brew --cache`; `brew update`
+/// renews it.
+pub const INDEX_FILE: &str = "api/formula.jws.json";
+
 /// The arguments of the two reads.
 pub const OUTDATED_ARGS: [&str; 2] = ["outdated", "--json=v2"];
 pub const INSTALLED_ARGS: [&str; 3] = ["info", "--json=v2", "--installed"];
@@ -143,6 +147,9 @@ pub trait Runner: Send + Sync {
         timeout: Duration,
         stop: &AtomicBool,
     ) -> io::Result<Output>;
+    /// When the package index (`INDEX_FILE`) was last renewed; `None` when that cannot be told
+    /// (no such file: Homebrew without its API, or never updated).
+    fn index_updated(&self, brew: &Path, stop: &AtomicBool) -> Option<SystemTime>;
     /// Runs `brew args`, handing each output line (stdout and stderr) to `line` as it comes.
     /// Once `cancel` is true the child gets SIGTERM, then SIGKILL after `CANCEL_GRACE`.
     /// Returns the exit code (`None` when ended by a signal).
@@ -239,6 +246,17 @@ impl Runner for SystemRunner {
             stderr: stderr.join().unwrap_or_default(),
             timed_out,
         })
+    }
+
+    fn index_updated(&self, brew: &Path, stop: &AtomicBool) -> Option<SystemTime> {
+        let output = self.read(brew, &["--cache"], READ_TIMEOUT, stop).ok()?;
+        let cache = output.stdout.trim();
+        if output.code != Some(0) || cache.is_empty() {
+            return None;
+        }
+        std::fs::metadata(Path::new(cache).join(INDEX_FILE))
+            .and_then(|meta| meta.modified())
+            .ok()
     }
 
     fn stream(

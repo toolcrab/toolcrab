@@ -332,6 +332,28 @@ fn sleep_for(
     Some(wait.saturating_sub(now.since(from)).min(RECHECK))
 }
 
+/// Whether a check runs `brew update` first: the package index (renewed at `index_at`, `None`:
+/// unknown) is older than `max_age`, and no update was tried within `max_age` (`last_update`),
+/// so an index that `brew update` does not renew costs at most one try per `max_age`.
+pub fn index_stale(
+    index_at: Option<SystemTime>,
+    last_update: Option<Stamp>,
+    max_age: Duration,
+    now: Stamp,
+) -> bool {
+    let tried_lately = last_update.is_some_and(|at| now.since(at) < max_age);
+    let old = index_at.is_none_or(|at| now.wall.duration_since(at).unwrap_or_default() >= max_age);
+    old && !tried_lately
+}
+
+/// How old the package index may be: the timer's interval, or without one the default
+/// interval.
+fn index_max_age(interval: Option<Duration>) -> Duration {
+    interval
+        .or_else(|| interval_from_hours(crate::HomebrewSettings::default().check_every_hours))
+        .unwrap_or(Duration::MAX)
+}
+
 /// Hours between timed checks as a duration; 0 means never.
 pub fn interval_from_hours(hours: u32) -> Option<Duration> {
     (hours > 0).then(|| Duration::from_secs(u64::from(hours) * 3600))
@@ -344,6 +366,8 @@ struct Inner {
     state: State,
     interval: Option<Duration>,
     last_attempt: Option<Stamp>,
+    /// When a check last tried `brew update` (`index_stale`).
+    last_update: Option<Stamp>,
     /// An operation was started and the worker has not taken it yet.
     queued: bool,
     stopping: bool,
@@ -548,11 +572,47 @@ impl Shared {
         self.notify();
     }
 
-    /// Reads both lists and stores them (or the error).
+    /// Runs `brew update` when the package index is older than the interval (`index_stale`), so
+    /// the check sees new versions; a failure is logged and the check goes on with the old index.
+    fn update_index(&self, brew: &std::path::Path) {
+        let (max_age, last_update) = {
+            let inner = lock(&self.inner);
+            (index_max_age(inner.interval), inner.last_update)
+        };
+        let now = Stamp::now();
+        if last_update.is_some_and(|at| now.since(at) < max_age) {
+            return;
+        }
+        let index_at = self.runner.index_updated(brew, &self.halt);
+        if !index_stale(index_at, last_update, max_age, now) {
+            return;
+        }
+        lock(&self.inner).last_update = Some(now);
+        let argv = Action::Update.argv();
+        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+        match self.runner.read(brew, &args, READ_TIMEOUT, &self.halt) {
+            Ok(output) if output.code == Some(0) && !output.timed_out => {
+                log::info!("brew update: the package index is renewed");
+            }
+            Ok(output) if output.timed_out => {
+                log::warn!("brew update ran longer than {} s", READ_TIMEOUT.as_secs());
+            }
+            Ok(output) => log::warn!(
+                "brew update ended with {:?}: {}",
+                output.code,
+                first_lines(&output)
+            ),
+            Err(error) => log::warn!("brew update: {error}"),
+        }
+    }
+
+    /// Renews an old package index (`update_index`), then reads both lists and stores them (or
+    /// the error).
     fn check(&self) {
         let brew = self.runner.locate();
         let unreadable = |error: anyhow::Error| CheckError::Unreadable(format!("{error:#}"));
         let result = brew.as_ref().map(|path| {
+            self.update_index(path);
             read_json(self.runner.as_ref(), path, &OUTDATED_ARGS, &self.halt)
                 .and_then(|old| {
                     read_json(self.runner.as_ref(), path, &INSTALLED_ARGS, &self.halt)
@@ -790,6 +850,8 @@ pub(crate) mod tests {
         pub reads: Mutex<Vec<Vec<String>>>,
         pub streams: Mutex<Vec<Vec<String>>>,
         pub cancelled: AtomicBool,
+        /// What `index_updated` says.
+        pub index_at: Mutex<Option<SystemTime>>,
     }
 
     pub(crate) fn ok(stdout: &str) -> Output {
@@ -813,6 +875,7 @@ pub(crate) mod tests {
                 reads: Mutex::default(),
                 streams: Mutex::default(),
                 cancelled: AtomicBool::new(false),
+                index_at: Mutex::new(Some(SystemTime::now())),
             }
         }
     }
@@ -840,8 +903,13 @@ pub(crate) mod tests {
             }
             Ok(match args.first() {
                 Some(&"outdated") => lock(&self.outdated).clone(),
+                Some(&"update") => ok(""),
                 _ => lock(&self.installed).clone(),
             })
+        }
+
+        fn index_updated(&self, _: &Path, _: &AtomicBool) -> Option<SystemTime> {
+            *lock(&self.index_at)
         }
 
         fn stream(
@@ -1073,6 +1141,87 @@ pub(crate) mod tests {
                 vec!["outdated".to_string(), "--json=v2".into()],
                 vec!["info".into(), "--json=v2".into(), "--installed".into()]
             ]
+        );
+    }
+
+    #[test]
+    fn the_index_is_renewed_when_older_than_the_interval_and_tried_once_per_interval() {
+        let hour = Duration::from_secs(3600);
+        let now = Stamp::now();
+        let aged = |age: Duration| Some(now.wall - age);
+        assert!(index_stale(None, None, hour, now), "unknown age");
+        assert!(
+            index_stale(aged(hour), None, hour, now),
+            "exactly the interval"
+        );
+        assert!(index_stale(aged(30 * hour), None, hour, now));
+        assert!(!index_stale(
+            aged(hour - Duration::from_secs(1)),
+            None,
+            hour,
+            now
+        ));
+        assert!(!index_stale(aged(Duration::ZERO), None, hour, now));
+        assert!(
+            !index_stale(Some(now.wall + hour), None, hour, now),
+            "renewed after now (the clock went back): fresh"
+        );
+        let tried = |ago: Duration| {
+            Some(Stamp {
+                wall: now.wall - ago,
+                mono: now.mono,
+            })
+        };
+        assert!(
+            !index_stale(None, tried(hour - Duration::from_secs(1)), hour, now),
+            "tried within the interval: not again"
+        );
+        assert!(
+            index_stale(None, tried(hour), hour, now),
+            "tried an interval ago"
+        );
+        assert_eq!(index_max_age(Some(hour)), hour);
+        assert_eq!(
+            index_max_age(None),
+            6 * hour,
+            "no timer: the default interval"
+        );
+    }
+
+    #[test]
+    fn a_check_with_an_old_index_updates_it_first_and_not_again_soon() {
+        let (shared, runner) = shared();
+        shared.set_interval(Some(Duration::from_secs(3600)));
+        *lock(&runner.index_at) = Some(SystemTime::now() - Duration::from_secs(2 * 3600));
+        let _worker = Worker::start(shared.clone()).unwrap();
+        assert!(shared.refresh());
+        wait_for("the check", || checked(&shared));
+        let update = vec!["update".to_string()];
+        let outdated = vec!["outdated".to_string(), "--json=v2".into()];
+        assert_eq!(lock(&runner.reads)[..2], [update.clone(), outdated.clone()]);
+        assert_eq!(shared.state().packages.len(), 5);
+        lock(&runner.reads).clear();
+        assert!(shared.refresh());
+        wait_for("the second check", || checked(&shared));
+        assert_eq!(
+            lock(&runner.reads)[0],
+            outdated,
+            "the index brew left old is not updated again within the interval"
+        );
+    }
+
+    #[test]
+    fn a_check_with_a_fresh_index_runs_no_update() {
+        let (shared, runner) = shared();
+        shared.set_interval(None);
+        *lock(&runner.index_at) = Some(SystemTime::now() - Duration::from_secs(3600));
+        let _worker = Worker::start(shared.clone()).unwrap();
+        assert!(shared.refresh());
+        wait_for("the check", || checked(&shared));
+        assert!(
+            lock(&runner.reads).iter().all(|args| args[0] != "update"),
+            "an hour old, under the default six hours: {:?}",
+            lock(&runner.reads)
         );
     }
 

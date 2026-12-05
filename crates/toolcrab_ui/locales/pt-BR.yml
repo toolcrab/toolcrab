@@ -652,7 +652,7 @@ settings:
     agents_description: "Se os agentes MCP podem encerrar processos é definido na página Agentes. A CLI sempre pode encerrar."
     open_agents: "Abrir ajustes de Agentes"
   homebrew:
-    check_description: "Executa `brew outdated` em segundo plano (somente leitura, sem `brew update`). A lista também é lida quando você a abre e ao verificar novamente."
+    check_description: "Executa `brew outdated` em segundo plano (somente leitura), depois de `brew update` quando o índice de pacotes é mais antigo. A lista também é lida quando você a abre e ao verificar novamente."
     attention_description:
       macos: "O indicador de atenção no topo do painel da barra de menus as conta. Uma verificação que falhou aparece lá de qualquer forma."
       others: "O indicador de atenção no topo do painel da %{tray} as conta. Uma verificação que falhou aparece lá de qualquer forma."

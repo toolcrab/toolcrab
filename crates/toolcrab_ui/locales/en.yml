@@ -654,7 +654,7 @@ settings:
     agents_description: Whether MCP agents may stop processes is set on the Agents page. The CLI may always stop.
     open_agents: Open Agents settings
   homebrew:
-    check_description: Runs `brew outdated` in the background (read only, no `brew update`). The list is also read when you open it and with Refresh.
+    check_description: "Runs `brew outdated` in the background (read only), after `brew update` when the package index is older than this. The list is also read when you open it and with Refresh."
     attention_description:
       macos: The attention indicator at the top of the menu-bar panel counts them. A failed check shows there either way.
       others: "The attention indicator at the top of the %{tray} panel counts them. A failed check shows there either way."

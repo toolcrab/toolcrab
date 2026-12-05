@@ -645,7 +645,7 @@ settings:
     agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."
     open_agents: "Ajanlar ayarlarını aç"
   homebrew:
-    check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma, `brew update` yok). Liste, açtığınızda ve Yenile ile de okunur."
+    check_description: "Arka planda `brew outdated` çalıştırır (yalnızca okuma); paket dizini bundan eskiyse önce `brew update` çalıştırır. Liste, açtığınızda ve Yenile ile de okunur."
     attention_description:
       macos: "Menü çubuğu panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."
       others: "%{tray} panelinin üstündeki dikkat göstergesi bunları sayar. Başarısız bir denetim her durumda orada görünür."

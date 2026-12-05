@@ -295,8 +295,8 @@ itself allows an agent.
 | changes | toggles, start a timer, pin by index |
 | destructive | delete, clear, reset, cancel, discard a recording, remove a replacement or a voice phrase, stop a process |
 
-Open-world are the two Homebrew reads (`brew` downloads its package index when it has no copy
-yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
+Open-world are the two Homebrew reads (a check runs `brew update` first when the package index
+is older than the check interval, and `brew` downloads its index when it has no copy yet), the dictation's model downloads, `update.check` and `report.open`. The hints are for the agent's client, not a guard. Both modes send the same request
 to the app.
 
 ### Reporting a bug through an agent

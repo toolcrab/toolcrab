@@ -489,7 +489,8 @@ OS.
 `toolcrab_speech` (`src/whisper.rs`: a whisper.cpp callback), and the binding crates
 `whisper-rs` and `llama-cpp-2`. Only the platform crate depends on `objc2`. Other OS
 interaction outside it: `brew` children in `toolcrab_homebrew` (no shell, stdin closed,
-`HOMEBREW_NO_AUTO_UPDATE=1`, `HOMEBREW_NO_ANALYTICS=1`, package names checked), and the agent
+`HOMEBREW_NO_AUTO_UPDATE=1`, `HOMEBREW_NO_ANALYTICS=1`, package names checked; a check runs
+`brew update` itself, only when the index is older than the check interval), and the agent
 registration in the binary (below). OS paths, tool names and settings URLs also live in the
 platform crate (`keep_awake`, `open_terminal`, `open_system_settings`, `os_words`).
 `spawn_detached` (`src/launch.rs`) starts a program that outlives Toolcrab (stdio null; its own

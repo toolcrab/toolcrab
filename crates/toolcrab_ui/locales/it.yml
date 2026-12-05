@@ -652,7 +652,7 @@ settings:
     agents_description: Se gli agenti MCP possono arrestare processi si imposta nella pagina Agenti. La CLI può sempre arrestarli.
     open_agents: Apri impostazioni Agenti
   homebrew:
-    check_description: Esegue `brew outdated` in background (sola lettura, nessun `brew update`). L'elenco viene letto anche quando lo apri e con Aggiorna.
+    check_description: "Esegue `brew outdated` in background (sola lettura), dopo `brew update` se l’indice dei pacchetti è più vecchio. L’elenco viene letto anche quando lo apri e con Aggiorna."
     attention_description:
       macos: L'indicatore di attenzione in cima al pannello della barra dei menu li conta. Un controllo non riuscito appare lì in ogni caso.
       others: "L'indicatore di attenzione in cima al pannello della %{tray} li conta. Un controllo non riuscito appare lì in ogni caso."
