@@ -1,7 +1,7 @@
 //! Which dictations lose their audio: Done ones whose start is `audio_days` or more ago. The
 //! text is never removed, and the audio of a dictation still to be decoded never is. Done
-//! dictations with the built-in prompt tag whose start is `prompt_days` or more ago are
-//! removed whole.
+//! dictations with the built-in prompt tag whose last paste (else start) is `prompt_days` or
+//! more ago are removed whole.
 
 use super::dictation::{Audio, Dictation, State};
 use super::tags::PROMPT;
@@ -49,18 +49,20 @@ impl AudioDays {
 /// Whether `dictation` loses its audio at `now` (unix ms): it is Done, still has its audio and
 /// started `days` or more ago. A start in the future (the clock went back) is never old.
 pub fn loses_audio(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
-    dictation.audio == Audio::Kept && done_and_old(dictation, days, now)
+    dictation.audio == Audio::Kept && done_and_old(dictation, dictation.started_at, days, now)
 }
 
-/// Whether `dictation` is removed at `now`: it is Done, carries the prompt tag and started
-/// `days` or more ago. A start in the future is never old.
+/// Whether `dictation` is removed at `now`: it is Done, carries the prompt tag and was last
+/// pasted (`Dictation::pasted_at`, else started) `days` or more ago. A time in the future is
+/// never old.
 pub fn removed(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
-    dictation.labels.iter().any(|id| id == PROMPT) && done_and_old(dictation, days, now)
+    let since = dictation.pasted_at.unwrap_or(dictation.started_at);
+    dictation.labels.iter().any(|id| id == PROMPT) && done_and_old(dictation, since, days, now)
 }
 
-fn done_and_old(dictation: &Dictation, days: AudioDays, now: u64) -> bool {
+fn done_and_old(dictation: &Dictation, since: u64, days: AudioDays, now: u64) -> bool {
     days.days().is_some_and(|days| {
-        dictation.state == State::Done && now.saturating_sub(dictation.started_at) >= days * DAY_MS
+        dictation.state == State::Done && now.saturating_sub(since) >= days * DAY_MS
     })
 }
 
@@ -241,6 +243,66 @@ mod tests {
         );
         assert!(removing(&all, AudioDays::Forever, u64::MAX).is_empty());
         assert!(removing(&[], AudioDays::One, u64::MAX).is_empty());
+    }
+
+    #[test]
+    fn a_pasted_prompt_counts_from_its_last_paste() {
+        let pasted = START + 20 * DAY_MS;
+        for days in [AudioDays::One, AudioDays::Seven, AudioDays::Thirty] {
+            let span = days.days().unwrap() * DAY_MS;
+            let mut d = prompt();
+            d.pasted_at = Some(pasted);
+            assert!(!removed(&d, days, pasted), "{days:?} just pasted");
+            assert!(!removed(&d, days, pasted + span - 1), "{days:?} minus 1 ms");
+            assert!(removed(&d, days, pasted + span), "{days:?} exactly");
+        }
+        let mut d = prompt();
+        d.pasted_at = Some(pasted);
+        assert!(!removed(&d, AudioDays::Forever, u64::MAX));
+    }
+
+    #[test]
+    fn an_old_dictation_pasted_again_is_kept_and_its_audio_still_goes_by_its_start() {
+        let mut d = prompt();
+        let pasted = START + 100 * DAY_MS;
+        d.pasted_at = Some(pasted);
+        let now = pasted + DAY_MS / 4;
+        assert!(!removed(&d, AudioDays::One, now), "pasted 6 h ago");
+        assert!(
+            loses_audio(&d, AudioDays::One, now),
+            "the audio counts from the start"
+        );
+    }
+
+    #[test]
+    fn a_paste_time_in_the_future_or_before_the_start_is_taken_as_it_is() {
+        let mut future = prompt();
+        future.pasted_at = Some(10 * DAY_MS);
+        assert!(!removed(&future, AudioDays::One, 0), "the clock went back");
+        assert!(!removed(&future, AudioDays::One, 11 * DAY_MS - 1));
+        assert!(removed(&future, AudioDays::One, 11 * DAY_MS));
+        let mut early = prompt();
+        early.started_at = 10 * DAY_MS;
+        early.pasted_at = Some(0);
+        assert!(
+            removed(&early, AudioDays::One, DAY_MS),
+            "the paste time wins"
+        );
+    }
+
+    #[test]
+    fn a_record_without_a_paste_time_reads_and_counts_from_its_start() {
+        let mut d = prompt();
+        d.pasted_at = None;
+        let json = serde_json::to_string(&d).unwrap();
+        assert!(!json.contains("pasted_at"), "{json}");
+        let back: Dictation = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pasted_at, None);
+        assert!(!removed(&back, AudioDays::One, START + DAY_MS - 1));
+        assert!(removed(&back, AudioDays::One, START + DAY_MS));
+        d.pasted_at = Some(START + DAY_MS);
+        let back: Dictation = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back.pasted_at, Some(START + DAY_MS));
     }
 
     #[test]

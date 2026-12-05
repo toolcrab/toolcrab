@@ -4101,19 +4101,24 @@ impl Controller {
         }
     }
 
-    /// Puts `tags::PROMPT` on dictation `id`, when it is still there.
+    /// Puts `tags::PROMPT` on dictation `id`, when it is still there, and stamps its paste
+    /// (`Dictation::pasted_at`).
     fn tag_prompt(&mut self, id: &str) {
         let Some(i) = self.index(id) else {
             return;
         };
-        if self.list[i].labels.iter().any(|l| l == tags::PROMPT) {
+        let mut d = self.list[i].clone();
+        d.pasted_at = Some(self.clock.now_ms());
+        if !d.labels.iter().any(|l| l == tags::PROMPT) {
+            d.labels.push(tags::PROMPT.into());
+            tags::prune(&self.tags, &mut d);
+        }
+        if let Err(error) = self.store.save(&d) {
+            log::error!("dictation {id}: {error:#}");
             return;
         }
-        let mut labels = self.list[i].labels.clone();
-        labels.push(tags::PROMPT.into());
-        if let Err(error) = self.set_labels(i, labels) {
-            log::error!("dictation {id}: {error}");
-        }
+        self.list[i] = d;
+        self.dirty = true;
     }
 
     /// Removes the Done prompts older than `prompt_days`, then the audio of the Done

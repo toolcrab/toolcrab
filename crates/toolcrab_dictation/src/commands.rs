@@ -2036,6 +2036,7 @@ mod tests {
             continued: None,
             stopped_by: None,
             learned: Vec::new(),
+            pasted_at: None,
         };
         d.chunks.push(Chunk {
             start: 0,

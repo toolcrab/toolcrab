@@ -226,6 +226,10 @@ pub struct Dictation {
     /// (`replacements::learned_names`), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub learned: Vec<Replacement>,
+    /// Unix ms of its last paste into another app that tagged it `tags::PROMPT`; `None` for a
+    /// record from before this was kept, or never pasted so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasted_at: Option<u64>,
 }
 
 /// More words recorded into a Done dictation (`Dictation::resume`): appended to its audio and
@@ -361,6 +365,7 @@ pub fn start(
         continued: None,
         stopped_by: None,
         learned: Vec::new(),
+        pasted_at: None,
     })
 }
 

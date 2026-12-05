@@ -2767,9 +2767,12 @@ fn a_dictation_pasted_into_another_app_gets_the_prompt_tag_and_nothing_else_does
     rig.clock.advance(PASTE_DELAY_MS);
     handle.apply_settings(settings()).unwrap();
     wait_for("the tag", || labels(&handle, &pasted) == [tags::PROMPT]);
+    let saved_pasted = rig.store().load(&pasted).unwrap().unwrap();
+    assert_eq!(saved_pasted.labels, [tags::PROMPT]);
     assert_eq!(
-        rig.store().load(&pasted).unwrap().unwrap().labels,
-        [tags::PROMPT]
+        saved_pasted.pasted_at,
+        Some(rig.clock.now.load(Ordering::SeqCst)),
+        "the paste is stamped"
     );
     assert_eq!(prompt_count(&handle), 1);
 
@@ -2876,6 +2879,38 @@ fn old_prompts_are_removed_whole_at_the_start_and_every_six_hours() {
     ] {
         assert!(listed(&handle, id) && on_disk(id), "{why}");
     }
+    handle.shutdown();
+}
+
+#[test]
+fn an_old_prompt_pasted_again_is_kept_for_prompt_days_from_that_paste() {
+    let rig = rig("prompt-pasted-again");
+    let store = rig.store();
+    let now = T0 - T0 % 1000;
+    rig.clock.now.store(now, Ordering::SeqCst);
+    let prompt = |n: u16, pasted_at: Option<u64>| {
+        let id = store::new_id(now - 30 * DAY_MS, n);
+        let mut d = saved(&store, &id, State::Done, Some(&one(1)));
+        d.pasted_at = pasted_at;
+        as_prompt(&store, d)
+    };
+    let pasted_late = prompt(1, Some(now - DAY_MS + 1));
+    let pasted_a_day_ago = prompt(2, Some(now - DAY_MS));
+    let never_stamped = prompt(3, None);
+    let one_day = DictationSettings {
+        prompt_days: AudioDays::One.as_config().into(),
+        audio_days: AudioDays::Forever.as_config().into(),
+        ..settings()
+    };
+    let handle = rig.start_with(one_day.clone());
+    assert!(listed(&handle, &pasted_late), "pasted under a day ago");
+    assert!(!listed(&handle, &pasted_a_day_ago), "exactly a day");
+    assert!(
+        !listed(&handle, &never_stamped),
+        "an old record counts from its start"
+    );
+    rig.clock.advance(RETENTION_EVERY_MS);
+    wait_for("the next round", || !listed(&handle, &pasted_late));
     handle.shutdown();
 }
 
