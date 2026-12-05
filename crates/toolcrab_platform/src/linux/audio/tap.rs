@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::meter::{Hears, Recorder};
 use super::restore::{self, Ledger, StateFile, Touched};
@@ -26,10 +26,26 @@ use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
 
 /// How often a volume tap looks for a new gain or balance.
 const GAIN_POLL: Duration = Duration::from_millis(100);
+/// How often it looks while the gain moves (a slider drag, a ducking ramp): for `MOVING_FOR`
+/// after each change.
+const MOVING_POLL: Duration = Duration::from_millis(20);
+const MOVING_FOR: Duration = Duration::from_secs(1);
+
+/// How long a volume tap waits before it looks for a new gain again; `since_change` is the
+/// time since it last applied one (`None`: never).
+fn gain_poll(since_change: Option<Duration>) -> Duration {
+    match since_change {
+        Some(since) if since < MOVING_FOR => MOVING_POLL,
+        _ => GAIN_POLL,
+    }
+}
 /// How long ending a tap waits for its give-back before the worker finishes it alone.
 const FINISH_WAIT: Duration = Duration::from_millis(500);
 /// At most this many streams of one tap are recorded for its level.
 const MAX_RECORDINGS: usize = 4;
+
+/// Hubs of one run give back one at a time: each reads and rewrites the same state file.
+static RECOVERING: Mutex<()> = Mutex::new(());
 
 /// The cubic PulseAudio volume that scales samples by `gain`; NaN and below 0 are silence.
 pub fn raw_volume(gain: f32) -> u32 {
@@ -142,6 +158,16 @@ impl Hub {
     /// cannot be given back now (the server does not answer) waits for the next call. Talks to
     /// the server, so not on the main thread.
     pub fn recover(&self) {
+        self.recover_unless(|| false);
+    }
+
+    /// `recover`, unless `taken` says, once it is this hub's turn, that another hub of this run
+    /// keeps the file now (its live streams must not be given back as left over).
+    pub fn recover_unless(&self, taken: impl FnOnce() -> bool) {
+        let _turn = lock(&RECOVERING);
+        if taken() {
+            return;
+        }
         let mut ledger = lock(&self.ledger);
         let left = ledger.left_over();
         if left.is_none() && ledger.held(restore::ORPHAN).is_empty() {
@@ -206,6 +232,8 @@ struct Worker {
     output_index: Option<u32>,
     /// The gain and balance last set, as bits.
     applied: (u32, u32),
+    /// When `applied` last changed.
+    changed_at: Option<Instant>,
 }
 
 impl Worker {
@@ -396,6 +424,7 @@ impl Worker {
             return;
         }
         self.applied = bits;
+        self.changed_at = Some(Instant::now());
         for (index, tracked) in &self.streams {
             if !self.holds(*index) {
                 continue;
@@ -409,7 +438,8 @@ impl Worker {
     fn run_loop(&mut self, messages: &Receiver<Message>) {
         loop {
             let message = match self.kind {
-                Kind::Volume { .. } => messages.recv_timeout(GAIN_POLL),
+                Kind::Volume { .. } => messages
+                    .recv_timeout(gain_poll(self.changed_at.map(|changed| changed.elapsed()))),
                 Kind::Meter => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
@@ -527,6 +557,7 @@ fn start(
         streams: BTreeMap::new(),
         output_index: None,
         applied: (meter.gain().to_bits(), meter.balance().to_bits()),
+        changed_at: None,
     };
     // Before the first read, so a stream that starts during it wakes the worker.
     let (sender, messages) = mpsc::channel();
@@ -597,6 +628,19 @@ mod tests {
         assert_eq!(raw_volume(8.0), 2 * VOLUME_NORM);
         assert_eq!(raw_volume(f32::INFINITY), VOLUME_MAX);
         assert_eq!(raw_volume(f32::MAX), VOLUME_MAX);
+    }
+
+    #[test]
+    fn a_moving_gain_is_looked_for_often_and_a_still_one_rarely() {
+        assert_eq!(gain_poll(None), GAIN_POLL, "never changed");
+        assert_eq!(gain_poll(Some(Duration::ZERO)), MOVING_POLL);
+        assert_eq!(
+            gain_poll(Some(MOVING_FOR - Duration::from_millis(1))),
+            MOVING_POLL
+        );
+        assert_eq!(gain_poll(Some(MOVING_FOR)), GAIN_POLL);
+        assert_eq!(gain_poll(Some(Duration::from_secs(3600))), GAIN_POLL);
+        assert!(MOVING_POLL < GAIN_POLL);
     }
 
     #[test]

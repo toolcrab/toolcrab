@@ -2545,12 +2545,16 @@ pub fn system_audio_source() -> Result<Box<dyn AudioSource>> {
     Err(Unsupported("audio").into())
 }
 
-/// Gives back the per-app volumes an earlier run changed and could not put back (Windows: it
-/// crashed, or a boosted app closed while playing), as soon as those apps play again; nothing
-/// elsewhere. Once at start.
+/// Gives back the per-app volumes an earlier run changed and could not put back, also while
+/// the Per-app audio module is off: Windows (it crashed, or a boosted app closed while
+/// playing) as soon as those apps play again, Linux (it crashed) on the streams still open;
+/// nothing elsewhere. Once at start, after the modules started.
 pub fn give_back_app_volumes() {
     #[cfg(target_os = "windows")]
     windows::audio::give_back_at_start();
+
+    #[cfg(target_os = "linux")]
+    linux::audio::system::give_back_at_start();
 }
 
 /// What the checks of the undocumented sound interfaces found, by name, in words for a problem

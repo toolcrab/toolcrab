@@ -1436,6 +1436,19 @@ mod tests {
     }
 
     #[test]
+    fn a_hub_that_finds_the_file_taken_gives_nothing_back() {
+        let fake = tap_fake();
+        let file = crashed("pw|1:2");
+        let hub = crate::linux::audio::tap::Hub::new(fake.clone(), Box::new(file.clone()));
+        hub.recover_unless(|| true);
+        assert!(fake.setters().is_empty());
+        assert!(file.read().is_some(), "kept for the hub that has it");
+        hub.recover_unless(|| false);
+        assert_eq!(fake.setters(), ["set-sink-input-volume 80 1000 2000"]);
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
     fn a_crash_list_is_kept_while_the_server_does_not_answer() {
         let fake = tap_fake();
         let file = crashed("pw|1:2");

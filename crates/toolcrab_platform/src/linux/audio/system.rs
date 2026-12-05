@@ -20,6 +20,7 @@ use super::server::{
     self, Call, Recorded, Server, ServerInfo, Sink, Source, Stream, Subscription, spread_volume,
 };
 use super::source::{PulseAudioSource, lock};
+use super::tap::Hub;
 use crate::linux::restart::Backoff;
 use crate::{AudioSource, Support};
 
@@ -394,18 +395,44 @@ fn native_source(state: Option<PathBuf>) -> PulseAudioSource {
     )
 }
 
+/// Where the changed streams are listed.
+fn changed_streams_file() -> Option<PathBuf> {
+    crate::app_dirs()
+        .ok()
+        .map(|dirs| dirs.state.join("audio").join("changed-streams.json"))
+}
+
+/// A source was made in this run: its hub keeps the changed-streams file from then on.
+static SOURCE_MADE: AtomicBool = AtomicBool::new(false);
+
 /// The source of the audio feature. What a crashed run left changed is given back on a
 /// thread of its own, as it talks to the server.
 pub(crate) fn source() -> Box<dyn AudioSource> {
-    let state = crate::app_dirs()
-        .ok()
-        .map(|dirs| dirs.state.join("audio").join("changed-streams.json"));
-    let source = native_source(state);
+    SOURCE_MADE.store(true, Ordering::SeqCst);
+    let source = native_source(changed_streams_file());
     let hub = source.hub();
     let _ = std::thread::Builder::new()
         .name("toolcrab-audio-restore".into())
         .spawn(move || hub.recover());
     Box::new(source)
+}
+
+/// Gives back what an earlier run left changed though no source is made (the module is off),
+/// on a thread of its own; nothing when no list was left or a source has the file.
+pub(crate) fn give_back_at_start() {
+    let Some(file) = changed_streams_file().filter(|file| file.exists()) else {
+        return;
+    };
+    if SOURCE_MADE.load(Ordering::SeqCst) {
+        return;
+    }
+    let hub = Hub::new(
+        Arc::new(NativeServer::default()),
+        Box::new(ChangedStreamsFile(Some(file))),
+    );
+    let _ = std::thread::Builder::new()
+        .name("toolcrab-audio-restore".into())
+        .spawn(move || hub.recover_unless(|| SOURCE_MADE.load(Ordering::SeqCst)));
 }
 
 /// Whether the audio feature can work: the sound server finishes a handshake in time.
