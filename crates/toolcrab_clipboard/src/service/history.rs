@@ -382,6 +382,17 @@ impl History {
         }
     }
 
+    /// Removes the unpinned, unmarked entry with the same content as `kind` (an earlier copy
+    /// of a password now held back); a pinned or marked one stays. Its files, or `None` when
+    /// nothing went.
+    pub fn remove_unmarked_same(&mut self, kind: &EntryKind) -> Option<Vec<String>> {
+        let index = self
+            .entries
+            .iter()
+            .position(|old| old.kind.same_content(kind) && old.secret.is_none() && !old.pinned)?;
+        Some(self.entries.remove(index).owned_files())
+    }
+
     /// True when an entry has the same content.
     pub fn has(&self, kind: &EntryKind) -> bool {
         self.entries.iter().any(|old| old.kind.same_content(kind))
@@ -1257,6 +1268,34 @@ pub(crate) mod tests {
         assert_eq!(marks, [Some(SecretMark::Kept), None]);
         assert!(history.is_kept(&EntryKind::Text { text: " a ".into() }));
         assert!(!history.is_kept(&EntryKind::Text { text: "b".into() }));
+    }
+
+    #[test]
+    fn only_an_unpinned_unmarked_entry_of_a_held_password_goes() {
+        let kind = |text: &str| EntryKind::Text { text: text.into() };
+        let mut history = History::from_entries(vec![
+            text("other", "other"),
+            formatted("plain", "Xk9mP2vL", "s", true, true),
+            pinned(marked("pin", "Pinned9#", None, 1)),
+            marked("likely", "Likely9#", Some(SecretMark::Likely), 1),
+            marked("kept", "Kept9#xy", Some(SecretMark::Kept), 1),
+        ]);
+        assert_eq!(
+            history.remove_unmarked_same(&kind("  Xk9mP2vL\n")),
+            Some(vec!["s.rtf".to_string(), "s.html".to_string()]),
+            "same content after trimming, its files go"
+        );
+        for (content, why) in [
+            ("Xk9mP2vL", "already gone"),
+            ("Pinned9#", "a pin stays"),
+            ("Likely9#", "already marked"),
+            ("Kept9#xy", "kept by the user"),
+            ("Xk9mP2v", "only the same content"),
+        ] {
+            assert_eq!(history.remove_unmarked_same(&kind(content)), None, "{why}");
+        }
+        assert_eq!(ids(&history), ["pin", "other", "likely", "kept"]);
+        assert_eq!(History::default().remove_unmarked_same(&kind("x")), None);
     }
 
     #[test]

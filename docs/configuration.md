@@ -186,7 +186,7 @@ A copy that looks like a password, a token or a private key (also inside longer 
 
 | Value | What happens |
 | --- | --- |
-| `skip` (default) | Not saved. The bar above the history can keep it for 10 seconds; the closed island says "Password not saved". |
+| `skip` (default) | Not saved, and an earlier unpinned copy of the same text that was saved unmarked (say, while detection was off) is deleted too. The bar above the history can keep it for 10 seconds; the closed island says "Password not saved". |
 | `mark` | Saved and marked: shown as dots (an eye shows it in that window), with Keep and Delete, highlighted in amber, hidden from search, the CLI and MCP. |
 | `expire` | Like `mark`, and deleted 5 minutes after the copy unless you keep or pin it. |
 | `off` | No detection: saved like any other text. |

@@ -1184,6 +1184,15 @@ impl Worker {
         };
         let mut history = lock(&self.shared.history);
         if holds && !history.is_kept(&kind) {
+            // The user is told "not saved": an earlier plain copy of it goes too. Not on
+            // Toolcrab's own write, which is the user choosing that entry.
+            if !own && let Some(orphans) = history.remove_unmarked_same(&kind) {
+                self.store.delete_files(&orphans);
+                match save(&self.shared, &self.store, &history) {
+                    Ok(()) => log::info!("clipboard: an earlier copy of a held password removed"),
+                    Err(error) => log::error!("clipboard history not saved: {error:#}"),
+                }
+            }
             let app = entry.source_app.clone();
             let taken = history.taken_new(entry);
             drop(history);
@@ -1918,6 +1927,52 @@ mod tests {
         copy_from(&service, &pasteboard, "allowed", Some("com.other"));
         copy_from(&service, &pasteboard, "unknown", None);
         assert_eq!(texts(&service.entries()), ["unknown", "allowed"]);
+    }
+
+    #[test]
+    fn a_held_password_takes_its_earlier_plain_copy_along_but_not_a_pinned_one() {
+        let (password, pinned_one) = ("Xk9mP2vL5qWzR7tB", "Hq7nR4tW9zLp2VbX");
+        let dir = test_dir("svc-held-earlier");
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        shared.set_secret_settings(super::tests::mode(PasswordMode::Off));
+        let service = start_with(&pasteboard, &dir, &shared);
+        for text in [pinned_one, password, "between"] {
+            copy_from(&service, &pasteboard, text, Some("com.vault"));
+        }
+        let pin = service.entries()[2].id.clone();
+        assert!(service.set_pinned(&pin, true).unwrap());
+        assert!(service.entries().iter().all(|entry| entry.secret.is_none()));
+
+        shared.set_secret_settings(super::tests::mode(PasswordMode::Skip));
+        pasteboard.copy(text_from(password, "com.vault"));
+        assert!(wait_held(&shared).is_some_and(|held| held.skipped));
+        assert_eq!(texts(&service.entries()), [pinned_one, "between"]);
+        let saved = fs::read_to_string(dir.join("history.json")).unwrap();
+        assert!(!saved.contains(password), "gone from the disk too");
+
+        assert!(shared.keep_held().unwrap(), "Keep brings it back");
+        let entries = service.entries();
+        assert_eq!(texts(&entries), [pinned_one, password, "between"]);
+        assert_eq!(entries[1].secret, Some(SecretMark::Kept));
+
+        pasteboard.copy(text_from(pinned_one, "com.vault"));
+        assert!(pasteboard.wait_read());
+        copy_from(&service, &pasteboard, "after", None);
+        assert!(
+            shared.held_password().is_some(),
+            "the pinned content is held"
+        );
+        let entries = service.entries();
+        assert_eq!(
+            texts(&entries),
+            [pinned_one, "after", password, "between"],
+            "a pin stays"
+        );
+        assert_eq!(
+            (entries[0].id.as_str(), entries[0].secret),
+            (pin.as_str(), None)
+        );
     }
 
     fn media_from(app: Option<&str>, files: bool) -> PasteboardRead {
