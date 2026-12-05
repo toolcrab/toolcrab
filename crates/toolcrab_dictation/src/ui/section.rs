@@ -2251,6 +2251,11 @@ impl Render for DictationSection {
         }
         self.refresh_listing(cx);
         self.follow_open(window, cx);
+        let editing = self.editor.as_ref().and_then(|editor| {
+            let ix = self.listing.as_ref()?.item_of(&editor.id)?;
+            Some((ix, editor.field.focus_handle(cx)))
+        });
+        self.rows.keep_focused(editing);
         let shown = self.listing.as_ref().map_or(&[][..], |l| &l.shown[..]);
         let shown_open = logic::shown_open(self.open.as_deref(), shown, &listed);
         let playing = self.model.read(cx).playing.as_ref().map(|p| p.id.clone());

@@ -7,7 +7,7 @@
 
 use crate::scroll::hand_off_wheel;
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, FollowMode, GlobalElementId, Hitbox,
+    AnyElement, App, Bounds, Element, ElementId, FocusHandle, FollowMode, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, IntoElement, LayoutId, List, ListAlignment, ListOffset,
     ListState, ParentElement, Pixels, StyleRefinement, Styled, Window, div, list, px,
 };
@@ -28,6 +28,8 @@ pub struct Rows<K> {
     /// The width the height hint was last given at; gpui forgets measured heights and hints when
     /// the list's width changes.
     hinted_width: Rc<Cell<Option<Pixels>>>,
+    /// The row kept built while it holds the focus ([`Rows::keep_focused`]).
+    focused: Option<(usize, FocusHandle)>,
 }
 
 impl<K: PartialEq> Rows<K> {
@@ -39,6 +41,7 @@ impl<K: PartialEq> Rows<K> {
             row_height,
             keys: Vec::new(),
             hinted_width: Rc::default(),
+            focused: None,
         }
     }
 
@@ -85,11 +88,11 @@ impl<K: PartialEq> Rows<K> {
             let cut = old_rest.iter().skip(1).position(|old| old == first)? + 1;
             new_rest.starts_with(&old_rest[cut..]).then_some(cut)
         });
-        let replaced = if let Some(cut) = cut {
+        let (replaced, added) = if let Some(cut) = cut {
             self.state.splice(prefix..prefix + cut, 0);
             let kept = self.keys.len() - cut;
             self.state.splice(kept..kept, keys.len() - kept);
-            prefix..prefix + cut
+            (prefix..prefix + cut, 0)
         } else {
             let room = old_rest.len().min(new_rest.len());
             let suffix = old_rest
@@ -100,10 +103,24 @@ impl<K: PartialEq> Rows<K> {
                 .take_while(|(old, new)| old == new)
                 .count();
             let replaced = prefix..self.keys.len() - suffix;
-            self.state
-                .splice(replaced.clone(), keys.len() - prefix - suffix);
-            replaced
+            let added = keys.len() - prefix - suffix;
+            self.state.splice(replaced.clone(), added);
+            (replaced, added)
         };
+        if let Some((ix, handle)) = self.focused.take() {
+            self.focused = if replaced.contains(&ix) {
+                // The splice dropped the row's handle: mark the row again where its key went.
+                let found = keys.iter().position(|key| *key == self.keys[ix]);
+                found.map(|ix| {
+                    self.set_focus_handle(ix, Some(handle.clone()));
+                    (ix, handle)
+                })
+            } else if ix >= replaced.end {
+                Some((ix - replaced.len() + added, handle))
+            } else {
+                Some((ix, handle))
+            };
+        }
         // New rows come without a height hint and would count as 0 px until built.
         self.state.clone().with_uniform_item_height(self.row_height);
         if at_top {
@@ -119,6 +136,36 @@ impl<K: PartialEq> Rows<K> {
         }
         self.keys = keys;
         true
+    }
+
+    /// Keeps `row` (its index and the focus handle of the field in it) built while that field
+    /// holds the focus, even far out of view, so typing in it goes on; `None` lets the marked
+    /// row go. The mark follows the row through [`Rows::sync`]. A row marked or unmarked is
+    /// measured again when next built.
+    pub fn keep_focused(&mut self, row: Option<(usize, FocusHandle)>) {
+        let row = row.filter(|(ix, _)| *ix < self.keys.len());
+        if row == self.focused {
+            return;
+        }
+        if let Some((ix, _)) = self.focused.take() {
+            self.set_focus_handle(ix, None);
+        }
+        if let Some((ix, handle)) = &row {
+            self.set_focus_handle(*ix, Some(handle.clone()));
+        }
+        self.state.clone().with_uniform_item_height(self.row_height);
+        self.focused = row;
+    }
+
+    /// Gives row `ix` a focus handle or takes it away, keeping the view where it is; the row
+    /// loses its height hint.
+    fn set_focus_handle(&self, ix: usize, handle: Option<FocusHandle>) {
+        let top = self.state.logical_scroll_top();
+        self.state.splice_focusable(ix..ix + 1, [handle]);
+        // gpui moves an anchor inside a splice to the splice's start, dropping its offset.
+        if top.item_ix == ix {
+            self.state.scroll_to(top);
+        }
     }
 
     /// Measures row `ix` again when it is next built, keeping its last height until then. Call
@@ -272,6 +319,7 @@ mod tests {
         VisualTestContext, canvas, point, prelude::FluentBuilder as _,
     };
     use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
+    use std::cell::RefCell;
 
     const ROW: f32 = 15.0;
     const MANY: u64 = 10_000;
@@ -486,6 +534,10 @@ mod tests {
         scrollbar: bool,
         /// A row drawn taller than `ROW`, and its height.
         tall: Rc<Cell<Option<(usize, f32)>>>,
+        /// The row with a focusable field, and the field's handle.
+        field: Rc<RefCell<Option<(usize, FocusHandle)>>>,
+        /// The rows built, in order.
+        built_rows: Rc<RefCell<Vec<usize>>>,
     }
 
     impl Render for Nested {
@@ -500,15 +552,24 @@ mod tests {
             .w_full();
             let built = self.built.clone();
             let tall = self.tall.clone();
+            let field = self.field.clone();
+            let built_rows = self.built_rows.clone();
             let list = self
                 .rows
                 .list(move |ix, _, _| {
                     built.set(built.get() + 1);
+                    built_rows.borrow_mut().push(ix);
                     let height = match tall.get() {
                         Some((row, height)) if row == ix => height,
                         _ => ROW,
                     };
-                    div().id(ix).h(px(height)).w_full().into_any_element()
+                    let handle = field.borrow().clone().filter(|(row, _)| *row == ix);
+                    div()
+                        .id(ix)
+                        .h(px(height))
+                        .w_full()
+                        .when_some(handle, |row, (_, handle)| row.track_focus(&handle))
+                        .into_any_element()
                 })
                 .flex_none()
                 .h(px(50.))
@@ -585,6 +646,8 @@ mod tests {
             component,
             scrollbar,
             tall: Rc::default(),
+            field: Rc::default(),
+            built_rows: Rc::default(),
         });
         draw(window);
         (view, window)
@@ -803,5 +866,78 @@ mod tests {
         assert_eq!(max(cx), measured + ROW - 60.0);
         // Out of range: nothing to measure.
         cx.update(|_, cx| view.read(cx).rows.remeasure(COUNT as usize + 1));
+    }
+
+    #[gpui::test]
+    fn a_focused_row_follows_its_key_and_keeps_the_view(cx: &mut TestAppContext) {
+        let handle = cx.update(|cx| cx.focus_handle());
+        let mark = |rows: &Rows<u64>| rows.focused.as_ref().map(|(ix, _)| *ix);
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.keep_focused(Some((40, handle.clone())));
+        assert_eq!(top(&rows), at(40, 3.0), "marking moved the view");
+        assert_eq!(mark(&rows), Some(40));
+        // Rows added above, removed above, one added at the head as one drops at the tail.
+        rows.sync(with(&[500, 501, 502], 0..100));
+        assert_eq!(mark(&rows), Some(43));
+        rows.sync(keys(0..100));
+        assert_eq!(mark(&rows), Some(40));
+        rows.sync(with(&[1000], 0..99));
+        assert_eq!(mark(&rows), Some(41));
+        assert_eq!(top(&rows), at(41, 3.0));
+        // Rows changed below it leave it alone; its own row gone, the mark goes.
+        rows.sync(with(&[1000], 0..50));
+        assert_eq!(mark(&rows), Some(41));
+        rows.sync(with(&[1000], (0..50).filter(|&k| k != 40)));
+        assert_eq!(mark(&rows), None);
+        // Out of range, or cleared: no mark, and the view stays.
+        rows.keep_focused(Some((500, handle.clone())));
+        assert_eq!(mark(&rows), None);
+        rows.keep_focused(Some((20, handle)));
+        rows.state.scroll_to(at(20, 2.0));
+        rows.keep_focused(None);
+        assert_eq!(mark(&rows), None);
+        assert_eq!(top(&rows), at(20, 2.0), "unmarking moved the view");
+    }
+
+    #[gpui::test]
+    fn a_focused_row_is_built_far_out_of_view_until_let_go(cx: &mut TestAppContext) {
+        let (view, cx) = nested(cx, MANY, false, true);
+        let handle = cx.update(|_, cx| cx.focus_handle());
+        let (field, built_rows) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (view.field.clone(), view.built_rows.clone())
+        });
+        let frame = |cx: &mut VisualTestContext| {
+            built_rows.borrow_mut().clear();
+            cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+            draw(cx);
+            built_rows.borrow().clone()
+        };
+        *field.borrow_mut() = Some((1, handle.clone()));
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.rows.keep_focused(Some((1, handle.clone())))
+            })
+        });
+        draw(cx);
+        cx.update(|window, cx| window.focus(&handle, cx));
+        cx.update(|_, cx| view.read(cx).rows.reveal(5_000));
+        assert!(frame(cx).contains(&1), "the focused row was not built");
+
+        // Rows added above: the row and its mark move to 4.
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.rows.sync(with(&[100_000, 100_001, 100_002], 0..MANY))
+            })
+        });
+        *field.borrow_mut() = Some((4, handle.clone()));
+        let built = frame(cx);
+        assert!(built.contains(&4), "the moved focused row was not built");
+        assert!(!built.contains(&1));
+        assert!(cx.update(|window, _| handle.is_focused(window)));
+
+        cx.update(|_, cx| view.update(cx, |view, _| view.rows.keep_focused(None)));
+        assert!(!frame(cx).contains(&4), "a row let go was still built");
     }
 }
