@@ -20,6 +20,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::paging::{self, Paging};
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Section, icon_button, t, tokens};
 
@@ -146,6 +147,8 @@ pub struct ProcessesSection {
     /// The rows drawn last; `true` marks a row whose process is gone (kept while held).
     shown_ports: Vec<(Port, bool)>,
     shown_rows: Vec<(Row, bool)>,
+    /// How many of `shown_ports` are drawn; back to one page when the filter changes.
+    ports_paging: Paging,
     /// Open stops, by process run.
     flows: Vec<StopFlow>,
     /// The pointer is over the list.
@@ -172,6 +175,7 @@ impl ProcessesSection {
             cx.subscribe(&ports_input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.shown_ports.clear();
+                    this.ports_paging.reset();
                     cx.notify();
                 }
             }),
@@ -190,6 +194,7 @@ impl ProcessesSection {
             placeholders,
             shown_ports: Vec::new(),
             shown_rows: Vec::new(),
+            ports_paging: Paging::default(),
             flows: Vec::new(),
             hovered: false,
             _tick: None,
@@ -542,7 +547,18 @@ impl Render for ProcessesSection {
                     |port| (port.port, port.pid, port.started_us),
                     held,
                 );
-                self.shown_ports
+                let drawn = self.ports_paging.visible(self.shown_ports.len());
+                let more = self.ports_paging.has_more(self.shown_ports.len()).then(|| {
+                    paging::show_more(
+                        "processes-ports-more",
+                        cx.listener(|this, _, _, cx| {
+                            this.ports_paging.more();
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+                });
+                self.shown_ports[..drawn]
                     .iter()
                     .map(|(port, gone)| {
                         self.render_row(
@@ -556,6 +572,7 @@ impl Render for ProcessesSection {
                             cx,
                         )
                     })
+                    .chain(more)
                     .collect()
             }
             View::Processes => {
