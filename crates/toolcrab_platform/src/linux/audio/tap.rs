@@ -5,8 +5,9 @@
 //! A volume tap sets each stream's volume to the tap's gain and balance: the gain is a linear
 //! factor on the samples, as on macOS, so it becomes the cubic PulseAudio volume
 //! `cbrt(gain) × 100 %` (0.5 → 79 %, -6 dB); a relative tap (`TapMeter::relative`) scales the
-//! volume the stream had before by `cbrt(gain)` instead. A tap keeps its streams on its output device,
-//! moving them there (and back there when the server moves them, as on a new default). When
+//! volume the stream had before by `cbrt(gain)` instead, and a volume changed from outside
+//! meanwhile becomes the one before (`Worker::rebase`). A tap keeps its streams on its output
+//! device, moving them there (and back there when the server moves them, as on a new default). When
 //! the tap ends every stream it changed gets back what it had (`restore`). Both kinds read
 //! levels from recordings of the streams (`meter`).
 //!
@@ -345,10 +346,20 @@ impl Worker {
             lock(&self.hub.ledger).ended(self.owner, index);
         }
         let mut new = Vec::new();
+        let mut known = Vec::new();
         for stream in mine {
-            match self.streams.get_mut(&stream.index.unwrap_or_default()) {
-                Some(tracked) => tracked.stream = stream,
+            let index = stream.index.unwrap_or_default();
+            match self.streams.get_mut(&index) {
+                Some(tracked) => {
+                    tracked.stream = stream;
+                    known.push(index);
+                }
                 None => new.push(stream),
+            }
+        }
+        if matches!(self.kind, Kind::Volume { .. }) {
+            for index in known {
+                self.rebase(index);
             }
         }
         let placed = match self.kind.clone() {
@@ -487,6 +498,50 @@ impl Worker {
         self.place(stream, route, output);
         let _ = self.hub.server.call(&volume_call(index, &target));
         true
+    }
+
+    /// Keeps a volume changed from outside on held stream `index` as the stream's own while
+    /// the tap is relative (`Ledger::rebase`), unless the tap's last write there was at other
+    /// settings than the applied ones, and sets the tap's volume from it.
+    fn rebase(&self, index: u32) {
+        let (gain, balance, relative) = self.applied;
+        let settings = (f32::from_bits(gain), f32::from_bits(balance), relative);
+        let Some(stream) = self.streams.get(&index).map(|tracked| &tracked.stream) else {
+            return;
+        };
+        if !relative {
+            return;
+        }
+        let target = {
+            let mut ledger = lock(&self.hub.ledger);
+            let Some(touched) = ledger.get(index).filter(|t| t.owner == self.owner) else {
+                return;
+            };
+            if wanted(stream, Some(touched), settings) != touched.lowered {
+                return;
+            }
+            let factors: Vec<f64> = channel_gains(stream, settings.0, settings.1)
+                .into_iter()
+                .map(|gain| {
+                    if gain.is_nan() || gain <= 0.0 {
+                        0.0
+                    } else {
+                        f64::from(gain).cbrt()
+                    }
+                })
+                .collect();
+            let observed = current(stream);
+            if !ledger.rebase(index, &observed, &factors) {
+                return;
+            }
+            let target = wanted(stream, ledger.get(index), settings);
+            if target == observed {
+                return;
+            }
+            ledger.set_on(index, stream.pid().unwrap_or(0), &target, true);
+            target
+        };
+        let _ = self.hub.server.call(&volume_call(index, &target));
     }
 
     /// Moves `stream` to the output when it plays elsewhere.

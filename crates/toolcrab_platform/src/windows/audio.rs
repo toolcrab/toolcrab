@@ -15,7 +15,7 @@
 //! `audio_boost`. Nothing runs in a test build. The rules live in `audio_model` and
 //! `session_model`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -62,7 +62,7 @@ use super::audio_model::{
     SessionRecord,
 };
 use super::imaging::Com;
-use super::session_model::{self as sessions, AppDevice, Ledger, Original};
+use super::session_model::{self as sessions, AppDevice, Ledger, Original, Written};
 use crate::audio::{
     AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch, BoostProblem, OnAudioUpdate,
     TapError, TapMeter, VolumeTap, peak_of,
@@ -740,6 +740,8 @@ struct Session {
     /// Whether Toolcrab last left it lowered for a boost (or could not tell that it got its
     /// volume back before it ended).
     lowered: Cell<bool>,
+    /// What a relative tap last wrote on it (`None` after any other write).
+    written: RefCell<Option<Written>>,
 }
 
 impl Session {
@@ -780,6 +782,7 @@ impl Session {
             events: registered.then_some(callback),
             boosted,
             lowered: Cell::new(false),
+            written: RefCell::new(None),
             control,
         })
     }
@@ -830,6 +833,7 @@ impl Session {
     }
 
     fn restore(&self, original: &Original) -> bool {
+        self.written.replace(None);
         let channels = (!original.channels.is_empty()).then_some(original.channels.as_slice());
         self.set(original.volume, channels)
     }
@@ -1305,8 +1309,9 @@ impl State {
     }
 
     /// Reads the sessions again, lets every tap take its new sessions, gives back what a
-    /// crashed run left, puts the taps' volumes back where they were changed from outside,
-    /// and pushes the snapshot when it changed.
+    /// crashed run left, puts the taps' volumes back where they were changed from outside (a
+    /// relative tap keeps the change as the app's own, `rebase`), and pushes the snapshot when
+    /// it changed.
     fn refresh(&mut self) {
         self.take_hush();
         let read = self.read_sessions();
@@ -1506,6 +1511,7 @@ impl State {
                         continue;
                     };
                     noted |= self.ledger.note(&session.identifier, original.clone());
+                    session.written.replace(None);
                     self.claims.insert(
                         instance.clone(),
                         Claim {
@@ -1707,6 +1713,9 @@ impl State {
                         audio_boost::hushing(),
                     )
             });
+        if relative && !boosted {
+            self.rebase(id);
+        }
         let mut quiet = None;
         let mut lowering = Vec::new();
         for (session, claim) in self.held(id) {
@@ -1738,6 +1747,16 @@ impl State {
                 (volume, levels)
             };
             let written = session.set(volume, (count > 0).then_some(levels.as_slice()));
+            session
+                .written
+                .replace((relative && !boosted && written).then(|| Written {
+                    gain,
+                    balance,
+                    volumes: Original {
+                        volume,
+                        channels: levels.clone(),
+                    },
+                }));
             session.lowered.set(boosted);
             if boosted {
                 lowering.push((active, written));
@@ -1761,6 +1780,29 @@ impl State {
                 boost.level.lower(quiet, from, gone);
                 boost.lowered = true;
             }
+        }
+    }
+
+    /// Keeps a volume changed from outside on a session hold `id` lowered relatively as the
+    /// session's own (`session_model::rebased_original`), in its claim and in the list.
+    fn rebase(&mut self, id: u64) {
+        let mut noted = false;
+        for (instance, claim) in &mut self.claims {
+            let Some(session) = self.sessions.get(instance).filter(|_| claim.owner == id) else {
+                continue;
+            };
+            let written = session.written.borrow().clone();
+            let (Some(written), Some(observed)) = (written, session.read()) else {
+                continue;
+            };
+            let original = sessions::rebased_original(&claim.original, &written, &observed);
+            if original != claim.original {
+                noted |= self.ledger.replace(&claim.identifier, original.clone());
+                claim.original = original;
+            }
+        }
+        if noted {
+            self.save_ledger();
         }
     }
 

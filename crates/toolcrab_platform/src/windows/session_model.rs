@@ -103,6 +103,55 @@ pub fn relative_volumes(original: &Original, gain: f32, balance: f32) -> (f32, V
     (master, channels)
 }
 
+/// What a relative tap last wrote on a session: `volumes`, from `gain` and `balance`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    pub gain: f32,
+    pub balance: f32,
+    pub volumes: Original,
+}
+
+/// What a session lowered by a relative tap has as its own once it reads `observed` after the
+/// tap wrote `written` from `original`: each volume `rebased_before` (a change from outside is
+/// the user's), the master's factor being the gain and each channel's the balance's, as in
+/// `relative_volumes`. Channels whose count changed keep what they had.
+pub fn rebased_original(original: &Original, written: &Written, observed: &Original) -> Original {
+    let rebased = |before: f32, written: f32, observed: f32, factor: f32| {
+        crate::rebased_before(
+            before.into(),
+            written.into(),
+            observed.into(),
+            factor.into(),
+            1.0,
+        ) as f32
+    };
+    let count = original.channels.len();
+    let channels = if written.volumes.channels.len() == count && observed.channels.len() == count {
+        let factors = channel_volumes(count, written.balance);
+        (0..count)
+            .map(|index| {
+                rebased(
+                    original.channels[index],
+                    written.volumes.channels[index],
+                    observed.channels[index],
+                    factors[index],
+                )
+            })
+            .collect()
+    } else {
+        original.channels.clone()
+    };
+    Original {
+        volume: rebased(
+            original.volume,
+            written.volumes.volume,
+            observed.volume,
+            written.gain,
+        ),
+        channels,
+    }
+}
+
 /// The factor a captured block is played back with: `gain` over the session volume it was
 /// captured at. 0 (silence) when that volume is not above 0, or when the block's `peak` is too
 /// loud for it (see `GUARD`).
@@ -518,6 +567,12 @@ impl Ledger {
         true
     }
 
+    /// Lists `id` with `original` in place of what it had (the user changed it); true when the
+    /// list changed.
+    pub fn replace(&mut self, id: &str, original: Original) -> bool {
+        self.sessions.insert(id.to_owned(), original.clone()) != Some(original)
+    }
+
     /// True when `id` was listed.
     pub fn remove(&mut self, id: &str) -> bool {
         self.sessions.remove(id).is_some()
@@ -659,6 +714,55 @@ mod tests {
         );
         assert_eq!(relative_volumes(&had, f32::NAN, 0.0).0, 0.0);
         assert_eq!(relative_volumes(&had, 4.0, 0.0).0, 1.0, "at most full");
+    }
+
+    #[test]
+    fn a_session_volume_changed_from_outside_under_a_relative_tap_becomes_its_own() {
+        let had = original(0.6, &[1.0, 0.8]);
+        let at = |gain: f32, balance: f32| Written {
+            gain,
+            balance,
+            volumes: {
+                let (volume, channels) = relative_volumes(&had, gain, balance);
+                Original { volume, channels }
+            },
+        };
+        let written = at(0.5, 0.0);
+        assert_eq!(
+            rebased_original(&had, &written, &written.volumes),
+            had,
+            "as written"
+        );
+        let turned = rebased_original(&had, &written, &original(0.2, &[1.0, 0.8]));
+        assert!((turned.volume - 0.4).abs() < 1e-6, "{}", turned.volume);
+        assert_eq!(turned.channels, [1.0, 0.8]);
+        let right = at(0.5, 0.5);
+        assert_eq!(right.volumes.channels, [0.5, 0.8]);
+        let moved = rebased_original(&had, &right, &original(0.3, &[0.25, 0.4]));
+        assert_eq!(moved.channels, [0.5, 0.4], "each by its own factor");
+        assert_eq!(moved.volume, 0.6);
+        let silenced = at(0.0, 0.0);
+        assert_eq!(
+            rebased_original(&had, &silenced, &original(0.5, &[1.0, 0.8])).volume,
+            0.5,
+            "silenced: as is"
+        );
+        let mono = rebased_original(&had, &written, &original(0.3, &[0.7]));
+        assert_eq!(
+            mono.channels,
+            [1.0, 0.8],
+            "another layout keeps its channels"
+        );
+        assert_eq!(
+            rebased_original(&had, &written, &original(0.9, &[1.0, 0.8])).volume,
+            1.0,
+            "at most full"
+        );
+        let mut ledger = Ledger::default();
+        assert!(ledger.note("a", had.clone()));
+        assert!(!ledger.replace("a", had.clone()), "the same");
+        assert!(ledger.replace("a", turned.clone()));
+        assert_eq!(ledger.get("a"), Some(&turned));
     }
 
     #[test]

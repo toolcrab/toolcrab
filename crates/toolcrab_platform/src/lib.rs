@@ -53,7 +53,7 @@ pub use audio::{
     BoostProblem, ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate,
     OutputDevice, SampleFormat, TapError, TapLevels, TapMeter, Transport, VolumeTap,
     audible_within, balance_of_sides, checked_balance, clamp_volume, is_listed_output, merge_burst,
-    peak_of_bytes, relative_level, sides_with_balance, unique_apps,
+    peak_of_bytes, rebased_before, relative_level, sides_with_balance, unique_apps,
 };
 
 pub use capabilities::{

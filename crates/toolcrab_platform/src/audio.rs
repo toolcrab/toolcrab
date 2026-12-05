@@ -636,6 +636,22 @@ pub fn relative_level(before: f32, gain: f32) -> f32 {
     before.max(0.0) * gain.max(0.0)
 }
 
+/// The volume a relative tap keeps as an app's own (`before`) once it reads `observed` where
+/// it last wrote `written`, `before × factor`, all on one scale whose 100 % is `norm`: `before`
+/// while the two are within half a percent; else the volume was changed from outside, so
+/// `observed ÷ factor`, at most `before` or 100 % (whichever is more): the app stays lowered
+/// from the new volume and gets it back. A factor of 0 (or NaN) cannot be divided back, so
+/// `observed` is the app's own then.
+pub fn rebased_before(before: f64, written: f64, observed: f64, factor: f64, norm: f64) -> f64 {
+    if (observed - written).abs() <= norm / 200.0 {
+        return before;
+    }
+    if factor.is_nan() || factor <= 0.0 {
+        return observed.max(0.0);
+    }
+    (observed.max(0.0) / factor).min(before.max(norm))
+}
+
 /// How one IO cycle of a volume tap plays the tap's frames on the output device, whatever
 /// its layout (interleaved, one buffer per channel, or a mix). The device's channel 0 gets
 /// the input's left, channel 1 its right (a mono input feeds both), each × its
@@ -845,6 +861,46 @@ mod tests {
         }
         meter.set_boost_problem(None);
         assert_eq!(meter.boost_problem(), None);
+    }
+
+    #[test]
+    fn a_volume_changed_from_outside_under_a_relative_tap_becomes_the_apps_own() {
+        let near = |got: f64, want: f64| (got - want).abs() < 1e-9;
+        assert_eq!(rebased_before(0.6, 0.12, 0.12, 0.2, 1.0), 0.6, "as written");
+        assert_eq!(
+            rebased_before(0.6, 0.12, 0.124, 0.2, 1.0),
+            0.6,
+            "within half a percent: rounding"
+        );
+        assert!(near(rebased_before(0.6, 0.12, 0.126, 0.2, 1.0), 0.63));
+        assert!(
+            near(rebased_before(0.6, 0.12, 0.06, 0.2, 1.0), 0.3),
+            "turned down"
+        );
+        assert_eq!(rebased_before(0.6, 0.12, 0.0, 0.2, 1.0), 0.0, "muted");
+        assert_eq!(
+            rebased_before(0.6, 0.12, 0.5, 0.2, 1.0),
+            1.0,
+            "no louder than 100 %"
+        );
+        assert_eq!(
+            rebased_before(1.5, 0.3, 0.4, 0.2, 1.0),
+            1.5,
+            "or than it was, when that was more"
+        );
+        assert_eq!(
+            rebased_before(0.6, 0.0, 0.3, 0.0, 1.0),
+            0.3,
+            "silenced: as is"
+        );
+        assert_eq!(rebased_before(0.6, 0.0, 0.3, f64::NAN, 1.0), 0.3);
+        assert_eq!(rebased_before(0.6, 0.0, 0.3, -1.0, 1.0), 0.3);
+        assert_eq!(rebased_before(0.6, 0.0, -0.3, 0.0, 1.0), 0.0);
+        assert_eq!(
+            rebased_before(39321.0, 19661.0, 13107.0, 0.5, 65536.0),
+            26214.0,
+            "a raw scale"
+        );
     }
 
     #[test]

@@ -192,6 +192,45 @@ impl Ledger {
         }
     }
 
+    /// Takes `observed` on stream `index` as changed from outside when it is not what a
+    /// relative tap set on it last (`lowered`): each channel's volume before becomes
+    /// `rebased_before`, `factors` being what the tap scaled each with, and `observed` is
+    /// noted as set. True when the volumes before changed.
+    pub fn rebase(&mut self, index: u32, observed: &[u32], factors: &[f64]) -> bool {
+        let Some(touched) = self.streams.get_mut(&index) else {
+            return false;
+        };
+        let fits = touched.lowered.len() == observed.len() && factors.len() == observed.len();
+        if !fits || touched.lowered == observed {
+            return false;
+        }
+        let loudest = touched.volumes.iter().copied().max().unwrap_or(VOLUME_NORM);
+        let befores: Vec<u32> = if touched.volumes.len() == observed.len() {
+            touched.volumes.clone()
+        } else {
+            vec![loudest; observed.len()]
+        };
+        let rebased: Vec<u32> = (0..observed.len())
+            .map(|channel| {
+                let volume = crate::rebased_before(
+                    befores[channel].into(),
+                    touched.lowered[channel].into(),
+                    observed[channel].into(),
+                    factors[channel],
+                    VOLUME_NORM.into(),
+                );
+                volume.round().min(VOLUME_MAX.into()) as u32
+            })
+            .collect();
+        if rebased == befores {
+            return false;
+        }
+        touched.volumes = rebased;
+        touched.lowered = observed.to_vec();
+        self.save();
+        true
+    }
+
     /// Notes that stream `index` moves from `from` to `to`: the first sink it left is where it
     /// goes back, and once it is back there it has nothing to go back to.
     pub fn moved(&mut self, index: u32, from: Option<&str>, to: &str) {
@@ -688,6 +727,40 @@ pub(crate) mod tests {
         assert_eq!(ledger.get(83).unwrap().volumes, [8000], "another app");
         ledger.claim(2, 84, 44, None, &[8000], None);
         assert_eq!(ledger.get(84).unwrap().volumes, [8000], "no app");
+    }
+
+    #[test]
+    fn only_a_change_from_what_a_relative_tap_set_rebases_the_volume_before() {
+        let (mut ledger, file) = ledger();
+        ledger.claim(1, 80, 42, None, &[60000, 30000], None);
+        assert!(
+            !ledger.rebase(80, &[1000, 1000], &[0.5; 2]),
+            "nothing relative set"
+        );
+        ledger.set_on(80, 42, &[30000, 15000], true);
+        assert!(!ledger.rebase(80, &[30000, 15000], &[0.5; 2]), "as set");
+        assert!(!ledger.rebase(80, &[30200, 15000], &[0.5; 2]), "rounding");
+        assert!(!ledger.rebase(80, &[20000], &[0.5]), "another layout");
+        assert!(
+            !ledger.rebase(80, &[20000, 15000], &[0.5]),
+            "no factor each"
+        );
+        assert!(!ledger.rebase(81, &[20000, 15000], &[0.5; 2]), "unlisted");
+        assert!(ledger.rebase(80, &[20000, 15000], &[0.5; 2]));
+        assert_eq!(ledger.get(80).unwrap().volumes, [40000, 30000]);
+        assert_eq!(ledger.get(80).unwrap().lowered, [20000, 15000]);
+        assert_eq!(
+            decode(&file.read().unwrap()).unwrap().streams[&80].volumes,
+            [40000, 30000]
+        );
+        ledger.set_on(80, 42, &[10000], true);
+        assert!(ledger.rebase(80, &[5000], &[0.25]), "a layout that changed");
+        assert_eq!(ledger.get(80).unwrap().volumes, [20000], "from the loudest");
+        ledger.set_on(80, 42, &[9000], false);
+        assert!(
+            !ledger.rebase(80, &[5000], &[0.25]),
+            "the user's own tap set it"
+        );
     }
 
     #[test]

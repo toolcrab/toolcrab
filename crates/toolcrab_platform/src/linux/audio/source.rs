@@ -1115,6 +1115,100 @@ mod tests {
         );
     }
 
+    /// The volumes before of stream `index` in `file`.
+    fn listed_before(file: &MemoryFile, index: u32) -> Option<Vec<u32>> {
+        let left = crate::linux::audio::restore::decode(&file.read()?)?;
+        Some(left.streams.get(&index)?.volumes.clone())
+    }
+
+    /// A tap on pid 42 at `gain`, relative or not, whose stream 81 the user then sets to
+    /// `volume` in the mixer (80 keeps what the tap set); the setters from then on, through
+    /// the tap's end, and what 81 was listed with meanwhile.
+    fn changed_in_the_mixer(gain: f32, relative: bool, volume: u32) -> (Vec<String>, Vec<u32>) {
+        let fake = tap_fake();
+        let file = MemoryFile::default();
+        let source = source_with(&fake, file.clone());
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let tap = if relative {
+            source.start_relative_tap(&[crate::Pid(42)], gain, SPEAKERS)
+        } else {
+            source.start_tap(&[crate::Pid(42)], gain, SPEAKERS)
+        }
+        .unwrap();
+        let set = fake.setters();
+        let volumes = |setter: &str| -> Vec<u32> {
+            setter
+                .split(' ')
+                .skip(2)
+                .map(|volume| volume.parse().unwrap())
+                .collect()
+        };
+        let mut streams = tap_streams_on(53);
+        streams[0] = on(80, 53, 42, FL_FR, &volumes(&set[0]));
+        streams[1].channels[0].volume = volume;
+        fake.answer("streams", Answer::Streams(streams));
+        let reads = || {
+            fake.calls()
+                .iter()
+                .filter(|call| *call == "streams")
+                .count()
+        };
+        let before = reads();
+        assert!(fake.send(Facility::SinkInput));
+        wait_for(|| reads() > before);
+        thread::sleep(Duration::from_millis(50));
+        let listed = listed_before(&file, 81).unwrap();
+        drop(tap);
+        (fake.setters()[set.len()..].to_vec(), listed)
+    }
+
+    #[test]
+    fn a_volume_set_in_the_mixer_under_a_relative_tap_is_kept_and_given_back() {
+        let (setters, listed) = changed_in_the_mixer(0.125, true, 20000);
+        assert_eq!(listed, [40000], "20000 at half: 40000 its own, in the file");
+        assert_eq!(
+            setters,
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 40000"
+            ],
+            "nothing set meanwhile (still lowered from it), then given back"
+        );
+        let (setters, listed) = changed_in_the_mixer(0.125, true, 25100);
+        assert_eq!(listed, [50000], "a rounding difference is no change");
+        assert_eq!(setters[1], "set-sink-input-volume 81 50000");
+        let (setters, listed) = changed_in_the_mixer(0.125, true, 60000);
+        assert_eq!(listed, [65536], "no louder than 100 % (it had less)");
+        assert_eq!(
+            [setters[0].as_str(), setters[2].as_str()],
+            [
+                "set-sink-input-volume 81 32768",
+                "set-sink-input-volume 81 65536"
+            ],
+            "lowered from that"
+        );
+        let (setters, listed) = changed_in_the_mixer(0.0, true, 30000);
+        assert_eq!(listed, [30000], "silenced: taken as is");
+        assert_eq!(
+            setters,
+            [
+                "set-sink-input-volume 81 0",
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 30000"
+            ],
+            "silenced again, then given the new volume back"
+        );
+    }
+
+    #[test]
+    fn a_volume_set_in_the_mixer_under_an_absolute_tap_is_not_its_own() {
+        let (setters, listed) = changed_in_the_mixer(0.125, false, 20000);
+        assert_eq!(listed, [50000]);
+        assert_eq!(setters[1], "set-sink-input-volume 81 50000");
+    }
+
     /// `stream` of the app named Player.
     fn player(mut stream: Stream) -> Stream {
         stream
