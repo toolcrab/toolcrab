@@ -30,8 +30,8 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
 use toolcrab_ui::calendar;
-use toolcrab_ui::paging::{self, Paging};
 use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
+use toolcrab_ui::rows::Rows;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, permission, t, tokens};
 
@@ -39,9 +39,9 @@ use super::DictationModel;
 use super::contract::{DictationUi, dictation_settings, model_label, model_state};
 use super::language_picker::{add_language, applied_codes};
 use super::logic::{
-    self, ChipId, LanguageHint, MainButton, Narrow, Player, PromptAction, RowView, Save, Shown,
-    Status, Step, blocker_text, day_text, main_button, mic_problem_text, row_view, section_height,
-    setup, status_text,
+    self, ChipId, LanguageHint, ListSource, Listing, MainButton, Narrow, Player, PromptAction,
+    RowKey, RowKind, RowView, Save, Status, Step, blocker_text, day_text, main_button,
+    mic_problem_text, row_view, section_height, setup, status_text,
 };
 use super::panel::{
     self, GroupClick, Levels, Measured, Phase, TICK, action_group, elapsed_text, level_meter,
@@ -60,7 +60,7 @@ use crate::commands::{
 use crate::service::{Dictation, NameError, Tag, tags::PROMPT};
 use crate::{ID, Shared};
 
-/// How often the player's bar and time are redrawn while its row plays in sight.
+/// How often the player's bar and time are redrawn while its row plays.
 const PLAY_TICK: Duration = Duration::from_millis(100);
 /// The editor grows with its text up to this many lines, then scrolls; it stays within
 /// `logic::OPEN_TEXT_MAX_HEIGHT`.
@@ -367,8 +367,11 @@ pub struct DictationSection {
     recording: bool,
     fields: Option<Fields>,
     narrow: Narrow,
-    /// How many of the shown rows are drawn; back to one page when `narrow` changes.
-    paging: Paging,
+    /// The list's items, made again when its `ListSource` changes.
+    listing: Option<Listing>,
+    rows: Rows<RowKey>,
+    /// The open row whose height the list was last told about.
+    measured_open: Option<String>,
     /// The row whose tag popover is open; its "+" stays shown.
     tagging: Option<String>,
     /// The row open to its whole text (`logic::click_open`, `logic::still_open`).
@@ -382,7 +385,7 @@ pub struct DictationSection {
     editor: Option<Editor>,
     /// Until its row closes, Edit is pressed again, or it is taken or dismissed.
     offer: Option<Offer>,
-    /// The open row as last drawn, while the list shows it (`logic::stops_playback`).
+    /// The open row as last drawn, while the search and chips keep it (`logic::stops_playback`).
     shown_open: Option<String>,
     /// The left edge and width of the open row's progress bar, measured at paint, in window
     /// pixels: a click on the bar seeks by them.
@@ -411,7 +414,9 @@ impl DictationSection {
             recording: false,
             fields: None,
             narrow: Narrow::default(),
-            paging: Paging::default(),
+            listing: None,
+            rows: Rows::new(px(logic::ROW_HEIGHT + tokens::ROW_GAP)),
+            measured_open: None,
             tagging: None,
             open: None,
             tag_error: None,
@@ -453,7 +458,7 @@ impl DictationSection {
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.narrow.query = search.read(cx).value().to_string();
-                    this.paging.reset();
+                    this.rows.to_top();
                     cx.notify();
                 }
             }),
@@ -664,7 +669,7 @@ impl DictationSection {
 
     fn toggle_chip(&mut self, chip: &ChipId, cx: &mut Context<Self>) {
         self.narrow.toggle(chip);
-        self.paging.reset();
+        self.rows.to_top();
         cx.notify();
     }
 
@@ -1998,7 +2003,7 @@ impl DictationSection {
     fn filters(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let fields = self.fields.as_ref()?;
         let model = self.model.read(cx);
-        let untagged = logic::untagged(&model.listed, &model.tags);
+        let untagged = self.listing.as_ref().map_or(0, |listing| listing.untagged);
         let chips = logic::chips(&model.tags, untagged, &self.narrow);
         let search = div()
             .h(px(tokens::SEARCH_HEIGHT))
@@ -2057,11 +2062,9 @@ impl DictationSection {
         )
     }
 
-    /// The drawn page `shown` of the list's `all` rows, by day.
-    fn list(&self, shown: &[Shown], all: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
+    /// The list's rows by day, or why there are none.
+    fn list(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let model = self.model.read(cx);
-        let (items, listed, tags) = (&model.items, &model.listed, &model.tags);
         let empty = |text: String| {
             div()
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -2073,11 +2076,11 @@ impl DictationSection {
                 .child(text)
                 .into_any_element()
         };
-        if items.is_empty() {
+        if self.model.read(cx).items.is_empty() {
             return empty(t!("dictation.section.empty"));
         }
-        if shown.is_empty() {
-            let hidden = logic::hidden_prompts(listed, tags, &self.narrow);
+        if self.listing.as_ref().is_none_or(|l| l.shown.is_empty()) {
+            let hidden = self.listing.as_ref().map_or(0, |l| l.hidden_prompts);
             if hidden == 0 {
                 return empty(t!("dictation.section.no_matches"));
             }
@@ -2104,32 +2107,36 @@ impl DictationSection {
                 )
                 .into_any_element();
         }
-        let muted = theme.muted_foreground;
-        let now = now_ms();
-        let today = calendar::local_day(now, offset_at(now));
-        let runs = calendar::runs(shown, |row| {
-            let started_at = items[row.index].started_at;
-            calendar::day(started_at, offset_at(started_at), today)
-        });
-        let mut children: Vec<AnyElement> = Vec::with_capacity(shown.len() + runs.len());
-        for (day, range) in runs {
-            children.push(
-                div()
-                    .h(px(logic::DAY_HEIGHT))
-                    .flex_none()
-                    .px_2()
-                    .flex()
-                    .items_end()
-                    .text_size(px(tokens::TEXT_SMALL))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(muted)
-                    .child(day_text(day))
-                    .into_any_element(),
-            );
-            for row in &shown[range] {
-                let (item, dictation) = (&items[row.index], &listed[row.index]);
+        self.rows
+            .list(cx.processor(|this, ix, window, cx| this.render_item(ix, window, cx)))
+            .flex_1()
+            .min_h_0()
+            .into_any_element()
+    }
+
+    /// Item `ix` of the list: a day's header or a row, with the gap under it but the last.
+    fn render_item(&self, ix: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let Some(listing) = &self.listing else {
+            return div().into_any_element();
+        };
+        let item = match listing.kinds.get(ix) {
+            Some(RowKind::Day(day)) => div()
+                .h(px(logic::DAY_HEIGHT))
+                .flex_none()
+                .px_2()
+                .flex()
+                .items_end()
+                .text_size(px(tokens::TEXT_SMALL))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child(day_text(*day))
+                .into_any_element(),
+            Some(&RowKind::Row(at)) => {
+                let model = self.model.read(cx);
+                let row = &listing.shown[at];
+                let (item, dictation) = (&model.items[row.index], &model.listed[row.index]);
                 let view = row_view(item, offset_at(item.started_at));
-                let names = logic::row_tags(tags, dictation);
+                let names = logic::row_tags(&model.tags, dictation);
                 let open = self.open.as_deref() == Some(item.id.as_str());
                 let text = if open {
                     Some(logic::full_text(dictation, &self.narrow.query))
@@ -2138,31 +2145,73 @@ impl DictationSection {
                 };
                 let expandable = logic::expandable(dictation);
                 let open = open.then(|| self.open_parts(dictation, window, cx));
-                children.push(self.row(&item.id, view, text, expandable, open, names, cx));
+                self.row(&item.id, view, text, expandable, open, names, cx)
+                    .into_any_element()
+            }
+            None => return div().into_any_element(),
+        };
+        div()
+            .when(ix + 1 < listing.kinds.len(), |this| {
+                this.pb(px(tokens::ROW_GAP))
+            })
+            .child(item)
+            .into_any_element()
+    }
+
+    /// Makes the list's items again when what they are made from changed: the model's lists,
+    /// the search and chips, or the day (headers say Today and Yesterday).
+    fn refresh_listing(&mut self, cx: &App) {
+        let model = self.model.read(cx);
+        let now = now_ms();
+        let source = ListSource {
+            listed: model.listed.clone(),
+            tags: model.tags.clone(),
+            narrow: self.narrow.clone(),
+            today: calendar::local_day(now, offset_at(now)),
+        };
+        if self
+            .listing
+            .as_ref()
+            .is_some_and(|listing| listing.source.same(&source))
+        {
+            return;
+        }
+        let today = source.today;
+        let listing = Listing::new(source, |d| {
+            calendar::day(d.started_at, offset_at(d.started_at), today)
+        });
+        self.rows.sync(listing.keys.clone());
+        self.listing = Some(listing);
+    }
+
+    /// Tells the list that the open row changed: the rows that opened and closed get measured
+    /// again (one may be out of view), and the opened row is scrolled into view once measured.
+    fn follow_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open == self.measured_open {
+            return;
+        }
+        let item_of = |id: &Option<String>, this: &Self| {
+            let id = id.as_deref()?;
+            this.listing.as_ref()?.item_of(id)
+        };
+        for id in [&self.measured_open, &self.open] {
+            if let Some(ix) = item_of(id, self) {
+                self.rows.remeasure(ix);
             }
         }
-        if self.paging.has_more(all) {
-            children.push(
-                paging::show_more(
-                    "dictation-rows-more",
-                    cx.listener(|view, _, _, cx| {
-                        view.paging.more();
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-            );
+        self.measured_open = self.open.clone();
+        if self.open.is_some() {
+            cx.on_next_frame(window, |this, _, cx| {
+                if let Some(ix) = this
+                    .open
+                    .as_deref()
+                    .and_then(|id| this.listing.as_ref()?.item_of(id))
+                {
+                    this.rows.reveal(ix);
+                    cx.notify();
+                }
+            });
         }
-        div()
-            .id("dictation-rows")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::ROW_GAP))
-            .overflow_y_chained()
-            .children(children)
-            .into_any_element()
     }
 }
 
@@ -2200,9 +2249,10 @@ impl Render for DictationSection {
         {
             self.offer = None;
         }
-        let shown = logic::shown(&listed, &tags, &self.narrow);
-        let drawn = &shown[..self.paging.visible(shown.len())];
-        let shown_open = logic::shown_open(self.open.as_deref(), drawn, &listed);
+        self.refresh_listing(cx);
+        self.follow_open(window, cx);
+        let shown = self.listing.as_ref().map_or(&[][..], |l| &l.shown[..]);
+        let shown_open = logic::shown_open(self.open.as_deref(), shown, &listed);
         let playing = self.model.read(cx).playing.as_ref().map(|p| p.id.clone());
         if logic::stops_playback(
             playing.as_deref(),
@@ -2259,6 +2309,6 @@ impl Render for DictationSection {
             .children(setup)
             .child(top)
             .children(filters)
-            .child(self.list(drawn, shown.len(), window, cx))
+            .child(self.list(cx))
     }
 }

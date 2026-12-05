@@ -94,6 +94,14 @@ impl<K: PartialEq> Rows<K> {
         true
     }
 
+    /// Measures row `ix` again when it is next built, keeping its last height until then. Call
+    /// it when a row's height changes while it may be out of view.
+    pub fn remeasure(&self, ix: usize) {
+        if ix < self.keys.len() {
+            self.state.remeasure_items(ix..ix + 1);
+        }
+    }
+
     /// Scrolls just enough to show row `ix` whole. Redraw the view after it.
     pub fn reveal(&self, ix: usize) {
         self.state.scroll_to_reveal_item(ix);
@@ -362,6 +370,8 @@ mod tests {
         page_top: Rc<Cell<f32>>,
         component: bool,
         scrollbar: bool,
+        /// A row drawn taller than `ROW`, and its height.
+        tall: Rc<Cell<Option<(usize, f32)>>>,
     }
 
     impl Render for Nested {
@@ -375,11 +385,16 @@ mod tests {
             .h(px(80.))
             .w_full();
             let built = self.built.clone();
+            let tall = self.tall.clone();
             let list = self
                 .rows
                 .list(move |ix, _, _| {
                     built.set(built.get() + 1);
-                    div().id(ix).h(px(ROW)).w_full().into_any_element()
+                    let height = match tall.get() {
+                        Some((row, height)) if row == ix => height,
+                        _ => ROW,
+                    };
+                    div().id(ix).h(px(height)).w_full().into_any_element()
                 })
                 .flex_none()
                 .h(px(50.))
@@ -455,6 +470,7 @@ mod tests {
             page_top: Rc::default(),
             component,
             scrollbar,
+            tall: Rc::default(),
         });
         draw(window);
         (view, window)
@@ -588,5 +604,45 @@ mod tests {
     fn the_scrollbar_spans_the_whole_list_from_the_first_frame(cx: &mut TestAppContext) {
         let (view, cx) = nested(cx, MANY, false, true);
         assert_eq!(positions(cx, &view).1, MANY as f32 * ROW - 50.0);
+    }
+
+    #[gpui::test]
+    fn a_tall_row_keeps_its_measured_height_until_it_is_built_again(cx: &mut TestAppContext) {
+        const COUNT: u64 = 40;
+        let (view, cx) = nested(cx, COUNT, false, true);
+        let max = |cx: &mut VisualTestContext| positions(cx, &view).1;
+        let tall = cx.update(|_, cx| view.read(cx).tall.clone());
+        tall.set(Some((1, 100.0)));
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        let measured = (COUNT - 1) as f32 * ROW + 100.0 - 50.0;
+        assert_eq!(max(cx), measured);
+
+        // A row added at the end comes with the hint; the tall row keeps its height.
+        cx.update(|_, cx| view.update(cx, |view, _| view.rows.sync(keys(0..COUNT + 1))));
+        assert_eq!(max(cx), measured + ROW);
+        cx.update(|_, cx| {
+            view.read(cx)
+                .rows
+                .state
+                .clone()
+                .with_uniform_item_height(px(ROW))
+        });
+        assert_eq!(max(cx), measured + ROW, "hinting again");
+        draw(cx);
+        assert_eq!(max(cx), measured + ROW);
+
+        // Out of view and overdraw, a remeasured row keeps its last height until it is built.
+        cx.update(|_, cx| view.read(cx).rows.reveal(COUNT as usize));
+        draw(cx);
+        tall.set(Some((1, 40.0)));
+        cx.update(|_, cx| view.read(cx).rows.remeasure(1));
+        draw(cx);
+        assert_eq!(max(cx), measured + ROW);
+        cx.update(|_, cx| view.read(cx).rows.to_top());
+        draw(cx);
+        assert_eq!(max(cx), measured + ROW - 60.0);
+        // Out of range: nothing to measure.
+        cx.update(|_, cx| view.read(cx).rows.remeasure(COUNT as usize + 1));
     }
 }
