@@ -10,12 +10,12 @@ use toolcrab_platform::AppId;
 use super::volume::{Setting, duck_denial, gain_of_percent};
 
 /// How long a full fall from 1 to 0 takes; a shorter one takes its share.
-pub const FALL: Duration = Duration::from_millis(200);
+pub const FALL: Duration = Duration::from_millis(500);
 /// How long a full rise from 0 to 1 takes; a shorter one takes its share.
-pub const RISE: Duration = Duration::from_millis(500);
+pub const RISE: Duration = Duration::from_millis(800);
 
-/// The factor apps' volumes are multiplied with over time: linear from `from` at `start` to
-/// `to` after `length`.
+/// The factor apps' volumes are multiplied with over time: from `from` at `start` to `to`
+/// after `length`, eased at both ends (`ease`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ramp {
     pub from: f32,
@@ -51,18 +51,22 @@ impl Ramp {
         if self.settled(now) {
             return self.to;
         }
-        let done =
-            now.saturating_duration_since(self.start).as_secs_f32() / self.length.as_secs_f32();
-        self.from + (self.to - self.from) * done.clamp(0.0, 1.0)
+        self.from + (self.to - self.from) * progress(now, self.start, self.length)
     }
 
     /// True once the ramp has reached `to`.
     pub fn settled(&self, now: Instant) -> bool {
-        now >= self.start + self.length
+        now >= self.end()
+    }
+
+    /// When the ramp reaches `to` (once it goes).
+    pub fn end(&self) -> Instant {
+        self.start + self.length
     }
 
     /// Heads for `target` (see `toolcrab_core::duck::fraction`) from the factor at `now`, so a
-    /// reversal mid-way continues smoothly; the length is the full one times the distance.
+    /// reversal mid-way continues from the same value; the length is the full one times the
+    /// distance.
     pub fn toward(&mut self, target: f32, now: Instant) {
         let target = fraction(target);
         if target == self.to {
@@ -88,6 +92,23 @@ impl Ramp {
             playing,
         }
     }
+}
+
+/// How far (0..=1, eased) a move of `length` begun at `start` is at `now`: smoothstep, so the
+/// volume leaves and reaches each level without a corner. The factor is close to linear in
+/// loudness (the gain is the factor squared, loudness about the gain to the power 0.6).
+pub fn progress(now: Instant, start: Instant, length: Duration) -> f32 {
+    if length.is_zero() {
+        return 1.0;
+    }
+    let done = now.saturating_duration_since(start).as_secs_f32() / length.as_secs_f32();
+    ease(done)
+}
+
+/// Smoothstep of `done` clamped to 0..=1: 0 and 1 at the ends, flat there, 0.5 mid-way.
+pub fn ease(done: f32) -> f32 {
+    let done = done.clamp(0.0, 1.0);
+    done * done * (3.0 - 2.0 * done)
 }
 
 /// The ducking as the tap planner sees it at one moment.
@@ -148,6 +169,23 @@ mod tests {
     }
 
     #[test]
+    fn ease_is_flat_at_both_ends_and_even_in_the_middle() {
+        assert_eq!(ease(0.0), 0.0);
+        assert_eq!(ease(1.0), 1.0);
+        assert_eq!(ease(0.5), 0.5);
+        assert!(close(ease(0.25), 0.15625));
+        assert!(close(ease(0.25) + ease(0.75), 1.0), "symmetric");
+        assert!(ease(0.01) < 0.001, "leaves 0 without a corner");
+        assert!(1.0 - ease(0.99) < 0.001, "reaches 1 without a corner");
+        assert_eq!((ease(-1.0), ease(2.0)), (0.0, 1.0), "clamped");
+        let steps: Vec<f32> = (0..=100).map(|step| ease(step as f32 / 100.0)).collect();
+        assert!(
+            steps.windows(2).all(|pair| pair[0] <= pair[1]),
+            "never back"
+        );
+    }
+
+    #[test]
     fn a_fall_before_at_mid_end_and_past_its_end() {
         let t0 = Instant::now() + Duration::from_secs(1);
         let mut ramp = Ramp::idle(t0);
@@ -157,9 +195,15 @@ mod tests {
         assert_eq!(ramp.factor(t0), 1.0, "at the start");
         assert!(!ramp.settled(t0));
         assert!(close(ramp.factor(t0 + FALL / 2), 0.5), "mid-way");
-        assert!(close(ramp.factor(t0 + FALL / 4), 0.75), "a quarter");
+        assert!(
+            close(ramp.factor(t0 + FALL / 4), 0.84375),
+            "a quarter, eased"
+        );
+        assert!(ramp.factor(t0 + MS) > 0.999, "a gentle start");
+        assert!(ramp.factor(t0 + FALL - MS) < 0.001, "a gentle end");
         assert_eq!(ramp.factor(t0 + FALL), 0.0, "at the end");
         assert!(ramp.settled(t0 + FALL));
+        assert_eq!(ramp.end(), t0 + FALL);
         assert_eq!(ramp.factor(t0 + FALL * 10), 0.0, "past the end");
     }
 
@@ -168,35 +212,42 @@ mod tests {
         let t0 = Instant::now();
         let mut ramp = Ramp::idle(t0);
         ramp.toward(0.2, t0);
-        assert!(close(ramp.length.as_secs_f32(), 0.16));
-        assert!(close(ramp.factor(t0 + FALL.mul_f32(0.4)), 0.6));
+        assert!(close(ramp.length.as_secs_f32(), 0.4));
+        assert!(close(ramp.factor(t0 + FALL.mul_f32(0.4)), 0.6), "half way");
         assert_eq!(ramp.factor(t0 + FALL), 0.2);
         ramp.toward(1.0, t0 + FALL);
-        assert!(close(ramp.length.as_secs_f32(), 0.4), "the rise back");
+        assert!(close(ramp.length.as_secs_f32(), 0.64), "the rise back");
         assert!(close(ramp.factor(t0 + FALL + RISE.mul_f32(0.4)), 0.6));
         assert_eq!(ramp.factor(t0 + FALL + RISE), 1.0);
     }
 
     #[test]
-    fn a_reversal_mid_fall_continues_from_the_current_factor() {
+    fn a_reversal_mid_fall_continues_from_the_current_value() {
         let t0 = Instant::now();
         let mut ramp = Ramp::with_lengths(t0, 100 * MS, 400 * MS);
         ramp.toward(0.0, t0);
         let mid = t0 + 25 * MS;
-        assert!(close(ramp.factor(mid), 0.75));
+        let at_mid = ramp.factor(mid);
+        assert!(close(at_mid, 0.84375));
         ramp.toward(1.0, mid);
-        assert!(close(ramp.from, 0.75), "no jump");
-        assert!(close(ramp.factor(mid), 0.75));
+        assert_eq!(ramp.from, at_mid, "no jump");
+        assert_eq!(ramp.factor(mid), at_mid);
+        assert!(ramp.factor(mid + MS) >= at_mid, "on its way up at once");
+        assert!(ramp.factor(mid + MS) - at_mid < 0.001, "without a corner");
         assert_eq!(ramp.length, (400 * MS).mul_f32(ramp.to - ramp.from));
         assert!(
-            close(ramp.length.as_secs_f32(), 0.1),
-            "a quarter of the full rise"
+            close(ramp.length.as_secs_f32(), 0.0625),
+            "its share of the rise"
         );
-        assert!(!ramp.settled(mid + 99 * MS));
-        assert_eq!(ramp.factor(mid + 100 * MS), 1.0);
-        ramp.toward(0.0, mid + 50 * MS);
-        assert!(close(ramp.from, 0.875), "start-stop-start stays continuous");
-        assert!(close(ramp.length.as_secs_f32(), 0.0875));
+        assert!(!ramp.settled(mid + 62 * MS));
+        assert_eq!(ramp.factor(mid + 63 * MS), 1.0);
+        let back = mid + 50 * MS;
+        let before = ramp.factor(back);
+        assert!(close(before, at_mid + (1.0 - at_mid) * ease(0.8)));
+        ramp.toward(0.0, back);
+        assert_eq!(ramp.from, before, "start-stop-start stays continuous");
+        assert_eq!(ramp.factor(back), before);
+        assert!(close(ramp.length.as_secs_f32(), 0.1 * before));
     }
 
     #[test]
@@ -258,7 +309,7 @@ mod tests {
         assert_eq!(starting.playing, playing);
         assert!(ramp.duck(t0 + FALL, BTreeSet::new()).active, "held low");
         ramp.toward(1.0, t0 + FALL);
-        let back = ramp.start + ramp.length;
+        let back = ramp.end();
         assert!(ramp.duck(back - MS, BTreeSet::new()).active, "still rising");
         assert!(!ramp.duck(back, BTreeSet::new()).active, "back and settled");
     }
