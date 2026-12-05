@@ -57,17 +57,21 @@ impl<K: PartialEq> Rows<K> {
         &self.keys
     }
 
-    /// Takes the rows' keys after the rows changed; returns whether anything changed. Rows kept
-    /// before and after the changed run (or after a removed run, with rows added at the end) keep
-    /// their place on screen, and a list at its very top stays at its top (new rows there show)
-    /// unless it follows its tail. Costs a pass or two over the keys: call it when the rows
+    /// Takes the rows' keys after the rows changed; returns whether anything changed.
+    ///
+    /// The view stays on the row at its top, found by key: rows added, removed or reordered
+    /// around it move it on screen by as much as they move it in the list (with duplicate keys,
+    /// the first row with that key). If that row is gone, the view goes to the first changed
+    /// row. A list at its very top stays at its top (new rows there show), and a list following
+    /// its tail keeps following it. Costs a pass or two over the keys: call it when the rows
     /// change, not on every frame.
     pub fn sync(&mut self, keys: Vec<K>) -> bool {
         if keys == self.keys {
             return false;
         }
-        let at_top = !self.state.is_following_tail()
-            && self.state.logical_scroll_top() == ListOffset::default();
+        let following = self.state.is_following_tail();
+        let anchor = self.state.logical_scroll_top();
+        let at_top = !following && anchor == ListOffset::default();
         let prefix = self
             .keys
             .iter()
@@ -76,15 +80,16 @@ impl<K: PartialEq> Rows<K> {
             .count();
         let (old_rest, new_rest) = (&self.keys[prefix..], &keys[prefix..]);
         // One run removed and rows added at the end, as a log that drops its oldest lines: two
-        // splices keep the rows after the run in place, where one splice would replace them all.
+        // splices keep the measured heights of the rows after the run; one would drop them all.
         let cut = new_rest.first().and_then(|first| {
             let cut = old_rest.iter().skip(1).position(|old| old == first)? + 1;
             new_rest.starts_with(&old_rest[cut..]).then_some(cut)
         });
-        if let Some(cut) = cut {
+        let replaced = if let Some(cut) = cut {
             self.state.splice(prefix..prefix + cut, 0);
             let kept = self.keys.len() - cut;
             self.state.splice(kept..kept, keys.len() - kept);
+            prefix..prefix + cut
         } else {
             let room = old_rest.len().min(new_rest.len());
             let suffix = old_rest
@@ -94,15 +99,23 @@ impl<K: PartialEq> Rows<K> {
                 .take(room)
                 .take_while(|(old, new)| old == new)
                 .count();
-            self.state.splice(
-                prefix..self.keys.len() - suffix,
-                keys.len() - prefix - suffix,
-            );
-        }
+            let replaced = prefix..self.keys.len() - suffix;
+            self.state
+                .splice(replaced.clone(), keys.len() - prefix - suffix);
+            replaced
+        };
         // New rows come without a height hint and would count as 0 px until built.
         self.state.clone().with_uniform_item_height(self.row_height);
         if at_top {
             self.state.scroll_to(ListOffset::default());
+        } else if !following
+            && replaced.contains(&anchor.item_ix)
+            && let Some(item_ix) = keys
+                .iter()
+                .position(|key| *key == self.keys[anchor.item_ix])
+        {
+            // gpui moves an anchor inside a splice to the splice's start.
+            self.state.scroll_to(ListOffset { item_ix, ..anchor });
         }
         self.keys = keys;
         true
@@ -407,6 +420,63 @@ mod tests {
         assert_eq!(top(&rows), at(0, 0.0));
     }
 
+    fn with(head: &[u64], rest: impl IntoIterator<Item = u64>) -> Vec<u64> {
+        head.iter().copied().chain(rest).collect()
+    }
+
+    #[test]
+    fn a_row_added_above_and_one_dropped_below_keep_the_view_on_the_same_rows() {
+        // A capped history: a new row on top, the oldest one at the end drops.
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        assert!(rows.sync(with(&[1000], 0..99)));
+        assert_eq!(top(&rows), at(41, 3.0));
+        assert_eq!(rows.state.item_count(), 100);
+        // At the very top, the new row shows.
+        let mut rows = self::rows(0..100);
+        rows.sync(with(&[1000], 0..99));
+        assert_eq!(top(&rows), at(0, 0.0));
+    }
+
+    #[test]
+    fn a_row_from_below_moved_to_the_top_keeps_the_view_on_the_same_rows() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.sync(with(&[70], (0..100).filter(|&k| k != 70)));
+        assert_eq!(top(&rows), at(41, 3.0));
+        assert_eq!(rows.keys()[41], 40);
+    }
+
+    #[test]
+    fn the_row_on_top_moved_takes_the_view_with_it() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        let mut swapped = keys(0..100);
+        swapped.swap(40, 60);
+        rows.sync(swapped);
+        assert_eq!(top(&rows), at(60, 3.0));
+        // Pinned: it moves to the first place.
+        rows.sync(with(&[40], (0..100).filter(|&k| k != 40)));
+        assert_eq!(top(&rows), at(0, 3.0));
+    }
+
+    #[test]
+    fn the_row_on_top_removed_in_a_reorder_sends_the_view_to_the_first_change() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.sync(with(&[1000], (0..99).filter(|&k| k != 40)));
+        assert_eq!(top(&rows), at(0, 0.0));
+        assert_eq!(rows.state.item_count(), 99);
+    }
+
+    #[test]
+    fn a_repeated_key_on_top_goes_to_its_first_row() {
+        let mut rows = rows(0..100);
+        rows.state.scroll_to(at(40, 3.0));
+        rows.sync(with(&[40], 0..99));
+        assert_eq!(top(&rows), at(0, 3.0));
+    }
+
     /// A 100 px page: 80 px, then a 50 px list of rows, then 300 px.
     struct Nested {
         rows: Rows<u64>,
@@ -684,6 +754,9 @@ mod tests {
         }
         sync(cx, 30..120);
         assert!(at_end(cx), "following did not resume at the end");
+        cx.update(|_, cx| view.update(cx, |view, _| view.rows.sync((30..120).rev().collect())));
+        draw(cx);
+        assert!(at_end(cx), "a reorder stopped the following");
     }
 
     #[gpui::test]
