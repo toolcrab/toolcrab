@@ -7,7 +7,7 @@
 //! 3. an IO block on the aggregate device. A volume tap plays the tap's stereo frames × gain
 //!    on the output's left and right channels (whatever the layout), with the app's balance,
 //!    gliding each buffer from the previous buffer's gains (a `TAP_FADE` from silence when it
-//!    starts, to silence when it closes); a meter tap only measures the peak and writes
+//!    first hears sound, to silence when it closes); a meter tap only measures the peak and writes
 //!    silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain and the balance
@@ -91,7 +91,7 @@ struct Glide {
     latency: AtomicU32,
 }
 
-/// Before the first buffer: it fades in.
+/// Before the first buffer with sound: it fades in.
 const FRESH: u8 = 0;
 const OPEN: u8 = 1;
 const CLOSING: u8 = 2;
@@ -529,7 +529,8 @@ fn tap_buffers(available: usize, tap_count: usize) -> Range<usize> {
 
 /// Plays the tap's stream (its first buffer, interleaved) on every output buffer, frame
 /// by frame (`Mixdown`), gliding over the buffer from the gains `glide` kept to the meter's;
-/// the first buffer fades in, and once the tap closes one fades out, each over `fade_frames`.
+/// the first buffer with sound fades in, and once the tap closes one fades out, each over
+/// `fade_frames`.
 /// The output's channels are counted across its buffers (interleaved or one per channel), so
 /// left and right reach the device's channels 0 and 1. Samples are 32-bit floats, the format
 /// the audio server uses for IO procs.
@@ -590,9 +591,12 @@ unsafe fn copy_with_gain(
         first += channels_of(target);
     }
     meter.record(mix.peak_in, peak_out, now);
-    glide.set_last(gains);
+    let heard = mix.peak_in > 0.0;
+    if state != FRESH || heard {
+        glide.set_last(gains);
+    }
     match state {
-        FRESH => {
+        FRESH if heard => {
             let _ = glide
                 .state
                 .compare_exchange(FRESH, OPEN, Ordering::AcqRel, Ordering::Acquire);
@@ -821,6 +825,40 @@ mod tests {
         assert!(closing[0] > 0.0);
         assert_eq!(glide.state.load(Ordering::Relaxed), FADED);
         assert_eq!(cycle(), [0.0; 4], "silent after");
+    }
+
+    #[test]
+    fn a_volume_tap_fades_in_on_its_first_buffer_with_sound() {
+        let meter = TapMeter::new(1.0);
+        let glide = Glide::new();
+        let cycle = |samples: [f32; 8]| {
+            let mut app = samples;
+            let mut input = List::new([&mut app], [2]);
+            let mut out = [9.0f32; 8];
+            let mut output = List::new([&mut out], [2]);
+            // SAFETY: both lists point at live arrays of the stated sizes.
+            unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+            out.iter().step_by(2).copied().collect::<Vec<f32>>()
+        };
+        for _ in 0..3 {
+            assert_eq!(cycle([0.0; 8]), [0.0; 4]);
+            assert_eq!(glide.state.load(Ordering::Relaxed), FRESH, "silence waits");
+            assert_eq!(glide.last().left, 0.0);
+        }
+        let late = [0.0, 0.0, 0.0, 0.0, APP, APP, APP, APP];
+        assert_eq!(
+            cycle(late),
+            [0.0, 0.0, APP * 0.75, APP],
+            "sound late in a buffer is faded in too"
+        );
+        assert_eq!(glide.state.load(Ordering::Relaxed), OPEN);
+        assert_eq!(cycle([APP; 8]), [APP; 4], "then steady");
+        assert_eq!(cycle([0.0; 8]), [0.0; 4]);
+        assert_eq!(
+            cycle([APP; 8]),
+            [APP; 4],
+            "a pause once open is no new fade"
+        );
     }
 
     #[test]
