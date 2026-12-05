@@ -3,6 +3,8 @@
 //! key and when a key goes out as a key press. Plain Rust, so it builds and is tested on every
 //! OS; `media` asks the system's media sessions (`GlobalSystemMediaTransportControls`).
 
+use std::time::{Duration, Instant};
+
 use super::app_names::strip_exe;
 use super::keys::KeyStroke;
 use crate::{MediaKey, MediaPlayer, PlaybackStatus, PlayerCommand};
@@ -78,8 +80,20 @@ pub enum SessionAnswer {
     Refused,
     /// The session manager failed.
     Unreachable,
-    /// No answer within the budget: the call may still arrive.
+    /// The session did not answer within `call_wait`, and its call was cancelled.
     Late,
+    /// The media thread did not answer within the budget: its call may still arrive.
+    NoAnswer,
+}
+
+/// Kept free before a media key's answer is due, to send the key after a late session.
+pub const KEY_SLACK: Duration = Duration::from_millis(100);
+
+/// How long a session call may take at `now` when its answer is due at `answer_by`.
+pub fn call_wait(now: Instant, answer_by: Instant) -> Duration {
+    answer_by
+        .saturating_duration_since(now)
+        .saturating_sub(KEY_SLACK)
 }
 
 /// Whether the key goes out as a key press after `answer`: the session did not take it and
@@ -87,8 +101,11 @@ pub enum SessionAnswer {
 /// for the key) gets it.
 pub fn posts_key(answer: SessionAnswer) -> bool {
     match answer {
-        SessionAnswer::NoSession | SessionAnswer::Refused | SessionAnswer::Unreachable => true,
-        SessionAnswer::Took | SessionAnswer::Late => false,
+        SessionAnswer::NoSession
+        | SessionAnswer::Refused
+        | SessionAnswer::Unreachable
+        | SessionAnswer::Late => true,
+        SessionAnswer::Took | SessionAnswer::NoAnswer => false,
     }
 }
 
@@ -274,10 +291,32 @@ mod tests {
         assert!(posts_key(NoSession), "nothing holds a session");
         assert!(posts_key(Refused), "the session cannot now");
         assert!(posts_key(Unreachable), "the manager failed");
+        assert!(posts_key(Late), "a frozen player's call was cancelled");
         assert!(!posts_key(Took), "sent once, not twice");
         assert!(
-            !posts_key(Late),
+            !posts_key(NoAnswer),
             "the call may still arrive: no second press"
         );
+    }
+
+    #[test]
+    fn a_session_call_ends_in_time_to_send_the_key() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(call_wait(now, now + ms(600)), ms(500));
+        assert_eq!(call_wait(now, now + KEY_SLACK + ms(1)), ms(1));
+        assert_eq!(call_wait(now, now + KEY_SLACK), Duration::ZERO);
+        assert_eq!(
+            call_wait(now, now + ms(50)),
+            Duration::ZERO,
+            "inside the slack"
+        );
+        assert_eq!(call_wait(now, now), Duration::ZERO);
+        assert_eq!(
+            call_wait(now + ms(700), now + ms(600)),
+            Duration::ZERO,
+            "already due"
+        );
+        assert!(KEY_SLACK < crate::media::BUDGET);
     }
 }
