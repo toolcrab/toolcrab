@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::meter::{Hears, Recorder};
-use super::restore::{self, Ledger, StateFile, Touched};
+use super::restore::{self, Ledger, StateFile, Touched, app_of, current};
 use super::server::{Call, Recorded, Server, Stream, VOLUME_MAX, VOLUME_NORM};
 use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
 
@@ -122,16 +122,6 @@ fn wanted(stream: &Stream, before: Option<&Touched>, settings: (f32, f32, bool))
     }
 }
 
-/// A stream's volumes now, in the form `targets` gives.
-fn current(stream: &Stream) -> Vec<u32> {
-    let volumes = stream.channels.iter().map(|channel| channel.volume);
-    if stream.ordered {
-        volumes.collect()
-    } else {
-        volumes.max().into_iter().collect()
-    }
-}
-
 fn volume_call(index: u32, volumes: &[u32]) -> Call {
     Call::StreamVolume {
         index,
@@ -148,10 +138,25 @@ enum Message {
 pub struct Hub {
     server: Arc<dyn Server>,
     ledger: Mutex<Ledger>,
-    wakers: Mutex<Vec<Sender<Message>>>,
+    wakers: Mutex<Vec<Waker>>,
     next_owner: AtomicU64,
     /// A tap's give-back outlasted `FINISH_WAIT`: the server stalls, the next ends do not wait.
     stalled: AtomicBool,
+}
+
+/// How the hub reaches one tap's worker.
+struct Waker {
+    sender: Sender<Message>,
+    /// The processes of a volume tap (empty for a meter): it takes their new streams.
+    covers: Vec<u32>,
+}
+
+/// The processes whose new streams a running volume tap takes.
+fn covered(wakers: &[Waker]) -> Vec<u32> {
+    wakers
+        .iter()
+        .flat_map(|waker| waker.covers.iter().copied())
+        .collect()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -171,9 +176,31 @@ impl Hub {
         }
     }
 
-    /// Tells every tap that streams came or went.
+    /// Tells every tap that streams came or went, and gives the remembered volumes back
+    /// (`give_back_remembered`).
     pub fn wake(&self) {
-        lock(&self.wakers).retain(|waker| waker.send(Message::Streams).is_ok());
+        let covered = {
+            let mut wakers = lock(&self.wakers);
+            wakers.retain(|waker| waker.sender.send(Message::Streams).is_ok());
+            covered(&wakers)
+        };
+        let mut ledger = lock(&self.ledger);
+        if !ledger.remembers() {
+            return;
+        }
+        if let Ok(streams) = self.server.streams() {
+            self.give_back_remembered(&mut ledger, &streams, &covered);
+        }
+    }
+
+    /// Makes the calls of `Ledger::give_back_remembered`, forgetting each app whose call went
+    /// through.
+    fn give_back_remembered(&self, ledger: &mut Ledger, streams: &[Stream], covered: &[u32]) {
+        for (app, call) in ledger.give_back_remembered(streams, covered) {
+            if self.server.call(&call).is_ok() {
+                ledger.forget(&app);
+            }
+        }
     }
 
     fn sink_names(&self) -> Vec<String> {
@@ -210,9 +237,10 @@ impl Hub {
         if taken() {
             return;
         }
+        let covered = covered(&lock(&self.wakers));
         let mut ledger = lock(&self.ledger);
         let left = ledger.left_over();
-        if left.is_none() && ledger.held(restore::ORPHAN).is_empty() {
+        if left.is_none() && ledger.held(restore::ORPHAN).is_empty() && !ledger.remembers() {
             return;
         }
         let read = || -> anyhow::Result<_> {
@@ -234,12 +262,13 @@ impl Hub {
             Vec::new()
         };
         for (index, touched) in orphans {
-            if !restore::still_there(index, &touched, &streams)
-                || self.give_back(index, &touched, &sinks)
-            {
+            if !restore::still_there(index, &touched, &streams) {
+                ledger.ended(restore::ORPHAN, index);
+            } else if self.give_back(index, &touched, &sinks) {
                 ledger.release(restore::ORPHAN, index);
             }
         }
+        self.give_back_remembered(&mut ledger, &streams, &covered);
     }
 }
 
@@ -313,7 +342,7 @@ impl Worker {
             .collect();
         for index in ended {
             self.streams.remove(&index);
-            lock(&self.hub.ledger).release(self.owner, index);
+            lock(&self.hub.ledger).ended(self.owner, index);
         }
         let mut new = Vec::new();
         for stream in mine {
@@ -440,11 +469,19 @@ impl Worker {
         let target = {
             let mut ledger = lock(&self.hub.ledger);
             let ours = (!relative).then_some(absolute.as_slice());
-            if !ledger.claim(self.owner, index, pid, &current(stream), ours) {
+            let app = app_of(stream);
+            if !ledger.claim(
+                self.owner,
+                index,
+                pid,
+                app.as_deref(),
+                &current(stream),
+                ours,
+            ) {
                 return false;
             }
             let target = wanted(stream, ledger.get(index), settings);
-            ledger.set_on(pid, &target);
+            ledger.set_on(index, pid, &target, relative);
             target
         };
         self.place(stream, route, output);
@@ -484,7 +521,7 @@ impl Worker {
                     continue;
                 }
                 let target = wanted(&tracked.stream, ledger.get(*index), settings);
-                ledger.set_on(tracked.stream.pid().unwrap_or(0), &target);
+                ledger.set_on(*index, tracked.stream.pid().unwrap_or(0), &target, relative);
                 target
             };
             let _ = self.hub.server.call(&volume_call(*index, &target));
@@ -547,7 +584,7 @@ impl Worker {
         for (index, touched) in failed {
             match &streams {
                 Some(streams) if !restore::still_there(index, &touched, streams) => {
-                    ledger.release(self.owner, index);
+                    ledger.ended(self.owner, index);
                 }
                 _ => ledger.orphan(self.owner, index),
             }
@@ -619,7 +656,14 @@ fn start(
     };
     // Before the first read, so a stream that starts during it wakes the worker.
     let (sender, messages) = mpsc::channel();
-    lock(&hub.wakers).push(sender.clone());
+    let covers = match worker.kind {
+        Kind::Volume { .. } => worker.pids.clone(),
+        Kind::Meter => Vec::new(),
+    };
+    lock(&hub.wakers).push(Waker {
+        sender: sender.clone(),
+        covers,
+    });
     worker.refresh()?;
     if worker.streams.is_empty() {
         return Err(TapError::ProcessesGone);
@@ -752,7 +796,7 @@ mod tests {
             owner: 1,
             pid: 53,
             volumes,
-            sink: None,
+            ..Touched::default()
         };
         let before = listed(vec![60000, 30000]);
         assert_eq!(

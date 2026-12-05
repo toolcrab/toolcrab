@@ -4,6 +4,12 @@
 //! before, the list is kept in a small state file while it is not empty, and a list left by a
 //! crash is given back at the next start if the server still runs the same session. A stream
 //! leaves the list only once it got its volume back or is gone.
+//!
+//! A stream a relative tap lowered that ends while lowered cannot get its volume back, and the
+//! server starts the app's next stream at that lowered volume. So its app is remembered with
+//! the volume before and the one left (`Remembered`), also in the file and across server
+//! sessions (the server's own memory outlives them), until a later stream of the app shows up
+//! at exactly that volume and gets the one before.
 
 use std::collections::BTreeMap;
 
@@ -28,7 +34,7 @@ pub trait StateFile: Send + 'static {
 pub const ORPHAN: u64 = 0;
 
 /// One changed stream and what it had before.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Touched {
     /// The tap that changed it last (taps are numbered upwards), or `ORPHAN`.
     pub owner: u64,
@@ -37,6 +43,36 @@ pub struct Touched {
     pub volumes: Vec<u32>,
     /// The sink it played on before it was moved, when it was.
     pub sink: Option<String>,
+    /// Its app (`app_of`), when known; not kept in the file.
+    pub app: Option<String>,
+    /// The volumes a relative tap set on it last; empty once an absolute tap set some (those
+    /// are the user's). Not kept in the file.
+    pub lowered: Vec<u32>,
+}
+
+/// What an app's stream that ended while lowered left on the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remembered {
+    /// The stream's volumes before the tap.
+    pub before: Vec<u32>,
+    /// The volumes it ended at, which the server gives the app's next stream.
+    pub lowered: Vec<u32>,
+}
+
+/// A stream's volumes now: one per channel when its map is known, else the loudest for all.
+pub fn current(stream: &Stream) -> Vec<u32> {
+    let volumes = stream.channels.iter().map(|channel| channel.volume);
+    if stream.ordered {
+        volumes.collect()
+    } else {
+        volumes.max().into_iter().collect()
+    }
+}
+
+/// The app a stream belongs to, as the server's own volume memory tells apps apart: its first
+/// identity (`Stream::identities`).
+pub fn app_of(stream: &Stream) -> Option<String> {
+    stream.identities().first().map(|app| (*app).to_owned())
 }
 
 /// The changed streams by index, shared by every tap of the source.
@@ -50,6 +86,8 @@ pub struct Ledger {
     loaded: bool,
     /// The volumes last set on each process's streams in this run.
     last_set: BTreeMap<u32, Vec<u32>>,
+    /// By app (`app_of`).
+    remembered: BTreeMap<String, Remembered>,
 }
 
 impl Ledger {
@@ -60,6 +98,7 @@ impl Ledger {
             streams: BTreeMap::new(),
             loaded: false,
             last_set: BTreeMap::new(),
+            remembered: BTreeMap::new(),
         }
     }
 
@@ -79,32 +118,59 @@ impl Ledger {
         self.streams.get(&index).is_some_and(|t| t.owner == owner)
     }
 
-    /// Takes stream `index` for tap `owner`; false when a newer tap holds it. A stream already
-    /// listed keeps what it had before the first tap; a new one keeps `current`, except when
-    /// `current` is the `target` the tap is about to set (not silence, unless this run set
-    /// silence on the process): then the server gave it a volume an earlier tap set on the
-    /// app's stream, and 100 % is what it had. A relative tap has no `target` of its own.
+    /// Takes stream `index` of `app` for tap `owner`; false when a newer tap holds it. A stream
+    /// already listed keeps what it had before the first tap. A new one keeps `current`,
+    /// except when the server gave it a volume a tap set on another stream of its app: the
+    /// lowered volume of a listed one of `app` or of a remembered one has that stream's volume
+    /// before; the `target` the tap is about to set (not silence, unless this run set silence
+    /// on the process) has 100 %. A relative tap has no `target` of its own. A new stream of a
+    /// remembered app ends the remembering.
     pub fn claim(
         &mut self,
         owner: u64,
         index: u32,
         pid: u32,
+        app: Option<&str>,
         current: &[u32],
         target: Option<&[u32]>,
     ) -> bool {
-        let ours = target == Some(current)
-            && (current.iter().any(|v| *v > 0)
-                || self.last_set.get(&pid).map(Vec::as_slice) == Some(current));
-        let touched = self.streams.entry(index).or_insert_with(|| Touched {
-            owner,
-            pid,
-            volumes: if current.is_empty() || ours {
-                vec![VOLUME_NORM; current.len().max(1)]
-            } else {
-                current.to_vec()
-            },
-            sink: None,
-        });
+        if !self.streams.contains_key(&index) {
+            let lowered_sibling = self
+                .streams
+                .values()
+                .find(|touched| {
+                    touched.app.as_deref() == app
+                        && app.is_some()
+                        && !touched.lowered.is_empty()
+                        && touched.lowered == current
+                })
+                .map(|touched| touched.volumes.clone());
+            let remembered = app
+                .and_then(|app| self.remembered.remove(app))
+                .filter(|remembered| remembered.lowered == current)
+                .map(|remembered| remembered.before);
+            let ours = target == Some(current)
+                && (current.iter().any(|v| *v > 0)
+                    || self.last_set.get(&pid).map(Vec::as_slice) == Some(current));
+            let volumes = match lowered_sibling.or(remembered) {
+                Some(before) => before,
+                None if current.is_empty() || ours => vec![VOLUME_NORM; current.len().max(1)],
+                None => current.to_vec(),
+            };
+            self.streams.insert(
+                index,
+                Touched {
+                    owner,
+                    pid,
+                    volumes,
+                    app: app.map(str::to_owned),
+                    ..Touched::default()
+                },
+            );
+        }
+        let Some(touched) = self.streams.get_mut(&index) else {
+            return false;
+        };
         if touched.owner > owner {
             return false;
         }
@@ -113,9 +179,17 @@ impl Ledger {
         true
     }
 
-    /// Notes that `volumes` were set on a stream of process `pid`.
-    pub fn set_on(&mut self, pid: u32, volumes: &[u32]) {
+    /// Notes that `volumes` were set on stream `index` of process `pid`, by a `relative` tap
+    /// or not.
+    pub fn set_on(&mut self, index: u32, pid: u32, volumes: &[u32], relative: bool) {
         self.last_set.insert(pid, volumes.to_vec());
+        if let Some(touched) = self.streams.get_mut(&index) {
+            touched.lowered = if relative {
+                volumes.to_vec()
+            } else {
+                Vec::new()
+            };
+        }
     }
 
     /// Notes that stream `index` moves from `from` to `to`: the first sink it left is where it
@@ -136,6 +210,60 @@ impl Ledger {
     pub fn release(&mut self, owner: u64, index: u32) {
         if self.holds(owner, index) {
             self.streams.remove(&index);
+            self.save();
+        }
+    }
+
+    /// Removes stream `index` if tap `owner` holds it, as it is gone; its app is remembered
+    /// when a relative tap left it lowered.
+    pub fn ended(&mut self, owner: u64, index: u32) {
+        if !self.holds(owner, index) {
+            return;
+        }
+        if let Some(Touched {
+            app: Some(app),
+            volumes,
+            lowered,
+            ..
+        }) = self.streams.remove(&index)
+            && !lowered.is_empty()
+            && lowered != volumes
+        {
+            let before = volumes;
+            self.remembered.insert(app, Remembered { before, lowered });
+        }
+        self.save();
+    }
+
+    /// Whether an app is remembered (see `give_back_remembered`).
+    pub fn remembers(&self) -> bool {
+        !self.remembered.is_empty()
+    }
+
+    /// The calls that give the remembered volume before back to each stream of `streams` that
+    /// no tap holds, of a remembered app, at exactly its lowered volume, unless its pid is in
+    /// `covered` (a running tap takes it, see `claim`); each with its app, to `forget` once
+    /// the call went through.
+    pub fn give_back_remembered(&self, streams: &[Stream], covered: &[u32]) -> Vec<(String, Call)> {
+        streams
+            .iter()
+            .filter_map(|stream| {
+                let index = stream.index?;
+                let app = app_of(stream)?;
+                let remembered = self.remembered.get(&app)?;
+                let free = !self.streams.contains_key(&index)
+                    && !stream.pid().is_some_and(|pid| covered.contains(&pid));
+                (free && current(stream) == remembered.lowered).then(|| {
+                    let volumes = remembered.before.clone();
+                    (app, Call::StreamVolume { index, volumes })
+                })
+            })
+            .collect()
+    }
+
+    /// Forgets the remembered `app`: its stream got its volume back.
+    pub fn forget(&mut self, app: &str) {
+        if self.remembered.remove(app).is_some() {
             self.save();
         }
     }
@@ -162,11 +290,14 @@ impl Ledger {
         let Some(server) = self.server.as_ref().filter(|_| self.loaded) else {
             return;
         };
-        if self.streams.is_empty() {
+        if self.streams.is_empty() && self.remembered.is_empty() {
             self.file.remove();
             return;
         }
-        if let Err(error) = self.file.write(&encode(server, &self.streams)) {
+        if let Err(error) = self
+            .file
+            .write(&encode(server, &self.streams, &self.remembered))
+        {
             log::error!("cannot keep the changed app volumes: {error:#}");
         }
     }
@@ -188,9 +319,13 @@ impl Ledger {
     }
 
     /// Takes the streams of `left` as orphans when the server is still its session `server`,
-    /// else drops the list (its indexes name other streams there).
+    /// else drops them (their indexes name other streams there); its remembered apps are
+    /// taken either way.
     pub fn adopt(&mut self, left: LeftOver, server: Option<String>) {
         self.loaded = true;
+        for (app, remembered) in left.remembered {
+            self.remembered.entry(app).or_insert(remembered);
+        }
         if server.as_deref() == Some(left.server.as_str()) {
             for (index, mut touched) in left.streams {
                 touched.owner = ORPHAN;
@@ -209,9 +344,14 @@ impl Ledger {
 pub struct LeftOver {
     pub server: String,
     pub streams: BTreeMap<u32, Touched>,
+    pub remembered: BTreeMap<String, Remembered>,
 }
 
-fn encode(server: &str, streams: &BTreeMap<u32, Touched>) -> String {
+fn encode(
+    server: &str,
+    streams: &BTreeMap<u32, Touched>,
+    remembered: &BTreeMap<String, Remembered>,
+) -> String {
     let streams: Vec<Value> = streams
         .iter()
         .map(|(index, touched)| {
@@ -223,10 +363,35 @@ fn encode(server: &str, streams: &BTreeMap<u32, Touched>) -> String {
             })
         })
         .collect();
-    json!({ "server": server, "streams": streams }).to_string()
+    let remembered: Vec<Value> = remembered
+        .iter()
+        .map(|(app, remembered)| {
+            json!({
+                "app": app,
+                "before": remembered.before,
+                "lowered": remembered.lowered,
+            })
+        })
+        .collect();
+    json!({ "server": server, "streams": streams, "remembered": remembered }).to_string()
 }
 
-/// The list in `text`; `None` when it is not one. Entries that do not read are left out.
+/// Raw volumes as a file holds them: a non-empty list of numbers up to `VOLUME_MAX`.
+fn read_volumes(value: Option<&Value>) -> Option<Vec<u32>> {
+    let volumes: Option<Vec<u32>> = value?
+        .as_array()?
+        .iter()
+        .map(|volume| {
+            u32::try_from(volume.as_u64()?)
+                .ok()
+                .filter(|v| *v <= VOLUME_MAX)
+        })
+        .collect();
+    volumes.filter(|volumes| !volumes.is_empty())
+}
+
+/// The list in `text`; `None` when it is not one. Entries that do not read are left out; a
+/// list without remembered apps (an older file) remembers none.
 pub fn decode(text: &str) -> Option<LeftOver> {
     let value: Value = serde_json::from_str(text).ok()?;
     let server = value.get("server")?.as_str()?.to_owned();
@@ -237,17 +402,7 @@ pub fn decode(text: &str) -> Option<LeftOver> {
         .as_array()?
         .iter()
         .filter_map(|entry| {
-            let volumes: Option<Vec<u32>> = entry
-                .get("volumes")?
-                .as_array()?
-                .iter()
-                .map(|volume| {
-                    u32::try_from(volume.as_u64()?)
-                        .ok()
-                        .filter(|v| *v <= VOLUME_MAX)
-                })
-                .collect();
-            let volumes = volumes.filter(|volumes| !volumes.is_empty())?;
+            let volumes = read_volumes(entry.get("volumes"))?;
             let sink = match entry.get("sink") {
                 Some(Value::String(sink)) => Some(checked_name(sink).ok()?.to_owned()),
                 _ => None,
@@ -257,11 +412,31 @@ pub fn decode(text: &str) -> Option<LeftOver> {
                 pid: number(entry, "pid").filter(|pid| *pid > 0)?,
                 volumes,
                 sink,
+                ..Touched::default()
             };
             Some((number(entry, "index")?, touched))
         })
         .collect();
-    Some(LeftOver { server, streams })
+    let remembered = value
+        .get("remembered")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let app = entry.get("app")?.as_str()?.trim();
+            let remembered = Remembered {
+                before: read_volumes(entry.get("before"))?,
+                lowered: read_volumes(entry.get("lowered"))?,
+            };
+            let fits = remembered.before.len() == remembered.lowered.len();
+            (!app.is_empty() && fits).then(|| (app.to_owned(), remembered))
+        })
+        .collect();
+    Some(LeftOver {
+        server,
+        streams,
+        remembered,
+    })
 }
 
 /// The calls that give `touched` back to stream `index`: the sink first (when it was moved,
@@ -346,12 +521,231 @@ pub(crate) mod tests {
         }
     }
 
+    /// A stream of `app` (none: no identity) of process `pid` at `volumes`, one per channel.
+    fn of_app(index: u32, pid: u32, app: Option<&str>, volumes: &[u32]) -> Stream {
+        let mut stream = stream(index, pid, volumes.len());
+        stream.ordered = true;
+        for (channel, volume) in stream.channels.iter_mut().zip(volumes) {
+            channel.volume = *volume;
+        }
+        if let Some(app) = app {
+            stream
+                .properties
+                .insert("application.name".into(), app.into());
+        }
+        stream
+    }
+
+    /// A ledger where stream 80 of `app` (pid 42) had `before` and a tap last set `set` on it,
+    /// relative or not, before it ended.
+    fn ended_at(
+        app: Option<&str>,
+        before: &[u32],
+        set: &[u32],
+        relative: bool,
+    ) -> (Ledger, MemoryFile) {
+        let (mut ledger, file) = ledger();
+        assert!(ledger.claim(1, 80, 42, app, before, None));
+        ledger.set_on(80, 42, set, relative);
+        ledger.ended(1, 80);
+        assert_eq!(ledger.get(80), None);
+        (ledger, file)
+    }
+
+    #[test]
+    fn a_stream_that_ends_lowered_by_a_relative_tap_leaves_its_app_remembered() {
+        let (mut ledger, file) = ended_at(Some("Player"), &[19661, 19661], &[5000, 5000], true);
+        assert!(ledger.remembers());
+        let left = decode(&file.read().unwrap()).unwrap();
+        assert!(left.streams.is_empty());
+        assert_eq!(
+            left.remembered["Player"],
+            Remembered {
+                before: vec![19661, 19661],
+                lowered: vec![5000, 5000]
+            },
+            "kept in the file"
+        );
+        let next = of_app(81, 43, Some("Player"), &[5000, 5000]);
+        let back = Call::StreamVolume {
+            index: 81,
+            volumes: vec![19661, 19661],
+        };
+        assert_eq!(
+            ledger.give_back_remembered(std::slice::from_ref(&next), &[]),
+            [("Player".to_string(), back)],
+            "another process of the app gets it back too"
+        );
+        ledger.forget("Player");
+        assert!(!ledger.remembers());
+        assert_eq!(file.read(), None, "nothing left: no file");
+        assert!(ledger.give_back_remembered(&[next], &[]).is_empty());
+    }
+
+    #[test]
+    fn only_a_relative_tap_that_left_a_known_app_below_its_volume_leaves_it_remembered() {
+        for (app, before, set, relative, why) in [
+            (
+                Some("Player"),
+                &[19661][..],
+                &[19661][..],
+                true,
+                "ended at its volume",
+            ),
+            (
+                Some("Player"),
+                &[0, 0],
+                &[0, 0],
+                true,
+                "silent before and after",
+            ),
+            (
+                Some("Player"),
+                &[19661],
+                &[5000],
+                false,
+                "an absolute tap: the user's volume",
+            ),
+            (None, &[19661], &[5000], true, "no app to know it by"),
+        ] {
+            let (ledger, file) = ended_at(app, before, set, relative);
+            assert!(!ledger.remembers(), "{why}");
+            assert_eq!(file.read(), None, "{why}");
+        }
+        let (above, _) = ended_at(Some("Player"), &[98304], &[49152], true);
+        assert!(above.remembers(), "above 100 % before");
+        let (mut ledger, _) = ledger();
+        ledger.claim(2, 80, 42, Some("Player"), &[19661], None);
+        ledger.set_on(80, 42, &[5000], true);
+        ledger.ended(1, 80);
+        assert!(
+            ledger.get(80).is_some(),
+            "another tap's stream stays listed"
+        );
+        assert!(!ledger.remembers());
+        ledger.set_on(80, 42, &[6000], true);
+        ledger.set_on(80, 42, &[19661], false);
+        ledger.ended(2, 80);
+        assert!(!ledger.remembers(), "the last set was absolute");
+    }
+
+    #[test]
+    fn a_remembered_volume_goes_back_only_to_a_free_stream_of_its_app_at_exactly_that_volume() {
+        let (mut ledger, _) = ended_at(Some("Player"), &[19661, 19661], &[5000, 5000], true);
+        ledger.claim(3, 70, 50, None, &[5000, 5000], Some(&[1, 1]));
+        let mut no_index = of_app(81, 43, Some("Player"), &[5000, 5000]);
+        no_index.index = None;
+        let streams = [
+            of_app(70, 50, Some("Player"), &[5000, 5000]),
+            of_app(82, 43, Some("Player"), &[5001, 5000]),
+            of_app(83, 43, Some("Other"), &[5000, 5000]),
+            of_app(84, 44, Some("Player"), &[5000, 5000]),
+            of_app(85, 43, None, &[5000, 5000]),
+            no_index,
+        ];
+        assert!(
+            ledger.give_back_remembered(&streams, &[44]).is_empty(),
+            "held, another volume, another app, a tapped process, no app, no index"
+        );
+        assert!(ledger.remembers(), "still waiting");
+        let free = ledger.give_back_remembered(&streams, &[]);
+        assert_eq!(free.len(), 1);
+        assert_eq!(
+            free[0].1,
+            Call::StreamVolume {
+                index: 84,
+                volumes: vec![19661, 19661]
+            }
+        );
+    }
+
+    #[test]
+    fn a_tap_that_takes_a_new_stream_of_a_lowered_app_finds_the_volume_before() {
+        let (mut ledger, _) = ended_at(Some("Player"), &[19661], &[5000], true);
+        assert!(ledger.claim(2, 81, 43, Some("Player"), &[5000], None));
+        assert_eq!(
+            ledger.get(81).unwrap().volumes,
+            [19661],
+            "the server's copy of ours"
+        );
+        assert!(!ledger.remembers(), "a new stream ends the remembering");
+        let (mut ledger, _) = ended_at(Some("Player"), &[19661], &[5000], true);
+        ledger.claim(2, 81, 43, Some("Player"), &[30000], None);
+        assert_eq!(
+            ledger.get(81).unwrap().volumes,
+            [30000],
+            "not ours: its own"
+        );
+        assert!(!ledger.remembers());
+        ledger.set_on(81, 43, &[8000], true);
+        ledger.claim(2, 82, 44, Some("Player"), &[8000], None);
+        assert_eq!(
+            ledger.get(82).unwrap().volumes,
+            [30000],
+            "a stream of the app still lowered gives its volume before"
+        );
+        ledger.claim(2, 83, 44, Some("Other"), &[8000], None);
+        assert_eq!(ledger.get(83).unwrap().volumes, [8000], "another app");
+        ledger.claim(2, 84, 44, None, &[8000], None);
+        assert_eq!(ledger.get(84).unwrap().volumes, [8000], "no app");
+    }
+
+    #[test]
+    fn remembered_apps_outlive_a_crash_and_another_server_session() {
+        let (ledger, file) = ended_at(Some("Player"), &[19661], &[5000], true);
+        drop(ledger);
+        for server in ["pw|1:2", "pw|9:9"] {
+            let file = MemoryFile {
+                text: Arc::new(Mutex::new(file.read())),
+                ..MemoryFile::default()
+            };
+            let mut ledger = Ledger::new(Box::new(file.clone()));
+            let left = ledger.left_over().unwrap();
+            ledger.adopt(left, Some(server.into()));
+            assert!(ledger.remembers(), "{server}");
+            let left = decode(&file.read().unwrap()).unwrap();
+            assert_eq!(left.server, server, "written for the session now");
+            assert_eq!(left.remembered["Player"].before, [19661]);
+        }
+    }
+
+    #[test]
+    fn remembered_entries_that_do_not_read_are_left_out() {
+        let left = decode(
+            r#"{"server":"s","streams":[],"remembered":[
+                {"app":"a","before":[1,2],"lowered":[0,1]},
+                {"app":"","before":[1],"lowered":[0]},
+                {"app":"b","before":[1,2],"lowered":[0]},
+                {"app":"c","before":[],"lowered":[]},
+                {"app":"d","before":[4294967295],"lowered":[0]},
+                {"before":[1],"lowered":[0]},
+                {"app":"e","before":[1]},
+                "junk"]}"#,
+        )
+        .unwrap();
+        let apps: Vec<&str> = left.remembered.keys().map(String::as_str).collect();
+        assert_eq!(apps, ["a"]);
+        assert!(
+            decode(r#"{"server":"s","streams":[]}"#)
+                .unwrap()
+                .remembered
+                .is_empty(),
+            "an older file"
+        );
+        assert!(
+            decode(r#"{"server":"s","streams":[],"remembered":5}"#)
+                .unwrap()
+                .remembered
+                .is_empty()
+        );
+    }
+
     #[test]
     fn the_file_lists_the_changed_streams_and_goes_when_none_is_left() {
         let (mut ledger, file) = ledger();
         assert_eq!(file.read(), None);
-        assert!(ledger.claim(1, 80, 42, &[60000, 50000], Some(&[40000, 40000])));
-        assert!(ledger.claim(1, 81, 42, &[65536], Some(&[40000])));
+        assert!(ledger.claim(1, 80, 42, None, &[60000, 50000], Some(&[40000, 40000])));
+        assert!(ledger.claim(1, 81, 42, None, &[65536], Some(&[40000])));
         ledger.moved(81, Some("speakers"), "desk");
         ledger.moved(81, Some("desk"), "hdmi");
         let left = decode(&file.read().unwrap()).unwrap();
@@ -369,7 +763,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stream_moved_back_home_has_no_sink_to_go_back_to() {
         let (mut ledger, _) = ledger();
-        ledger.claim(1, 80, 42, &[60000], Some(&[30000]));
+        ledger.claim(1, 80, 42, None, &[60000], Some(&[30000]));
         ledger.moved(80, None, "desk");
         assert_eq!(
             ledger.get(80).unwrap().sink,
@@ -386,17 +780,17 @@ pub(crate) mod tests {
     #[test]
     fn a_stream_already_at_the_target_had_full_volume_before() {
         let (mut ledger, _) = ledger();
-        ledger.claim(1, 80, 42, &[40000, 40000], Some(&[40000, 40000]));
+        ledger.claim(1, 80, 42, None, &[40000, 40000], Some(&[40000, 40000]));
         assert_eq!(ledger.get(80).unwrap().volumes, [VOLUME_NORM, VOLUME_NORM]);
-        ledger.claim(1, 81, 42, &[], Some(&[40000]));
+        ledger.claim(1, 81, 42, None, &[], Some(&[40000]));
         assert_eq!(ledger.get(81).unwrap().volumes, [VOLUME_NORM]);
-        ledger.claim(1, 82, 42, &[0, 40000], Some(&[0, 40000]));
+        ledger.claim(1, 82, 42, None, &[0, 40000], Some(&[0, 40000]));
         assert_eq!(
             ledger.get(82).unwrap().volumes,
             [VOLUME_NORM; 2],
             "one side heard"
         );
-        ledger.claim(1, 83, 42, &[40000, 40000], None);
+        ledger.claim(1, 83, 42, None, &[40000, 40000], None);
         assert_eq!(
             ledger.get(83).unwrap().volumes,
             [40000, 40000],
@@ -407,28 +801,28 @@ pub(crate) mod tests {
     #[test]
     fn silence_is_the_original_unless_this_run_set_silence_on_the_process() {
         let (mut ledger, _) = ledger();
-        ledger.claim(1, 80, 42, &[0, 0], Some(&[0, 0]));
+        ledger.claim(1, 80, 42, None, &[0, 0], Some(&[0, 0]));
         assert_eq!(
             ledger.get(80).unwrap().volumes,
             [0, 0],
             "muted in the mixer"
         );
-        ledger.set_on(7, &[0, 0]);
-        ledger.claim(1, 90, 7, &[0, 0], Some(&[0, 0]));
+        ledger.set_on(1, 7, &[0, 0], false);
+        ledger.claim(1, 90, 7, None, &[0, 0], Some(&[0, 0]));
         assert_eq!(ledger.get(90).unwrap().volumes, [VOLUME_NORM; 2]);
-        ledger.set_on(8, &[0]);
-        ledger.claim(1, 91, 8, &[0, 0], Some(&[0, 0]));
+        ledger.set_on(1, 8, &[0], false);
+        ledger.claim(1, 91, 8, None, &[0, 0], Some(&[0, 0]));
         assert_eq!(ledger.get(91).unwrap().volumes, [0, 0], "another layout");
-        ledger.claim(1, 92, 9, &[0], Some(&[100]));
+        ledger.claim(1, 92, 9, None, &[0], Some(&[100]));
         assert_eq!(ledger.get(92).unwrap().volumes, [0]);
     }
 
     #[test]
     fn a_newer_tap_takes_a_stream_over_and_an_older_one_cannot_take_it_back() {
         let (mut ledger, _) = ledger();
-        assert!(ledger.claim(1, 80, 42, &[60000], Some(&[30000])));
-        assert!(ledger.claim(2, 80, 42, &[30000], Some(&[20000])));
-        assert!(!ledger.claim(1, 80, 42, &[20000], Some(&[30000])));
+        assert!(ledger.claim(1, 80, 42, None, &[60000], Some(&[30000])));
+        assert!(ledger.claim(2, 80, 42, None, &[30000], Some(&[20000])));
+        assert!(!ledger.claim(1, 80, 42, None, &[20000], Some(&[30000])));
         assert!(!ledger.holds(1, 80));
         ledger.release(1, 80);
         ledger.orphan(1, 80);
@@ -439,7 +833,7 @@ pub(crate) mod tests {
         ledger.orphan(2, 80);
         assert_eq!(ledger.held(ORPHAN).len(), 1, "a failed give-back waits");
         assert!(
-            ledger.claim(3, 80, 42, &[20000], Some(&[1])),
+            ledger.claim(3, 80, 42, None, &[20000], Some(&[1])),
             "a new tap takes an orphan"
         );
         assert_eq!(ledger.get(80).unwrap().volumes, [60000]);
@@ -450,7 +844,7 @@ pub(crate) mod tests {
         let file = MemoryFile::default();
         let mut ledger = Ledger::new(Box::new(file.clone()));
         ledger.left_over();
-        ledger.claim(1, 80, 42, &[60000], Some(&[30000]));
+        ledger.claim(1, 80, 42, None, &[60000], Some(&[30000]));
         assert_eq!(file.read(), None);
         assert!(
             ledger.get(80).is_some(),
@@ -462,7 +856,7 @@ pub(crate) mod tests {
     fn a_failed_write_keeps_the_list_in_memory() {
         let (mut ledger, file) = ledger();
         *file.fail.lock().unwrap() = true;
-        ledger.claim(1, 80, 42, &[60000], Some(&[30000]));
+        ledger.claim(1, 80, 42, None, &[60000], Some(&[30000]));
         assert_eq!(file.read(), None);
         assert_eq!(ledger.held(1)[0].1.volumes, [60000]);
     }
@@ -474,6 +868,7 @@ pub(crate) mod tests {
             pid: 42,
             volumes: vec![60000, 50000],
             sink: Some("speakers".into()),
+            ..Touched::default()
         };
         let volume = Call::StreamVolume {
             index: 80,
@@ -551,7 +946,7 @@ pub(crate) mod tests {
             owner: ORPHAN,
             pid: 42,
             volumes,
-            sink: None,
+            ..Touched::default()
         };
         let now = [stream(80, 42, 2), stream(81, 43, 1)];
         assert!(still_there(80, &touched(vec![1, 2]), &now));

@@ -1115,6 +1115,63 @@ mod tests {
         );
     }
 
+    /// `stream` of the app named Player.
+    fn player(mut stream: Stream) -> Stream {
+        stream
+            .properties
+            .insert("application.name".into(), "Player".into());
+        stream
+    }
+
+    #[test]
+    fn a_stream_that_ends_lowered_gives_its_volume_back_to_the_apps_next_stream() {
+        let fake = FakeServer::standard();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![
+                player(on(80, 53, 42, FL_FR, &[65536, 60000])),
+                player(on(81, 53, 42, &[0], &[50000])),
+            ]),
+        );
+        let source = source(&fake);
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let tap = source
+            .start_relative_tap(&[crate::Pid(42)], 0.125, SPEAKERS)
+            .unwrap();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![player(on(80, 53, 42, FL_FR, &[32768, 30000]))]),
+        );
+        assert!(fake.send(Facility::SinkInput));
+        wait_for(|| !lock(&fake.feeds).contains_key(&81));
+        drop(tap);
+        let given = fake.setters().len();
+        // The app's next stream, of another process, starts where the server kept 81.
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![
+                player(on(80, 53, 42, FL_FR, &[65536, 60000])),
+                player(on(95, 53, 7, &[0], &[25000])),
+            ]),
+        );
+        assert!(fake.send(Facility::SinkInput));
+        wait_for_setter(&fake, "set-sink-input-volume 95 50000");
+        assert_eq!(fake.setters()[given..], ["set-sink-input-volume 95 50000"]);
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![player(on(96, 53, 7, &[0], &[25000]))]),
+        );
+        assert!(fake.send(Facility::SinkInput));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            fake.setters().len(),
+            given + 1,
+            "given back once, then forgotten"
+        );
+    }
+
     #[test]
     fn a_new_stream_of_a_tapped_process_gets_the_volume_and_an_ended_one_is_let_go() {
         let fake = tap_fake();
@@ -1308,6 +1365,27 @@ mod tests {
             "90 belongs to another process now"
         );
         assert_eq!(file.read(), None);
+    }
+
+    #[test]
+    fn a_remembered_app_from_an_earlier_server_run_gets_its_volume_back_at_the_next_start() {
+        let fake = FakeServer::standard();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![
+                player(on(95, 53, 7, &[0], &[25000])),
+                player(on(96, 53, 8, &[0], &[30000])),
+            ]),
+        );
+        let file = MemoryFile::default();
+        *lock(&file.text) = Some(
+            r#"{"server":"pw|9:9","streams":[],"remembered":[
+                {"app":"Player","before":[50000],"lowered":[25000]}]}"#
+                .into(),
+        );
+        source_with(&fake, file.clone()).hub().recover();
+        assert_eq!(fake.setters(), ["set-sink-input-volume 95 50000"]);
+        assert_eq!(file.read(), None, "given back: nothing left");
     }
 
     #[test]
