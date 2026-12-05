@@ -993,16 +993,28 @@ fn store(spec: &SettingSpec, value: Value, cx: &mut App) -> Result<Value, Comman
         apply(cx);
     }
     cx.refresh_windows();
-    let note = match spec.restart {
-        Some(when) => format!("Saved; takes effect {when}."),
-        None => "Saved and applied.".to_string(),
-    };
+    let note = note(spec.restart, settings::saved(cx));
     Ok(json!({
         "name": spec.name(),
         "value": setting::read(settings::get(cx), spec),
         "previous": previous,
         "note": note,
     }))
+}
+
+/// The answer's note for a change that takes effect at `restart` (`None`: at once), `saved` to
+/// the config file or for this session only.
+fn note(restart: Option<&str>, saved: bool) -> String {
+    match (restart, saved) {
+        (Some(when), true) => format!("Saved; takes effect {when}."),
+        (None, true) => "Saved and applied.".to_string(),
+        (Some(when), false) => format!(
+            "Not saved: the config file could not be written; this change would take effect {when}, so it is lost when Toolcrab quits."
+        ),
+        (None, false) => {
+            "Applied for this session only: the config file could not be written.".to_string()
+        }
+    }
 }
 
 /// What applies a stored change of `[section] key` live, for a command and the Settings window
@@ -1059,6 +1071,25 @@ pub(crate) mod tests {
 
     pub(crate) fn registry() -> Vec<SettingSpec> {
         all(&feature_infos())
+    }
+
+    #[test]
+    fn the_note_says_saved_only_when_the_write_worked() {
+        assert_eq!(note(None, true), "Saved and applied.");
+        assert_eq!(
+            note(Some("after Toolcrab restarts"), true),
+            "Saved; takes effect after Toolcrab restarts."
+        );
+        let applied = note(None, false);
+        assert!(
+            applied.contains("this session only") && !applied.contains("Saved"),
+            "{applied}"
+        );
+        let lost = note(Some("after Toolcrab restarts"), false);
+        assert!(
+            lost.starts_with("Not saved") && lost.contains("after Toolcrab restarts"),
+            "{lost}"
+        );
     }
 
     fn names(specs: &[SettingSpec]) -> BTreeSet<String> {

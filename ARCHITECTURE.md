@@ -449,7 +449,7 @@ audio feature (which lowers other apps while one is held), so neither crate depe
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
 (Homebrew updates or a failed check; clipboard likely-password count, never text; an agent's
-held deletes; a clipboard history that did not load whole), then the app's (missing Accessibility, a broken `config.toml`, one question per
+held deletes; a clipboard history that did not load whole), then the app's (missing Accessibility, a broken `config.toml`, a failed write of it, one question per
 agent not answered yet; the update: a new version or a downloaded one not put off, a failure
 whose notice the user has not seen, never a failed timed check; an error report whose newest the
 About page has not shown in this run). `attention.list` stays English. Severity is shown by icon and count as
@@ -757,6 +757,9 @@ Invariants:
   bad value means off; `[dictation] send_preview` reads a non-bool as on), and a dropped
   top-level value keeps a `.broken` copy of the file. A broken section is logged once, not at
   every draw.
+- **Failed config write.** A change whose write fails still applies, for this session only: the
+  `settings.set` note says so instead of "Saved", and an attention item with Try again stays
+  until a write succeeds.
 - **Config migrations.** `config_version` is the number of steps applied to the file; a
   missing key is 0. The steps live in `config_migrations::STEPS` and run at start, before the
   settings are read. The old file is copied to `config.toml.v<n>` (numbered, never replaced)

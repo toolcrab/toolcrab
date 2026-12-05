@@ -1070,6 +1070,7 @@ attention:
   settings:
     config_broken: "No se ha podido leer config.toml, así que se usan los ajustes predeterminados; el archivo se ha guardado como %{file}"
     config_migrated: "Los ajustes se han actualizado para esta versión de Toolcrab; el config.toml anterior se ha guardado como %{file}"
+    not_saved: "No se han podido escribir los ajustes en config.toml, así que los cambios solo valen para esta sesión"
   agents:
     question: "¿Permitir que %{agent} use Toolcrab?"
     question_unnamed: "¿Permitir que los agentes sin nombre usen Toolcrab?"

@@ -1038,6 +1038,7 @@ attention:
   settings:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
     config_migrated: "Ayarlar Toolcrab'ın bu sürümü için güncellendi; önceki config.toml %{file} olarak saklandı"
+    not_saved: "Ayarlar config.toml dosyasına yazılamadı, bu yüzden değişiklikler yalnızca bu oturum için geçerli"
   agents:
     question: "%{agent} Toolcrab'i kullanabilsin mi?"
     question_unnamed: "Adsız ajanlar Toolcrab'i kullanabilsin mi?"

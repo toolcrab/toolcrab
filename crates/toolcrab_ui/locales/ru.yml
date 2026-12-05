@@ -1102,6 +1102,7 @@ attention:
   settings:
     config_broken: "Не удалось прочитать config.toml, поэтому действуют настройки по умолчанию; файл сохранён как %{file}"
     config_migrated: "Настройки обновлены для этой версии Toolcrab; прежний config.toml сохранён как %{file}"
+    not_saved: "Не удалось записать настройки в config.toml, поэтому изменения действуют только до выхода из Toolcrab"
   agents:
     question: "Разрешить %{agent} пользоваться Toolcrab?"
     question_unnamed: "Разрешить агентам без названия пользоваться Toolcrab?"

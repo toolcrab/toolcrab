@@ -255,6 +255,8 @@ pub enum Target {
     RevealConfigCopy,
     /// Shows the copy kept of the config file before a migration in Finder; the item goes away.
     RevealMigratedCopy,
+    /// Writes the settings to the config file again; the item goes once a write succeeds.
+    SaveSettings,
     /// Opens the Settings page with this id (`window.open --page`), such as `agents`, where the
     /// user answers an agent's question.
     SettingsPage(&'static str),

@@ -112,6 +112,31 @@ pub fn config_items(copy: Option<&std::path::Path>) -> Vec<Item> {
     )
 }
 
+/// The item while the last write of the config file `failed`: changes apply for this session
+/// only until a write succeeds; its button writes again (`Target::SaveSettings`).
+pub fn unsaved_items(failed: bool) -> Vec<Item> {
+    if !failed {
+        return Vec::new();
+    }
+    vec![Item {
+        source: SETTINGS,
+        id: "settings.not_saved",
+        count: None,
+        file: None,
+        agent: None,
+        tone: Tone::Error,
+        text: t!("attention.settings.not_saved"),
+        target: Target::SaveSettings,
+        activity: None,
+        action: Some(Action {
+            label: toolcrab_ui::key!("attention.action.try_again"),
+            command: None,
+        }),
+        dismissible: false,
+        version: None,
+    }]
+}
+
 /// The item for a config file a migration changed at start, naming the `copy` kept of the old
 /// one, until the user has looked at it (`Target::RevealMigratedCopy`).
 pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
@@ -195,7 +220,8 @@ pub fn current(cx: &App) -> Attention {
         .iter()
         .map(|ui| (ui.attention_rank(), ui.id(), ui.attention(cx)))
         .collect();
-    let mut settings = config_items(crate::settings::broken_copy(cx).as_deref());
+    let mut settings = unsaved_items(crate::settings::write_failed(cx));
+    settings.extend(config_items(crate::settings::broken_copy(cx).as_deref()));
     settings.extend(migrated_items(
         crate::settings::migrated_copy(cx).as_deref(),
     ));
@@ -513,6 +539,9 @@ pub fn run(target: Target, cx: &mut App) {
             if reveal_copy(crate::settings::migrated_copy(cx)) {
                 crate::settings::forget_migrated_copy(cx);
             }
+        }
+        Target::SaveSettings => {
+            crate::settings::save_again(cx);
         }
         Target::SettingsPage(page) => {
             // Non-short-circuit `|`: both are seen. The redraw takes their items off the island.
@@ -1119,6 +1148,41 @@ mod tests {
         }
         attention.set(SETTINGS, config_items(None));
         assert_eq!(attention.count(), 1, "seen: only Homebrew is left");
+    }
+
+    #[test]
+    fn a_failed_settings_write_shows_until_a_write_works() {
+        assert!(
+            unsaved_items(false).is_empty(),
+            "saved, or nothing written yet"
+        );
+        let items = unsaved_items(true);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].id, items[0].tone, items[0].target),
+            ("settings.not_saved", Tone::Error, Target::SaveSettings)
+        );
+        assert!(
+            !items[0].dismissible,
+            "it stays while changes are not saved"
+        );
+        assert_eq!(
+            items[0].text,
+            "Settings could not be written to config.toml, so changes apply for this session only"
+        );
+        let mut attention = Attention::default();
+        attention.set(SETTINGS, items);
+        let listed = &listing(&attention)["items"][0];
+        assert_eq!(listed["action"]["label"], "Try again");
+        assert_eq!(listed["action"]["command"], serde_json::Value::Null);
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let text = text_in(&attention.items()[0], language.code);
+            assert!(
+                text.contains("config.toml") && !text.contains("%{"),
+                "{} {text}",
+                language.code
+            );
+        }
     }
 
     #[test]

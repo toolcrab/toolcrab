@@ -32,6 +32,8 @@ struct AppSettings {
     migrated_copy: Option<PathBuf>,
     /// Whether the settings at start came from the config file (or from none yet).
     loaded: bool,
+    /// Whether the last write of the config file failed: changes apply for this session only.
+    failed: bool,
     /// The problems last logged per broken section (see `unlogged`).
     logged: RefCell<Logged>,
 }
@@ -62,6 +64,8 @@ struct Committed {
     broken_copy: Option<PathBuf>,
     /// The copy kept of the file as it was before a migration changed it.
     migrated_copy: Option<PathBuf>,
+    /// Whether a save it made failed.
+    failed: bool,
 }
 
 /// Reads `path` with the migration `steps` in memory and writes nothing. A file that fails to
@@ -123,6 +127,7 @@ fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
             save: broken_copy.is_some(),
             broken_copy,
             migrated_copy: None,
+            failed: false,
         };
     }
     if plan.problems {
@@ -135,42 +140,43 @@ fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
             Err(error) => log::error!("cannot copy the config file: {error:#}"),
         }
     }
-    let (save, migrated_copy) = match plan.migrated_from {
+    let (save, migrated_copy, failed) = match plan.migrated_from {
         Some(from) => migrate_file(path, settings, from),
-        None => {
-            if plan.dirty
-                && let Err(error) = settings.save(path)
-            {
-                log::error!("cannot save settings: {error:#}");
-            }
-            (true, None)
-        }
+        None => (true, None, plan.dirty && !save_logged(settings, path)),
     };
     Committed {
         save,
         broken_copy: None,
         migrated_copy,
+        failed,
     }
 }
 
+/// Saves `settings` to `path`, logging a failure; gives whether it worked.
+fn save_logged(settings: &Settings, path: &Path) -> bool {
+    let result = settings.save(path);
+    if let Err(error) = &result {
+        log::error!("cannot save settings: {error:#}");
+    }
+    result.is_ok()
+}
+
 /// Keeps the original file as `<path>.v<from>`, then saves the migrated `settings`. Gives
-/// whether later changes may be saved, and the copy.
-fn migrate_file(path: &Path, settings: &Settings, from: u32) -> (bool, Option<PathBuf>) {
+/// whether later changes may be saved, the copy, and whether the save failed.
+fn migrate_file(path: &Path, settings: &Settings, from: u32) -> (bool, Option<PathBuf>, bool) {
     let copy = match toolcrab_core::keep_copy_as(path, &format!("v{from}")) {
         Ok(copy) => copy,
         Err(error) => {
             log::error!("settings will not be saved: {error:#}");
-            return (false, None);
+            return (false, None, false);
         }
     };
     log::info!(
         "the config file was migrated from version {from}; the old one was copied to {}",
         copy.display()
     );
-    if let Err(error) = settings.save(path) {
-        log::error!("cannot save the migrated settings: {error:#}");
-    }
-    (true, Some(copy))
+    let failed = !save_logged(settings, path);
+    (true, Some(copy), failed)
 }
 
 impl Global for AppSettings {}
@@ -238,6 +244,7 @@ fn store(cx: &mut App, settings: Settings, path: Option<PathBuf>, plan: Plan, lo
         broken_copy: None,
         migrated_copy: None,
         loaded,
+        failed: false,
         logged: RefCell::default(),
     });
     theme::init(cx);
@@ -254,6 +261,7 @@ pub fn finish_start(cx: &mut App) {
     app_settings.path = committed.save.then_some(path);
     app_settings.broken_copy = committed.broken_copy;
     app_settings.migrated_copy = committed.migrated_copy;
+    app_settings.failed = committed.failed;
 }
 
 /// The copy kept of a config file that failed to load at start, until `forget_broken_copy`.
@@ -352,11 +360,39 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     if settings.theme != theme_before {
         theme::apply(cx);
     }
-    if let Some(path) = path
-        && let Err(error) = settings.save(&path)
-    {
-        log::error!("cannot save settings: {error:#}");
+    if let Some(path) = path {
+        write(cx, &settings, &path);
     }
+}
+
+/// Writes `settings` to `path` and keeps whether that failed (`saved`).
+fn write(cx: &mut App, settings: &Settings, path: &Path) -> bool {
+    let written = save_logged(settings, path);
+    cx.global_mut::<AppSettings>().failed = !written;
+    written
+}
+
+/// Whether changes reach the config file: saving is on and its last write did not fail. False
+/// means the settings apply for this session only.
+pub fn saved(cx: &App) -> bool {
+    let app_settings = cx.global::<AppSettings>();
+    app_settings.path.is_some() && !app_settings.failed
+}
+
+/// Whether the last write of the config file failed, until one succeeds.
+pub fn write_failed(cx: &App) -> bool {
+    cx.global::<AppSettings>().failed
+}
+
+/// Writes the current settings again where they are saved (the user's "Try again"); gives
+/// whether that worked. Nothing is written while saving is off.
+pub fn save_again(cx: &mut App) -> bool {
+    let app_settings = cx.global::<AppSettings>();
+    let Some(path) = app_settings.path.clone() else {
+        return false;
+    };
+    let settings = app_settings.settings.clone();
+    write(cx, &settings, &path)
 }
 
 /// What both halves of the start give.
@@ -401,6 +437,30 @@ mod tests {
     use toolcrab_core::testing::TempDir;
 
     use super::*;
+
+    #[test]
+    fn a_start_save_that_fails_is_kept_and_saving_stays_on() {
+        let dir = TempDir::new("app-settings-start-write");
+        fs::write(dir.join("not-a-folder"), "").unwrap();
+        let path = dir.join("not-a-folder").join("config.toml");
+        let settings = Settings::fresh(config_migrations::STEPS);
+        let plan = |dirty| Plan {
+            loaded: true,
+            problems: false,
+            migrated_from: None,
+            dirty,
+            fresh: false,
+        };
+        let committed = commit(&path, &settings, &plan(true));
+        assert!(committed.save && committed.failed, "{committed:?}");
+        assert!(
+            !commit(&path, &settings, &plan(false)).failed,
+            "nothing to write: nothing failed"
+        );
+        let good = dir.join("config.toml");
+        assert!(!commit(&good, &settings, &plan(true)).failed);
+        assert!(good.exists());
+    }
 
     #[test]
     fn a_good_or_missing_file_loads_and_makes_no_copy() {
