@@ -6,21 +6,22 @@
 //!    one for meters) plus that tap as input;
 //! 3. an IO block on the aggregate device. A volume tap plays the tap's stereo frames × gain
 //!    on the output's left and right channels (whatever the layout), with the app's balance,
-//!    gliding each buffer from the previous buffer's gains (from silence when it starts); a
-//!    meter tap only measures the peak and writes silence.
+//!    gliding each buffer from the previous buffer's gains (from silence when it starts, to
+//!    silence when it closes); a meter tap only measures the peak and writes silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain and the balance
 //! and writes the levels, and while the UI asks for them the latest mono samples, through
 //! atomics only (`TapMeter`), and never allocates or locks.
-//! Teardown runs in `Drop` on the caller's thread, in order: stop the device, destroy the IO
-//! proc, the aggregate device, then the tap. If Toolcrab crashes, the audio server drops the private tap and
+//! Teardown runs in `Drop` on the caller's thread, in order: let a volume tap fade out (one
+//! buffer, waited for up to `FADE_WAIT`), stop the device, destroy the IO proc, the aggregate
+//! device, then the tap. If Toolcrab crashes, the audio server drops the private tap and
 //! device with the process, and the app is heard normally again.
 
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::AnyThread;
@@ -54,13 +55,21 @@ struct MacVolumeTap {
     glide: Option<Arc<Glide>>,
 }
 
+/// How long a closing volume tap waits for its IO block to play the fade-out buffer.
+const FADE_WAIT: Duration = Duration::from_millis(50);
+
 /// What a volume tap's IO block keeps between buffers: the gains its last buffer ended at
-/// (silence before the first, so the tap fades in). Atomics only: the IO block runs on the
-/// audio server's realtime thread.
+/// (silence before the first, so the tap fades in) and whether it closes (it then fades out).
+/// Atomics only: the IO block runs on the audio server's realtime thread.
 struct Glide {
     left: AtomicU32,
     right: AtomicU32,
+    state: AtomicU8,
 }
+
+const OPEN: u8 = 0;
+const CLOSING: u8 = 1;
+const FADED: u8 = 2;
 
 impl Glide {
     fn new() -> Self {
@@ -74,6 +83,7 @@ impl Glide {
         Self {
             left: AtomicU32::new(gains.left.to_bits()),
             right: AtomicU32::new(gains.right.to_bits()),
+            state: AtomicU8::new(OPEN),
         }
     }
 
@@ -87,6 +97,15 @@ impl Glide {
     fn set_last(&self, gains: ChannelGains) {
         self.left.store(gains.left.to_bits(), Ordering::Relaxed);
         self.right.store(gains.right.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Asks the IO block to fade out; waits until it played that buffer, at most `wait`.
+    fn fade_out(&self, wait: Duration) {
+        self.state.store(CLOSING, Ordering::Release);
+        let deadline = Instant::now() + wait;
+        while self.state.load(Ordering::Acquire) != FADED && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -102,6 +121,9 @@ impl Drop for MacVolumeTap {
         // for parts that were never created are skipped.
         unsafe {
             if self.started {
+                if let Some(glide) = &self.glide {
+                    glide.fade_out(FADE_WAIT);
+                }
                 AudioDeviceStop(self.aggregate, self.io_proc);
             }
             if self.io_proc.is_some() {
@@ -319,10 +341,10 @@ fn tap_buffers(available: usize, tap_count: usize) -> Range<usize> {
 }
 
 /// Plays the tap's stream (its first buffer, interleaved) on every output buffer, frame
-/// by frame (`Mixdown`), gliding from the gains `glide` kept to the meter's. The output's
-/// channels are counted across its buffers (interleaved or one per channel), so left and
-/// right reach the device's channels 0 and 1. Samples are 32-bit floats, the format the audio
-/// server uses for IO procs.
+/// by frame (`Mixdown`), gliding from the gains `glide` kept to the meter's (to silence once
+/// the tap closes). The output's channels are counted across its buffers (interleaved or
+/// one per channel), so left and right reach the device's channels 0 and 1. Samples are
+/// 32-bit floats, the format the audio server uses for IO procs.
 ///
 /// # Safety
 /// Both lists must be valid `AudioBufferList`s whose buffers hold `mDataByteSize` bytes.
@@ -336,6 +358,7 @@ unsafe fn copy_with_gain(
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
     let inputs = &inputs[tap_buffers(inputs.len(), tap_count)];
+    let closing = glide.state.load(Ordering::Acquire) != OPEN;
     let channels_of = |buffer: &AudioBuffer| (buffer.mNumberChannels as usize).max(1);
     let device_channels = outputs.iter().map(channels_of).sum();
     let out_frames = outputs
@@ -343,7 +366,8 @@ unsafe fn copy_with_gain(
         .map(|buffer| buffer.mDataByteSize as usize / size_of::<f32>() / channels_of(buffer))
         .max()
         .unwrap_or(0);
-    let gains = ChannelGains::new(meter.gain(), meter.balance(), device_channels);
+    let gain = if closing { 0.0 } else { meter.gain() };
+    let gains = ChannelGains::new(gain, meter.balance(), device_channels);
     let now = Instant::now();
     let (source, in_channels): (&[f32], usize) = match inputs.first() {
         // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
@@ -368,6 +392,9 @@ unsafe fn copy_with_gain(
     }
     meter.record(mix.peak_in, peak_out, now);
     glide.set_last(gains);
+    if closing {
+        glide.state.store(FADED, Ordering::Release);
+    }
 }
 
 /// Measures the input peak and writes silence to the output (a meter tap plays nothing; the
@@ -560,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn a_volume_tap_fades_in_and_glides_to_a_new_gain() {
+    fn a_volume_tap_fades_in_glides_to_a_new_gain_and_fades_out() {
         let mut app = [APP; 8];
         let mut input = List::new([&mut app], [2]);
         let meter = TapMeter::new(1.0);
@@ -582,6 +609,39 @@ mod tests {
             "{lowered:?}"
         );
         assert_eq!(lowered[3], APP / 2.0, "the new gain at the end");
+        assert_eq!(glide.state.load(Ordering::Relaxed), OPEN);
+        glide.state.store(CLOSING, Ordering::Relaxed);
+        let closing = cycle();
+        assert_eq!(closing[3], 0.0, "a fade out");
+        assert!(closing[0] > 0.0);
+        assert_eq!(glide.state.load(Ordering::Relaxed), FADED);
+        assert_eq!(cycle(), [0.0; 4], "silent after");
+    }
+
+    #[test]
+    fn a_fade_out_nobody_plays_gives_up_after_its_wait() {
+        let glide = steady();
+        let start = Instant::now();
+        glide.fade_out(Duration::from_millis(5));
+        assert!(start.elapsed() >= Duration::from_millis(5));
+        assert_eq!(glide.state.load(Ordering::Relaxed), CLOSING);
+    }
+
+    #[test]
+    fn a_fade_out_returns_once_the_block_played_it() {
+        let glide = Arc::new(steady());
+        let block = glide.clone();
+        let player = std::thread::spawn(move || {
+            while block.state.load(Ordering::Acquire) != CLOSING {
+                std::thread::yield_now();
+            }
+            block.state.store(FADED, Ordering::Release);
+        });
+        let start = Instant::now();
+        glide.fade_out(Duration::from_secs(5));
+        player.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(glide.state.load(Ordering::Relaxed), FADED);
     }
 
     #[test]
