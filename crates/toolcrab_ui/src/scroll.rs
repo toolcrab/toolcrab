@@ -2,12 +2,13 @@
 //!
 //! Every inner vertical scroll area of the app goes through [`ChainScroll::overflow_y_chained`],
 //! so the wheel over it moves it while it can move, and the area around it after that.
+//! [`hand_off_wheel`] does the same for any other area that implements [`WheelArea`].
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
-    Pixels, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, div, px,
+    HitboxBehavior, HitboxId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    ParentElement, Pixels, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, div, px,
 };
 use gpui_component::scroll::ScrollableElement;
 use std::mem;
@@ -28,6 +29,58 @@ pub fn takes_wheel(offset: f32, max_offset: f32, delta: f32) -> bool {
     } else {
         max_offset - scrolled > EDGE
     }
+}
+
+/// A vertical scroll area as the wheel hand-off sees it. Offsets count as gpui counts them: 0 at
+/// the top, down to `-max_scroll_y()` at the bottom.
+pub trait WheelArea: 'static {
+    /// How far the area is scrolled now.
+    fn scroll_y(&self) -> Pixels;
+    /// How far the area can scroll; 0 when its content fits.
+    fn max_scroll_y(&self) -> Pixels;
+    /// Scrolls the area to `y`, already within `-max_scroll_y()..=0`.
+    fn set_scroll_y(&self, y: Pixels);
+}
+
+impl WheelArea for ScrollHandle {
+    fn scroll_y(&self) -> Pixels {
+        self.offset().y
+    }
+
+    fn max_scroll_y(&self) -> Pixels {
+        self.max_offset().y
+    }
+
+    fn set_scroll_y(&self, y: Pixels) {
+        let mut offset = self.offset();
+        offset.y = y;
+        self.set_offset(offset);
+    }
+}
+
+/// Lets `area` take a vertical wheel over `hitbox` while it can move that way, and passes the
+/// wheel on to the areas around it at its ends. Call it in `paint`, after painting the children:
+/// it listens in the capture phase, so areas inside act first, and an outer gpui-component area
+/// (which scrolls in the capture phase) acts only on what is passed on.
+pub fn hand_off_wheel(area: impl WheelArea, hitbox: HitboxId, window: &mut Window) {
+    let view = window.current_view();
+    window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+        if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+            return;
+        }
+        let delta = event.delta.pixel_delta(window.line_height());
+        if delta.x.abs() > delta.y.abs() {
+            return;
+        }
+        let offset = area.scroll_y();
+        let max = area.max_scroll_y();
+        if !takes_wheel(offset.as_f32(), max.as_f32(), delta.y.as_f32()) {
+            return;
+        }
+        area.set_scroll_y((offset + delta.y).clamp(-max, px(0.)));
+        cx.notify(view);
+        cx.stop_propagation();
+    });
 }
 
 /// Moves the area's size and its place among its siblings out of `style`, for the frame around it.
@@ -195,29 +248,7 @@ impl Element for ChainedScroll {
         cx: &mut App,
     ) {
         layout.child.paint(window, cx);
-        // In the capture phase and after the children: areas inside act first, and an outer
-        // gpui-component area (which scrolls in the capture phase) acts only on what is passed on.
-        let handle = layout.handle.clone();
-        let hitbox = hitbox.id;
-        let view = window.current_view();
-        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
-                return;
-            }
-            let delta = event.delta.pixel_delta(window.line_height());
-            if delta.x.abs() > delta.y.abs() {
-                return;
-            }
-            let mut offset = handle.offset();
-            let max = handle.max_offset().y;
-            if !takes_wheel(offset.y.as_f32(), max.as_f32(), delta.y.as_f32()) {
-                return;
-            }
-            offset.y = (offset.y + delta.y).clamp(-max, px(0.));
-            handle.set_offset(offset);
-            cx.notify(view);
-            cx.stop_propagation();
-        });
+        hand_off_wheel(layout.handle.clone(), hitbox.id, window);
     }
 }
 
