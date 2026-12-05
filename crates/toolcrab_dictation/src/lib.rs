@@ -369,8 +369,9 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Bool,
             json!(defaults.copy),
             "A finished dictation goes to the clipboard. Once it is pasted, the clipboard gets \
-             back what it held before, or is emptied when that could not be kept, so the text \
-             never stays; a text only copied stays there.",
+             back what it held before, or is emptied when it held nothing or a secret; when what \
+             it held could not be read, the pasted text stays instead of emptying it. A text \
+             only copied stays there.",
         ),
         spec(
             "auto_paste",
@@ -379,7 +380,7 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.auto_paste),
             "Also paste the copied text when the app that was in front at the start still is \
              (needs Accessibility). A second after the paste, the clipboard gets back what it \
-             held before the dictation, or is emptied.",
+             held before the dictation, as `copy` says.",
         ),
         spec(
             "panel_place",

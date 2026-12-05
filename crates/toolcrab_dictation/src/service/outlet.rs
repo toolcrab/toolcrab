@@ -29,8 +29,8 @@ pub trait Outlet: Send {
     /// what the pasteboard held before, to `put_back` once pasted.
     fn copy_keeping(&self, text: &str) -> Result<Kept>;
     /// Unless the pasteboard changed since the copy of `kept`: writes what it held before back,
-    /// marked concealed, or clears it when nothing could be kept (empty, concealed, transient,
-    /// unreadable).
+    /// marked concealed, or clears it when it held nothing to keep (empty, concealed,
+    /// transient); leaves the copy when what it held could not be read (`Earlier::Unreadable`).
     fn put_back(&self, kept: Kept) -> Result<()>;
     /// No paste follows the copy of `kept`: writes its text again as a plain copy, unless the
     /// pasteboard changed since.
@@ -59,11 +59,22 @@ pub trait Outlet: Send {
     }
 }
 
+/// What the pasteboard held before a copy for a paste.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Earlier {
+    /// Read whole: it goes back.
+    Content(PasteboardContent, RichText),
+    /// Nothing, or a marked copy (concealed, transient) that is not read: the put-back clears.
+    Nothing,
+    /// Content that could not be read (forms Toolcrab does not read, a failed or timed-out
+    /// read): the put-back leaves the copy, as clearing would lose it for sure.
+    Unreadable,
+}
+
 /// A copy for a paste: its text and what the pasteboard held before.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Kept {
-    /// What the pasteboard held before; `None` when nothing could be kept.
-    earlier: Option<(PasteboardContent, RichText)>,
+    earlier: Earlier,
     /// The text copied.
     text: String,
     /// `Pasteboard::change_count` right before that copy.
@@ -93,15 +104,22 @@ pub const KEEP_READ_LIMIT: Duration = Duration::from_millis(500);
 
 /// What the pasteboard holds before a copy for a paste, to put back after it. A put-back of
 /// Toolcrab's (this one's or copy on select's) reads as concealed: `put_back_content` tells it
-/// from another app's secret.
-fn earlier(pasteboard: &dyn Pasteboard, count: i64) -> Option<(PasteboardContent, RichText)> {
+/// from another app's secret. An empty read is `Nothing` only where the pasteboard says it
+/// holds no type at all (`Pasteboard::is_empty`).
+fn earlier(pasteboard: &dyn Pasteboard, count: i64) -> Earlier {
     match pasteboard.read_within(KEEP_READ_LIMIT) {
-        Ok(PasteboardRead::Content { content, rich, .. }) => Some((content, rich)),
-        Ok(PasteboardRead::Concealed) => pasteboard.put_back_content(count),
-        Ok(_) => None,
+        Ok(PasteboardRead::Content { content, rich, .. }) => Earlier::Content(content, rich),
+        Ok(PasteboardRead::Concealed) => pasteboard
+            .put_back_content(count)
+            .map_or(Earlier::Nothing, |(content, rich)| {
+                Earlier::Content(content, rich)
+            }),
+        Ok(PasteboardRead::Transient) => Earlier::Nothing,
+        Ok(PasteboardRead::Empty) if pasteboard.is_empty() => Earlier::Nothing,
+        Ok(PasteboardRead::Empty) => Earlier::Unreadable,
         Err(error) => {
             log::warn!("the clipboard is not kept for after the paste: {error:#}");
-            None
+            Earlier::Unreadable
         }
     }
 }
@@ -119,7 +137,14 @@ fn copy_keeping(pasteboard: &dyn Pasteboard, text: &str) -> Result<Kept> {
 }
 
 fn put_back(pasteboard: &dyn Pasteboard, kept: &Kept) -> Result<()> {
-    let earlier = kept.earlier.as_ref().map(|(content, rich)| (content, rich));
+    let earlier = match &kept.earlier {
+        Earlier::Content(content, rich) => Some((content, rich)),
+        Earlier::Nothing => None,
+        Earlier::Unreadable => {
+            log::info!("the clipboard is left as is after the paste: what it held was unreadable");
+            return Ok(());
+        }
+    };
     pasteboard.restore(earlier, kept.count)?;
     Ok(())
 }
@@ -218,7 +243,7 @@ mod fake {
         AppId, KeysDone, Pasteboard, PasteboardContent, PasteboardRead, RichText,
     };
 
-    use super::{Kept, Outlet, copy_keeping, put_back, unconceal, write_text};
+    use super::{Earlier, Kept, Outlet, copy_keeping, put_back, unconceal, write_text};
 
     /// What the service asked of a `FakeOutlet`.
     #[derive(Debug, Clone, PartialEq)]
@@ -227,6 +252,8 @@ mod fake {
         CopyKeeping(String),
         /// What goes back; `None`: the pasteboard is cleared.
         PutBack(Option<PasteboardContent>),
+        /// The put-back left the copy: what the pasteboard held was unreadable.
+        LeftAsIs,
         Paste,
         Activate(AppId),
         Enter,
@@ -269,6 +296,13 @@ mod fake {
                 Some(Err(error)) => bail!(error),
                 None => Ok(PasteboardRead::Empty),
             }
+        }
+
+        /// Another app emptied the pasteboard: it holds no type at all (`is_empty`).
+        pub(crate) fn clear_elsewhere(&self) {
+            *self.count.lock().unwrap() += 1;
+            *self.now.lock().unwrap() = None;
+            *self.held.lock().unwrap() = None;
         }
 
         /// `copy_elsewhere` whose count is still to come (`change_pending`).
@@ -331,6 +365,11 @@ mod fake {
             let write = (content.clone(), rich.clone(), concealed);
             self.writes.lock().unwrap().push(write);
             Ok(())
+        }
+
+        /// Nothing was ever written, or it was cleared; a set `Empty` read is unreadable content.
+        fn is_empty(&self) -> bool {
+            self.now.lock().unwrap().is_none()
         }
 
         fn clear(&self) -> Result<()> {
@@ -450,8 +489,11 @@ mod fake {
         }
 
         fn put_back(&self, kept: Kept) -> Result<()> {
-            let back = kept.earlier.as_ref().map(|(content, _)| content.clone());
-            self.call(Call::PutBack(back))?;
+            self.call(match &kept.earlier {
+                Earlier::Content(content, _) => Call::PutBack(Some(content.clone())),
+                Earlier::Nothing => Call::PutBack(None),
+                Earlier::Unreadable => Call::LeftAsIs,
+            })?;
             put_back(self.board.as_ref(), &kept)
         }
 
@@ -583,7 +625,9 @@ mod tests {
         count: i64,
     ) -> Kept {
         Kept {
-            earlier,
+            earlier: earlier.map_or(Earlier::Nothing, |(content, rich)| {
+                Earlier::Content(content, rich)
+            }),
             text: text.into(),
             found,
             count,
@@ -628,16 +672,15 @@ mod tests {
     }
 
     #[test]
-    fn after_an_empty_concealed_transient_or_unreadable_pasteboard_the_put_back_clears_it() {
+    fn after_an_empty_concealed_or_transient_pasteboard_the_put_back_clears_it() {
         let reads = [
-            Ok(PasteboardRead::Empty),
-            Ok(PasteboardRead::Concealed),
-            Ok(PasteboardRead::Transient),
-            Err("unreadable".to_string()),
+            None,
+            Some(Ok(PasteboardRead::Concealed)),
+            Some(Ok(PasteboardRead::Transient)),
         ];
         for read in reads {
             let board = Board::default();
-            *board.now.lock().unwrap() = Some(read.clone());
+            *board.now.lock().unwrap() = read.clone();
             let got = copy_keeping(&board, "Dictated.").unwrap();
             assert_eq!(got, kept(None, "Dictated.", 0, 1), "{read:?}");
             assert_eq!(board.writes(), [concealed("Dictated.")], "{read:?}");
@@ -646,6 +689,56 @@ mod tests {
             assert_eq!(board.held(), None, "{read:?}: the text is gone");
             assert_eq!(board.change_count(), 2, "{read:?}");
         }
+    }
+
+    #[test]
+    fn after_content_that_could_not_be_read_the_put_back_leaves_the_copy() {
+        let reads = [Ok(PasteboardRead::Empty), Err("unreadable".to_string())];
+        for read in reads {
+            let board = Board::default();
+            *board.now.lock().unwrap() = Some(read.clone());
+            let got = copy_keeping(&board, "Dictated.").unwrap();
+            assert_eq!(got.earlier, Earlier::Unreadable, "{read:?}");
+            put_back(&board, &got).unwrap();
+            assert_eq!(
+                board.writes(),
+                [concealed("Dictated.")],
+                "{read:?}: no write"
+            );
+            assert_eq!(
+                board.held(),
+                Some((text("Dictated."), true)),
+                "{read:?}: never emptied"
+            );
+            assert_eq!(board.change_count(), 1, "{read:?}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_earlier_content_is_carried_over_only_while_the_pasteboard_is_unchanged() {
+        let board = Board::holding(PasteboardRead::Empty);
+        let first = copy_keeping(&board, "One.").unwrap();
+        let second = copy_keeping(&board, "Two.").unwrap();
+        let carried = first.clone().carried_over(second);
+        assert_eq!(
+            carried.earlier,
+            Earlier::Unreadable,
+            "still what the user had"
+        );
+        assert_eq!(carried.text, "Two.");
+        board.copy_elsewhere(held(text("Mine"), RichText::default()));
+        let third = copy_keeping(&board, "Three.").unwrap();
+        let carried = first.carried_over(third);
+        assert_eq!(
+            carried.earlier,
+            Earlier::Content(text("Mine"), RichText::default()),
+            "the user copied in between"
+        );
+        put_back(&board, &carried).unwrap();
+        assert_eq!(
+            board.writes().last(),
+            Some(&(text("Mine"), RichText::default(), true))
+        );
     }
 
     #[test]
@@ -723,8 +816,8 @@ mod tests {
         board.copy_elsewhere(held(text("Copied since."), RichText::default()));
         let third = copy_keeping(&board, "Three.").unwrap();
         assert_eq!(
-            third.earlier.as_ref().map(|(content, _)| content),
-            Some(&text("Copied since.")),
+            third.earlier,
+            Earlier::Content(text("Copied since."), RichText::default()),
             "read, not remembered"
         );
         put_back(&board, &third).unwrap();
@@ -732,7 +825,8 @@ mod tests {
         board.copy_elsewhere(PasteboardRead::Concealed);
         let secret = copy_keeping(&board, "Four.").unwrap();
         assert_eq!(
-            secret.earlier, None,
+            secret.earlier,
+            Earlier::Nothing,
             "another app's secret is not taken for ours"
         );
     }
@@ -778,7 +872,11 @@ mod tests {
         board.put_back(&text("Mine"), &rich()).unwrap();
         board.copy_elsewhere(PasteboardRead::Concealed);
         let secret = copy_keeping(&board, "Again.").unwrap();
-        assert_eq!(secret.earlier, None, "a secret copied right after it");
+        assert_eq!(
+            secret.earlier,
+            Earlier::Nothing,
+            "a secret copied right after it"
+        );
     }
 
     #[test]
@@ -809,7 +907,10 @@ mod tests {
             let second = copy_keeping(&board, "Two.").unwrap();
             let got = first.carried_over(second);
             let want = if copied { text("Newer") } else { text("Mine") };
-            assert_eq!(got.earlier.as_ref().unwrap().0, want, "copied: {copied}");
+            assert!(
+                matches!(&got.earlier, Earlier::Content(content, _) if *content == want),
+                "copied: {copied}"
+            );
             put_back(&board, &got).unwrap();
             assert_eq!(board.writes().last().unwrap().0, want, "copied: {copied}");
         }
@@ -824,9 +925,6 @@ mod tests {
         assert!(copy_keeping(&board, "Two.").is_err());
         *board.failing.lock().unwrap() = false;
         let again = copy_keeping(&board, "Three.").unwrap();
-        assert_eq!(
-            again.earlier.map(|(content, _)| content),
-            Some(text("Mine"))
-        );
+        assert_eq!(again.earlier, Earlier::Content(text("Mine"), rich()));
     }
 }

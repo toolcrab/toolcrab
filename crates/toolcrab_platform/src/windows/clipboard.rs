@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use ::windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use ::windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
     GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
     SetClipboardData,
 };
@@ -57,6 +57,11 @@ impl Pasteboard for WindowsClipboard {
         let types =
             formats::offered_types(offered.iter().map(|(name, value)| (name.as_str(), *value)));
         read_offer(&types, &formats::KINDS, &raw)
+    }
+
+    fn is_empty(&self) -> bool {
+        // SAFETY: takes no arguments; needs no open clipboard.
+        unsafe { CountClipboardFormats() == 0 }
     }
 
     fn frontmost_app(&self) -> Option<AppId> {
