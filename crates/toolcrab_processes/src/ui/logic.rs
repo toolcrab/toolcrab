@@ -2,6 +2,9 @@
 //! CLI tables (English), and rows that hold their place while the pointer is over the list.
 //! Pure.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use toolcrab_ui::i18n::bytes as format_bytes;
 use toolcrab_ui::t;
 
@@ -221,7 +224,7 @@ pub fn port_table(ports: &[Port]) -> String {
 /// The rows to draw. While `held` (the pointer is over the list or a confirm is open) the
 /// shown rows keep their places: each takes its fresh values, a row that is gone stays (marked
 /// `true`), and new rows wait. Otherwise the fresh rows, as they come.
-pub fn hold<T: Clone, K: PartialEq>(
+pub fn hold<T: Clone, K: Eq + Hash>(
     shown: &[(T, bool)],
     fresh: Vec<T>,
     key: impl Fn(&T) -> K,
@@ -230,14 +233,15 @@ pub fn hold<T: Clone, K: PartialEq>(
     if !held || shown.is_empty() {
         return fresh.into_iter().map(|row| (row, false)).collect();
     }
+    let mut by_key = HashMap::with_capacity(fresh.len());
+    for row in &fresh {
+        by_key.entry(key(row)).or_insert(row);
+    }
     shown
         .iter()
-        .map(|(old, _)| {
-            let wanted = key(old);
-            match fresh.iter().find(|row| key(row) == wanted) {
-                Some(row) => (row.clone(), false),
-                None => (old.clone(), true),
-            }
+        .map(|(old, _)| match by_key.get(&key(old)) {
+            Some(row) => ((*row).clone(), false),
+            None => (old.clone(), true),
         })
         .collect()
 }
@@ -425,6 +429,13 @@ mod tests {
         assert_eq!(free, [((3, 31), false), ((4, 40), false), ((1, 11), false)]);
         let first = hold(&[], fresh, |row: &(i32, i32)| row.0, true);
         assert_eq!(first.len(), 3, "nothing shown yet: nothing to hold");
+    }
+
+    #[test]
+    fn a_held_row_takes_the_first_fresh_row_with_its_key() {
+        let shown = vec![((1, 10), false)];
+        let held = hold(&shown, vec![(1, 11), (1, 12)], |row| row.0, true);
+        assert_eq!(held, [((1, 11), false)]);
     }
 
     #[test]

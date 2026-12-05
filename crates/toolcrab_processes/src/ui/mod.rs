@@ -20,7 +20,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
-use toolcrab_ui::paging::{self, Paging};
+use toolcrab_ui::rows::Rows;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Section, icon_button, t, tokens};
 
@@ -147,8 +147,11 @@ pub struct ProcessesSection {
     /// The rows drawn last; `true` marks a row whose process is gone (kept while held).
     shown_ports: Vec<(Port, bool)>,
     shown_rows: Vec<(Row, bool)>,
-    /// How many of `shown_ports` are drawn; back to one page when the filter changes.
-    ports_paging: Paging,
+    ports_rows: Rows<PortKey>,
+    /// `shown_ports` is out of date: a new snapshot, filter or hold since it was made.
+    ports_stale: bool,
+    /// Whether `shown_ports` was made while held.
+    ports_held: bool,
     /// Open stops, by process run.
     flows: Vec<StopFlow>,
     /// The pointer is over the list.
@@ -171,11 +174,15 @@ impl ProcessesSection {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholders.1.clone()));
         // A new filter shows its rows at once, held or not.
         let subscriptions = vec![
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                this.ports_stale = true;
+                cx.notify();
+            }),
             cx.subscribe(&ports_input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.shown_ports.clear();
-                    this.ports_paging.reset();
+                    this.ports_stale = true;
+                    this.ports_rows.to_top();
                     cx.notify();
                 }
             }),
@@ -194,7 +201,9 @@ impl ProcessesSection {
             placeholders,
             shown_ports: Vec::new(),
             shown_rows: Vec::new(),
-            ports_paging: Paging::default(),
+            ports_rows: Rows::new(px(ROW_HEIGHT + tokens::ROW_GAP)),
+            ports_stale: true,
+            ports_held: false,
             flows: Vec::new(),
             hovered: false,
             _tick: None,
@@ -450,6 +459,60 @@ impl ProcessesSection {
             })
             .into_any_element()
     }
+
+    /// Port row `ix` of `shown_ports`, with the gap under it but the last.
+    fn render_port(&self, ix: usize, cx: &Context<Self>) -> AnyElement {
+        let Some((port, gone)) = self.shown_ports.get(ix) else {
+            return div().into_any_element();
+        };
+        let row = self.render_row(
+            format!("{}-{}", port.port, port.pid),
+            (port.pid, port.started_us, port.name.clone()),
+            port_title(port),
+            port_tooltip(port),
+            None,
+            None,
+            *gone,
+            cx,
+        );
+        div()
+            .when(ix + 1 < self.shown_ports.len(), |this| {
+                this.pb(px(tokens::ROW_GAP))
+            })
+            .child(row)
+            .into_any_element()
+    }
+
+    /// Makes `shown_ports` again from the last snapshot, the filter and the hold.
+    fn refresh_ports(&mut self, held: bool, cx: &App) {
+        self.ports_stale = false;
+        self.ports_held = held;
+        let snapshot = self
+            .model
+            .read(cx)
+            .handle
+            .shared()
+            .snapshot()
+            .unwrap_or_default();
+        let filter = Filter::parse(&self.ports_input.read(cx).value());
+        let fresh = filter_ports(&snapshot.ports, &filter)
+            .into_iter()
+            .cloned()
+            .collect();
+        self.shown_ports = hold(&self.shown_ports, fresh, port_key, held);
+        self.ports_rows.sync(
+            self.shown_ports
+                .iter()
+                .map(|(port, _)| port_key(port))
+                .collect(),
+        );
+    }
+}
+
+type PortKey = (u16, i32, i64);
+
+fn port_key(port: &Port) -> PortKey {
+    (port.port, port.pid, port.started_us)
 }
 
 impl Render for ProcessesSection {
@@ -519,7 +582,7 @@ impl Render for ProcessesSection {
         let input = Input::new(&self.input(cx)).small();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let Some(snapshot) = handle.shared().snapshot() else {
+        if !handle.shared().has_snapshot() {
             return v_flex()
                 .size_full()
                 .gap(px(tokens::GAP))
@@ -532,50 +595,50 @@ impl Render for ProcessesSection {
                         .child(t!("processes.section.waiting")),
                 )
                 .into_any_element();
-        };
+        }
         let held = self.hovered || !self.flows.is_empty();
-        let rows: Vec<AnyElement> = match view {
+        let on_hover = cx.listener(|this, hovered: &bool, _, cx| {
+            if this.hovered != *hovered {
+                this.hovered = *hovered;
+                cx.notify();
+            }
+        });
+        let empty = || {
+            div()
+                .h(px(ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(tokens::TEXT_SMALL))
+                .text_color(muted)
+                .child(empty_text(view))
+        };
+        let list = match view {
             View::Ports => {
-                let filter = Filter::parse(&self.ports_input.read(cx).value());
-                let fresh: Vec<Port> = filter_ports(&snapshot.ports, &filter)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                self.shown_ports = hold(
-                    &self.shown_ports,
-                    fresh,
-                    |port| (port.port, port.pid, port.started_us),
-                    held,
-                );
-                let drawn = self.ports_paging.visible(self.shown_ports.len());
-                let more = self.ports_paging.has_more(self.shown_ports.len()).then(|| {
-                    paging::show_more(
-                        "processes-ports-more",
-                        cx.listener(|this, _, _, cx| {
-                            this.ports_paging.more();
-                            cx.notify();
-                        }),
-                    )
+                if self.ports_stale || self.ports_held != held {
+                    self.refresh_ports(held, cx);
+                }
+                let body = if self.shown_ports.is_empty() {
+                    empty().into_any_element()
+                } else {
+                    self.ports_rows
+                        .list(cx.processor(|this, ix, _, cx| this.render_port(ix, cx)))
+                        .flex_1()
+                        .min_h_0()
+                        .into_any_element()
+                };
+                div()
+                    .id("processes-list")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .on_hover(on_hover)
+                    .child(body)
                     .into_any_element()
-                });
-                self.shown_ports[..drawn]
-                    .iter()
-                    .map(|(port, gone)| {
-                        self.render_row(
-                            format!("{}-{}", port.port, port.pid),
-                            (port.pid, port.started_us, port.name.clone()),
-                            port_title(port),
-                            port_tooltip(port),
-                            None,
-                            None,
-                            *gone,
-                            cx,
-                        )
-                    })
-                    .chain(more)
-                    .collect()
             }
             View::Processes => {
+                let snapshot = handle.shared().snapshot().unwrap_or_default();
                 let filter = Filter::parse(&self.processes_input.read(cx).value());
                 let fresh = top(
                     rows(&snapshot.processes, true),
@@ -590,7 +653,7 @@ impl Render for ProcessesSection {
                     held,
                 );
                 let shown = self.shown_rows.clone();
-                shown
+                let rows: Vec<AnyElement> = shown
                     .iter()
                     .map(|(row, gone)| {
                         let icon = self.model.update(cx, |model, cx| model.icon(row, cx));
@@ -613,35 +676,22 @@ impl Render for ProcessesSection {
                             cx,
                         )
                     })
-                    .collect()
+                    .collect();
+                let empty = rows.is_empty().then(empty);
+                div()
+                    .id("processes-list")
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::ROW_GAP))
+                    .on_hover(on_hover)
+                    .overflow_y_chained()
+                    .children(rows)
+                    .children(empty)
+                    .into_any_element()
             }
         };
-        let empty = rows.is_empty().then(|| {
-            div()
-                .h(px(ROW_HEIGHT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(tokens::TEXT_SMALL))
-                .text_color(muted)
-                .child(empty_text(view))
-        });
-        let list = div()
-            .id("processes-list")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(tokens::ROW_GAP))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if this.hovered != *hovered {
-                    this.hovered = *hovered;
-                    cx.notify();
-                }
-            }))
-            .overflow_y_chained()
-            .children(rows)
-            .children(empty);
         v_flex()
             .size_full()
             .gap(px(tokens::GAP))

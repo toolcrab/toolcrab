@@ -163,6 +163,11 @@ impl Shared {
         self.lease.is_active()
     }
 
+    /// Whether a snapshot was taken, without copying it.
+    pub fn has_snapshot(&self) -> bool {
+        lock(&self.state).snapshot.is_some()
+    }
+
     pub fn snapshot(&self) -> Option<Snapshot> {
         lock(&self.state).snapshot.clone()
     }
