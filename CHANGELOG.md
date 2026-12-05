@@ -7,6 +7,75 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
+### Added
+
+- Installers: every package now carries the licence texts of the third-party code inside it
+  (THIRD-PARTY-LICENSES.txt), including whisper.cpp and llama.cpp.
+
+### Changed
+
+- Long lists now scroll smoothly however long they are: dictations, clipboard history, Homebrew
+  packages and the operation log, ports, word replacements and the clipboard card strip on the
+  island. Only the rows in view are drawn.
+- Homebrew: the operation log now follows its end. New lines keep it at the bottom; scrolled
+  up, it stays put and follows again once you scroll back to the end. A new operation starts at
+  the end.
+- Dictation: a new install picks the speech model that suits the computer: turbo on Apple
+  silicon with 8 GB of memory or more, and the small model elsewhere, where turbo runs several
+  times slower than real time. An existing setup is not changed.
+- Reports: Report on GitHub, About → Report a problem and an agent's `report.open` now open an
+  empty GitHub form and copy the report's details to the clipboard, with the log's last lines in
+  full. Paste them into the form and read them before you submit, so nothing reaches GitHub
+  unread. `toolcrab report` prints them.
+
+### Fixed
+
+- Dictation: after a paste, a clipboard that held something Toolcrab cannot read (such as an
+  app's own format) is no longer emptied; the pasted text stays on it instead.
+- Dictation: a dictation tagged Prompt is now kept for its days counting from its last paste
+  into another app, also a paste from the list, instead of from when it was recorded.
+- Dictation: without the review panel, a dictation continued from the list is now sent, or not,
+  as its own stop says, not as the first stop did.
+- Dictation (Linux, KDE and sway on Wayland): where the dictation panel cannot show, the Review
+  ending, its hotkey and the live draft are hidden, and a saved Review pastes instead. Automatic
+  text actions and Continue recording paste their result instead of leaving it in a review
+  nobody can see; a dictation started in Toolcrab is copied.
+- Dictation (Linux): a paste reported as failed no longer reaches the app later, after a
+  suspend or a clock change while it waited.
+- Agents: copying, pasting or retrying a dictation now needs "May read clipboard history", as
+  reading its text does. An agent's stop or retry never presses Enter: a paste and send becomes
+  a plain paste.
+- Clipboard: one saved entry that cannot be read no longer resets the whole history. The rest,
+  pins included, loads as before; the entries that could not be read are kept aside in a file of
+  their own, which a notice names, and only clearing the history with its pins
+  (`toolcrab clipboard clear --all`) deletes them. A whole history moved aside is never deleted
+  by a clear.
+- Clipboard: when a copy is held back as a likely password, an earlier unmarked copy of the same
+  text is deleted from the history too. A pinned copy stays.
+- Settings: when config.toml cannot be read, Toolcrab no longer saves the defaults over it.
+  Changes are not saved until you choose Start fresh (or fix the file and restart), and a file
+  that cannot be copied first is never saved over; Copy and save says when the copy still fails,
+  and in which folder. When the settings cannot be written, `settings.set` says the change
+  lasts this session only, and a notice with Try again stays until a save succeeds.
+- Homebrew: checks now find new versions. A check first renews a package index older than the
+  check interval with `brew update`, at most once per interval.
+- Homebrew: a slow `brew update` no longer stops later checks or hangs quitting Toolcrab, and a
+  stopped one no longer leaves git's lock file behind, which made every later `brew update`
+  fail.
+- Timer: timers that end at the same moment now show one notice naming them ("2 timers done",
+  "Tea, Laundry") instead of only the last one.
+- Media controls (Windows): a player that does not answer no longer swallows play, pause and
+  skip; the key goes out as a media key. A key no longer acts twice (pausing and resuming, or
+  skipping two tracks) when the player answers late.
+- Per-app audio: the output balance no longer shows an older value right after a newer one was
+  set.
+- Linux: a start at login on a desktop with no tray icon (GNOME without the AppIndicator
+  extension) now opens the main window after 10 seconds instead of showing nothing.
+- Agents (Windows): Claude Desktop installed from the Microsoft Store is now found and
+  connected.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
