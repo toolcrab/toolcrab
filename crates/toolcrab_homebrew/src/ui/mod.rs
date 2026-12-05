@@ -22,6 +22,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::tag::Tag;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable, h_flex, v_flex};
+use toolcrab_ui::paging::{self, Paging};
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, Section, icon_button, t, tokens};
 
@@ -117,6 +118,8 @@ pub struct HomebrewSection {
     filter: Filter,
     /// "Show dependencies" is on (the wide list only).
     dependencies: bool,
+    /// How many of the listed packages are drawn; back to one page when the list is narrowed.
+    paging: Paging,
     /// The action waiting for its confirmation.
     confirm: Option<Action>,
     /// Why the last start was refused.
@@ -138,8 +141,9 @@ impl HomebrewSection {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder.clone()));
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    this.paging.reset();
                     cx.notify();
                 }
             }),
@@ -151,6 +155,7 @@ impl HomebrewSection {
             placeholder,
             filter: Filter::default(),
             dependencies: false,
+            paging: Paging::default(),
             confirm: None,
             refusal: None,
             log_open: false,
@@ -664,6 +669,7 @@ impl HomebrewSection {
                 .tab_stop(true)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.filter = filter;
+                    this.paging.reset();
                     cx.notify();
                 }))
         });
@@ -689,6 +695,7 @@ impl HomebrewSection {
                     )))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.dependencies = !this.dependencies;
+                        this.paging.reset();
                         cx.notify();
                     })),
             )
@@ -769,10 +776,19 @@ impl Render for HomebrewSection {
                 .text_color(muted)
                 .child(empty_text)
         });
-        let rows: Vec<AnyElement> = packages
+        let rows: Vec<AnyElement> = packages[..self.paging.visible(packages.len())]
             .iter()
             .map(|package| self.render_row(package, busy, cx))
             .collect();
+        let more = self.paging.has_more(packages.len()).then(|| {
+            paging::show_more(
+                "homebrew-list-more",
+                cx.listener(|this, _, _, cx| {
+                    this.paging.more();
+                    cx.notify();
+                }),
+            )
+        });
         let list = div()
             .id("homebrew-list")
             .flex_1()
@@ -782,6 +798,7 @@ impl Render for HomebrewSection {
             .gap(px(tokens::ROW_GAP))
             .overflow_y_chained()
             .children(rows)
+            .children(more)
             .children(empty);
         root.child(self.render_header(&state, cx))
             .children(error)
