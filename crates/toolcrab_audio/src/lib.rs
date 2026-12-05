@@ -1052,6 +1052,8 @@ pub(crate) mod tests {
         default_input: Option<String>,
         input_volume: Option<f32>,
         balance_fails: bool,
+        /// Each `set_output_balance` first says so here, then waits for a permit.
+        balance_gate: Option<BalanceGate>,
         volume_fails: bool,
         /// What starting the microphone level answers (`None`: access granted), and the tries.
         mic_access: Option<TapError>,
@@ -1060,6 +1062,13 @@ pub(crate) mod tests {
         mic_permission: Option<toolcrab_platform::Permission>,
         /// Runs once, on the controller thread, when the next tap has started.
         on_start: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    /// Holds each `set_output_balance` until the test lets it go on.
+    #[derive(Clone)]
+    struct BalanceGate {
+        entered: std::sync::mpsc::Sender<()>,
+        permits: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
     }
 
     /// Delivers updates synchronously and records taps.
@@ -1398,6 +1407,11 @@ pub(crate) mod tests {
         }
 
         fn set_output_balance(&self, balance: f32) -> Result<()> {
+            let gate = self.0.lock().unwrap().balance_gate.clone();
+            if let Some(gate) = gate {
+                let _ = gate.entered.send(());
+                let _ = gate.permits.lock().unwrap().recv();
+            }
             let mut state = self.0.lock().unwrap();
             state.balance_calls.push(balance);
             if state.balance_fails {
@@ -2145,6 +2159,70 @@ pub(crate) mod tests {
         assert_eq!(error.code, toolcrab_core::ErrorCode::InvalidArgs);
         wait_until("six sets", || balance_calls(&setup).len() == 6);
         assert!(setup.source.taps().is_empty(), "no app is tapped for this");
+    }
+
+    /// Gates the fake's balance sets: each says it started on the first channel and waits for
+    /// one permit from the second.
+    fn gate_balance_sets(
+        setup: &Setup,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (permit, permits) = std::sync::mpsc::channel();
+        setup.source.0.lock().unwrap().balance_gate = Some(BalanceGate {
+            entered: entered_tx,
+            permits: Arc::new(Mutex::new(permits)),
+        });
+        (entered, permit)
+    }
+
+    #[test]
+    fn a_set_applied_late_or_a_read_never_shows_over_a_newer_set() {
+        let setup = with_balance("au-balance-late", Some(0.35));
+        let (entered, permit) = gate_balance_sets(&setup);
+        let wait = Duration::from_secs(10);
+
+        assert_eq!(setup.handle.set_output_balance(-50), Ok(-50));
+        entered.recv_timeout(wait).expect("the first set started");
+        assert_eq!(setup.handle.set_output_balance(60), Ok(60));
+        setup.handle.refresh_balance();
+        permit.send(()).unwrap();
+        // The second set has started, so the first one's answer is handled.
+        entered.recv_timeout(wait).expect("the second set started");
+        assert_eq!(balance_calls(&setup), [0.25]);
+        assert_eq!(
+            setup.handle.output_balance(),
+            Some(60),
+            "the late -50 hides nothing"
+        );
+
+        permit.send(()).unwrap();
+        setup.source.0.lock().unwrap().balance_gate = None;
+        drained(&setup);
+        assert_eq!(balance_calls(&setup), [0.25, 0.8]);
+        assert_eq!(
+            setup.handle.output_balance(),
+            Some(60),
+            "read after the set"
+        );
+
+        // A read that went out before a set does not show the old value over it.
+        let (entered, permit) = gate_balance_sets(&setup);
+        assert_eq!(setup.handle.set_output_balance(-20), Ok(-20));
+        entered.recv_timeout(wait).expect("the set started");
+        setup.handle.refresh_balance();
+        assert_eq!(setup.handle.set_output_balance(30), Ok(30));
+        permit.send(()).unwrap();
+        // The second set has started: the read queued between them is handled.
+        entered.recv_timeout(wait).expect("the second set started");
+        assert_eq!(
+            setup.handle.output_balance(),
+            Some(30),
+            "the read waits for the set"
+        );
+        permit.send(()).unwrap();
+        setup.source.0.lock().unwrap().balance_gate = None;
+        drained(&setup);
+        assert_eq!(setup.handle.output_balance(), Some(30));
     }
 
     #[test]

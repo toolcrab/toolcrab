@@ -235,8 +235,8 @@ enum Message {
     },
     /// Read the output balance again (it is not watched).
     ReadBalance,
-    /// Set the output balance (-100..=100).
-    SetBalance(i32),
+    /// Set the output balance (-100..=100); the `OutputBalance::asked` count of this set.
+    SetBalance(i32, u64),
     /// Set the system output mute, already shown; `reply` gets the outcome.
     SetMute {
         /// The microphone (default input) instead of the output.
@@ -281,6 +281,17 @@ struct BeforeZero {
 /// What this OS offers now, asked each time (a capability can be withdrawn while running).
 pub type CapabilitySource = Arc<dyn Fn() -> Capabilities + Send + Sync>;
 
+/// The output balance (-100..=100) as last read or set, and the sets asked for so far.
+#[derive(Default)]
+struct OutputBalance {
+    /// `None`: the device has none, or not running.
+    shown: Option<i32>,
+    /// How many sets were asked for.
+    asked: u64,
+    /// The highest of them the controller has applied (or tried to).
+    applied: u64,
+}
+
 /// The state readers and commands share; lives as long as the feature.
 #[derive(Default)]
 pub struct Shared {
@@ -324,9 +335,7 @@ pub struct Shared {
     output_muted: Mutex<Option<bool>>,
     /// The microphone mute from the last snapshot (`None`: no mute control or not running).
     input_muted: Mutex<Option<bool>>,
-    /// The output balance (-100..=100) as last read or set (`None`: the device has none, or
-    /// not running).
-    output_balance: Mutex<Option<i32>>,
+    output_balance: Mutex<OutputBalance>,
     /// The last shown level of each metered app and when it was computed.
     levels: Mutex<BTreeMap<String, (f32, Instant)>>,
     /// Made on the first `spectra` call.
@@ -701,7 +710,7 @@ impl Shared {
     /// The output balance of the default device, -100 (left) to 100 (right): `None` when the
     /// device has none (or the service is not running).
     pub fn output_balance(&self) -> Option<i32> {
-        *lock(&self.output_balance)
+        lock(&self.output_balance).shown
     }
 
     /// Reads the output balance again, off the main thread; the value follows with a change
@@ -719,12 +728,17 @@ impl Shared {
         let Some(control) = lock(&self.control).clone() else {
             return Err("per-app audio is not running".into());
         };
-        if self.output_balance().is_none() {
-            return Err("this output device has no balance control".into());
-        }
         let balance = snap_balance(balance);
-        *lock(&self.output_balance) = Some(balance);
-        if control.send(Message::SetBalance(balance)).is_err() {
+        let asked = {
+            let mut state = lock(&self.output_balance);
+            if state.shown.is_none() {
+                return Err("this output device has no balance control".into());
+            }
+            state.shown = Some(balance);
+            state.asked += 1;
+            state.asked
+        };
+        if control.send(Message::SetBalance(balance, asked)).is_err() {
             return Err("per-app audio stopped".into());
         }
         self.notify();
@@ -1478,7 +1492,11 @@ impl Drop for AudioService {
         lock(&self.shared.levels).clear();
         *lock(&self.shared.output_muted) = None;
         *lock(&self.shared.input_muted) = None;
-        *lock(&self.shared.output_balance) = None;
+        {
+            let mut state = lock(&self.shared.output_balance);
+            state.shown = None;
+            state.applied = state.asked;
+        }
         *lock(&self.shared.metering_until) = None;
         *lock(&self.shared.panel_until) = None;
         lock(&self.shared.device_meters).clear();
@@ -1729,14 +1747,19 @@ impl Controller {
                     self.read_balance();
                     self.shared.notify();
                 }
-                Message::SetBalance(balance) => {
-                    match self.source.set_output_balance(balance_to_platform(balance)) {
-                        // Again, in case a read queued before this one showed the old value.
-                        Ok(()) => *lock(&self.shared.output_balance) = Some(balance),
-                        Err(error) => {
-                            log::error!("cannot change the output balance: {error:#}");
-                            self.read_balance();
+                Message::SetBalance(balance, asked) => {
+                    let set = self.source.set_output_balance(balance_to_platform(balance));
+                    {
+                        let mut state = lock(&self.shared.output_balance);
+                        state.applied = state.applied.max(asked);
+                        // Again, in case a read showed the old value; never over a newer set.
+                        if set.is_ok() && state.asked == asked {
+                            state.shown = Some(balance);
                         }
+                    }
+                    if let Err(error) = set {
+                        log::error!("cannot change the output balance: {error:#}");
+                        self.read_balance();
                     }
                     self.shared.notify();
                 }
@@ -1866,7 +1889,11 @@ impl Controller {
             log::error!("cannot read the output balance: {error:#}");
             None
         });
-        *lock(&self.shared.output_balance) = balance.map(balance_from_platform);
+        let mut state = lock(&self.shared.output_balance);
+        // A set still on its way shows its own value; the device has the old one yet.
+        if state.applied == state.asked {
+            state.shown = balance.map(balance_from_platform);
+        }
     }
 
     /// How starting a tap for `app` went.
