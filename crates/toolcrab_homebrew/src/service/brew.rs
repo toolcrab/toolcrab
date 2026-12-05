@@ -197,14 +197,35 @@ fn read_all(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<String> {
     text
 }
 
-/// Kills `child` and, on Unix, its process group: the read's own (`process_group(0)`), so a
-/// grandchild such as `brew update`'s `git fetch` does not live on holding the pipes.
+/// How long a stopped read's process group may take to end on SIGTERM before it gets SIGKILL:
+/// enough for `brew update`'s `git` to remove its lock files, short enough not to hold up quitting.
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_secs(1);
+
+/// Ends `child` and, on Unix, its process group: the read's own (`process_group(0)`), so a
+/// grandchild such as `brew update`'s `git fetch` does not live on holding the pipes. The group
+/// gets SIGTERM, then SIGKILL for whatever is left after `TERM_GRACE`; returns as soon as it is
+/// gone. Never reads the pipes.
 fn kill_group(child: &mut Child) {
     #[cfg(unix)]
     if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: a plain signal to the group this read started; the child is not reaped yet,
-        // so its pid, the group's id, is still its own.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        // SAFETY: plain signals to the group this read started. Its id is not given to another
+        // process while the group has a member, the unreaped child included.
+        let signal = |signal| unsafe { libc::kill(-pid, signal) };
+        signal(libc::SIGTERM);
+        let until = Instant::now() + TERM_GRACE;
+        loop {
+            // The child is reaped first: as a zombie it still counts as a member.
+            let reaped = matches!(child.try_wait(), Ok(Some(_)));
+            if reaped && signal(0) != 0 {
+                break;
+            }
+            if Instant::now() >= until {
+                signal(libc::SIGKILL);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
     let _ = child.kill();
 }
@@ -604,5 +625,59 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_file(&file);
         assert!(gone(grandchild), "the grandchild {grandchild} was killed");
+
+        // A grandchild that cleans up on SIGTERM (as `git` removes its lock files) gets the
+        // chance, and the read does not wait out the grace.
+        let dir = std::env::temp_dir().join(format!("toolcrab-brew-term-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("cleaned");
+        let inner = dir.join("inner.sh");
+        std::fs::write(
+            &inner,
+            "trap 'echo cleaned > \"$1\"; exit 0' TERM\nsleep 30 &\nwait\n",
+        )
+        .unwrap();
+        let script = format!(
+            "sh '{}' '{}' & echo $!; wait",
+            inner.display(),
+            marker.display()
+        );
+        let timeout = Duration::from_millis(300);
+        let started = Instant::now();
+        let output = runner.read(sh, &["-c", &script], timeout, &never).unwrap();
+        let took = started.elapsed();
+        assert!(output.timed_out);
+        assert_eq!(
+            std::fs::read_to_string(&marker).ok().as_deref(),
+            Some("cleaned\n"),
+            "the trap ran before any SIGKILL"
+        );
+        assert!(
+            took < timeout + TERM_GRACE,
+            "no wait once the group ended: {took:?}"
+        );
+        let grandchild: libc::pid_t = output.stdout.trim().parse().unwrap();
+        assert!(gone(grandchild), "the grandchild {grandchild} ended");
+
+        // One that ignores SIGTERM is killed once the grace is over.
+        let started = Instant::now();
+        let output = runner
+            .read(
+                sh,
+                &["-c", "trap '' TERM; sleep 30 & echo $!; wait"],
+                timeout,
+                &never,
+            )
+            .unwrap();
+        let took = started.elapsed();
+        assert!(output.timed_out && output.code.is_none());
+        assert!(
+            took >= timeout + TERM_GRACE && took < timeout + TERM_GRACE + DRAIN,
+            "killed after the grace: {took:?}"
+        );
+        let grandchild: libc::pid_t = output.stdout.trim().parse().unwrap();
+        assert!(gone(grandchild), "the grandchild {grandchild} was killed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
