@@ -165,8 +165,8 @@ model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q
 after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
 prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and
-                               # deleted whole, text included, after "1", "7", "30" days;
-                               # "forever" keeps it
+                               # deleted whole, text included, "1", "7", "30" days after
+                               # its last paste; "forever" keeps it
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
 auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions)
 ```
