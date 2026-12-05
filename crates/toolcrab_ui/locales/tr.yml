@@ -931,13 +931,13 @@ move_app:
   move: "Uygulamalar'a taşı"
   not_now: "Şimdi değil"
   not_moved: "Toolcrab taşınmadı"
-  running: "%{file} içindeki Toolcrab çalışıyor. Ondan çıkın, sonra bu kopyayı yeniden açın."
-  foreign: "%{file} içinde Toolcrab.app adlı başka bir uygulama zaten var; ona dokunulmadı. Finder'da onu yeniden adlandırın veya kaldırın, sonra bu kopyayı yeniden açın."
+  running: "%{folder} içindeki Toolcrab çalışıyor. Ondan çıkın, sonra bu kopyayı yeniden açın."
+  foreign: "%{folder} içinde Toolcrab.app adlı başka bir uygulama zaten var; ona dokunulmadı. Finder'da onu yeniden adlandırın veya kaldırın, sonra bu kopyayı yeniden açın."
   no_folder: "Toolcrab, Uygulamalar'a yazamıyor. Toolcrab.app'i Finder'da oraya sürükleyin ve oradan açın."
   hidden: "macOS bu kopyayı gizli bir yerden çalıştırıyor, bu yüzden Toolcrab onu taşıyamıyor. Toolcrab.app'i Finder'da Uygulamalar'a sürükleyin ve oradan açın."
   unverified: "Kopya Toolcrab'in imzalı uygulaması değil, bu yüzden kaldırıldı. Bu kopya çalışmaya devam ediyor."
-  copy_failed: "Toolcrab %{file} içine kopyalanamadı. Bu kopya çalışmaya devam ediyor."
-  start_failed: "Toolcrab %{file} içine kopyalandı ama orada başlatılamadı. Oradan açın."
+  copy_failed: "Toolcrab %{folder} içine kopyalanamadı. Bu kopya çalışmaya devam ediyor."
+  start_failed: "Toolcrab %{folder} içine kopyalandı ama orada başlatılamadı. Oradan açın."
 home:
   title: "Ana Sayfa"
   version: "Toolcrab %{version}"
@@ -1681,7 +1681,7 @@ processes:
     processes: "Eşleşen işlem yok."
   port:
     tooltip: "%{name}, %{addresses} üzerinde (pid %{pid})"
-    tooltip_folder: "%{name}, %{addresses} üzerinde (pid %{pid})\n%{file}"
+    tooltip_folder: "%{name}, %{addresses} üzerinde (pid %{pid})\n%{folder}"
   row:
     tooltip: "pid %{pid}"
     tooltip_path: "pid %{pid}\n%{path}"

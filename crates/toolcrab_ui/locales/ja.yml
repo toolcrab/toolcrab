@@ -913,13 +913,13 @@ move_app:
   move: "「アプリケーション」に移動"
   not_now: "今はしない"
   not_moved: "Toolcrab は移動されませんでした"
-  running: "%{file} の Toolcrab が実行中です。終了してから、このコピーをもう一度開いてください。"
-  foreign: "%{file} には Toolcrab.app という別のアプリがすでにあるため、そのままにしました。Finder で名前を変えるか取り除いてから、このコピーをもう一度開いてください。"
+  running: "%{folder} の Toolcrab が実行中です。終了してから、このコピーをもう一度開いてください。"
+  foreign: "%{folder} には Toolcrab.app という別のアプリがすでにあるため、そのままにしました。Finder で名前を変えるか取り除いてから、このコピーをもう一度開いてください。"
   no_folder: "Toolcrab は「アプリケーション」に書き込めません。Finder で Toolcrab.app をそこへドラッグし、そこから開いてください。"
   hidden: "macOS がこのコピーを隠れた場所から実行しているため、Toolcrab は移動できません。Finder で Toolcrab.app を「アプリケーション」へドラッグし、そこから開いてください。"
   unverified: "コピーが Toolcrab の署名済みアプリではないため、削除しました。このコピーは実行を続けます。"
-  copy_failed: "Toolcrab を %{file} にコピーできませんでした。このコピーは実行を続けます。"
-  start_failed: "Toolcrab を %{file} にコピーしましたが、そこで起動できませんでした。そこから開いてください。"
+  copy_failed: "Toolcrab を %{folder} にコピーできませんでした。このコピーは実行を続けます。"
+  start_failed: "Toolcrab を %{folder} にコピーしましたが、そこで起動できませんでした。そこから開いてください。"
 home:
   title: "ホーム"
   version: "Toolcrab %{version}"
@@ -1637,7 +1637,7 @@ processes:
     processes: "一致するプロセスはありません。"
   port:
     tooltip: "%{name}（%{addresses}、PID %{pid}）"
-    tooltip_folder: "%{name}（%{addresses}、PID %{pid}）\n%{file}"
+    tooltip_folder: "%{name}（%{addresses}、PID %{pid}）\n%{folder}"
   row:
     tooltip: "PID %{pid}"
     tooltip_path: "PID %{pid}\n%{path}"

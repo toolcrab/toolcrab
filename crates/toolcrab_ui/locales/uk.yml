@@ -967,13 +967,13 @@ move_app:
   move: "Перенести в «Програми»"
   not_now: "Не зараз"
   not_moved: "Toolcrab не перенесено"
-  running: "Toolcrab у %{file} запущений. Закрийте його, потім знову відкрийте цю копію."
-  foreign: "У %{file} вже є інший застосунок з назвою Toolcrab.app, тому його не чіпали. Перейменуйте або приберіть його у Finder, потім знову відкрийте цю копію."
+  running: "Toolcrab у %{folder} запущений. Закрийте його, потім знову відкрийте цю копію."
+  foreign: "У %{folder} вже є інший застосунок з назвою Toolcrab.app, тому його не чіпали. Перейменуйте або приберіть його у Finder, потім знову відкрийте цю копію."
   no_folder: "Toolcrab не може писати в «Програми». Перетягніть Toolcrab.app туди у Finder і відкрийте його звідти."
   hidden: "macOS запускає цю копію з прихованого місця, тому Toolcrab не може її перенести. Перетягніть Toolcrab.app у «Програми» у Finder і відкрийте його звідти."
   unverified: "Копія — не підписаний застосунок Toolcrab, тому її видалено. Ця копія працює далі."
-  copy_failed: "Не вдалося скопіювати Toolcrab у %{file}. Ця копія працює далі."
-  start_failed: "Toolcrab скопійовано в %{file}, але він не запустився там. Відкрийте його звідти."
+  copy_failed: "Не вдалося скопіювати Toolcrab у %{folder}. Ця копія працює далі."
+  start_failed: "Toolcrab скопійовано в %{folder}, але він не запустився там. Відкрийте його звідти."
 home:
   title: "Головна"
   version: "Toolcrab %{version}"
@@ -1769,7 +1769,7 @@ processes:
     processes: "Жоден процес не відповідає."
   port:
     tooltip: "%{name} на %{addresses} (pid %{pid})"
-    tooltip_folder: "%{name} на %{addresses} (pid %{pid})\n%{file}"
+    tooltip_folder: "%{name} на %{addresses} (pid %{pid})\n%{folder}"
   row:
     tooltip: "pid %{pid}"
     tooltip_path: "pid %{pid}\n%{path}"

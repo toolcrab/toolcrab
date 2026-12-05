@@ -931,13 +931,13 @@ move_app:
   move: "In „Programme“ bewegen"
   not_now: "Nicht jetzt"
   not_moved: "Toolcrab wurde nicht bewegt"
-  running: "Toolcrab in %{file} läuft. Beende es und öffne dann diese Kopie erneut."
-  foreign: "%{file} enthält schon eine andere App namens Toolcrab.app; sie bleibt unverändert. Benenne sie im Finder um oder entferne sie und öffne dann diese Kopie erneut."
+  running: "Toolcrab in %{folder} läuft. Beende es und öffne dann diese Kopie erneut."
+  foreign: "%{folder} enthält schon eine andere App namens Toolcrab.app; sie bleibt unverändert. Benenne sie im Finder um oder entferne sie und öffne dann diese Kopie erneut."
   no_folder: "Toolcrab kann nicht in „Programme“ schreiben. Ziehe Toolcrab.app im Finder dorthin und öffne es von dort."
   hidden: "macOS führt diese Kopie an einem versteckten Ort aus, daher kann Toolcrab sie nicht bewegen. Ziehe Toolcrab.app im Finder in „Programme“ und öffne es von dort."
   unverified: "Die Kopie ist nicht die signierte App von Toolcrab und wurde entfernt. Diese Kopie läuft weiter."
-  copy_failed: "Toolcrab konnte nicht nach %{file} kopiert werden. Diese Kopie läuft weiter."
-  start_failed: "Toolcrab wurde nach %{file} kopiert, startet dort aber nicht. Öffne es von dort."
+  copy_failed: "Toolcrab konnte nicht nach %{folder} kopiert werden. Diese Kopie läuft weiter."
+  start_failed: "Toolcrab wurde nach %{folder} kopiert, startet dort aber nicht. Öffne es von dort."
 home:
   title: "Start"
   version: "Toolcrab %{version}"
@@ -1681,7 +1681,7 @@ processes:
     processes: "Kein Prozess passt."
   port:
     tooltip: "%{name} auf %{addresses} (PID %{pid})"
-    tooltip_folder: "%{name} auf %{addresses} (PID %{pid})\n%{file}"
+    tooltip_folder: "%{name} auf %{addresses} (PID %{pid})\n%{folder}"
   row:
     tooltip: "PID %{pid}"
     tooltip_path: "PID %{pid}\n%{path}"
