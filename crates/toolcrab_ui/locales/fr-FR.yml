@@ -39,8 +39,6 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
-  paging:
-    show_more: "Afficher plus"
   sortable:
     with_drag_hint: "%{tooltip} (glisser pour réordonner)"
   tabs:

@@ -37,9 +37,6 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
-  # The row under a long list that draws its next rows.
-  paging:
-    show_more: "Show more"
   sortable:
     with_drag_hint: "%{tooltip} (drag to reorder)"
   tabs:

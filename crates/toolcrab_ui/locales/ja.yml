@@ -27,8 +27,6 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
-  paging:
-    show_more: "さらに表示"
   sortable:
     with_drag_hint: "%{tooltip}（ドラッグで並べ替え）"
   tabs:

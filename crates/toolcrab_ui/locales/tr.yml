@@ -33,8 +33,6 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
-  paging:
-    show_more: "Daha fazla göster"
   sortable:
     with_drag_hint: "%{tooltip} (yeniden sıralamak için sürükleyin)"
   tabs:

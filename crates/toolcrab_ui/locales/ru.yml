@@ -45,8 +45,6 @@ format:
   pixels: "%{width} × %{height}"
 
 ui:
-  paging:
-    show_more: "Показать ещё"
   sortable:
     with_drag_hint: "%{tooltip} (перетащите, чтобы изменить порядок)"
   tabs:
