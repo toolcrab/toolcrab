@@ -1986,7 +1986,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_history_reads_and_a_dictations_copy_need_an_agents_clipboard_permission() {
-        use toolcrab_dictation::commands::{COPY, GET, PASTE};
+        use toolcrab_dictation::commands::{COPY, GET, PASTE, RETRY};
         let mut reads: Vec<String> = crate::all_features()
             .features
             .iter()
@@ -1994,7 +1994,7 @@ pub(crate) mod tests {
             .chain(app_specs())
             .filter(|spec| spec.rules.reads_content)
             .inspect(|spec| {
-                let puts_on_the_clipboard = [COPY, PASTE].contains(&spec.name.as_str());
+                let puts_on_the_clipboard = [COPY, PASTE, RETRY].contains(&spec.name.as_str());
                 let effect = if puts_on_the_clipboard {
                     Effect::Changes
                 } else {
@@ -2012,22 +2012,23 @@ pub(crate) mod tests {
                 toolcrab_clipboard::LIST,
                 COPY,
                 GET,
-                PASTE
+                PASTE,
+                RETRY
             ]
         );
     }
 
     #[test]
-    fn a_dictations_copy_and_paste_need_the_permission_dictation_get_needs() {
+    fn a_dictations_copy_paste_and_retry_need_the_permission_dictation_get_needs() {
         use crate::agents::permission::{Verdict, decide};
         use toolcrab_core::setting::AgentPermission;
-        use toolcrab_dictation::commands::{COPY, GET, PASTE};
+        use toolcrab_dictation::commands::{COPY, GET, PASTE, RETRY};
         for clipboard_reads in [false, true] {
             let permission = AgentPermission {
                 clipboard_reads,
                 ..AgentPermission::ALLOWED
             };
-            for name in [GET, COPY, PASTE] {
+            for name in [GET, COPY, PASTE, RETRY] {
                 let reads = declared(name)
                     .unwrap()
                     .reads_content_in(&json!({ "id": "x" }));

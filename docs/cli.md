@@ -214,7 +214,8 @@ verified yet. If Connect fails there, run the command or add the entry by hand.
   to use Toolcrab?"). That opens Settings → Agents, where the row has Allow and Deny.
 - **Clipboard history is separate.** An allowed agent reads the clipboard history, and a
   dictation's text (`dictation.get`), or copies or pastes one (`dictation.copy`,
-  `dictation.paste`), only with "May read clipboard history" on its row (`clipboard_reads`).
+  `dictation.paste`, and `dictation.retry`, which delivers it once transcribed), only with
+  "May read clipboard history" on its row (`clipboard_reads`).
 - **Unnamed agents** share one row, shown only while it has an answer or a question.
 - **Only you change permissions**, on that page or with `toolcrab agents permit`. Agents
   cannot through `toolcrab mcp`.

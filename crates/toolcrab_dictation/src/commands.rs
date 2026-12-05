@@ -715,10 +715,12 @@ pub fn specs() -> Vec<CommandSpec> {
             }),
             ..id_spec(
                 RETRY,
-                "Transcribe a failed dictation again from where it stopped.",
+                "Transcribe a failed dictation again from where it stopped. Once transcribed it \
+                 is copied and pasted as after a stop; for an agent never sent.",
                 Effect::Changes,
             )
-        },
+        }
+        .reads_content(),
         id_spec(
             DELETE,
             "Delete a dictation with its text and audio.",
@@ -1712,7 +1714,7 @@ mod tests {
             (GET, Effect::ReadOnly, false, true, false),
             (COPY, Effect::Changes, false, true, false),
             (PASTE, Effect::Changes, false, true, false),
-            (RETRY, Effect::Changes, false, false, false),
+            (RETRY, Effect::Changes, false, true, false),
             (DELETE, Effect::Destructive, false, false, false),
             (EDIT, Effect::Idempotent, false, false, false),
             (PLAY, Effect::Changes, false, false, false),
