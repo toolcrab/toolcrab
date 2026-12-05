@@ -1279,6 +1279,11 @@ impl Shared {
         *lock(&self.ramp) = Some(Ramp::with_lengths(Instant::now(), fall, rise));
     }
 
+    #[cfg(test)]
+    pub(crate) fn duck_ramp(&self) -> Option<Ramp> {
+        *lock(&self.ramp)
+    }
+
     fn persist(&self, apply: Apply) {
         match apply {
             Apply::Wait => self.save(),

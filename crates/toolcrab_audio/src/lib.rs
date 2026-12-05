@@ -4838,6 +4838,9 @@ pub(crate) mod tests {
 
     const BROWSER: &[u32] = &[101, 102];
 
+    /// A ramp long enough that polling lands mid-way even on a slow, busy machine.
+    const SEEN_RAMP: Duration = Duration::from_millis(1500);
+
     /// A setup that follows the returned ducking, its ramps taking `fall` and `rise` in full.
     fn ducking_setup(name: &str, fall: Duration, rise: Duration) -> (Setup, Ducking) {
         let ducking = Ducking::default();
@@ -5006,22 +5009,29 @@ pub(crate) mod tests {
 
     #[test]
     fn an_app_that_starts_playing_after_the_fall_fades_down_from_its_own_volume() {
-        let fall = Duration::from_millis(400);
-        let (mut setup, ducking) = ducking_setup("au-duck-join", fall, fall);
+        let (mut setup, ducking) = ducking_setup("au-duck-join", SEEN_RAMP, SEEN_RAMP);
         started(&mut setup);
         ducking.hold(Some(0.3));
         wait_until("browser", || gain_on(&setup, BROWSER) == Some(0.09));
+        let first = Arc::new(Mutex::new(None));
+        let (seen, source) = (first.clone(), setup.source.clone());
+        setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+            *seen.lock().unwrap() = source.taps().last().cloned();
+        }));
         setup.source.emit(loud_scene(), Some("speakers"));
-        let (first, between) = (std::cell::Cell::new(None), std::cell::Cell::new(false));
+        let between = std::cell::Cell::new(false);
         wait_until("music lowered", || {
             let Some(gain) = gain_on(&setup, &[200]) else {
                 return false;
             };
-            first.set(first.get().or(Some(gain)));
             between.set(between.get() || (gain > 0.09 && gain < 0.9));
             gain == 0.09
         });
-        assert!(first.get().unwrap() > 0.9, "starts at its own volume");
+        assert_eq!(
+            *first.lock().unwrap(),
+            Some((vec![200], 1.0)),
+            "starts at its own volume"
+        );
         assert!(between.get(), "a fade, not a jump");
         assert_eq!(gain_on(&setup, BROWSER), Some(0.09), "the others stay");
     }
@@ -5049,30 +5059,31 @@ pub(crate) mod tests {
 
     #[test]
     fn the_fall_starts_once_the_new_taps_run() {
-        let slow = Duration::from_millis(800);
+        let slow = Duration::from_millis(300);
         let (mut setup, ducking) = ducking_setup("au-duck-slow", slow * 2, slow * 2);
         started(&mut setup);
         set_volume(&mut setup, "Music", 50);
-        let made = Arc::new(Mutex::new(false));
-        let done = made.clone();
+        let made = Arc::new(Mutex::new(None));
+        let (done, source) = (made.clone(), setup.source.clone());
         setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
             std::thread::sleep(slow);
-            *done.lock().unwrap() = true;
+            *done.lock().unwrap() = Some((Instant::now(), source.taps()));
         }));
         ducking.hold(Some(0.2));
-        wait_until("the browser tap made", || *made.lock().unwrap());
+        wait_until("the browser tap made", || made.lock().unwrap().is_some());
+        let (made_at, taps) = made.lock().unwrap().take().unwrap();
         assert_eq!(
-            gain_on(&setup, &[200]),
-            Some(0.25),
+            taps,
+            [(vec![200], 0.25), (BROWSER.to_vec(), 1.0)],
             "nothing moved meanwhile"
         );
-        wait_until("the fall begun", || gain_on(&setup, &[200]) != Some(0.25));
-        let music = gain_on(&setup, &[200]).unwrap();
+        let ramp = || setup.handle.shared.duck_ramp().unwrap();
+        wait_until("the fall begun", || !ramp().waiting);
         assert!(
-            music > 0.2,
-            "from the top, not {slow:?} into the fall: {music}"
+            ramp().start >= made_at,
+            "from the top, not {:?} into the fall",
+            made_at.duration_since(ramp().start)
         );
-        assert!(gain_on(&setup, BROWSER).unwrap() > 0.8);
         wait_until("lowered", || gain_on(&setup, &[200]) == Some(0.01));
     }
 
@@ -5182,8 +5193,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_fall_and_the_rise_pass_through_the_levels_between() {
-        let step = Duration::from_millis(400);
-        let (mut setup, ducking) = ducking_setup("au-duck-ramp", step, step);
+        let (mut setup, ducking) = ducking_setup("au-duck-ramp", SEEN_RAMP, SEEN_RAMP);
         started(&mut setup);
         set_volume(&mut setup, "Music", 50);
         let seen = |done: &dyn Fn(f32) -> bool| {
