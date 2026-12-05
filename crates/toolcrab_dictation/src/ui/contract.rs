@@ -958,18 +958,12 @@ fn panel_group(current: &DictationSettings) -> Group {
     let live_draft = Control::switch("dictation.live_draft", |cx| {
         dictation_settings(cx).live_draft
     });
-    let note_options = crate::SAVED_NOTE_CHOICES
-        .into_iter()
-        .map(|seconds| {
-            (
-                SharedString::from(seconds.to_string()),
-                note_label(seconds).into(),
-            )
-        })
-        .collect();
-    let note = Control::integers("dictation.saved_note_seconds", note_options, |cx| {
-        SharedString::from((dictation_settings(cx).saved_note_ms() / 1000).to_string())
-    });
+    let note = Control::integers(
+        "dictation.saved_note_seconds",
+        crate::SAVED_NOTE_CHOICES,
+        (current.saved_note_ms() / 1000) as i64,
+        note_label,
+    );
     let group = Group::new()
         .row(
             Row::new(Text::SettingLabel("dictation.live_draft"), live_draft)
@@ -1001,19 +995,13 @@ fn panel_group(current: &DictationSettings) -> Group {
 
 /// How often a paused recording says so, and the sound for speech while paused where the
 /// system can play one.
-fn pause_group() -> Group {
-    let options = crate::PAUSE_REMINDER_CHOICES
-        .into_iter()
-        .map(|minutes| {
-            (
-                SharedString::from(minutes.to_string()),
-                reminder_label(minutes).into(),
-            )
-        })
-        .collect();
-    let reminder = Control::integers("dictation.pause_reminder_minutes", options, |cx| {
-        SharedString::from((dictation_settings(cx).pause_reminder_ms() / 60_000).to_string())
-    });
+fn pause_group(current: &DictationSettings) -> Group {
+    let reminder = Control::integers(
+        "dictation.pause_reminder_minutes",
+        crate::PAUSE_REMINDER_CHOICES,
+        (current.pause_reminder_ms() / 60_000) as i64,
+        reminder_label,
+    );
     Group::new()
         .row(
             Row::new(
@@ -1062,19 +1050,13 @@ fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group>
     if !current.duck_others {
         return Some(group);
     }
-    let options = crate::DUCK_PERCENT_CHOICES
-        .into_iter()
-        .map(|percent| {
-            (
-                SharedString::from(percent.to_string()),
-                duck_label(percent).into(),
-            )
-        })
-        .collect();
-    let level = Control::integers("dictation.duck_percent", options, |cx| {
-        let level = dictation_settings(cx).duck_level().unwrap_or_default();
-        SharedString::from(((level * 100.0).round() as i64).to_string())
-    });
+    let level = current.duck_level().unwrap_or_default();
+    let level = Control::integers(
+        "dictation.duck_percent",
+        crate::DUCK_PERCENT_CHOICES,
+        (level * 100.0).round() as i64,
+        duck_label,
+    );
     Some(
         group.row(
             Row::new(Text::SettingLabel("dictation.duck_percent"), level)
@@ -1349,7 +1331,7 @@ fn page_groups(
         delivery,
         text_actions_group(&current, rewriter),
         panel_group(&current),
-        pause_group(),
+        pause_group(&current),
     ];
     groups.extend(duck_group(settings, &current));
     groups.push(
@@ -2172,24 +2154,51 @@ mod tests {
     #[test]
     fn the_level_of_other_apps_offers_silent_first_then_percents() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
-        let options = page
-            .offered(&Settings::default(), &Capabilities::ALL)
-            .into_iter()
-            .flat_map(|group| group.rows)
-            .find_map(|row| match row.control {
-                Control::Dropdown {
-                    setting: "dictation.duck_percent",
-                    options,
-                    ..
-                } => Some(options),
-                _ => None,
-            })
-            .expect("the level row");
-        let options: Vec<(&str, &str)> = options
-            .iter()
-            .map(|(value, label)| (value.as_ref(), label.as_ref()))
-            .collect();
-        assert_eq!(options, [("0", "Silent"), ("20", "20%"), ("50", "50%")]);
+        let options = |settings: &Settings| -> Vec<(String, String)> {
+            page.offered(settings, &Capabilities::ALL)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .find_map(|row| match row.control {
+                    Control::Dropdown {
+                        setting: "dictation.duck_percent",
+                        options,
+                        ..
+                    } => Some(options),
+                    _ => None,
+                })
+                .expect("the level row")
+                .iter()
+                .map(|(value, label)| (value.to_string(), label.to_string()))
+                .collect()
+        };
+        let with = |percent: i64| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "duck_percent", percent);
+            options(&settings)
+        };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(value, label)| (value.to_string(), label.to_string()))
+                .collect()
+        };
+        let listed = pairs(&[("0", "Silent"), ("20", "20%"), ("50", "50%")]);
+        assert_eq!(options(&Settings::default()), listed);
+        assert_eq!(with(50), listed);
+        assert_eq!(
+            with(35),
+            pairs(&[("0", "Silent"), ("20", "20%"), ("35", "35%"), ("50", "50%")]),
+            "a hand-written level in its place, with its unit"
+        );
+        assert_eq!(
+            with(100),
+            pairs(&[
+                ("0", "Silent"),
+                ("20", "20%"),
+                ("50", "50%"),
+                ("100", "100%")
+            ])
+        );
+        assert_eq!(with(101), listed, "out of range: the default, listed");
     }
 
     #[test]

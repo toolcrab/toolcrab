@@ -1910,6 +1910,41 @@ fn the_strip_thickness_row_shows_only_where_the_closed_island_is_a_strip() {
 }
 
 #[test]
+fn a_saved_open_delay_outside_the_choices_reads_in_seconds_in_its_place() {
+    let options = |ms: i64| -> Vec<(String, String)> {
+        let mut settings = Config::default();
+        settings.set_key("island", "open_on_hover", true);
+        settings.set_key("island", "open_delay_ms", ms);
+        super::app_pages::island_groups(&settings, &Capabilities::ALL, false)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find_map(|row| match row.control {
+                toolcrab_ui::settings_page::Control::Dropdown {
+                    setting: "island.open_delay_ms",
+                    options,
+                    ..
+                } => Some(options),
+                _ => None,
+            })
+            .expect("the open delay row")
+            .iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect()
+    };
+    let labels = |ms: i64| -> Vec<String> { options(ms).into_iter().map(|(_, l)| l).collect() };
+    let listed = ["0.25 s", "0.5 s", "0.75 s", "1 s", "1.2 s"];
+    assert_eq!(labels(750), listed);
+    assert_eq!(labels(250), listed);
+    assert_eq!(labels(1200), listed);
+    assert_eq!(
+        labels(800),
+        ["0.25 s", "0.5 s", "0.75 s", "0.8 s", "1 s", "1.2 s"],
+        "the old default, still in use"
+    );
+    assert!(options(800).contains(&("800".into(), "0.8 s".into())));
+}
+
+#[test]
 fn a_limited_row_says_its_limit_after_its_description() {
     use toolcrab_platform::linux::source::XWAYLAND_LIMIT;
     use toolcrab_platform::{Capability, Support};

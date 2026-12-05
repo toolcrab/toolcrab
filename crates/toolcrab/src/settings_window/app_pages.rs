@@ -352,10 +352,6 @@ pub(super) fn island_groups(
         .description(Text::Key(key!("settings.island.open_on_hover_description"))),
     );
     if now.open_on_hover {
-        let delays = toolcrab_island::service::tuning::OPEN_DELAY_CHOICES
-            .into_iter()
-            .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
-            .collect();
         // Only the keys that work here; every one in tests, so golden files agree on all systems.
         let choices = if cfg!(test) {
             toolcrab_island::HOVER_MODIFIER_CHOICES.to_vec()
@@ -375,11 +371,12 @@ pub(super) fn island_groups(
             .row(
                 Row::new(
                     Text::SettingLabel("island.open_delay_ms"),
-                    Control::integers("island.open_delay_ms", delays, |cx| {
-                        SharedString::from(
-                            crate::island::island_settings(cx).open_delay_ms.to_string(),
-                        )
-                    }),
+                    Control::integers(
+                        "island.open_delay_ms",
+                        toolcrab_island::service::tuning::OPEN_DELAY_CHOICES,
+                        now.open_delay_ms,
+                        delay_label,
+                    ),
                 )
                 .description(Text::Key(key!("settings.island.open_delay_description"))),
             )
@@ -497,20 +494,15 @@ pub(super) fn island_groups(
             None,
         ));
     if strip {
-        let thicknesses = toolcrab_island::service::tuning::STRIP_THICKNESS_CHOICES
-            .into_iter()
-            .map(|points| (SharedString::from(points.to_string()), points_label(points)))
-            .collect();
         closed = closed.row(
             Row::new(
                 Text::SettingLabel("island.strip_thickness"),
-                Control::integers("island.strip_thickness", thicknesses, |cx| {
-                    SharedString::from(
-                        crate::island::island_settings(cx)
-                            .strip_thickness
-                            .to_string(),
-                    )
-                }),
+                Control::integers(
+                    "island.strip_thickness",
+                    toolcrab_island::service::tuning::STRIP_THICKNESS_CHOICES,
+                    now.strip_thickness,
+                    points_label,
+                ),
             )
             .description(Text::Key(key!(
                 "settings.island.strip_thickness_description"
@@ -530,20 +522,15 @@ pub(super) fn island_groups(
         .needs(Some(Capability::GlobalPointer)),
     );
     if now.closes_on_leave(capabilities) {
-        let delays = toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES
-            .into_iter()
-            .map(|ms| (SharedString::from(ms.to_string()), delay_label(ms)))
-            .collect();
         behaviour = behaviour.row(
             Row::new(
                 Text::SettingLabel("island.close_delay_ms"),
-                Control::integers("island.close_delay_ms", delays, |cx| {
-                    SharedString::from(
-                        crate::island::island_settings(cx)
-                            .close_delay_ms
-                            .to_string(),
-                    )
-                }),
+                Control::integers(
+                    "island.close_delay_ms",
+                    toolcrab_island::service::tuning::CLOSE_DELAY_CHOICES,
+                    now.close_delay_ms,
+                    delay_label,
+                ),
             )
             .description(Text::Key(key!("settings.island.close_delay_description"))),
         );

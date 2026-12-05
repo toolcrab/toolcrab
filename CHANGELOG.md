@@ -38,6 +38,8 @@ pre-release.
   shorter.
 - Island: the volume notice no longer shows when nothing was pressed because the output
   device's mute could not be read for a moment, as seen with AirPods while a film plays.
+- Settings: a saved value that is none of a dropdown's choices, such as an island open delay
+  of 800 ms, now shows with its unit ("0.8 s") among the choices instead of as a bare number.
 - Dictation: a dictation now also stops when the speech model writes the stop phrase with
   another word ending, such as «закончить записи» for «закончить запись».
 - Dictation: a paste, and the Enter of paste and send, no longer go to another app when you

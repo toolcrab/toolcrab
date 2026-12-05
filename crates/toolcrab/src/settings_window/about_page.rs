@@ -318,21 +318,14 @@ fn show_log(how: LogButton) {
     }
 }
 
-/// The dropdown of `check_every_hours`; a value from a hand-edited file that is no choice is
-/// offered as it is, so the dropdown shows what is in use.
+/// The dropdown of `check_every_hours`, `hours` the value in use.
 fn interval_control(hours: u32) -> Control {
-    let mut choices = CHECK_CHOICES.to_vec();
-    if !choices.contains(&hours) {
-        choices.push(hours);
-        choices.sort_unstable();
-    }
-    let options = choices
-        .into_iter()
-        .map(|hours| (SharedString::from(hours.to_string()), interval_label(hours)))
-        .collect();
-    Control::integers("update.check_every_hours", options, |cx| {
-        SharedString::from(shown_settings(cx).check_every_hours.to_string())
-    })
+    Control::integers(
+        "update.check_every_hours",
+        CHECK_CHOICES.map(i64::from),
+        i64::from(hours),
+        |hours| interval_label(u32::try_from(hours).unwrap_or_default()),
+    )
 }
 
 /// "1 hour", "12 hours", "1 day", "7 days".

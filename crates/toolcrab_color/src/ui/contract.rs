@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, Entity, Global, SharedString, Window};
 use serde_json::json;
+use toolcrab_core::Settings;
 use toolcrab_core::choice::toggled;
 use toolcrab_ui::feature::{FeatureUi, HasUi, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
@@ -143,7 +144,7 @@ impl FeatureUi for ColorFeatureUi {
             label_key: key!("settings.pages.color"),
             icon: Lucide::Pipette,
             rank: 60,
-            groups: Rc::new(|_, _| page_groups()),
+            groups: Rc::new(|settings, _| page_groups(settings)),
         })
     }
 
@@ -154,7 +155,7 @@ impl FeatureUi for ColorFeatureUi {
 
 /// Which formats the section lists, how they are written, what a pick copies and how many
 /// colours the history keeps.
-fn page_groups() -> Vec<Group> {
+fn page_groups(settings: &Settings) -> Vec<Group> {
     let formats = Group::new()
         .title(Text::SettingLabel("color.formats"))
         .rows(Format::ALL.into_iter().map(|format| {
@@ -182,18 +183,13 @@ fn page_groups() -> Vec<Group> {
         read: Rc::new(|cx| SharedString::from(color_settings(cx).copy_format().name())),
         write: Rc::new(|value, _| Format::from_name(value).map(|format| json!(format.name()))),
     };
-    let limit_options = HISTORY_LIMIT_CHOICES
-        .into_iter()
-        .map(|limit| {
-            (
-                SharedString::from(limit.to_string()),
-                SharedString::from(limit.to_string()),
-            )
-        })
-        .collect();
-    let limit = Control::integers("color.history_limit", limit_options, |cx| {
-        SharedString::from(color_settings(cx).history_limit().to_string())
-    });
+    let current = host::read_section::<ColorSettings>(settings, ID).0;
+    let limit = Control::integers(
+        "color.history_limit",
+        HISTORY_LIMIT_CHOICES,
+        current.history_limit() as i64,
+        |limit| limit.to_string(),
+    );
     let options = Group::new()
         .row(
             Row::new(Text::SettingLabel("color.copy_format"), copy)
