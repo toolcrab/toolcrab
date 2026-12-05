@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### Added
 
 - Dictation: other apps play quieter while a dictation records and come back to their own
@@ -15,7 +17,8 @@ pre-release.
   volume; 20% at first) are in Settings → Dictation. It needs the Per-app audio module. Calls
   and music production apps are not changed. On macOS and Linux nothing is lowered while
   Bluetooth headphones play and record with their own microphone, as the system already makes
-  them quieter then.
+  them quieter then. Per-app audio shows a note while other apps are lowered, and a volume you
+  set meanwhile is kept.
 
 ### Changed
 
@@ -32,10 +35,9 @@ pre-release.
 
 ### Fixed
 
-- Per-app audio (macOS): an app whose volume goes back to 100 %, or that a dictation stops
-  lowering, no longer drops out for a moment with a slight crackle while it plays; Toolcrab
-  lets go of it once it has been paused for a second. The short dip when control starts is
-  shorter.
+- Per-app audio (macOS): an app whose volume goes back to 100 % no longer drops out for a
+  moment with a slight crackle while it plays; Toolcrab lets go of it once it has been paused
+  for a second. The short dip when control starts is shorter.
 - Island: the volume notice no longer shows when nothing was pressed because the output
   device's mute could not be read for a moment, as seen with AirPods while a film plays.
 - Settings: a saved value that is none of a dropdown's choices, such as an island open delay
