@@ -338,6 +338,7 @@ impl Controller {
             phase: Phase::Paste,
             target: Some(app.clone()),
             dictation: Some(id.into()),
+            tag: true,
             send,
             review: true,
         };
@@ -557,7 +558,7 @@ impl Controller {
         if pending.review {
             self.review_pasted();
         } else if let Some(id) = &pending.dictation {
-            self.tag_prompt(id);
+            self.tag_prompt(id, pending.tag);
         }
     }
 
@@ -574,7 +575,7 @@ impl Controller {
     /// The paste landed: the dictation went into another app, so it is a prompt.
     fn review_pasted(&mut self) {
         if let Some(review) = self.review.take() {
-            self.tag_prompt(&review.id);
+            self.tag_prompt(&review.id, true);
         }
         self.end_review();
     }

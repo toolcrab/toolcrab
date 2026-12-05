@@ -2934,6 +2934,78 @@ fn an_old_prompt_pasted_again_is_kept_for_prompt_days_from_that_paste() {
 }
 
 #[test]
+fn a_prompt_pasted_again_from_the_list_counts_from_that_paste_once_it_went_out() {
+    let rig = rig("prompt-list-paste");
+    *lock(&rig.outlet.frontmost) = Some(AppId::bundle("com.apple.TextEdit"));
+    *lock(&rig.outlet.can_paste) = true;
+    let store = rig.store();
+    let now = || rig.clock.now.load(Ordering::SeqCst);
+    let old = now() - 5 * DAY_MS;
+    let record = |n: u16| {
+        let mut d = saved(&store, &store::new_id(old - DAY_MS, n), State::Done, None);
+        d.pasted_at = Some(old);
+        d
+    };
+    let again = as_prompt(&store, record(1));
+    let failed = as_prompt(&store, record(2));
+    let plain = record(3);
+    store.save(&plain).unwrap();
+    let seven = DictationSettings {
+        prompt_days: AudioDays::Seven.as_config().into(),
+        audio_days: AudioDays::Forever.as_config().into(),
+        ..settings()
+    };
+    let handle = rig.start_with(seven.clone());
+    let pastes = || {
+        rig.outlet
+            .calls()
+            .iter()
+            .filter(|call| **call == Out::Paste)
+            .count()
+    };
+    let paste = |id: &str| {
+        handle.paste(id).unwrap();
+        rig.clock.advance(PASTE_DELAY_MS);
+        handle.apply_settings(seven.clone()).unwrap();
+    };
+
+    handle.paste(&failed).unwrap();
+    *lock(&rig.outlet.failing) = true;
+    rig.clock.advance(PASTE_DELAY_MS);
+    handle.apply_settings(seven.clone()).unwrap();
+    wait_for("the failed paste", || {
+        rig.glances.notices().contains(&PASTE_FAILED)
+    });
+    assert_eq!(find(&handle, &failed).pasted_at, Some(old), "not pasted");
+    *lock(&rig.outlet.failing) = false;
+
+    let before = pastes();
+    paste(&again);
+    wait_for("the paste", || pastes() == before + 1);
+    let at = Some(now());
+    wait_for("the stamp", || find(&handle, &again).pasted_at == at);
+    let saved_again = store.load(&again).unwrap().unwrap();
+    assert_eq!(
+        (saved_again.labels, saved_again.pasted_at),
+        (vec![tags::PROMPT.to_string()], at)
+    );
+
+    paste(&plain.id);
+    wait_for("the paste", || pastes() == before + 2);
+    handle.apply_settings(seven.clone()).unwrap();
+    let d = find(&handle, &plain.id);
+    assert!(d.labels.is_empty(), "a paste from the list is no prompt");
+    assert_eq!(d.pasted_at, Some(old), "nor does it stamp one that is not");
+
+    rig.clock.advance(3 * DAY_MS);
+    handle.apply_settings(seven).unwrap();
+    wait_for("the next round", || !listed(&handle, &failed));
+    assert!(listed(&handle, &again), "three days since its last paste");
+    assert!(listed(&handle, &plain.id), "no prompt");
+    handle.shutdown();
+}
+
+#[test]
 fn prompt_days_apply_at_once_and_a_prompt_the_user_untagged_is_kept() {
     let rig = rig("prompt-days");
     let store = rig.store();

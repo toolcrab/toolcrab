@@ -166,7 +166,7 @@ after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "revi
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
 prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and
                                # deleted whole, text included, "1", "7", "30" days after
-                               # its last paste; "forever" keeps it
+                               # its last paste, from the list too; "forever" keeps it
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
 auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions);
                                # where the panel cannot show (KDE, sway Wayland) the result,

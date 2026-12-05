@@ -2157,7 +2157,8 @@ impl Controller {
                         at: self.clock.now_ms() + PASTE_DELAY_MS,
                         phase: Phase::Paste,
                         target: None,
-                        dictation: None,
+                        dictation: Some(id.clone()),
+                        tag: false,
                         send: false,
                         review: false,
                     });
@@ -4101,6 +4102,7 @@ impl Controller {
                     phase: Phase::Paste,
                     target,
                     dictation: Some(id.into()),
+                    tag: true,
                     send,
                     review: false,
                 });
@@ -4142,15 +4144,19 @@ impl Controller {
         }
     }
 
-    /// Puts `tags::PROMPT` on dictation `id`, when it is still there, and stamps its paste
-    /// (`Dictation::pasted_at`).
-    fn tag_prompt(&mut self, id: &str) {
+    /// Stamps the paste of dictation `id`, when it is still there (`Dictation::pasted_at`), and
+    /// puts `tags::PROMPT` on it when `tag`; without `tag` only a Prompt is stamped.
+    fn tag_prompt(&mut self, id: &str, tag: bool) {
         let Some(i) = self.index(id) else {
             return;
         };
         let mut d = self.list[i].clone();
+        let tagged = d.labels.iter().any(|l| l == tags::PROMPT);
+        if !tag && !tagged {
+            return;
+        }
         d.pasted_at = Some(self.clock.now_ms());
-        if !d.labels.iter().any(|l| l == tags::PROMPT) {
+        if !tagged {
             d.labels.push(tags::PROMPT.into());
             tags::prune(&self.tags, &mut d);
         }

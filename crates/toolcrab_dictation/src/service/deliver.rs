@@ -60,8 +60,12 @@ pub struct Pending {
     pub phase: Phase,
     /// The app the keys are for (`turned_away`); `None`: whatever app is in front.
     pub target: Option<AppId>,
-    /// The dictation that gets `tags::PROMPT` once delivered; `None`: none does.
+    /// The dictation whose paste is stamped once delivered (`Dictation::pasted_at`); `None`:
+    /// none.
     pub dictation: Option<String>,
+    /// `dictation` gets `tags::PROMPT` too; else it is stamped only when it has the tag already
+    /// (a paste from the list).
+    pub tag: bool,
     /// An Enter follows the paste.
     pub send: bool,
     /// From review: how it ends shows there.
