@@ -3,24 +3,25 @@
 //! 1. a private process tap on the app's processes. A volume tap is "muted when tapped", so
 //!    the app is heard only through us; a meter tap is "unmuted", so the app sounds as before;
 //! 2. a private aggregate device: the chosen output device (it gives the clock; the default
-//!    one for meters) plus that tap as input;
+//!    one for meters) plus that tap as input, at the output device's IO buffer size;
 //! 3. an IO block on the aggregate device. A volume tap plays the tap's stereo frames × gain
 //!    on the output's left and right channels (whatever the layout), with the app's balance,
-//!    gliding each buffer from the previous buffer's gains (from silence when it starts, to
-//!    silence when it closes); a meter tap only measures the peak and writes silence.
+//!    gliding each buffer from the previous buffer's gains (a `TAP_FADE` from silence when it
+//!    starts, to silence when it closes); a meter tap only measures the peak and writes
+//!    silence.
 //!
 //! The IO block runs on the audio server's realtime thread: it reads the gain and the balance
 //! and writes the levels, and while the UI asks for them the latest mono samples, through
-//! atomics only (`TapMeter`), and never allocates or locks.
-//! Teardown runs in `Drop` on the caller's thread, in order: let a volume tap fade out (one
-//! buffer, waited for up to `FADE_WAIT`), stop the device, destroy the IO proc, the aggregate
-//! device, then the tap. If Toolcrab crashes, the audio server drops the private tap and
-//! device with the process, and the app is heard normally again.
+//! atomics only (`TapMeter`, `Glide`), and never allocates or locks.
+//! `Drop` asks a volume tap to fade out at once; a short-lived thread then waits for that
+//! buffer (at most `FADE_WAIT`), stops the device and destroys the IO proc, the aggregate
+//! device and the tap, in that order. If Toolcrab crashes, the audio server drops the private
+//! tap and device with the process, and the app is heard normally again.
 
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -34,56 +35,110 @@ use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceMainSubDeviceKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceSubDeviceListKey,
     kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
-    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyNominalSampleRate, kAudioSubDeviceUIDKey,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyBufferFrameSize, kAudioDevicePropertyLatency,
+    kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertySafetyOffset,
+    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioSubDeviceUIDKey,
     kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
 };
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
 
-use super::audio::{default_output, process_object, read_value};
-use crate::audio::{ChannelGains, Mixdown, TapError, TapMeter, VolumeTap, peak_of};
+use super::audio::{default_output, process_object, read_scoped, read_value, write_value};
+use crate::audio::{ChannelGains, Mixdown, TapError, TapMeter, VolumeTap, fade_frames, peak_of};
+
+/// A running tap. `Drop` hands its `Parts` to a short-lived thread to release.
+struct MacVolumeTap {
+    parts: Option<Parts>,
+    meter: Arc<TapMeter>,
+}
 
 /// The Core Audio objects of one tap. `Drop` releases whatever was created, in reverse order.
-struct MacVolumeTap {
+struct Parts {
     tap: AudioObjectID,
     aggregate: AudioObjectID,
     io_proc: AudioDeviceIOProcID,
     started: bool,
-    meter: Arc<TapMeter>,
     /// A volume tap's IO block state (`None`: a meter tap).
     glide: Option<Arc<Glide>>,
+    /// The output device, for the buffer size in the closing log line.
+    output_device: AudioObjectID,
+    sample_rate: f64,
+    /// When `MacVolumeTap` was dropped.
+    closing: Option<Instant>,
 }
 
 /// How long a closing volume tap waits for its IO block to play the fade-out buffer.
 const FADE_WAIT: Duration = Duration::from_millis(50);
+/// How long starting a volume tap waits for its first IO cycle, so a tap it replaces is not
+/// closed before the new one plays.
+const START_WAIT: Duration = Duration::from_millis(100);
 
 /// What a volume tap's IO block keeps between buffers: the gains its last buffer ended at
-/// (silence before the first, so the tap fades in) and whether it closes (it then fades out).
-/// Atomics only: the IO block runs on the audio server's realtime thread.
+/// (silence before the first, so the tap fades in) and whether it closes (it then fades out);
+/// and, for the debug log, when it first ran and first heard sound. Atomics only: the IO block
+/// runs on the audio server's realtime thread.
 struct Glide {
     left: AtomicU32,
     right: AtomicU32,
     state: AtomicU8,
+    /// When the tap was made; the moments below are microseconds after it (0: not yet).
+    made: Instant,
+    first_io: AtomicU64,
+    first_sound: AtomicU64,
+    /// Output sample time minus input sample time of the first IO cycle, in frames
+    /// (`u32::MAX`: not known).
+    latency: AtomicU32,
 }
 
-const OPEN: u8 = 0;
-const CLOSING: u8 = 1;
-const FADED: u8 = 2;
+/// Before the first buffer: it fades in.
+const FRESH: u8 = 0;
+const OPEN: u8 = 1;
+const CLOSING: u8 = 2;
+const FADED: u8 = 3;
 
 impl Glide {
     fn new() -> Self {
-        Self::at(ChannelGains {
-            left: 0.0,
-            right: 0.0,
-        })
+        Self {
+            state: AtomicU8::new(FRESH),
+            ..Self::at(ChannelGains {
+                left: 0.0,
+                right: 0.0,
+            })
+        }
     }
 
+    /// Already playing at `gains`.
     fn at(gains: ChannelGains) -> Self {
         Self {
             left: AtomicU32::new(gains.left.to_bits()),
             right: AtomicU32::new(gains.right.to_bits()),
             state: AtomicU8::new(OPEN),
+            made: Instant::now(),
+            first_io: AtomicU64::new(0),
+            first_sound: AtomicU64::new(0),
+            latency: AtomicU32::new(u32::MAX),
+        }
+    }
+
+    /// Notes `now` in `slot` unless it holds a moment already.
+    fn mark(&self, slot: &AtomicU64, now: Instant) {
+        if slot.load(Ordering::Relaxed) == 0 {
+            let micros = now.saturating_duration_since(self.made).as_micros();
+            slot.store((micros as u64).max(1), Ordering::Relaxed);
+        }
+    }
+
+    /// The moment noted in `slot`, after `made`.
+    fn moment(slot: &AtomicU64) -> Option<Duration> {
+        let micros = slot.load(Ordering::Relaxed);
+        (micros != 0).then(|| Duration::from_micros(micros))
+    }
+
+    /// Notes the latency of the first cycle that has one (a negative or unknown one is not).
+    fn note_latency(&self, frames: f64) {
+        if self.latency.load(Ordering::Relaxed) == u32::MAX && (0.0..1e9).contains(&frames) {
+            self.latency.store(frames as u32, Ordering::Relaxed);
         }
     }
 
@@ -99,11 +154,23 @@ impl Glide {
         self.right.store(gains.right.to_bits(), Ordering::Relaxed);
     }
 
-    /// Asks the IO block to fade out; waits until it played that buffer, at most `wait`.
-    fn fade_out(&self, wait: Duration) {
+    /// Asks the IO block to fade out from its next buffer on.
+    fn close(&self) {
         self.state.store(CLOSING, Ordering::Release);
+    }
+
+    /// Waits until the IO block played the fade-out buffer, at most `wait`.
+    fn wait_faded(&self, wait: Duration) {
         let deadline = Instant::now() + wait;
         while self.state.load(Ordering::Acquire) != FADED && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Waits until the IO block ran once, at most `wait`.
+    fn wait_running(&self, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        while Self::moment(&self.first_io).is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -117,14 +184,40 @@ impl VolumeTap for MacVolumeTap {
 
 impl Drop for MacVolumeTap {
     fn drop(&mut self) {
+        let Some(mut parts) = self.parts.take() else {
+            return;
+        };
+        if parts.started
+            && let Some(glide) = &parts.glide
+        {
+            glide.close();
+        }
+        parts.closing = Some(Instant::now());
+        // Waiting for the fade and the audio server stay off the caller's thread; if no thread
+        // can start, the closure and `parts` are dropped right here instead.
+        let _ = std::thread::Builder::new()
+            .name("tap close".into())
+            .spawn(move || drop(parts));
+    }
+}
+
+impl Drop for Parts {
+    fn drop(&mut self) {
+        let closing = self.closing.unwrap_or_else(Instant::now);
+        let ms = |at: Instant| at.saturating_duration_since(closing).as_secs_f64() * 1000.0;
+        let mut faded = None;
+        let mut stopped = None;
         // SAFETY: each id was returned by the matching create call and is released once; calls
-        // for parts that were never created are skipped.
+        // for parts that were never created are skipped. The IO block's state is shared through
+        // `Arc`s the block holds, released with the IO proc.
         unsafe {
             if self.started {
                 if let Some(glide) = &self.glide {
-                    glide.fade_out(FADE_WAIT);
+                    glide.wait_faded(FADE_WAIT);
+                    faded = Some(ms(Instant::now()));
                 }
                 AudioDeviceStop(self.aggregate, self.io_proc);
+                stopped = Some(ms(Instant::now()));
             }
             if self.io_proc.is_some() {
                 AudioDeviceDestroyIOProcID(self.aggregate, self.io_proc);
@@ -136,7 +229,38 @@ impl Drop for MacVolumeTap {
                 AudioHardwareDestroyProcessTap(self.tap);
             }
         }
+        let Some(glide) = self.glide.as_ref().filter(|_| self.started) else {
+            return;
+        };
+        let latency = glide.latency.load(Ordering::Relaxed);
+        log::debug!(
+            "tap: closed after {:.1} s; first sound {}, input to output {}; faded {}, stopped {}, \
+             destroyed {:.1} ms after closing; the output device's buffer {} frames",
+            closing.saturating_duration_since(glide.made).as_secs_f64(),
+            shown_ms(Glide::moment(&glide.first_sound)),
+            if latency == u32::MAX || self.sample_rate <= 0.0 {
+                "unknown".to_string()
+            } else {
+                format!("{:.1} ms", f64::from(latency) / self.sample_rate * 1000.0)
+            },
+            faded.map_or("-".into(), |faded| format!("{faded:.1} ms")),
+            stopped.map_or("-".into(), |stopped| format!("{stopped:.1} ms")),
+            ms(Instant::now()),
+            frames_of(self.output_device).map_or("unknown".into(), |frames| frames.to_string()),
+        );
     }
+}
+
+/// A moment after the tap was made, for the log.
+fn shown_ms(moment: Option<Duration>) -> String {
+    moment.map_or("none".into(), |at| {
+        format!("{:.1} ms", at.as_secs_f64() * 1000.0)
+    })
+}
+
+/// A device's IO buffer size in frames.
+fn frames_of(device: AudioObjectID) -> Option<u32> {
+    read_value::<u32>(device, kAudioDevicePropertyBufferFrameSize).ok()
 }
 
 /// What a tap is for.
@@ -163,21 +287,28 @@ pub(crate) fn start(
         if objects.is_empty() {
             return Err(TapError::ProcessesGone);
         }
+        let default = default_output();
         let (output_device, output_uid) = match output {
             Some(uid) => (
                 super::devices::device_of(uid).ok_or(TapError::NoOutputDevice)?,
                 uid.to_string(),
             ),
-            None => default_output().ok_or(TapError::NoOutputDevice)?,
+            None => default.clone().ok_or(TapError::NoOutputDevice)?,
         };
-        let mut parts = MacVolumeTap {
+        let drift = drift_compensation(&output_uid, default.as_ref().map(|(_, uid)| uid.as_str()));
+        let meter = Arc::new(TapMeter::new(gain));
+        let glide = Arc::new(Glide::new());
+        let mut parts = Parts {
             tap: 0,
             aggregate: 0,
             io_proc: None,
             started: false,
-            meter: Arc::new(TapMeter::new(gain)),
-            glide: (kind == Kind::Volume).then(|| Arc::new(Glide::new())),
+            glide: (kind == Kind::Volume).then(|| glide.clone()),
+            output_device,
+            sample_rate: 0.0,
+            closing: None,
         };
+        let device_frames = frames_of(output_device);
 
         let numbers: Vec<Retained<NSNumber>> = objects
             .iter()
@@ -203,8 +334,9 @@ pub(crate) fn start(
         if status != 0 {
             return Err(refused("create the tap", status));
         }
+        let tapped = glide.made.elapsed();
 
-        let aggregate = aggregate_description(&tap_uid, &output_uid, kind);
+        let aggregate = aggregate_description(&tap_uid, &output_uid, kind, drift);
         // SAFETY: NSDictionary is toll-free bridged to CFDictionary, so the pointer cast is the
         // documented way to pass it; the dictionary outlives the call.
         let status = unsafe {
@@ -214,9 +346,19 @@ pub(crate) fn start(
         if status != 0 {
             return Err(refused("create the aggregate device", status));
         }
+        let aggregated = glide.made.elapsed();
         if let Ok(rate) = read_value::<f64>(parts.aggregate, kAudioDevicePropertyNominalSampleRate)
         {
-            parts.meter.set_sample_rate(rate as f32);
+            meter.set_sample_rate(rate as f32);
+            parts.sample_rate = rate;
+        }
+        // Started at another size, the aggregate would change the output device's IO size
+        // and with it every app's sound.
+        if let Some(frames) = device_frames
+            && let Err(error) =
+                write_value(parts.aggregate, kAudioDevicePropertyBufferFrameSize, frames)
+        {
+            log::debug!("tap: the aggregate keeps its buffer size: {error:#}");
         }
 
         let device_inputs = super::devices::input_buffer_count(output_device);
@@ -227,26 +369,31 @@ pub(crate) fn start(
              {aggregate_inputs:?}, the tap {tap_count}"
         );
 
-        let meter = parts.meter.clone();
-        let glide = parts
-            .glide
-            .clone()
-            .unwrap_or_else(|| Arc::new(Glide::new()));
-        let block = RcBlock::new(
-            move |_now: NonNull<AudioTimeStamp>,
-                  input: NonNull<AudioBufferList>,
-                  _input_time: NonNull<AudioTimeStamp>,
-                  output: NonNull<AudioBufferList>,
-                  _output_time: NonNull<AudioTimeStamp>| {
-                // SAFETY: the audio server passes valid buffer lists for the duration of the call.
-                unsafe {
-                    match kind {
-                        Kind::Volume => copy_with_gain(input, output, &meter, &glide, tap_count),
-                        Kind::Meter => measure(input, output, &meter, tap_count),
-                    }
-                };
-            },
-        );
+        let block = {
+            let (meter, glide) = (meter.clone(), glide.clone());
+            RcBlock::new(
+                move |_now: NonNull<AudioTimeStamp>,
+                      input: NonNull<AudioBufferList>,
+                      input_time: NonNull<AudioTimeStamp>,
+                      output: NonNull<AudioBufferList>,
+                      output_time: NonNull<AudioTimeStamp>| {
+                    // SAFETY: the audio server passes valid buffer lists and time stamps for the
+                    // duration of the call.
+                    unsafe {
+                        match kind {
+                            Kind::Volume => {
+                                glide.note_latency(
+                                    output_time.as_ref().mSampleTime
+                                        - input_time.as_ref().mSampleTime,
+                                );
+                                copy_with_gain(input, output, &meter, &glide, tap_count)
+                            }
+                            Kind::Meter => measure(input, output, &meter, tap_count),
+                        }
+                    };
+                },
+            )
+        };
         // SAFETY: valid out-pointer and device; the audio server copies the block, so ours can be
         // dropped at the end of this function.
         let status = unsafe {
@@ -266,16 +413,56 @@ pub(crate) fn start(
             return Err(refused("start the audio device", status));
         }
         parts.started = true;
-        Ok(Box::new(parts) as Box<dyn VolumeTap>)
+        let started = glide.made.elapsed();
+        if kind == Kind::Volume {
+            glide.wait_running(START_WAIT);
+        }
+        let side = |selector, scope| read_scoped::<u32>(parts.aggregate, selector, scope).ok();
+        log::debug!(
+            "tap: {kind:?} tap made in {:.1} ms, aggregate {:.1} ms, started {:.1} ms, first IO \
+             {}; drift compensation {}; aggregate buffer {:?} frames, safety offset {:?}/{:?}, \
+             latency {:?}/{:?} (in/out); the output device's buffer {:?} frames before, {:?} \
+             after the start",
+            tapped.as_secs_f64() * 1000.0,
+            aggregated.as_secs_f64() * 1000.0,
+            started.as_secs_f64() * 1000.0,
+            shown_ms(Glide::moment(&glide.first_io)),
+            if drift { "on" } else { "off" },
+            frames_of(parts.aggregate),
+            side(
+                kAudioDevicePropertySafetyOffset,
+                kAudioObjectPropertyScopeInput
+            ),
+            side(
+                kAudioDevicePropertySafetyOffset,
+                kAudioObjectPropertyScopeOutput
+            ),
+            side(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput),
+            side(kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput),
+            device_frames,
+            frames_of(output_device),
+        );
+        Ok(Box::new(MacVolumeTap {
+            parts: Some(parts),
+            meter,
+        }) as Box<dyn VolumeTap>)
     })
 }
 
-/// The settings of the private aggregate device: the default output as main device and the
-/// tap as input, with drift compensation (the tap and the device run on different clocks).
+/// Drift compensation is needed only when the tap plays to another device than the default
+/// output (`default_uid`) its app plays to: on the same device both run on one clock, and the
+/// compensation only adds latency and inserts or drops samples.
+fn drift_compensation(output_uid: &str, default_uid: Option<&str>) -> bool {
+    default_uid != Some(output_uid)
+}
+
+/// The settings of the private aggregate device: the output device as main device and the
+/// tap as input, with drift compensation when `drift` (see `drift_compensation`).
 fn aggregate_description(
     tap_uid: &NSString,
     output_uid: &str,
     kind: Kind,
+    drift: bool,
 ) -> Retained<NSDictionary<NSString, NSObject>> {
     let key =
         |key: &std::ffi::CStr| NSString::from_str(key.to_str().expect("Core Audio keys are ASCII"));
@@ -295,7 +482,7 @@ fn aggregate_description(
             kAudioSubTapUIDKey,
             NSString::from_str(&tap_uid.to_string()).into_super(),
         ),
-        (kAudioSubTapDriftCompensationKey, flag(true)),
+        (kAudioSubTapDriftCompensationKey, flag(drift)),
     ]);
     let unique = format!("org.toolcrab.Toolcrab.tap.{}", tap_uid);
     entry(&[
@@ -341,10 +528,11 @@ fn tap_buffers(available: usize, tap_count: usize) -> Range<usize> {
 }
 
 /// Plays the tap's stream (its first buffer, interleaved) on every output buffer, frame
-/// by frame (`Mixdown`), gliding from the gains `glide` kept to the meter's (to silence once
-/// the tap closes). The output's channels are counted across its buffers (interleaved or
-/// one per channel), so left and right reach the device's channels 0 and 1. Samples are
-/// 32-bit floats, the format the audio server uses for IO procs.
+/// by frame (`Mixdown`), gliding over the buffer from the gains `glide` kept to the meter's;
+/// the first buffer fades in, and once the tap closes one fades out, each over `fade_frames`.
+/// The output's channels are counted across its buffers (interleaved or one per channel), so
+/// left and right reach the device's channels 0 and 1. Samples are 32-bit floats, the format
+/// the audio server uses for IO procs.
 ///
 /// # Safety
 /// Both lists must be valid `AudioBufferList`s whose buffers hold `mDataByteSize` bytes.
@@ -358,7 +546,8 @@ unsafe fn copy_with_gain(
     // SAFETY: the caller guarantees valid lists; `buffers` reads exactly `mNumberBuffers` entries.
     let (inputs, outputs) = unsafe { (buffers(input), buffers(output)) };
     let inputs = &inputs[tap_buffers(inputs.len(), tap_count)];
-    let closing = glide.state.load(Ordering::Acquire) != OPEN;
+    let state = glide.state.load(Ordering::Acquire);
+    let closing = state >= CLOSING;
     let channels_of = |buffer: &AudioBuffer| (buffer.mNumberChannels as usize).max(1);
     let device_channels = outputs.iter().map(channels_of).sum();
     let out_frames = outputs
@@ -369,6 +558,12 @@ unsafe fn copy_with_gain(
     let gain = if closing { 0.0 } else { meter.gain() };
     let gains = ChannelGains::new(gain, meter.balance(), device_channels);
     let now = Instant::now();
+    glide.mark(&glide.first_io, now);
+    let span = if state == FRESH || closing {
+        fade_frames(meter.sample_rate().unwrap_or(f32::NAN), out_frames)
+    } else {
+        usize::MAX
+    };
     let (source, in_channels): (&[f32], usize) = match inputs.first() {
         // SAFETY: each buffer's data holds `mDataByteSize` bytes of f32 samples.
         Some(buffer) => (unsafe { samples(buffer) }, channels_of(buffer)),
@@ -380,9 +575,13 @@ unsafe fn copy_with_gain(
         in_channels,
         glide.last(),
         gains,
+        span,
         device_channels,
         out_frames,
     );
+    if mix.peak_in > 0.0 {
+        glide.mark(&glide.first_sound, now);
+    }
     let (mut peak_out, mut first) = (0.0f32, 0);
     for target in outputs {
         // SAFETY: as above, writable.
@@ -392,8 +591,14 @@ unsafe fn copy_with_gain(
     }
     meter.record(mix.peak_in, peak_out, now);
     glide.set_last(gains);
-    if closing {
-        glide.state.store(FADED, Ordering::Release);
+    match state {
+        FRESH => {
+            let _ = glide
+                .state
+                .compare_exchange(FRESH, OPEN, Ordering::AcqRel, Ordering::Acquire);
+        }
+        CLOSING => glide.state.store(FADED, Ordering::Release),
+        _ => {}
     }
 }
 
@@ -622,7 +827,8 @@ mod tests {
     fn a_fade_out_nobody_plays_gives_up_after_its_wait() {
         let glide = steady();
         let start = Instant::now();
-        glide.fade_out(Duration::from_millis(5));
+        glide.close();
+        glide.wait_faded(Duration::from_millis(5));
         assert!(start.elapsed() >= Duration::from_millis(5));
         assert_eq!(glide.state.load(Ordering::Relaxed), CLOSING);
     }
@@ -638,10 +844,95 @@ mod tests {
             block.state.store(FADED, Ordering::Release);
         });
         let start = Instant::now();
-        glide.fade_out(Duration::from_secs(5));
+        glide.close();
+        glide.wait_faded(Duration::from_secs(5));
         player.join().unwrap();
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(glide.state.load(Ordering::Relaxed), FADED);
+    }
+
+    #[test]
+    fn a_tap_fades_in_and_out_within_3_ms_and_glides_gain_changes_over_the_buffer() {
+        // 1 kHz: the 3 ms fade takes 3 frames of an 8-frame buffer.
+        let mut app = [APP; 16];
+        let mut input = List::new([&mut app], [2]);
+        let meter = TapMeter::new(1.0);
+        meter.set_sample_rate(1000.0);
+        let glide = Glide::new();
+        let mut cycle = || {
+            let mut out = [9.0f32; 16];
+            let mut output = List::new([&mut out], [2]);
+            // SAFETY: both lists point at live arrays of the stated sizes.
+            unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+            out.iter()
+                .step_by(2)
+                .map(|sample| sample / APP)
+                .collect::<Vec<f32>>()
+        };
+        let third = 1.0 / 3.0;
+        assert_eq!(
+            cycle(),
+            [third, 2.0 * third, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            "in"
+        );
+        assert_eq!(glide.state.load(Ordering::Relaxed), OPEN);
+        meter.set_gain(0.5);
+        let lowered = cycle();
+        assert!(lowered[..4].iter().all(|&level| level > 0.5), "{lowered:?}");
+        assert_eq!(lowered[7], 0.5, "a gain change spans the buffer");
+        glide.close();
+        let closing = cycle();
+        assert_eq!(closing[2..], [0.0; 6], "out within the fade");
+        assert!(closing[0] > 0.0 && closing[1] > 0.0, "{closing:?}");
+        assert_eq!(glide.state.load(Ordering::Relaxed), FADED);
+    }
+
+    #[test]
+    fn a_volume_tap_notes_when_it_first_ran_and_first_heard_sound() {
+        let meter = TapMeter::new(1.0);
+        let glide = Glide::new();
+        let mut silence = [0.0f32; 8];
+        let mut input = List::new([&mut silence], [2]);
+        let mut out = [9.0f32; 8];
+        let mut output = List::new([&mut out], [2]);
+        assert_eq!(Glide::moment(&glide.first_io), None);
+        // SAFETY: both lists point at live arrays of the stated sizes.
+        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+        let ran = Glide::moment(&glide.first_io).expect("ran");
+        assert_eq!(
+            Glide::moment(&glide.first_sound),
+            None,
+            "silence is no sound"
+        );
+        let mut app = [APP; 8];
+        let mut input = List::new([&mut app], [2]);
+        // SAFETY: as above.
+        unsafe { copy_with_gain(input.ptr(), output.ptr(), &meter, &glide, 1) };
+        assert_eq!(Glide::moment(&glide.first_io), Some(ran), "the first stays");
+        assert!(Glide::moment(&glide.first_sound).is_some_and(|heard| heard >= ran));
+        glide.note_latency(-5.0);
+        glide.note_latency(f64::NAN);
+        assert_eq!(
+            glide.latency.load(Ordering::Relaxed),
+            u32::MAX,
+            "not a latency"
+        );
+        glide.note_latency(1024.0);
+        glide.note_latency(512.0);
+        assert_eq!(glide.latency.load(Ordering::Relaxed), 1024, "the first one");
+    }
+
+    #[test]
+    fn drift_is_compensated_only_towards_another_device_than_the_default() {
+        assert!(
+            !drift_compensation("speakers", Some("speakers")),
+            "the app's own device"
+        );
+        assert!(drift_compensation("headphones", Some("speakers")), "routed");
+        assert!(
+            drift_compensation("speakers", None),
+            "no default known: safe"
+        );
     }
 
     #[test]
