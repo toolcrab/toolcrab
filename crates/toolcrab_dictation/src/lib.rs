@@ -700,7 +700,7 @@ fn system_deps(notifier: Notifier, ducking: Ducking) -> Result<Deps> {
         glances: Box::new(notifier),
         keep_awake: Box::new(SystemAwake::default()),
         ducking,
-        call_mode: Box::new(service::SystemCallMode),
+        call_mode: service::system_call_mode(),
         sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
     })
 }

@@ -534,12 +534,18 @@ pub(crate) const FAKE_MIC: &str = "fake-mic";
 pub(crate) struct FakeCallMode {
     pub(crate) on: Arc<AtomicBool>,
     pub(crate) asked: Arc<Mutex<Vec<Option<String>>>>,
+    /// The service's `CallMode::on_change` wake.
+    pub(crate) wake: Arc<Mutex<Option<Box<dyn Fn() + Send>>>>,
 }
 
 impl CallMode for FakeCallMode {
     fn on(&self, input: Option<&str>) -> bool {
         lock(&self.asked).push(input.map(Into::into));
         self.on.load(Ordering::SeqCst)
+    }
+
+    fn on_change(&mut self, wake: Box<dyn Fn() + Send>) {
+        *lock(&self.wake) = Some(wake);
     }
 }
 

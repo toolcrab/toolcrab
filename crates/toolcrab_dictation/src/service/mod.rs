@@ -10,6 +10,7 @@
 
 pub mod actions;
 pub mod builtin;
+mod call_mode;
 pub mod deliver;
 pub mod dictation;
 pub mod drafts;
@@ -31,6 +32,7 @@ pub mod voice;
 pub mod worker;
 
 pub use actions::{Action, ActionError, SavedActions};
+pub use call_mode::AskedAside;
 pub use deliver::{Delivery, Moment, NotPasted};
 use deliver::{Pending, Phase};
 pub use dictation::{Audio, Chunk, Dictation, Gap, Refusal, State, Version, Waiting};
@@ -302,6 +304,9 @@ pub trait KeepAwake: Send {
 pub trait CallMode: Send {
     /// `input`: the recording's device (`Capture::device_id`); `None` when unknown.
     fn on(&self, input: Option<&str>) -> bool;
+    /// `wake` is called when what `on` gives changed by itself (an answer that came aside);
+    /// by default it never does.
+    fn on_change(&mut self, _wake: Box<dyn Fn() + Send>) {}
 }
 
 /// `toolcrab_platform::headset_call_mode`.
@@ -310,6 +315,16 @@ pub struct SystemCallMode;
 impl CallMode for SystemCallMode {
     fn on(&self, input: Option<&str>) -> bool {
         toolcrab_platform::headset_call_mode(input)
+    }
+}
+
+/// The system's `CallMode`: asked aside on Linux, where the check talks to the sound server,
+/// which can stall; macOS reads cheap device properties at once.
+pub fn system_call_mode() -> Box<dyn CallMode> {
+    if cfg!(target_os = "linux") {
+        Box::new(AskedAside::new(SystemCallMode))
+    } else {
+        Box::new(SystemCallMode)
     }
 }
 
@@ -928,6 +943,8 @@ enum Msg {
     Tick,
     /// The keys of `Phase::Answer` may have their answer.
     KeysAnswered,
+    /// What `CallMode::on` gives changed by itself.
+    CallModeChanged,
     Shutdown(Sender<()>),
 }
 
@@ -1028,6 +1045,11 @@ impl DictationHandle {
             let _ = held.send(Msg::TextHeld);
         }));
         let text = deps.text.clone();
+        let mut call_mode = deps.call_mode;
+        let changed = calls.clone();
+        call_mode.on_change(Box::new(move || {
+            let _ = changed.send(Msg::CallModeChanged);
+        }));
         let mut controller = Controller {
             store: Store::new(deps.root),
             models: deps.models,
@@ -1040,7 +1062,7 @@ impl DictationHandle {
             glances: deps.glances,
             keep_awake: deps.keep_awake,
             ducking: deps.ducking,
-            call_mode: deps.call_mode,
+            call_mode,
             sounder: deps.sounder,
             settings,
             remembered: Remembered::default(),
@@ -2049,6 +2071,7 @@ impl Controller {
             }
             Msg::Downloaded(slot, result) => self.downloaded(slot, result),
             Msg::TextHeld => {}
+            Msg::CallModeChanged => self.hold_ducking(),
             Msg::Played { seq, end } => self.played(seq, end),
             Msg::Rewrite { seq, event } => self.rewrite_event(seq, event),
             Msg::Tick => self.dirty = false,

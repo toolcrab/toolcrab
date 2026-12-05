@@ -196,6 +196,25 @@ fn the_call_mode_is_looked_at_again_every_check_while_it_records_and_flips_the_l
 }
 
 #[test]
+fn an_answer_that_changed_by_itself_moves_the_level_at_once() {
+    let rig = rig("duck-call-wake");
+    let handle = rig.start();
+    let wake = || (lock(&rig.call_mode.wake).as_ref().expect("a wake"))();
+    wake();
+    settle(&handle);
+    assert_eq!(asked(&rig), 0, "nothing records");
+    handle.start_recording().unwrap();
+    assert_eq!(rig.ducking.level(), Some(0.2));
+    call_mode(&rig, true);
+    wake();
+    wait_for("the call mode", || rig.ducking.level().is_none());
+    call_mode(&rig, false);
+    wake();
+    wait_for("the lowering again", || rig.ducking.level() == Some(0.2));
+    handle.shutdown();
+}
+
+#[test]
 fn a_clock_jumping_back_looks_again_at_once() {
     let rig = rig("duck-call-jump");
     let handle = rig.start();
