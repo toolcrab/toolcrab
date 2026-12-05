@@ -461,6 +461,10 @@ pub(crate) fn input_mute() -> Option<bool> {
     native_source(None).input_mute()
 }
 
+pub(crate) fn headset_call_mode() -> bool {
+    native_source(None).headset_call_mode()
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;

@@ -58,6 +58,7 @@ pub(crate) use awake::keep_awake;
 pub(crate) use backup::exclude_from_backup;
 pub(crate) use caret::caret;
 pub(crate) use color::pick_color;
+pub(crate) use devices::headset_call_mode;
 pub(crate) use hotkey::register_hotkey;
 pub(crate) use icon::{
     app_icon_png, frontmost_app, installed_app, open_file, open_url, reveal_files, running_apps,

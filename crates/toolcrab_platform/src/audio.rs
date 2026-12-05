@@ -81,6 +81,58 @@ pub struct OutputDevice {
     pub transport: Transport,
 }
 
+/// A device as `one_bluetooth_headset` sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceFacts {
+    /// `OutputDevice::uid`; empty when unknown.
+    pub uid: String,
+    pub transport: Transport,
+    /// The uids of the devices the system names as parts of the same hardware (macOS: the
+    /// related devices); may be empty.
+    pub related: Vec<String>,
+}
+
+/// The Bluetooth address inside a device uid (`00-1B-66-AA-BB-CC:input` on macOS,
+/// `bluez_output.00_1B_66_AA_BB_CC.1` on Linux): six hex pairs joined by one of `-`, `_`, `:`,
+/// not part of a longer hex run. Upper case without separators.
+pub fn bluetooth_address(uid: &str) -> Option<String> {
+    const LEN: usize = 17;
+    let bytes = uid.as_bytes();
+    let hex = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_hexdigit);
+    (0..=bytes.len().checked_sub(LEN)?).find_map(|start| {
+        let separator = bytes[start + 2];
+        let fits = matches!(separator, b'-' | b'_' | b':')
+            && (0..LEN).all(|i| match i % 3 {
+                2 => bytes[start + i] == separator,
+                _ => hex(start + i),
+            })
+            && !(start > 0 && hex(start - 1))
+            && !hex(start + LEN);
+        fits.then(|| {
+            uid[start..start + LEN]
+                .chars()
+                .filter(char::is_ascii_hexdigit)
+                .map(|c| c.to_ascii_uppercase())
+                .collect()
+        })
+    })
+}
+
+/// Whether the recording `input` and the playing `output` are one Bluetooth headset. Its own
+/// microphone puts such a headset in its call mode (hands-free), where everything it plays is
+/// already quieter and of lower quality. Unknown ids are never the same device.
+pub fn one_bluetooth_headset(input: &DeviceFacts, output: &DeviceFacts) -> bool {
+    if input.transport != Transport::Bluetooth || output.transport != Transport::Bluetooth {
+        return false;
+    }
+    let known = |uid: &String| !uid.is_empty();
+    let same_uid = known(&input.uid) && input.uid == output.uid;
+    let related = (known(&output.uid) && input.related.contains(&output.uid))
+        || (known(&input.uid) && output.related.contains(&input.uid));
+    let address = bluetooth_address(&input.uid);
+    same_uid || related || (address.is_some() && address == bluetooth_address(&output.uid))
+}
+
 /// The unique id prefix of Toolcrab's own private aggregate devices (see the tap).
 pub const OWN_DEVICE_PREFIX: &str = "org.toolcrab.Toolcrab.";
 
@@ -878,6 +930,131 @@ mod tests {
     use super::*;
 
     const FRESH: Duration = Duration::from_millis(200);
+
+    fn device(uid: &str, transport: Transport) -> DeviceFacts {
+        DeviceFacts {
+            uid: uid.into(),
+            transport,
+            related: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_bluetooth_address_is_found_in_every_systems_uid() {
+        let address = Some("001B66AABBCC".to_string());
+        for uid in [
+            "00-1B-66-AA-BB-CC:input",
+            "00-1b-66-aa-bb-cc:output",
+            "00-1B-66-AA-BB-CC",
+            "bluez_output.00_1B_66_AA_BB_CC.1",
+            "bluez_input.00:1B:66:AA:BB:CC.0",
+            "bluez_source.00_1B_66_AA_BB_CC.headset_head_unit",
+            "bluez_sink.00_1B_66_AA_BB_CC.a2dp_sink",
+        ] {
+            assert_eq!(bluetooth_address(uid), address, "{uid}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_six_hex_pairs_with_one_separator_is_an_address() {
+        for uid in [
+            "",
+            "BuiltInMicrophoneDevice",
+            "00-1B-66-AA-BB",
+            "00-1B-66-AA-BB-C",
+            "00-1B-66_AA-BB-CC",
+            "00 1B 66 AA BB CC",
+            "001B66AABBCC",
+            "00-1B-66-AA-BB-CG",
+            "A00-1B-66-AA-BB-CC",
+            "00-1B-66-AA-BB-CCD",
+            "AppleUSBAudioEngine:Vendor:Headset:1234:1,2",
+            "é-00-1B-66-AA-BB",
+        ] {
+            assert_eq!(bluetooth_address(uid), None, "{uid}");
+        }
+        assert_eq!(
+            bluetooth_address("é00-1B-66-AA-BB-CCé").as_deref(),
+            Some("001B66AABBCC"),
+            "non-hex neighbours, also outside ASCII"
+        );
+        assert_eq!(
+            bluetooth_address("x:00-1B-66-AA-BB-CC:y:11-22-33-44-55-66").as_deref(),
+            Some("001B66AABBCC"),
+            "the first"
+        );
+    }
+
+    #[test]
+    fn a_headsets_own_microphone_and_its_output_are_one_headset() {
+        use Transport::Bluetooth;
+        let output = device("00-1B-66-AA-BB-CC:output", Bluetooth);
+        let input = device("00-1B-66-AA-BB-CC:input", Bluetooth);
+        assert!(one_bluetooth_headset(&input, &output), "by the address");
+        assert!(
+            one_bluetooth_headset(&output, &output),
+            "one device, both ways"
+        );
+        let linux_in = device("bluez_input.00_1B_66_AA_BB_CC.0", Bluetooth);
+        let linux_out = device("bluez_output.00_1B_66_AA_BB_CC.1", Bluetooth);
+        assert!(one_bluetooth_headset(&linux_in, &linux_out));
+        let related_in = DeviceFacts {
+            related: vec!["opaque-out".into()],
+            ..device("opaque-in", Bluetooth)
+        };
+        let related_out = device("opaque-out", Bluetooth);
+        assert!(one_bluetooth_headset(&related_in, &related_out), "related");
+        assert!(
+            one_bluetooth_headset(&related_out, &related_in),
+            "either way"
+        );
+    }
+
+    #[test]
+    fn any_other_pair_is_no_headset_in_call_mode() {
+        use Transport::*;
+        let headset_out = device("00-1B-66-AA-BB-CC:output", Bluetooth);
+        let headset_in = device("00-1B-66-AA-BB-CC:input", Bluetooth);
+        let built_in_mic = device("BuiltInMicrophoneDevice", Other);
+        let speakers = DeviceFacts {
+            related: vec!["BuiltInMicrophoneDevice".into()],
+            ..device("BuiltInSpeakerDevice", BuiltInSpeakers)
+        };
+        assert!(
+            !one_bluetooth_headset(&built_in_mic, &headset_out),
+            "the headset plays, another microphone records"
+        );
+        assert!(
+            !one_bluetooth_headset(&headset_in, &speakers),
+            "the headset records, the speakers play: they are not in a call mode"
+        );
+        let other_in = device("11-22-33-44-55-66:input", Bluetooth);
+        assert!(
+            !one_bluetooth_headset(&other_in, &headset_out),
+            "two headsets"
+        );
+        let usb = device("AppleUSBAudioEngine:Vendor:Headset:1234:1,2", Usb);
+        assert!(!one_bluetooth_headset(&usb, &usb), "a USB headset");
+        let wired = device("BuiltInHeadphoneOutputDevice", Headphones);
+        assert!(!one_bluetooth_headset(&built_in_mic, &wired), "wired");
+        let mut unknown_transport = headset_in.clone();
+        unknown_transport.transport = Other;
+        assert!(!one_bluetooth_headset(&unknown_transport, &headset_out));
+        let no_ids = device("", Bluetooth);
+        assert!(!one_bluetooth_headset(&no_ids, &no_ids), "no ids");
+        let related_to_nothing = DeviceFacts {
+            related: vec![String::new()],
+            ..device("opaque", Bluetooth)
+        };
+        assert!(!one_bluetooth_headset(&related_to_nothing, &no_ids));
+        assert!(!one_bluetooth_headset(&no_ids, &related_to_nothing));
+        let unrelated = device("opaque-2", Bluetooth);
+        assert!(!one_bluetooth_headset(&unrelated, &related_to_nothing));
+        assert!(
+            !one_bluetooth_headset(&speakers, &built_in_mic),
+            "related but not Bluetooth"
+        );
+    }
 
     #[test]
     fn the_meter_keeps_each_boost_problem_until_it_is_cleared() {

@@ -50,10 +50,11 @@ pub use app_group::{AppGroup, app_group_of, macos_app_group};
 pub use app_id::{AppId, AppIdKind};
 pub use audio::{
     AUDIBLE_THRESHOLD, AppInfo, AudioProcess, AudioSide, AudioSnapshot, AudioSource, AudioWatch,
-    BoostProblem, ChannelGains, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX, OnAudioUpdate,
-    OutputDevice, SampleFormat, TAP_FADE, TapError, TapLevels, TapMeter, Transport, VolumeTap,
-    audible_within, balance_of_sides, checked_balance, clamp_volume, fade_frames, is_listed_output,
-    merge_burst, peak_of_bytes, rebased_before, relative_level, sides_with_balance, unique_apps,
+    BoostProblem, ChannelGains, DeviceFacts, MAX_MERGE, MERGE_WINDOW, Mixdown, OWN_DEVICE_PREFIX,
+    OnAudioUpdate, OutputDevice, SampleFormat, TAP_FADE, TapError, TapLevels, TapMeter, Transport,
+    VolumeTap, audible_within, balance_of_sides, bluetooth_address, checked_balance, clamp_volume,
+    fade_frames, is_listed_output, merge_burst, one_bluetooth_headset, peak_of_bytes,
+    rebased_before, relative_level, sides_with_balance, unique_apps,
 };
 
 pub use capabilities::{
@@ -1204,6 +1205,29 @@ pub fn output_mute() -> Option<bool> {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     None
+}
+
+/// Whether the default output is a Bluetooth headset whose own microphone records
+/// (`one_bluetooth_headset`), so it plays in its call mode. `input`: the recording's device as
+/// its unique id (macOS: cpal's device id is the Core Audio UID); `None`: the default input.
+/// Linux reads the default source and sink by name and ignores `input` (cpal's ALSA ids are
+/// no sound server names); Windows is always `false`. `false` too when nothing can be read.
+/// Talks to the audio server: not for the main thread.
+pub fn headset_call_mode(input: Option<&str>) -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::headset_call_mode(input);
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = input;
+        linux::audio::system::headset_call_mode()
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = input;
+        false
+    }
 }
 
 /// The size of a display notch (camera housing) in points.

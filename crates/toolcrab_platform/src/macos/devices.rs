@@ -9,15 +9,16 @@ use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
     AudioObjectPropertyAddress, AudioObjectPropertyScope, AudioObjectPropertySelector,
     AudioObjectSetPropertyData, kAudioDevicePropertyDataSource, kAudioDevicePropertyDeviceUID,
-    kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyStreams,
-    kAudioDevicePropertyTransportType, kAudioHardwarePropertyDefaultInputDevice,
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput,
+    kAudioDevicePropertyRelatedDevices, kAudioDevicePropertyStreamConfiguration,
+    kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType,
+    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput,
 };
 
 use super::audio::{SYSTEM, read_string, read_value};
-use crate::{OutputDevice, Transport, is_listed_output};
+use crate::{DeviceFacts, OutputDevice, Transport, is_listed_output};
 
 fn scoped(
     selector: AudioObjectPropertySelector,
@@ -48,12 +49,14 @@ fn data_size(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> usi
 
 /// Every audio device object.
 fn device_ids() -> Vec<AudioObjectID> {
-    let address = scoped(
-        kAudioHardwarePropertyDevices,
-        kAudioObjectPropertyScopeGlobal,
-    );
+    object_list(SYSTEM, kAudioHardwarePropertyDevices)
+}
+
+/// A global property of `object` that lists objects; empty when it is missing.
+fn object_list(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Vec<AudioObjectID> {
+    let address = scoped(selector, kAudioObjectPropertyScopeGlobal);
     let mut ids: Vec<AudioObjectID> =
-        vec![0; data_size(SYSTEM, &address) / size_of::<AudioObjectID>()];
+        vec![0; data_size(object, &address) / size_of::<AudioObjectID>()];
     if ids.is_empty() {
         return ids;
     }
@@ -61,7 +64,7 @@ fn device_ids() -> Vec<AudioObjectID> {
     // SAFETY: `ids` is a writable buffer of `size` bytes.
     let status = unsafe {
         AudioObjectGetPropertyData(
-            SYSTEM,
+            object,
             NonNull::from(&address),
             0,
             null(),
@@ -156,6 +159,33 @@ fn devices(scope: AudioObjectPropertyScope) -> Vec<OutputDevice> {
             })
         })
         .collect()
+}
+
+/// `crate::headset_call_mode`: the device `input` (a UID; `None`: the default input) and the
+/// default output.
+pub(crate) fn headset_call_mode(input: Option<&str>) -> bool {
+    let input = match input {
+        Some(uid) => device_of(uid),
+        None => super::audio::default_input(),
+    };
+    let (Some(input), Some((output, _))) = (input, super::audio::default_output()) else {
+        return false;
+    };
+    crate::audio::one_bluetooth_headset(&facts(input), &facts(output))
+}
+
+/// What `one_bluetooth_headset` needs of `device`.
+fn facts(device: AudioObjectID) -> DeviceFacts {
+    let transport = read_value::<u32>(device, kAudioDevicePropertyTransportType).unwrap_or(0);
+    DeviceFacts {
+        uid: read_string(device, kAudioDevicePropertyDeviceUID).unwrap_or_default(),
+        transport: transport_of(transport, None),
+        related: object_list(device, kAudioDevicePropertyRelatedDevices)
+            .into_iter()
+            .filter(|related| *related != device)
+            .filter_map(|related| read_string(related, kAudioDevicePropertyDeviceUID))
+            .collect(),
+    }
 }
 
 /// The device object with `uid`, if it is connected.
@@ -290,6 +320,11 @@ mod tests {
                 "each input stream fills at least one buffer: {streams} streams, {buffers:?}"
             );
         }
+        assert!(
+            !headset_call_mode(Some("toolcrab-no-such-device")),
+            "an input that is not there"
+        );
+        let _ = headset_call_mode(None);
         assert!(
             set_default_input("toolcrab-no-such-device").is_err(),
             "an unknown device is refused before anything is written"

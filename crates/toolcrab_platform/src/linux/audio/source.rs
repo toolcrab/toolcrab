@@ -114,6 +114,14 @@ impl PulseAudioSource {
         self.reader.default_sink().ok()??.mute
     }
 
+    /// `crate::headset_call_mode`; `false` when the server does not answer.
+    pub fn headset_call_mode(&self) -> bool {
+        self.reader
+            .server
+            .info()
+            .is_ok_and(|info| snapshot::headset_call_mode(&info))
+    }
+
     /// The mute of the default input device; `None` when there is none (a monitor is none).
     pub fn input_mute(&self) -> Option<bool> {
         let lists = self.reader.lists().ok()?;
