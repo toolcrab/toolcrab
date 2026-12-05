@@ -80,9 +80,10 @@ pub enum SessionAnswer {
     Refused,
     /// The session manager failed.
     Unreachable,
-    /// The session did not answer within `call_wait`, and its call was cancelled.
+    /// The session did not answer by its `call_deadline`, and its call was cancelled.
     Late,
-    /// Too little time was left to ask the session (`call_wait` is `None`): it was not asked.
+    /// Too little time was left to ask the session (`call_deadline` is `None`): it was not
+    /// asked.
     NoTime,
     /// The media thread did not answer within the budget: its call may still arrive.
     NoAnswer,
@@ -95,14 +96,20 @@ pub const KEY_SLACK: Duration = Duration::from_millis(100);
 /// may still act after the key went out, so the key goes out alone.
 pub const MIN_CALL_WAIT: Duration = Duration::from_millis(50);
 
-/// How long a session call (or the session manager's request) may take at `now` when its
-/// answer is due at `answer_by`; `None` when less than `MIN_CALL_WAIT` is left, so the call is
-/// not started.
-pub fn call_wait(now: Instant, answer_by: Instant) -> Option<Duration> {
+/// When a session call (or the session manager's request) about to start at `now` must have
+/// answered, its answer being due at `answer_by`; `None` when less than `MIN_CALL_WAIT` is
+/// left, so the call is not started. Decided once, before the start.
+pub fn call_deadline(now: Instant, answer_by: Instant) -> Option<Instant> {
     let wait = answer_by
         .saturating_duration_since(now)
         .saturating_sub(KEY_SLACK);
-    (wait >= MIN_CALL_WAIT).then_some(wait)
+    (wait >= MIN_CALL_WAIT).then(|| now + wait)
+}
+
+/// How long a call already running at `now` is still waited for: up to its `deadline`, with no
+/// floor (cancelling it at once would leave it to act after the key went out too).
+pub fn running_wait(now: Instant, deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(now)
 }
 
 /// Whether the key goes out as a key press after `answer`: the session did not take it and
@@ -314,14 +321,14 @@ mod tests {
     fn a_session_call_ends_in_time_to_send_the_key() {
         let now = Instant::now();
         let ms = Duration::from_millis;
-        assert_eq!(call_wait(now, now + ms(600)), Some(ms(500)));
+        assert_eq!(call_deadline(now, now + ms(600)), Some(now + ms(500)));
         assert_eq!(
-            call_wait(now, now + KEY_SLACK + MIN_CALL_WAIT + ms(1)),
-            Some(MIN_CALL_WAIT + ms(1))
+            call_deadline(now, now + KEY_SLACK + MIN_CALL_WAIT + ms(1)),
+            Some(now + MIN_CALL_WAIT + ms(1))
         );
         assert_eq!(
-            call_wait(now, now + KEY_SLACK + MIN_CALL_WAIT),
-            Some(MIN_CALL_WAIT),
+            call_deadline(now, now + KEY_SLACK + MIN_CALL_WAIT),
+            Some(now + MIN_CALL_WAIT),
             "the floor itself is enough"
         );
         assert!(KEY_SLACK + MIN_CALL_WAIT < crate::media::BUDGET);
@@ -332,17 +339,38 @@ mod tests {
         let now = Instant::now();
         let ms = Duration::from_millis;
         assert_eq!(
-            call_wait(now, now + KEY_SLACK + MIN_CALL_WAIT - ms(1)),
+            call_deadline(now, now + KEY_SLACK + MIN_CALL_WAIT - ms(1)),
             None,
             "a millisecond under the floor"
         );
-        assert_eq!(call_wait(now, now + KEY_SLACK), None, "a zero wait");
-        assert_eq!(call_wait(now, now + ms(50)), None, "inside the slack");
-        assert_eq!(call_wait(now, now), None, "due now");
+        assert_eq!(call_deadline(now, now + KEY_SLACK), None, "a zero wait");
+        assert_eq!(call_deadline(now, now + ms(50)), None, "inside the slack");
+        assert_eq!(call_deadline(now, now), None, "due now");
         assert_eq!(
-            call_wait(now + ms(700), now + ms(600)),
+            call_deadline(now + ms(700), now + ms(600)),
             None,
             "already past due"
         );
+    }
+
+    #[test]
+    fn a_started_call_is_waited_for_to_its_deadline_with_no_floor() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let answer_by = start + KEY_SLACK + MIN_CALL_WAIT;
+        let deadline = call_deadline(start, answer_by).expect("just enough to start");
+        assert_eq!(running_wait(start, deadline), MIN_CALL_WAIT);
+        // Starting took longer than the floor's margin: the call is still waited for.
+        let started = start + ms(30);
+        assert_eq!(call_deadline(started, answer_by), None, "the floor is gone");
+        assert_eq!(running_wait(started, deadline), MIN_CALL_WAIT - ms(30));
+        assert_eq!(running_wait(deadline - ms(1), deadline), ms(1));
+        assert_eq!(running_wait(deadline, deadline), Duration::ZERO, "due now");
+        assert_eq!(
+            running_wait(deadline + ms(5), deadline),
+            Duration::ZERO,
+            "past it: only what already came"
+        );
+        assert!(deadline + KEY_SLACK == answer_by, "the key keeps its slack");
     }
 }

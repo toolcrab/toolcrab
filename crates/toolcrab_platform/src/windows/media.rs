@@ -139,8 +139,9 @@ impl Sessions {
         if let Some(manager) = &self.manager {
             return Ok(manager.clone());
         }
+        let deadline = media_names::call_deadline(Instant::now(), by).ok_or_else(late)?;
         let manager = Manager::RequestAsync()
-            .and_then(|request| await_by(request, by))
+            .and_then(|request| await_by(request, deadline))
             .map_err(|error| failed("the media sessions are not reachable", error))?
             .ok_or_else(late)?;
         self.manager = Some(manager.clone());
@@ -239,16 +240,16 @@ impl Sessions {
 enum Called {
     /// Whether the session took it.
     Answered(bool),
-    /// No answer within `media_names::call_wait`; the call was cancelled.
+    /// No answer by its `media_names::call_deadline`; the call was cancelled.
     Late,
     /// Too little time was left: the call was not started.
     NotStarted,
 }
 
 fn call(session: &Session, call: SessionCall, by: Instant) -> ::windows::core::Result<Called> {
-    if media_names::call_wait(Instant::now(), by).is_none() {
+    let Some(deadline) = media_names::call_deadline(Instant::now(), by) else {
         return Ok(Called::NotStarted);
-    }
+    };
     let operation = match call {
         SessionCall::Play => session.TryPlayAsync(),
         SessionCall::Pause => session.TryPauseAsync(),
@@ -256,21 +257,22 @@ fn call(session: &Session, call: SessionCall, by: Instant) -> ::windows::core::R
         SessionCall::SkipNext => session.TrySkipNextAsync(),
         SessionCall::SkipPrevious => session.TrySkipPreviousAsync(),
     }?;
-    Ok(await_by(operation, by)?.map_or(Called::Late, Called::Answered))
+    Ok(await_by(operation, deadline)?.map_or(Called::Late, Called::Answered))
 }
 
-/// The result of `operation`, or `None` (after cancelling it) when it does not end within
-/// `media_names::call_wait`.
+/// The result of the started `operation`, or `None` (after cancelling it) when it does not end
+/// by `deadline` (`media_names::running_wait`).
 fn await_by<T: RuntimeType + Send + 'static>(
     operation: IAsyncOperation<T>,
-    by: Instant,
+    deadline: Instant,
 ) -> ::windows::core::Result<Option<T>> {
     let (done, result) = mpsc::sync_channel(1);
     operation.when(move |answer| {
         let _ = done.send(answer);
     })?;
-    let answer =
-        media_names::call_wait(Instant::now(), by).and_then(|wait| result.recv_timeout(wait).ok());
+    let answer = result
+        .recv_timeout(media_names::running_wait(Instant::now(), deadline))
+        .ok();
     match answer {
         Some(answer) => answer.map(Some),
         None => {
