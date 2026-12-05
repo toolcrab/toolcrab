@@ -53,9 +53,9 @@ clipboard history opened (entry count) or a likely password skipped, an MCP clie
 and each tool call (the command, ok / refused / failed, and its time). These lines hold counts,
 ids, times and names of apps and models, never the words. `toolcrab doctor` prints the path; About → Log → Show log shows the file (macOS and
 Linux; Open log folder on Windows opens its folder) and Copy last lines copies the last 100 lines
-(at most 16 KB). About → Report a problem → Open GitHub opens a GitHub bug page with this system's details and
-the last log lines that fit in its link, which you read before you submit. When lines are
-left out of the link, the page ends by asking you to paste the copied lines.
+(at most 16 KB). About → Report a problem → Open GitHub copies this system's details and the last log lines to
+the clipboard and opens an empty GitHub bug form; paste them there and read them before you
+submit. Nothing is in the link.
 
 The log never holds clipboard contents, dictation text, typed text, settings values, window
 titles, tokens or passwords, device names or the computer's name. Your home folder is written as

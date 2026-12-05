@@ -1,8 +1,9 @@
-//! `report.open`: an agent that hit what looks like a Toolcrab bug opens the same prefilled
-//! GitHub bug page as About → Report a problem (`bug_url_with`), with its own title and text
-//! under "Reported through an AI agent (<name>)". Nothing is sent: the user reads the page in
-//! the browser and submits it. The agent's text loses the home folder and the user's names, as
-//! the log does; one page per agent a minute (`Opened`).
+//! `report.open`: an agent that hit what looks like a Toolcrab bug files the same report as
+//! About → Report a problem (`bug_filing`), with its own title and text under "Reported through
+//! an AI agent (<name>)": the blank GitHub bug form opens and the details go to the clipboard.
+//! Nothing is sent: the user pastes the details, reads them and submits. The agent's text loses
+//! the home folder and the user's names, as the log does; one form per agent a minute
+//! (`Opened`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -13,15 +14,14 @@ use toolcrab_core::{
     Command, CommandError, CommandSpec, Effect, ErrorCode, LogArgs, validate_args,
 };
 
-use super::{BUG_WHAT, URL_MAX, encode, scrub_paths};
+use super::{Filing, encode, scrub_paths};
 use crate::agents::AgentId;
 use crate::{app_log, doctor};
 
 pub const OPEN: &str = "report.open";
-/// The most bytes the title takes in the link, encoded (about 80 plain characters).
+/// The most bytes the title takes, percent-encoded (about 80 plain characters).
 pub const TITLE_MAX: usize = 240;
-/// The most bytes the details take in the link, encoded (about 600 to 900 plain characters),
-/// so the system's details and some log lines still fit in `URL_MAX`.
+/// The most bytes the details take, percent-encoded (about 600 to 900 plain characters).
 pub const DETAILS_MAX: usize = 1000;
 /// The most characters of the `command` argument.
 pub const COMMAND_MAX: usize = 64;
@@ -31,11 +31,14 @@ pub const WINDOW: Duration = Duration::from_secs(60);
 pub const FALLBACK_TITLE: &str = "Problem reported through an AI agent";
 /// Ends details cut to fit.
 pub const CUT: &str = "…\n(cut: the agent's text was longer)";
-/// What the agent tells the user once the page is open.
-pub const TELL_USER: &str =
-    "The issue page is open in your browser; check the text and press Submit new issue.";
-const ALREADY_OPEN: &str = "The issue page is already open in your browser (one page a minute); \
-                            check the text and press Submit new issue.";
+/// What the agent tells the user once the form is open.
+pub const TELL_USER: &str = "An empty issue form is open in your browser and the report's details \
+                             are on your clipboard: paste them into the form, read them and \
+                             remove anything private, then press Submit new issue. Nothing was \
+                             sent.";
+const ALREADY_OPEN: &str = "The issue form is already open in your browser (one a minute) and \
+                            the details are on your clipboard: paste them, read them, then press \
+                            Submit new issue.";
 
 /// The pages opened lately, by agent key: when and which link.
 #[derive(Default)]
@@ -90,15 +93,16 @@ pub struct Text<'a> {
 pub fn spec() -> CommandSpec {
     CommandSpec {
         name: OPEN.into(),
-        description: "Open a prefilled Toolcrab bug report in the browser, only if the user said \
-                      yes. Give a short title, \
+        description: "Open a Toolcrab bug report form, only if the user said yes. It opens an \
+                      empty form in the browser and copies the report to the clipboard. Give a \
+                      short title, \
                       and in details what you did, what you expected and the exact error text \
                       you got, as plain text (about 600 characters are kept; longer text is cut). \
                       Never include clipboard content, dictated text, file contents, passwords \
-                      or other secrets. The page also gets this system's details and the last log \
-                      lines; the home folder and the user's names are hidden. Nothing is sent: \
-                      the user checks the GitHub page and submits it. One page per agent a minute: a \
-                      repeat call returns the same link and opens no tab."
+                      or other secrets. The copied report also gets this system's details and the \
+                      last log lines; the home folder and the user's names are hidden. Nothing is \
+                      sent: the user pastes it into the GitHub form, reads it and submits it. One \
+                      form per agent a minute: a repeat call returns the same link and opens no tab."
             .into(),
         params: json!({
             "type": "object",
@@ -129,7 +133,7 @@ pub fn spec() -> CommandSpec {
 /// `report.open` for the agent with record key `agent` (`None`: the CLI).
 pub fn run(command: &Command, agent: Option<&str>, cx: &mut App) -> Result<Value, CommandError> {
     let reporter = Reporter::of(agent);
-    cx.update_default_global::<Opened, _>(|opened, _| {
+    cx.update_default_global::<Opened, _>(|opened, cx| {
         open(
             &command.args,
             &reporter,
@@ -147,20 +151,20 @@ pub fn run(command: &Command, agent: Option<&str>, cx: &mut App) -> Result<Value
                     &identity,
                 )
             },
-            toolcrab_platform::open_url,
+            |filing| filing.file(cx),
         )
     })
 }
 
-/// Checks `args`, then opens the page `page` builds with `open_url`, unless one was opened for
-/// `reporter` within `WINDOW` before `now`: that link comes back and nothing opens.
+/// Checks `args`, then files the report `page` builds with `file` (copy, open), unless one was
+/// filed for `reporter` within `WINDOW` before `now`: that link comes back and nothing opens.
 pub fn open(
     args: &Value,
     reporter: &Reporter,
     opened: &mut Opened,
     now: Instant,
-    page: impl FnOnce(&Text) -> String,
-    open_url: impl FnOnce(&str) -> anyhow::Result<()>,
+    page: impl FnOnce(&Text) -> Filing,
+    file: impl FnOnce(&Filing) -> anyhow::Result<()>,
 ) -> Result<Value, CommandError> {
     validate_args(&spec(), args)
         .map_err(|message| CommandError::new(ErrorCode::InvalidArgs, message))?;
@@ -172,20 +176,24 @@ pub fn open(
         details: args["details"].as_str().unwrap_or_default(),
         command: args["command"].as_str(),
     };
-    let url = page(&text);
-    open_url(&url).map_err(|error| {
+    let filing = page(&text);
+    let url = filing.url.clone();
+    file(&filing).map_err(|error| {
         CommandError::new(
             ErrorCode::Failed,
-            format!("cannot open the browser ({error:#}); give the user this link to open: {url}"),
+            format!(
+                "cannot open the browser ({error:#}); the details are on the clipboard: give \
+                 the user this form to open and paste them into: {url}"
+            ),
         )
     })?;
     opened.0.insert(reporter.key.clone(), (now, url.clone()));
     Ok(json!({ "url": url, "opened": true, "tell_user": TELL_USER }))
 }
 
-/// The bug page for `text` by `reporter`: the title, the agent's section in "What happened?"
-/// and `environment` with the newest lines of `log`, the agent's words without `home` and the
-/// `identity` words, each cut to its cap; the whole link at most `URL_MAX` bytes.
+/// The bug filing for `text` by `reporter`: the title, the agent's section under "What
+/// happened?", then `environment` and the lines of `log`; the agent's words without `home` and
+/// the `identity` words, each cut to its cap.
 pub fn page(
     reporter: &Reporter,
     text: &Text,
@@ -193,7 +201,7 @@ pub fn page(
     log: &str,
     home: &str,
     identity: &[String],
-) -> String {
+) -> Filing {
     let clean = |text: &str| {
         text.trim()
             .lines()
@@ -205,7 +213,7 @@ pub fn page(
         title if title.is_empty() => FALLBACK_TITLE.to_string(),
         title => cut(&title.replace('\n', " "), TITLE_MAX, "…"),
     };
-    let mut what = format!("### {}\n\n", reporter.section);
+    let mut what = format!("{}\n\n", reporter.section);
     if let Some(command) = text.command.map(clean).filter(|c| !c.is_empty()) {
         what += &format!(
             "Command: {}\n\n",
@@ -213,11 +221,10 @@ pub fn page(
         );
     }
     what += &cut(&clean(text.details), DETAILS_MAX, CUT);
-    super::bug_url_with(
-        &[("title", &title), (BUG_WHAT, &what)],
+    super::bug_filing(
+        &[("Title", &title), ("What happened?", &what)],
         environment,
         log,
-        URL_MAX,
     )
 }
 

@@ -726,7 +726,7 @@ settings:
       earlier:
         one: "%{count} earlier report"
         other: "%{count} earlier reports"
-      privacy: "Nothing is sent automatically. Report on GitHub opens a page in your browser that shows the text before you submit it."
+      privacy: "Nothing is sent automatically. Report on GitHub copies the details to your clipboard and opens an empty form in your browser: paste them there and read them before you submit."
       report: "Report on GitHub"
       show: "Show the file"
       dismiss: "Dismiss"
@@ -740,7 +740,7 @@ settings:
       copied: "Copied"
     report:
       title: "Report a problem"
-      description: "Opens a GitHub page with this system's details. You read it before sending."
+      description: "Copies this system's details and opens an empty GitHub form: paste them there and read them before sending."
       open: "Open GitHub"
     support:
       title: "Support Toolcrab"

@@ -727,7 +727,7 @@ settings:
         one: "%{count} segnalazione precedente"
         many: "%{count} segnalazioni precedenti"
         other: "%{count} segnalazioni precedenti"
-      privacy: "Non viene inviato nulla automaticamente. “Segnala su GitHub” apre una pagina nel browser che mostra il testo prima che tu lo invii."
+      privacy: "Non viene inviato nulla in automatico. Segnala su GitHub copia i dettagli negli appunti e apre un modulo vuoto nel browser: incollali lì e leggili prima di inviare."
       report: "Segnala su GitHub"
       show: "Mostra il file"
       dismiss: "Ignora"
@@ -741,7 +741,7 @@ settings:
       copied: "Copiato"
     report:
       title: "Segnala un problema"
-      description: "Apre una pagina di GitHub con i dati di questo sistema. La leggi prima di inviarla."
+      description: "Copia i dettagli di questo sistema e apre un modulo GitHub vuoto: incollali lì e leggili prima di inviare."
       open: "Apri GitHub"
     support:
       title: "Sostieni Toolcrab"

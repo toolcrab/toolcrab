@@ -159,8 +159,7 @@ pub fn this_os_text() -> String {
     )
 }
 
-/// The head of `text`: version, OS, session, app and login entry, short enough for the link
-/// of an issue page.
+/// The head of `text`: version, OS, session, app and login entry, for an issue report.
 pub fn summary(facts: &Facts) -> String {
     let mut text = format!(
         "Toolcrab {} ({})\nOS: {}\n",

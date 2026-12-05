@@ -13,29 +13,27 @@ fn claude() -> Reporter {
     Reporter::of(Some("claude_code"))
 }
 
-fn url_of(text: &Text, log: &str) -> String {
-    page(&claude(), text, ENVIRONMENT, log, HOME, &identity())
+const WHAT: &str = "What happened?";
+
+fn details_of(text: &Text, log: &str) -> String {
+    page(&claude(), text, ENVIRONMENT, log, HOME, &identity()).details
 }
 
-/// The value of query parameter `key` in `url`, percent-decoded.
-fn field(url: &str, key: &str) -> Option<String> {
-    let query = url.split_once('?')?.1;
-    let value = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix(&format!("{key}=")))?;
-    let bytes = value.as_bytes();
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' {
-            out.push(u8::from_str_radix(&value[at + 1..at + 3], 16).unwrap());
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    Some(String::from_utf8(out).expect("cut between characters"))
+/// The text under `### heading` in `details` (`title`, `environment` and `WHAT` name theirs).
+fn field(details: &str, heading: &str) -> Option<String> {
+    let heading = match heading {
+        "title" => "Title",
+        "environment" => "Environment",
+        other => other,
+    };
+    let start = details.find(&format!("### {heading}\n\n"))? + heading.len() + 6;
+    let rest = &details[start..];
+    Some(
+        rest.find("\n\n### ")
+            .map_or(rest, |end| &rest[..end])
+            .trim_end()
+            .to_string(),
+    )
 }
 
 fn text<'a>(title: &'a str, details: &'a str) -> Text<'a> {
@@ -47,28 +45,38 @@ fn text<'a>(title: &'a str, details: &'a str) -> Text<'a> {
 }
 
 #[test]
-fn the_page_is_the_bug_form_with_title_section_details_and_environment() {
-    let url = url_of(
+fn the_report_is_the_blank_bug_form_and_copied_title_section_details_and_environment() {
+    let filing = page(
+        &claude(),
         &Text {
             title: "clipboard.list fails",
             details: "I ran clipboard.list and got: internal error.",
             command: Some("clipboard.list"),
         },
+        ENVIRONMENT,
         "line one\nline two",
+        HOME,
+        &identity(),
     );
-    assert!(
-        url.starts_with("https://github.com/toolcrab/toolcrab/issues/new?template=bug.yml&title=")
-    );
-    assert_eq!(field(&url, "title").unwrap(), "clipboard.list fails");
-    let what = field(&url, BUG_WHAT).unwrap();
     assert_eq!(
-        what,
-        "### Reported through an AI agent (Claude Code)\n\nCommand: clipboard.list\n\nI ran \
+        filing.url, "https://github.com/toolcrab/toolcrab/issues/new?template=bug.yml",
+        "nothing the agent wrote is in the link"
+    );
+    let details = &filing.details;
+    assert_eq!(field(details, "title").unwrap(), "clipboard.list fails");
+    assert_eq!(
+        field(details, WHAT).unwrap(),
+        "Reported through an AI agent (Claude Code)\n\nCommand: clipboard.list\n\nI ran \
          clipboard.list and got: internal error."
     );
-    let environment = field(&url, "environment").unwrap();
-    assert!(environment.starts_with(ENVIRONMENT), "{environment}");
-    assert!(environment.ends_with("line one\nline two"), "{environment}");
+    assert_eq!(
+        field(details, "environment").unwrap(),
+        ENVIRONMENT.trim_end()
+    );
+    assert_eq!(
+        field(details, "Last log lines").unwrap(),
+        "line one\nline two"
+    );
 }
 
 #[test]
@@ -83,25 +91,26 @@ fn the_section_names_the_agent_an_unnamed_one_or_the_command_line() {
         "Reported through an AI agent (unnamed)"
     );
     assert_eq!(section(None), "Reported with the toolcrab command line");
-    let url = page(
+    let details = page(
         &Reporter::of(Some("codex")),
         &text("t", "d"),
         ENVIRONMENT,
         "",
         HOME,
         &[],
-    );
+    )
+    .details;
     assert!(
-        field(&url, BUG_WHAT)
+        field(&details, WHAT)
             .unwrap()
-            .starts_with("### Reported through an AI agent (Codex)")
+            .starts_with("Reported through an AI agent (Codex)")
     );
 }
 
 #[test]
 fn an_empty_or_blank_title_gets_the_fallback() {
     for title in ["", "   ", "\n\t"] {
-        let url = url_of(&text(title, "details"), "");
+        let url = details_of(&text(title, "details"), "");
         assert_eq!(field(&url, "title").unwrap(), FALLBACK_TITLE, "{title:?}");
     }
 }
@@ -110,11 +119,11 @@ fn an_empty_or_blank_title_gets_the_fallback() {
 fn a_title_at_the_cap_stays_whole_and_one_byte_over_is_cut() {
     let at_cap = "a".repeat(TITLE_MAX);
     assert_eq!(
-        field(&url_of(&text(&at_cap, "d"), ""), "title").unwrap(),
+        field(&details_of(&text(&at_cap, "d"), ""), "title").unwrap(),
         at_cap
     );
     let over = "a".repeat(TITLE_MAX + 1);
-    let title = field(&url_of(&text(&over, "d"), ""), "title").unwrap();
+    let title = field(&details_of(&text(&over, "d"), ""), "title").unwrap();
     assert!(title.ends_with('…'), "{title}");
     assert!(
         encode(&title).len() <= TITLE_MAX,
@@ -126,25 +135,25 @@ fn a_title_at_the_cap_stays_whole_and_one_byte_over_is_cut() {
 
 #[test]
 fn a_title_on_several_lines_becomes_one() {
-    let title = field(&url_of(&text("one\ntwo", "d"), ""), "title").unwrap();
+    let title = field(&details_of(&text("one\ntwo", "d"), ""), "title").unwrap();
     assert_eq!(title, "one two");
 }
 
 #[test]
 fn details_at_the_cap_stay_whole_one_over_end_with_the_marker() {
-    let section = "### Reported through an AI agent (Claude Code)\n\n";
+    let section = "Reported through an AI agent (Claude Code)\n\n";
     let middle = "a".repeat(DETAILS_MAX / 2);
     assert_eq!(
-        field(&url_of(&text("t", &middle), ""), BUG_WHAT).unwrap(),
+        field(&details_of(&text("t", &middle), ""), WHAT).unwrap(),
         format!("{section}{middle}")
     );
     let at_cap = "a".repeat(DETAILS_MAX);
     assert_eq!(
-        field(&url_of(&text("t", &at_cap), ""), BUG_WHAT).unwrap(),
+        field(&details_of(&text("t", &at_cap), ""), WHAT).unwrap(),
         format!("{section}{at_cap}")
     );
     let over = "a".repeat(DETAILS_MAX + 1);
-    let what = field(&url_of(&text("t", &over), ""), BUG_WHAT).unwrap();
+    let what = field(&details_of(&text("t", &over), ""), WHAT).unwrap();
     let details = what.strip_prefix(section).unwrap();
     assert!(details.ends_with(CUT), "{details}");
     assert_eq!(
@@ -159,7 +168,7 @@ fn multi_byte_text_is_cut_between_characters() {
     // "я" is two bytes, six once encoded; "🦀" four and twelve.
     for (letter, width) in [("я", 6), ("🦀", 12)] {
         let details = letter.repeat(DETAILS_MAX);
-        let what = field(&url_of(&text(letter, &details), ""), BUG_WHAT).unwrap();
+        let what = field(&details_of(&text(letter, &details), ""), WHAT).unwrap();
         let kept = what
             .split_once("\n\n")
             .unwrap()
@@ -171,7 +180,7 @@ fn multi_byte_text_is_cut_between_characters() {
             kept.chars().count(),
             (DETAILS_MAX - encode(CUT).len()) / width
         );
-        let title = field(&url_of(&text(&letter.repeat(100), "d"), ""), "title").unwrap();
+        let title = field(&details_of(&text(&letter.repeat(100), "d"), ""), "title").unwrap();
         assert!(
             title
                 .strip_suffix('…')
@@ -184,7 +193,7 @@ fn multi_byte_text_is_cut_between_characters() {
 
 #[test]
 fn the_home_folder_and_the_users_names_are_hidden_everywhere() {
-    let url = url_of(
+    let url = details_of(
         &Text {
             title: "Alice sees an error in /Users/alice/Library",
             details: "Path /Users/alice/Library/x failed for alice (SMITHSON).\nSecond line by \
@@ -196,7 +205,7 @@ fn the_home_folder_and_the_users_names_are_hidden_everywhere() {
     let decoded = format!(
         "{}\n{}",
         field(&url, "title").unwrap(),
-        field(&url, BUG_WHAT).unwrap()
+        field(&url, WHAT).unwrap()
     );
     let lower = decoded.to_lowercase();
     assert!(
@@ -214,7 +223,7 @@ fn the_home_folder_and_the_users_names_are_hidden_everywhere() {
 fn the_command_is_cut_to_its_cap() {
     let long = "c".repeat(COMMAND_MAX + 10);
     let what = field(
-        &url_of(
+        &details_of(
             &Text {
                 title: "t",
                 details: "d",
@@ -222,7 +231,7 @@ fn the_command_is_cut_to_its_cap() {
             },
             "",
         ),
-        BUG_WHAT,
+        WHAT,
     )
     .unwrap();
     let line = what
@@ -231,7 +240,7 @@ fn the_command_is_cut_to_its_cap() {
         .unwrap();
     assert_eq!(line.chars().count(), "Command: ".len() + COMMAND_MAX);
     assert!(line.ends_with('…'));
-    let blank = url_of(
+    let blank = details_of(
         &Text {
             title: "t",
             details: "d",
@@ -239,11 +248,11 @@ fn the_command_is_cut_to_its_cap() {
         },
         "",
     );
-    assert!(!field(&blank, BUG_WHAT).unwrap().contains("Command:"));
+    assert!(!field(&blank, WHAT).unwrap().contains("Command:"));
 }
 
 #[test]
-fn the_link_never_passes_url_max() {
+fn long_text_is_capped_and_the_system_details_always_follow() {
     let log: String = (0..200)
         .map(|n| format!("log line {n} with some words\n"))
         .collect();
@@ -254,7 +263,7 @@ fn the_link_never_passes_url_max() {
         (" ".repeat(3000), "%&?=#".repeat(1000)),
     ];
     for (title, details) in &cases {
-        let url = url_of(
+        let copied = details_of(
             &Text {
                 title,
                 details,
@@ -262,16 +271,27 @@ fn the_link_never_passes_url_max() {
             },
             &log,
         );
-        assert!(url.len() <= URL_MAX, "{} bytes", url.len());
         assert!(
-            field(&url, "environment").is_some(),
-            "the system's details still fit"
+            encode(&field(&copied, "title").unwrap()).len() <= TITLE_MAX,
+            "{title:.10}"
+        );
+        assert_eq!(
+            field(&copied, "environment").unwrap(),
+            ENVIRONMENT.trim_end()
+        );
+        assert_eq!(
+            field(&copied, "Last log lines").unwrap().lines().count(),
+            200,
+            "every log line"
         );
     }
 }
 
-fn fake_page(text: &Text) -> String {
-    format!("https://example.test/{}", text.title)
+fn fake_page(text: &Text) -> Filing {
+    Filing {
+        url: format!("https://example.test/{}", text.title),
+        details: format!("details of {}", text.title),
+    }
 }
 
 /// Runs `open` with a fake browser; the links it opened go to `opens`.
@@ -288,8 +308,8 @@ fn call(
         opened,
         now,
         fake_page,
-        |url| {
-            opens.borrow_mut().push(url.to_string());
+        |filing| {
+            opens.borrow_mut().push(filing.url.clone());
             Ok(())
         },
     )

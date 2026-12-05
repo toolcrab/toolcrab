@@ -118,7 +118,7 @@ fn error_panel(notice: &Notice, cx: &mut App) -> AnyElement {
                 .label(t!("settings.about.error.report"))
                 .small()
                 .primary()
-                .on_click(move |_, _, _| open(&reported.issue_url(&app_log::tail()))),
+                .on_click(move |_, _, cx| file(&reported.issue_filing(&app_log::tail()), cx)),
         )
         .child(
             Button::new("about-error-dismiss")
@@ -189,7 +189,7 @@ fn app_row(reach: Reach) -> Row {
 /// A button of the Log row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LogButton {
-    /// Copies the log's last lines, more than fit in the bug page's link.
+    /// Copies the log's last lines.
     Copy,
     /// Selects the log file in the file manager.
     Reveal,
@@ -235,13 +235,14 @@ fn log_row() -> Row {
         .description(Text::Key(key!("settings.about.log.description")))
 }
 
-/// The button that opens a GitHub bug page with this system's details and the log's last lines.
+/// The button that copies this system's details and the log's last lines and opens an empty
+/// GitHub bug form to paste them into.
 fn report_row() -> Row {
     let button = Control::custom("report", |options, _, _| {
         capped(Button::new("about-report-problem"), options.layout())
             .label(t!("settings.about.report.open"))
             .small()
-            .on_click(|_, _, _| open(&crash::bug_page(doctor::AppState::Running)))
+            .on_click(|_, _, cx| file(&crash::bug_page(doctor::AppState::Running), cx))
             .into_any_element()
     });
     Row::new(Text::Key(key!("settings.about.report.title")), button)
@@ -339,6 +340,12 @@ pub(super) fn interval_label(hours: u32) -> SharedString {
 
 fn open(url: &str) {
     if let Err(error) = toolcrab_platform::open_url(url) {
+        log::warn!("{error:#}");
+    }
+}
+
+fn file(filing: &crash::Filing, cx: &mut App) {
+    if let Err(error) = filing.file(cx) {
         log::warn!("{error:#}");
     }
 }

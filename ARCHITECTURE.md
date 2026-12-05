@@ -458,9 +458,10 @@ well as colour.
 **Error reports** (`crash.rs`; `crash/view.rs`: About group and attention item as pure functions
 of the reports). The panic hook is the first line of `main` and writes `<state>/crashes/`. Every
 text goes through `scrub` (home as `~`, the user name as `<user>`, quoted data cut, 300
-characters). The app sends nothing: the About page and `toolcrab report` open a prefilled GitHub
-issue page the user reads and submits; its last field ends with the log's last lines, cut first
-so the link stays within `URL_MAX`.
+characters). The app sends nothing: the About page, `report.open` and `toolcrab report` open an
+empty GitHub issue form (no data in the link) and copy the details with the log's last lines to
+the clipboard (`toolcrab report` prints them), which the user pastes, reads and submits
+(`Filing`). The copy goes through the clipboard like any copy and shows in the history.
 
 **Log** (`app_log.rs`). The `log` crate's sink, installed in `main`: with the file for the app
 and `toolcrab mcp`, stderr only for other CLI commands. Each record goes to stderr as

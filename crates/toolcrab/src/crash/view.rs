@@ -4,7 +4,7 @@
 use toolcrab_ui::attention::{Item, Target, Tone};
 use toolcrab_ui::{key, t, tn};
 
-use super::{Report, URL_MAX, issue_url};
+use super::{Filing, Report, issue_filing};
 
 /// The attention source of the error reports.
 pub const SOURCE: &str = "crash";
@@ -35,9 +35,9 @@ impl Notice {
         summary(&self.newest)
     }
 
-    /// The prefilled GitHub issue page of the newest report, with the lines of `log` that fit.
-    pub fn issue_url(&self, log: &str) -> String {
-        issue_url(&self.newest, log, URL_MAX)
+    /// The GitHub issue form of the newest report and its details, with the lines of `log`.
+    pub fn issue_filing(&self, log: &str) -> Filing {
+        issue_filing(&self.newest, log)
     }
 
     /// "2 earlier reports"; `None` with one report.
@@ -175,14 +175,17 @@ mod tests {
     }
 
     #[test]
-    fn the_issue_page_is_the_newest_reports_and_fits_the_link_limit() {
+    fn the_issue_filing_is_the_newest_reports_and_its_link_is_the_blank_form() {
         let reports = [report("30-1", 30, "newest"), report("10-1", 10, "oldest")];
         let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
-        let url = notice(&reports).unwrap().issue_url(log);
-        assert_eq!(url, issue_url(&reports[0], log, URL_MAX));
-        assert!(url.contains("lost%20the%20tray"));
-        assert!(url.len() <= URL_MAX);
-        assert!(url.contains("newest") && !url.contains("oldest"));
+        let filing = notice(&reports).unwrap().issue_filing(log);
+        assert_eq!(filing, issue_filing(&reports[0], log));
+        assert_eq!(
+            filing.url,
+            super::super::form_url(super::super::CRASH_TEMPLATE)
+        );
+        assert!(filing.details.contains("lost the tray"));
+        assert!(filing.details.contains("newest") && !filing.details.contains("oldest"));
     }
 
     #[test]

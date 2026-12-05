@@ -727,7 +727,7 @@ settings:
         one: "%{count} relatório anterior"
         many: "%{count} relatórios anteriores"
         other: "%{count} relatórios anteriores"
-      privacy: "Nada é enviado automaticamente. “Relatar no GitHub” abre uma página no navegador que mostra o texto antes de você enviá-lo."
+      privacy: "Nada é enviado automaticamente. Relatar no GitHub copia os detalhes para a área de transferência e abre um formulário vazio no navegador: cole-os lá e leia antes de enviar."
       report: "Relatar no GitHub"
       show: "Mostrar o arquivo"
       dismiss: "Descartar"
@@ -741,7 +741,7 @@ settings:
       copied: "Copiado"
     report:
       title: "Relatar um problema"
-      description: "Abre uma página do GitHub com os dados deste sistema. Você a lê antes de enviar."
+      description: "Copia os detalhes deste sistema e abre um formulário vazio do GitHub: cole-os lá e leia antes de enviar."
       open: "Abrir GitHub"
     support:
       title: "Apoie o Toolcrab"

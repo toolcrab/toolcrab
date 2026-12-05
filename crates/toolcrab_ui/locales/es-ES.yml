@@ -727,7 +727,7 @@ settings:
         one: "%{count} informe anterior"
         many: "%{count} informes anteriores"
         other: "%{count} informes anteriores"
-      privacy: "No se envía nada automáticamente. “Informar en GitHub” abre una página en el navegador que muestra el texto antes de que lo envíes."
+      privacy: "No se envía nada automáticamente. Informar en GitHub copia los detalles al portapapeles y abre un formulario vacío en el navegador: pégalos ahí y léelos antes de enviarlo."
       report: "Informar en GitHub"
       show: "Mostrar el archivo"
       dismiss: "Descartar"
@@ -741,7 +741,7 @@ settings:
       copied: "Copiado"
     report:
       title: "Informar de un problema"
-      description: "Abre una página de GitHub con los datos de este sistema. La lees antes de enviarla."
+      description: "Copia los detalles de este sistema y abre un formulario vacío de GitHub: pégalos ahí y léelos antes de enviar."
       open: "Abrir GitHub"
     support:
       title: "Apoyar a Toolcrab"

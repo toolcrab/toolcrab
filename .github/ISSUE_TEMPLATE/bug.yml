@@ -1,5 +1,5 @@
-# `toolcrab report` fills `environment` in when there is no error report
-# (crates/toolcrab/src/crash.rs, `BUG_FIELD`).
+# Opened empty by About → Report a problem, an agent's `report.open` and `toolcrab report` with
+# no error report (crates/toolcrab/src/crash.rs), which copy the details for the `details` field.
 name: Bug report
 description: Something does not work as it should.
 labels: ["bug"]
@@ -19,10 +19,9 @@ body:
         1. Open …
         2. Click …
   - type: textarea
-    id: environment
+    id: details
     attributes:
-      label: Environment
-      description: The output of `toolcrab doctor` (it holds no personal data). `toolcrab report` fills this in.
-      render: text
+      label: Details from Toolcrab
+      description: Toolcrab copies this system's details and its last log lines when you report from it; paste them here and read them first. Otherwise, the output of `toolcrab doctor` (it holds no personal data).
     validations:
       required: true

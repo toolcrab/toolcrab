@@ -15,9 +15,9 @@ These run without the app:
 - `toolcrab --version` (or `-V`) prints the version.
 - `toolcrab doctor` prints what this system offers, without personal data, for a bug report,
   and the path of the log file ([configuration.md](configuration.md#log)).
-- `toolcrab report` opens a GitHub issue page prefilled from the newest error report (or a bug
-  page with this system's details), with the last lines of the log at the end; `--print`
-  prints the report and the link instead.
+- `toolcrab report` prints the details of the newest error report (or this system's details),
+  with the last lines of the log, and opens an empty GitHub issue form to paste them into;
+  nothing is in the link. `--print` prints the details and the form's link without opening it.
 
 `doctor` and the app's commands take `--json` for the raw result.
 
@@ -309,18 +309,19 @@ unknown command or an app that is not running never carry it.
 
 If you say yes, the agent runs `report.open` (class changes, open-world; through `run_change`)
 with a short title, what it did, what it expected and the error text, and optionally the
-command that failed. Toolcrab opens the same GitHub bug page as Settings → About → Report a
-problem in your browser: your title, a section "Reported through an AI agent (agent name)"
-with the agent's text, this system's details and the last log lines.
+command that failed. As Settings → About → Report a problem does, Toolcrab copies the report
+to your clipboard and opens an empty GitHub bug form in your browser: the title, a section
+"Reported through an AI agent (agent name)" with the agent's text, this system's details and
+the last log lines.
 
-- **Nothing is sent** until you press Submit new issue on GitHub; read the page first.
+- **Nothing is sent**: the link holds none of it. Paste the details into the form, read them,
+  then press Submit new issue.
 - The agent's text loses your home folder and your names, as the log does. Its description
   tells it to leave out clipboard content, dictated text, file contents and secrets.
-- The title is kept to 240 bytes of the link (about 80 plain characters), the details to 1000
-  (about 600); longer text ends with "(cut: the agent's text was longer)". The link stays
-  under 2000 bytes.
-- **One page per agent a minute.** A second call within the minute opens no tab and returns
-  the same link. The agent log shows the call as `report.open`, without the text.
+- The title is kept to about 80 plain characters, the details to about 600; longer text ends
+  with "(cut: the agent's text was longer)".
+- **One form per agent a minute.** A second call within the minute opens no tab, copies
+  nothing and returns the same link. The agent log shows the call as `report.open`, without the text.
 - From a terminal: `toolcrab report.open "title" "details"`. `toolcrab report` stays as it
   is.
 

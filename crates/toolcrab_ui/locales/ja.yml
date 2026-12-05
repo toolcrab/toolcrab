@@ -705,7 +705,7 @@ settings:
       title: "Toolcrabでエラーが発生しました"
       earlier:
         other: "以前のレポート%{count}件"
-      privacy: "自動では何も送信されません。「GitHubで報告」はブラウザでページを開き、送信前に内容を表示します。"
+      privacy: "自動では何も送信されません。「GitHubで報告」は詳細をクリップボードにコピーし、ブラウザで空のフォームを開きます。そこに貼り付け、送信する前に内容を確認してください。"
       report: "GitHubで報告"
       show: "ファイルを表示"
       dismiss: "破棄"
@@ -719,7 +719,7 @@ settings:
       copied: "コピーしました"
     report:
       title: "問題を報告"
-      description: "このシステムの情報を含む GitHub のページを開きます。送信前に内容を確認できます。"
+      description: "このシステムの詳細をコピーし、空の GitHub フォームを開きます。そこに貼り付け、送信前に確認してください。"
       open: "GitHub を開く"
     support:
       title: "Toolcrab を支援"

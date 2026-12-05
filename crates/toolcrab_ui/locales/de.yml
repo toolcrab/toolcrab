@@ -716,7 +716,7 @@ settings:
       earlier:
         one: "%{count} älterer Bericht"
         other: "%{count} ältere Berichte"
-      privacy: "Nichts wird automatisch gesendet. „Auf GitHub melden“ öffnet eine Seite im Browser, die den Text zeigt, bevor du ihn absendest."
+      privacy: "Es wird nichts automatisch gesendet. „Auf GitHub melden“ kopiert die Details in die Zwischenablage und öffnet ein leeres Formular im Browser: Füge sie dort ein und lies sie, bevor du sendest."
       report: "Auf GitHub melden"
       show: "Datei zeigen"
       dismiss: "Verwerfen"
@@ -730,7 +730,7 @@ settings:
       copied: "Kopiert"
     report:
       title: "Problem melden"
-      description: "Öffnet eine GitHub-Seite mit den Angaben zu diesem System. Du liest sie vor dem Senden."
+      description: "Kopiert die Details dieses Systems und öffnet ein leeres GitHub-Formular: Füge sie dort ein und lies sie vor dem Senden."
       open: "GitHub öffnen"
     support:
       title: "Toolcrab unterstützen"

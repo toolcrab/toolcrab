@@ -18,34 +18,6 @@ fn report(message: &str, backtrace: &str) -> Report {
     }
 }
 
-/// The query parameters of `url`, decoded; `None` for a value that is not valid UTF-8.
-fn query(url: &str) -> Vec<(String, Option<String>)> {
-    let (_, query) = url.split_once('?').unwrap();
-    query
-        .split('&')
-        .map(|pair| {
-            let (key, value) = pair.split_once('=').unwrap();
-            (key.to_string(), decode(value))
-        })
-        .collect()
-}
-
-fn decode(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut out = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' {
-            out.push(u8::from_str_radix(value.get(at + 1..at + 3)?, 16).ok()?);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
 #[test]
 fn the_home_folder_becomes_a_tilde_at_the_start_in_the_middle_and_each_time() {
     assert_eq!(
@@ -292,263 +264,94 @@ fn the_backtrace_drops_the_panic_machinery_and_the_start_of_the_thread() {
     assert_eq!(trim_frames(unknown), unknown, "no names: all kept");
 }
 
+/// The text under `### heading` in `details`, `None` without that section.
+fn section<'a>(details: &'a str, heading: &str) -> Option<&'a str> {
+    let start = details.find(&format!("### {heading}\n\n"))? + heading.len() + 6;
+    let rest = &details[start..];
+    Some(
+        rest.find("\n\n### ")
+            .map_or(rest, |end| &rest[..end])
+            .trim_end(),
+    )
+}
+
 #[test]
-fn a_short_report_fills_every_field_with_reserved_characters_escaped() {
+fn the_crash_filing_opens_the_blank_form_and_copies_every_field() {
     let message = "a & b # c + d = e? 100% é 🦀\nnext";
-    let report = report(message, "   0: x::y\n   1: z");
-    let url = issue_url(&report, "", URL_MAX);
-    assert!(
-        url.starts_with(
-            "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml&title="
-        ),
-        "{url}"
-    );
-    assert!(!url.contains('#') && !url.contains('+') && !url.contains(' ') && !url.contains('\n'));
-    let fields = query(&url);
-    let keys: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
+    let report = report(message, "frame one\nframe two");
+    let filing = issue_filing(&report, "");
     assert_eq!(
-        keys,
-        [
-            "template",
-            "title",
-            "version",
-            "environment",
-            "error",
-            "backtrace"
-        ]
+        filing.url, "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml",
+        "nothing of the report is in the link"
     );
-    let value = |key: &str| {
-        fields
-            .iter()
-            .find(|(name, _)| name == key)
-            .and_then(|(_, value)| value.clone())
+    let details = &filing.details;
+    assert_eq!(
+        section(details, "Title"),
+        Some(format!("Error: {message}").as_str())
+    );
+    assert_eq!(section(details, "Version"), Some("1.2.3-beta.1"));
+    assert_eq!(
+        section(details, "Environment"),
+        Some("OS: macOS 15.1 (aarch64)\nInstall: app bundle")
+    );
+    let error = section(details, "Error").unwrap();
+    assert!(error.starts_with("Thread: main\nLocation: crates/toolcrab/src/x.rs:12:5\n"));
+    assert!(error.ends_with(&format!("Message: {message}")), "{error}");
+    assert_eq!(section(details, "Backtrace"), Some("frame one\nframe two"));
+    assert_eq!(
+        section(details, "Last log lines"),
+        None,
+        "no log: no heading"
+    );
+}
+
+#[test]
+fn a_long_report_is_copied_whole_and_the_link_stays_bare() {
+    let long = report(&"m".repeat(300), &"frame\n".repeat(2000));
+    let filing = issue_filing(&long, &"log line\n".repeat(500));
+    assert_eq!(filing.url, form_url(CRASH_TEMPLATE));
+    assert_eq!(
+        section(&filing.details, "Backtrace")
             .unwrap()
-    };
-    assert_eq!(value("title"), format!("Error: {message}"));
-    assert_eq!(value("version"), "1.2.3-beta.1");
-    assert_eq!(
-        value("environment"),
-        "OS: macOS 15.1 (aarch64)\nInstall: app bundle"
+            .lines()
+            .count(),
+        2000
     );
     assert_eq!(
-        value("error"),
-        format!(
-            "Thread: main\nLocation: crates/toolcrab/src/x.rs:12:5\nTime: 2001-09-09 01:46:40 UTC\nMessage: {message}"
-        )
-    );
-    assert_eq!(value("backtrace"), "   0: x::y\n   1: z");
-    assert!(!url.contains("truncated"));
-}
-
-#[test]
-fn the_link_is_cut_to_the_limit_exactly_and_marked() {
-    let report = report("boom", &"   0: frame::name\n".repeat(200));
-    let full = issue_url(&report, "", usize::MAX);
-    assert!(full.len() > URL_MAX);
-    assert_eq!(
-        issue_url(&report, "", full.len()),
-        full,
-        "exactly at the limit"
-    );
-    let cut = issue_url(&report, "", full.len() - 1);
-    assert!(cut.len() < full.len());
-    assert!(cut.ends_with(&encode(TRUNCATED)), "{cut}");
-    let at_max = issue_url(&report, "", URL_MAX);
-    assert!(at_max.len() <= URL_MAX);
-    assert!(at_max.len() > URL_MAX - 20, "the room is used");
-    let backtrace = query(&at_max).pop().unwrap();
-    assert_eq!(backtrace.0, "backtrace");
-    assert!(
-        backtrace
-            .1
+        section(&filing.details, "Last log lines")
             .unwrap()
-            .ends_with("\n(truncated — attach the file)")
+            .lines()
+            .count(),
+        500,
+        "no length limit now that nothing goes in the link"
+    );
+    let title = section(&filing.details, "Title").unwrap();
+    assert_eq!(
+        title.chars().count(),
+        "Error: ".len() + 80,
+        "the title is capped"
     );
 }
 
 #[test]
-fn a_cut_never_splits_an_escape_or_a_character() {
-    let report = report("ü", &"é🦀a ".repeat(400));
-    let full = issue_url(&report, "", usize::MAX);
-    let start = issue_url(&report, "", 0).len();
-    for max in start..full.len().min(start + 600) {
-        let url = issue_url(&report, "", max);
-        assert!(url.len() <= max, "{max}: {}", url.len());
-        for (key, value) in query(&url) {
-            assert!(value.is_some(), "{max}: {key} is broken UTF-8 or an escape");
-        }
-    }
-}
-
-#[test]
-fn a_field_that_does_not_fit_leaves_out_the_fields_after_it() {
-    let report = report(&"€".repeat(MESSAGE_CAP), "   0: never::shown");
-    let url = issue_url(&report, "", 1500);
-    assert!(url.len() <= 1500);
-    let keys: Vec<String> = query(&url).into_iter().map(|(key, _)| key).collect();
-    assert!(!keys.contains(&"backtrace".to_string()), "{keys:?}");
-    assert!(url.ends_with(&encode(TRUNCATED)));
-}
-
-#[test]
-fn below_the_bare_link_only_the_bare_link_is_left() {
-    let report = report("boom", "x");
+fn the_bug_filing_carries_its_sections_then_the_environment_then_the_log() {
+    let environment = "Toolcrab 1.2.3 (release)\nOS: Linux";
+    let log = "first\n\n  \nsecond\n";
+    let filing = bug_filing(&[("Title", "t"), ("What happened?", "w")], environment, log);
     assert_eq!(
-        issue_url(&report, "", 10),
-        "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml"
-    );
-}
-
-#[test]
-fn the_bug_page_carries_the_environment() {
-    let url = bug_url("Toolcrab 1.2.3 (release)\nOS: Linux", "", URL_MAX);
-    assert_eq!(
-        query(&url),
-        [
-            (String::from("template"), Some(String::from("bug.yml"))),
-            (
-                String::from("environment"),
-                Some(String::from("Toolcrab 1.2.3 (release)\nOS: Linux"))
-            ),
-        ]
-    );
-}
-
-#[test]
-fn the_log_tail_goes_after_the_last_field_and_its_newest_lines_fit_the_limit() {
-    let environment = "Toolcrab 1.2.3 (release)";
-    let log: String = (1..=500).map(|n| format!("line {n} & é\n")).collect();
-    let url = bug_url(environment, &log, URL_MAX);
-    assert!(url.len() <= URL_MAX);
-    assert!(url.len() > URL_MAX - 40, "the room is used: {}", url.len());
-    let field = query(&url).pop().unwrap().1.unwrap();
-    let field = field
-        .strip_suffix(LOG_HINT)
-        .expect("a cut log ends with the hint");
-    let (head, lines) = field.split_once("\n\nLast log lines:\n").unwrap();
-    assert_eq!(head, environment);
-    assert!(lines.ends_with("line 500 & é"), "the newest line is kept");
-    assert!(!lines.contains("line 1 &"), "the oldest gave way");
-    let first: u32 = lines["line ".len()..]
-        .split(' ')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(
-        lines.starts_with(&format!("line {first} & é\n")),
-        "whole lines only"
-    );
-    let all: String = (first..=500).map(|n| format!("\nline {n} & é")).collect();
-    assert_eq!(format!("\n{lines}"), all, "no line in between is lost");
-
-    let bare = bug_url(environment, "", URL_MAX);
-    assert_eq!(
-        bug_url(environment, "\n\n", URL_MAX),
-        bare,
-        "an empty log adds nothing"
-    );
-    let exact = bug_url(environment, "one", usize::MAX);
-    assert_eq!(
-        bug_url(environment, "one", exact.len()),
-        exact,
-        "exactly at the limit"
+        filing.url,
+        "https://github.com/toolcrab/toolcrab/issues/new?template=bug.yml"
     );
     assert_eq!(
-        bug_url(environment, "one", exact.len() - 1),
-        bare,
-        "one byte short, with no room for the hint either"
+        filing.details,
+        "### Title\n\nt\n\n### What happened?\n\nw\n\n### Environment\n\n\
+         Toolcrab 1.2.3 (release)\nOS: Linux\n\n### Last log lines\n\nfirst\nsecond\n",
+        "blank log lines left out"
     );
-}
-
-#[test]
-fn the_paste_hint_ends_the_link_exactly_when_log_lines_are_left_out() {
-    let environment = "Toolcrab 1.2.3 (release)";
-    let ends_with_hint = |url: &str| query(url).pop().unwrap().1.unwrap().ends_with(LOG_HINT);
-    let short = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
-    let whole = bug_url(environment, short, URL_MAX);
-    assert!(!ends_with_hint(&whole), "the whole log fits");
-    assert!(whole.contains("Last%20log"));
-    assert!(
-        !ends_with_hint(&bug_url(environment, "", URL_MAX)),
-        "no log"
-    );
-    assert!(
-        !ends_with_hint(&bug_url(environment, "\n \n", URL_MAX)),
-        "blank lines"
-    );
-
-    let many: String = (1..=300).map(|n| format!("line {n}\n")).collect();
-    let some = bug_url(environment, &many, URL_MAX);
-    assert!(some.len() <= URL_MAX, "{}", some.len());
-    assert!(ends_with_hint(&some), "older lines left out");
-    assert!(some.contains("Last%20log"), "the newest lines are kept");
-
-    let huge = "x".repeat(URL_MAX);
-    let none = bug_url(environment, &huge, URL_MAX);
-    assert!(none.len() <= URL_MAX);
-    assert!(ends_with_hint(&none), "the only line left out");
-    assert!(!none.contains("Last%20log"), "no heading over no lines");
+    let bare = bug_filing(&[("Empty", "  ")], environment, "\n \n");
     assert_eq!(
-        query(&none).pop().unwrap().1.unwrap(),
-        format!("{environment}{LOG_HINT}")
-    );
-
-    let exact = bug_url(environment, &many, usize::MAX);
-    assert!(!ends_with_hint(&exact));
-    assert_eq!(
-        bug_url(environment, &many, exact.len()),
-        exact,
-        "the log just fits"
-    );
-    assert!(
-        ends_with_hint(&bug_url(environment, &many, exact.len() - 1)),
-        "a byte over"
-    );
-}
-
-#[test]
-fn a_cut_field_makes_room_for_the_hint_and_the_bare_link_takes_none() {
-    let long = report("boom", &"   0: frame::name\n".repeat(200));
-    let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
-    let url = issue_url(&long, log, URL_MAX);
-    assert!(url.len() <= URL_MAX, "{}", url.len());
-    let (key, value) = query(&url).pop().unwrap();
-    assert_eq!(key, "backtrace");
-    assert!(
-        value.unwrap().ends_with(&format!("{TRUNCATED}{LOG_HINT}")),
-        "the cut backtrace, then the hint"
-    );
-    assert!(
-        !issue_url(&long, "", URL_MAX).contains(&encode(LOG_HINT)),
-        "no log, no hint"
-    );
-    let bare = "https://github.com/toolcrab/toolcrab/issues/new?template=crash.yml";
-    assert_eq!(issue_url(&long, log, 10), bare, "below the bare link");
-    assert_eq!(
-        issue_url(&long, log, bare.len() + 50),
-        issue_url(&long, "", bare.len() + 50),
-        "no room for a field and the hint: the log takes no part"
-    );
-}
-
-#[test]
-fn the_log_gives_way_before_the_panic_part() {
-    let long = report("boom", &"   0: frame::name\n".repeat(200));
-    let log = "2026-11-30T12:00:00Z WARN toolcrab: lost the tray";
-    let cut = issue_url(&long, log, URL_MAX);
-    assert!(
-        !cut.contains("Last%20log"),
-        "no log when the backtrace is cut"
-    );
-    let short = report("boom", "   0: x::y");
-    let url = issue_url(&short, log, URL_MAX);
-    let (key, value) = query(&url).pop().unwrap();
-    assert_eq!(key, "backtrace");
-    assert_eq!(
-        value.unwrap(),
-        format!("   0: x::y\n\nLast log lines:\n{log}"),
-        "the backtrace is whole, the log after it"
+        bare.details, "### Environment\n\nToolcrab 1.2.3 (release)\nOS: Linux\n",
+        "a blank section and a blank log leave no heading"
     );
 }
 
@@ -561,16 +364,18 @@ fn form_ids(form: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_issue_forms_have_the_fields_the_links_fill() {
+fn the_issue_forms_have_the_field_the_details_are_pasted_into() {
     let crash = include_str!("../../../../.github/ISSUE_TEMPLATE/crash.yml");
     let bug = include_str!("../../../../.github/ISSUE_TEMPLATE/bug.yml");
     assert_eq!(CRASH_TEMPLATE, "crash.yml");
     assert_eq!(BUG_TEMPLATE, "bug.yml");
-    let ids = form_ids(crash);
-    for field in CRASH_FIELDS {
-        assert!(ids.contains(&field), "crash.yml has no {field}: {ids:?}");
+    for (name, form) in [("crash.yml", crash), ("bug.yml", bug)] {
+        let ids = form_ids(form);
+        assert!(
+            ids.contains(&"details"),
+            "{name} has no details field: {ids:?}"
+        );
     }
-    assert!(form_ids(bug).contains(&BUG_FIELD));
     let config = include_str!("../../../../.github/ISSUE_TEMPLATE/config.yml");
     assert!(config.contains("blank_issues_enabled: false"));
     assert!(config.contains("SECURITY.md"));

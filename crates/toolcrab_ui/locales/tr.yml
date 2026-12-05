@@ -716,7 +716,7 @@ settings:
       earlier:
         one: "%{count} önceki rapor"
         other: "%{count} önceki rapor"
-      privacy: "Hiçbir şey otomatik olarak gönderilmez. “GitHub’da bildir”, metni göndermeden önce gösteren bir sayfayı tarayıcıda açar."
+      privacy: "Hiçbir şey otomatik gönderilmez. GitHub’da bildir ayrıntıları panoya kopyalar ve tarayıcıda boş bir form açar: onları oraya yapıştırın ve göndermeden önce okuyun."
       report: "GitHub’da bildir"
       show: "Dosyayı göster"
       dismiss: "Yok say"
@@ -730,7 +730,7 @@ settings:
       copied: "Kopyalandı"
     report:
       title: "Sorun bildir"
-      description: "Bu sistemin bilgileriyle bir GitHub sayfası açar. Göndermeden önce okursun."
+      description: "Bu sistemin ayrıntılarını kopyalar ve boş bir GitHub formu açar: onları oraya yapıştırın ve göndermeden önce okuyun."
       open: "GitHub’ı aç"
     support:
       title: "Toolcrab’ı destekle"

@@ -727,7 +727,7 @@ settings:
         one: "%{count} rapport précédent"
         many: "%{count} rapports précédents"
         other: "%{count} rapports précédents"
-      privacy: "Rien n’est envoyé automatiquement. « Signaler sur GitHub » ouvre une page dans le navigateur qui montre le texte avant que vous ne l’envoyiez."
+      privacy: "Rien n'est envoyé automatiquement. Signaler sur GitHub copie les détails dans le presse-papiers et ouvre un formulaire vide dans votre navigateur : collez-les-y et relisez-les avant d'envoyer."
       report: "Signaler sur GitHub"
       show: "Afficher le fichier"
       dismiss: "Ignorer"
@@ -741,7 +741,7 @@ settings:
       copied: "Copié"
     report:
       title: "Signaler un problème"
-      description: "Ouvre une page GitHub avec les informations de ce système. Vous la lisez avant l’envoi."
+      description: "Copie les détails de ce système et ouvre un formulaire GitHub vide : collez-les-y et relisez-les avant d'envoyer."
       open: "Ouvrir GitHub"
     support:
       title: "Soutenir Toolcrab"
