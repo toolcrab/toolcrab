@@ -1022,6 +1022,8 @@ pub(crate) mod tests {
         /// Live passive meters: pids → meter.
         meters: Vec<(Vec<u32>, Arc<TapMeter>)>,
         fail_meters: bool,
+        /// How many `start_meter` calls came.
+        meter_tries: usize,
         /// Answers `tap_handover_gap` (macOS: true).
         handover_gap: bool,
         /// Each `set_output_mute` call, in order.
@@ -1455,7 +1457,10 @@ pub(crate) mod tests {
 
         fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
             let mut state = self.0.lock().unwrap();
-            if state.fail_meters {
+            state.meter_tries += 1;
+            // Audio capture is one permission for both kinds of taps.
+            let refused = matches!(state.fail_with, Some(TapError::Refused { .. }));
+            if state.fail_meters || refused {
                 return Err(TapError::Refused {
                     step: "create the tap",
                     status: 1,
@@ -1886,6 +1891,32 @@ pub(crate) mod tests {
         keep_metering_until(&setup, "music meter gone", || {
             setup.source.meters().len() == 1
         });
+    }
+
+    #[test]
+    fn an_app_keeps_its_meter_until_its_volume_tap_runs() {
+        let mut setup = setup("au-meter-handover");
+        metered(&mut setup);
+        let meters_at_start = Arc::new(Mutex::new(None));
+        let (seen, state) = (meters_at_start.clone(), setup.source.0.clone());
+        setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+            let meters: Vec<Vec<u32>> = state
+                .lock()
+                .unwrap()
+                .meters
+                .iter()
+                .map(|m| m.0.clone())
+                .collect();
+            *seen.lock().unwrap() = Some(meters);
+        }));
+        setup.handle.set_volume("com.apple.Music", 40).unwrap();
+        wait_until("tap", || setup.source.taps().len() == 1);
+        let at_start = meters_at_start.lock().unwrap().clone().unwrap();
+        assert!(
+            at_start.contains(&vec![200]),
+            "kept while it starts: {at_start:?}"
+        );
+        wait_until("then gone", || !setup.source.meters().contains(&vec![200]));
     }
 
     #[test]
@@ -3244,8 +3275,13 @@ pub(crate) mod tests {
         setup.handle.retry_refused_for(Duration::from_secs(5));
         std::thread::sleep(Duration::from_millis(1300));
         assert!(refused(), "still refused: the notice stays");
-        let tries = setup.source.started().len();
-        assert!(tries >= 2, "tried again while allowing: {tries}");
+        let tries = setup.source.0.lock().unwrap().meter_tries;
+        assert!(tries >= 1, "tried again while allowing: {tries}");
+        assert_eq!(
+            setup.source.started().len(),
+            1,
+            "with a meter, not a volume tap"
+        );
         setup.source.fail_taps(None);
         wait_until("allowed: the notice clears", || !refused());
     }

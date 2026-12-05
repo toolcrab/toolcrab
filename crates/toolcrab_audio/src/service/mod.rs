@@ -1925,27 +1925,6 @@ impl Controller {
         track_quiet(&mut self.quiet_since, &apps, &playing, now);
         let current = self.current_taps();
         let routes = self.routes();
-        // Apps that keep or get a volume tap lose their meter before it starts, so no app has
-        // two taps.
-        let volume_apps: BTreeSet<String> = self
-            .taps
-            .keys()
-            .cloned()
-            .chain(
-                wanted_taps(
-                    &apps,
-                    &settings,
-                    &routes,
-                    &current,
-                    self.output.as_deref(),
-                    &duck,
-                )
-                .into_keys()
-                // An app whose volume tap failed gets no tap now, so it keeps its meter.
-                .filter(|app| !self.failed.contains_key(app) && !self.refused.contains_key(app)),
-            )
-            .collect();
-        self.reconcile_meters(&volume_apps);
         // Failed taps that must still wait: refused ones until the user changes something,
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
@@ -2024,7 +2003,9 @@ impl Controller {
         keep_wanted(&mut self.failed, |app| {
             wanted.get(app).map(|wanted| &wanted.target)
         });
-        // An app whose volume tap just went (reset to 100 %) gets its meter back now.
+        // An app whose volume tap just started loses its meter only now, so starting and
+        // stopping a meter never comes near the volume tap's start; one whose volume tap just
+        // went gets its meter back while it plays.
         let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
         self.reconcile_meters(&volume_apps);
         self.reconcile_levels();
@@ -2185,17 +2166,14 @@ impl Controller {
         keep_wanted(&mut self.meter_failed, |app| wanted.get(app));
     }
 
-    /// Tries one refused target at unity gain: a tap that starts shows audio capture is allowed
-    /// now, so the refusals are dropped (their notice clears) and the wanted taps start.
+    /// Tries a meter on one refused target: one that starts shows audio capture is allowed
+    /// now, so the refusals are dropped (their notice clears) and the wanted taps start. A
+    /// meter leaves the app's sound alone, where a volume tap would hand it over twice.
     fn try_refused(&mut self) {
         let Some(target) = self.refused.values().next().cloned() else {
             return;
         };
-        if self
-            .source
-            .start_tap(&target.pids, 1.0, &target.output)
-            .is_err()
-        {
+        if self.source.start_meter(&target.pids).is_err() {
             return;
         }
         for app in std::mem::take(&mut self.refused).into_keys() {
