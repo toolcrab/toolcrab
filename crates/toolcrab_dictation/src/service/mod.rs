@@ -2626,9 +2626,8 @@ impl Controller {
         self.change(&id, |d| {
             continued = d.continued.is_some();
             d.stop(duration_ms, waiting)?;
-            if !continued && with != StopWith::default() {
-                d.stopped_by = Some(with);
-            }
+            // A continuation is delivered as its own stop says, not as the first one did.
+            d.stopped_by = (with != StopWith::default()).then_some(with);
             // The job running for it appends its chunks, which only Transcribing takes.
             if live && waiting.is_none() {
                 d.take(model)?;

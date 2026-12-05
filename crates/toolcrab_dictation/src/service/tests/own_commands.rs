@@ -397,7 +397,7 @@ fn inside_a_continuation_a_stop_only_stops_and_the_review_waits_again() {
     rig.say(&[(3, " Ship it now.")]);
     let order = stop(Some(SUMMARIZE), Ending::PasteAndSend);
     handle
-        .voice_command_add("Ship", &strings(&["ship it now"]), order)
+        .voice_command_add("Ship", &strings(&["ship it now"]), order.clone())
         .unwrap();
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
@@ -414,9 +414,13 @@ fn inside_a_continuation_a_stop_only_stops_and_the_review_waits_again() {
         review_state(&handle) == Some(ReviewState::Open)
     });
     let d = find(&handle, &id);
+    let Effect::Stop(with) = order else {
+        unreachable!("a stop")
+    };
     assert_eq!(
         (d.text.as_str(), d.stopped_by.as_ref()),
-        ("w1. w2. w4.", None)
+        ("w1. w2. w4.", Some(&with)),
+        "the last stop is noted; the review holds the text"
     );
     assert_eq!(steps(&d), [None], "the merge only, no action");
     tick(

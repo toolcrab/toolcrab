@@ -219,7 +219,8 @@ pub struct Dictation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continued: Option<Continuation>,
     /// The own Stop command that ended its recording (`voice::Effect::Stop`): its action and
-    /// ending apply to its delivery instead of the settings'. Never set for a continuation.
+    /// ending apply to its delivery instead of the settings'. The last stop's: a continuation's
+    /// replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<StopWith>,
     /// The pairs its text actions' results taught the user's replacements
