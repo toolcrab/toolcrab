@@ -101,7 +101,15 @@ what this system offers.
 - macOS 14.4 or later, Windows, or a Linux desktop with X11 or XWayland.
 - The Linux packages need Ubuntu 24.04 or newer. They are built on Ubuntu 24.04 (glibc 2.39), so
   another distribution needs glibc 2.39 or newer: Debian 13 works, Debian 12 and Ubuntu 22.04
-  do not. Older systems can build from source.
+  do not.
+- The AppImage holds only the program and, like the `.deb`, takes its libraries from the
+  system: where one is missing it does not start. On Debian / Ubuntu they come with
+  `sudo apt-get install libasound2t64 libfontconfig1 libfreetype6 libwayland-client0 libx11-6
+  libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers`.
+  Elsewhere, install the packages that hold `libasound.so.2`, `libfontconfig.so.1`,
+  `libfreetype.so.6`, `libwayland-client.so.0`, `libX11.so.6`, `libX11-xcb.so.1`, `libxcb.so.1`,
+  `libxkbcommon.so.0`, `libxkbcommon-x11.so.0` and `libvulkan.so.1`, and a Vulkan driver for the
+  graphics card.
 - Rust. `rust-toolchain.toml` pins the version, and `rustup` installs it on the first build.
 - CMake, a C and C++ compiler and libclang, to build whisper.cpp and llama.cpp from source:
   - macOS: the Xcode Command Line Tools and CMake (`brew install cmake`).
