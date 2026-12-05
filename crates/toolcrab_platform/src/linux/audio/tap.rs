@@ -559,12 +559,14 @@ impl Worker {
         });
     }
 
-    /// Sets the current gain and balance on every stream it holds, when they changed.
+    /// Sets the current gain and balance on every stream it holds, when they changed; when
+    /// they did not, the volumes set are kept in the state file (`Ledger::settle`).
     fn apply_settings(&mut self) {
         let settings = self.settings();
         let (gain, balance, relative) = settings;
         let bits = (gain.to_bits(), balance.to_bits(), relative);
         if bits == self.applied {
+            lock(&self.hub.ledger).settle();
             return;
         }
         self.applied = bits;

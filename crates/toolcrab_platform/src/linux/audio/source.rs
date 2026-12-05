@@ -1483,6 +1483,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_a_crash_left_lowered_that_ended_gives_its_volume_to_the_apps_next_stream() {
+        let fake = FakeServer::standard();
+        fake.answer(
+            "streams",
+            Answer::Streams(vec![player(on(95, 53, 7, &[0], &[25000]))]),
+        );
+        let file = MemoryFile::default();
+        *lock(&file.text) = Some(
+            r#"{"server":"pw|1:2","streams":[
+                {"index":81,"pid":42,"volumes":[50000],"app":"Player","lowered":[25000]}]}"#
+                .into(),
+        );
+        source_with(&fake, file.clone()).hub().recover();
+        assert_eq!(fake.setters(), ["set-sink-input-volume 95 50000"]);
+        assert_eq!(file.read(), None);
+    }
+
+    #[test]
     fn what_a_crashed_run_changed_on_another_server_run_is_dropped() {
         let fake = tap_fake();
         let file = crashed("pw|9:9");
