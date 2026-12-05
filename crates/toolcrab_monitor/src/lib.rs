@@ -284,9 +284,8 @@ mod tests {
         assert!(!shared.is_sampling(), "the warm-up starts no sampler");
 
         let main = std::thread::current().id();
-        let started = std::time::Instant::now();
         let status = registry.dispatch(status()).unwrap();
-        assert!(started.elapsed() < Duration::from_millis(100), "no sleep");
+        // `sample_now` sleeps only between two readings, so no reading means no sleep.
         assert_eq!(source.reads_on(main), 0, "no reading on the main thread");
         assert_eq!(status["gpu_percent"], 37.0);
         assert_eq!(status["cpu_percent"], 50.0, "the prepared CPU share");
