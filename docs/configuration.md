@@ -168,7 +168,9 @@ prompt_days = "7"              # a dictation pasted into another app is tagged P
                                # deleted whole, text included, "1", "7", "30" days after
                                # its last paste; "forever" keeps it
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
-auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions)
+auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions);
+                               # where the panel cannot show (KDE, sway Wayland) the result,
+                               # or after a failure the text as it stands, is pasted
 ```
 
 ## Hotkeys

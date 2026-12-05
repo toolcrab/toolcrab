@@ -73,8 +73,14 @@ impl Case {
 /// A rig whose front app is the terminal, pasting allowed, the model `ready`, one dictation
 /// stopped and transcribed ("w1.") under `settings`, its chain ended as `outcome` says.
 fn run(name: &str, settings: DictationSettings, outcome: Outcome) -> Case {
+    run_on(name, settings, outcome, true)
+}
+
+/// As `run`, where the review panel can show (`panel`) or not.
+fn run_on(name: &str, settings: DictationSettings, outcome: Outcome, panel: bool) -> Case {
     let rig = rig(name);
     rig.install();
+    *lock(&rig.outlet.no_panel) = !panel;
     *lock(&rig.outlet.frontmost) = Some(term());
     *lock(&rig.outlet.can_paste) = true;
     let ready = if outcome == Outcome::Absent {
@@ -103,6 +109,11 @@ fn run(name: &str, settings: DictationSettings, outcome: Outcome) -> Case {
         wait_for("the second step", || {
             rig.rewrite.waiting.load(Ordering::SeqCst)
         });
+        assert_eq!(
+            handle.snapshot().review.is_some(),
+            panel,
+            "a review shows the chain only where the panel can show"
+        );
         assert!(handle.action_cancel().unwrap());
     }
     wait_for("the chain's end", || handle.snapshot().action.is_none());
@@ -178,6 +189,42 @@ fn paste_runs_the_chain_then_pastes_its_result() {
             }
         }
         case.handle.shutdown();
+    }
+}
+
+#[test]
+fn without_the_panel_no_review_opens_and_the_text_is_delivered_also_after_a_failure() {
+    for after in [AfterStop::Paste, AfterStop::PasteAndSend, AfterStop::Review] {
+        for outcome in OUTCOMES {
+            let name = format!("auto-no-panel-{after:?}-{outcome:?}");
+            let case = run_on(&name, previewed(after, &CHAIN), outcome, false);
+            assert_eq!(case.state(), None, "{name}: no review");
+            case.tick(PASTE_DELAY_MS);
+            case.tick(SEND_DELAY_MS);
+            let delivered = match outcome {
+                Outcome::Done => Some("Step two."),
+                Outcome::Fails => Some("Step one."),
+                Outcome::Absent => Some("w1."),
+                Outcome::Cancelled => None,
+            };
+            let mut expected = Vec::new();
+            if let Some(text) = delivered {
+                expected = vec![Out::CopyKeeping(text.into()), Out::Paste];
+                if after == AfterStop::PasteAndSend {
+                    expected.push(Out::Enter);
+                }
+                assert_eq!(case.text(), text, "{name}: kept in the list too");
+            }
+            assert_eq!(case.rig.outlet.calls(), expected, "{name}");
+            assert_eq!(case.state(), None, "{name}: still no review");
+            let failure = case.handle.snapshot().action_failure;
+            assert_eq!(
+                failure.map(|f| f.action),
+                (outcome == Outcome::Fails).then(|| SUMMARIZE.to_string()),
+                "{name}: a failure still stands"
+            );
+            case.handle.shutdown();
+        }
     }
 }
 

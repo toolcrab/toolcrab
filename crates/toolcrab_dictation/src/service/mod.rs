@@ -3683,6 +3683,7 @@ impl Controller {
         if self.model != ModelState::Ready {
             return;
         }
+        let drafts_wanted = self.drafts_wanted();
         let Some(recording) = self.recording.as_mut().filter(|r| !r.live_off) else {
             return;
         };
@@ -3696,7 +3697,7 @@ impl Controller {
             return;
         }
         let cut = recording.cut_at.take();
-        let draft = cut.is_none() && self.settings.live_draft && recording.drafts.due(flushed);
+        let draft = cut.is_none() && drafts_wanted && recording.drafts.due(flushed);
         let finals = finals || cut.is_some();
         if !finals && !draft {
             return;
@@ -3718,8 +3719,13 @@ impl Controller {
         }
     }
 
+    /// `[dictation] live_draft`, where the panel that shows a draft can show.
+    fn drafts_wanted(&self) -> bool {
+        self.settings.live_draft && self.outlet.panel_offered()
+    }
+
     fn new_drafts(&self) -> Drafts {
-        if self.settings.live_draft && !self.slow_drafts.contains(&self.settings.model().id) {
+        if self.drafts_wanted() && !self.slow_drafts.contains(&self.settings.model().id) {
             Drafts::default()
         } else {
             Drafts::off()
@@ -3730,6 +3736,7 @@ impl Controller {
     /// chunks, which neither paces nor counts (`Drafts::took`).
     fn drafted(&mut self, id: &str, to: u32, draft: Option<Draft>, took_ms: u64) {
         let model = self.settings.model().id;
+        let drafts_wanted = self.drafts_wanted();
         let Some(recording) = self.recording.as_mut().filter(|r| r.id == id) else {
             return;
         };
@@ -3739,7 +3746,7 @@ impl Controller {
                 self.slow_drafts.push(model);
             }
         }
-        if recording.drafts.is_off() || !self.settings.live_draft {
+        if recording.drafts.is_off() || !drafts_wanted {
             recording.preview.clear();
             return;
         }
@@ -3842,8 +3849,10 @@ impl Controller {
                         }
                         match done {
                             // The user is reviewing it already: nothing is delivered.
-                            Ok(()) if continued => self.continued_done(&id),
-                            Ok(()) => self.deliver(&id),
+                            Ok(()) if continued && self.outlet.panel_offered() => {
+                                self.continued_done(&id);
+                            }
+                            Ok(()) => self.deliver(&id, !continued),
                             Err(error) => log::error!("dictation {id}: {error}"),
                         }
                     } else {
@@ -3993,8 +4002,9 @@ impl Controller {
         }
     }
 
-    /// Hands the text of a dictation that just became Done to the outlet, or says why not.
-    fn deliver(&mut self, id: &str) {
+    /// Hands the text of a dictation that just became Done to the outlet, or says why not;
+    /// after its automatic actions when `actions` (a continuation had them already).
+    fn deliver(&mut self, id: &str, actions: bool) {
         if let Some(i) = self.closed_early.iter().position(|c| c == id) {
             self.closed_early.swap_remove(i);
             if let Some(i) = self.drop_if_empty.iter().position(|c| c == id) {
@@ -4037,7 +4047,7 @@ impl Controller {
             (false, false) => Then::Paste,
             (false, true) => Then::Send,
         };
-        if !self.auto_actions(id, then, with.action.as_deref()) && !in_review {
+        if !(actions && self.auto_actions(id, then, with.action.as_deref())) && !in_review {
             self.hand_over(id, send);
         }
     }
@@ -4189,7 +4199,7 @@ impl Controller {
         let hints = self.settings.language_hint;
         self.language_hint
             .take_if(|lang| !hints || chosen.contains(lang));
-        if !self.settings.live_draft
+        if !self.drafts_wanted()
             && let Some(recording) = &mut self.recording
         {
             recording.drafts = Drafts::off();

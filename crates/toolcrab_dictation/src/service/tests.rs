@@ -3106,6 +3106,26 @@ fn settle(rig: &Rig, handle: &DictationHandle, n: usize) {
 }
 
 #[test]
+fn without_the_panel_no_draft_is_made_though_the_setting_is_on() {
+    let rig = rig("draft-no-panel");
+    rig.install();
+    *lock(&rig.outlet.no_panel) = true;
+    let handle = rig.with_drafts();
+    let id = handle.start_recording().unwrap();
+    wait_for("the preload", || rig.loads() == 1);
+    let speech = audio(&[(300, None), (1_200, Some(1)), (4_000, None)]);
+    rig.record(&id, &speech, speech.len());
+    wait_for("the chunk", || {
+        rig.clock.advance(LIVE_CHECK_MS);
+        !find(&handle, &id).chunks.is_empty()
+    });
+    assert_eq!(rig.previewed(), [], "no draft before the chunk");
+    assert_eq!(preview_of(&handle), "");
+    assert_eq!(rig.decoded(), [1], "the words are still decoded");
+    handle.shutdown();
+}
+
+#[test]
 fn a_draft_shows_the_unfinished_words_until_their_chunk_replaces_it() {
     let rig = rig("draft");
     rig.install();

@@ -197,7 +197,8 @@ impl Controller {
     /// end) once decoded. Refused while anything records, a paste or a send is under way or a
     /// text action works on it. With no review open, a done `id` opens its own, continued from
     /// Toolcrab's window: it pastes into the app it started in while that app runs
-    /// (`open_review`).
+    /// (`open_review`); where the panel cannot show, none opens and the text is delivered once
+    /// decoded.
     pub(super) fn review_continue(
         &mut self,
         id: &str,
@@ -247,7 +248,11 @@ impl Controller {
         }
         match &mut self.review {
             Some(review) => review.state = ReviewState::Continuing,
-            None => self.open_review(id, ReviewState::Continuing, true),
+            None if self.outlet.panel_offered() => {
+                self.open_review(id, ReviewState::Continuing, true);
+            }
+            // Delivered once decoded, as a stop without review delivers.
+            None => {}
         }
         Ok(())
     }
