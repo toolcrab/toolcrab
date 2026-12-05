@@ -9,6 +9,7 @@
 mod apps;
 mod balance;
 mod debounce;
+mod duck;
 mod meters;
 mod players;
 pub mod spectrum;
@@ -24,6 +25,7 @@ pub use balance::{
     BALANCE_SNAP, MAX_BALANCE, balance_from_platform, balance_to_platform, snap_balance,
 };
 pub use debounce::Debounce;
+pub use duck::{Duck, FALL, RISE, Ramp, ducked_gain};
 pub use meters::{
     ANSWER_POLL, DeviceLevel, FailedStart, LevelAction, LevelWants, METER_LEASE, MeterAction,
     awaiting_answer, display_level, keep_wanted, lease_active, level_reason, next_retry,
@@ -35,9 +37,9 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
-    Action, Change, Denial, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget,
-    active_routes, bundle_denial, can_heal, denial, device_percent, max_volume, mute_at_zero, plan,
-    resolve, resolve_device, wanted_taps,
+    Action, Change, Denial, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, Wanted,
+    active_routes, bundle_denial, can_heal, denial, device_percent, gain_of_percent, max_volume,
+    mute_at_zero, plan, resolve, resolve_device, wanted_taps,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1783,6 +1785,7 @@ impl Controller {
             &current,
             &blocked,
             self.output.as_deref(),
+            &Duck::NONE,
         ) {
             match action {
                 // The planned gain comes from a settings copy that a caller may have changed
@@ -1797,13 +1800,17 @@ impl Controller {
                 }
                 // The new tap starts before the old one goes, so the app is never silent
                 // between them (and a failed new one leaves it on its normal output).
-                Action::Rebuild { app, target, gain } => {
+                Action::Rebuild {
+                    app, target, gain, ..
+                } => {
                     if !self.create(app.clone(), target, gain) {
                         self.taps.remove(&app);
                         lock(&self.shared.meters).remove(&app);
                     }
                 }
-                Action::Create { app, target, gain } => {
+                Action::Create {
+                    app, target, gain, ..
+                } => {
                     self.create(app, target, gain);
                 }
             }
@@ -1819,10 +1826,12 @@ impl Controller {
             &apps,
             &self.shared.effective_settings(),
             &fresh_routes,
+            &current,
             self.output.as_deref(),
+            &Duck::NONE,
         );
         keep_wanted(&mut self.failed, |app| {
-            wanted.get(app).map(|(target, _)| target)
+            wanted.get(app).map(|wanted| &wanted.target)
         });
         // An app whose volume tap just went (reset to 100 %) gets its meter back now.
         let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();

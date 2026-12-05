@@ -2,11 +2,13 @@
 //! starts, stops and dispatches commands to features, the app `Settings` and the `setting`
 //! registry that describes them, a safe file write, a kept or moved-aside copy of a broken file, the config migrations (`migrate`),
 //! a feature's versioned JSON file (`VersionedFile`), the watcher `lease` of a sampler thread and
-//! the `notice` channel from features to the closed island.
+//! the `notice` channel from features to the closed island and the `duck` hold that lowers
+//! other apps while one records.
 //! Knows nothing about UI or the OS.
 
 pub mod choice;
 mod commands;
+pub mod duck;
 mod files;
 pub mod lease;
 mod migrate;
