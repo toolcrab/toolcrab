@@ -106,7 +106,7 @@
   "more.lede": "Her biri Ayarlar → Modüller’de bir anahtardır. Sisteminizin sunmadığı şey gizlenir; hiçbir zaman işe yaramayan bir anahtar görmezsiniz.",
   "more.os_link": "Sistemlere göre farklar",
   "f.clipboard": "Pano geçmişi",
-  "f.clipboard_d": "Metin, bağlantı, görsel ve dosyalar; arama ve sabitleme ile. Parola gibi görünenler kaydedilmez.",
+  "f.clipboard_d": "Metin, bağlantı, görsel ve dosyalar; arama ve sabitleme ile. Parola gibi görünenler varsayılan olarak kaydedilmez.",
   "f.select": "Seçince kopyala",
   "f.select_d": "Seçilen metin hemen panoya gider. Varsayılan olarak kapalı, terminaller hazır ayarlı; parola alanları asla okunmaz. macOS’ta ve Linux X11 oturumlarında, Windows’ta değil.",
   "f.audio": "Uygulama başına ses",

@@ -106,7 +106,7 @@
   "more.lede": "Ognuno è un interruttore in Impostazioni → Moduli. Ciò che il tuo sistema non offre è nascosto: mai un interruttore che non fa nulla.",
   "more.os_link": "Cosa cambia da un sistema all’altro",
   "f.clipboard": "Cronologia appunti",
-  "f.clipboard_d": "Testo, link, immagini e file, con ricerca e voci fissate. Ciò che sembra una password non viene salvato.",
+  "f.clipboard_d": "Testo, link, immagini e file, con ricerca e voci fissate. Per impostazione predefinita, ciò che sembra una password non viene salvato.",
   "f.select": "Copia alla selezione",
   "f.select_d": "Il testo selezionato va subito negli appunti. Disattivato di default, terminali già impostati; i campi password non vengono mai letti. Su macOS e nelle sessioni X11 di Linux, non su Windows.",
   "f.audio": "Audio per app",

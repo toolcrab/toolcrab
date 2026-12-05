@@ -106,7 +106,7 @@
   "more.lede": "Chacun est un interrupteur dans Paramètres → Modules. Ce que votre système n’offre pas est masqué : jamais d’interrupteur qui ne fait rien.",
   "more.os_link": "Ce qui change selon le système",
   "f.clipboard": "Historique du presse-papiers",
-  "f.clipboard_d": "Texte, liens, images et fichiers, avec recherche et épinglage. Ce qui ressemble à un mot de passe n’est pas enregistré.",
+  "f.clipboard_d": "Texte, liens, images et fichiers, avec recherche et épinglage. Par défaut, ce qui ressemble à un mot de passe n’est pas enregistré.",
   "f.select": "Copier à la sélection",
   "f.select_d": "Le texte sélectionné va aussitôt dans le presse-papiers. Désactivé par défaut, terminaux préréglés; les champs de mot de passe ne sont jamais lus. Sur macOS et dans les sessions X11 de Linux, pas sous Windows.",
   "f.audio": "Audio par app",

@@ -106,7 +106,7 @@
   "more.lede": "Each one is a switch in Settings → Modules. What your system does not offer is hidden, never a switch that does nothing.",
   "more.os_link": "What differs per system",
   "f.clipboard": "Clipboard history",
-  "f.clipboard_d": "Text, links, images and files, with search and pins. Likely passwords are not saved.",
+  "f.clipboard_d": "Text, links, images and files, with search and pins. Likely passwords are not saved by default.",
   "f.select": "Copy on select",
   "f.select_d": "Selected text goes to the clipboard at once. Off by default, terminals preset; password fields are never read. On macOS and in Linux X11 sessions, not on Windows.",
   "f.audio": "Per-app audio",

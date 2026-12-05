@@ -106,7 +106,7 @@
   "more.lede": "Cada uma é uma chave em Ajustes → Módulos. O que o seu sistema não oferece fica oculto: nunca uma chave que não faz nada.",
   "more.os_link": "O que muda em cada sistema",
   "f.clipboard": "Histórico da Área de Transferência",
-  "f.clipboard_d": "Texto, links, imagens e arquivos, com busca e itens fixados. O que parece senha não é salvo.",
+  "f.clipboard_d": "Texto, links, imagens e arquivos, com busca e itens fixados. Por padrão, o que parece senha não é salvo.",
   "f.select": "Copiar ao selecionar",
   "f.select_d": "O texto selecionado vai na hora para a área de transferência. Desligado por padrão, com os terminais já configurados; campos de senha nunca são lidos. No macOS e em sessões X11 do Linux, não no Windows.",
   "f.audio": "Áudio por app",

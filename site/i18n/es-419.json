@@ -106,7 +106,7 @@
   "more.lede": "Cada una es un interruptor en Configuración → Módulos. Lo que tu sistema no ofrece se oculta; nunca un interruptor que no hace nada.",
   "more.os_link": "Qué cambia según el sistema",
   "f.clipboard": "Historial del portapapeles",
-  "f.clipboard_d": "Texto, enlaces, imágenes y archivos, con búsqueda y fijados. Lo que parece una contraseña no se guarda.",
+  "f.clipboard_d": "Texto, enlaces, imágenes y archivos, con búsqueda y fijados. De forma predeterminada, lo que parece una contraseña no se guarda.",
   "f.select": "Copiar al seleccionar",
   "f.select_d": "El texto seleccionado pasa al portapapeles al instante. Desactivado de forma predeterminada, con las terminales ya configuradas; los campos de contraseña nunca se leen. En macOS y en sesiones X11 de Linux, no en Windows.",
   "f.audio": "Audio por app",

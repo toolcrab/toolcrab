@@ -106,7 +106,7 @@
   "more.lede": "Jedes ist ein Schalter unter Einstellungen → Module. Was dein System nicht bietet, ist ausgeblendet – nie ein Schalter, der nichts tut.",
   "more.os_link": "Was sich je nach System unterscheidet",
   "f.clipboard": "Zwischenablage-Verlauf",
-  "f.clipboard_d": "Text, Links, Bilder und Dateien, mit Suche und Anheften. Mutmaßliche Passwörter werden nicht gespeichert.",
+  "f.clipboard_d": "Text, Links, Bilder und Dateien, mit Suche und Anheften. Mutmaßliche Passwörter werden standardmäßig nicht gespeichert.",
   "f.select": "Kopieren beim Markieren",
   "f.select_d": "Markierter Text landet sofort in der Zwischenablage. Standardmäßig aus, Terminals voreingestellt; Passwortfelder werden nie gelesen. Unter macOS und in Linux-X11-Sitzungen, nicht unter Windows.",
   "f.audio": "Audio pro App",
