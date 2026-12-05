@@ -45,6 +45,16 @@ impl AfterStop {
             .into_iter()
             .find(|after| after.as_config() == word)
     }
+
+    /// What it does where the review panel can show (`panel`: `Capability::OverlayWindows`)
+    /// or not: `Review` is `Paste` without it, as nothing would show the text.
+    pub fn with_panel(self, panel: bool) -> Self {
+        if panel || self != Self::Review {
+            self
+        } else {
+            Self::Paste
+        }
+    }
 }
 
 /// What the stop of a dictation does by `after`: one started with Toolcrab itself in front
@@ -691,6 +701,26 @@ mod tests {
         for after in AfterStop::ALL {
             assert_eq!(ending(after, true), AfterStop::Review, "{after:?}");
             assert_eq!(ending(after, false), after, "{after:?}: the setting holds");
+        }
+    }
+
+    #[test]
+    fn without_the_panel_review_is_paste_and_the_other_endings_hold() {
+        for after in AfterStop::ALL {
+            assert_eq!(after.with_panel(true), after, "{after:?}");
+        }
+        assert_eq!(AfterStop::Review.with_panel(false), AfterStop::Paste);
+        assert_eq!(AfterStop::Paste.with_panel(false), AfterStop::Paste);
+        assert_eq!(
+            AfterStop::PasteAndSend.with_panel(false),
+            AfterStop::PasteAndSend
+        );
+        for after in AfterStop::ALL {
+            assert_ne!(
+                ending(after, true).with_panel(false),
+                AfterStop::Review,
+                "{after:?}: started in Toolcrab, no panel"
+            );
         }
     }
 

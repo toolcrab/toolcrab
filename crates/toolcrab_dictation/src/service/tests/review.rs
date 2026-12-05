@@ -77,6 +77,32 @@ fn paste_mode_never_opens_a_review() {
 }
 
 #[test]
+fn without_the_panel_a_review_stop_pastes_as_paste_does() {
+    let rig = rig("review-no-panel");
+    rig.install();
+    *lock(&rig.outlet.frontmost) = Some(term());
+    *lock(&rig.outlet.can_paste) = true;
+    *lock(&rig.outlet.no_panel) = true;
+    let handle = rig.start_with(with(AfterStop::Review));
+    let id = rig.dictate(&handle, &one(1));
+    wait_state(&handle, &id, State::Done);
+    assert_eq!(review(&handle), None, "nothing could show it");
+    assert_eq!(rig.outlet.calls(), [Out::CopyKeeping("w1.".into())]);
+
+    // Started with Toolcrab in front: no review either, only a copy.
+    *lock(&rig.outlet.toolcrab_active) = true;
+    let own = rig.dictate(&handle, &one(2));
+    wait_state(&handle, &own, State::Done);
+    assert_eq!(review(&handle), None, "started in Toolcrab");
+    assert_eq!(
+        rig.outlet.calls().last(),
+        Some(&Out::Copy("w2.".into())),
+        "nothing to paste into"
+    );
+    handle.shutdown();
+}
+
+#[test]
 fn a_stop_keeps_the_dictation_in_review_and_delivers_nothing() {
     let (rig, handle) = started("review-stop", AfterStop::Review);
     let id = rig.dictate(&handle, &one(1));

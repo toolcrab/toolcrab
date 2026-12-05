@@ -2632,7 +2632,10 @@ impl Controller {
                 self.drop_if_empty.push(id.clone());
             }
             self.note_stopped(&id, continued || waiting.is_some());
-        } else if !continued && review::ending(after, in_toolcrab) == AfterStop::Review {
+        } else if !continued
+            && review::ending(after, in_toolcrab).with_panel(self.outlet.panel_offered())
+                == AfterStop::Review
+        {
             // A continuation stays in its review whatever the setting says now.
             self.open_review(&id, ReviewState::Open, false);
         }

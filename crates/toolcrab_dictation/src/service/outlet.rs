@@ -42,6 +42,10 @@ pub trait Outlet: Send {
     fn activate_offered(&self) -> bool {
         true
     }
+    /// The review panel can show in this session (`Capability::OverlayWindows`).
+    fn panel_offered(&self) -> bool {
+        true
+    }
     /// Asks the system to bring `app` to the front; it may land a moment later.
     fn activate(&self, app: &AppId) -> Result<()>;
     /// `app` runs now with a window to bring forward (`toolcrab_platform::running_apps`).
@@ -213,6 +217,10 @@ impl Outlet for SystemOutlet {
 
     fn activate_offered(&self) -> bool {
         toolcrab_platform::capabilities().offers(Some(Capability::AppActivation))
+    }
+
+    fn panel_offered(&self) -> bool {
+        toolcrab_platform::capabilities().offers(Some(Capability::OverlayWindows))
     }
 
     fn activate(&self, app: &AppId) -> Result<()> {
@@ -412,6 +420,8 @@ mod fake {
         pub elevated: Arc<Mutex<bool>>,
         /// `activate_offered` is false while set (Wayland).
         pub no_activation: Arc<Mutex<bool>>,
+        /// `panel_offered` is false while set (KDE, sway).
+        pub no_panel: Arc<Mutex<bool>>,
         /// An activation fails and no app runs while set: the app is gone.
         pub gone: Arc<Mutex<bool>>,
         /// An activation is taken but the app stays in the back while set; else it comes to
@@ -512,6 +522,10 @@ mod fake {
 
         fn activate_offered(&self) -> bool {
             !*self.no_activation.lock().unwrap()
+        }
+
+        fn panel_offered(&self) -> bool {
+            !*self.no_panel.lock().unwrap()
         }
 
         fn activate(&self, app: &AppId) -> Result<()> {
