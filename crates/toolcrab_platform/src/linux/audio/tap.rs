@@ -190,6 +190,7 @@ impl Hub {
     pub fn wake(&self) {
         lock(&self.wakers).retain(|waker| waker.sender.send(Message::Streams).is_ok());
         let mut ledger = lock(&self.ledger);
+        ledger.prune_aged(Instant::now());
         if !ledger.remembers() {
             return;
         }

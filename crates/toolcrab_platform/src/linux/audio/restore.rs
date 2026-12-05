@@ -75,6 +75,8 @@ const REMEMBER_FOR: u64 = 7 * 24 * 60 * 60;
 /// How long a new stream may show another volume before the server's own restore (which
 /// can come after the stream, as on PipeWire) gives it the remembered one.
 const RESTORE_WAIT: Duration = Duration::from_secs(1);
+/// How often aged keys are looked for on server events (`Ledger::prune_aged`).
+const PRUNE_EVERY: Duration = Duration::from_secs(60);
 
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -131,6 +133,8 @@ pub struct Ledger {
     /// When each free stream of a remembered key was first seen at another volume than the
     /// remembered one (`forget_moved`).
     unrestored: BTreeMap<u32, Instant>,
+    /// When `prune_aged` last pruned.
+    pruned_at: Option<Instant>,
 }
 
 impl Ledger {
@@ -144,6 +148,7 @@ impl Ledger {
             remembered: BTreeMap::new(),
             unsaved: false,
             unrestored: BTreeMap::new(),
+            pruned_at: None,
         }
     }
 
@@ -355,6 +360,23 @@ impl Ledger {
             if let Some(oldest) = oldest {
                 self.remembered.remove(&oldest);
             }
+        }
+    }
+
+    /// `prune` for keys that age while nothing new is remembered, at most once a
+    /// `PRUNE_EVERY` (`now`).
+    pub fn prune_aged(&mut self, now: Instant) {
+        if self
+            .pruned_at
+            .is_some_and(|at| now.saturating_duration_since(at) < PRUNE_EVERY)
+        {
+            return;
+        }
+        self.pruned_at = Some(now);
+        let before = self.remembered.len();
+        self.prune(unix_now());
+        if self.remembered.len() != before {
+            self.save();
         }
     }
 
@@ -980,6 +1002,36 @@ pub(crate) mod tests {
         ledger.adopt(left, Some("s".into()));
         let kept: Vec<&String> = ledger.remembered.keys().collect();
         assert_eq!(kept, ["older file"], "an older file's keys count from now");
+    }
+
+    #[test]
+    fn aged_keys_go_on_server_events_at_most_once_a_minute() {
+        let (mut ledger, file) = ended_at(Some("Player"), &[19661], &[5000], true);
+        let aged = |ledger: &mut Ledger, key: &str| {
+            let remembered = Remembered {
+                before: vec![19661],
+                lowered: vec![5000],
+                at: unix_now() - REMEMBER_FOR,
+            };
+            ledger.remembered.insert(key.into(), remembered);
+            ledger.save();
+        };
+        aged(&mut ledger, "old");
+        let start = Instant::now();
+        ledger.prune_aged(start);
+        let kept: Vec<&String> = ledger.remembered.keys().collect();
+        assert_eq!(kept, ["Player"]);
+        assert_eq!(
+            decode(&file.read().unwrap()).unwrap().remembered.len(),
+            1,
+            "the file too"
+        );
+        aged(&mut ledger, "older");
+        ledger.prune_aged(start + PRUNE_EVERY - Duration::from_millis(1));
+        assert!(ledger.remembered.contains_key("older"), "not yet again");
+        ledger.prune_aged(start + PRUNE_EVERY);
+        assert!(!ledger.remembered.contains_key("older"));
+        assert!(ledger.remembers());
     }
 
     #[test]
