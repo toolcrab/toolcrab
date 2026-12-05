@@ -511,7 +511,9 @@ because the same OS offers different functions per desktop. Contracts:
   made-up value.
 - Without the source app, clipboard app rules fail closed: the strictest rule applies to every
   copy.
-- Without a tray the app runs with its main window and hotkeys. Without `global_pointer` (X11)
+- Without a tray the app runs with its main window and hotkeys; a login start (`--background`)
+  opens that window when no icon came 10 s after the start (a late watcher's icon counts).
+  Without `global_pointer` (X11)
   the island closes when the pointer leaves it.
 - Feature tests run on any OS (`cfg!(test) || capability`).
 

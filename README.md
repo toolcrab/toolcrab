@@ -73,7 +73,8 @@ Face, when you ask for them; after that nothing leaves the computer.
   updates, a missing permission or a speech model to download. A click lists them.
 - **Updates:** Settings → About checks GitHub for a new version. The Windows installer, the AppImage and the macOS app update in place after you confirm; the macOS app does so from a folder you can write, such as Applications, and only after it checked the new app's Developer ID signature and notarisation. The `.deb`, and a macOS app run from Downloads or the disk image, open the download page. Dragging the app to Applications in the `.dmg` window is the normal way in; a copy started from elsewhere offers once to move itself there.
 - **Launch at login:** on by default (Settings → General). Toolcrab then starts with only its
-  tray icon; `toolcrab --background` does the same by hand.
+  tray icon; `toolcrab --background` does the same by hand. Where no tray icon shows within a
+  few seconds (GNOME without the AppIndicator extension), it opens its main window instead.
 
 ### What differs per OS
 
