@@ -50,6 +50,8 @@ struct Plan {
     migrated_from: Option<u32>,
     /// The file needs one save with no copy and no notice (the version stamp, new defaults).
     dirty: bool,
+    /// There was no file yet: a fresh install, which takes `features::fresh_defaults`.
+    fresh: bool,
 }
 
 /// What `commit` did.
@@ -65,6 +67,7 @@ struct Committed {
 /// Reads `path` with the migration `steps` in memory and writes nothing. A file that fails to
 /// load gives the fresh defaults.
 fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
+    let fresh = !path.exists();
     match Settings::load_with(path, steps) {
         Ok(Loaded {
             settings,
@@ -80,6 +83,7 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
                 problems: !problems.is_empty(),
                 migrated_from,
                 dirty: stamped,
+                fresh,
             };
             (settings, plan)
         }
@@ -91,6 +95,7 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
                 problems: false,
                 migrated_from: None,
                 dirty: false,
+                fresh: false,
             };
             (Settings::fresh(steps), plan)
         }
@@ -200,9 +205,13 @@ pub fn init(cx: &mut App) {
                 problems: false,
                 migrated_from: None,
                 dirty: false,
+                fresh: false,
             },
         ),
     };
+    if plan.fresh {
+        crate::features::fresh_defaults(&mut settings);
+    }
     let loaded = path.is_some() && plan.loaded;
     // A record change alone goes with the next save.
     if loaded
@@ -359,6 +368,7 @@ struct Startup {
     broken_copy: Option<PathBuf>,
     migrated_copy: Option<PathBuf>,
     loaded: bool,
+    fresh: bool,
 }
 
 #[cfg(test)]
@@ -371,6 +381,7 @@ fn start_with(path: &Path, steps: &[Step]) -> Startup {
         broken_copy: committed.broken_copy,
         migrated_copy: committed.migrated_copy,
         loaded: plan.loaded,
+        fresh: plan.fresh,
     }
 }
 
@@ -403,6 +414,7 @@ mod tests {
                 broken_copy: None,
                 migrated_copy: None,
                 loaded: true,
+                fresh: true,
             },
             "a fresh install"
         );
@@ -410,9 +422,12 @@ mod tests {
         let startup = start(&path);
         assert_eq!(startup.settings.theme, ThemeMode::Dark);
         assert!(startup.save && startup.broken_copy.is_none() && startup.loaded);
+        assert!(!startup.fresh, "a file the user has: not a fresh install");
         let empty = TempDir::new("app-settings-empty");
         fs::write(empty.join("config.toml"), "").unwrap();
-        assert_eq!(start(&empty.join("config.toml")).broken_copy, None);
+        let emptied = start(&empty.join("config.toml"));
+        assert_eq!(emptied.broken_copy, None);
+        assert!(!emptied.fresh, "an empty file is the user's too");
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1, "only config.toml");
     }
 

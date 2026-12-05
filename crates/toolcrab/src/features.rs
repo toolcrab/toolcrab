@@ -19,6 +19,15 @@ use crate::{island, main_window, popover, settings};
 #[cfg(test)]
 const HEADLESS: [&str; 1] = [toolcrab_island::ID];
 
+/// Values a fresh install starts with where a feature's fixed default does not fit this machine:
+/// the speech model `models::suggest` offers it. A saved file never gets them.
+pub fn fresh_defaults(settings: &mut toolcrab_core::Settings) {
+    if let Some(model) = toolcrab_dictation::fresh_model(toolcrab_platform::machine_facts().memory)
+    {
+        settings.set_key(toolcrab_dictation::ID, "model", model);
+    }
+}
+
 /// Every feature of the app, constructed but not started (constructing one is cheap), with
 /// the UI of each. The app registers these; `toolcrab mcp` reads their command specs.
 pub struct AppFeatures {
@@ -327,6 +336,18 @@ pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_install_starts_with_this_machines_model_and_keeps_every_other_key() {
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(toolcrab_dictation::ID, "hotkey", "F5");
+        fresh_defaults(&mut settings);
+        let section = settings.other.get(toolcrab_dictation::ID).unwrap();
+        assert_eq!(section.get("hotkey").and_then(|v| v.as_str()), Some("F5"));
+        let model = section.get("model").and_then(|v| v.as_str());
+        let memory = toolcrab_platform::machine_facts().memory;
+        assert_eq!(model, toolcrab_dictation::fresh_model(memory));
+    }
 
     #[test]
     fn every_feature_has_its_ui_unless_it_is_listed_as_headless() {

@@ -159,7 +159,9 @@ move_declined = ""             # macOS: the copy whose "Move to Applications?" g
 [dictation]
 hotkey = "ctrl+opt+cmd+d"      # starts and stops a dictation; none by default
 languages = ["en", "uk"]       # the languages you dictate in (default: en)
-model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"
+model = "turbo-q5_0"           # speech model: "turbo-q5_0", "turbo" or "small-q5_1"; a new
+                               # install picks turbo-q5_0 on Apple silicon with 8 GB or
+                               # more, small-q5_1 elsewhere
 after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "review" (edit first)
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
 prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and

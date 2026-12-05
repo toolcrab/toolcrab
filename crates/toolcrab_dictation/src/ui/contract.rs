@@ -21,7 +21,7 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
-use toolcrab_speech::models::{self, Facts, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
+use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{self, Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
@@ -476,11 +476,7 @@ pub(super) fn model_label(id: &str) -> String {
 /// The model `models::suggest` offers a computer with `memory` bytes and this one's cores;
 /// `None` while the memory is unknown.
 fn suggestion(memory: Option<u64>) -> Option<Suggestion> {
-    Some(models::suggest(&Facts {
-        memory: memory?,
-        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
-        apple_silicon: cfg!(all(target_os = "macos", target_arch = "aarch64")),
-    }))
+    Some(models::suggest(&crate::this_machine(memory?)))
 }
 
 /// The text of `advice` and the model it offers to switch to.
