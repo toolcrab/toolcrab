@@ -7,6 +7,14 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Dictation: other apps play quieter while a dictation records and come back to their own
+  volume when it stops, is cancelled or fails; a pause keeps them lower. "Lower other apps while
+  dictating" (on at first) and "Level of other apps" (Silent, 20% or 50% of each app's own
+  volume; 20% at first) are in Settings → Dictation. It needs the Per-app audio module. Calls
+  and music production apps are not changed.
+
 ### Changed
 
 - Dictation (Windows and Linux): speech recognition now uses at most half the processor cores

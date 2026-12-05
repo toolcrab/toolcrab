@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
+use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
@@ -105,6 +106,10 @@ pub struct DictationSettings {
     pub pause_reminder_minutes: i64,
     /// A system sound when speech is heard while the recording is paused.
     pub pause_sound: bool,
+    /// Other apps play quieter while a dictation records (`duck_level`).
+    pub duck_others: bool,
+    /// Percent of each other app's own volume it plays at while ducked; 0: silent.
+    pub duck_percent: i64,
 }
 
 /// A bool as it is, any other value as `true`: the safe side of a switch that guards sending.
@@ -149,6 +154,8 @@ impl Default for DictationSettings {
             saved_note_seconds: DEFAULT_SAVED_NOTE_SECONDS,
             pause_reminder_minutes: DEFAULT_PAUSE_REMINDER_MINUTES,
             pause_sound: false,
+            duck_others: true,
+            duck_percent: DEFAULT_DUCK_PERCENT,
         }
     }
 }
@@ -258,6 +265,16 @@ impl DictationSettings {
             .unwrap_or(DEFAULT_PAUSE_REMINDER_MINUTES as u64);
         minutes * 60 * 1000
     }
+
+    /// The level other apps play at while a dictation records, as a fraction of their own
+    /// volume (`toolcrab_core::duck::Ducking::hold`); `None`: they are not lowered. The default
+    /// for a `duck_percent` outside `0..=100`.
+    pub fn duck_level(&self) -> Option<f32> {
+        let percent = Some(self.duck_percent)
+            .filter(|p| (0..=MAX_DUCK_PERCENT).contains(p))
+            .unwrap_or(DEFAULT_DUCK_PERCENT);
+        self.duck_others.then(|| percent as f32 / 100.0)
+    }
 }
 
 /// `saved_note_seconds`: its default, its largest value and the choices the Settings page offers
@@ -271,6 +288,12 @@ pub const SAVED_NOTE_CHOICES: [i64; 5] = [0, 2, 4, 6, 10];
 pub const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
 pub const MAX_PAUSE_REMINDER_MINUTES: i64 = 15;
 pub const PAUSE_REMINDER_CHOICES: [i64; 5] = [0, 2, 5, 10, 15];
+
+/// `duck_percent`: its default, its largest value and the choices the Settings page offers
+/// (0 is silent).
+pub const DEFAULT_DUCK_PERCENT: i64 = 20;
+pub const MAX_DUCK_PERCENT: i64 = 100;
+pub const DUCK_PERCENT_CHOICES: [i64; 3] = [0, 20, 50];
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -490,6 +513,26 @@ pub fn settings() -> Vec<SettingSpec> {
             "A short system sound when speech is heard while the recording is paused, at most \
              once in 30 seconds.",
         ),
+        spec(
+            "duck_others",
+            "Lower other apps while dictating",
+            Kind::Bool,
+            json!(defaults.duck_others),
+            "Other apps play quieter while a dictation records, at duck_percent of their own \
+             volume, and come back when it stops; a pause keeps them lower. Needs Per-app audio. \
+             Calls and music production apps are not changed.",
+        ),
+        spec(
+            "duck_percent",
+            "Level of other apps",
+            Kind::Integer {
+                min: 0,
+                max: MAX_DUCK_PERCENT,
+            },
+            json!(defaults.duck_percent),
+            "Percent of its own volume each other app plays at while a dictation records, with \
+             duck_others on; 0: silent.",
+        ),
     ]
 }
 
@@ -634,7 +677,7 @@ fn keep_out_of_backups(dir: &Path) {
 }
 
 /// The real parts, the folders under the app's data folder.
-fn system_deps(notifier: Notifier) -> Result<Deps> {
+fn system_deps(notifier: Notifier, ducking: Ducking) -> Result<Deps> {
     let data = toolcrab_platform::app_dirs()?.data;
     let models = data.join("models");
     keep_out_of_backups(&models);
@@ -656,6 +699,7 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
         random: Box::new(service::random_part),
         glances: Box::new(notifier),
         keep_awake: Box::new(SystemAwake::default()),
+        ducking,
         sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
     })
 }
@@ -663,6 +707,8 @@ fn system_deps(notifier: Notifier) -> Result<Deps> {
 pub struct DictationFeature {
     shared: Arc<Shared>,
     notifier: Notifier,
+    /// Where a recording lowers other apps.
+    ducking: Ducking,
     /// The microphone permission a start needs, and the request of the system's prompt (never
     /// a pane).
     permission: fn() -> Permission,
@@ -670,7 +716,7 @@ pub struct DictationFeature {
     /// The microphone permission that explains a recording that did not open.
     explain: fn() -> Permission,
     /// Builds the service's parts at each start.
-    deps: Box<dyn Fn(Notifier) -> Result<Deps>>,
+    deps: Box<dyn Fn(Notifier, Ducking) -> Result<Deps>>,
 }
 
 impl Default for DictationFeature {
@@ -678,6 +724,7 @@ impl Default for DictationFeature {
         Self {
             shared: Arc::default(),
             notifier: Notifier::default(),
+            ducking: Ducking::default(),
             permission: toolcrab_platform::microphone_gate,
             request: toolcrab_platform::prompt_microphone,
             explain: toolcrab_platform::microphone,
@@ -689,6 +736,12 @@ impl Default for DictationFeature {
 impl DictationFeature {
     pub fn with_notifier(mut self, notifier: Notifier) -> Self {
         self.notifier = notifier;
+        self
+    }
+
+    /// Shares `ducking` with the audio feature, which lowers other apps while it is held.
+    pub fn with_ducking(mut self, ducking: Ducking) -> Self {
+        self.ducking = ducking;
         self
     }
 
@@ -728,7 +781,7 @@ impl Feature for DictationFeature {
     }
 
     fn start(&mut self) -> Result<()> {
-        let deps = (self.deps)(self.notifier.clone())?;
+        let deps = (self.deps)(self.notifier.clone(), self.ducking.clone())?;
         let settings = lock(&self.shared.settings).clone();
         let handle = DictationHandle::start(deps, settings)?;
         let calls = match Calls::start() {
@@ -1229,10 +1282,11 @@ mod feature_tests {
         let feature = DictationFeature {
             shared: Arc::default(),
             notifier: Notifier::default(),
+            ducking: Ducking::default(),
             permission,
             request,
             explain: permission,
-            deps: Box::new(move |_| Ok(rig.deps())),
+            deps: Box::new(move |_, _| Ok(rig.deps())),
         };
         feature.shared.set_settings(settings());
         let mut registry = Registry::default();
@@ -2106,10 +2160,11 @@ mod feature_tests {
         let feature = DictationFeature {
             shared: Arc::default(),
             notifier: Notifier::default(),
+            ducking: Ducking::default(),
             permission: granted,
             request: || false,
             explain: granted,
-            deps: Box::new(move |_| Ok(rig2.deps())),
+            deps: Box::new(move |_, _| Ok(rig2.deps())),
         };
         let shared = feature.shared();
         let changes = Arc::new(AtomicUsize::new(0));
@@ -2294,6 +2349,38 @@ mod tests {
     }
 
     #[test]
+    fn other_apps_are_lowered_to_the_set_percent_and_a_value_out_of_range_is_the_default() {
+        let level = |on: bool, percent: i64| {
+            DictationSettings {
+                duck_others: on,
+                duck_percent: percent,
+                ..DictationSettings::default()
+            }
+            .duck_level()
+        };
+        assert_eq!(DictationSettings::default().duck_level(), Some(0.2));
+        assert_eq!(level(true, 0), Some(0.0), "silent");
+        assert_eq!(level(true, 1), Some(0.01));
+        assert_eq!(level(true, 35), Some(0.35), "between the offered choices");
+        assert_eq!(level(true, 100), Some(1.0));
+        for broken in [-1, 101, i64::MIN, i64::MAX] {
+            assert_eq!(level(true, broken), Some(0.2), "{broken}");
+        }
+        for percent in [0, 20, 100, -1] {
+            assert_eq!(level(false, percent), None, "off: {percent}");
+        }
+        assert!(DUCK_PERCENT_CHOICES.contains(&DEFAULT_DUCK_PERCENT));
+        assert!(DUCK_PERCENT_CHOICES.is_sorted());
+        let mut settings = toolcrab_core::Settings::default();
+        settings.set_key(ID, "duck_percent", 50);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(section.duck_level(), Some(0.5), "read from the file");
+        settings.set_key(ID, "duck_others", false);
+        let section = settings.section::<DictationSettings>(ID).unwrap();
+        assert_eq!(section.duck_level(), None);
+    }
+
+    #[test]
     fn a_send_preview_that_is_not_a_bool_reads_as_on_and_keeps_the_other_keys() {
         let mut settings = toolcrab_core::Settings::default();
         settings.set_key(ID, "after_stop", "paste_and_send");
@@ -2454,7 +2541,7 @@ mod tests {
     #[test]
     fn every_spec_accepts_its_default_and_refuses_what_is_not_offered() {
         let specs = settings();
-        assert_eq!(specs.len(), 23);
+        assert_eq!(specs.len(), 25);
         for spec in &specs {
             assert_eq!(spec.section, ID);
             assert_eq!(validate(spec, &spec.default), Ok(()), "{}", spec.key);
@@ -2519,6 +2606,14 @@ mod tests {
         }
         assert!(ok("pause_sound", json!(true)));
         assert!(!ok("pause_sound", json!("on")), "a switch");
+        assert!(ok("duck_others", json!(false)));
+        assert!(!ok("duck_others", json!("off")), "a switch");
+        for percent in DUCK_PERCENT_CHOICES.into_iter().chain([1, 35, 100]) {
+            assert!(ok("duck_percent", json!(percent)), "{percent}");
+        }
+        for broken in [json!(-1), json!(101), json!("20"), json!(0.2), json!(true)] {
+            assert!(!ok("duck_percent", broken.clone()), "{broken}");
+        }
         for days in ["1", "7", "30", "forever"] {
             assert!(ok("audio_days", json!(days)));
         }

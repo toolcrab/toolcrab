@@ -448,7 +448,9 @@ impl FeatureUi for DictationFeatureUi {
             | "send_preview"
             | "saved_note_seconds"
             | "pause_reminder_minutes"
-            | "pause_sound" => apply,
+            | "pause_sound"
+            | "duck_others"
+            | "duck_percent" => apply,
             _ => return None,
         })
     }
@@ -1036,6 +1038,57 @@ fn pause_group() -> Group {
         )
 }
 
+/// Other apps played quieter while a dictation records: offered where apps' volumes can be
+/// set and the Per-app audio module, which lowers them, is on.
+fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group> {
+    if !settings.feature_enabled(AUDIO) {
+        return None;
+    }
+    let group = Group::new().row(
+        Row::new(
+            Text::SettingLabel("dictation.duck_others"),
+            Control::switch("dictation.duck_others", |cx| {
+                dictation_settings(cx).duck_others
+            }),
+        )
+        .description(Text::Key(key!(
+            "settings.dictation.duck_others_description"
+        )))
+        .needs(Some(Capability::PerAppVolume)),
+    );
+    if !current.duck_others {
+        return Some(group);
+    }
+    let options = crate::DUCK_PERCENT_CHOICES
+        .into_iter()
+        .map(|percent| {
+            (
+                SharedString::from(percent.to_string()),
+                duck_label(percent).into(),
+            )
+        })
+        .collect();
+    let level = Control::integers("dictation.duck_percent", options, |cx| {
+        let level = dictation_settings(cx).duck_level().unwrap_or_default();
+        SharedString::from(((level * 100.0).round() as i64).to_string())
+    });
+    Some(
+        group.row(
+            Row::new(Text::SettingLabel("dictation.duck_percent"), level)
+                .needs(Some(Capability::PerAppVolume)),
+        ),
+    )
+}
+
+/// The label of a `duck_percent` choice.
+fn duck_label(percent: i64) -> String {
+    if percent == 0 {
+        t!("settings.dictation.duck_silent")
+    } else {
+        t!("format.percent", value = percent)
+    }
+}
+
 /// The label of a `pause_reminder_minutes` choice.
 fn reminder_label(minutes: i64) -> String {
     if minutes == 0 {
@@ -1073,6 +1126,9 @@ fn days_label(days: AudioDays) -> String {
 /// service has it, `None` while unknown (also for the golden file); `rewriter`: whether the text
 /// model can run, `Absent` for the golden file. The text model follows the speech model, the
 /// text actions the delivery.
+/// The Per-app audio module's id.
+const AUDIO: &str = "audio";
+
 fn page_groups(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -1254,7 +1310,7 @@ fn page_groups(
             .vertical(),
         );
     }
-    vec![
+    let mut groups = vec![
         model,
         text_model_group(&current, memory),
         languages,
@@ -1291,6 +1347,9 @@ fn page_groups(
         text_actions_group(&current, rewriter),
         panel_group(&current),
         pause_group(),
+    ];
+    groups.extend(duck_group(settings, &current));
+    groups.push(
         Group::new()
             .row(
                 Row::new(Text::SettingLabel("dictation.audio_days"), days_field)
@@ -1305,7 +1364,8 @@ fn page_groups(
                     "settings.dictation.prompt_days_description"
                 ))),
             ),
-    ]
+    );
+    groups
 }
 
 #[cfg(test)]
@@ -2070,6 +2130,66 @@ mod tests {
     }
 
     #[test]
+    fn lowering_other_apps_is_offered_only_with_per_app_volume_and_the_audio_module_on() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let offered = |settings: &Settings, capabilities: &Capabilities| -> Vec<String> {
+            page.offered(settings, capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .filter_map(|row| row.setting().map(String::from))
+                .filter(|setting| setting.starts_with("dictation.duck"))
+                .collect()
+        };
+        let on = Settings::default();
+        assert_eq!(
+            offered(&on, &Capabilities::ALL),
+            ["dictation.duck_others", "dictation.duck_percent"]
+        );
+        let no_volume =
+            Capabilities::ALL.with(Capability::PerAppVolume, toolcrab_platform::Support::Absent);
+        assert!(
+            offered(&on, &no_volume).is_empty(),
+            "hidden, not a dead switch"
+        );
+        let mut audio_off = Settings::default();
+        audio_off.features.insert(AUDIO.into(), false);
+        assert!(
+            offered(&audio_off, &Capabilities::ALL).is_empty(),
+            "nothing would lower them"
+        );
+        let mut switch_off = Settings::default();
+        switch_off.set_key(ID, "duck_others", false);
+        assert_eq!(
+            offered(&switch_off, &Capabilities::ALL),
+            ["dictation.duck_others"],
+            "no level while off"
+        );
+    }
+
+    #[test]
+    fn the_level_of_other_apps_offers_silent_first_then_percents() {
+        let page = DictationFeature::default().ui().settings_page().unwrap();
+        let options = page
+            .offered(&Settings::default(), &Capabilities::ALL)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find_map(|row| match row.control {
+                Control::Dropdown {
+                    setting: "dictation.duck_percent",
+                    options,
+                    ..
+                } => Some(options),
+                _ => None,
+            })
+            .expect("the level row");
+        let options: Vec<(&str, &str)> = options
+            .iter()
+            .map(|(value, label)| (value.as_ref(), label.as_ref()))
+            .collect();
+        assert_eq!(options, [("0", "Silent"), ("20", "20%"), ("50", "50%")]);
+    }
+
+    #[test]
     fn the_pause_sound_is_offered_only_where_a_system_sound_plays() {
         let page = DictationFeature::default().ui().settings_page().unwrap();
         let offered = |capabilities: &Capabilities| -> Vec<String> {
@@ -2557,6 +2677,8 @@ mod tests {
                 Some("dictation.saved_note_seconds"),
                 Some("dictation.pause_reminder_minutes"),
                 Some("dictation.pause_sound"),
+                Some("dictation.duck_others"),
+                Some("dictation.duck_percent"),
                 Some("dictation.audio_days"),
                 Some("dictation.prompt_days"),
             ],

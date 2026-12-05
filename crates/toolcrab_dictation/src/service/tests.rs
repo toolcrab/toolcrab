@@ -554,6 +554,7 @@ pub(crate) struct Rig {
     outlet: FakeOutlet,
     glances: FakeGlances,
     awake: FakeAwake,
+    ducking: Ducking,
     pub(crate) sounds: FakeSounder,
     randoms: Arc<Mutex<VecDeque<u16>>>,
     pub(crate) rewrite: Arc<rewrite::fake::Script>,
@@ -579,6 +580,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         outlet: FakeOutlet::default(),
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
+        ducking: Ducking::default(),
         sounds: FakeSounder::default(),
         randoms: Arc::default(),
         rewrite: Arc::default(),
@@ -644,6 +646,7 @@ impl Rig {
             }),
             glances: Box::new(self.glances.clone()),
             keep_awake: Box::new(self.awake.clone()),
+            ducking: self.ducking.clone(),
             sounder: Box::new(self.sounds.clone()),
             rewriter: Arc::new(rewrite::fake::FakeRewriter {
                 script: self.rewrite.clone(),
@@ -3382,6 +3385,7 @@ fn a_failure_of_this_run_stays_until_it_is_retried_or_deleted() {
 mod auto_actions;
 mod builtin;
 mod continuation;
+mod ducking;
 mod own_commands;
 mod pause;
 mod probe;

@@ -2227,8 +2227,13 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 11, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 13, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
+        assert!(
+            !everything
+                .iter()
+                .any(|name| name.starts_with("dictation.duck"))
+        );
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
         assert!(!everything.contains(&"dictation.auto_paste".to_string()));
         assert!(everything.contains(&"dictation.copy".to_string()));

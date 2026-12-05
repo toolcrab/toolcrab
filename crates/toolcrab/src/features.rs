@@ -3,6 +3,7 @@
 //! app's side (`toolcrab_ui::host::Host`).
 
 use gpui::{App, Global};
+use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
 use toolcrab_platform::Capability;
@@ -40,20 +41,29 @@ impl AppFeatures {
 
 pub fn all_features() -> AppFeatures {
     let notifier = Notifier::default();
+    let ducking = Ducking::default();
     let mut app = AppFeatures {
         features: Vec::new(),
         uis: UiRegistry::default(),
         notifier: notifier.clone(),
     };
     app.add(toolcrab_clipboard::ClipboardFeature::default().with_notifier(notifier.clone()));
-    app.add(toolcrab_audio::AudioFeature::default().with_notifier(notifier.clone()));
+    app.add(
+        toolcrab_audio::AudioFeature::default()
+            .with_notifier(notifier.clone())
+            .with_ducking(ducking.clone()),
+    );
     app.add_headless(toolcrab_island::IslandFeature::new(notifier.clone()));
     app.add(toolcrab_awake::AwakeFeature::default().with_notifier(notifier.clone()));
     app.add(toolcrab_color::ColorFeature::default().with_notifier(notifier.clone()));
     app.add(toolcrab_monitor::MonitorFeature::default());
     app.add(toolcrab_processes::ProcessesFeature::default());
     app.add(toolcrab_homebrew::HomebrewFeature::default());
-    app.add(toolcrab_dictation::DictationFeature::default().with_notifier(notifier.clone()));
+    app.add(
+        toolcrab_dictation::DictationFeature::default()
+            .with_notifier(notifier.clone())
+            .with_ducking(ducking),
+    );
     app.add(crate::agent_hub::AgentHubFeature);
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));
     app.add(toolcrab_media::MediaFeature::default());

@@ -266,6 +266,10 @@ settings:
         label: "Recordar que la grabación está en pausa"
       pause_sound:
         label: "Sonido al hablar en pausa"
+      duck_others:
+        label: "Bajar otras apps al dictar"
+      duck_percent:
+        label: "Nivel de otras apps"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -634,6 +638,8 @@ settings:
     pause_reminder_off: "Desactivado"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un sonido breve cuando hablas mientras la grabación está en pausa, como máximo una vez cada 30 segundos."
+    duck_others_description: "Las otras apps suenan más bajo mientras dictas y recuperan su volumen al terminar. Las llamadas y las apps de producción musical no cambian."
+    duck_silent: "Silencio"
   timer:
     sound_description:
       macos: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."

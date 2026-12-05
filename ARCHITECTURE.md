@@ -441,6 +441,10 @@ UI key looked up when drawn), so `toolcrab_core` needs no UI crate. A mutable no
 `[island]` switch (`Notice::island_switch`), so the island knows no feature's notice kinds. A
 notice without a switch (the agent notice, the password notices) always shows.
 
+**Ducking** (`toolcrab_core::duck`). Like the `Notifier`, one `Ducking` is made in
+`features.rs` and handed to the dictation (which holds a level while it records) and to the
+audio feature (which lowers other apps while one is held), so neither crate depends on the other.
+
 **Attention** (`attention.rs`, model in `toolcrab_ui::attention`). Items the user should act on,
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`

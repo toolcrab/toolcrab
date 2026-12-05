@@ -268,6 +268,10 @@ settings:
         label: "Remind that the recording is paused"
       pause_sound:
         label: "Sound when speaking while paused"
+      duck_others:
+        label: "Lower other apps while dictating"
+      duck_percent:
+        label: "Level of other apps"
     timer:
       sound:
         label: "Sound at the end"
@@ -636,6 +640,8 @@ settings:
     pause_reminder_off: "Off"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
+    duck_others_description: "Other apps play quieter while you dictate and come back when you stop. Calls and music production apps are not changed."
+    duck_silent: "Silent"
   timer:
     sound_description:
       macos: "Plays the system sound “Glass” once, at the system volume."

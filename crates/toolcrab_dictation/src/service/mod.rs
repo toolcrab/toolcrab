@@ -63,6 +63,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::{
     Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
 };
@@ -315,6 +316,8 @@ pub struct Deps {
     pub random: Box<dyn FnMut() -> u16 + Send>,
     pub glances: Box<dyn Glances>,
     pub keep_awake: Box<dyn KeepAwake>,
+    /// Lowers other apps while a dictation records (`DictationSettings::duck_level`).
+    pub ducking: Ducking,
     /// Plays `HEARD_SOUND`.
     pub sounder: Box<dyn Sounder>,
     /// The language model of the text actions, told whether the chosen text model is there
@@ -1015,6 +1018,7 @@ impl DictationHandle {
             random: deps.random,
             glances: deps.glances,
             keep_awake: deps.keep_awake,
+            ducking: deps.ducking,
             sounder: deps.sounder,
             settings,
             remembered: Remembered::default(),
@@ -1668,6 +1672,7 @@ struct Controller {
     random: Box<dyn FnMut() -> u16 + Send>,
     glances: Box<dyn Glances>,
     keep_awake: Box<dyn KeepAwake>,
+    ducking: Ducking,
     sounder: Box<dyn Sounder>,
     settings: DictationSettings,
     remembered: Remembered,
@@ -2360,6 +2365,7 @@ impl Controller {
         });
         self.glances.set_activity(recording_activity(None));
         self.keep_awake.hold(true);
+        self.ducking.hold(self.settings.duck_level());
         self.mic = None;
         let from = keep.unwrap_or(0);
         let mut drafts = self.new_drafts();
@@ -2392,7 +2398,7 @@ impl Controller {
     }
 
     /// Ends the recording on the recorder's side: the file is closed, the activity, the keep
-    /// awake and the live numbers go. The id and how many samples the file holds.
+    /// awake, the ducking and the live numbers go. The id and how many samples the file holds.
     fn end_recording(&mut self) -> Option<(String, u32)> {
         let Recording { id, recorder, .. } = self.recording.take()?;
         let flushed = recorder.flushed();
@@ -2412,6 +2418,7 @@ impl Controller {
         *lock(&self.shared.timing) = None;
         self.glances.clear_activity(ACTIVITY);
         self.keep_awake.hold(false);
+        self.ducking.hold(None);
         Some((id, samples))
     }
 
@@ -4095,6 +4102,9 @@ impl Controller {
             && let Some(paused) = self.recording.as_mut().and_then(|r| r.paused.as_mut())
         {
             paused.remind_at = next_reminder(paused.since_ms, every, self.clock.now_ms());
+        }
+        if self.recording.is_some() {
+            self.ducking.hold(self.settings.duck_level());
         }
         self.configure_text();
         self.refresh_model();

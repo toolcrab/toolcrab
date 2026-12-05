@@ -301,7 +301,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("color", 12),
             ("monitor", 1),
             ("timer", 3),
-            ("dictation", 28),
+            ("dictation", 30),
             ("processes", 1),
             ("homebrew", 2),
             ("about", 8),
@@ -1703,12 +1703,14 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "audio.order",
             "audio.sort",
             "audio.volumes",
+            "dictation.duck_others",
+            "dictation.duck_percent",
             "features.audio",
             "island.notify_volume",
         ]
         .map(String::from)
         .into(),
-        "the feature's switch, its settings and the island option that is its"
+        "the feature's switch, its settings and the options of others that are its"
     );
     assert_eq!(
         hidden(Capability::InputLevel),

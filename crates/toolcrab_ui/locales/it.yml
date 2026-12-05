@@ -266,6 +266,10 @@ settings:
         label: "Ricorda che la registrazione è in pausa"
       pause_sound:
         label: "Suono se parli durante la pausa"
+      duck_others:
+        label: "Abbassa le altre app durante la dettatura"
+      duck_percent:
+        label: "Livello delle altre app"
     timer:
       sound:
         label: "Suono alla fine"
@@ -634,6 +638,8 @@ settings:
     pause_reminder_off: "No"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi."
+    duck_others_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le chiamate e le app di produzione musicale non cambiano."
+    duck_silent: "Muto"
   timer:
     sound_description:
       macos: "Riproduce una volta il suono di sistema “Vetro”, al volume di sistema."
