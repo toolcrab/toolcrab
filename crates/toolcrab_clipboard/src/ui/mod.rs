@@ -1160,6 +1160,7 @@ impl ClipboardSection {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.query.clear();
         self.selection.reset();
+        self.paging.reset();
         cx.notify();
     }
 }
