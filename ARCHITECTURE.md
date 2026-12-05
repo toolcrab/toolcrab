@@ -751,8 +751,11 @@ Invariants:
   is copied to `history.json.broken` (if no copy can be made, nothing is saved), and an
   attention item names the kept file, as it does when the whole history was reset.
 - **Broken config.** A file that is not TOML or cannot be read is copied to `config.toml.broken`
-  (numbered, never replaced) and the defaults are used; if no copy can be made, nothing is
-  saved. A valid file is never dropped as a whole: a section read through `host::section` /
+  (numbered, never replaced) and the defaults are used, and nothing is saved over it until the
+  user picks Start fresh on its attention item (or fixes the file and restarts); Start fresh
+  first copies a file that could not be copied at start, and without that copy still saves
+  nothing. A file whose values do not all fit and that cannot be copied is held the same way
+  (Save anyway). A valid file is never dropped as a whole: a section read through `host::section` /
   `read_section` falls back key by key (`[processes] agent_stop` reads its section whole, so a
   bad value means off; `[dictation] send_preview` reads a non-bool as on), and a dropped
   top-level value keeps a `.broken` copy of the file. A broken section is logged once, not at

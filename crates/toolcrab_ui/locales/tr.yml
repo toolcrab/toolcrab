@@ -976,6 +976,8 @@ attention:
     resume: "Sürdür"
     dismiss: "Gizle"
     try_again: "Yeniden dene"
+    start_fresh: "Baştan başla"
+    save_anyway: "Yine de kaydet"
   microphone:
     missing: "Mikrofon erişimi kapalı (dikte)"
   launch_at_login:
@@ -1039,6 +1041,8 @@ attention:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
     config_migrated: "Ayarlar Toolcrab'ın bu sürümü için güncellendi; önceki config.toml %{file} olarak saklandı"
     not_saved: "Ayarlar config.toml dosyasına yazılamadı, bu yüzden değişiklikler yalnızca bu oturum için geçerli"
+    config_unreadable: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor ve değişiklikler kaydedilmiyor; dosyayı düzeltip Toolcrab'ı yeniden başlatın ya da baştan başlayın"
+    config_unfit: "config.toml içindeki bazı değerler uygun değil ve bir kopyası saklanamadı, bu yüzden değişiklikler kaydedilmiyor; dosyayı düzeltip Toolcrab'ı yeniden başlatın ya da yine de kaydedin"
   agents:
     question: "%{agent} Toolcrab'i kullanabilsin mi?"
     question_unnamed: "Adsız ajanlar Toolcrab'i kullanabilsin mi?"

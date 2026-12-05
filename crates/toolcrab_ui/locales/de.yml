@@ -976,6 +976,8 @@ attention:
     resume: "Fortsetzen"
     dismiss: "Ausblenden"
     try_again: "Erneut versuchen"
+    start_fresh: "Neu anfangen"
+    save_anyway: "Trotzdem speichern"
   microphone:
     missing: "Mikrofonzugriff ist aus (Diktat)"
   launch_at_login:
@@ -1039,6 +1041,8 @@ attention:
     config_broken: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen; die Datei wurde als %{file} aufbewahrt"
     config_migrated: "Die Einstellungen wurden für diese Version von Toolcrab aktualisiert; die bisherige config.toml wurde als %{file} aufbewahrt"
     not_saved: "Die Einstellungen konnten nicht in config.toml geschrieben werden, daher gelten Änderungen nur für diese Sitzung"
+    config_unreadable: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen und Änderungen werden nicht gespeichert; korrigiere die Datei und starte Toolcrab neu oder fang neu an"
+    config_unfit: "Einige Werte in config.toml passen nicht und es konnte keine Kopie aufbewahrt werden, daher werden Änderungen nicht gespeichert; korrigiere die Datei und starte Toolcrab neu oder speichere trotzdem"
   agents:
     question: "%{agent} erlauben, Toolcrab zu verwenden?"
     question_unnamed: "Agenten ohne Namen erlauben, Toolcrab zu verwenden?"

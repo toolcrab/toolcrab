@@ -137,6 +137,44 @@ pub fn unsaved_items(failed: bool) -> Vec<Item> {
     }]
 }
 
+/// The item while saving is `held` since the start: the config file is not saved over until the
+/// user says so (Start fresh, Save anyway: `Target::SaveSettings`) or fixes it and restarts.
+pub fn held_items(held: Option<crate::settings::Held>) -> Vec<Item> {
+    use crate::settings::Held;
+    let Some(held) = held else {
+        return Vec::new();
+    };
+    let (id, text, label) = match held {
+        Held::Unreadable => (
+            "settings.config_unreadable",
+            t!("attention.settings.config_unreadable"),
+            toolcrab_ui::key!("attention.action.start_fresh"),
+        ),
+        Held::Unfit => (
+            "settings.config_unfit",
+            t!("attention.settings.config_unfit"),
+            toolcrab_ui::key!("attention.action.save_anyway"),
+        ),
+    };
+    vec![Item {
+        source: SETTINGS,
+        id,
+        count: None,
+        file: None,
+        agent: None,
+        tone: Tone::Error,
+        text,
+        target: Target::SaveSettings,
+        activity: None,
+        action: Some(Action {
+            label,
+            command: None,
+        }),
+        dismissible: false,
+        version: None,
+    }]
+}
+
 /// The item for a config file a migration changed at start, naming the `copy` kept of the old
 /// one, until the user has looked at it (`Target::RevealMigratedCopy`).
 pub fn migrated_items(copy: Option<&std::path::Path>) -> Vec<Item> {
@@ -220,8 +258,12 @@ pub fn current(cx: &App) -> Attention {
         .iter()
         .map(|ui| (ui.attention_rank(), ui.id(), ui.attention(cx)))
         .collect();
-    let mut settings = unsaved_items(crate::settings::write_failed(cx));
-    settings.extend(config_items(crate::settings::broken_copy(cx).as_deref()));
+    let held = crate::settings::held(cx);
+    let mut settings = held_items(held);
+    settings.extend(unsaved_items(crate::settings::write_failed(cx)));
+    if held.is_none() {
+        settings.extend(config_items(crate::settings::broken_copy(cx).as_deref()));
+    }
     settings.extend(migrated_items(
         crate::settings::migrated_copy(cx).as_deref(),
     ));
@@ -1148,6 +1190,42 @@ mod tests {
         }
         attention.set(SETTINGS, config_items(None));
         assert_eq!(attention.count(), 1, "seen: only Homebrew is left");
+    }
+
+    #[test]
+    fn a_held_config_offers_to_save_until_the_user_does() {
+        use crate::settings::Held;
+        assert!(held_items(None).is_empty(), "nothing held");
+        for (held, id, label) in [
+            (
+                Held::Unreadable,
+                "settings.config_unreadable",
+                "Start fresh",
+            ),
+            (Held::Unfit, "settings.config_unfit", "Save anyway"),
+        ] {
+            let items = held_items(Some(held));
+            assert_eq!(items.len(), 1);
+            assert_eq!(
+                (items[0].id, items[0].tone, items[0].target),
+                (id, Tone::Error, Target::SaveSettings)
+            );
+            assert!(!items[0].dismissible, "{id}");
+            let mut attention = Attention::default();
+            attention.set(SETTINGS, items);
+            let listed = &listing(&attention)["items"][0];
+            assert_eq!(listed["action"]["label"], label);
+            let text = listed["text"].as_str().unwrap();
+            assert!(text.contains("not saved"), "{text}");
+            for language in toolcrab_ui::i18n::LANGUAGES {
+                let text = text_in(&attention.items()[0], language.code);
+                assert!(
+                    text.contains("config.toml") && !text.contains("%{"),
+                    "{} {text}",
+                    language.code
+                );
+            }
+        }
     }
 
     #[test]

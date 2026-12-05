@@ -16,8 +16,7 @@ use toolcrab_ui::host::read_section;
 use crate::{config_migrations, language, theme};
 
 /// Current settings plus where they are saved. `None` path: not before `finish_start`, or the
-/// config location is unknown, or a file that failed to load could not be copied aside;
-/// changes apply but are not saved.
+/// config location is unknown, or saving is held (`held`); changes apply but are not saved.
 struct AppSettings {
     settings: Settings,
     path: Option<PathBuf>,
@@ -34,6 +33,8 @@ struct AppSettings {
     loaded: bool,
     /// Whether the last write of the config file failed: changes apply for this session only.
     failed: bool,
+    /// Saving waits for the user's word (`save_again`) since the start.
+    held: Option<Hold>,
     /// The problems last logged per broken section (see `unlogged`).
     logged: RefCell<Logged>,
 }
@@ -56,11 +57,29 @@ struct Plan {
     fresh: bool,
 }
 
+/// Why the config file at start is not saved over until the user says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// It failed to load: the defaults are in use.
+    Unreadable,
+    /// Some values do not fit and no copy of it could be kept.
+    Unfit,
+}
+
+/// A held start: why, and whether a copy of the file is kept already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hold {
+    held: Held,
+    copied: bool,
+}
+
 /// What `commit` did.
 #[derive(Debug, PartialEq)]
 struct Committed {
     /// Whether changes may be saved over the file.
     save: bool,
+    /// Set when saving waits for the user (`save` is false then).
+    held: Option<Hold>,
     broken_copy: Option<PathBuf>,
     /// The copy kept of the file as it was before a migration changed it.
     migrated_copy: Option<PathBuf>,
@@ -107,8 +126,9 @@ fn load_start(path: &Path, steps: &[Step]) -> (Settings, Plan) {
 }
 
 /// Makes the writes of `plan`: a file that failed to load is copied aside (`toolcrab_core::
-/// keep_copy`) and, without that copy, never saved over. A file with problems is copied the same
-/// way, with no notice, and its readable values are used. A migrated file is copied to
+/// keep_copy`) and not saved over until the user says so (`Held::Unreadable`), even with the
+/// copy. A file with problems is copied the same way, with no notice, and its readable values
+/// are used; without that copy it is held (`Held::Unfit`). A migrated file is copied to
 /// `<path>.v<version found>` and then saved; without that copy the migrated settings stay in
 /// memory only. Otherwise a `dirty` file is saved once. At most one save.
 fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
@@ -123,12 +143,11 @@ fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
                 None
             }
         };
-        return Committed {
-            save: broken_copy.is_some(),
-            broken_copy,
-            migrated_copy: None,
-            failed: false,
+        let held = Hold {
+            held: Held::Unreadable,
+            copied: broken_copy.is_some(),
         };
+        return Committed::held(held, broken_copy);
     }
     if plan.problems {
         // The next save writes the file again without the hand-written text.
@@ -137,7 +156,14 @@ fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
                 "the config file has values that do not fit; it was copied to {}",
                 copy.display()
             ),
-            Err(error) => log::error!("cannot copy the config file: {error:#}"),
+            Err(error) => {
+                log::error!("settings will not be saved: cannot copy the config file: {error:#}");
+                let held = Hold {
+                    held: Held::Unfit,
+                    copied: false,
+                };
+                return Committed::held(held, None);
+            }
         }
     }
     let (save, migrated_copy, failed) = match plan.migrated_from {
@@ -146,10 +172,32 @@ fn commit(path: &Path, settings: &Settings, plan: &Plan) -> Committed {
     };
     Committed {
         save,
+        held: None,
         broken_copy: None,
         migrated_copy,
         failed,
     }
+}
+
+impl Committed {
+    fn held(hold: Hold, broken_copy: Option<PathBuf>) -> Self {
+        Committed {
+            save: false,
+            held: Some(hold),
+            broken_copy,
+            migrated_copy: None,
+            failed: false,
+        }
+    }
+}
+
+/// What a held start needs before the file at `path` may be saved over: a copy, unless one is
+/// kept already or there is no file any more. Gives the copy made; an error leaves it held.
+fn copy_before_release(path: &Path, hold: Hold) -> anyhow::Result<Option<PathBuf>> {
+    if hold.copied || !path.exists() {
+        return Ok(None);
+    }
+    toolcrab_core::keep_copy(path).map(Some)
 }
 
 /// Saves `settings` to `path`, logging a failure; gives whether it worked.
@@ -245,6 +293,7 @@ fn store(cx: &mut App, settings: Settings, path: Option<PathBuf>, plan: Plan, lo
         migrated_copy: None,
         loaded,
         failed: false,
+        held: None,
         logged: RefCell::default(),
     });
     theme::init(cx);
@@ -262,6 +311,12 @@ pub fn finish_start(cx: &mut App) {
     app_settings.broken_copy = committed.broken_copy;
     app_settings.migrated_copy = committed.migrated_copy;
     app_settings.failed = committed.failed;
+    app_settings.held = committed.held;
+}
+
+/// Why saving is held since the start, until the user says to save (`save_again`).
+pub fn held(cx: &App) -> Option<Held> {
+    cx.global::<AppSettings>().held.map(|hold| hold.held)
 }
 
 /// The copy kept of a config file that failed to load at start, until `forget_broken_copy`.
@@ -384,10 +439,29 @@ pub fn write_failed(cx: &App) -> bool {
     cx.global::<AppSettings>().failed
 }
 
-/// Writes the current settings again where they are saved (the user's "Try again"); gives
-/// whether that worked. Nothing is written while saving is off.
+/// Writes the current settings again where they are saved (the user's "Try again", "Start
+/// fresh" or "Save anyway"); gives whether that worked. A held start is let go first, once the
+/// file is copied (`copy_before_release`); otherwise nothing is written while saving is off.
 pub fn save_again(cx: &mut App) -> bool {
-    let app_settings = cx.global::<AppSettings>();
+    let app_settings = cx.global_mut::<AppSettings>();
+    if let (Some(hold), Some(location)) = (app_settings.held, app_settings.location.clone()) {
+        match copy_before_release(&location, hold) {
+            Ok(copy) => {
+                if let Some(copy) = copy {
+                    log::warn!("the config file was copied to {}", copy.display());
+                    if hold.held == Held::Unreadable {
+                        app_settings.broken_copy = Some(copy);
+                    }
+                }
+                app_settings.held = None;
+                app_settings.path = Some(location);
+            }
+            Err(error) => {
+                log::error!("settings are still not saved: {error:#}");
+                return false;
+            }
+        }
+    }
     let Some(path) = app_settings.path.clone() else {
         return false;
     };
@@ -401,6 +475,7 @@ pub fn save_again(cx: &mut App) -> bool {
 struct Startup {
     settings: Settings,
     save: bool,
+    held: Option<Hold>,
     broken_copy: Option<PathBuf>,
     migrated_copy: Option<PathBuf>,
     loaded: bool,
@@ -414,6 +489,7 @@ fn start_with(path: &Path, steps: &[Step]) -> Startup {
     Startup {
         settings,
         save: committed.save,
+        held: committed.held,
         broken_copy: committed.broken_copy,
         migrated_copy: committed.migrated_copy,
         loaded: plan.loaded,
@@ -471,6 +547,7 @@ mod tests {
             Startup {
                 settings: Settings::fresh(config_migrations::STEPS),
                 save: true,
+                held: None,
                 broken_copy: None,
                 migrated_copy: None,
                 loaded: true,
@@ -510,20 +587,58 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_file_is_copied_before_the_defaults_are_saved_over_it() {
+    fn a_broken_file_is_copied_and_held_until_the_user_starts_fresh() {
         let dir = TempDir::new("app-settings-broken");
         let path = dir.join("config.toml");
         let text = "theme = \"auto\n[clipboard.apps]\n\"com.1password.1password\" = \"never\"\n";
         fs::write(&path, text).unwrap();
         let startup = start(&path);
         assert_eq!(startup.settings, Settings::fresh(config_migrations::STEPS));
-        assert!(startup.save);
+        assert!(
+            !startup.save,
+            "no incidental save writes the defaults over it"
+        );
+        let hold = Hold {
+            held: Held::Unreadable,
+            copied: true,
+        };
+        assert_eq!(startup.held, Some(hold));
         assert!(!startup.loaded, "defaults the user never chose");
         let copy = startup.broken_copy.expect("a copy");
         assert_eq!(copy, dir.join("config.toml.broken"));
-        // What the first automatic save (a popover tab switch) does next.
-        startup.settings.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text, "left as it was");
+        assert_eq!(
+            copy_before_release(&path, hold).unwrap(),
+            None,
+            "Start fresh needs no second copy"
+        );
         assert_eq!(fs::read_to_string(&copy).unwrap(), text);
+    }
+
+    #[test]
+    fn a_held_file_without_a_copy_is_copied_before_it_is_let_go() {
+        let dir = TempDir::new("app-settings-release");
+        let path = dir.join("config.toml");
+        let uncopied = |held| Hold {
+            held,
+            copied: false,
+        };
+        assert_eq!(
+            copy_before_release(&path, uncopied(Held::Unreadable)).unwrap(),
+            None,
+            "the file is gone: nothing to lose"
+        );
+        fs::write(&path, "theme = \"1").unwrap();
+        let copy = copy_before_release(&path, uncopied(Held::Unfit))
+            .unwrap()
+            .expect("a copy first");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "theme = \"1");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(
+            copy_before_release(&path, uncopied(Held::Unreadable)).is_err(),
+            "still no copy: still held"
+        );
     }
 
     #[test]
@@ -742,6 +857,13 @@ count = \"x\"
         let startup = start(&path);
         assert_eq!(startup.settings, Settings::fresh(config_migrations::STEPS));
         assert!(!startup.save);
+        assert_eq!(
+            startup.held,
+            Some(Hold {
+                held: Held::Unreadable,
+                copied: false
+            })
+        );
         assert_eq!(startup.broken_copy, None);
         assert!(!startup.loaded);
     }
@@ -827,7 +949,7 @@ count = \"x\"
 
     #[cfg(unix)]
     #[test]
-    fn a_copy_that_cannot_be_made_for_problems_does_not_stop_saving() {
+    fn a_file_with_problems_that_cannot_be_copied_is_held() {
         use toolcrab_core::testing::set_mode;
         let dir = TempDir::new("app-settings-problem-no-copy");
         let path = dir.join("config.toml");
@@ -835,9 +957,20 @@ count = \"x\"
         set_mode(&dir, 0o500);
         let startup = start(&path);
         set_mode(&dir, 0o700);
-        assert!(startup.loaded && startup.save);
+        assert!(
+            startup.loaded && !startup.save,
+            "readable, but not saved over"
+        );
+        assert_eq!(
+            startup.held,
+            Some(Hold {
+                held: Held::Unfit,
+                copied: false
+            })
+        );
         assert_eq!(startup.broken_copy, None);
         assert!(!dir.join("config.toml.broken").exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theme = \"purple\"\n");
     }
 
     #[cfg(unix)]

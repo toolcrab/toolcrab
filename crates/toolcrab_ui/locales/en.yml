@@ -997,6 +997,8 @@ attention:
     resume: "Resume"
     dismiss: "Dismiss"
     try_again: "Try again"
+    start_fresh: "Start fresh"
+    save_anyway: "Save anyway"
   microphone:
     missing: "Microphone access is off (dictation)"
   launch_at_login:
@@ -1060,6 +1062,8 @@ attention:
     config_broken: "config.toml could not be read, so the defaults are in use; it was kept as %{file}"
     config_migrated: "Your settings were updated for this version of Toolcrab; the previous config.toml was kept as %{file}"
     not_saved: "Settings could not be written to config.toml, so changes apply for this session only"
+    config_unreadable: "config.toml could not be read, so the defaults are in use and changes are not saved; fix the file and restart Toolcrab, or start fresh"
+    config_unfit: "Some values in config.toml do not fit and no copy of it could be kept, so changes are not saved; fix the file and restart Toolcrab, or save anyway"
   agents:
     question: "Allow %{agent} to use Toolcrab?"
     question_unnamed: "Allow unnamed agents to use Toolcrab?"
