@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::meter::{Hears, Recorder};
-use super::restore::{self, Ledger, StateFile, Touched, app_of, current};
+use super::restore::{self, Ledger, StateFile, Touched, current, memory_keys};
 use super::server::{Call, Recorded, Server, Stream, VOLUME_MAX, VOLUME_NORM};
 use crate::audio::{ChannelGains, TapError, TapMeter, VolumeTap};
 
@@ -193,12 +193,12 @@ impl Hub {
         }
     }
 
-    /// Makes the calls of `Ledger::give_back_remembered`, forgetting each app whose call went
+    /// Makes the calls of `Ledger::give_back_remembered`, forgetting the keys of each whose call went
     /// through.
     fn give_back_remembered(&self, ledger: &mut Ledger, streams: &[Stream], covered: &[u32]) {
-        for (app, call) in ledger.give_back_remembered(streams, covered) {
+        for (keys, call) in ledger.give_back_remembered(streams, covered) {
             if self.server.call(&call).is_ok() {
-                ledger.forget(&app);
+                ledger.forget(&keys);
             }
         }
     }
@@ -479,15 +479,8 @@ impl Worker {
         let target = {
             let mut ledger = lock(&self.hub.ledger);
             let ours = (!relative).then_some(absolute.as_slice());
-            let app = app_of(stream);
-            if !ledger.claim(
-                self.owner,
-                index,
-                pid,
-                app.as_deref(),
-                &current(stream),
-                ours,
-            ) {
+            let keys = memory_keys(stream);
+            if !ledger.claim(self.owner, index, pid, &keys, &current(stream), ours) {
                 return false;
             }
             let target = wanted(stream, ledger.get(index), settings);

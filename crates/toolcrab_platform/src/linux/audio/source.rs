@@ -1492,7 +1492,7 @@ mod tests {
         let file = MemoryFile::default();
         *lock(&file.text) = Some(
             r#"{"server":"pw|1:2","streams":[
-                {"index":81,"pid":42,"volumes":[50000],"app":"Player","lowered":[25000]}]}"#
+                {"index":81,"pid":42,"volumes":[50000],"keys":["Player"],"lowered":[25000]}]}"#
                 .into(),
         );
         source_with(&fake, file.clone()).hub().recover();
