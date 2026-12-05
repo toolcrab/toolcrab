@@ -630,7 +630,8 @@ pub fn specs() -> Vec<CommandSpec> {
                         "type": "string",
                         "enum": ["review", "paste", "paste_and_send"],
                         "description": "What then happens to the text, instead of the setting \
-                                        dictation.after_stop; as set by default. Not with quiet.",
+                                        dictation.after_stop; as set by default. Not with quiet. \
+                                        Only the user stops with paste_and_send.",
                     },
                 },
             }),
@@ -640,7 +641,8 @@ pub fn specs() -> Vec<CommandSpec> {
                  there.",
                 Effect::Changes,
             )
-        },
+        }
+        .user_only_with("ending", "paste_and_send"),
         plain(
             DISCARD,
             "Stop the dictation that records and delete it with its audio.",
@@ -694,12 +696,14 @@ pub fn specs() -> Vec<CommandSpec> {
             COPY,
             "Copy the text of a dictation to the clipboard.",
             Effect::Changes,
-        ),
+        )
+        .reads_content(),
         id_spec(
             PASTE,
             "Paste the text of a dictation into the app in front. It is copied first.",
             Effect::Changes,
-        ),
+        )
+        .reads_content(),
         CommandSpec {
             params: json!({
                 "type": "object",
@@ -1705,8 +1709,8 @@ mod tests {
             (STATUS, Effect::ReadOnly, false, false, false),
             (LIST, Effect::ReadOnly, false, false, false),
             (GET, Effect::ReadOnly, false, true, false),
-            (COPY, Effect::Changes, false, false, false),
-            (PASTE, Effect::Changes, false, false, false),
+            (COPY, Effect::Changes, false, true, false),
+            (PASTE, Effect::Changes, false, true, false),
             (RETRY, Effect::Changes, false, false, false),
             (DELETE, Effect::Destructive, false, false, false),
             (EDIT, Effect::Idempotent, false, false, false),

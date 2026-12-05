@@ -250,7 +250,7 @@ fn dispatch_as(
     }
     if crate::update::handles(&command.name) {
         if caller != Caller::Cli
-            && let Some(refusal) = user_only_refusal(declared(&command.name))
+            && let Some(refusal) = user_only_refusal(declared(&command.name), &command.args)
         {
             return Err(failed(refusal));
         }
@@ -435,7 +435,7 @@ fn check_agent_command(
     if caller == Caller::Cli {
         return Ok(());
     }
-    if let Some(refusal) = user_only_refusal(spec) {
+    if let Some(refusal) = user_only_refusal(spec, &command.args) {
         return Err(refusal);
     }
     if let Some((_, refusal)) = refused_gates(specs, spec, command, settings, names_private)
@@ -452,14 +452,20 @@ fn check_agent_command(
     )
 }
 
-/// The refusal of an agent's call of a `user_only` feature command (`dictation.start`): no
-/// switch and no grant lets it run.
-fn user_only_refusal(spec: Option<&CommandSpec>) -> Option<String> {
-    let spec = spec.filter(|spec| spec.rules.user_only)?;
+/// The refusal of an agent's call of a `user_only` feature command (`dictation.start`), or
+/// of one whose `args` make it the user's (`CommandSpec::user_only_in`): no switch and no grant
+/// lets it run.
+fn user_only_refusal(spec: Option<&CommandSpec>, args: &Value) -> Option<String> {
+    let spec = spec.filter(|spec| spec.user_only_in(args))?;
+    let what = match spec.rules.user_only_with {
+        Some((property, value)) if !spec.rules.user_only => {
+            format!("`{}` with {property} {value}", spec.name)
+        }
+        _ => format!("`{}`", spec.name),
+    };
     Some(format!(
-        "Refused: only the user runs `{}`, never an agent. Tell the user what you need and let \
-         them do it.",
-        spec.name
+        "Refused: only the user runs {what}, never an agent. Tell the user what you need and let \
+         them do it."
     ))
 }
 
@@ -513,7 +519,7 @@ fn check_agent_call(
     asking: Asking,
     once: &mut Once,
 ) -> Result<Option<Value>, CommandError> {
-    if let Some(refusal) = user_only_refusal(spec) {
+    if let Some(refusal) = user_only_refusal(spec, &command.args) {
         return Err(failed(refusal));
     }
     let gates = refused_gates(specs, spec, command, settings, names_private);
@@ -1902,14 +1908,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_the_history_reads_need_an_agents_clipboard_permission() {
+    fn only_the_history_reads_and_a_dictations_copy_need_an_agents_clipboard_permission() {
+        use toolcrab_dictation::commands::{COPY, GET, PASTE};
         let mut reads: Vec<String> = crate::all_features()
             .features
             .iter()
             .flat_map(|feature| feature.commands())
             .chain(app_specs())
             .filter(|spec| spec.rules.reads_content)
-            .inspect(|spec| assert_eq!(spec.effect, Effect::ReadOnly, "{}", spec.name))
+            .inspect(|spec| {
+                let puts_on_the_clipboard = [COPY, PASTE].contains(&spec.name.as_str());
+                let effect = if puts_on_the_clipboard {
+                    Effect::Changes
+                } else {
+                    Effect::ReadOnly
+                };
+                assert_eq!(spec.effect, effect, "{}", spec.name);
+            })
             .map(|spec| spec.name)
             .collect();
         reads.sort();
@@ -1918,9 +1933,39 @@ pub(crate) mod tests {
             [
                 toolcrab_clipboard::GET,
                 toolcrab_clipboard::LIST,
-                toolcrab_dictation::commands::GET
+                COPY,
+                GET,
+                PASTE
             ]
         );
+    }
+
+    #[test]
+    fn a_dictations_copy_and_paste_need_the_permission_dictation_get_needs() {
+        use crate::agents::permission::{Verdict, decide};
+        use toolcrab_core::setting::AgentPermission;
+        use toolcrab_dictation::commands::{COPY, GET, PASTE};
+        for clipboard_reads in [false, true] {
+            let permission = AgentPermission {
+                clipboard_reads,
+                ..AgentPermission::ALLOWED
+            };
+            for name in [GET, COPY, PASTE] {
+                let reads = declared(name)
+                    .unwrap()
+                    .reads_content_in(&json!({ "id": "x" }));
+                assert_eq!(
+                    decide(Caller::Mcp, "codex", permission, reads) == Verdict::Run,
+                    clipboard_reads,
+                    "{name}, reads {clipboard_reads}"
+                );
+                assert_eq!(
+                    decide(Caller::Cli, "codex", permission, reads),
+                    Verdict::Run,
+                    "{name}: the user's own CLI"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3466,6 +3511,62 @@ pub(crate) mod tests {
             guard(STOP, json!({}), Caller::Mcp, ""),
             Ok(()),
             "a stop is allowed"
+        );
+    }
+
+    #[test]
+    fn an_agent_stops_a_dictation_with_any_ending_but_paste_and_send() {
+        use toolcrab_dictation::commands::STOP;
+        let all_on = "[agents]\nprivacy_write = true\nreveal_passwords = true\n";
+        for config in ["", all_on] {
+            for args in [
+                json!({}),
+                json!({ "ending": "paste" }),
+                json!({ "ending": "review" }),
+                json!({ "quiet": true }),
+            ] {
+                assert_eq!(
+                    guard(STOP, args.clone(), Caller::Mcp, config),
+                    Ok(()),
+                    "{args}"
+                );
+            }
+            let send = json!({ "ending": "paste_and_send" });
+            let refused = guard(STOP, send.clone(), Caller::Mcp, config).unwrap_err();
+            assert!(
+                refused.starts_with("Refused: only the user runs `dictation.stop` with ending"),
+                "{refused}"
+            );
+            assert!(refused.contains("paste_and_send"), "{refused}");
+            assert_eq!(
+                guard(STOP, send, Caller::Cli, config),
+                Ok(()),
+                "the user's CLI"
+            );
+        }
+        let reads = toolcrab_core::setting::AgentPermission {
+            clipboard_reads: true,
+            ..NO_READS
+        };
+        let mut once = Once::default();
+        let error = agent_call(
+            &mut once,
+            Instant::now(),
+            reads,
+            STOP,
+            json!({ "ending": "paste_and_send" }),
+            all_on,
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed, "never allowed once");
+        assert!(error.message.starts_with("Refused: only the user"));
+        assert_eq!(once.recorded(), 0, "nothing to ask the user");
+        assert!(
+            declared(STOP)
+                .unwrap()
+                .offered_to_agents(&Settings::default()),
+            "the stop itself stays offered"
         );
     }
 

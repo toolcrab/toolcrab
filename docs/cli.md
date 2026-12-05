@@ -213,8 +213,8 @@ verified yet. If Connect fails there, run the command or add the entry by hand.
   hand, or by an older Toolcrab) and asks you once in the attention indicator ("Allow Codex
   to use Toolcrab?"). That opens Settings → Agents, where the row has Allow and Deny.
 - **Clipboard history is separate.** An allowed agent reads the clipboard history, and a
-  dictation's text (`dictation.get`), only with "May read clipboard history" on its row
-  (`clipboard_reads`).
+  dictation's text (`dictation.get`), or copies or pastes one (`dictation.copy`,
+  `dictation.paste`), only with "May read clipboard history" on its row (`clipboard_reads`).
 - **Unnamed agents** share one row, shown only while it has an answer or a question.
 - **Only you change permissions**, on that page or with `toolcrab agents permit`. Agents
   cannot through `toolcrab mcp`.
@@ -234,7 +234,8 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 | Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
-action; those commands are the user's only. Homebrew is read only for the CLI and agents
+action; those commands are the user's only. An agent may stop a recording, but not with
+`ending` `paste_and_send`, which would press Enter in the app in front. Homebrew is read only for the CLI and agents
 (`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons. Agents may
 read `update.status` and run `update.check`; installing, skipping, putting off, cancelling
 and restarting an update are the user's only, and so are the `[update]` settings.
