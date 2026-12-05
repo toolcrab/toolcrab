@@ -1026,6 +1026,8 @@ pub(crate) mod tests {
         meter_tries: usize,
         /// Answers `tap_handover_gap` (macOS: true).
         handover_gap: bool,
+        /// The device each pid plays to itself (`own_outputs`); none listed: not known.
+        own_outputs: std::collections::BTreeMap<u32, String>,
         /// Each `set_output_mute` call, in order.
         mute_calls: Vec<bool>,
         mute_fails: bool,
@@ -1453,6 +1455,13 @@ pub(crate) mod tests {
 
         fn tap_handover_gap(&self) -> bool {
             self.0.lock().unwrap().handover_gap
+        }
+
+        fn own_outputs(&self, pids: &[Pid]) -> Vec<String> {
+            let state = self.0.lock().unwrap();
+            pids.iter()
+                .filter_map(|pid| state.own_outputs.get(&pid.0).cloned())
+                .collect()
         }
 
         fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -4906,6 +4915,34 @@ pub(crate) mod tests {
         wait_until("no longer ducked", || !setup.handle.ducked());
         assert_eq!(saved_volume(&setup, "com.apple.Music"), Some(50));
         assert_eq!(saved_volume(&setup, "com.example.Browser"), None);
+    }
+
+    #[test]
+    fn a_duck_leaves_an_app_that_plays_to_another_device_itself_where_it_plays() {
+        let (mut setup, ducking) = ducked_at_once("au-duck-elsewhere");
+        set_volume(&mut setup, "Music", 50);
+        let own = [(101, "hdmi"), (102, "speakers"), (200, "hdmi")];
+        setup.source.0.lock().unwrap().own_outputs =
+            own.map(|(pid, uid)| (pid, uid.to_string())).into();
+        ducking.hold(Some(0.2));
+        wait_until("the user tap lowered", || {
+            gain_on(&setup, &[200]) == Some(0.01)
+        });
+        drained(&setup);
+        assert!(
+            gain_on(&setup, BROWSER).is_none(),
+            "a helper plays to HDMI: no duck tap moves it to the speakers"
+        );
+        assert_eq!(
+            setup.source.started(),
+            [vec![200]],
+            "only the user's own tap"
+        );
+        setup.source.0.lock().unwrap().own_outputs.clear();
+        setup.source.emit(scene(), Some("speakers"));
+        wait_until("back on the speakers: lowered", || {
+            gain_on(&setup, BROWSER) == Some(0.04)
+        });
     }
 
     #[test]

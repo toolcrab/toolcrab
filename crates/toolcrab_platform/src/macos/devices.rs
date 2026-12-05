@@ -14,7 +14,7 @@ use objc2_core_audio::{
     kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
     kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
-    kAudioObjectPropertyScopeOutput,
+    kAudioObjectPropertyScopeOutput, kAudioProcessPropertyDevices,
 };
 
 use super::audio::{SYSTEM, read_string, read_value};
@@ -54,7 +54,16 @@ fn device_ids() -> Vec<AudioObjectID> {
 
 /// A global property of `object` that lists objects; empty when it is missing.
 fn object_list(object: AudioObjectID, selector: AudioObjectPropertySelector) -> Vec<AudioObjectID> {
-    let address = scoped(selector, kAudioObjectPropertyScopeGlobal);
+    scoped_object_list(object, selector, kAudioObjectPropertyScopeGlobal)
+}
+
+/// `object_list` in `scope`.
+fn scoped_object_list(
+    object: AudioObjectID,
+    selector: AudioObjectPropertySelector,
+    scope: AudioObjectPropertyScope,
+) -> Vec<AudioObjectID> {
+    let address = scoped(selector, scope);
     let mut ids: Vec<AudioObjectID> =
         vec![0; data_size(object, &address) / size_of::<AudioObjectID>()];
     if ids.is_empty() {
@@ -189,6 +198,27 @@ fn facts(device: AudioObjectID) -> DeviceFacts {
 }
 
 /// The device object with `uid`, if it is connected.
+/// The UIDs of the output devices the process objects `processes` play to now, each once;
+/// empty when none plays or nothing can be read.
+pub(crate) fn process_outputs(processes: &[AudioObjectID]) -> Vec<String> {
+    let mut uids = Vec::new();
+    for &process in processes {
+        let devices = scoped_object_list(
+            process,
+            kAudioProcessPropertyDevices,
+            kAudioObjectPropertyScopeOutput,
+        );
+        for device in devices {
+            if let Some(uid) = read_string(device, kAudioDevicePropertyDeviceUID)
+                && !uids.contains(&uid)
+            {
+                uids.push(uid);
+            }
+        }
+    }
+    uids
+}
+
 pub(crate) fn device_of(uid: &str) -> Option<AudioObjectID> {
     device_ids()
         .into_iter()

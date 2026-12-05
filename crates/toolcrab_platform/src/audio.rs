@@ -213,6 +213,13 @@ pub trait AudioSource: Send {
         false
     }
 
+    /// The UIDs of the output devices the processes `pids` play to themselves now, which a
+    /// volume tap would move to its own output; empty where this is not known. Not on the
+    /// main thread.
+    fn own_outputs(&self, _pids: &[crate::Pid]) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Makes the output device `uid` the system default (what the Sound settings do). The new
     /// state arrives through `watch`. Not on the main thread.
     fn set_default_output(&self, uid: &str) -> Result<()>;

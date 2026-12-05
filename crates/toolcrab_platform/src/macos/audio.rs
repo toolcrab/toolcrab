@@ -62,6 +62,12 @@ impl AudioSource for MacAudioSource {
         true
     }
 
+    fn own_outputs(&self, pids: &[crate::Pid]) -> Vec<String> {
+        let objects: Vec<AudioObjectID> =
+            pids.iter().filter_map(|&pid| process_object(pid)).collect();
+        super::devices::process_outputs(&objects)
+    }
+
     fn set_default_output(&self, uid: &str) -> Result<()> {
         super::devices::set_default_output(uid)
     }

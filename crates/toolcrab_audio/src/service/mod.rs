@@ -41,7 +41,7 @@ pub use volume::{
     TapTarget, Wanted, active_routes, bundle_denial, can_heal, denial, device_percent,
     gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device, wanted_taps,
 };
-use volume::{linger, linger_end, track_quiet};
+use volume::{linger, linger_end, plays_elsewhere, track_quiet};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -1916,31 +1916,30 @@ impl Controller {
             .collect();
         let settings = self.shared.effective_settings();
         let now = Instant::now();
-        let duck = self.shared.duck_at(now);
+        let mut duck = self.shared.duck_at(now);
+        let current = self.current_taps();
+        let output = self.output.as_deref();
+        duck.elsewhere = apps
+            .iter()
+            .filter(|(app, _)| duck.active || current.contains_key(*app))
+            .filter(|(_, pids)| plays_elsewhere(&self.source.own_outputs(pids), output))
+            .map(|(app, _)| app.clone())
+            .collect();
         let playing: BTreeSet<String> = lock(&self.shared.rows)
             .iter()
             .filter(|row| row.playing)
             .filter_map(AppRow::key)
             .collect();
         track_quiet(&mut self.quiet_since, &apps, &playing, now);
-        let current = self.current_taps();
         let routes = self.routes();
         // Failed taps that must still wait: refused ones until the user changes something,
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
         blocked.extend(self.refused.clone());
-        let mut actions = plan(
-            &apps,
-            &settings,
-            &routes,
-            &current,
-            &blocked,
-            self.output.as_deref(),
-            &duck,
-        );
+        let mut actions = plan(&apps, &settings, &routes, &current, &blocked, output, &duck);
         if self.source.tap_handover_gap() {
-            let output = self.output.as_deref();
-            actions = linger(actions, &apps, &current, output, &self.quiet_since, now);
+            let (elsewhere, quiet) = (&duck.elsewhere, &self.quiet_since);
+            actions = linger(actions, &apps, &current, output, elsewhere, quiet, now);
         }
         self.lingering.clear();
         for action in actions {

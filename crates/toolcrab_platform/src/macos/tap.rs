@@ -295,7 +295,11 @@ pub(crate) fn start(
             ),
             None => default.clone().ok_or(TapError::NoOutputDevice)?,
         };
-        let drift = drift_compensation(&output_uid, default.as_ref().map(|(_, uid)| uid.as_str()));
+        let drift = drift_compensation(
+            &output_uid,
+            &super::devices::process_outputs(&objects),
+            default.as_ref().map(|(_, uid)| uid.as_str()),
+        );
         let meter = Arc::new(TapMeter::new(gain));
         let glide = Arc::new(Glide::new());
         let mut parts = Parts {
@@ -449,11 +453,15 @@ pub(crate) fn start(
     })
 }
 
-/// Drift compensation is needed only when the tap plays to another device than the default
-/// output (`default_uid`) its app plays to: on the same device both run on one clock, and the
-/// compensation only adds latency and inserts or drops samples.
-fn drift_compensation(output_uid: &str, default_uid: Option<&str>) -> bool {
-    default_uid != Some(output_uid)
+/// Drift compensation is needed only when the tap plays to another device than its app does:
+/// on the same device both run on one clock, and the compensation only adds latency and
+/// inserts or drops samples. `app_outputs`: the devices the app plays to (empty: not known,
+/// then the default output `default_uid`, where an app plays unless it chose another).
+fn drift_compensation(output_uid: &str, app_outputs: &[String], default_uid: Option<&str>) -> bool {
+    if app_outputs.is_empty() {
+        return default_uid != Some(output_uid);
+    }
+    app_outputs.iter().any(|uid| uid != output_uid)
 }
 
 /// The settings of the private aggregate device: the output device as main device and the
@@ -961,15 +969,37 @@ mod tests {
     }
 
     #[test]
-    fn drift_is_compensated_only_towards_another_device_than_the_default() {
+    fn drift_is_compensated_only_towards_another_device_than_the_apps_own() {
+        let own = |uids: &[&str]| uids.iter().map(|uid| uid.to_string()).collect::<Vec<_>>();
+        let speakers = own(&["speakers"]);
         assert!(
-            !drift_compensation("speakers", Some("speakers")),
+            !drift_compensation("speakers", &speakers, Some("speakers")),
             "the app's own device"
         );
-        assert!(drift_compensation("headphones", Some("speakers")), "routed");
         assert!(
-            drift_compensation("speakers", None),
-            "no default known: safe"
+            drift_compensation("headphones", &speakers, Some("speakers")),
+            "routed"
+        );
+        assert!(
+            drift_compensation("speakers", &own(&["hdmi"]), Some("speakers")),
+            "the app plays to another device than the default"
+        );
+        assert!(
+            drift_compensation("speakers", &own(&["speakers", "hdmi"]), Some("speakers")),
+            "one of its devices is another"
+        );
+        assert!(
+            !drift_compensation("hdmi", &own(&["hdmi"]), Some("speakers")),
+            "routed to where it plays anyway"
+        );
+        assert!(
+            !drift_compensation("speakers", &[], Some("speakers")),
+            "not known: the default"
+        );
+        assert!(drift_compensation("headphones", &[], Some("speakers")));
+        assert!(
+            drift_compensation("speakers", &[], None),
+            "nothing known: safe"
         );
     }
 

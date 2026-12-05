@@ -126,6 +126,7 @@ impl Ramp {
             factor,
             active: factor < 1.0 || !self.settled(now),
             playing,
+            elsewhere: BTreeSet::new(),
         }
     }
 }
@@ -156,6 +157,9 @@ pub struct Duck {
     pub active: bool,
     /// The apps (keys) that play sound now.
     pub playing: BTreeSet<String>,
+    /// The apps (keys) that play to another device than the default output themselves: a tap
+    /// would move their sound to it (`plays_elsewhere`).
+    pub elsewhere: BTreeSet<String>,
 }
 
 impl Duck {
@@ -164,6 +168,7 @@ impl Duck {
         factor: 1.0,
         active: false,
         playing: BTreeSet::new(),
+        elsewhere: BTreeSet::new(),
     };
 }
 

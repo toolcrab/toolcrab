@@ -631,15 +631,24 @@ pub fn linger_end(quiet: Option<Instant>) -> Option<Instant> {
     quiet.map(|since| since + LINGER_HOLD)
 }
 
+/// Whether an app whose processes play to the devices `own` (`AudioSource::own_outputs`;
+/// empty: not known) plays elsewhere than to the default `output` itself, so a tap towards
+/// `output` would move its sound.
+pub fn plays_elsewhere(own: &[String], output: Option<&str>) -> bool {
+    own.iter().any(|uid| Some(uid.as_str()) != output)
+}
+
 /// `actions` (from `plan`) where removing a tap while its app plays is heard: a tap no longer
 /// needed stays (`Action::Linger`, at the app's default setting) while `lingers` holds for its
 /// app (`quiet_since`, see `track_quiet`), unless it would need rebuilding to stay (the app's
-/// processes changed, it went, or the tap plays elsewhere than to the default `output`).
+/// processes changed, it went, or the tap plays elsewhere than to the default `output`) or the
+/// app itself plays elsewhere (`elsewhere`, see `Duck::elsewhere`): its sound goes back there.
 pub fn linger(
     actions: Vec<Action>,
     apps: &BTreeMap<String, Vec<Pid>>,
     taps: &BTreeMap<String, TapTarget>,
     output: Option<&str>,
+    elsewhere: &BTreeSet<String>,
     quiet_since: &BTreeMap<String, Instant>,
     now: Instant,
 ) -> Vec<Action> {
@@ -648,7 +657,8 @@ pub fn linger(
             !current.routed
                 && Some(current.output.as_str()) == output
                 && apps.get(app) == Some(&current.pids)
-        }) && lingers(quiet_since.get(app).copied(), now)
+        }) && !elsewhere.contains(app)
+            && lingers(quiet_since.get(app).copied(), now)
     };
     actions
         .into_iter()
@@ -662,8 +672,9 @@ pub fn linger(
 /// The tap each app should have now: apps with a volume other than the default and routed
 /// ones (at 100 %), while they run and have a device to play to (see `plan` for the
 /// arguments). While `duck` is active, every other app that plays or has a tap (`taps`) gets
-/// one too, and each gain is lowered by its factor; call apps, music production apps and
-/// Toolcrab are never lowered.
+/// one too (not one that plays elsewhere itself, `Duck::elsewhere`: a tap would move it), and
+/// each gain is lowered by its factor; call apps, music production apps and Toolcrab are
+/// never lowered.
 pub fn wanted_taps(
     apps: &BTreeMap<String, Vec<Pid>>,
     settings: &BTreeMap<String, Setting>,
@@ -679,7 +690,10 @@ pub fn wanted_taps(
             let (setting, duck_only) = match settings.get(app) {
                 Some(setting) if !setting.is_default() => (*setting, false),
                 _ if routes.contains_key(app) => (Setting::default(), false),
-                _ if ducked && (duck.playing.contains(app) || taps.contains_key(app)) => {
+                _ if ducked
+                    && !duck.elsewhere.contains(app)
+                    && (duck.playing.contains(app) || taps.contains_key(app)) =>
+                {
                     (Setting::default(), true)
                 }
                 _ => return None,
@@ -2095,6 +2109,7 @@ mod tests {
             factor,
             active: true,
             playing: playing.iter().map(|app| app.to_string()).collect(),
+            elsewhere: BTreeSet::new(),
         }
     }
 
@@ -2305,6 +2320,7 @@ mod tests {
                 .into_iter()
                 .map(String::from)
                 .collect(),
+            elsewhere: BTreeSet::new(),
         };
         let without = duck_plan(&apps, &settings, &routes, &taps, &Duck::NONE);
         assert_eq!(duck_plan(&apps, &settings, &routes, &taps, &idle), without);
@@ -2389,7 +2405,15 @@ mod tests {
             output,
             &Duck::NONE,
         );
-        linger(actions, &apps, &taps, output, &quiet_since, now)
+        linger(
+            actions,
+            &apps,
+            &taps,
+            output,
+            &BTreeSet::new(),
+            &quiet_since,
+            now,
+        )
     }
 
     #[test]
@@ -2496,6 +2520,7 @@ mod tests {
                 &BTreeMap::new(),
                 &taps,
                 Some("out"),
+                &BTreeSet::new(),
                 &BTreeMap::new(),
                 t0
             ),
@@ -2520,8 +2545,9 @@ mod tests {
             &Duck::NONE,
         );
         let quiet = map(&[(SAFARI, t0)]);
+        let none = BTreeSet::new();
         assert_eq!(
-            linger(over.clone(), &apps, &taps, Some("out"), &quiet, t0),
+            linger(over.clone(), &apps, &taps, Some("out"), &none, &quiet, t0),
             [
                 Action::Linger { app: SAFARI.into() },
                 Action::Linger {
@@ -2533,7 +2559,15 @@ mod tests {
         let paused = map(&[(SAFARI, t0), (SPOTIFY, t0 + Duration::from_millis(500))]);
         let later = t0 + LINGER_HOLD;
         assert_eq!(
-            linger(over, &apps, &taps, Some("out"), &paused, later),
+            linger(
+                over.clone(),
+                &apps,
+                &taps,
+                Some("out"),
+                &none,
+                &paused,
+                later
+            ),
             [
                 Action::Destroy { app: SAFARI.into() },
                 Action::Linger {
@@ -2541,6 +2575,52 @@ mod tests {
                 },
             ],
             "each goes a hold after its own pause"
+        );
+        let hdmi = [SPOTIFY.to_string()].into();
+        assert_eq!(
+            linger(over, &apps, &taps, Some("out"), &hdmi, &quiet, t0),
+            [
+                Action::Linger { app: SAFARI.into() },
+                Action::Destroy {
+                    app: SPOTIFY.into()
+                },
+            ],
+            "an app that plays elsewhere itself goes back there at once"
+        );
+    }
+
+    #[test]
+    fn an_app_plays_elsewhere_when_one_of_its_devices_is_not_the_default() {
+        let own = |uids: &[&str]| uids.iter().map(|uid| uid.to_string()).collect::<Vec<_>>();
+        assert!(!plays_elsewhere(&own(&[]), Some("out")), "not known");
+        assert!(!plays_elsewhere(&own(&["out"]), Some("out")));
+        assert!(plays_elsewhere(&own(&["hdmi"]), Some("out")));
+        assert!(plays_elsewhere(&own(&["out", "hdmi"]), Some("out")));
+        assert!(plays_elsewhere(&own(&["out"]), None), "no default output");
+        assert!(!plays_elsewhere(&own(&[]), None));
+    }
+
+    #[test]
+    fn a_duck_leaves_an_app_that_plays_elsewhere_itself_untapped() {
+        let apps = map(&[
+            (SPOTIFY, pids_of(&[1])),
+            (SAFARI, pids_of(&[2])),
+            (MUSIC, pids_of(&[3])),
+        ]);
+        let settings = map(&[(MUSIC, Setting::new(50, false))]);
+        let taps = map(&[(SAFARI, target(&[2], "out")), (MUSIC, target(&[3], "out"))]);
+        let mut duck = ducking(0.5, &[SPOTIFY, SAFARI, MUSIC]);
+        duck.elsewhere = [SPOTIFY, SAFARI, MUSIC].map(String::from).into();
+        assert_eq!(
+            duck_plan(&apps, &settings, &BTreeMap::new(), &taps, &duck),
+            [
+                Action::Gain {
+                    app: MUSIC.into(),
+                    gain: ducked_gain(&Setting::new(50, false), 0.5)
+                },
+                Action::Destroy { app: SAFARI.into() },
+            ],
+            "no duck tap, a running one goes; a tap of the user's own setting is lowered"
         );
     }
 
@@ -2568,6 +2648,7 @@ mod tests {
                 &apps,
                 &taps,
                 Some("headphones"),
+                &BTreeSet::new(),
                 &BTreeMap::new(),
                 t0
             ),
