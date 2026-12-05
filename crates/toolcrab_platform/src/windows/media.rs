@@ -1,8 +1,9 @@
 //! The media keys and the per-app play button through the system's media sessions
 //! (`GlobalSystemMediaTransportControlsSessionManager`). Every WinRT call runs on the thread
 //! `toolcrab-media`, in the MTA, where its async results are awaited by blocking; a caller
-//! waits within `media::BUDGET` (`LIST_BUDGET` for the list). A session call that does not end
-//! in time (a frozen player) is cancelled, so the thread is free for the next one. A key that no
+//! waits within `media::BUDGET` (`LIST_BUDGET` for the list). A session call (or the session
+//! manager's request) that does not end in time (a frozen player) is cancelled, so the thread is
+//! free for the next one, and one is not started with too little time left. A key that no
 //! session takes goes out as the media key itself (`SendInput`).
 
 use std::collections::HashMap;
@@ -15,7 +16,8 @@ use ::windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
 };
 use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use ::windows::core::{Error, HSTRING};
+use ::windows::core::{Error, HSTRING, RuntimeType};
+use ::windows_future::IAsyncOperation;
 
 use super::media_names::{self, SessionAnswer, SessionCall};
 use crate::media::{BUDGET, LIST_BUDGET};
@@ -51,7 +53,7 @@ pub(crate) fn media_players() -> Result<Vec<MediaPlayer>, MediaKeyError> {
     if !crate::capabilities().per_app_playback.usable() {
         return Err(unsupported("commanding one media player"));
     }
-    on_thread(LIST_BUDGET, |sessions, _| sessions.list()).unwrap_or_else(|| Err(late()))
+    on_thread(LIST_BUDGET, |sessions, by| sessions.list(by)).unwrap_or_else(|| Err(late()))
 }
 
 pub(crate) fn command_player(id: &str, command: PlayerCommand) -> Result<(), MediaKeyError> {
@@ -133,20 +135,21 @@ struct Sessions {
 }
 
 impl Sessions {
-    fn manager(&mut self) -> Result<Manager, MediaKeyError> {
+    fn manager(&mut self, by: Instant) -> Result<Manager, MediaKeyError> {
         if let Some(manager) = &self.manager {
             return Ok(manager.clone());
         }
         let manager = Manager::RequestAsync()
-            .and_then(|request| request.join())
-            .map_err(|error| failed("the media sessions are not reachable", error))?;
+            .and_then(|request| await_by(request, by))
+            .map_err(|error| failed("the media sessions are not reachable", error))?
+            .ok_or_else(late)?;
         self.manager = Some(manager.clone());
         Ok(manager)
     }
 
-    fn all(&mut self) -> Result<Vec<Session>, MediaKeyError> {
+    fn all(&mut self, by: Instant) -> Result<Vec<Session>, MediaKeyError> {
         let sessions = self
-            .manager()?
+            .manager(by)?
             .GetSessions()
             .map_err(|error| failed("the media sessions were not listed", error))?;
         let count = sessions.Size().unwrap_or(0);
@@ -156,14 +159,15 @@ impl Sessions {
     }
 
     fn press(&mut self, key: MediaKey, by: Instant) -> SessionAnswer {
-        let Ok(manager) = self.manager() else {
+        let Ok(manager) = self.manager(by) else {
             return SessionAnswer::Unreachable;
         };
         match manager.GetCurrentSession() {
             Ok(session) => match call(&session, media_names::key_call(key), by) {
-                Ok(Some(true)) => SessionAnswer::Took,
-                Ok(Some(false)) => SessionAnswer::Refused,
-                Ok(None) => SessionAnswer::Late,
+                Ok(Called::Answered(true)) => SessionAnswer::Took,
+                Ok(Called::Answered(false)) => SessionAnswer::Refused,
+                Ok(Called::Late) => SessionAnswer::Late,
+                Ok(Called::NotStarted) => SessionAnswer::NoTime,
                 Err(_) => SessionAnswer::Unreachable,
             },
             // A null session comes back as an error without a failure code.
@@ -172,9 +176,9 @@ impl Sessions {
         }
     }
 
-    fn list(&mut self) -> Result<Vec<MediaPlayer>, MediaKeyError> {
+    fn list(&mut self, by: Instant) -> Result<Vec<MediaPlayer>, MediaKeyError> {
         let mut players = Vec::new();
-        for session in self.all()? {
+        for session in self.all(by)? {
             let Ok(aumid) = session.SourceAppUserModelId() else {
                 continue;
             };
@@ -196,7 +200,7 @@ impl Sessions {
         by: Instant,
     ) -> Result<(), MediaKeyError> {
         let session = self
-            .all()?
+            .all(by)?
             .into_iter()
             .find(|session| {
                 session
@@ -206,11 +210,11 @@ impl Sessions {
             .ok_or(MediaKeyError::NoPlayer)?;
         let name = media_names::player_name(id).unwrap_or(id);
         match call(&session, media_names::command_call(command), by) {
-            Ok(Some(true)) => Ok(()),
-            Ok(Some(false)) => Err(MediaKeyError::Failed(format!(
+            Ok(Called::Answered(true)) => Ok(()),
+            Ok(Called::Answered(false)) => Err(MediaKeyError::Failed(format!(
                 "{name} did not take the command"
             ))),
-            Ok(None) => Err(MediaKeyError::Failed(format!(
+            Ok(Called::Late | Called::NotStarted) => Err(MediaKeyError::Failed(format!(
                 "{name} did not answer in time"
             ))),
             Err(error) => Err(failed(name, error)),
@@ -231,13 +235,20 @@ impl Sessions {
     }
 }
 
-/// Whether the session took `call`; `None` when it did not answer within
-/// `media_names::call_wait`, after the call is cancelled.
-fn call(
-    session: &Session,
-    call: SessionCall,
-    by: Instant,
-) -> ::windows::core::Result<Option<bool>> {
+/// How a session call ended.
+enum Called {
+    /// Whether the session took it.
+    Answered(bool),
+    /// No answer within `media_names::call_wait`; the call was cancelled.
+    Late,
+    /// Too little time was left: the call was not started.
+    NotStarted,
+}
+
+fn call(session: &Session, call: SessionCall, by: Instant) -> ::windows::core::Result<Called> {
+    if media_names::call_wait(Instant::now(), by).is_none() {
+        return Ok(Called::NotStarted);
+    }
     let operation = match call {
         SessionCall::Play => session.TryPlayAsync(),
         SessionCall::Pause => session.TryPauseAsync(),
@@ -245,13 +256,24 @@ fn call(
         SessionCall::SkipNext => session.TrySkipNextAsync(),
         SessionCall::SkipPrevious => session.TrySkipPreviousAsync(),
     }?;
+    Ok(await_by(operation, by)?.map_or(Called::Late, Called::Answered))
+}
+
+/// The result of `operation`, or `None` (after cancelling it) when it does not end within
+/// `media_names::call_wait`.
+fn await_by<T: RuntimeType + Send + 'static>(
+    operation: IAsyncOperation<T>,
+    by: Instant,
+) -> ::windows::core::Result<Option<T>> {
     let (done, result) = mpsc::sync_channel(1);
-    operation.when(move |taken| {
-        let _ = done.send(taken);
+    operation.when(move |answer| {
+        let _ = done.send(answer);
     })?;
-    match result.recv_timeout(media_names::call_wait(Instant::now(), by)) {
-        Ok(taken) => taken.map(Some),
-        Err(_) => {
+    let answer =
+        media_names::call_wait(Instant::now(), by).and_then(|wait| result.recv_timeout(wait).ok());
+    match answer {
+        Some(answer) => answer.map(Some),
+        None => {
             let _ = operation.Cancel();
             Ok(None)
         }

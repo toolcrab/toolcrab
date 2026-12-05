@@ -82,6 +82,8 @@ pub enum SessionAnswer {
     Unreachable,
     /// The session did not answer within `call_wait`, and its call was cancelled.
     Late,
+    /// Too little time was left to ask the session (`call_wait` is `None`): it was not asked.
+    NoTime,
     /// The media thread did not answer within the budget: its call may still arrive.
     NoAnswer,
 }
@@ -89,11 +91,18 @@ pub enum SessionAnswer {
 /// Kept free before a media key's answer is due, to send the key after a late session.
 pub const KEY_SLACK: Duration = Duration::from_millis(100);
 
-/// How long a session call may take at `now` when its answer is due at `answer_by`.
-pub fn call_wait(now: Instant, answer_by: Instant) -> Duration {
-    answer_by
+/// The least wait worth starting a session call for: with less left, a call that is cancelled
+/// may still act after the key went out, so the key goes out alone.
+pub const MIN_CALL_WAIT: Duration = Duration::from_millis(50);
+
+/// How long a session call (or the session manager's request) may take at `now` when its
+/// answer is due at `answer_by`; `None` when less than `MIN_CALL_WAIT` is left, so the call is
+/// not started.
+pub fn call_wait(now: Instant, answer_by: Instant) -> Option<Duration> {
+    let wait = answer_by
         .saturating_duration_since(now)
-        .saturating_sub(KEY_SLACK)
+        .saturating_sub(KEY_SLACK);
+    (wait >= MIN_CALL_WAIT).then_some(wait)
 }
 
 /// Whether the key goes out as a key press after `answer`: the session did not take it and
@@ -104,7 +113,8 @@ pub fn posts_key(answer: SessionAnswer) -> bool {
         SessionAnswer::NoSession
         | SessionAnswer::Refused
         | SessionAnswer::Unreachable
-        | SessionAnswer::Late => true,
+        | SessionAnswer::Late
+        | SessionAnswer::NoTime => true,
         SessionAnswer::Took | SessionAnswer::NoAnswer => false,
     }
 }
@@ -292,6 +302,7 @@ mod tests {
         assert!(posts_key(Refused), "the session cannot now");
         assert!(posts_key(Unreachable), "the manager failed");
         assert!(posts_key(Late), "a frozen player's call was cancelled");
+        assert!(posts_key(NoTime), "the session was not asked");
         assert!(!posts_key(Took), "sent once, not twice");
         assert!(
             !posts_key(NoAnswer),
@@ -303,20 +314,35 @@ mod tests {
     fn a_session_call_ends_in_time_to_send_the_key() {
         let now = Instant::now();
         let ms = Duration::from_millis;
-        assert_eq!(call_wait(now, now + ms(600)), ms(500));
-        assert_eq!(call_wait(now, now + KEY_SLACK + ms(1)), ms(1));
-        assert_eq!(call_wait(now, now + KEY_SLACK), Duration::ZERO);
+        assert_eq!(call_wait(now, now + ms(600)), Some(ms(500)));
         assert_eq!(
-            call_wait(now, now + ms(50)),
-            Duration::ZERO,
-            "inside the slack"
+            call_wait(now, now + KEY_SLACK + MIN_CALL_WAIT + ms(1)),
+            Some(MIN_CALL_WAIT + ms(1))
         );
-        assert_eq!(call_wait(now, now), Duration::ZERO);
+        assert_eq!(
+            call_wait(now, now + KEY_SLACK + MIN_CALL_WAIT),
+            Some(MIN_CALL_WAIT),
+            "the floor itself is enough"
+        );
+        assert!(KEY_SLACK + MIN_CALL_WAIT < crate::media::BUDGET);
+    }
+
+    #[test]
+    fn too_little_time_starts_no_session_call() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(
+            call_wait(now, now + KEY_SLACK + MIN_CALL_WAIT - ms(1)),
+            None,
+            "a millisecond under the floor"
+        );
+        assert_eq!(call_wait(now, now + KEY_SLACK), None, "a zero wait");
+        assert_eq!(call_wait(now, now + ms(50)), None, "inside the slack");
+        assert_eq!(call_wait(now, now), None, "due now");
         assert_eq!(
             call_wait(now + ms(700), now + ms(600)),
-            Duration::ZERO,
-            "already due"
+            None,
+            "already past due"
         );
-        assert!(KEY_SLACK < crate::media::BUDGET);
     }
 }
