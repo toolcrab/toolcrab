@@ -578,8 +578,10 @@ pub fn shown(listed: &[Dictation], tags: &[TagUse], narrow: &Narrow) -> Vec<Show
         .enumerate()
         .filter(|(_, d)| found.contains(d.id.as_str()) && (prompts || !is_prompt(d)))
         .map(|(index, d)| {
-            let line = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet = (!query.is_empty() && !line.is_empty()).then(|| {
+            let line = (!query.is_empty())
+                .then(|| d.text.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|line| !line.is_empty());
+            let snippet = line.map(|line| {
                 let snippet = filter::snippet(&line, query);
                 let ranges = matches(&snippet, query);
                 (snippet, ranges)

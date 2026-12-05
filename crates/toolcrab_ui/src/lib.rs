@@ -1,8 +1,8 @@
 //! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come
 //! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
 //! description of a popover section, reorder by drag (`sortable`), pasting what a choice copied
-//! (`paste`), days for lists grouped by day (`calendar`), and the UI texts in the user's
-//! language (`i18n`, with the `t!` and `tn!` macros).
+//! (`paste`), days for lists grouped by day (`calendar`), long lists a page at a time
+//! (`paging`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!` macros).
 
 /// A key binding with the platform's primary modifier, for `KeyBinding::new`:
 /// `primary!("q")` is `"cmd-q"` on macOS and `"ctrl-q"` elsewhere. The one place that maps it.
@@ -32,6 +32,7 @@ pub mod host;
 pub mod hotkeys;
 pub mod i18n;
 pub mod layout;
+pub mod paging;
 pub mod paste;
 pub mod permission;
 pub mod playback;

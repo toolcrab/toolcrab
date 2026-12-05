@@ -30,6 +30,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
 use toolcrab_ui::calendar;
+use toolcrab_ui::paging::{self, Paging};
 use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, permission, t, tokens};
@@ -366,6 +367,8 @@ pub struct DictationSection {
     recording: bool,
     fields: Option<Fields>,
     narrow: Narrow,
+    /// How many of the shown rows are drawn; back to one page when `narrow` changes.
+    paging: Paging,
     /// The row whose tag popover is open; its "+" stays shown.
     tagging: Option<String>,
     /// The row open to its whole text (`logic::click_open`, `logic::still_open`).
@@ -408,6 +411,7 @@ impl DictationSection {
             recording: false,
             fields: None,
             narrow: Narrow::default(),
+            paging: Paging::default(),
             tagging: None,
             open: None,
             tag_error: None,
@@ -449,6 +453,7 @@ impl DictationSection {
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.narrow.query = search.read(cx).value().to_string();
+                    this.paging.reset();
                     cx.notify();
                 }
             }),
@@ -659,6 +664,7 @@ impl DictationSection {
 
     fn toggle_chip(&mut self, chip: &ChipId, cx: &mut Context<Self>) {
         self.narrow.toggle(chip);
+        self.paging.reset();
         cx.notify();
     }
 
@@ -2055,11 +2061,7 @@ impl DictationSection {
     fn list(&self, shown: &[Shown], window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let model = self.model.read(cx);
-        let (items, listed, tags) = (
-            model.items.clone(),
-            model.listed.clone(),
-            model.tags.clone(),
-        );
+        let (items, listed, tags) = (&model.items, &model.listed, &model.tags);
         let empty = |text: String| {
             div()
                 .h(px(tokens::EMPTY_STATE_HEIGHT))
@@ -2075,7 +2077,7 @@ impl DictationSection {
             return empty(t!("dictation.section.empty"));
         }
         if shown.is_empty() {
-            let hidden = logic::hidden_prompts(&listed, &tags, &self.narrow);
+            let hidden = logic::hidden_prompts(listed, tags, &self.narrow);
             if hidden == 0 {
                 return empty(t!("dictation.section.no_matches"));
             }
@@ -2103,8 +2105,10 @@ impl DictationSection {
                 .into_any_element();
         }
         let muted = theme.muted_foreground;
+        let all = shown.len();
         let now = now_ms();
         let today = calendar::local_day(now, offset_at(now));
+        let shown = &shown[..self.paging.visible(shown.len())];
         let runs = calendar::runs(shown, |row| {
             let started_at = items[row.index].started_at;
             calendar::day(started_at, offset_at(started_at), today)
@@ -2127,7 +2131,7 @@ impl DictationSection {
             for row in &shown[range] {
                 let (item, dictation) = (&items[row.index], &listed[row.index]);
                 let view = row_view(item, offset_at(item.started_at));
-                let names = logic::row_tags(&tags, dictation);
+                let names = logic::row_tags(tags, dictation);
                 let open = self.open.as_deref() == Some(item.id.as_str());
                 let text = if open {
                     Some(logic::full_text(dictation, &self.narrow.query))
@@ -2138,6 +2142,18 @@ impl DictationSection {
                 let open = open.then(|| self.open_parts(dictation, window, cx));
                 children.push(self.row(&item.id, view, text, expandable, open, names, cx));
             }
+        }
+        if self.paging.has_more(all) {
+            children.push(
+                paging::show_more(
+                    "dictation-rows-more",
+                    cx.listener(|view, _, _, cx| {
+                        view.paging.more();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            );
         }
         div()
             .id("dictation-rows")
