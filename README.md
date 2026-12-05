@@ -96,6 +96,13 @@ what this system offers.
 | Dictation panel at the text caret | yes | yes | no |
 | Hotkeys, pasting, keep awake | yes | yes | through the desktop portal, where it offers them |
 
+On Linux the hotkeys need the desktop portal's global shortcuts (GlobalShortcuts). Desktops
+whose portal lacks them, such as Xfce, Cinnamon, MATE and i3, get no Toolcrab hotkeys: the
+hotkey rows in Settings say "The desktop offers no global shortcuts." Everything else works
+from the tray, the island and the main window, and the commands the hotkeys run are also in
+the CLI, so the desktop's own keyboard settings can bind one, such as
+`toolcrab dictation toggle` or `toolcrab island open clipboard`.
+
 ## Requirements
 
 - macOS 14.4 or later, Windows, or a Linux desktop with X11 or XWayland.
