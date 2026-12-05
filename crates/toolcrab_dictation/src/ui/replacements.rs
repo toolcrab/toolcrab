@@ -22,6 +22,7 @@ use toolcrab_ui::{Lucide, host, icon_button, t};
 use super::contract::DictationUi;
 use super::logic::{replacement_label, replacement_to_add};
 use crate::commands::{REPLACEMENT_ADD, REPLACEMENT_REMOVE};
+use crate::service::replacements;
 
 /// About eight rows of a list.
 const LIST_MAX_HEIGHT: f32 = 220.0;
@@ -104,8 +105,14 @@ impl Form {
         let locale = toolcrab_ui::i18n::locale();
         self.error = match replacement_to_add(&locale, &heard, &written) {
             Ok(entry) => {
+                let at = cx
+                    .try_global::<DictationUi>()
+                    .map(|ui| replacements::place(&ui.0.read(cx).replacements, &entry.heard));
                 let args = json!({ "heard": entry.heard, "written": entry.written });
                 if host::dispatch(Command::new(REPLACEMENT_ADD, args), cx) {
+                    if let Some(at) = at {
+                        self.paging.reveal(at);
+                    }
                     for field in [&self.heard, &self.written] {
                         field.update(cx, |input, cx| input.set_value("", window, cx));
                     }
