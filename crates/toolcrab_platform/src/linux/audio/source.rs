@@ -542,6 +542,8 @@ mod tests {
     struct FakeServer {
         answers: Mutex<HashMap<String, Result<Answer, String>>>,
         calls: Mutex<Vec<String>>,
+        /// Each read with the name of the thread that made it.
+        readers: Mutex<Vec<(String, Option<String>)>>,
         subscribes: AtomicUsize,
         subscribe_fails: AtomicBool,
         /// The event feed of the current subscription.
@@ -590,6 +592,14 @@ mod tests {
                 .collect()
         }
 
+        /// How many `key` reads the thread named `thread` made.
+        fn reads_on(&self, key: &str, thread: &str) -> usize {
+            lock(&self.readers)
+                .iter()
+                .filter(|(read, by)| read == key && by.as_deref() == Some(thread))
+                .count()
+        }
+
         fn send(&self, facility: Facility) -> bool {
             lock(&self.events)
                 .as_ref()
@@ -618,6 +628,7 @@ mod tests {
 
         fn read(&self, key: &str) -> Result<Answer> {
             lock(&self.calls).push(key.into());
+            lock(&self.readers).push((key.into(), thread::current().name().map(String::from)));
             let answer = lock(&self.answers).get(key).cloned();
             if key == "streams"
                 && let Some(hook) = lock(&self.after_list).take()
@@ -1181,16 +1192,15 @@ mod tests {
         streams[0] = on(80, 53, 42, FL_FR, &volumes(&set[0]));
         streams[1].channels[0].volume = volume;
         fake.answer("streams", Answer::Streams(streams));
-        let reads = || {
-            fake.calls()
-                .iter()
-                .filter(|call| *call == "streams")
-                .count()
-        };
+        // Counted after the new answer: each of these reads sees it.
+        let reads = || fake.reads_on("streams", "toolcrab-audio-tap");
         let before = reads();
         assert!(fake.send(Facility::SinkInput));
         wait_for(|| reads() > before);
-        thread::sleep(Duration::from_millis(50));
+        // The tap handles one message at a time: its next read comes after it handled the
+        // change, and reading the same streams again changes nothing.
+        source.hub().wake();
+        wait_for(|| reads() > before + 1);
         let listed = listed_before(&file, 81).unwrap();
         drop(tap);
         (fake.setters()[set.len()..].to_vec(), listed)
