@@ -50,6 +50,9 @@ pub struct Touched {
     /// The volumes a relative tap set on it last; empty once an absolute tap set some (those
     /// are the user's). The file gets them once they stop moving (`Ledger::settle`).
     pub lowered: Vec<u32>,
+    /// The `lowered` before the last write, which a read may still show while the server
+    /// applies the last one; not in the file.
+    pub earlier: Vec<u32>,
 }
 
 /// What an app's stream that ended while lowered left on the server.
@@ -225,7 +228,7 @@ impl Ledger {
                 Vec::new()
             };
             self.unsaved |= touched.lowered != lowered;
-            touched.lowered = lowered;
+            touched.earlier = std::mem::replace(&mut touched.lowered, lowered);
         }
     }
 
@@ -238,15 +241,15 @@ impl Ledger {
     }
 
     /// Takes `observed` on stream `index` as changed from outside when it is not what a
-    /// relative tap set on it last (`lowered`): each channel's volume before becomes
-    /// `rebased_before`, `factors` being what the tap scaled each with, and `observed` is
-    /// noted as set. True when the volumes before changed.
+    /// relative tap set on it last (`lowered`) or the time before (`earlier`): each channel's
+    /// volume before becomes `rebased_before`, `factors` being what the tap scaled each with,
+    /// and `observed` is noted as set. True when the volumes before changed.
     pub fn rebase(&mut self, index: u32, observed: &[u32], factors: &[f64]) -> bool {
         let Some(touched) = self.streams.get_mut(&index) else {
             return false;
         };
         let fits = touched.lowered.len() == observed.len() && factors.len() == observed.len();
-        if !fits || touched.lowered == observed {
+        if !fits || touched.lowered == observed || touched.earlier == observed {
             return false;
         }
         let loudest = touched.volumes.iter().copied().max().unwrap_or(VOLUME_NORM);
@@ -575,6 +578,7 @@ pub fn decode(text: &str) -> Option<LeftOver> {
                     .map(str::to_owned)
                     .collect(),
                 lowered: read_volumes(entry.get("lowered")).unwrap_or_default(),
+                earlier: Vec::new(),
             };
             Some((number(entry, "index")?, touched))
         })
@@ -984,8 +988,13 @@ pub(crate) mod tests {
             !ledger.rebase(80, &[1000, 1000], &[0.5; 2]),
             "nothing relative set"
         );
+        ledger.set_on(80, 42, &[36000, 18000], true);
         ledger.set_on(80, 42, &[30000, 15000], true);
         assert!(!ledger.rebase(80, &[30000, 15000], &[0.5; 2]), "as set");
+        assert!(
+            !ledger.rebase(80, &[36000, 18000], &[0.5; 2]),
+            "the write before, not applied yet"
+        );
         assert!(!ledger.rebase(80, &[30200, 15000], &[0.5; 2]), "rounding");
         assert!(!ledger.rebase(80, &[20000], &[0.5]), "another layout");
         assert!(

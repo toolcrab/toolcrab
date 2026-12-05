@@ -555,6 +555,10 @@ mod tests {
         hang: AtomicBool,
         /// Runs once after the next `streams` answer.
         after_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// While set, a stream volume call announces itself, and the streams show the volume
+        /// written the time before (a server that applies writes late).
+        lags: AtomicBool,
+        written: Mutex<HashMap<u32, Vec<u32>>>,
     }
 
     impl FakeServer {
@@ -590,6 +594,21 @@ mod tests {
             lock(&self.events)
                 .as_ref()
                 .is_some_and(|events| events.send(facility).is_ok())
+        }
+
+        /// Shows the volumes written before `volumes` on stream `index` (see `lags`).
+        fn lag(&self, index: u32, volumes: &[u32]) {
+            let shown = lock(&self.written).insert(index, volumes.to_vec());
+            if let Some(shown) = shown
+                && let Some(Ok(Answer::Streams(streams))) = lock(&self.answers).get_mut("streams")
+            {
+                for stream in streams.iter_mut().filter(|s| s.index == Some(index)) {
+                    for (channel, volume) in stream.channels.iter_mut().zip(shown.iter().cycle()) {
+                        channel.volume = *volume;
+                    }
+                }
+            }
+            self.send(Facility::SinkInput);
         }
 
         /// Ends the current subscription as if the server went away.
@@ -649,10 +668,15 @@ mod tests {
                 thread::sleep(Duration::from_millis(2));
             }
             lock(&self.calls).push(key.clone());
-            match lock(&self.answers).get(&key) {
-                Some(Err(message)) => bail!("{message}"),
-                _ => Ok(()),
+            if let Some(Err(message)) = lock(&self.answers).get(&key) {
+                bail!("{message}");
             }
+            if let Call::StreamVolume { index, volumes } = call
+                && self.lags.load(Ordering::SeqCst)
+            {
+                self.lag(*index, volumes);
+            }
+            Ok(())
         }
 
         fn record(&self, what: Recorded) -> Result<Recording> {
@@ -1215,6 +1239,38 @@ mod tests {
         let (setters, listed) = changed_in_the_mixer(0.125, false, 20000);
         assert_eq!(listed, [50000]);
         assert_eq!(setters[1], "set-sink-input-volume 81 50000");
+    }
+
+    #[test]
+    fn a_ramp_on_a_server_that_shows_its_writes_late_is_not_taken_for_the_mixer() {
+        let fake = tap_fake();
+        fake.lags.store(true, Ordering::SeqCst);
+        let source = source(&fake);
+        let (on_update, _updates) = collect_updates();
+        let _watch = source.watch(on_update).unwrap();
+        wait_for(|| fake.subscribes.load(Ordering::SeqCst) == 1);
+        let taps = [crate::Pid(42), crate::Pid(7)]
+            .map(|pid| source.start_relative_tap(&[pid], 1.0, SPEAKERS).unwrap());
+        for step in 1..=12 {
+            for tap in &taps {
+                tap.meter().set_gain(1.0 - step as f32 * 0.07);
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        thread::sleep(Duration::from_millis(400));
+        let given = fake.setters().len();
+        drop(taps);
+        let mut back = fake.setters()[given..].to_vec();
+        back.sort();
+        assert_eq!(
+            back,
+            [
+                "set-sink-input-volume 80 65536 60000",
+                "set-sink-input-volume 81 50000",
+                "set-sink-input-volume 90 65536 65536"
+            ],
+            "each stream gets exactly what it had"
+        );
     }
 
     /// `stream` of the app named Player.

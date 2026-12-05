@@ -41,6 +41,14 @@ fn gain_poll(since_change: Option<Duration>) -> Duration {
         _ => GAIN_POLL,
     }
 }
+/// How long after a gain change a read may still show an earlier write of the tap: no volume
+/// is taken as changed from outside meanwhile (`Worker::rebase`).
+const SETTLING: Duration = Duration::from_millis(150);
+
+/// Whether the tap's writes have settled on the server; `since_change` as in `gain_poll`.
+fn settled(since_change: Option<Duration>) -> bool {
+    since_change.is_none_or(|since| since >= SETTLING)
+}
 /// How long ending a tap waits for its give-back before the worker finishes it alone.
 const FINISH_WAIT: Duration = Duration::from_millis(500);
 /// At most this many streams of one tap are recorded for its level.
@@ -307,6 +315,8 @@ struct Worker {
     applied: (u32, u32, bool),
     /// When `applied` last changed.
     changed_at: Option<Instant>,
+    /// A read came before the writes settled: the streams are read again once they have.
+    recheck: bool,
 }
 
 impl Worker {
@@ -317,6 +327,10 @@ impl Worker {
             self.meter.balance(),
             self.meter.relative(),
         )
+    }
+
+    fn since_change(&self) -> Option<Duration> {
+        self.changed_at.map(|changed| changed.elapsed())
     }
 
     fn holds(&self, index: u32) -> bool {
@@ -359,8 +373,11 @@ impl Worker {
             }
         }
         if matches!(self.kind, Kind::Volume { .. }) {
-            for index in known {
-                self.rebase(index);
+            self.recheck = !settled(self.since_change());
+            if !self.recheck {
+                for index in known {
+                    self.rebase(index);
+                }
             }
         }
         let placed = match self.kind.clone() {
@@ -582,8 +599,7 @@ impl Worker {
     fn run_loop(&mut self, messages: &Receiver<Message>) {
         loop {
             let message = match self.kind {
-                Kind::Volume { .. } => messages
-                    .recv_timeout(gain_poll(self.changed_at.map(|changed| changed.elapsed()))),
+                Kind::Volume { .. } => messages.recv_timeout(gain_poll(self.since_change())),
                 Kind::Meter => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
@@ -598,7 +614,11 @@ impl Worker {
                     }
                     let _ = self.refresh();
                 }
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.recheck && settled(self.since_change()) {
+                        let _ = self.refresh();
+                    }
+                }
             }
             if matches!(self.kind, Kind::Volume { .. }) {
                 self.apply_settings();
@@ -704,6 +724,7 @@ fn start(
         output_index: None,
         applied: (meter.gain().to_bits(), meter.balance().to_bits(), relative),
         changed_at: None,
+        recheck: false,
     };
     // Before the first read, so a stream that starts during it wakes the worker; under the
     // ledger lock, so a give-back of a remembered app (`Hub::wake`) either leaves the
@@ -881,6 +902,18 @@ mod tests {
         assert_eq!(gain_poll(Some(MOVING_FOR)), GAIN_POLL);
         assert_eq!(gain_poll(Some(Duration::from_secs(3600))), GAIN_POLL);
         assert!(MOVING_POLL < GAIN_POLL);
+    }
+
+    #[test]
+    fn writes_settle_a_while_after_the_last_gain_change() {
+        assert!(settled(None), "never changed");
+        assert!(!settled(Some(Duration::ZERO)));
+        assert!(!settled(Some(SETTLING - Duration::from_millis(1))));
+        assert!(settled(Some(SETTLING)));
+        assert!(
+            SETTLING > MOVING_POLL && SETTLING < MOVING_FOR,
+            "a ramp step stays unsettled; the recheck comes while polls are fast"
+        );
     }
 
     #[test]
