@@ -2173,8 +2173,9 @@ impl Controller {
     fn create(&mut self, app: String, target: TapTarget, gain: f32, duck_only: bool) -> bool {
         let routed = target.routed;
         // A duck tap made after the ramp began starts at the app's own volume and fades down
-        // (`Ramp::factor_joined`); one made again (a new device) keeps its fade.
+        // (`Ramp::factor_joined`); one made again (a new device, new pids) keeps its fade.
         let joins = duck_only
+            && !self.taps.contains_key(&app)
             && !self.shared.duck_waiting()
             && !lock(&self.shared.duck_joined).contains_key(&app);
         let gain = if joins {

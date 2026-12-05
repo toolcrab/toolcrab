@@ -4876,6 +4876,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_duck_tap_made_again_on_a_new_device_starts_lowered() {
+        let (setup, ducking) = ducked_at_once("au-duck-rebuild");
+        ducking.hold(Some(0.2));
+        wait_until("lowered", || gain_on(&setup, BROWSER) == Some(0.04));
+        let first = Arc::new(Mutex::new(None));
+        let (seen, source) = (first.clone(), setup.source.clone());
+        setup.source.0.lock().unwrap().on_start = Some(Box::new(move || {
+            let gain = source.taps().last().map(|(_, gain)| *gain);
+            *seen.lock().unwrap() = gain;
+        }));
+        setup.source.emit(scene(), Some("headphones"));
+        wait_until("made again", || first.lock().unwrap().is_some());
+        assert_eq!(*first.lock().unwrap(), Some(0.04), "no loud moment");
+        assert_eq!(
+            setup.source.tap_outputs(),
+            [(BROWSER.to_vec(), "headphones".to_string())]
+        );
+        assert_eq!(gain_on(&setup, BROWSER), Some(0.04));
+    }
+
+    #[test]
     fn the_fall_starts_once_the_new_taps_run() {
         let slow = Duration::from_millis(800);
         let (mut setup, ducking) = ducking_setup("au-duck-slow", slow * 2, slow * 2);
