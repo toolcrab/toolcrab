@@ -1910,8 +1910,8 @@ pub(crate) mod tests {
             *seen.lock().unwrap() = Some(meters);
         }));
         setup.handle.set_volume("com.apple.Music", 40).unwrap();
-        wait_until("tap", || setup.source.taps().len() == 1);
-        let at_start = meters_at_start.lock().unwrap().clone().unwrap();
+        wait_until("tap", || meters_at_start.lock().unwrap().is_some());
+        let at_start = meters_at_start.lock().unwrap().take().unwrap();
         assert!(
             at_start.contains(&vec![200]),
             "kept while it starts: {at_start:?}"
