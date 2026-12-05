@@ -15,6 +15,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_ui::paging::{self, Paging};
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, host, icon_button, t};
 
@@ -35,6 +36,8 @@ struct Form {
     placeholders: [String; 2],
     /// Why the last Add was refused.
     error: Option<String>,
+    /// How many of the pairs are drawn.
+    paging: Paging,
     _events: Vec<Subscription>,
 }
 
@@ -76,6 +79,7 @@ impl Form {
             written,
             placeholders,
             error: None,
+            paging: Paging::default(),
             _events: events,
         }
     }
@@ -124,8 +128,10 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
         .try_global::<DictationUi>()
         .map(|ui| ui.0.read(cx).replacements.clone())
         .unwrap_or_default();
+    let paging = form.read(cx).paging;
     let theme = cx.theme();
-    let lines = list.iter().enumerate().map(|(i, entry)| {
+    let drawn = &list[..paging.visible(list.len())];
+    let lines = drawn.iter().enumerate().map(|(i, entry)| {
         let label = SharedString::from(replacement_label(entry));
         let full = label.clone();
         let heard = entry.heard.clone();
@@ -187,7 +193,20 @@ pub fn render(_: &RenderOptions, window: &mut Window, cx: &mut App) -> AnyElemen
                 }),
         );
     let danger = theme.danger;
-    let lines: Vec<AnyElement> = lines.map(IntoElement::into_any_element).collect();
+    let paging_form = form.clone();
+    let more = paging.has_more(list.len()).then(|| {
+        paging::show_more("dictation-replacements-more", move |_, _, cx| {
+            paging_form.update(cx, |form, cx| {
+                form.paging.more();
+                cx.notify();
+            });
+        })
+        .into_any_element()
+    });
+    let lines: Vec<AnyElement> = lines
+        .map(IntoElement::into_any_element)
+        .chain(more)
+        .collect();
     let lines = if lines.len() > MINE_UNBOXED {
         vec![bounded(lines, cx)]
     } else {
