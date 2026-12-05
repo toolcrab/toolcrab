@@ -2057,8 +2057,8 @@ impl DictationSection {
         )
     }
 
-    /// The rows `shown` of the list, by day.
-    fn list(&self, shown: &[Shown], window: &Window, cx: &Context<Self>) -> AnyElement {
+    /// The drawn page `shown` of the list's `all` rows, by day.
+    fn list(&self, shown: &[Shown], all: usize, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let model = self.model.read(cx);
         let (items, listed, tags) = (&model.items, &model.listed, &model.tags);
@@ -2105,10 +2105,8 @@ impl DictationSection {
                 .into_any_element();
         }
         let muted = theme.muted_foreground;
-        let all = shown.len();
         let now = now_ms();
         let today = calendar::local_day(now, offset_at(now));
-        let shown = &shown[..self.paging.visible(shown.len())];
         let runs = calendar::runs(shown, |row| {
             let started_at = items[row.index].started_at;
             calendar::day(started_at, offset_at(started_at), today)
@@ -2203,10 +2201,8 @@ impl Render for DictationSection {
             self.offer = None;
         }
         let shown = logic::shown(&listed, &tags, &self.narrow);
-        let shown_open = self
-            .open
-            .clone()
-            .filter(|id| shown.iter().any(|row| listed[row.index].id == *id));
+        let drawn = &shown[..self.paging.visible(shown.len())];
+        let shown_open = logic::shown_open(self.open.as_deref(), drawn, &listed);
         let playing = self.model.read(cx).playing.as_ref().map(|p| p.id.clone());
         if logic::stops_playback(
             playing.as_deref(),
@@ -2263,6 +2259,6 @@ impl Render for DictationSection {
             .children(setup)
             .child(top)
             .children(filters)
-            .child(self.list(&shown, window, cx))
+            .child(self.list(drawn, shown.len(), window, cx))
     }
 }

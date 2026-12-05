@@ -1132,9 +1132,16 @@ pub fn play_time(at_ms: u64, duration_ms: u64) -> String {
     format!("{} / {}", text(at_ms.min(duration_ms)), text(duration_ms))
 }
 
+/// The `open` row's id while the list draws it among `drawn`; `None` when the search, a chip
+/// or the end of the drawn page leaves it out.
+pub fn shown_open(open: Option<&str>, drawn: &[Shown], listed: &[Dictation]) -> Option<String> {
+    open.filter(|id| drawn.iter().any(|row| listed[row.index].id == *id))
+        .map(str::to_string)
+}
+
 /// Whether this view stops the playback of `playing`: when its row was shown open
 /// (`shown_before`) and no longer is (`shown_after`: collapsed, another row opened, or hidden by
-/// the search or a chip). A view where it was never shown open leaves it alone, so another view
+/// the search, a chip or the drawn page). A view where it was never shown open leaves it alone, so another view
 /// or an agent's playback goes on.
 pub fn stops_playback(
     playing: Option<&str>,
@@ -3195,6 +3202,50 @@ mod tests {
             "never shown open here: another view's or an agent's"
         );
         assert!(!stops_playback(x, None, x), "opened now");
+    }
+
+    #[test]
+    fn the_open_row_is_shown_only_while_the_drawn_page_holds_it() {
+        use toolcrab_ui::paging::{PAGE, Paging};
+        let listed: Vec<Dictation> = (0..PAGE + 30)
+            .map(|i| tagged(&format!("d{i}"), State::Done, "x", &[]))
+            .collect();
+        let all: Vec<Shown> = (0..listed.len())
+            .map(|index| Shown {
+                index,
+                snippet: None,
+            })
+            .collect();
+        let mut paging = Paging::default();
+        let open_at = |paging: &Paging, i: usize| {
+            let id = format!("d{i}");
+            let drawn = &all[..paging.visible(all.len())];
+            shown_open(Some(&id), drawn, &listed)
+        };
+        assert_eq!(open_at(&paging, 0), Some("d0".into()), "first row");
+        assert_eq!(open_at(&paging, 20), Some("d20".into()), "inside the page");
+        let last = PAGE - 1;
+        assert_eq!(
+            open_at(&paging, last),
+            Some(format!("d{last}")),
+            "last drawn"
+        );
+        assert_eq!(open_at(&paging, PAGE), None, "first row past the page");
+        assert_eq!(open_at(&paging, PAGE + 29), None, "last row past the page");
+        paging.more();
+        assert_eq!(
+            open_at(&paging, PAGE),
+            Some(format!("d{PAGE}")),
+            "after Show more"
+        );
+        assert_eq!(shown_open(None, &all, &listed), None, "nothing open");
+        assert_eq!(shown_open(Some("gone"), &all, &listed), None, "not listed");
+        let x = Some("d60");
+        let hidden = open_at(&Paging::default(), 60);
+        assert!(
+            stops_playback(x, x, hidden.as_deref()),
+            "pushed past the page"
+        );
     }
 
     fn pair(heard: &str, written: &str) -> Replacement {
