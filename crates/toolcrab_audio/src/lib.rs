@@ -1022,6 +1022,8 @@ pub(crate) mod tests {
         /// Live passive meters: pids → meter.
         meters: Vec<(Vec<u32>, Arc<TapMeter>)>,
         fail_meters: bool,
+        /// Answers `tap_handover_gap` (macOS: true).
+        handover_gap: bool,
         /// Each `set_output_mute` call, in order.
         mute_calls: Vec<bool>,
         mute_fails: bool,
@@ -1445,6 +1447,10 @@ pub(crate) mod tests {
                 state: self.0.clone(),
                 meter,
             }))
+        }
+
+        fn tap_handover_gap(&self) -> bool {
+            self.0.lock().unwrap().handover_gap
         }
 
         fn start_meter(&self, pids: &[Pid]) -> Result<Box<dyn VolumeTap>, TapError> {
@@ -3596,6 +3602,78 @@ pub(crate) mod tests {
         assert_eq!(setup.handle.saved_count(), 0);
         wait_until("no taps", || setup.source.taps().is_empty());
         assert!(!setup.handle.has_taps());
+    }
+
+    #[test]
+    fn where_a_handover_is_heard_an_unneeded_tap_stays_until_its_app_was_quiet_a_while() {
+        let mut setup = setup("au-linger");
+        setup.source.0.lock().unwrap().handover_gap = true;
+        start(&mut setup);
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        setup.handle.set_volume("com.apple.Music", 40).unwrap();
+        wait_until("tap", || setup.source.taps().len() == 1);
+        setup.handle.reset(Some("com.apple.Music")).unwrap();
+        drained(&setup);
+        assert_eq!(setup.source.taps(), [(vec![200], 1.0)], "stays at 100 %");
+        let music = app_named(&setup, "com.apple.Music");
+        assert_eq!((music.volume, music.muted), (100, false), "shown at 100 %");
+        assert_eq!((music.tap_error, music.reason), (None, None), "no error");
+        assert_eq!(setup.handle.saved_count(), 0, "nothing remembered");
+
+        setup.handle.set_volume("com.apple.Music", 60).unwrap();
+        drained(&setup);
+        assert_eq!(
+            setup.source.taps(),
+            [(vec![200], 0.36)],
+            "the same tap again"
+        );
+        assert_eq!(setup.source.started().len(), 1);
+        setup.handle.reset(Some("com.apple.Music")).unwrap();
+        drained(&setup);
+
+        let mut paused = loud_scene();
+        paused[2] = process(200, None, false);
+        let quiet = Instant::now();
+        setup.source.emit(paused.clone(), Some("speakers"));
+        drained(&setup);
+        assert_eq!(
+            setup.source.taps().len(),
+            1,
+            "still there just after the pause"
+        );
+        wait_until("gone after the hold", || setup.source.taps().is_empty());
+        assert!(
+            quiet.elapsed() >= service::LINGER_HOLD,
+            "{:?}",
+            quiet.elapsed()
+        );
+        assert_eq!(setup.source.started().len(), 1, "never made again");
+    }
+
+    #[test]
+    fn a_lingering_tap_goes_when_the_output_moves_or_the_module_stops() {
+        let mut setup = setup("au-linger-moves");
+        setup.source.0.lock().unwrap().handover_gap = true;
+        start(&mut setup);
+        setup.source.emit(loud_scene(), Some("speakers"));
+        wait_until("rows", || setup.handle.apps().len() == 4);
+        setup.handle.set_volume("com.apple.Music", 40).unwrap();
+        wait_until("tap", || setup.source.taps().len() == 1);
+        setup.handle.reset(Some("com.apple.Music")).unwrap();
+        drained(&setup);
+        assert_eq!(setup.source.taps().len(), 1, "lingers");
+        setup.source.emit(loud_scene(), Some("headphones"));
+        wait_until("gone, not rebuilt", || setup.source.taps().is_empty());
+        assert_eq!(setup.source.started().len(), 1);
+
+        setup.handle.set_volume("com.apple.Music", 40).unwrap();
+        wait_until("tap", || setup.source.taps().len() == 1);
+        setup.handle.reset(Some("com.apple.Music")).unwrap();
+        drained(&setup);
+        assert_eq!(setup.source.taps().len(), 1, "lingers");
+        setup.registry.sync(&|_| false);
+        wait_until("gone with the module", || setup.source.taps().is_empty());
     }
 
     fn app_named(setup: &Setup, key: &str) -> AudioApp {

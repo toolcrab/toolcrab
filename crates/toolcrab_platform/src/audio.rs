@@ -154,6 +154,13 @@ pub trait AudioSource: Send {
         self.start_tap(pids, gain, output)
     }
 
+    /// True where starting or removing a volume tap while its app plays is heard (the app's
+    /// sound is handed over with a short gap), so a tap no longer needed is better kept until
+    /// the app pauses.
+    fn tap_handover_gap(&self) -> bool {
+        false
+    }
+
     /// Makes the output device `uid` the system default (what the Sound settings do). The new
     /// state arrives through `watch`. Not on the main thread.
     fn set_default_output(&self, uid: &str) -> Result<()>;

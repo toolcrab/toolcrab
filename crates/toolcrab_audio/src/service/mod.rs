@@ -37,10 +37,11 @@ pub use store::VolumeStore;
 pub use system::{SystemOutput, VOLUME_NOTICE, volume_notice};
 use volume::shown_output;
 pub use volume::{
-    Action, Change, Denial, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting, TapTarget, Wanted,
-    active_routes, bundle_denial, can_heal, denial, device_percent, gain_of_percent, max_volume,
-    mute_at_zero, plan, resolve, resolve_device, wanted_taps,
+    Action, Change, Denial, LINGER_HOLD, Level, MAX_VOLUME, NEVER_CONTROLLED, Route, Setting,
+    TapTarget, Wanted, active_routes, bundle_denial, can_heal, denial, device_percent,
+    gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device, wanted_taps,
 };
+use volume::{linger, linger_end, track_quiet};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -1398,6 +1399,8 @@ impl AudioService {
             mic_refused_missing: false,
             duck_moving: false,
             duck_began: None,
+            quiet_since: BTreeMap::new(),
+            lingering: BTreeSet::new(),
         };
         let thread = thread::Builder::new()
             .name("toolcrab-audio-control".into())
@@ -1535,6 +1538,10 @@ struct Controller {
     duck_moving: bool,
     /// When the last duck message came (for the timing in the debug log).
     duck_began: Option<Instant>,
+    /// When each controllable app was first seen not playing (see `track_quiet`).
+    quiet_since: BTreeMap<String, Instant>,
+    /// The apps whose tap is no longer needed but stays for now (see `linger`).
+    lingering: BTreeSet<String>,
 }
 
 impl Controller {
@@ -1557,7 +1564,10 @@ impl Controller {
                 || self.mic_refused_missing
                 || (!self.refused.is_empty() && self.shared.retrying_refused(now)))
             .then_some(ANSWER_POLL);
-            let others = [saving.wait(now), lease, panel, retry, answer]
+            let lingered = self
+                .linger_end()
+                .map(|end| end.saturating_duration_since(now));
+            let others = [saving.wait(now), lease, panel, retry, answer, lingered]
                 .into_iter()
                 .flatten()
                 .min();
@@ -1582,7 +1592,9 @@ impl Controller {
                         if self.shared.retrying_refused(now) {
                             self.try_refused();
                         }
-                        if self.failed.values().any(|failed| failed.retry_at <= now) {
+                        if self.failed.values().any(|failed| failed.retry_at <= now)
+                            || self.linger_end().is_some_and(|end| end <= now)
+                        {
                             // Also re-plans the meters.
                             self.reconcile();
                             self.shared.notify();
@@ -1867,7 +1879,7 @@ impl Controller {
     }
 
     /// Writes every tap's gain at the ramp's factor now; once the ramp has ended, stops the
-    /// steps, and back at 1 the taps that only lowered an app go.
+    /// steps, and back at 1 the taps that only lowered an app go (or linger, see `linger`).
     fn step_duck(&mut self) {
         // Read before the writes, so an ended ramp's last write is at its end value.
         let now = Instant::now();
@@ -1887,8 +1899,9 @@ impl Controller {
                 let before = self.taps.len();
                 self.reconcile();
                 log::debug!(
-                    "duck: {} taps removed",
-                    before.saturating_sub(self.taps.len())
+                    "duck: {} taps removed, {} linger",
+                    before.saturating_sub(self.taps.len()),
+                    self.lingering.len()
                 );
             }
             self.shared.notify();
@@ -1902,7 +1915,14 @@ impl Controller {
             .filter_map(|row| Some((row.key()?, row.pids.clone())))
             .collect();
         let settings = self.shared.effective_settings();
-        let duck = self.shared.duck_at(Instant::now());
+        let now = Instant::now();
+        let duck = self.shared.duck_at(now);
+        let playing: BTreeSet<String> = lock(&self.shared.rows)
+            .iter()
+            .filter(|row| row.playing)
+            .filter_map(AppRow::key)
+            .collect();
+        track_quiet(&mut self.quiet_since, &apps, &playing, now);
         let current = self.current_taps();
         let routes = self.routes();
         // Apps that keep or get a volume tap lose their meter before it starts, so no app has
@@ -1930,7 +1950,7 @@ impl Controller {
         // the others until their retry time.
         let mut blocked = waiting_targets(&self.failed, Instant::now());
         blocked.extend(self.refused.clone());
-        for action in plan(
+        let mut actions = plan(
             &apps,
             &settings,
             &routes,
@@ -1938,13 +1958,25 @@ impl Controller {
             &blocked,
             self.output.as_deref(),
             &duck,
-        ) {
+        );
+        if self.source.tap_handover_gap() {
+            let output = self.output.as_deref();
+            actions = linger(actions, &apps, &current, output, &self.quiet_since, now);
+        }
+        self.lingering.clear();
+        for action in actions {
             match action {
                 // The planned gain comes from a settings copy that a caller may have changed
                 // since; the current setting is applied instead.
                 Action::Gain { app, .. } => {
                     let settings = lock(&self.shared.settings);
                     self.shared.sync_gain(&settings, &app);
+                }
+                Action::Linger { app } => {
+                    let settings = lock(&self.shared.settings);
+                    self.shared.sync_gain(&settings, &app);
+                    drop(settings);
+                    self.lingering.insert(app);
                 }
                 Action::Destroy { app } => {
                     self.taps.remove(&app);
@@ -1996,6 +2028,14 @@ impl Controller {
         let volume_apps: BTreeSet<String> = self.taps.keys().cloned().collect();
         self.reconcile_meters(&volume_apps);
         self.reconcile_levels();
+    }
+
+    /// When the first lingering tap is due to go (see `linger_end`).
+    fn linger_end(&self) -> Option<Instant> {
+        self.lingering
+            .iter()
+            .filter_map(|app| linger_end(self.quiet_since.get(app).copied()))
+            .min()
     }
 
     /// The target of each volume tap now.

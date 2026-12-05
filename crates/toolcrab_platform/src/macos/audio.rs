@@ -55,6 +55,12 @@ impl AudioSource for MacAudioSource {
         super::tap::start(pids, 1.0, super::tap::Kind::Meter, None)
     }
 
+    /// A "muted when tapped" process tap cuts the app's direct sound at once, and its copy
+    /// comes back only after the aggregate's latency.
+    fn tap_handover_gap(&self) -> bool {
+        true
+    }
+
     fn set_default_output(&self, uid: &str) -> Result<()> {
         super::devices::set_default_output(uid)
     }

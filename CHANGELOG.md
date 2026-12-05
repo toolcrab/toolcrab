@@ -30,6 +30,10 @@ pre-release.
 
 ### Fixed
 
+- Per-app audio (macOS): an app whose volume goes back to 100 %, or that a dictation stops
+  lowering, no longer drops out for a moment with a slight crackle while it plays; Toolcrab
+  lets go of it once it has been paused for a second. The short dip when control starts is
+  shorter.
 - Island: the volume notice no longer shows when nothing was pressed because the output
   device's mute could not be read for a moment, as seen with AirPods while a film plays.
 - Dictation: a dictation now also stops when the speech model writes the stop phrase with

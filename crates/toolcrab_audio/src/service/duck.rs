@@ -14,10 +14,6 @@ pub const FALL: Duration = Duration::from_millis(500);
 /// How long a full rise from 0 to 1 takes; a shorter one takes its share.
 pub const RISE: Duration = Duration::from_millis(800);
 
-/// Back at 1, how long the gains stay there before the taps that only lowered apps go, so the
-/// last gain has reached the sound.
-pub const BACK_HOLD: Duration = Duration::from_millis(100);
-
 /// The factor apps' volumes are multiplied with over time: from `from` at `start` to `to`
 /// after `length`, eased at both ends (`ease`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,19 +82,13 @@ impl Ramp {
     }
 
     /// True once the ramp and the fades of the taps that joined at `joined` (`factor_joined`)
-    /// are over, and after a rise back to 1 also `BACK_HOLD` after that: no gain changes any
-    /// more.
+    /// are over: no gain changes any more.
     pub fn quiet(&self, now: Instant, joined: impl IntoIterator<Item = Instant>) -> bool {
         let end = joined
             .into_iter()
             .map(|at| at + self.fall)
             .fold(self.end(), Instant::max);
-        let hold = if self.to == 1.0 && !self.length.is_zero() {
-            BACK_HOLD
-        } else {
-            Duration::ZERO
-        };
-        self.settled(now) && now >= end + hold
+        self.settled(now) && now >= end
     }
 
     /// Starts a waiting ramp at `now`.
@@ -430,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn quiet_once_the_ramp_and_late_fades_are_over_and_held_back_at_1() {
+    fn quiet_once_the_ramp_and_late_fades_are_over() {
         let t0 = Instant::now();
         let mut ramp = Ramp::idle(t0);
         assert!(ramp.quiet(t0, []), "idle");
@@ -444,14 +434,13 @@ mod tests {
         assert!(ramp.quiet(joined + FALL, [t0, joined]));
         ramp.toward(1.0, end);
         let back = ramp.end();
-        assert!(!ramp.quiet(back, []), "held at 1 a moment");
-        assert!(!ramp.quiet(back + BACK_HOLD - MS, []));
-        assert!(ramp.quiet(back + BACK_HOLD, []));
-        ramp.waiting = true;
+        assert!(!ramp.quiet(back - MS, []));
         assert!(
-            !ramp.quiet(back + BACK_HOLD * 9, []),
-            "waiting is not quiet"
+            ramp.quiet(back, []),
+            "back at 1: no hold, the taps linger or go"
         );
+        ramp.waiting = true;
+        assert!(!ramp.quiet(back + FALL, []), "waiting is not quiet");
     }
 
     #[test]

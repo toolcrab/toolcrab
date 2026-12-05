@@ -1,7 +1,8 @@
 //! Volume settings, which apps may be controlled, and the plan of which taps to create,
 //! rebuild or remove. Pure logic, no Core Audio.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use toolcrab_platform::{AppId, AppIdKind, Capabilities, Capability, Pid, TapError};
 
@@ -539,6 +540,10 @@ pub enum Action {
         app: String,
         gain: f32,
     },
+    /// The tap is no longer needed but stays at the app's default setting (see `linger`).
+    Linger {
+        app: String,
+    },
 }
 
 /// The tap an app should have now.
@@ -596,6 +601,62 @@ pub fn plan(
         }
     }
     actions
+}
+
+/// How long a tap no longer needed stays once its app stopped playing (see `linger`).
+pub const LINGER_HOLD: Duration = Duration::from_secs(1);
+
+/// When each app was first seen not playing since it last played, at `now`; apps not in the
+/// map play now. Only apps in `apps` are kept.
+pub fn track_quiet(
+    quiet_since: &mut BTreeMap<String, Instant>,
+    apps: &BTreeMap<String, Vec<Pid>>,
+    playing: &BTreeSet<String>,
+    now: Instant,
+) {
+    quiet_since.retain(|app, _| apps.contains_key(app) && !playing.contains(app));
+    for app in apps.keys().filter(|app| !playing.contains(*app)) {
+        quiet_since.entry(app.clone()).or_insert(now);
+    }
+}
+
+/// True while a tap no longer needed stays: its app plays (`quiet` is `None`) or stopped
+/// less than `LINGER_HOLD` before `now`.
+pub fn lingers(quiet: Option<Instant>, now: Instant) -> bool {
+    quiet.is_none_or(|since| now < since + LINGER_HOLD)
+}
+
+/// When the tap of an app quiet since `quiet` stops lingering (`None`: it plays).
+pub fn linger_end(quiet: Option<Instant>) -> Option<Instant> {
+    quiet.map(|since| since + LINGER_HOLD)
+}
+
+/// `actions` (from `plan`) where removing a tap while its app plays is heard: a tap no longer
+/// needed stays (`Action::Linger`, at the app's default setting) while `lingers` holds for its
+/// app (`quiet_since`, see `track_quiet`), unless it would need rebuilding to stay (the app's
+/// processes changed, it went, or the tap plays elsewhere than to the default `output`).
+pub fn linger(
+    actions: Vec<Action>,
+    apps: &BTreeMap<String, Vec<Pid>>,
+    taps: &BTreeMap<String, TapTarget>,
+    output: Option<&str>,
+    quiet_since: &BTreeMap<String, Instant>,
+    now: Instant,
+) -> Vec<Action> {
+    let stays = |app: &str| {
+        taps.get(app).is_some_and(|current| {
+            !current.routed
+                && Some(current.output.as_str()) == output
+                && apps.get(app) == Some(&current.pids)
+        }) && lingers(quiet_since.get(app).copied(), now)
+    };
+    actions
+        .into_iter()
+        .map(|action| match action {
+            Action::Destroy { app } if stays(&app) => Action::Linger { app },
+            action => action,
+        })
+        .collect()
 }
 
 /// The tap each app should have now: apps with a volume other than the default and routed
@@ -2265,6 +2326,253 @@ mod tests {
                 },
             ],
             "a duck tap goes once the duck is over"
+        );
+    }
+
+    const HOLD_MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn a_tap_lingers_while_its_app_plays_and_less_than_the_hold_after() {
+        let t0 = Instant::now();
+        assert!(lingers(None, t0), "playing");
+        assert!(lingers(None, t0 + LINGER_HOLD * 100), "playing for long");
+        assert!(lingers(Some(t0), t0), "just stopped");
+        assert!(lingers(Some(t0), t0 + LINGER_HOLD - HOLD_MS), "just under");
+        assert!(!lingers(Some(t0), t0 + LINGER_HOLD), "at the hold");
+        assert!(!lingers(Some(t0), t0 + LINGER_HOLD + HOLD_MS), "over");
+        assert_eq!(linger_end(None), None);
+        assert_eq!(linger_end(Some(t0)), Some(t0 + LINGER_HOLD));
+    }
+
+    #[test]
+    fn quiet_is_counted_from_the_first_snapshot_without_playing() {
+        let t0 = Instant::now();
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
+        let playing = |names: &[&str]| -> BTreeSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        let mut quiet = BTreeMap::new();
+        track_quiet(&mut quiet, &apps, &playing(&["a"]), t0);
+        assert_eq!(quiet, map(&[("b", t0)]), "a plays");
+        let t1 = t0 + Duration::from_millis(300);
+        track_quiet(&mut quiet, &apps, &playing(&[]), t1);
+        assert_eq!(
+            quiet,
+            map(&[("a", t1), ("b", t0)]),
+            "b keeps its first quiet"
+        );
+        let t2 = t1 + Duration::from_millis(300);
+        track_quiet(&mut quiet, &apps, &playing(&["a"]), t2);
+        assert_eq!(quiet, map(&[("b", t0)]), "a plays again: its quiet is over");
+        track_quiet(&mut quiet, &map(&[("a", pids_of(&[1]))]), &playing(&[]), t2);
+        assert_eq!(quiet, map(&[("a", t2)]), "b went");
+    }
+
+    /// `plan` then `linger` with the app "a" (pid 1) on "out", tapped on `tap`.
+    fn lingered(
+        settings: &BTreeMap<String, Setting>,
+        tap: TapTarget,
+        output: Option<&str>,
+        quiet: Option<Instant>,
+        now: Instant,
+    ) -> Vec<Action> {
+        let apps = map(&[("a", pids_of(&[1]))]);
+        let taps = map(&[("a", tap)]);
+        let quiet_since: BTreeMap<String, Instant> =
+            quiet.map(|at| ("a".into(), at)).into_iter().collect();
+        let actions = plan(
+            &apps,
+            settings,
+            &BTreeMap::new(),
+            &taps,
+            &BTreeMap::new(),
+            output,
+            &Duck::NONE,
+        );
+        linger(actions, &apps, &taps, output, &quiet_since, now)
+    }
+
+    #[test]
+    fn a_tap_no_longer_needed_lingers_until_its_app_was_quiet_for_the_hold() {
+        let t0 = Instant::now();
+        let reset = map(&[("a", Setting::default())]);
+        let tap = || target(&[1], "out");
+        let stays = [Action::Linger { app: "a".into() }];
+        let goes = [Action::Destroy { app: "a".into() }];
+        assert_eq!(
+            lingered(&reset, tap(), Some("out"), None, t0),
+            stays,
+            "back to default while playing"
+        );
+        assert_eq!(
+            lingered(&BTreeMap::new(), tap(), Some("out"), None, t0),
+            stays,
+            "setting removed"
+        );
+        let quiet = Some(t0);
+        let at = |after: Duration| lingered(&reset, tap(), Some("out"), quiet, t0 + after);
+        assert_eq!(
+            at(LINGER_HOLD - HOLD_MS),
+            stays,
+            "quiet just under the hold"
+        );
+        assert_eq!(at(LINGER_HOLD), goes, "quiet for the hold");
+        assert_eq!(at(LINGER_HOLD * 5), goes, "quiet for longer");
+        assert_eq!(
+            lingered(&reset, tap(), Some("out"), None, t0 + LINGER_HOLD * 5),
+            stays,
+            "playing again inside the hold counts from the next quiet"
+        );
+    }
+
+    #[test]
+    fn a_lingering_tap_needed_again_is_reused() {
+        let t0 = Instant::now();
+        let lowered = map(&[("a", Setting::new(40, false))]);
+        assert_eq!(
+            lingered(&lowered, target(&[1], "out"), Some("out"), None, t0),
+            [Action::Gain {
+                app: "a".into(),
+                gain: Setting::new(40, false).gain()
+            }],
+            "moved off 100 %: no new tap"
+        );
+        let apps = map(&[("a", pids_of(&[1]))]);
+        let taps = map(&[("a", target(&[1], "out"))]);
+        assert_eq!(
+            duck_plan(
+                &apps,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &taps,
+                &ducking(0.5, &[])
+            ),
+            [Action::Gain {
+                app: "a".into(),
+                gain: ducked_gain(&Setting::default(), 0.5)
+            }],
+            "the next duck takes it over, even before the app shows as playing"
+        );
+    }
+
+    #[test]
+    fn a_tap_that_would_need_rebuilding_to_linger_goes() {
+        let t0 = Instant::now();
+        let reset = BTreeMap::new();
+        let goes = [Action::Destroy { app: "a".into() }];
+        assert_eq!(
+            lingered(&reset, target(&[1], "out"), Some("headphones"), None, t0),
+            goes,
+            "the default output moved"
+        );
+        assert_eq!(
+            lingered(&reset, target(&[1], "out"), None, None, t0),
+            goes,
+            "no output"
+        );
+        assert_eq!(
+            lingered(&reset, target(&[1, 2], "out"), Some("out"), None, t0),
+            goes,
+            "a helper went"
+        );
+        assert_eq!(
+            lingered(&reset, routed(&[1], "out"), Some("out"), None, t0),
+            goes,
+            "a route that ended"
+        );
+        let taps = map(&[("a", target(&[1], "out"))]);
+        let quit = plan(
+            &BTreeMap::new(),
+            &reset,
+            &BTreeMap::new(),
+            &taps,
+            &BTreeMap::new(),
+            Some("out"),
+            &Duck::NONE,
+        );
+        assert_eq!(
+            linger(
+                quit,
+                &BTreeMap::new(),
+                &taps,
+                Some("out"),
+                &BTreeMap::new(),
+                t0
+            ),
+            goes,
+            "the app quit"
+        );
+    }
+
+    #[test]
+    fn a_duck_tap_lingers_after_the_duck_while_its_app_plays_then_goes() {
+        let t0 = Instant::now();
+        let apps = map(&[(SPOTIFY, pids_of(&[1])), (SAFARI, pids_of(&[2]))]);
+        let taps = map(&[
+            (SPOTIFY, target(&[1], "out")),
+            (SAFARI, target(&[2], "out")),
+        ]);
+        let over = duck_plan(
+            &apps,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &taps,
+            &Duck::NONE,
+        );
+        let quiet = map(&[(SAFARI, t0)]);
+        assert_eq!(
+            linger(over.clone(), &apps, &taps, Some("out"), &quiet, t0),
+            [
+                Action::Linger { app: SAFARI.into() },
+                Action::Linger {
+                    app: SPOTIFY.into()
+                },
+            ],
+            "the duck is over: both stay"
+        );
+        let paused = map(&[(SAFARI, t0), (SPOTIFY, t0 + Duration::from_millis(500))]);
+        let later = t0 + LINGER_HOLD;
+        assert_eq!(
+            linger(over, &apps, &taps, Some("out"), &paused, later),
+            [
+                Action::Destroy { app: SAFARI.into() },
+                Action::Linger {
+                    app: SPOTIFY.into()
+                },
+            ],
+            "each goes a hold after its own pause"
+        );
+    }
+
+    #[test]
+    fn needed_taps_are_never_turned_into_lingering_ones() {
+        let t0 = Instant::now();
+        let apps = map(&[("a", pids_of(&[1])), ("b", pids_of(&[2]))]);
+        let taps = map(&[("a", target(&[1], "out"))]);
+        let settings = map(&[
+            ("a", Setting::new(50, false)),
+            ("b", Setting::new(20, false)),
+        ]);
+        let actions = plan(
+            &apps,
+            &settings,
+            &BTreeMap::new(),
+            &taps,
+            &BTreeMap::new(),
+            Some("headphones"),
+            &Duck::NONE,
+        );
+        assert_eq!(
+            linger(
+                actions.clone(),
+                &apps,
+                &taps,
+                Some("headphones"),
+                &BTreeMap::new(),
+                t0
+            ),
+            actions,
+            "rebuilds and creates stay"
         );
     }
 }
