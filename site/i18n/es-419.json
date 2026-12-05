@@ -5,7 +5,7 @@
   "lang.hint_close": "Cerrar",
 
   "meta.title": "Toolcrab: dictado local y herramientas de escritorio que también usan tus agentes de IA",
-  "meta.description": "Una utilidad gratuita y de código abierto para macOS, Windows y Linux: dictado que funciona en tu computadora, historial del portapapeles, volumen por app y más; y cada acción es una herramienta para agentes de IA a través de MCP.",
+  "meta.description": "Una utilidad gratuita y de código abierto para macOS, Windows y Linux: dictado que funciona en tu computadora, historial del portapapeles, volumen por app y más; y la mayoría de las acciones también son comandos; los agentes de IA reciben por MCP los que tú permitas.",
 
   "skip": "Ir al contenido",
   "nav.label": "Sitio",
@@ -17,7 +17,7 @@
 
   "hero.title": "Dictado que se queda en tu computadora.",
   "hero.title2": "Y herramientas que también pueden usar tus agentes de IA.",
-  "hero.lede": "Habla y Toolcrab convierte tus palabras en texto en tu propia computadora, con comandos de voz y una limpieza local. También incluye un historial del portapapeles, el volumen de cada app y algunas herramientas más para el día a día; cada acción también es un comando para la terminal y una herramienta para agentes de IA.",
+  "hero.lede": "Habla y Toolcrab convierte tus palabras en texto en tu propia computadora, con comandos de voz y una limpieza local. También incluye un historial del portapapeles, el volumen de cada app y algunas herramientas más para el día a día; la mayoría de las acciones también son comandos para la terminal, y los agentes de IA reciben los que tú permitas.",
   "hero.cta": "Descargar",
   "hero.cta_note": "Versión {version}",
   "hero.other": "Todos los sistemas y archivos",
@@ -30,8 +30,8 @@
   "dl.appimage": "Descargar AppImage",
 
   "mcp.kicker": "Integración con IA mediante MCP",
-  "mcp.title": "Cada acción es una herramienta para tu agente de IA.",
-  "mcp.lede_html": "Toolcrab incluye un servidor MCP: <code>toolcrab mcp</code>. Lo que haces con un clic en la app también es un comando en la terminal (<code>toolcrab …</code>) y una herramienta para tu agente de IA. En la pestaña Agentes, un botón conecta Claude Code, Claude Desktop, Codex, OpenCode o Hermes Agent, y la tarjeta del agente muestra lo que hizo. La de Claude Code también puede mostrar cuánto llevas usado de los límites de 5 horas y semanal.",
+  "mcp.title": "La mayoría de las acciones son comandos; tu agente de IA recibe los que tú permitas.",
+  "mcp.lede_html": "Toolcrab incluye un servidor MCP: <code>toolcrab mcp</code>. Casi todo lo que haces con un clic en la app también es un comando en la terminal (<code>toolcrab …</code>), y tu agente de IA recibe los que tú permitas. En la pestaña Agentes, un botón conecta Claude Code, Claude Desktop, Codex, OpenCode o Hermes Agent, y la tarjeta del agente muestra lo que hizo. La de Claude Code también puede mostrar cuánto llevas usado de los límites de 5 horas y semanal.",
   "mcp.can_title": "Pídele a tu agente que",
   "mcp.ex1": "muestre las cinco entradas más recientes del portapapeles, si lo permites",
   "mcp.ex2": "ponga Music a la mitad del volumen",

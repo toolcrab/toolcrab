@@ -5,7 +5,7 @@
   "lang.hint_close": "Schließen",
 
   "meta.title": "Toolcrab – lokales Diktieren und Desktop-Werkzeuge, die auch deine KI-Agenten nutzen",
-  "meta.description": "Ein kostenloses Open-Source-Werkzeug für macOS, Windows und Linux: Diktieren direkt auf deinem Computer, Zwischenablage-Verlauf, Lautstärke pro App und mehr – und jede Aktion ist ein Werkzeug für KI-Agenten über MCP.",
+  "meta.description": "Ein kostenloses Open-Source-Werkzeug für macOS, Windows und Linux: Diktieren direkt auf deinem Computer, Zwischenablage-Verlauf, Lautstärke pro App und mehr – und die meisten Aktionen sind auch Befehle; KI-Agenten bekommen über MCP die, die du erlaubst.",
 
   "skip": "Zum Inhalt springen",
   "nav.label": "Website",
@@ -17,7 +17,7 @@
 
   "hero.title": "Diktieren, das auf deinem Computer bleibt.",
   "hero.title2": "Dazu Werkzeuge, die auch deine KI-Agenten nutzen können.",
-  "hero.lede": "Sprich, und Toolcrab macht direkt auf deinem Computer Text daraus – mit Sprachbefehlen und lokalem Aufräumen. Dazu kommen ein Zwischenablage-Verlauf, die Lautstärke jeder App und ein paar weitere Alltagshelfer; jede Aktion ist zugleich ein Befehl fürs Terminal und ein Werkzeug für KI-Agenten.",
+  "hero.lede": "Sprich, und Toolcrab macht direkt auf deinem Computer Text daraus – mit Sprachbefehlen und lokalem Aufräumen. Dazu kommen ein Zwischenablage-Verlauf, die Lautstärke jeder App und ein paar weitere Alltagshelfer; die meisten Aktionen sind zugleich Befehle fürs Terminal, und KI-Agenten bekommen die, die du erlaubst.",
   "hero.cta": "Herunterladen",
   "hero.cta_note": "Version {version}",
   "hero.other": "Alle Systeme und Dateien",
@@ -30,8 +30,8 @@
   "dl.appimage": "AppImage herunterladen",
 
   "mcp.kicker": "KI-Integration über MCP",
-  "mcp.title": "Jede Aktion ist ein Werkzeug für deinen KI-Agenten.",
-  "mcp.lede_html": "Toolcrab bringt einen MCP-Server mit: <code>toolcrab mcp</code>. Was du in der App anklickst, ist auch ein Befehl im Terminal (<code>toolcrab …</code>) und ein Werkzeug für deinen KI-Agenten. Im Tab Agenten verbindest du Claude Code, Claude Desktop, Codex, OpenCode oder Hermes Agent mit einem Klick, und die Karte des Agenten zeigt, was er getan hat. Bei Claude Code zeigt sie auf Wunsch auch, wie viel deiner 5-Stunden- und Wochenlimits verbraucht ist.",
+  "mcp.title": "Die meisten Aktionen sind Befehle; dein KI-Agent bekommt die, die du erlaubst.",
+  "mcp.lede_html": "Toolcrab bringt einen MCP-Server mit: <code>toolcrab mcp</code>. Das meiste, was du in der App anklickst, ist auch ein Befehl im Terminal (<code>toolcrab …</code>), und dein KI-Agent bekommt die Befehle, die du erlaubst. Im Tab Agenten verbindest du Claude Code, Claude Desktop, Codex, OpenCode oder Hermes Agent mit einem Klick, und die Karte des Agenten zeigt, was er getan hat. Bei Claude Code zeigt sie auf Wunsch auch, wie viel deiner 5-Stunden- und Wochenlimits verbraucht ist.",
   "mcp.can_title": "Bitte deinen Agenten,",
   "mcp.ex1": "die fünf neuesten Einträge der Zwischenablage aufzulisten, wenn du es erlaubst",
   "mcp.ex2": "Music auf halbe Lautstärke zu stellen",

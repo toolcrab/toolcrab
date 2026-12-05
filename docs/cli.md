@@ -1,6 +1,6 @@
 # CLI and MCP
 
-Every action of the app is a command. The CLI (`toolcrab <feature> <command> …`) and the MCP
+Most actions of the app are commands; agents get the ones you allow. The CLI (`toolcrab <feature> <command> …`) and the MCP
 server (`toolcrab mcp`) send the same requests to the running app over its socket (a named
 pipe on Windows).
 

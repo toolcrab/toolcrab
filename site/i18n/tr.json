@@ -5,7 +5,7 @@
   "lang.hint_close": "Kapat",
 
   "meta.title": "Toolcrab — yerel dikte ve yapay zekâ ajanlarınızın da kullandığı masaüstü araçları",
-  "meta.description": "macOS, Windows ve Linux için ücretsiz, açık kaynaklı bir masaüstü aracı: bilgisayarınızda çalışan dikte, pano geçmişi, uygulama başına ses ve daha fazlası — ve her işlem MCP üzerinden yapay zekâ ajanları için bir araçtır.",
+  "meta.description": "macOS, Windows ve Linux için ücretsiz, açık kaynaklı bir masaüstü aracı: bilgisayarınızda çalışan dikte, pano geçmişi, uygulama başına ses ve daha fazlası — ve çoğu işlem aynı zamanda bir komuttur; yapay zekâ ajanları MCP üzerinden yalnızca izin verdiklerinizi alır.",
 
   "skip": "İçeriğe geç",
   "nav.label": "Site",
@@ -17,7 +17,7 @@
 
   "hero.title": "Bilgisayarınızdan çıkmayan dikte.",
   "hero.title2": "Ve yapay zekâ ajanlarınızın da kullanabildiği araçlar.",
-  "hero.lede": "Konuşun, Toolcrab sözlerinizi doğrudan bilgisayarınızda metne çevirsin; sesli komutlar ve yerel temizleme de dahil. Yanında pano geçmişi, her uygulamanın ses ayarı ve birkaç gündelik araç daha gelir; her işlem aynı zamanda terminal için bir komut ve yapay zekâ ajanları için bir araçtır.",
+  "hero.lede": "Konuşun, Toolcrab sözlerinizi doğrudan bilgisayarınızda metne çevirsin; sesli komutlar ve yerel temizleme de dahil. Yanında pano geçmişi, her uygulamanın ses ayarı ve birkaç gündelik araç daha gelir; çoğu işlem aynı zamanda terminal için bir komuttur ve yapay zekâ ajanları yalnızca izin verdiklerinizi alır.",
   "hero.cta": "İndir",
   "hero.cta_note": "Sürüm {version}",
   "hero.other": "Tüm sistemler ve dosyalar",
@@ -30,8 +30,8 @@
   "dl.appimage": "AppImage indir",
 
   "mcp.kicker": "MCP ile yapay zekâ entegrasyonu",
-  "mcp.title": "Her işlem, yapay zekâ ajanınız için bir araç.",
-  "mcp.lede_html": "Toolcrab bir MCP sunucusuyla gelir: <code>toolcrab mcp</code>. Uygulamada tıkladığınız her şey terminalde bir komut (<code>toolcrab …</code>) ve yapay zekâ ajanınız için bir araçtır. Ajanlar sekmesinde tek bir düğme Claude Code, Claude Desktop, Codex, OpenCode veya Hermes Agent’ı bağlar; ajanın kartı da ne yaptığını gösterir. Claude Code’un kartı ayrıca 5 saatlik ve haftalık sınırların ne kadarının kullanıldığını gösterebilir.",
+  "mcp.title": "Çoğu işlem bir komut; yapay zekâ ajanınız yalnızca izin verdiklerinizi alır.",
+  "mcp.lede_html": "Toolcrab bir MCP sunucusuyla gelir: <code>toolcrab mcp</code>. Uygulamada tıkladığınız şeylerin çoğu terminalde de bir komuttur (<code>toolcrab …</code>) ve yapay zekâ ajanınız yalnızca izin verdiklerinizi alır. Ajanlar sekmesinde tek bir düğme Claude Code, Claude Desktop, Codex, OpenCode veya Hermes Agent’ı bağlar; ajanın kartı da ne yaptığını gösterir. Claude Code’un kartı ayrıca 5 saatlik ve haftalık sınırların ne kadarının kullanıldığını gösterebilir.",
   "mcp.can_title": "Ajanınızdan isteyin",
   "mcp.ex1": "izin verirseniz panodaki en yeni beş kaydı listelesin",
   "mcp.ex2": "Music’in sesini yarıya indirsin",
