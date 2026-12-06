@@ -2501,6 +2501,8 @@ pub(crate) mod tests {
         // Applied but not saved: the route works, as before, and the error is logged.
         assert!(route(&mut setup, "desk").is_ok());
         assert!(route(&mut setup, "default").is_ok());
+        // A route back to the default does not wait; a desk tap still there would serve the next.
+        wait_until("the desk tap gone", || setup.source.taps().is_empty());
         setup.source.0.lock().unwrap().fail_on = Some("desk".into());
         let why = TapError::NoOutputDevice;
         assert_eq!(
