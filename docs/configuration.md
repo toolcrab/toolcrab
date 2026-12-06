@@ -142,7 +142,8 @@ wide = ["gpu"]
 
 [audio]
 listen_mic = false             # the sound panel shows the microphone level (it records while
-                               # the panel shows); off: the microphone is never recorded
+                               # the panel shows); off: the panel does not listen to the
+                               # microphone (a dictation still records when you start it)
 allow_call_apps = false        # Zoom, Teams, FaceTime and other call apps can be controlled
                                # like any app and are lowered while a dictation records (may
                                # break echo cancellation); off: never touched

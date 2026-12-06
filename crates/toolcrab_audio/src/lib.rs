@@ -102,7 +102,7 @@ pub fn settings() -> Vec<SettingSpec> {
             "Show the microphone level",
             Kind::Bool,
             json!(false),
-            "The sound panel measures the microphone while it is on screen; off: it is never recorded.",
+            "The sound panel measures the microphone while it is on screen; off: the panel does not listen to it (a dictation still records when you start it).",
         )
         .page("Audio"),
         SettingSpec::new(

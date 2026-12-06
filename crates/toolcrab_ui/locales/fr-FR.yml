@@ -440,7 +440,7 @@ settings:
     sort_description: "Désactivé : le mélangeur garde son ordre tant qu’il est ouvert. Activé : les apps en lecture passent en haut, puis les apps dont le volume a été modifié."
     order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre ; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
     reset_order: "Rétablir l’ordre automatique"
-    listen_mic_description: "Le panneau du son mesure le micro tant qu'il est à l'écran. Désactivé : le micro n'est jamais enregistré."
+    listen_mic_description: "Le panneau du son mesure le micro tant qu'il est à l'écran. Désactivé : le panneau n'écoute pas le micro ; une dictée que vous lancez enregistre quand même."
     allow_call_apps_description: "Zoom, Teams, FaceTime et les autres apps d’appels se règlent comme n’importe quelle app et baissent pendant que vous dictez. Cela peut perturber l’annulation d’écho pendant les appels. Désactivé : elles ne sont jamais modifiées."
     boost_above_100_description: "Une app peut devenir jusqu’à deux fois plus forte. Son son arrive alors avec environ 20 à 40 ms de retard : dans les vidéos, l’image et le son se décalent, et on le sent dans les jeux et les appels. Tant qu’elle dépasse 100 %, le mélangeur de volume de Windows l’affiche à presque 0 %, et si Toolcrab s’arrête de façon inattendue, l’app reste presque inaudible jusqu’au prochain démarrage de Toolcrab. Les apps à 100 % ou moins ne sont pas touchées. Désactivé : 100 % au maximum."
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app."
