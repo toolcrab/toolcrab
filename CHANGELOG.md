@@ -15,6 +15,8 @@ pre-release.
 - Clipboard: Clear all now also deletes the entries kept aside because they could not be read
   (`history.json.unread`), and their notice goes away; pinned entries stay as before. An agent's
   clear still leaves them, and a whole history moved aside is never deleted.
+- macOS: a rare crash when Toolcrab stopped watching the audio devices (for example when per-app
+  audio was turned off) is gone.
 
 ## [0.2.1] - 2026-12-05
 
