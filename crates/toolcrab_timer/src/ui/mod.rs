@@ -18,6 +18,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
@@ -458,7 +459,7 @@ impl TimerSection {
         // Beside the close button in every state, as the clipboard's pin.
         buttons.insert(buttons.len() - 1, pin.into_any_element());
         let done = timer.is_done();
-        let subtitle = done_subtitle(timer, now).unwrap_or_else(|| {
+        let subtitle = done_ago(timer, now).unwrap_or_else(|| {
             if matches!(timer.state, State::Paused { .. }) {
                 t!("timer.row.paused")
             } else {
@@ -466,6 +467,8 @@ impl TimerSection {
             }
         });
         let fill = progress(timer, now);
+        let label = title(timer);
+        let full_label = label.clone();
         v_flex()
             .h(px(ROW_HEIGHT))
             .flex_none()
@@ -484,9 +487,14 @@ impl TimerSection {
                             .min_w_0()
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("timer-label-{id}")))
                                     .text_size(px(tokens::TEXT_SMALL))
                                     .truncate()
-                                    .child(title(timer)),
+                                    .child(label)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(toolcrab_ui::tooltip::text(&full_label))
+                                            .build(window, cx)
+                                    }),
                             )
                             .child(
                                 div()
@@ -501,7 +509,7 @@ impl TimerSection {
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(18.0))
                             .when(done, |this| this.text_color(theme.warning))
-                            .child(remaining_label(timer, now)),
+                            .child(row_time(timer, now)),
                     )
                     .children(buttons),
             )

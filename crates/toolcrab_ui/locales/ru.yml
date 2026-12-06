@@ -1838,7 +1838,6 @@ timer:
     done: "Готово"
     paused: "Приостановлен"
     done_ago: "Завершён %{ago}"
-    done_with_duration: "%{duration} · %{done}"
   quick:
     title: "Таймер"
     start: "Запустить таймер на %{duration}"

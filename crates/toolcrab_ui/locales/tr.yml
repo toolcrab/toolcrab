@@ -1748,7 +1748,6 @@ timer:
     done: "Bitti"
     paused: "Duraklatıldı"
     done_ago: "%{ago} bitti"
-    done_with_duration: "%{duration} · %{done}"
   quick:
     title: "Zamanlayıcı"
     start: "Zamanlayıcı başlat: %{duration}"
