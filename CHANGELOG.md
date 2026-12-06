@@ -45,9 +45,10 @@ pre-release.
   now follows that app's rule (a Never save app's copy is not saved) instead of being kept as
   Toolcrab's own.
 - Processes: `processes.stop` takes the `started_us` that `processes.list` and
-  `processes.ports` give, and then refuses when the pid now names another process, so an agent
-  that asked you first never stops a new process that got the same pid meanwhile. Without it,
-  `toolcrab processes stop <pid>` works as before.
+  `processes.ports` give, and then refuses when the pid now names another process. An agent
+  that passes the `started_us` it read from the list never stops a new process that got the
+  same pid meanwhile; a stop by pid without it works as before, `toolcrab processes stop <pid>`
+  too.
 - Updates: the new version now starts only after the old one has stopped its modules (for
   example after it put back what a dictation's paste replaced on the clipboard), so the two
   never run them side by side.
