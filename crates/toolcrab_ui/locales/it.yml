@@ -277,6 +277,8 @@ settings:
         label: "Il pulsante rapido avvia"
       presets:
         label: "Preimpostazioni"
+      keep_done:
+        label: "Conserva i timer finiti"
     processes:
       agent_stop:
         label: "Consenti agli agenti di arrestare processi (MCP)"
@@ -647,6 +649,11 @@ settings:
       others: "Riproduce una volta un breve suono di sistema, al volume di sistema."
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.
     presets_description: Minuti per i pulsanti preimpostati, ad esempio 5, 10, 15, 25, 45 (1–1440, al massimo 8).
+    keep_done_description: "Per quanto un timer finito resta nell’elenco prima di essere rimosso."
+    keep_hour: "1 ora"
+    keep_day: "1 giorno"
+    keep_week: "7 giorni"
+    keep_forever: "Per sempre"
   processes:
     agents: Agenti e processi
     agents_description: Se gli agenti MCP possono arrestare processi si imposta nella pagina Agenti. La CLI può sempre arrestarli.

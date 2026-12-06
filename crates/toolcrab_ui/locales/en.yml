@@ -279,6 +279,8 @@ settings:
         label: "Quick button starts"
       presets:
         label: "Presets"
+      keep_done:
+        label: "Keep finished timers"
     processes:
       agent_stop:
         label: "Let agents stop processes (MCP)"
@@ -649,6 +651,11 @@ settings:
       others: "Plays a short system sound once, at the system volume."
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
     presets_description: Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).
+    keep_done_description: "How long a finished timer stays in the list before it is removed."
+    keep_hour: "1 hour"
+    keep_day: "1 day"
+    keep_week: "7 days"
+    keep_forever: "Forever"
   processes:
     agents: Agents and processes
     agents_description: Whether MCP agents may stop processes is set on the Agents page. The CLI may always stop.

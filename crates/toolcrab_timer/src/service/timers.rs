@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::duration::MIN_DURATION;
+use super::retention::KeepDone;
 
 /// At most this many timers (running, paused and done together).
 pub const MAX_TIMERS: usize = 20;
@@ -71,6 +72,16 @@ impl Timer {
 
     pub fn is_done(&self) -> bool {
         matches!(self.state, State::Done { .. })
+    }
+
+    /// When a done timer is removed under `keep` (unix ms); `None` while it is not done or
+    /// when it is kept for ever.
+    fn expires_at(&self, keep: KeepDone) -> Option<u64> {
+        let State::Done { ended_at } = self.state else {
+            return None;
+        };
+        let keep = keep.duration()?;
+        Some(ended_at.saturating_add(keep.as_millis() as u64))
     }
 }
 
@@ -216,6 +227,30 @@ impl Timers {
         let before = self.timers.len();
         self.timers.retain(|timer| !timer.is_done());
         before - self.timers.len()
+    }
+
+    /// Removes the done timers that ended `keep` or longer before `now`; their ids. An end
+    /// after `now` (the clock went back) is never old.
+    pub fn sweep(&mut self, keep: KeepDone, now: SystemTime) -> Vec<u32> {
+        let now = millis(now);
+        let mut removed = Vec::new();
+        self.timers.retain(|timer| {
+            let old = timer.expires_at(keep).is_some_and(|at| at <= now);
+            if old {
+                removed.push(timer.id);
+            }
+            !old
+        });
+        removed
+    }
+
+    /// When the next done timer is removed under `keep`.
+    pub fn next_expiry(&self, keep: KeepDone) -> Option<SystemTime> {
+        self.timers
+            .iter()
+            .filter_map(|timer| timer.expires_at(keep))
+            .min()
+            .map(|at| UNIX_EPOCH + Duration::from_millis(at))
     }
 
     /// The timers as shown: the newest added first, whatever their state. The list keeps the
@@ -498,6 +533,99 @@ pub(crate) mod tests {
         );
         timers.cancel(running).unwrap();
         assert_eq!(shown(&timers), [newest, paused, done]);
+    }
+
+    /// One timer of 1 s started at 0 s, so it ended at 1 s.
+    fn ended_at_one() -> (Timers, u32) {
+        let mut timers = Timers::default();
+        let id = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        assert_eq!(timers.refresh(at(1)), [id]);
+        (timers, id)
+    }
+
+    #[test]
+    fn a_done_timer_goes_exactly_at_the_end_of_each_period() {
+        for keep in [KeepDone::Hour, KeepDone::Day, KeepDone::Week] {
+            let span = keep.duration().unwrap();
+            let end = at(1);
+            let (mut timers, id) = ended_at_one();
+            assert_eq!(timers.next_expiry(keep), Some(end + span), "{keep:?}");
+            assert!(timers.sweep(keep, end).is_empty(), "{keep:?} just ended");
+            let just_before = end + span - Duration::from_millis(1);
+            assert!(
+                timers.sweep(keep, just_before).is_empty(),
+                "{keep:?} 1 ms before"
+            );
+            assert_eq!(timers.sweep(keep, end + span), [id], "{keep:?} exactly");
+            assert!(timers.timers.is_empty());
+            let (mut timers, id) = ended_at_one();
+            assert_eq!(
+                timers.sweep(keep, end + span * 3),
+                [id],
+                "{keep:?} long after"
+            );
+            assert_eq!(timers.next_expiry(keep), None, "{keep:?} nothing left");
+        }
+    }
+
+    #[test]
+    fn forever_keeps_every_done_timer() {
+        let (mut timers, _) = ended_at_one();
+        let far = UNIX_EPOCH + Duration::from_millis(u64::MAX / 2);
+        assert!(timers.sweep(KeepDone::Forever, far).is_empty());
+        assert_eq!(timers.next_expiry(KeepDone::Forever), None);
+        assert_eq!(timers.timers.len(), 1);
+    }
+
+    #[test]
+    fn running_and_paused_timers_are_never_swept_whatever_their_age() {
+        let mut timers = Timers::default();
+        let running = timers
+            .start(Duration::from_secs(86_400), None, at(0))
+            .unwrap();
+        let paused = timers.start(MIN, None, at(0)).unwrap();
+        timers.pause(paused, at(1)).unwrap();
+        let far = at(365 * 86_400);
+        assert!(timers.sweep(KeepDone::Hour, far).is_empty());
+        assert_eq!(timers.next_expiry(KeepDone::Hour), None, "none is done");
+        assert!(timers.get(running).unwrap().is_running(), "never refreshed");
+        assert!(timers.get(paused).is_some());
+    }
+
+    #[test]
+    fn a_restarted_timer_is_not_swept_and_its_age_starts_again_at_its_next_end() {
+        let (mut timers, id) = ended_at_one();
+        timers.restart(id, at(3000)).unwrap();
+        assert!(timers.sweep(KeepDone::Hour, at(3601)).is_empty(), "running");
+        timers.refresh(at(3001));
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(3001 + 3600)));
+        assert!(timers.sweep(KeepDone::Hour, at(3601)).is_empty());
+        assert_eq!(timers.sweep(KeepDone::Hour, at(3001 + 3600)), [id]);
+    }
+
+    #[test]
+    fn an_end_after_now_is_never_old() {
+        let (mut timers, _) = ended_at_one();
+        for back in [at(0), UNIX_EPOCH] {
+            assert!(timers.sweep(KeepDone::Hour, back).is_empty(), "{back:?}");
+        }
+        assert_eq!(timers.timers.len(), 1);
+    }
+
+    #[test]
+    fn many_timers_that_ended_together_go_together_and_the_newer_stay() {
+        let mut timers = Timers::default();
+        let together: Vec<u32> = (0..MAX_TIMERS - 2)
+            .map(|_| timers.start(MIN, None, at(0)).unwrap())
+            .collect();
+        let later = timers.start(MIN * 2, None, at(0)).unwrap();
+        let running = timers.start(MIN * 600, None, at(0)).unwrap();
+        timers.refresh(at(120));
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(60 + 3600)));
+        assert_eq!(timers.sweep(KeepDone::Hour, at(60 + 3600)), together);
+        assert_eq!(shown(&timers), [running, later]);
+        assert_eq!(timers.sweep(KeepDone::Hour, at(120 + 3600)), [later]);
+        assert_eq!(shown(&timers), [running]);
     }
 
     #[test]

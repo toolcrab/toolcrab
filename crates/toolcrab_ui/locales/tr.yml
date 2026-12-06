@@ -271,6 +271,8 @@ settings:
         label: "Hızlı düğmenin süresi"
       presets:
         label: "Hazır süreler"
+      keep_done:
+        label: "Biten zamanlayıcıları sakla"
     processes:
       agent_stop:
         label: "Ajanlar işlemleri durdurabilir (MCP)"
@@ -640,6 +642,11 @@ settings:
       others: "Kısa bir sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
     presets_description: "Hazır süre düğmeleri için dakikalar; örneğin 5, 10, 15, 25, 45 (1–1440, en çok 8)."
+    keep_done_description: "Biten bir zamanlayıcının listeden kaldırılmadan önce ne kadar kalacağı."
+    keep_hour: "1 saat"
+    keep_day: "1 gün"
+    keep_week: "7 gün"
+    keep_forever: "Süresiz"
   processes:
     agents: "Ajanlar ve işlemler"
     agents_description: "MCP ajanlarının işlemleri durdurup durduramayacağı Ajanlar sayfasında ayarlanır. CLI her zaman durdurabilir."

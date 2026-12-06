@@ -277,6 +277,8 @@ settings:
         label: "Le bouton rapide démarre"
       presets:
         label: "Préréglages"
+      keep_done:
+        label: "Garder les minuteurs terminés"
     processes:
       agent_stop:
         label: "Permettre aux agents d’arrêter des processus (MCP)"
@@ -647,6 +649,11 @@ settings:
       others: "Joue une fois un court son système, au volume du système."
     default_minutes_description: "En minutes ; le bouton de la barre rapide démarre cette durée quand aucun minuteur n’est en cours."
     presets_description: "Minutes des boutons de préréglage, par exemple 5, 10, 15, 25, 45 (1–1440, 8 au plus)."
+    keep_done_description: "Combien de temps un minuteur terminé reste dans la liste avant d’être retiré."
+    keep_hour: "1 heure"
+    keep_day: "1 jour"
+    keep_week: "7 jours"
+    keep_forever: "Toujours"
   processes:
     agents: "Agents et processus"
     agents_description: "La page Agents détermine si les agents MCP peuvent arrêter des processus. La CLI peut toujours arrêter."

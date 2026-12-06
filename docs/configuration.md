@@ -199,6 +199,13 @@ duck_others = true             # other apps play quieter while a dictation recor
                                # apps only with [audio] allow_call_apps)
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
+
+[timer]
+sound = true                   # a system sound when a timer ends
+default_minutes = 25           # 1 to 1440: what the quick-strip button starts
+presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8
+keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or "7d" after
+                               # it ended; "forever" keeps it until you remove it
 ```
 
 ## Hotkeys

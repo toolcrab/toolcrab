@@ -277,6 +277,8 @@ settings:
         label: "O botão rápido inicia"
       presets:
         label: "Predefinições"
+      keep_done:
+        label: "Manter timers concluídos"
     processes:
       agent_stop:
         label: "Permitir que agentes encerrem processos (MCP)"
@@ -647,6 +649,11 @@ settings:
       others: "Toca uma vez um som curto do sistema, no volume do sistema."
     default_minutes_description: "Minutos; o botão da barra rápida inicia este tempo quando nenhum timer está em andamento."
     presets_description: "Minutos dos botões de predefinição, como 5, 10, 15, 25, 45 (1–1440, no máximo 8)."
+    keep_done_description: "Por quanto tempo um timer concluído fica na lista antes de ser removido."
+    keep_hour: "1 hora"
+    keep_day: "1 dia"
+    keep_week: "7 dias"
+    keep_forever: "Para sempre"
   processes:
     agents: "Agentes e processos"
     agents_description: "Se os agentes MCP podem encerrar processos é definido na página Agentes. A CLI sempre pode encerrar."

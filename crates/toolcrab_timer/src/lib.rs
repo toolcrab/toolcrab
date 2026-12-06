@@ -17,6 +17,7 @@ use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 use toolcrab_platform::SystemSounder;
 
 use service::duration::{clean_label, parse_duration};
+use service::retention::KeepDone;
 use service::store::Store;
 use service::{DONE_SOUND, Shared, SystemClock, Waiter};
 
@@ -43,6 +44,8 @@ pub struct TimerSettings {
     pub default_minutes: i64,
     /// The preset buttons, in minutes.
     pub presets: Vec<i64>,
+    /// A `KeepDone` word: how long a finished timer stays in the list.
+    pub keep_done: String,
 }
 
 impl Default for TimerSettings {
@@ -51,6 +54,7 @@ impl Default for TimerSettings {
             sound: true,
             default_minutes: 25,
             presets: DEFAULT_PRESETS.to_vec(),
+            keep_done: KeepDone::default().as_config().into(),
         }
     }
 }
@@ -79,6 +83,11 @@ impl TimerSettings {
     /// The default duration, kept within 1–1440 minutes.
     pub fn default_duration(&self) -> Duration {
         Duration::from_secs(self.default_minutes.clamp(1, 1440) as u64 * 60)
+    }
+
+    /// `keep_done`; the default for an unknown word.
+    pub fn keep_done(&self) -> KeepDone {
+        KeepDone::from_config(&self.keep_done).unwrap_or_default()
     }
 }
 
@@ -113,6 +122,13 @@ pub fn settings() -> Vec<SettingSpec> {
             },
             json!(defaults.presets),
             "Minutes for the preset buttons.",
+        ),
+        spec(
+            "keep_done",
+            "Keep finished timers",
+            Kind::Enum(KeepDone::ALL.map(KeepDone::as_config).to_vec()),
+            json!(defaults.keep_done),
+            "How long a finished timer stays in the list (1h, 1d, 7d or forever).",
         ),
     ]
 }
@@ -164,6 +180,7 @@ impl TimerHandle {
 
     pub fn apply(&self, settings: &TimerSettings) {
         self.shared.set_sound(settings.sound);
+        self.shared.set_keep(settings.keep_done());
     }
 
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
@@ -494,6 +511,25 @@ mod tests {
         assert_eq!(none.presets(), [5, 10, 15, 25, 45]);
         assert_eq!(none.default_duration(), Duration::from_secs(1440 * 60));
         assert_eq!(TimerSettings::default().presets(), [5, 10, 15, 25, 45]);
+    }
+
+    #[test]
+    fn keep_done_reads_each_word_and_falls_back_to_a_day() {
+        for keep in KeepDone::ALL {
+            let settings = TimerSettings {
+                keep_done: keep.as_config().into(),
+                ..TimerSettings::default()
+            };
+            assert_eq!(settings.keep_done(), keep);
+        }
+        for word in ["", "never", "24h", "1"] {
+            let settings = TimerSettings {
+                keep_done: word.into(),
+                ..TimerSettings::default()
+            };
+            assert_eq!(settings.keep_done(), KeepDone::Day, "{word:?}");
+        }
+        assert_eq!(TimerSettings::default().keep_done(), KeepDone::Day);
     }
 
     #[test]

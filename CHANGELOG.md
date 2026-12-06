@@ -7,6 +7,12 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Timer: finished timers now leave the list by themselves a set time after they ended: 1 hour,
+  1 day (the default), 7 days, or never, in Settings → Timer → Keep finished timers. Running and
+  paused timers always stay.
+
 ### Changed
 
 - Linux AppImage: agent tools, the status line and hooks answer faster. Toolcrab no longer

@@ -277,6 +277,8 @@ settings:
         label: "El botón rápido inicia"
       presets:
         label: "Valores predefinidos"
+      keep_done:
+        label: "Conservar temporizadores terminados"
     processes:
       agent_stop:
         label: "Permitir que los agentes detengan procesos (MCP)"
@@ -647,6 +649,11 @@ settings:
       others: "Reproduce una vez un breve sonido del sistema, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
     presets_description: "Minutos de los botones predefinidos, como 5, 10, 15, 25, 45 (1–1440, 8 como máximo)."
+    keep_done_description: "Cuánto tiempo se queda un temporizador terminado en la lista antes de quitarse."
+    keep_hour: "1 hora"
+    keep_day: "1 día"
+    keep_week: "7 días"
+    keep_forever: "Siempre"
   processes:
     agents: "Agentes y procesos"
     agents_description: "Si los agentes MCP pueden detener procesos se define en la página Agentes. La CLI siempre puede detenerlos."

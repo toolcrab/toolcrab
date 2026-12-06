@@ -265,6 +265,8 @@ settings:
         label: "クイックボタンの時間"
       presets:
         label: "プリセット"
+      keep_done:
+        label: "終了したタイマーの保存期間"
     processes:
       agent_stop:
         label: "エージェントにプロセスの停止を許可（MCP）"
@@ -633,6 +635,11 @@ settings:
       others: "短いシステムサウンドを、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
     presets_description: "プリセットボタンの分数です（例：5、10、15、25、45。1〜1440、最大8個）。"
+    keep_done_description: "終了したタイマーが一覧から削除されるまでの期間です。"
+    keep_hour: "1時間"
+    keep_day: "1日"
+    keep_week: "7日"
+    keep_forever: "無期限"
   processes:
     agents: "エージェントとプロセス"
     agents_description: "MCPエージェントがプロセスを停止できるかどうかは、「エージェント」ページで設定します。CLIは常に停止できます。"
