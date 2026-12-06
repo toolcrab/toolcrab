@@ -635,7 +635,7 @@ settings:
       others: "短いシステムサウンドを、システムの音量で1回再生します。"
     default_minutes_description: "分単位です。タイマーが動いていないとき、クイックバーのボタンでこの時間のタイマーを開始します。"
     presets_description: "プリセットボタンの分数です（例：5、10、15、25、45。1〜1440、最大8個）。"
-    keep_done_description: "終了したタイマーが一覧から削除されるまでの期間です。"
+    keep_done_description: "終了したタイマーが一覧から削除されるまでの期間です。ピン留めしたタイマーは、手動で削除するまで残ります。"
     keep_hour: "1時間"
     keep_day: "1日"
     keep_week: "7日"
@@ -1678,6 +1678,8 @@ timer:
     restart: "再スタート"
     cancel: "キャンセル"
     dismiss: "閉じる"
+    pin: "ピン留め（自動で削除されません）"
+    unpin: "ピン留めを解除"
   section:
     title: "タイマー"
     input_placeholder: "カスタム：1h20m、90s、1:30… の後にラベル"

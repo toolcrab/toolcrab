@@ -33,6 +33,9 @@ pub struct Timer {
     pub total_ms: u64,
     #[serde(flatten)]
     pub state: State,
+    /// Never removed automatically once done; written only when set, so older apps read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// Unix milliseconds of `time` (0 before 1970).
@@ -74,12 +77,15 @@ impl Timer {
         matches!(self.state, State::Done { .. })
     }
 
-    /// When a done timer is removed under `keep` (unix ms); `None` while it is not done or
-    /// when it is kept for ever.
+    /// When a done timer is removed under `keep` (unix ms); `None` while it is not done,
+    /// pinned or kept for ever. Its age counts from its end, pinned or not.
     fn expires_at(&self, keep: KeepDone) -> Option<u64> {
         let State::Done { ended_at } = self.state else {
             return None;
         };
+        if self.pinned {
+            return None;
+        }
         let keep = keep.duration()?;
         Some(ended_at.saturating_add(keep.as_millis() as u64))
     }
@@ -127,6 +133,7 @@ impl Timers {
             state: State::Running {
                 ends_at: millis(now) + total.as_millis() as u64,
             },
+            pinned: false,
         });
         Ok(id)
     }
@@ -210,6 +217,12 @@ impl Timers {
         if self.timers.len() == before {
             return Err(format!("there is no timer {id}"));
         }
+        Ok(())
+    }
+
+    /// Pins or unpins a timer in any state.
+    pub fn set_pinned(&mut self, id: u32, pinned: bool) -> Result<(), String> {
+        self.find(id)?.pinned = pinned;
         Ok(())
     }
 
@@ -339,6 +352,7 @@ pub(crate) mod tests {
             label: None,
             total_ms: 0,
             state: State::Paused { remaining_ms: 5 },
+            pinned: false,
         };
         assert_eq!(empty.left(at(0)), 0.0, "no total, nothing left");
     }
@@ -626,6 +640,54 @@ pub(crate) mod tests {
         assert_eq!(shown(&timers), [running, later]);
         assert_eq!(timers.sweep(KeepDone::Hour, at(120 + 3600)), [later]);
         assert_eq!(shown(&timers), [running]);
+    }
+
+    #[test]
+    fn a_pinned_done_timer_is_never_swept_and_unpinned_goes_by_its_end() {
+        let (mut timers, id) = ended_at_one();
+        timers.set_pinned(id, true).unwrap();
+        timers.set_pinned(id, true).unwrap();
+        let far = at(1 + 30 * 86_400);
+        for keep in KeepDone::ALL {
+            assert!(timers.sweep(keep, far).is_empty(), "{keep:?}");
+            assert_eq!(timers.next_expiry(keep), None, "{keep:?}");
+        }
+        timers.set_pinned(id, false).unwrap();
+        assert_eq!(
+            timers.next_expiry(KeepDone::Hour),
+            Some(at(1 + 3600)),
+            "the age counts from the end, not the unpin"
+        );
+        assert!(timers.sweep(KeepDone::Forever, far).is_empty());
+        assert_eq!(timers.sweep(KeepDone::Week, far), [id]);
+        assert_eq!(
+            timers.set_pinned(id, true),
+            Err(format!("there is no timer {id}"))
+        );
+    }
+
+    #[test]
+    fn a_pin_holds_through_every_state_and_only_on_its_own_timer() {
+        let mut timers = Timers::default();
+        let pinned = timers.start(MIN, Some("tea".into()), at(0)).unwrap();
+        let other = timers.start(MIN, None, at(0)).unwrap();
+        timers.set_pinned(pinned, true).unwrap();
+        timers.pause(pinned, at(10)).unwrap();
+        timers.resume(pinned, at(20)).unwrap();
+        timers.add(pinned, 1_000, at(20)).unwrap();
+        timers.refresh(at(1000));
+        assert!(timers.get(pinned).unwrap().pinned, "done");
+        timers.restart(pinned, at(1000)).unwrap();
+        assert!(timers.get(pinned).unwrap().pinned, "restarted");
+        assert!(!timers.get(other).unwrap().pinned);
+        assert_eq!(timers.sweep(KeepDone::Hour, at(1060 + 3600)), [other]);
+        assert_eq!(timers.refresh(at(2000)), [pinned]);
+        assert!(timers.sweep(KeepDone::Hour, at(100_000)).is_empty());
+        assert_eq!(
+            timers.clear_done(),
+            1,
+            "clearing by hand takes a pinned one"
+        );
     }
 
     #[test]

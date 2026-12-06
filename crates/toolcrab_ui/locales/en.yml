@@ -651,7 +651,7 @@ settings:
       others: "Plays a short system sound once, at the system volume."
     default_minutes_description: Minutes; the quick-strip button starts this when no timer runs.
     presets_description: Minutes for the preset buttons, such as 5, 10, 15, 25, 45 (1–1440, at most 8).
-    keep_done_description: "How long a finished timer stays in the list before it is removed."
+    keep_done_description: "How long a finished timer stays in the list before it is removed. A pinned timer stays until you remove it."
     keep_hour: "1 hour"
     keep_day: "1 day"
     keep_week: "7 days"
@@ -1748,6 +1748,8 @@ timer:
     restart: Restart
     cancel: Cancel
     dismiss: Dismiss
+    pin: "Pin (not removed automatically)"
+    unpin: "Unpin"
   section:
     title: Timer
     input_placeholder: "Custom: 1h20m, 90s, 1:30… then a label"

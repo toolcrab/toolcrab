@@ -649,7 +649,7 @@ settings:
       others: "Reproduce una vez un breve sonido del sistema, al volumen del sistema."
     default_minutes_description: "Minutos; el botón de la barra rápida inicia este tiempo cuando no hay ningún temporizador en curso."
     presets_description: "Minutos de los botones predefinidos, como 5, 10, 15, 25, 45 (1–1440, 8 como máximo)."
-    keep_done_description: "Cuánto tiempo se queda un temporizador terminado en la lista antes de quitarse."
+    keep_done_description: "Cuánto tiempo se queda un temporizador terminado en la lista antes de quitarse. Un temporizador fijado se queda hasta que lo quites."
     keep_hour: "1 hora"
     keep_day: "1 día"
     keep_week: "7 días"
@@ -1766,6 +1766,8 @@ timer:
     restart: "Reiniciar"
     cancel: "Cancelar"
     dismiss: "Descartar"
+    pin: "Fijar (no se quita automáticamente)"
+    unpin: "No fijar"
   section:
     title: "Temporizador"
     input_placeholder: "Personalizado: 1h20m, 90s, 1:30… y luego una etiqueta"

@@ -51,6 +51,15 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
     Some(t!("timer.row.done_ago", ago = i18n::ago(ago)))
 }
 
+/// The tooltip of a row's pin button.
+pub fn pin_tooltip(pinned: bool) -> String {
+    if pinned {
+        t!("timer.action.unpin")
+    } else {
+        t!("timer.action.pin")
+    }
+}
+
 /// Why the typed time was refused, as shown under the input; the commands answer with the
 /// error's English `Display` instead.
 pub fn hint_text(error: &DurationError) -> String {
@@ -87,11 +96,12 @@ pub fn table(timers: &[Timer], now: SystemTime) -> String {
                 State::Done { .. } => "done",
             };
             format!(
-                "{:>3}  {:<8} {:>8}  {}",
+                "{:>3}  {:<8} {:>8}  {}{}",
                 timer.id,
                 state,
                 remaining_text(timer, now),
-                timer.label.as_deref().unwrap_or("Timer")
+                timer.label.as_deref().unwrap_or("Timer"),
+                if timer.pinned { " (pinned)" } else { "" }
             )
         })
         .collect::<Vec<_>>()
@@ -578,6 +588,12 @@ mod tests {
             "Done",
             "the quick group shows the UI word"
         );
+    }
+
+    #[test]
+    fn the_pin_tooltip_names_the_action_for_each_state() {
+        assert_eq!(pin_tooltip(false), "Pin (not removed automatically)");
+        assert_eq!(pin_tooltip(true), "Unpin");
     }
 
     #[test]

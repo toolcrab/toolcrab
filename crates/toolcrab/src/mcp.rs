@@ -1334,7 +1334,7 @@ mod tests {
         let tray_only = names(&linux_like);
         assert_eq!(
             tray_only.len(),
-            68,
+            70,
             "a session with only the tray (Linux today): {tray_only:?}"
         );
         assert!(
@@ -1632,7 +1632,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (111, 112));
+        assert_eq!((off.len(), on.len()), (113, 114));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1725,7 +1725,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            111
+            113
         );
     }
 
@@ -1987,6 +1987,8 @@ mod tests {
                 "timer_restart",
                 "timer_cancel",
                 "timer_dismiss",
+                "timer_pin",
+                "timer_unpin",
                 "media_play_pause",
                 "media_next",
                 "media_previous",
@@ -2503,7 +2505,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 112] = {
+    const EFFECTS: [(&str, Effect); 114] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2592,6 +2594,8 @@ mod tests {
             ("timer_restart", Changes),
             ("timer_cancel", Destructive),
             ("timer_dismiss", Destructive),
+            ("timer_pin", Idempotent),
+            ("timer_unpin", Idempotent),
             ("media_play_pause", Changes),
             ("media_next", Changes),
             ("media_previous", Changes),
@@ -3091,7 +3095,7 @@ mod tests {
             names,
             json!([{ "group": "timer", "commands": [
                 "timer.start", "timer.list", "timer.pause", "timer.resume", "timer.add",
-                "timer.restart", "timer.cancel", "timer.dismiss",
+                "timer.restart", "timer.cancel", "timer.dismiss", "timer.pin", "timer.unpin",
             ] }])
         );
         let full = command_list(json!({ "group": "clipboard", "detail": "schema" }));

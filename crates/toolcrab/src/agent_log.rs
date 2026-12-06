@@ -1867,6 +1867,10 @@ timer.cancel: changed | timer.cancel id=1
 timer.cancel odd: timer.cancel id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.dismiss: changed | timer.dismiss id=1
 timer.dismiss odd: timer.dismiss id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.pin: changed | timer.pin id=1
+timer.pin odd: timer.pin id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+timer.unpin: changed | timer.unpin id=1
+timer.unpin odd: timer.unpin id=<id> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 media.play_pause: changed | media.play_pause
 media.play_pause odd: media.play_pause x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 media.next: changed | media.next

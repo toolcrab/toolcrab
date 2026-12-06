@@ -649,7 +649,7 @@ settings:
       others: "Riproduce una volta un breve suono di sistema, al volume di sistema."
     default_minutes_description: Minuti; il pulsante della barra rapida avvia questo valore quando non c'è nessun timer attivo.
     presets_description: Minuti per i pulsanti preimpostati, ad esempio 5, 10, 15, 25, 45 (1–1440, al massimo 8).
-    keep_done_description: "Per quanto un timer finito resta nell’elenco prima di essere rimosso."
+    keep_done_description: "Per quanto un timer finito resta nell’elenco prima di essere rimosso. Un timer fissato resta finché non lo rimuovi."
     keep_hour: "1 ora"
     keep_day: "1 giorno"
     keep_week: "7 giorni"
@@ -1769,6 +1769,8 @@ timer:
     restart: Riavvia
     cancel: Annulla
     dismiss: Ignora
+    pin: "Fissa (non viene rimosso automaticamente)"
+    unpin: "Non fissare"
   section:
     title: Timer
     input_placeholder: "Personalizzato: 1h20m, 90s, 1:30… poi un'etichetta"

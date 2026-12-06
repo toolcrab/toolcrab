@@ -642,7 +642,7 @@ settings:
       others: "Spielt einmal einen kurzen Systemton in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
     presets_description: "Minuten für die Vorgabetasten, etwa 5, 10, 15, 25, 45 (1–1440, höchstens 8)."
-    keep_done_description: "Wie lange ein fertiger Timer in der Liste bleibt, bevor er entfernt wird."
+    keep_done_description: "Wie lange ein fertiger Timer in der Liste bleibt, bevor er entfernt wird. Ein angehefteter Timer bleibt, bis du ihn entfernst."
     keep_hour: "1 Stunde"
     keep_day: "1 Tag"
     keep_week: "7 Tage"
@@ -1722,6 +1722,8 @@ timer:
     restart: "Neu starten"
     cancel: "Abbrechen"
     dismiss: "Schließen"
+    pin: "Anheften (wird nicht automatisch entfernt)"
+    unpin: "Lösen"
   section:
     title: "Timer"
     input_placeholder: "Eigene Zeit: 1h20m, 90s, 1:30 … dann ein Name"

@@ -17,7 +17,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_core::notice::{Detail, Notice};
@@ -270,7 +270,7 @@ impl TimerSection {
             })
         };
         let target = json!({ "id": id });
-        let buttons: Vec<gpui::AnyElement> = match timer.state {
+        let mut buttons: Vec<gpui::AnyElement> = match timer.state {
             State::Running { .. } => vec![
                 button(
                     "pause",
@@ -368,6 +368,23 @@ impl TimerSection {
                 .into_any_element(),
             ],
         };
+        let (pin_command, pin_icon) = if timer.pinned {
+            (crate::UNPIN, IconName::StarFill)
+        } else {
+            (crate::PIN, IconName::Star)
+        };
+        let dispatch = self.dispatch.clone();
+        let pin = icon_button(
+            SharedString::from(format!("timer-pin-{id}")),
+            pin_icon,
+            pin_tooltip(timer.pinned),
+        )
+        .tab_stop(true)
+        .on_click(move |_, _, cx| {
+            dispatch(command(pin_command, json!({ "id": id })), cx);
+        });
+        // Beside the close button in every state, as the clipboard's pin.
+        buttons.insert(buttons.len() - 1, pin.into_any_element());
         let done = timer.is_done();
         let subtitle = done_ago(timer, now).unwrap_or_else(|| {
             if matches!(timer.state, State::Paused { .. }) {

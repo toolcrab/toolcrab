@@ -642,7 +642,7 @@ settings:
       others: "Kısa bir sistem sesini bir kez, sistem ses düzeyinde çalar."
     default_minutes_description: "Dakika; hiçbir zamanlayıcı çalışmıyorken hızlı şerit düğmesi bunu başlatır."
     presets_description: "Hazır süre düğmeleri için dakikalar; örneğin 5, 10, 15, 25, 45 (1–1440, en çok 8)."
-    keep_done_description: "Biten bir zamanlayıcının listeden kaldırılmadan önce ne kadar kalacağı."
+    keep_done_description: "Biten bir zamanlayıcının listeden kaldırılmadan önce ne kadar kalacağı. Sabitlenmiş bir zamanlayıcı, siz kaldırana kadar kalır."
     keep_hour: "1 saat"
     keep_day: "1 gün"
     keep_week: "7 gün"
@@ -1722,6 +1722,8 @@ timer:
     restart: "Yeniden başlat"
     cancel: "İptal et"
     dismiss: "Kapat"
+    pin: "Sabitle (otomatik olarak kaldırılmaz)"
+    unpin: "Sabitlemeyi kaldır"
   section:
     title: "Zamanlayıcı"
     input_placeholder: "Özel: 1h20m, 90s, 1:30… ardından bir etiket"

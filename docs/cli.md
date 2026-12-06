@@ -44,6 +44,7 @@ toolcrab clipboard get <id> --reveal               # show a likely password (mas
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
+toolcrab timer pin 1                               # keep timer 1 in the list once it is done
 toolcrab awake on                                  # keep the computer awake
 toolcrab dictation toggle                          # start or stop a dictation
 toolcrab dictation list --query invoice            # the dictations that mention "invoice"

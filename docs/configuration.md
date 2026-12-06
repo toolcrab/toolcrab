@@ -205,7 +205,8 @@ sound = true                   # a system sound when a timer ends
 default_minutes = 25           # 1 to 1440: what the quick-strip button starts
 presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8
 keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or "7d" after
-                               # it ended; "forever" keeps it until you remove it
+                               # it ended; "forever" keeps it until you remove it; a pinned
+                               # timer (timer.pin) always stays
 ```
 
 ## Hotkeys

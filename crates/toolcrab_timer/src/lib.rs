@@ -30,6 +30,8 @@ pub const ADD: &str = "timer.add";
 pub const CANCEL: &str = "timer.cancel";
 pub const DISMISS: &str = "timer.dismiss";
 pub const RESTART: &str = "timer.restart";
+pub const PIN: &str = "timer.pin";
+pub const UNPIN: &str = "timer.unpin";
 
 pub const DEFAULT_PRESETS: [i64; 5] = [5, 10, 15, 25, 45];
 pub const MAX_PRESETS: usize = 8;
@@ -128,7 +130,8 @@ pub fn settings() -> Vec<SettingSpec> {
             "Keep finished timers",
             Kind::Enum(KeepDone::ALL.map(KeepDone::as_config).to_vec()),
             json!(defaults.keep_done),
-            "How long a finished timer stays in the list (1h, 1d, 7d or forever).",
+            "How long a finished timer stays in the list (1h, 1d, 7d or forever); a pinned one \
+             stays until it is removed by hand.",
         ),
     ]
 }
@@ -261,6 +264,16 @@ fn specs() -> Vec<CommandSpec> {
         ),
         id_spec(CANCEL, "Stop and remove a timer.", Effect::Destructive),
         id_spec(DISMISS, "Remove a done timer.", Effect::Destructive),
+        id_spec(
+            PIN,
+            "Pin a timer: once done, it stays in the list until it is removed by hand.",
+            Effect::Idempotent,
+        ),
+        id_spec(
+            UNPIN,
+            "Unpin a timer: once done, it is removed after `timer.keep_done` like the others.",
+            Effect::Idempotent,
+        ),
     ]
 }
 
@@ -278,6 +291,7 @@ fn describe(timer: &service::timers::Timer, now: std::time::SystemTime) -> Value
         "remaining": ui::logic::remaining_text(timer, now),
         "remaining_seconds": timer.remaining(now).as_secs_f64().ceil() as u64,
         "total_seconds": timer.total().as_secs(),
+        "pinned": timer.pinned,
     })
 }
 
@@ -379,6 +393,10 @@ impl Feature for TimerFeature {
             }
             CANCEL => changed(shared.change(|timers, _| timers.cancel(id))),
             DISMISS => changed(shared.change(|timers, _| timers.dismiss(id))),
+            PIN | UNPIN => {
+                let pinned = command.name == PIN;
+                changed(shared.change(|timers, _| timers.set_pinned(id, pinned)))
+            }
             other => bail!("unknown command `{other}`"),
         }
     }
@@ -460,7 +478,7 @@ mod tests {
         let (mut registry, _rig) = registry(&dir);
         run(&mut registry, START, json!({ "duration": "25" })).unwrap();
         // 2^32 + 1 wrapped to 1 before.
-        for name in [PAUSE, RESUME, RESTART, CANCEL, DISMISS] {
+        for name in [PAUSE, RESUME, RESTART, CANCEL, DISMISS, PIN, UNPIN] {
             for id in [json!(4_294_967_297_u64), json!(4_294_967_296_u64)] {
                 let error = run(&mut registry, name, json!({ "id": id })).unwrap_err();
                 assert_eq!(error.code, ErrorCode::InvalidArgs, "{name} {id}");
@@ -488,6 +506,63 @@ mod tests {
             run(&mut registry, CANCEL, json!({ "id": 1 })).unwrap(),
             json!({ "id": 1, "removed": true })
         );
+    }
+
+    #[test]
+    fn commands_pin_and_unpin_a_timer_in_any_state() {
+        use toolcrab_core::ErrorCode;
+        let dir = TempDir::new("timer-commands-pin");
+        let (mut registry, rig) = registry(&dir);
+        run(
+            &mut registry,
+            START,
+            json!({ "duration": "5s", "label": "tea" }),
+        )
+        .unwrap();
+        let pinned = run(&mut registry, PIN, json!({ "id": 1 })).unwrap();
+        assert_eq!(
+            (pinned["state"].as_str(), pinned["pinned"].as_bool()),
+            (Some("running"), Some(true))
+        );
+        rig.clock.set(service::timers::tests::at(5));
+        let again = run(&mut registry, PIN, json!({ "id": 1 })).unwrap();
+        assert_eq!(
+            (again["state"].as_str(), again["pinned"].as_bool()),
+            (Some("done"), Some(true)),
+            "twice, after its end: still pinned"
+        );
+        let list = run(&mut registry, LIST, json!({})).unwrap();
+        assert_eq!(
+            (
+                list["timers"][0]["state"].as_str(),
+                list["timers"][0]["pinned"].as_bool()
+            ),
+            (Some("done"), Some(true))
+        );
+        assert!(list["text"].as_str().unwrap().contains("tea (pinned)"));
+        let unpinned = run(&mut registry, UNPIN, json!({ "id": "1" }));
+        assert_eq!(
+            unpinned.unwrap_err().code,
+            ErrorCode::InvalidArgs,
+            "a string id"
+        );
+        assert_eq!(
+            run(&mut registry, UNPIN, json!({})).unwrap_err().code,
+            ErrorCode::InvalidArgs,
+            "no id"
+        );
+        let unknown = run(&mut registry, PIN, json!({ "id": 7 })).unwrap_err();
+        assert_eq!(
+            (unknown.code, unknown.message.as_str()),
+            (ErrorCode::Failed, "there is no timer 7")
+        );
+        assert_eq!(
+            run(&mut registry, UNPIN, json!({ "id": 1 })).unwrap()["pinned"],
+            false
+        );
+        let list = run(&mut registry, LIST, json!({})).unwrap();
+        assert_eq!(list["timers"][0]["pinned"], false);
+        assert!(!list["text"].as_str().unwrap().contains("pinned"));
     }
 
     #[test]

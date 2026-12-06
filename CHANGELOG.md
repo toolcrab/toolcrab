@@ -12,6 +12,9 @@ pre-release.
 - Timer: finished timers now leave the list by themselves a set time after they ended: 1 hour,
   1 day (the default), 7 days, or never, in Settings → Timer → Keep finished timers. Running and
   paused timers always stay.
+- Timer: the star on a timer pins it, as in the clipboard history: once done, a pinned timer
+  stays in the list until you remove it, ready to restart. Agents and the CLI use `timer.pin`
+  and `timer.unpin`.
 
 ### Changed
 

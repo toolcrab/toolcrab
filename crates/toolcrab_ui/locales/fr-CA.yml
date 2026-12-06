@@ -649,7 +649,7 @@ settings:
       others: "Joue une fois un court son système, au volume du système."
     default_minutes_description: "En minutes; le bouton de la barre rapide démarre cette durée quand aucune minuterie n’est en cours."
     presets_description: "Minutes des boutons de préréglage, par exemple 5, 10, 15, 25, 45 (1–1440, 8 au plus)."
-    keep_done_description: "Combien de temps une minuterie terminée reste dans la liste avant d’être retirée."
+    keep_done_description: "Combien de temps une minuterie terminée reste dans la liste avant d’être retirée. Une minuterie épinglée reste jusqu’à ce que vous la retiriez."
     keep_hour: "1 heure"
     keep_day: "1 jour"
     keep_week: "7 jours"
@@ -1766,6 +1766,8 @@ timer:
     restart: "Relancer"
     cancel: "Annuler"
     dismiss: "Fermer"
+    pin: "Épingler (jamais retirée automatiquement)"
+    unpin: "Désépingler"
   section:
     title: "Minuterie"
     input_placeholder: "Personnalisé : 1h20m, 90s, 1:30… puis un libellé"

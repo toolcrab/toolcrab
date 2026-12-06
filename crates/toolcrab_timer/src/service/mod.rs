@@ -1077,6 +1077,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pinned_old_timer_stays_and_goes_at_once_when_unpinned() {
+        let dir = TempDir::new("timer-sweep-unpin");
+        let (store, paused, done) = saved_with_an_old_done_timer(&dir);
+        let mut saved = store.load().unwrap();
+        saved.set_pinned(done, true).unwrap();
+        store.save(&saved).unwrap();
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Hour);
+        rig.clock.set(at(1 + 7 * 86_400));
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(ids(&rig.shared.timers()), [done, paused], "pinned");
+        rig.shared
+            .change(|timers, _| timers.set_pinned(done, false))
+            .unwrap();
+        wait_for("the sweep", || rig.shared.timers().len() == 1);
+        assert_eq!(ids(&store.load().unwrap().timers), [paused]);
+    }
+
+    #[test]
     fn a_clock_that_went_back_keeps_the_done_timer() {
         let dir = TempDir::new("timer-sweep-back");
         let (store, paused, done) = saved_with_an_old_done_timer(&dir);
