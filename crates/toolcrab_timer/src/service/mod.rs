@@ -78,6 +78,9 @@ impl Clock for SystemClock {
 
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
+/// Gets a "Timer done" notice that no island showed. Called on the poster's thread.
+pub type OnUnshown = Arc<dyn Fn(Notice) + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
     timers: Timers,
@@ -94,6 +97,7 @@ pub struct Shared {
     sound: AtomicBool,
     notifier: Mutex<Notifier>,
     on_change: Mutex<Option<OnChange>>,
+    on_unshown: Mutex<Option<OnUnshown>>,
     /// How often the waiter went round (for the "no wake-ups" check).
     rounds: AtomicUsize,
 }
@@ -114,6 +118,7 @@ impl Shared {
             sound: AtomicBool::new(true),
             notifier: Mutex::default(),
             on_change: Mutex::new(None),
+            on_unshown: Mutex::new(None),
             rounds: AtomicUsize::new(0),
         }
     }
@@ -128,6 +133,15 @@ impl Shared {
 
     pub fn set_on_change(&self, on_change: OnChange) {
         *lock(&self.on_change) = Some(on_change);
+    }
+
+    pub fn set_on_unshown(&self, on_unshown: OnUnshown) {
+        *lock(&self.on_unshown) = Some(on_unshown);
+    }
+
+    /// Shows `notice` on the island; false when no island is connected.
+    pub fn show_notice(&self, notice: Notice) -> bool {
+        lock(&self.notifier).notice(notice)
     }
 
     /// `[timer] sound`.
@@ -217,7 +231,7 @@ impl Shared {
     }
 
     /// Loads the saved timers; the ones that ended meanwhile become done and signal once.
-    fn load(&self, store: Store) {
+    pub(crate) fn load(&self, store: Store) {
         let timers = store.load().unwrap_or_else(|error| {
             log::warn!("the timers start empty: {error:#}");
             Timers::default()
@@ -244,12 +258,17 @@ impl Shared {
     }
 
     /// One notice for the timers that ended together (`done_notice`) and one sound; nothing
-    /// without any.
+    /// without any. A notice no island showed goes to `on_unshown`.
     fn announce(&self, ended: &[Timer]) {
         let Some(notice) = done_notice(ended) else {
             return;
         };
-        lock(&self.notifier).notice(notice);
+        if !self.show_notice(notice.clone()) {
+            let on_unshown = lock(&self.on_unshown).clone();
+            if let Some(on_unshown) = on_unshown {
+                on_unshown(notice);
+            }
+        }
         if self.sound.load(Ordering::SeqCst) {
             self.sounder.play();
         }
@@ -773,10 +792,150 @@ pub(crate) mod tests {
     #[test]
     fn a_stopped_timer_feature_changes_nothing() {
         let rig = rig();
+        let unshown = unshown(&rig);
+        lock(&rig.shared.notifier).disconnect();
         assert!(
             rig.shared
                 .change(|timers, now| timers.start(Duration::from_secs(1), None, now))
                 .is_err()
         );
+        rig.clock.set(at(5));
+        rig.shared.end_due();
+        assert!(
+            unshown.lock().unwrap().is_empty(),
+            "no sign from a module that is off"
+        );
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 0);
+    }
+
+    /// The notices `rig` hands to `on_unshown`.
+    fn unshown(rig: &Rig) -> Arc<Mutex<Vec<Notice>>> {
+        let unshown: Arc<Mutex<Vec<Notice>>> = Arc::default();
+        let sink = unshown.clone();
+        rig.shared.set_on_unshown(Arc::new(move |notice| {
+            sink.lock().unwrap().push(notice);
+        }));
+        unshown
+    }
+
+    /// Loads an empty store and starts timers of `seconds` labelled `label`, at 0 s.
+    fn started(rig: &Rig, dir: &TempDir, timers: &[(u64, &str)]) -> (Store, Vec<u32>) {
+        let store = Store::new(dir.path().to_path_buf());
+        rig.shared.load(store.clone());
+        let ids = timers
+            .iter()
+            .map(|(seconds, label)| {
+                rig.shared
+                    .change(|timers, now| {
+                        timers.start(Duration::from_secs(*seconds), Some((*label).into()), now)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        (store, ids)
+    }
+
+    #[test]
+    fn with_an_island_the_done_notice_goes_there_and_nowhere_else() {
+        let rig = rig();
+        let unshown = unshown(&rig);
+        let dir = TempDir::new("timer-shown");
+        started(&rig, &dir, &[(5, "tea")]);
+        rig.clock.set(at(5));
+        rig.shared.end_due();
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
+        assert!(unshown.lock().unwrap().is_empty(), "no second sign");
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn without_an_island_timers_that_end_together_give_one_unshown_notice() {
+        for sound in [true, false] {
+            let rig = rig();
+            rig.shared.set_sound(sound);
+            let unshown = unshown(&rig);
+            lock(&rig.shared.notifier).disconnect();
+            let dir = TempDir::new("timer-unshown");
+            let (store, _) = started(&rig, &dir, &[(5, "tea"), (5, "eggs"), (60, "later")]);
+            rig.clock.set(at(4));
+            rig.shared.end_due();
+            assert!(unshown.lock().unwrap().is_empty(), "1 s before the end");
+            rig.clock.set(at(5));
+            rig.shared.end_due();
+            let got = unshown.lock().unwrap().clone();
+            assert_eq!(got.len(), 1, "one for the batch (sound {sound})");
+            assert_eq!(got[0].text, Label::plural("timer.notice.done_many", 2));
+            assert_eq!(
+                got[0].detail,
+                Some(toolcrab_core::notice::Detail::Text("tea, eggs".into()))
+            );
+            assert!(rig.notices.lock().unwrap().is_empty());
+            assert_eq!(
+                rig.sounds.0.load(Ordering::SeqCst),
+                usize::from(sound),
+                "the sound follows its switch alone"
+            );
+            rig.clock.set(at(30));
+            rig.shared.end_due();
+            assert_eq!(unshown.lock().unwrap().len(), 1, "never twice");
+            rig.clock.set(at(60));
+            rig.shared.end_due();
+            assert_eq!(
+                unshown.lock().unwrap().len(),
+                2,
+                "the next end gives its own"
+            );
+            assert!(store.load().unwrap().timers.iter().all(Timer::is_done));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_or_paused_timer_gives_no_sign() {
+        let rig = rig();
+        let unshown = unshown(&rig);
+        lock(&rig.shared.notifier).disconnect();
+        let dir = TempDir::new("timer-cancelled");
+        let (_, ids) = started(&rig, &dir, &[(5, "tea"), (5, "eggs")]);
+        rig.shared
+            .change(|timers, _| timers.cancel(ids[0]))
+            .unwrap();
+        rig.shared
+            .change(|timers, now| timers.pause(ids[1], now))
+            .unwrap();
+        rig.clock.set(at(60));
+        rig.shared.end_due();
+        assert!(unshown.lock().unwrap().is_empty());
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_unshown_notice_nobody_takes_leaves_the_end_intact() {
+        let rig = rig();
+        lock(&rig.shared.notifier).disconnect();
+        let (sender, receiver) = std::sync::mpsc::channel::<Notice>();
+        drop(receiver);
+        rig.shared.set_on_unshown(Arc::new(move |notice| {
+            let _ = sender.send(notice);
+        }));
+        let dir = TempDir::new("timer-unshown-lost");
+        let (store, ids) = started(&rig, &dir, &[(5, "tea")]);
+        rig.clock.set(at(5));
+        rig.shared.end_due();
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+        assert!(store.load().unwrap().timers[0].is_done(), "saved as done");
+        rig.shared
+            .change(|timers, _| timers.dismiss(ids[0]))
+            .unwrap();
+        assert!(rig.shared.timers().is_empty());
+    }
+
+    #[test]
+    fn show_notice_reports_whether_an_island_got_it() {
+        let rig = rig();
+        let notice = Notice::new(DONE_NOTICE, Glyph::Timer, "x");
+        assert!(rig.shared.show_notice(notice.clone()));
+        lock(&rig.shared.notifier).disconnect();
+        assert!(!rig.shared.show_notice(notice));
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
     }
 }

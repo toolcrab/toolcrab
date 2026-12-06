@@ -1,7 +1,7 @@
 //! Countdown timers: several at once, kept on wall-clock time across sleep and restarts,
-//! shown on the closed island and signalled with a notice and a sound. Stored under
-//! `<app data>/timer/`. `service` holds the logic and must not import gpui; `ui` holds the
-//! section and the quick-strip item.
+//! shown on the closed island and signalled with a notice (a system notification when no
+//! island shows it) and a sound. Stored under `<app data>/timer/`. `service` holds the logic
+//! and must not import gpui; `ui` holds the section and the quick-strip item.
 
 pub mod service;
 pub mod ui;
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use toolcrab_core::notice::Notifier;
+use toolcrab_core::notice::{Notice, Notifier};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 use toolcrab_platform::SystemSounder;
@@ -168,6 +168,11 @@ impl TimerHandle {
 
     pub fn on_change(&self, callback: impl Fn() + Send + Sync + 'static) {
         self.shared.set_on_change(Arc::new(callback));
+    }
+
+    /// Gets each "Timer done" notice that no island showed, on the waiter's thread.
+    pub fn on_unshown(&self, callback: impl Fn(Notice) + Send + Sync + 'static) {
+        self.shared.set_on_unshown(Arc::new(callback));
     }
 }
 

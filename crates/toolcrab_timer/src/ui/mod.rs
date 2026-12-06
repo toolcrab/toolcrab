@@ -12,13 +12,16 @@ use std::time::Duration;
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Context, Entity, SharedString, Subscription, Task, Window, div, px, relative,
+    AnyView, App, Context, Entity, SharedString, Subscription, SystemNotification, Task, Window,
+    div, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
+use toolcrab_core::notice::{Detail, Notice};
+use toolcrab_ui::i18n::label_text;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, icon_button, t, tn, tokens};
 
@@ -48,6 +51,20 @@ impl TimerModel {
         handle.on_change(move || {
             let _ = sender.unbounded_send(());
         });
+        let (unshown_sender, mut unshown) = futures::channel::mpsc::unbounded::<Notice>();
+        handle.on_unshown(move |notice| {
+            let _ = unshown_sender.unbounded_send(notice);
+        });
+        let shared = handle.clone();
+        cx.spawn(async move |cx| {
+            while let Some(notice) = unshown.next().await {
+                // At launch the waiter can end a timer before the island has connected.
+                if !shared.shared().show_notice(notice.clone()) {
+                    cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
+                }
+            }
+        })
+        .detach();
         let model = cx.new(|_| Self {
             handle,
             settings: TimerSettings::default(),
@@ -111,6 +128,21 @@ impl TimerModel {
     /// The section's height before its view exists.
     pub fn wanted_height(&self) -> f32 {
         section_height(self.handle.shared().timers().len(), false)
+    }
+}
+
+/// The system notification for a "Timer done" notice no island showed: its text as the title,
+/// its labels as the body. One tag, so a newer one replaces the last where the system can.
+fn system_notice(notice: &Notice) -> SystemNotification {
+    let body = match &notice.detail {
+        Some(Detail::Text(label)) => label_text(label),
+        _ => String::new(),
+    };
+    SystemNotification {
+        tag: notice.kind.into(),
+        title: label_text(&notice.text).into(),
+        body: body.into(),
+        actions: Vec::new(),
     }
 }
 
@@ -665,5 +697,101 @@ impl Render for QuickTimer {
             .child(div().flex_1().min_w_0().child(time))
             .children(buttons)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use gpui::TestAppContext;
+    use toolcrab_core::notice::{Glance, Notifier};
+    use toolcrab_core::testing::TempDir;
+
+    use crate::service::store::Store;
+    use crate::service::tests::rig;
+    use crate::service::timers::tests::at;
+
+    /// A model over a rig whose island is `notifier`, a store loaded, and timers of 5 s
+    /// labelled `labels` that have just ended; the app holds the identity system notifications
+    /// need.
+    fn ended_without_island(
+        labels: &[&str],
+        notifier: &Notifier,
+        dir: &TempDir,
+        cx: &mut TestAppContext,
+    ) {
+        let rig = rig();
+        rig.shared.set_notifier(notifier.clone());
+        let handle = TimerHandle {
+            shared: rig.shared.clone(),
+        };
+        cx.update(|cx| {
+            cx.set_app_identity("dev.toolcrab.test", "Toolcrab");
+            TimerModel::new(handle, cx);
+        });
+        rig.shared.load(Store::new(dir.path().to_path_buf()));
+        for label in labels {
+            rig.shared
+                .change(|timers, now| {
+                    timers.start(Duration::from_secs(5), Some((*label).into()), now)
+                })
+                .unwrap();
+        }
+        rig.clock.set(at(5));
+        rig.shared.change(|_, _| Ok(())).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_done_notice_no_island_shows_becomes_one_system_notification(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-system-notice");
+        ended_without_island(&["tea", "eggs"], &Notifier::default(), &dir, cx);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.shown_system_notifications(),
+            [SystemNotification {
+                tag: crate::service::DONE_NOTICE.into(),
+                title: "2 timers done".into(),
+                body: "tea, eggs".into(),
+                actions: Vec::new(),
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn an_island_connected_meanwhile_gets_the_notice_instead(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-late-island");
+        let notifier = Notifier::default();
+        ended_without_island(&["tea"], &notifier, &dir, cx);
+        let got: Arc<Mutex<Vec<Glance>>> = Arc::default();
+        let sink = got.clone();
+        notifier.connect(Box::new(move |glance| sink.lock().unwrap().push(glance)));
+        cx.run_until_parked();
+        assert!(cx.shown_system_notifications().is_empty());
+        let notices = got
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|glance| matches!(glance, Glance::Notice(_)))
+            .count();
+        assert_eq!(notices, 1);
+    }
+
+    #[test]
+    fn the_system_notification_takes_the_notice_text_and_an_empty_body_without_labels() {
+        let notice = toolcrab_core::notice::Notice::new(
+            crate::service::DONE_NOTICE,
+            toolcrab_core::notice::Glyph::Timer,
+            toolcrab_core::notice::Label::key("timer.notice.done"),
+        );
+        let shown = system_notice(&notice);
+        assert_eq!(
+            (shown.title.as_ref(), shown.body.as_ref()),
+            ("Timer done", "")
+        );
+        let shown = system_notice(&notice.detail("Tea"));
+        assert_eq!(shown.body.as_ref(), "Tea");
     }
 }

@@ -1,6 +1,7 @@
 //! Small items a feature shows on the closed island: a timed `Notice` ("Copied", the volume)
 //! and a persistent `Activity` (keep awake). Features post them to a `Notifier`; the app
-//! connects the island to it. Nothing connected (island off) → items are dropped silently.
+//! connects the island to it. Nothing connected (island off) → items are dropped (`notice`
+//! tells its caller).
 //! A notice names the `[island]` switch that gates it, so the island knows no notice kinds.
 //! Pure and thread-safe: features post from their own threads. A text is a `Label`: a UI text
 //! key looked up in the user's language where the island draws it, or plain text.
@@ -294,11 +295,16 @@ impl Notifier {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Shows `notice` on a connected island; dropped when nothing is connected.
-    pub fn notice(&self, notice: Notice) {
+    /// Shows `notice` on a connected island; dropped when nothing is connected. True when an
+    /// island got it, so a feature can give a sign of its own when it was dropped.
+    pub fn notice(&self, notice: Notice) -> bool {
         let inner = self.lock();
-        if let Some(sink) = &inner.sink {
-            sink(Glance::Notice(notice));
+        match &inner.sink {
+            Some(sink) => {
+                sink(Glance::Notice(notice));
+                true
+            }
+            None => false,
         }
     }
 
@@ -381,7 +387,7 @@ mod tests {
     #[test]
     fn without_a_connection_notices_are_dropped_and_nothing_panics() {
         let notifier = Notifier::default();
-        notifier.notice(Notice::new("x", Glyph::Clipboard, "Copied"));
+        assert!(!notifier.notice(Notice::new("x", Glyph::Clipboard, "Copied")));
         notifier.clear_activity("never.set");
         assert!(notifier.activities().is_empty());
     }
@@ -390,7 +396,7 @@ mod tests {
     fn a_connected_sink_gets_every_glance_in_order() {
         let (notifier, glances) = connected();
         let notice = Notice::new("clipboard.copied", Glyph::Clipboard, "Copied").detail("Text");
-        notifier.notice(notice.clone());
+        assert!(notifier.notice(notice.clone()), "an island got it");
         notifier.set_activity(coffee("awake.keep"));
         notifier.clear_activity("awake.keep");
         let got: Vec<Glance> = glances.try_iter().collect();
@@ -435,7 +441,10 @@ mod tests {
         assert_eq!(ids, ["a", "b"], "a replaced in place keeps its place");
         assert_eq!(notifier.activities()[0].text, Some("again".into()));
         notifier.disconnect();
-        notifier.notice(Notice::new("x", Glyph::Clipboard, "dropped"));
+        assert!(
+            !notifier.notice(Notice::new("x", Glyph::Clipboard, "dropped")),
+            "dropped once disconnected"
+        );
         notifier.set_activity(coffee("c"));
         assert_eq!(glances.try_iter().count(), 0);
         assert_eq!(notifier.activities().len(), 3);

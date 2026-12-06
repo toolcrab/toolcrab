@@ -36,6 +36,10 @@ pre-release.
   choosing Never save for one in Settings asks first.
 - macOS: a rare crash when Toolcrab stopped watching the audio devices (for example when per-app
   audio was turned off) is gone.
+- Timer on macOS and Linux: a timer that ends while the island is off or cannot show now gives a
+  system notification ("Timer done" and its label), so the end is no longer silent with the
+  sound off. Timers that end together give one. macOS asks for permission the first time one is
+  needed. With the island on, nothing changes.
 
 ## [0.2.1] - 2026-12-05
 
