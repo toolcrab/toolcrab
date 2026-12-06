@@ -98,6 +98,10 @@ fn main() {
         .run(move |cx: &mut App| {
             APP_RUNS.store(true, std::sync::atomic::Ordering::Relaxed);
             toolcrab_ui::i18n::init();
+            // Names the app on its system notifications (else the program name). Not on Windows,
+            // where it would also set the process's AppUserModelID.
+            #[cfg(target_os = "linux")]
+            cx.set_app_identity(APP_ID, main_window::APP_NAME);
             gpui_component::init(cx);
             // After gpui-component, so the features' key bindings win over the search field's.
             for ui in features::uis().iter() {

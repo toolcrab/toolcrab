@@ -7,6 +7,7 @@ pub mod contract;
 pub mod logic;
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -59,8 +60,15 @@ impl TimerModel {
         cx.spawn(async move |cx| {
             while let Some(notice) = unshown.next().await {
                 // At launch the waiter can end a timer before the island has connected.
-                if !shared.shared().show_notice(notice.clone()) {
+                if shared.shared().show_notice(notice.clone()) {
+                    continue;
+                }
+                if posts_system_notifications(std::env::consts::OS) {
                     cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
+                } else if first_time(&NO_SYSTEM_NOTIFICATION) {
+                    log::info!(
+                        "timer: no island to show \"Timer done\"; no system notification here"
+                    );
                 }
             }
         })
@@ -129,6 +137,20 @@ impl TimerModel {
     pub fn wanted_height(&self) -> f32 {
         section_height(self.handle.shared().timers().len(), false)
     }
+}
+
+/// Whether a "Timer done" notice no island showed becomes a system notification on `os`
+/// (`std::env::consts::OS`). Not on Windows: gpui shows one there only for an app with an
+/// AppUserModelID, which Toolcrab does not set.
+fn posts_system_notifications(os: &str) -> bool {
+    os != "windows"
+}
+
+static NO_SYSTEM_NOTIFICATION: AtomicBool = AtomicBool::new(false);
+
+/// True the first time it is called with `flag`, so a line is logged once per run.
+fn first_time(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::Relaxed)
 }
 
 /// The system notification for a "Timer done" notice no island showed: its text as the title,
@@ -794,6 +816,25 @@ mod tests {
             .filter(|glance| matches!(glance, Glance::Notice(_)))
             .count();
         assert_eq!(notices, 1);
+    }
+
+    #[test]
+    fn only_windows_gets_no_system_notification() {
+        assert!(posts_system_notifications("macos"));
+        assert!(posts_system_notifications("linux"));
+        assert!(!posts_system_notifications("windows"));
+    }
+
+    #[test]
+    fn a_line_is_logged_only_the_first_time() {
+        let flag = AtomicBool::new(false);
+        assert!(first_time(&flag));
+        assert!(!first_time(&flag));
+        assert!(!first_time(&flag), "nor any time after");
+        assert!(
+            first_time(&AtomicBool::new(false)),
+            "another flag has its own first time"
+        );
     }
 
     #[test]
