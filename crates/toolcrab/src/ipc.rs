@@ -144,10 +144,20 @@ pub fn stop(cx: &mut App) {
     }
 }
 
-/// How long a start after an update waits for the instance it replaces to quit.
-pub const AFTER_UPDATE_WAIT: Duration = Duration::from_secs(10);
+/// How long a start after an update waits for the instance it replaces to quit: its features
+/// stop before it frees the socket, and a start that gave up too early would leave no app.
+pub const AFTER_UPDATE_WAIT: Duration = Duration::from_secs(60);
 /// The pause between two tries of [`start_when_free`].
 const FREE_POLL: Duration = Duration::from_millis(200);
+
+/// How long `start` waits for a running instance to quit (`start_when_free`): only a start
+/// after an update does; any other start finds the running app at once.
+pub fn free_wait(start: crate::cli::Start) -> Duration {
+    match start {
+        crate::cli::Start::AfterUpdate => AFTER_UPDATE_WAIT,
+        crate::cli::Start::Window | crate::cli::Start::Background => Duration::ZERO,
+    }
+}
 
 /// Runs `start` again while another instance still answers (`AlreadyRunning`), pausing with
 /// `pause`, until `wait` has passed by `now`; the last error, or the first other one, is
@@ -225,6 +235,15 @@ mod tests {
     /// quits after `free_after` (never: `None`) or a start that fails with another error
     /// (`broken`). Gives the result, the tries and the time taken.
     fn wait_for(free_after: Option<Duration>, broken: bool) -> (anyhow::Result<()>, u32, Duration) {
+        waited(crate::cli::Start::AfterUpdate, free_after, broken)
+    }
+
+    /// `wait_for` for a start of kind `start`.
+    fn waited(
+        start: crate::cli::Start,
+        free_after: Option<Duration>,
+        broken: bool,
+    ) -> (anyhow::Result<()>, u32, Duration) {
         let origin = Instant::now();
         let clock = Cell::new(origin);
         let tries = Cell::new(0);
@@ -240,7 +259,7 @@ mod tests {
             },
             || clock.get(),
             |pause| clock.set(clock.get() + pause),
-            AFTER_UPDATE_WAIT,
+            free_wait(start),
         );
         (result, tries.get(), clock.get() - origin)
     }
@@ -268,7 +287,7 @@ mod tests {
         let (result, tries, took) = wait_for(None, false);
         assert!(result.unwrap_err().is::<toolcrab_ipc::AlreadyRunning>());
         assert_eq!(took, AFTER_UPDATE_WAIT, "no longer than the wait");
-        assert_eq!(tries, 51);
+        assert_eq!(tries, 301);
 
         let (result, _, _) = wait_for(Some(AFTER_UPDATE_WAIT + FREE_POLL), false);
         assert!(result.is_err(), "too late");
@@ -276,6 +295,26 @@ mod tests {
         let (result, tries, took) = wait_for(None, true);
         assert_eq!(result.unwrap_err().to_string(), "cannot bind");
         assert_eq!((tries, took), (1, Duration::ZERO), "not retried");
+    }
+
+    #[test]
+    fn a_start_after_an_update_outwaits_an_old_instance_still_stopping_its_features() {
+        let (result, _, took) = wait_for(Some(Duration::from_secs(30)), false);
+        assert!(result.is_ok(), "still answering at 10 s, gone at 30 s");
+        assert_eq!(took, Duration::from_secs(30));
+        assert!(AFTER_UPDATE_WAIT >= Duration::from_secs(60));
+    }
+
+    #[test]
+    fn any_other_start_tries_once_and_leaves_the_running_app_to_answer() {
+        for start in [crate::cli::Start::Window, crate::cli::Start::Background] {
+            let (result, tries, took) = waited(start, None, false);
+            assert!(result.unwrap_err().is::<toolcrab_ipc::AlreadyRunning>());
+            assert_eq!((tries, took), (1, Duration::ZERO), "{start:?}: no wait");
+            let (result, tries, _) = waited(start, Some(Duration::ZERO), false);
+            assert!(result.is_ok());
+            assert_eq!(tries, 1, "{start:?}: free at once");
+        }
     }
 
     #[test]
