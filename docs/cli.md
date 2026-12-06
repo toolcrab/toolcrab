@@ -18,10 +18,13 @@ These run without the app:
 - `toolcrab report` prints the details of the newest error report (or this system's details),
   with the last lines of the log, and opens an empty GitHub issue form to paste them into;
   nothing is in the link. `--print` prints the details and the form's link without opening it.
-- `toolcrab disconnect-agents` takes Toolcrab out of every agent on this computer, as Disconnect
-  in Settings → Agents does, Claude Code's status line and hooks too (your own status line comes
-  back). It prints one line per agent and exits 1 when one failed. The Windows uninstaller runs
-  it; on macOS and Linux run it before you delete Toolcrab.
+- `toolcrab disconnect-agents` takes this copy of Toolcrab out of every agent on this computer,
+  Claude Code's status line and hooks too (your own status line comes back). Unlike Disconnect in
+  Settings → Agents, it leaves what another copy of Toolcrab in another folder registered, as long
+  as that copy's program is still there (an entry whose program is gone is removed), and it keeps
+  the access you gave each agent. It prints one line per agent and exits 1 when one failed, with
+  the reason on stderr. The Windows uninstaller runs it; on macOS and Linux run it before you
+  delete Toolcrab.
 
 `doctor` and the app's commands take `--json` for the raw result.
 

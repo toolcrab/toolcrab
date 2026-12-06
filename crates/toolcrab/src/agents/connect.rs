@@ -235,20 +235,22 @@ fn parse_status(id: AgentId, cli: &Path, ran: &Ran) -> Option<Status> {
                     && transport["args"][0].as_str() == Some(SERVER_ARG),
             ))
         }
-        AgentId::Hermes => {
-            let line = ran.stdout.lines().find(|line| {
-                line.trim_start_matches(|c: char| !c.is_alphanumeric())
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
-                    .next()
-                    == Some(SERVER_NAME)
-            });
-            Some(match line {
-                Some(line) => ours(runs_cli(line, &cli.to_string_lossy())),
-                None => Status::NotConnected,
-            })
-        }
+        AgentId::Hermes => Some(match hermes_line(&ran.stdout) {
+            Some(line) => ours(runs_cli(line, &cli.to_string_lossy())),
+            None => Status::NotConnected,
+        }),
         AgentId::OpenCode | AgentId::ClaudeDesktop => None,
     }
+}
+
+/// The line of Hermes' `mcp list` that starts with the server's name.
+fn hermes_line(stdout: &str) -> Option<&str> {
+    stdout.lines().find(|line| {
+        line.trim_start_matches(|c: char| !c.is_alphanumeric())
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
+            .next()
+            == Some(SERVER_NAME)
+    })
 }
 
 /// Whether `line` holds `cli` as a whole word followed by `mcp` as a whole word.
@@ -263,6 +265,42 @@ fn runs_cli(line: &str, cli: &str) -> bool {
             .is_none_or(char::is_whitespace)
             && after.is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace))
     })
+}
+
+/// The program of the entry a status run of `id`'s CLI shows, read as `parse_status` reads it;
+/// for Hermes the absolute path that ends before the word `mcp`. `None` when not told.
+fn registered_program(os: Os, id: AgentId, ran: &Ran) -> Option<String> {
+    match id {
+        AgentId::ClaudeCode => ran
+            .stdout
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("Command:"))
+            .map(|command| command.trim().to_string()),
+        AgentId::Codex => {
+            let json: serde_json::Value = serde_json::from_str(&ran.stdout).ok()?;
+            json["transport"]["command"].as_str().map(str::to_string)
+        }
+        AgentId::Hermes => {
+            let line = hermes_line(&ran.stdout)?;
+            let end = line
+                .match_indices(SERVER_ARG)
+                .map(|(at, _)| at)
+                .find(|&at| {
+                    line[..at].ends_with(' ')
+                        && line[at + SERVER_ARG.len()..]
+                            .chars()
+                            .next()
+                            .is_none_or(char::is_whitespace)
+                })?;
+            let head = line[..end].trim_end();
+            head.char_indices()
+                .filter(|&(at, _)| at == 0 || head[..at].ends_with(char::is_whitespace))
+                .map(|(at, _)| &head[at..])
+                .find(|rest| is_absolute(os, rest))
+                .map(str::to_string)
+        }
+        AgentId::OpenCode | AgentId::ClaudeDesktop => None,
+    }
 }
 
 /// Whether Claude Desktop runs, as this user's process list shows it.
@@ -404,16 +442,30 @@ pub fn status(
     detection: &Detection,
     cli: &Path,
 ) -> Result<Status, Error> {
+    registration(os, system, detection, cli).map(|(status, _)| status)
+}
+
+/// `status`, with the program the entry runs as the agent's CLI tells it (`None` for a config
+/// file route, or when not told).
+fn registration(
+    os: Os,
+    system: &dyn System,
+    detection: &Detection,
+    cli: &Path,
+) -> Result<(Status, Option<String>), Error> {
     let cli_text = cli_text(os, cli)?;
     if detection.id.agent().route != Route::Cli {
-        return Ok(file_status(os, system, detection.id, cli_text)
-            .unwrap_or_else(|error| Status::Unknown(Reason::File(error))));
+        let status = file_status(os, system, detection.id, cli_text)
+            .unwrap_or_else(|error| Status::Unknown(Reason::File(error)));
+        return Ok((status, None));
     }
     let (program, args) = prepare(detection, Op::Status, cli)?;
     Ok(match run(os, system, program, &args, STATUS_TIMEOUT) {
-        Ok(ran) => parse_status(detection.id, cli, &ran)
-            .unwrap_or_else(|| Status::Unknown(Reason::Run(failed(program, &ran)))),
-        Err(error) => Status::Unknown(Reason::Run(error)),
+        Ok(ran) => match parse_status(detection.id, cli, &ran) {
+            Some(status) => (status, registered_program(os, detection.id, &ran)),
+            None => (Status::Unknown(Reason::Run(failed(program, &ran))), None),
+        },
+        Err(error) => (Status::Unknown(Reason::Run(error)), None),
     })
 }
 
@@ -439,7 +491,7 @@ pub fn connect(
     match status(os, system, detection, cli)? {
         Status::Connected => return Ok(()),
         Status::NotConnected => {}
-        Status::Stale => remove(os, system, detection, cli)?,
+        Status::Stale => remove(os, system, detection, cli, Owner::Any)?,
         Status::Unknown(reason) => return Err(reason.into()),
     }
     change(os, system, program, &add)?;
@@ -458,19 +510,37 @@ pub fn disconnect(
     detection: &Detection,
     cli: &Path,
 ) -> Result<(), Error> {
+    disconnect_owned(os, system, detection, cli, Owner::Any)
+}
+
+/// `disconnect` of the entries `owner` takes; another entry stays.
+fn disconnect_owned(
+    os: Os,
+    system: &dyn System,
+    detection: &Detection,
+    cli: &Path,
+    owner: Owner,
+) -> Result<(), Error> {
     if detection.id.agent().route != Route::Cli {
-        return remove(os, system, detection, cli);
+        return remove(os, system, detection, cli, owner);
     }
-    match status(os, system, detection, cli)? {
-        Status::NotConnected => Ok(()),
-        Status::Connected | Status::Stale => remove(os, system, detection, cli),
-        Status::Unknown(reason) => Err(reason.into()),
+    match registration(os, system, detection, cli)? {
+        (Status::NotConnected, _) => Ok(()),
+        (Status::Connected | Status::Stale, program) => {
+            if owner.takes(os, system, program.as_deref()) {
+                remove(os, system, detection, cli, owner)
+            } else {
+                Ok(())
+            }
+        }
+        (Status::Unknown(reason), _) => Err(reason.into()),
     }
 }
 
-/// Removes Toolcrab from every agent of `detections`, as Disconnect does, Claude Code's usage
-/// bridge first (`status_bridge::remove` with `saved`, also when its CLI is missing). Each
-/// agent's result; `NotInstalled` for an agent whose CLI was not found. Blocking.
+/// Removes this copy of Toolcrab from every agent of `detections`, Claude Code's usage bridge
+/// first (`status_bridge::remove` with `saved`, also when its CLI is missing): the entries that
+/// `Owner::This(cli)` takes, so another copy's stay. Each agent's result; `NotInstalled` for an
+/// agent whose CLI was not found. Blocking.
 pub fn disconnect_all(
     os: Os,
     system: &dyn System,
@@ -478,30 +548,60 @@ pub fn disconnect_all(
     cli: &Path,
     saved: &Path,
 ) -> Vec<(AgentId, Result<(), Error>)> {
+    let owner = Owner::This(cli);
     detections
         .iter()
         .map(|detection| {
             let bridge = if detection.id == AgentId::ClaudeCode {
-                super::status_bridge::remove(os, system, saved)
+                super::status_bridge::remove(os, system, saved, owner)
             } else {
                 Ok(())
             };
-            let done = disconnect(os, system, detection, cli);
+            let done = disconnect_owned(os, system, detection, cli, owner);
             (detection.id, bridge.map_err(Error::File).and(done))
         })
         .collect()
 }
 
-/// Removes the entry, whatever its command: by the CLI, or from the config file (a no-op
-/// when it is not there).
-fn remove(os: Os, system: &dyn System, detection: &Detection, cli: &Path) -> Result<(), Error> {
+/// Which of Toolcrab's entries a removal takes, by the program an entry runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner<'a> {
+    /// Every one, whatever it runs: Disconnect in Settings → Agents.
+    Any,
+    /// One that runs this program (Toolcrab's CLI), or no existing file by an absolute path:
+    /// another copy of Toolcrab keeps its entries. `toolcrab disconnect-agents`.
+    This(&'a Path),
+}
+
+impl Owner<'_> {
+    /// Whether the entry that runs `program` (`None`: not told) is taken.
+    pub fn takes(self, os: Os, system: &dyn System, program: Option<&str>) -> bool {
+        let (Owner::This(cli), Some(program)) = (self, program) else {
+            return true;
+        };
+        same_program(os, program, &cli.to_string_lossy())
+            || !is_absolute(os, program)
+            || !system.exists(Path::new(program))
+    }
+}
+
+/// Removes the entry: by the CLI, whatever its command, or from the config file the entries
+/// `owner` takes (a no-op when none is there).
+fn remove(
+    os: Os,
+    system: &dyn System,
+    detection: &Detection,
+    cli: &Path,
+    owner: Owner,
+) -> Result<(), Error> {
     if detection.id.agent().route == Route::Cli {
         let (program, args) = prepare(detection, Op::Remove, cli)?;
         return change(os, system, program, &args);
     }
     let path = config_path(os, system, detection.id)?;
     let before = config_file::read(system, &path)?;
-    if let Some(change) = config_file::plan_remove(detection.id, &path, before)? {
+    let takes = |program: Option<&str>| owner.takes(os, system, program);
+    if let Some(change) = config_file::plan_remove(detection.id, &path, before, &takes)? {
         config_file::apply(system, &change)?;
     }
     Ok(())
@@ -588,7 +688,7 @@ fn failed(program: &Path, ran: &Ran) -> RunError {
 #[cfg(test)]
 mod tests {
     use super::super::detect::{Found, Source};
-    use super::super::tests::{CLI, FakeSystem, unix_home};
+    use super::super::tests::{CLI, FakeSystem, unix_home, windows_home};
     use super::*;
 
     const CLAUDE: &str = "/opt/homebrew/bin/claude";
@@ -1193,6 +1293,153 @@ mod tests {
             results[1],
             (AgentId::ClaudeDesktop, Ok(())),
             "the rest still run"
+        );
+    }
+
+    #[test]
+    fn this_copy_takes_its_own_and_gone_programs_but_not_another_existing_copy() {
+        let cli = Path::new(r"C:\Users\me\AppData\Local\Programs\Toolcrab\toolcrab.exe");
+        let other = r"D:\Tools\Toolcrab\toolcrab.exe";
+        let system = windows_home().path(other);
+        let owner = Owner::This(cli);
+        let takes = |program| owner.takes(Os::Windows, &system, program);
+        for own in [
+            r"C:\Users\me\AppData\Local\Programs\Toolcrab\toolcrab.exe",
+            "c:/users/ME/appdata/local/programs/toolcrab/TOOLCRAB.EXE",
+            r"\\?\C:\Users\me\AppData\Local\Programs\Toolcrab\toolcrab.exe",
+        ] {
+            assert!(takes(Some(own)), "{own}");
+        }
+        assert!(!takes(Some(other)), "another copy's stays");
+        assert!(takes(Some(r"E:\Gone\toolcrab.exe")), "its file is gone");
+        assert!(takes(Some("toolcrab")), "no absolute path");
+        assert!(takes(None), "not told");
+        assert!(Owner::Any.takes(Os::Windows, &system, Some(other)));
+
+        let mac = unix_home().program("/Other/toolcrab");
+        let takes = |program| Owner::This(Path::new(CLI)).takes(Os::Mac, &mac, program);
+        assert!(takes(Some(CLI)));
+        assert!(!takes(Some("/Other/toolcrab")));
+        assert!(
+            takes(Some("/other/toolcrab")),
+            "case counts on macOS and Linux"
+        );
+    }
+
+    #[test]
+    fn disconnect_all_keeps_the_entries_of_another_existing_copy() {
+        const OTHER: &str = "/Other/Toolcrab.app/Contents/MacOS/toolcrab";
+        let cli = Path::new(CLI);
+        let saved = Path::new("/data/claude-status-line.json");
+        let desktop_path = desktop_file();
+        let other_entry = config_file::desktop_entry(OTHER);
+        let system = machine(vec![Ok(assumed_claude_get(OTHER))])
+            .program(OTHER)
+            .path(desktop_path.parent().unwrap())
+            .file(&desktop_path, &other_entry);
+        let claude = detection(AgentId::ClaudeCode, Some(CLAUDE));
+        let desktop = detection(AgentId::ClaudeDesktop, None);
+        let both = [claude.clone(), desktop.clone()];
+        assert_eq!(
+            disconnect_all(Os::Mac, &system, &both, cli, saved),
+            vec![
+                (AgentId::ClaudeCode, Ok(())),
+                (AgentId::ClaudeDesktop, Ok(()))
+            ]
+        );
+        assert_eq!(
+            run_args(&system),
+            vec![os_args(&["mcp", "get", "toolcrab"])]
+        );
+        assert_eq!(system.text(&desktop_path), Some(other_entry.clone()));
+
+        let gone = machine(vec![
+            Ok(assumed_claude_get(OTHER)),
+            Ok(ran(0, "Removed MCP server toolcrab\n", "")),
+        ])
+        .path(desktop_path.parent().unwrap())
+        .file(&desktop_path, &other_entry);
+        assert_eq!(
+            disconnect_all(Os::Mac, &gone, &both, cli, saved),
+            vec![
+                (AgentId::ClaudeCode, Ok(())),
+                (AgentId::ClaudeDesktop, Ok(()))
+            ]
+        );
+        assert_eq!(
+            run_args(&gone)[1],
+            os_args(&["mcp", "remove", "toolcrab", "--scope", "user"]),
+            "a program that is gone goes"
+        );
+        assert_eq!(
+            status(Os::Mac, &gone, &desktop, cli),
+            Ok(Status::NotConnected)
+        );
+
+        let own = machine(Vec::new())
+            .program(OTHER)
+            .path(desktop_path.parent().unwrap())
+            .file(&desktop_path, &config_file::desktop_entry(CLI));
+        assert_eq!(
+            disconnect_all(Os::Mac, &own, std::slice::from_ref(&desktop), cli, saved),
+            vec![(AgentId::ClaudeDesktop, Ok(()))]
+        );
+        assert_eq!(
+            status(Os::Mac, &own, &desktop, cli),
+            Ok(Status::NotConnected)
+        );
+
+        let kept = machine(vec![
+            Ok(assumed_claude_get(OTHER)),
+            Ok(ran(0, "Removed MCP server toolcrab\n", "")),
+        ])
+        .program(OTHER)
+        .path(desktop_path.parent().unwrap())
+        .file(&desktop_path, &other_entry);
+        assert_eq!(disconnect(Os::Mac, &kept, &claude, cli), Ok(()));
+        assert_eq!(disconnect(Os::Mac, &kept, &desktop, cli), Ok(()));
+        assert_eq!(run_args(&kept).len(), 2, "Disconnect in Settings takes any");
+        assert_eq!(
+            status(Os::Mac, &kept, &desktop, cli),
+            Ok(Status::NotConnected)
+        );
+    }
+
+    #[test]
+    fn the_program_of_each_cli_entry() {
+        let claude = assumed_claude_get("/Other/My Apps/toolcrab");
+        assert_eq!(
+            registered_program(Os::Mac, AgentId::ClaudeCode, &claude).as_deref(),
+            Some("/Other/My Apps/toolcrab")
+        );
+        let codex = ran(
+            0,
+            r#"{"name": "toolcrab", "transport": {"type": "stdio", "command": "C:\\T\\toolcrab.exe", "args": ["mcp"]}}"#,
+            "",
+        );
+        assert_eq!(
+            registered_program(Os::Windows, AgentId::Codex, &codex).as_deref(),
+            Some(r"C:\T\toolcrab.exe")
+        );
+        let hermes = |command: &str| {
+            ran(
+                0,
+                &format!(
+                    "MCP servers:\n  ✓ github     stdio  /usr/bin/npx mcp-github\n  ✓ toolcrab   stdio  {command}\n"
+                ),
+                "",
+            )
+        };
+        let read = |command: &str| registered_program(Os::Mac, AgentId::Hermes, &hermes(command));
+        assert_eq!(
+            read("/Other/My Apps/toolcrab mcp --agent hermes").as_deref(),
+            Some("/Other/My Apps/toolcrab")
+        );
+        assert_eq!(read("toolcrab mcp"), None, "no absolute path");
+        assert_eq!(read("/opt/toolcrab serve"), None, "no `mcp` word");
+        assert_eq!(
+            registered_program(Os::Mac, AgentId::ClaudeCode, &assumed_claude_missing()),
+            None
         );
     }
 

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::agents::connect::Owner;
 use crate::agents::tests::{CLI, FakeSystem};
 
 const MOVED: &str = "/Users/me/Downloads/Toolcrab.app/Contents/MacOS/toolcrab";
@@ -21,7 +22,7 @@ fn after_install(before: Option<&str>) -> String {
 }
 
 fn remove_text(before: &str, kept: Option<&str>) -> Option<String> {
-    plan_remove(&path(), Some(before.into()), kept)
+    plan_remove(&path(), Some(before.into()), kept, &|_| true)
         .expect("plans")
         .map(|change| change.after)
 }
@@ -504,7 +505,7 @@ fn removing_twice_or_from_a_file_without_the_bridge_changes_nothing() {
     let removed = remove_text(&once, None).expect("removes");
     assert_eq!(removed, "{\"a\": 1}");
     assert_eq!(remove_text(&removed, None), None);
-    assert_eq!(plan_remove(&path(), None, None).unwrap(), None);
+    assert_eq!(plan_remove(&path(), None, None, &|_| true).unwrap(), None);
     assert_eq!(remove_text("", None), None);
 }
 
@@ -585,7 +586,7 @@ fn invalid_files_are_refused_with_their_error() {
         assert!(error.to_string().contains(want), "{text}: {error}");
         assert!(status(&path(), Some(text), Os::Mac, CLI).is_err(), "{text}");
     }
-    assert!(plan_remove(&path(), Some("{\"a\": ".into()), None).is_err());
+    assert!(plan_remove(&path(), Some("{\"a\": ".into()), None, &|_| true).is_err());
 }
 
 #[test]
@@ -627,7 +628,7 @@ fn install_and_remove_through_the_system_keep_the_users_line() {
         kept,
         "a second install keeps the saved line"
     );
-    remove(Os::Mac, &system, saved).unwrap();
+    remove(Os::Mac, &system, saved, Owner::Any).unwrap();
     assert_eq!(system.text(&path()).unwrap(), before);
     assert_eq!(check(Os::Mac, &system, CLI).unwrap().bridge, Bridge::Off);
 }
@@ -641,4 +642,99 @@ fn an_unreadable_file_changes_nothing() {
     assert!(install(Os::Mac, &system, CLI, Path::new(SAVED)).is_err());
     assert_eq!(system.text(Path::new(SAVED)), None);
     assert_eq!(system.text(&path()).as_deref(), Some("{}"));
+}
+
+#[test]
+fn the_program_is_the_last_shell_word_before_the_subcommand() {
+    let windows = r"C:\Users\O'Brien\AppData\Local\Programs\Toolcrab\toolcrab.exe";
+    for (line, want) in [
+        (command(Os::Mac, CLI, HOOK_ARG), CLI),
+        (bare(CLI, HOOK_ARG), CLI),
+        (bare("/opt/toolcrab", HOOK_ARG), "/opt/toolcrab"),
+        (
+            command(Os::Windows, windows, HOOK_ARG),
+            "C:/Users/O'Brien/AppData/Local/Programs/Toolcrab/toolcrab.exe",
+        ),
+        (
+            format!("\"/My \\\"Apps\\\"/toolcrab\" {HOOK_ARG}"),
+            "/My \"Apps\"/toolcrab",
+        ),
+    ] {
+        assert_eq!(program(&line, HOOK_ARG).as_deref(), Some(want), "{line}");
+    }
+    assert_eq!(program("'/unclosed/toolcrab claude-hook", HOOK_ARG), None);
+    assert_eq!(program("/a/toolcrab claude-status-line", HOOK_ARG), None);
+}
+
+/// `plan_remove` as `toolcrab disconnect-agents` (`Owner::This(CLI)`) runs it on `system`.
+fn remove_this_copy(before: &str, system: &FakeSystem) -> Option<String> {
+    let owner = Owner::This(Path::new(CLI));
+    plan_remove(&path(), Some(before.into()), None, &|program| {
+        owner.takes(Os::Mac, system, program)
+    })
+    .expect("plans")
+    .map(|change| change.after)
+}
+
+#[test]
+fn this_copys_bridge_goes_and_another_existing_copys_stays() {
+    let there = FakeSystem::default().program(MOVED);
+    let gone = FakeSystem::default();
+    let theirs = after_install(None);
+    assert_eq!(
+        remove_this_copy(&theirs, &there),
+        Some("{}\n".into()),
+        "this copy's, though its file is not there"
+    );
+    let other = install_text(None, MOVED).change.after;
+    assert_eq!(
+        remove_this_copy(&other, &there),
+        None,
+        "another copy's stays"
+    );
+    assert_eq!(
+        remove_this_copy(&bare_install("{}", MOVED), &there),
+        None,
+        "also in 0.2.1's bare form"
+    );
+    assert_eq!(remove_this_copy(&other, &gone), Some("{}\n".into()));
+    assert_eq!(
+        remove_text(&other, None),
+        Some("{}\n".into()),
+        "Disconnect takes all"
+    );
+
+    let mut split = json(&other);
+    for event in EVENTS {
+        split["hooks"][event][0]["hooks"][0]["command"] = command(Os::Mac, CLI, HOOK_ARG).into();
+    }
+    let after = remove_this_copy(&split.to_string(), &there).expect("changes");
+    let after = json(&after);
+    assert_eq!(
+        after["statusLine"]["command"],
+        command(Os::Mac, MOVED, STATUS_LINE_ARG),
+        "the other copy's line stays"
+    );
+    assert_eq!(after.get("hooks"), None, "this copy's hooks go");
+}
+
+#[test]
+fn a_group_mixing_their_hook_with_this_copys_stays_on_disconnect_agents() {
+    let text = serde_json::json!({"hooks": {"SessionStart": [
+        {"hooks": [
+            {"type": "command", "command": "echo hi"},
+            {"type": "command", "command": command(Os::Mac, CLI, HOOK_ARG)},
+        ]},
+        {"hooks": [{"type": "command", "command": command(Os::Mac, CLI, HOOK_ARG)}]},
+    ]}})
+    .to_string();
+    let after = remove_this_copy(&text, &FakeSystem::default()).expect("changes");
+    assert_eq!(
+        json(&after),
+        serde_json::json!({"hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": "echo hi"},
+            {"type": "command", "command": command(Os::Mac, CLI, HOOK_ARG)},
+        ]}]}}),
+        "only Toolcrab's own group goes"
+    );
 }

@@ -255,7 +255,8 @@ fn operate(action: Action, detection: &Detection) -> Result<(), connect::Error> 
             {
                 // Best effort: the agent is already disconnected; the tab shows what is left.
                 let saved = dirs.data.join(status_bridge::SAVED_FILE);
-                let _ = status_bridge::remove(Os::CURRENT, &RealSystem, &saved);
+                let _ =
+                    status_bridge::remove(Os::CURRENT, &RealSystem, &saved, connect::Owner::Any);
             }
             Ok(())
         }

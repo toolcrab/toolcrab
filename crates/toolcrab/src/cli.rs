@@ -239,9 +239,9 @@ pub fn disconnect_agents_call(args: &[String]) -> Option<Result<(), String>> {
 
 const DISCONNECT_AGENTS: &str = "disconnect-agents";
 
-/// Takes Toolcrab out of every agent on this computer, as Disconnect in Settings → Agents does,
-/// and puts Claude Code's own status line back; the Windows uninstaller runs it. One line per
-/// agent; exit 1 when one failed.
+/// Takes this copy of Toolcrab out of every agent on this computer (`connect::disconnect_all`:
+/// another copy's entries stay) and puts Claude Code's own status line back; the Windows
+/// uninstaller runs it. One line per agent; exit 1 when one failed.
 fn disconnect_agents() -> i32 {
     use crate::agents::{Os, RealSystem, connect, detect, status_bridge};
     let os = Os::CURRENT;
