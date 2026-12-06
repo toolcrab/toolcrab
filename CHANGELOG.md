@@ -123,8 +123,9 @@ pre-release.
   choose a size.
 - Start fresh after a config.toml that could not be read now saves the values that applied
   instead of the defaults (Keep recordings and Keep prompts forever, a colour history of 500,
-  finished timers kept forever, privacy mode on, Hide from screen capture Always), except the
-  ones you changed, so they still apply after a restart.
+  finished timers kept forever, privacy mode on, Hide from screen capture Always, Launch at
+  login as the system has it), except the ones you changed, so they still apply after a
+  restart. Launch at login no longer comes back on at the next start when you had turned it off.
 - Timer: a timer whose time in timers.json is damaged (a huge number) no longer ends at once or
   closes Toolcrab when you resume, restart or add time to it; it keeps running.
 

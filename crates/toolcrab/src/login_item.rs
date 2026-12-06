@@ -69,6 +69,36 @@ pub fn apply_at_start(cx: &mut App) {
     }
 }
 
+/// Writes the entry as the OS has it into a missing `[general] launch_at_login` when Start fresh
+/// lets go of a config file that failed to load (`features::fill_unchosen`): a missing key reads
+/// as on, and the next start would register an entry the user switched off. Nothing where
+/// launching at login is not offered or the entry cannot be read.
+pub fn fill_unchosen(settings: &mut Settings) {
+    if toolcrab_platform::capabilities().offers(Some(Capability::LaunchAtLogin)) {
+        fill_from(
+            settings,
+            LoginCommand::this_program(&[crate::cli::BACKGROUND]),
+            toolcrab_platform::launch_at_login,
+        );
+    }
+}
+
+/// `fill_unchosen` with the entry read by `read` for `command`. An entry the system switched off
+/// counts as on: Toolcrab wrote it, and the setting on leaves it as the system keeps it.
+fn fill_from(
+    settings: &mut Settings,
+    command: anyhow::Result<LoginCommand>,
+    read: impl Fn(&LoginCommand) -> anyhow::Result<LoginItem>,
+) {
+    if settings.has_key(SECTION, KEY) {
+        return;
+    }
+    match command.and_then(|command| read(&command)) {
+        Ok(item) => settings.set_key_if_missing(SECTION, KEY, item != LoginItem::Off),
+        Err(error) => log::warn!("launch at login: not saved, the entry was not read: {error:#}"),
+    }
+}
+
 /// Brings the entry in line with the setting; at the GUI start and after a change of it. A
 /// failure is logged and shown in the row, never more.
 pub fn apply(cx: &mut App) {
@@ -425,6 +455,77 @@ mod tests {
         }
         let (status, _, writes) = reconcile_appimage(Some(APPIMAGE), APPIMAGE);
         assert_eq!((status, writes), (on, 0), "already right: left alone");
+    }
+
+    /// Start fresh with the entry `item` (`None`: it cannot be read) and the session's own
+    /// `[general]` value `set`; gives the settings as the next start reads them.
+    fn start_fresh(item: Option<LoginItem>, set: Option<bool>) -> Settings {
+        let mut session = Settings::default();
+        if let Some(value) = set {
+            session.set_key(SECTION, KEY, value);
+        }
+        fill_from(&mut session, this_command(), |_| {
+            item.ok_or_else(|| anyhow::anyhow!("denied"))
+        });
+        toml::from_str(&toml::to_string(&session).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn start_fresh_saves_the_entry_as_the_os_has_it_unless_the_user_set_it() {
+        let on = LoginItem::On { stale: false };
+        let stale = LoginItem::On { stale: true };
+        let reloaded = start_fresh(Some(LoginItem::Off), None);
+        assert!(!wanted(&reloaded), "switched off: stays off");
+        assert_eq!(
+            run(wanted(&reloaded), LoginItem::Off),
+            (Status::Item(LoginItem::Off), vec![]),
+            "nothing registered at the next start"
+        );
+        for item in [on, stale, LoginItem::OffBySystem] {
+            assert!(
+                wanted(&start_fresh(Some(item), None)),
+                "on: stays on, {item:?}"
+            );
+        }
+        assert_eq!(
+            run(true, LoginItem::OffBySystem),
+            (Status::Item(LoginItem::OffBySystem), vec![]),
+            "switched off by the system: left as the system keeps it"
+        );
+        for (item, set) in [
+            (LoginItem::Off, true),
+            (on, false),
+            (LoginItem::OffBySystem, false),
+        ] {
+            assert_eq!(
+                wanted(&start_fresh(Some(item), Some(set))),
+                set,
+                "the user's value in that session wins: {item:?}"
+            );
+        }
+        let unread = start_fresh(None, None);
+        assert!(
+            !unread.has_key(SECTION, KEY),
+            "a failed read writes nothing"
+        );
+        assert!(!unread.other.contains_key(SECTION));
+        let mut no_command = Settings::default();
+        fill_from(
+            &mut no_command,
+            Err(anyhow::anyhow!("no path")),
+            |_| unreachable!(),
+        );
+        assert!(!no_command.has_key(SECTION, KEY));
+        let mut set = Settings::default();
+        set.set_key(SECTION, KEY, "flase");
+        fill_from(&mut set, this_command(), |_| {
+            unreachable!("read only when missing")
+        });
+        assert_eq!(set.other[SECTION][KEY].as_str(), Some("flase"));
+    }
+
+    fn this_command() -> anyhow::Result<LoginCommand> {
+        LoginCommand::this_program(&[crate::cli::BACKGROUND])
     }
 
     #[test]
