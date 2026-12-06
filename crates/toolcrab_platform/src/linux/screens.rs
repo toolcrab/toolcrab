@@ -44,7 +44,7 @@ pub fn root_monitor(width: u16, height: u16, width_mm: u16, height_mm: u16) -> M
 
 /// The device pixels per logical point GPUI uses for every window on the X screen, in its
 /// order: `GPUI_X11_SCALE_FACTOR` (`env`) when it is a positive number, the RandR scale when it
-/// is `randr`; else `Xft.dpi` / 96; else the RandR scale; else 1. The RandR scale is the primary
+/// is `randr`; else `Xft.dpi` / 96 when that is a positive number; else the RandR scale; else 1. The RandR scale is the primary
 /// monitor's DPI factor, else the first monitor's with a physical size.
 pub fn gpui_scale(env: Option<&str>, xft_dpi: Option<f32>, monitors: &[Monitor]) -> f64 {
     let env = env.map(str::trim).filter(|value| !value.is_empty());
@@ -58,8 +58,8 @@ pub fn gpui_scale(env: Option<&str>, xft_dpi: Option<f32>, monitors: &[Monitor])
             return f64::from(scale);
         }
     }
-    if let Some(dpi) = xft_dpi {
-        return f64::from(dpi / 96.0);
+    if let Some(scale) = xft_dpi.map(|dpi| dpi / 96.0).filter(|scale| valid(*scale)) {
+        return f64::from(scale);
     }
     randr_scale(monitors).unwrap_or(1.0)
 }
@@ -246,6 +246,44 @@ mod tests {
         for value in ["", "  ", "0", "-1", "abc", "NaN", "inf"] {
             assert_eq!(gpui_scale(Some(value), Some(120.0), &[]), 1.25, "{value:?}");
         }
+    }
+
+    #[test]
+    fn a_bad_xft_dpi_falls_through_to_the_randr_scale() {
+        let hidpi = [monitor(1, rect(0, 0, 3840, 2160), (508, 286), true)];
+        for dpi in [
+            0.0,
+            -0.0,
+            -96.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MIN_POSITIVE,
+        ] {
+            assert_eq!(gpui_scale(None, Some(dpi), &hidpi), 2.0, "{dpi:?}");
+            assert_eq!(gpui_scale(None, Some(dpi), &[]), 1.0, "{dpi:?}: then one");
+        }
+        assert_eq!(
+            gpui_scale(Some("1.5"), Some(f32::NAN), &hidpi),
+            1.5,
+            "the environment still wins"
+        );
+    }
+
+    #[test]
+    fn a_usable_xft_dpi_is_taken_as_it_is_like_the_environment_value() {
+        let hidpi = [monitor(1, rect(0, 0, 3840, 2160), (508, 286), true)];
+        for (dpi, scale) in [(96.0, 1.0), (120.0, 1.25), (192.0, 2.0), (48.0, 0.5)] {
+            assert_eq!(gpui_scale(None, Some(dpi), &hidpi), scale, "{dpi}");
+        }
+        assert_eq!(
+            gpui_scale(None, Some(96_000.0), &hidpi),
+            1000.0,
+            "no upper limit, as for GPUI_X11_SCALE_FACTOR"
+        );
+        assert_eq!(gpui_scale(Some("1000"), None, &hidpi), 1000.0);
+        let tiny = gpui_scale(None, Some(1.0), &hidpi);
+        assert!(tiny > 0.0 && tiny < 0.02, "{tiny}");
     }
 
     #[test]
