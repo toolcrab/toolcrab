@@ -44,9 +44,9 @@ pre-release.
   system notification ("Timer done" and its label), so the end is no longer silent with the
   sound off. Timers that end together give one. macOS asks for permission the first time one is
   needed. With the island on, nothing changes.
-- Clipboard: when an agent's `clipboard.copy` fails, a copy another app makes at that moment
-  now follows that app's rule (a Never save app's copy is not saved) instead of being kept as
-  Toolcrab's own.
+- Clipboard: when an agent's `clipboard.copy` fails before it writes the clipboard, a copy
+  another app makes at that moment now follows that app's rule (a Never save app's copy is
+  not saved) instead of being kept as Toolcrab's own.
 - Processes: `processes.stop` takes the `started_us` that `processes.list` and
   `processes.ports` give, and then refuses when the pid now names another process. An agent
   that passes the `started_us` it read from the list never stops a new process that got the

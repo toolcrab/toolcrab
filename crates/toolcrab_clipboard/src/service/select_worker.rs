@@ -2469,10 +2469,14 @@ mod tests {
         let done = written.clone();
         std::thread::spawn(move || {
             shared
-                .own_write(&board, || {
-                    board.copy_text("an entry chosen in the history");
-                    Ok(())
-                })
+                .own_write(
+                    &board,
+                    || {
+                        board.copy_text("an entry chosen in the history");
+                        Ok(())
+                    },
+                    || Ok(()),
+                )
                 .unwrap();
             done.store(true, Ordering::SeqCst);
         });

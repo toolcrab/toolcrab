@@ -288,11 +288,17 @@ pub fn handle(
             let rich = written_rich(plain, || service.rich_text(entry));
             // Marked, so other clipboard managers and Universal Clipboard skip it too.
             let concealed = entry.is_likely_secret();
-            pasteboard.write(&content_of(entry, &image_path)?, &rich, concealed)?;
-            if concealed {
-                service.wrote_concealed(entry)?;
-            }
-            Ok(json!({ "id": entry.id, "type": type_name(&entry.kind) }))
+            let content = content_of(entry, &image_path)?;
+            service.own_write(
+                pasteboard,
+                || pasteboard.write(&content, &rich, concealed),
+                || {
+                    if concealed {
+                        service.wrote_concealed(entry)?;
+                    }
+                    Ok(json!({ "id": entry.id, "type": type_name(&entry.kind) }))
+                },
+            )
         }
         PIN | UNPIN => {
             let id = find(&entries, wanted)?.id.clone();
