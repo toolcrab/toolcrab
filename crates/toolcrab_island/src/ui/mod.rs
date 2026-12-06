@@ -1168,6 +1168,7 @@ impl IslandView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.reread_reduce_motion();
         let phase = self.machine.phase();
         if phase != before && debug_island() {
             log::info!(
@@ -1220,6 +1221,15 @@ impl IslandView {
         self.schedule_deadline(cx);
         self.update_click_through(window, cx);
         cx.notify();
+    }
+
+    /// Windows sends the island no notice when Animation effects change, so it reads the
+    /// setting again; macOS and Linux keep the value read when the island was made.
+    fn reread_reduce_motion(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            self.reduce_motion = toolcrab_platform::reduce_motion();
+        }
     }
 
     /// Builds this opening's section views.
@@ -1720,6 +1730,7 @@ fn error_rows_height(rows: usize) -> f32 {
 
 impl Render for IslandView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reread_reduce_motion();
         self.sync_mark(window, cx);
         let now = self.now();
         let progress = self.progress.value(now);

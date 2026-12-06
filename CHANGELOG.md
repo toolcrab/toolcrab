@@ -95,7 +95,8 @@ pre-release.
   after an error, the notice stays, so Show in file manager can be clicked again.
 - Windows: with Animation effects turned off (Settings → Accessibility → Visual effects), the
   island and the clipboard cards now move without animation, as they do on macOS and Linux
-  when the system asks to reduce motion.
+  when the system asks to reduce motion. The island follows a change of it at once, also while
+  it is open.
 - Clipboard: when config.toml cannot be read, the clipboard history now records no new copies
   until you choose Start fresh (or fix the file and restart), since your Never save apps are
   unknown then; the history can still be read and pasted from, and the notice says so.
