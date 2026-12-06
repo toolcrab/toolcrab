@@ -142,12 +142,22 @@ pub fn entries(cx: &App) -> Vec<Entry> {
             };
             Entry {
                 need,
-                state: need.state(),
+                state: state_for(need, used, Need::state),
                 used,
                 needed,
             }
         })
         .collect()
+}
+
+/// `need` as `read` gives it, except notifications that nothing on posts: `NotNeeded`, unread,
+/// so the system's notification center is not touched for them.
+fn state_for(need: Need, used: bool, read: impl FnOnce(Need) -> Permission) -> Permission {
+    if need == Need::Notifications && !used {
+        Permission::NotNeeded
+    } else {
+        read(need)
+    }
 }
 
 fn used_and_needed(needed: bool) -> (bool, bool) {
@@ -239,6 +249,28 @@ mod tests {
                 assert_eq!(entry.warns(), warns, "{case}");
             }
         }
+    }
+
+    #[test]
+    fn notifications_are_read_only_while_something_on_posts_them() {
+        let reads = std::cell::Cell::new(0);
+        let read = |_| {
+            reads.set(reads.get() + 1);
+            BLOCKED
+        };
+        assert_eq!(
+            state_for(Need::Notifications, false, read),
+            Permission::NotNeeded
+        );
+        assert_eq!(reads.get(), 0, "timer off: not read");
+        assert_eq!(state_for(Need::Notifications, true, read), BLOCKED);
+        assert_eq!(reads.get(), 1);
+        for need in [Need::Accessibility, Need::Microphone, Need::LaunchAtLogin] {
+            for used in [false, true] {
+                assert_eq!(state_for(need, used, read), BLOCKED, "{need:?} {used}");
+            }
+        }
+        assert_eq!(reads.get(), 7, "the others are read whether used or not");
     }
 
     #[test]
