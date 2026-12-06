@@ -1703,6 +1703,7 @@ timer:
     done: "完了"
     paused: "一時停止中"
     done_ago: "完了（%{ago}）"
+    done_with_duration: "%{duration} · %{done}"
   quick:
     title: "タイマー"
     start: "%{duration}のタイマーを開始"

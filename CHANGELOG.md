@@ -18,6 +18,9 @@ pre-release.
   stays in the list until you remove it, ready to restart. Unpinning a finished timer gives it
   the full keep time again from then, so it never goes at the click. Agents and the CLI use
   `timer.pin` and `timer.unpin`.
+- Timer: a finished timer shows the time it was set for, the time Restart starts again, beside
+  when it ended ("25:00 · Done 3 min ago"). `toolcrab timer list` adds it to a done timer's line
+  ("(set for 25:00)").
 
 ### Changed
 

@@ -1793,6 +1793,7 @@ timer:
     done: "Terminée"
     paused: "En pause"
     done_ago: "Terminée %{ago}"
+    done_with_duration: "%{duration} · %{done}"
   quick:
     title: "Minuterie"
     start: "Démarrer une minuterie de %{duration}"

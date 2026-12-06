@@ -578,7 +578,12 @@ mod tests {
             ),
             (Some("done"), Some(true))
         );
-        assert!(list["text"].as_str().unwrap().contains("tea (pinned)"));
+        assert!(
+            list["text"]
+                .as_str()
+                .unwrap()
+                .contains("tea (set for 0:05) (pinned)")
+        );
         let unpinned = run(&mut registry, UNPIN, json!({ "id": "1" }));
         assert_eq!(
             unpinned.unwrap_err().code,

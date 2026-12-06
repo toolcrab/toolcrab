@@ -458,7 +458,7 @@ impl TimerSection {
         // Beside the close button in every state, as the clipboard's pin.
         buttons.insert(buttons.len() - 1, pin.into_any_element());
         let done = timer.is_done();
-        let subtitle = done_ago(timer, now).unwrap_or_else(|| {
+        let subtitle = done_subtitle(timer, now).unwrap_or_else(|| {
             if matches!(timer.state, State::Paused { .. }) {
                 t!("timer.row.paused")
             } else {
@@ -492,6 +492,7 @@ impl TimerSection {
                                 div()
                                     .text_size(px(tokens::TEXT_SMALL))
                                     .text_color(theme.muted_foreground)
+                                    .truncate()
                                     .child(subtitle),
                             ),
                     )

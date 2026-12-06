@@ -1748,6 +1748,7 @@ timer:
     done: "Fertig"
     paused: "Pausiert"
     done_ago: "Fertig %{ago}"
+    done_with_duration: "%{duration} · %{done}"
   quick:
     title: "Timer"
     start: "%{duration}-Timer starten"

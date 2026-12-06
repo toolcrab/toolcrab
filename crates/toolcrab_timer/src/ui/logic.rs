@@ -50,6 +50,17 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
     Some(t!("timer.row.done_ago", ago = i18n::ago(ago)))
 }
 
+/// A done timer's subtitle: the time it was set for, which Restart starts again, then
+/// `done_ago`: "25:00 · Done 3 min ago".
+pub fn done_subtitle(timer: &Timer, now: SystemTime) -> Option<String> {
+    let done = done_ago(timer, now)?;
+    Some(t!(
+        "timer.row.done_with_duration",
+        duration = i18n::clock(timer.total()),
+        done = done
+    ))
+}
+
 /// The tooltip of a row's pin button.
 pub fn pin_tooltip(pinned: bool) -> String {
     if pinned {
@@ -94,12 +105,18 @@ pub fn table(timers: &[Timer], now: SystemTime) -> String {
                 State::Paused { .. } => "paused",
                 State::Done { .. } => "done",
             };
+            let set_for = if timer.is_done() {
+                format!(" (set for {})", format_remaining(timer.total()))
+            } else {
+                String::new()
+            };
             format!(
-                "{:>3}  {:<8} {:>8}  {}{}",
+                "{:>3}  {:<8} {:>8}  {}{}{}",
                 timer.id,
                 state,
                 remaining_text(timer, now),
                 timer.label.as_deref().unwrap_or("Timer"),
+                set_for,
                 if timer.pinned { " (pinned)" } else { "" }
             )
         })
@@ -353,6 +370,68 @@ mod tests {
             done_ago(&damaged, now).as_deref(),
             Some("Done just now"),
             "an end past what the OS clock holds"
+        );
+    }
+
+    #[test]
+    fn a_done_row_shows_the_time_it_was_set_for() {
+        let mut timers = timers();
+        timers.refresh(at(60));
+        let done = timers.get(2).unwrap().clone();
+        let subtitle = |total_ms: u64| {
+            let mut timer = done.clone();
+            timer.total_ms = total_ms;
+            done_subtitle(&timer, at(60 + 180)).unwrap()
+        };
+        assert_eq!(subtitle(45_000), "0:45 · Done 3 min ago", "seconds only");
+        assert_eq!(
+            subtitle(1_000),
+            "0:01 · Done 3 min ago",
+            "the shortest timer"
+        );
+        assert_eq!(
+            subtitle(25 * 60_000),
+            "25:00 · Done 3 min ago",
+            "whole minutes"
+        );
+        assert_eq!(
+            subtitle(90_500),
+            "1:31 · Done 3 min ago",
+            "a part second rounds up"
+        );
+        assert_eq!(
+            subtitle(3_600_000 + 30 * 60_000),
+            "1:30:00 · Done 3 min ago",
+            "hours and minutes"
+        );
+        assert_eq!(
+            subtitle(86_400_000),
+            "24:00:00 · Done 3 min ago",
+            "the longest"
+        );
+        assert_eq!(
+            subtitle(0),
+            "0:00 · Done 3 min ago",
+            "a damaged empty timer"
+        );
+        assert_eq!(done_subtitle(&timers.get(1).unwrap().clone(), at(60)), None);
+    }
+
+    #[test]
+    fn the_table_gives_a_done_timer_the_time_it_was_set_for() {
+        let mut timers = timers();
+        timers.refresh(at(60));
+        let mut done = timers.get(2).unwrap().clone();
+        let tea = timers.get(1).unwrap().clone();
+        assert_eq!(
+            table(&[done.clone(), tea], at(60)),
+            "  2  done         Done  Timer (set for 1:00)\n  1  running      9:00  tea"
+        );
+        done.pinned = true;
+        done.total_ms = 3_600_000 + 5 * 60_000;
+        assert_eq!(
+            table(&[done], at(60)),
+            "  2  done         Done  Timer (set for 1:05:00) (pinned)"
         );
     }
 
