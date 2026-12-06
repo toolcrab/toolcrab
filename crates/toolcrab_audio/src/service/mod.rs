@@ -41,7 +41,7 @@ pub use volume::{
     TapTarget, Wanted, active_routes, bundle_denial, can_heal, denial, device_percent,
     gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device, wanted_taps,
 };
-use volume::{linger, linger_end, plays_elsewhere, track_quiet};
+use volume::{linger, linger_end, plays_elsewhere, route_connected, track_quiet};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -605,6 +605,11 @@ impl Shared {
             Some(bundle.clone()),
             apply == Apply::Wait && route.is_some(),
         );
+        // A device that went meanwhile is left out of the plan, which then succeeds without it.
+        let applied = applied.and_then(|()| match &route {
+            Some(route) if apply == Apply::Wait => route_connected(route, &self.outputs()),
+            _ => Ok(()),
+        });
         self.notify();
         if apply == Apply::Wait
             && let (Some(route), Err(why)) = (&route, applied)
