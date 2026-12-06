@@ -175,16 +175,31 @@ fn bare_install(before: &str, cli: &str) -> String {
 }
 
 #[test]
-fn the_bare_form_of_0_2_1_is_stale_and_install_upgrades_it_in_place() {
+fn the_bare_form_of_0_2_1_stays_on_and_an_install_upgrades_it_in_place() {
     let theirs = serde_json::json!({"hooks": [{"type": "command", "command": "echo hi"}]});
     let before = serde_json::json!({"model": "opus", "hooks": {"SessionStart": [theirs]}});
     let old = bare_install(&before.to_string(), CLI);
     assert!(!old.contains("exec"), "{old}");
     let found = status(&path(), Some(&old), Os::Mac, CLI).unwrap();
-    assert_eq!(found.bridge, Bridge::Stale);
+    assert_eq!(found.bridge, Bridge::On, "connected as before the update");
     assert!(
         !found.own_status_line,
         "the bare line is ours, not the user's"
+    );
+    let shown = crate::agent_hub::usage::usage(crate::agent_hub::usage::Inputs {
+        found: Some(&Ok(found)),
+        working: false,
+        error: None,
+        preview: None,
+        live: &crate::agent_hub::claude::Live::default(),
+        now: 0,
+        offset: 0,
+    })
+    .unwrap();
+    assert_eq!(
+        shown.show,
+        crate::agent_hub::usage::Show::Waiting,
+        "the bars' place, no Update offer"
     );
 
     let plan = install_text(Some(&old), CLI);
@@ -202,6 +217,13 @@ fn the_bare_form_of_0_2_1_is_stale_and_install_upgrades_it_in_place() {
     let start = value["hooks"]["SessionStart"].as_array().unwrap();
     assert_eq!(start.len(), 2, "upgraded, not added beside: {start:?}");
     assert_eq!(start[0], theirs, "theirs stays first");
+    assert!(
+        is_ours(
+            value["statusLine"]["command"].as_str().unwrap(),
+            STATUS_LINE_ARG
+        ),
+        "0.2.1's recogniser still takes the new form as ours"
+    );
     for event in EVENTS {
         let groups = value["hooks"][event].as_array().unwrap();
         let ours: Vec<_> = groups
@@ -231,7 +253,48 @@ fn the_bare_form_of_0_2_1_is_removed_with_the_users_status_line_put_back() {
     assert_eq!(json(&removed), json(before));
     assert_eq!(bridge(&removed, CLI), Bridge::Off);
     let moved = bare_install("{}", MOVED);
-    assert_eq!(bridge(&moved, CLI), Bridge::Stale, "an old path too");
+    assert_eq!(
+        bridge(&moved, CLI),
+        Bridge::Stale,
+        "an old path stays stale"
+    );
+    assert_eq!(bridge(&moved, MOVED), Bridge::On);
+    let mut mixed = json(&old);
+    mixed["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = bare(MOVED, HOOK_ARG).into();
+    assert_eq!(
+        bridge(&mixed.to_string(), CLI),
+        Bridge::Stale,
+        "one hook of another path"
+    );
+    let mut half = json(&old);
+    half["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = command(Os::Mac, CLI, HOOK_ARG).into();
+    assert_eq!(
+        bridge(&half.to_string(), CLI),
+        Bridge::On,
+        "either form of this path"
+    );
+    let windows = r"C:\Users\Jo Ann\Toolcrab\toolcrab.exe";
+    let new_windows = plan_install(&path(), None, Os::Windows, windows)
+        .unwrap()
+        .unwrap()
+        .change
+        .after;
+    let bare_windows = [STATUS_LINE_ARG, HOOK_ARG]
+        .iter()
+        .fold(new_windows, |text, arg| {
+            text.replace(
+                &command(Os::Windows, windows, arg),
+                &bare_command(Os::Windows, windows, arg),
+            )
+        });
+    assert!(bare_windows.contains("\"'C:/Users/Jo Ann/Toolcrab/toolcrab.exe' claude-hook\""));
+    assert_eq!(
+        status(&path(), Some(&bare_windows), Os::Windows, windows)
+            .unwrap()
+            .bridge,
+        Bridge::On,
+        "Windows' bare form of this path"
+    );
     assert_eq!(json(&remove_text(&moved, None).unwrap()), json("{}"));
     let ours = saved_text(Some(&format!(
         "{{\"command\": {}}}",

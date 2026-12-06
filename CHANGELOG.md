@@ -17,8 +17,9 @@ pre-release.
 
 - Claude Code: the status line and hooks Toolcrab adds now do nothing when Toolcrab's program is
   gone, so removing Toolcrab no longer makes every session start and end report a hook error.
-  Ones added by 0.2.1 show Update on Claude Code's card, which rewrites them; Remove still takes
-  either form away and puts your own status line back.
+  Ones added by 0.2.1 keep working and count as connected; they get the new form the next time
+  Toolcrab writes them (Connect again, or after the app moved). Remove takes either form away
+  and puts your own status line back.
 - Windows: uninstalling Toolcrab now disconnects it from your agents and puts Claude Code's own
   status line back. An update keeps them connected. `toolcrab disconnect-agents` does the same
   by hand, without the app, on every system.

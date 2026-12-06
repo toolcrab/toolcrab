@@ -160,8 +160,9 @@ then runs your command with the same input and prints its output unchanged; with
 prints `Opus · 5h 23% · week 41%`. On Windows the path is written with forward slashes for Git
 Bash, which Claude Code uses there. Each command does nothing once Toolcrab's program is gone,
 so a removed Toolcrab leaves no failing hook, only an empty status line until you remove them.
-Toolcrab 0.2.1 wrote the bare `'…/toolcrab' claude-hook`: the card then offers Update, which
-rewrites them in this form and keeps your saved status line.
+Toolcrab 0.2.1 wrote the bare `'…/toolcrab' claude-hook`: it still counts as connected, and the
+next write (Connect again, or Update after the app moved) puts it in this form, keeping your
+saved status line.
 
 `toolcrab claude-status-line` and `toolcrab claude-hook` read Claude Code's JSON on stdin, hand
 the running app the session id, the project folder's name (never the path), the model name, the
