@@ -11,6 +11,10 @@ use crate::tagstruct::{
     TagWriter, Volume,
 };
 
+/// A timed-wait limit no test reaches: [`Peer`] answers or stalls at once, so with it only a
+/// scripted stall returns `None`, however slow the machine.
+pub const UNREACHED: Duration = Duration::from_secs(3600);
+
 /// Replays `input` to the client and records everything the client writes.
 ///
 /// A read at an offset listed in `stalls` fails once with `WouldBlock` (as a socket whose read
