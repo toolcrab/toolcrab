@@ -12,6 +12,9 @@ pre-release.
 - Linux AppImage: agent tools, the status line and hooks answer faster. Toolcrab no longer
   rereads both program files on each request from the same program; a changed file is still
   checked in full.
+- Dictation: with Allow volume control for call apps on, Zoom, Teams, FaceTime and other call
+  apps are now lowered while you dictate, like any other app, and come back when you stop. Off,
+  they are still never touched.
 
 ### Fixed
 

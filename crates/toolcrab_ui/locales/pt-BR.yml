@@ -439,7 +439,7 @@ settings:
     order_description: "Arraste um app pelo ícone ou pelo nome (ou pressione %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir sua própria ordem; os apps que você não posicionou vêm depois, na ordem automática."
     reset_order: "Redefinir para a ordem automática"
     listen_mic_description: "O painel de som mede o microfone enquanto está na tela. Desligado: o microfone nunca é gravado."
-    allow_call_apps_description: "Zoom, Teams, FaceTime e outros apps de chamadas podem ser controlados como qualquer app. Isso pode prejudicar o cancelamento de eco nas chamadas. Desligado: eles nunca são alterados."
+    allow_call_apps_description: "Zoom, Teams, FaceTime e outros apps de chamadas podem ser controlados como qualquer app e ficam mais baixos enquanto você dita. Isso pode prejudicar o cancelamento de eco nas chamadas. Desligado: eles nunca são alterados."
     boost_above_100_description: "Um app pode ficar até duas vezes mais alto. O som dele passa a chegar uns 20–40 ms atrasado: em vídeos, imagem e som saem de sincronia, e dá para sentir em jogos e chamadas. Enquanto ele estiver acima de 100 %, o mixer de volume do Windows o mostra em quase 0 %, e se o Toolcrab parar inesperadamente, o app fica quase mudo até o Toolcrab abrir de novo. Apps em 100 % ou menos não são afetados. Desligado: no máximo 100 %."
     volumes_description: "Os volumes que você alterou são lembrados por app."
     volumes_description_off: "Os volumes que você alterou são lembrados por app. Ative Áudio por app em Módulos para redefini-los."
@@ -638,8 +638,8 @@ settings:
     pause_reminder_off: "Desativado"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos."
-    duck_others_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Chamadas e apps de produção musical não mudam."
-    duck_others_headset_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Chamadas e apps de produção musical não mudam. Não enquanto fones de ouvido Bluetooth tocam e gravam com o próprio microfone: o sistema já os deixa mais baixos."
+    duck_others_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Apps de produção musical não mudam. Apps de chamadas só ficam mais baixos se o controle de volume deles estiver permitido em Ajustes → Áudio."
+    duck_others_headset_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Apps de produção musical não mudam. Apps de chamadas só ficam mais baixos se o controle de volume deles estiver permitido em Ajustes → Áudio. Não enquanto fones de ouvido Bluetooth tocam e gravam com o próprio microfone: o sistema já os deixa mais baixos."
     duck_silent: "Mudo"
   timer:
     sound_description:

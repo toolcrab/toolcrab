@@ -441,7 +441,7 @@ settings:
     order_description: "Drag an app by its icon or name (or press %{alt}%{shift}↑ / %{alt}%{shift}↓) to set your own order; apps you have not placed follow it in the automatic order."
     reset_order: Reset to automatic order
     listen_mic_description: "The sound panel measures the microphone while it is on screen. Off: the microphone is never recorded."
-    allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app. This can break echo cancellation in calls. Off: they are never touched."
+    allow_call_apps_description: "Zoom, Teams, FaceTime and other call apps can be controlled like any app and are lowered while you dictate. This can break echo cancellation in calls. Off: they are never touched."
     boost_above_100_description: "An app can be made up to twice as loud. Its sound then comes about 20–40 ms late: lip sync drifts in videos, and you feel it in games and calls. While it is above 100 %, the Windows volume mixer shows it at almost 0 %, and if Toolcrab stops unexpectedly the app stays quiet until Toolcrab starts again. Apps at 100 % or below are not affected. Off: at most 100 %."
     volumes_description: Volumes you changed are remembered per app.
     volumes_description_off: Volumes you changed are remembered per app. Turn on Per-app audio in Modules to reset them.
@@ -640,8 +640,8 @@ settings:
     pause_reminder_off: "Off"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
-    duck_others_description: "Other apps play quieter while you dictate and come back when you stop. Calls and music production apps are not changed."
-    duck_others_headset_description: "Other apps play quieter while you dictate and come back when you stop. Calls and music production apps are not changed. Nothing is lowered while Bluetooth headphones play and record with their own microphone: the system already makes them quieter then."
+    duck_others_description: "Other apps play quieter while you dictate and come back when you stop. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio."
+    duck_others_headset_description: "Other apps play quieter while you dictate and come back when you stop. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio. Nothing is lowered while Bluetooth headphones play and record with their own microphone: the system already makes them quieter then."
     duck_silent: "Silent"
   timer:
     sound_description:

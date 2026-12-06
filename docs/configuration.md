@@ -144,7 +144,8 @@ wide = ["gpu"]
 listen_mic = false             # the sound panel shows the microphone level (it records while
                                # the panel shows); off: the microphone is never recorded
 allow_call_apps = false        # Zoom, Teams, FaceTime and other call apps can be controlled
-                               # like any app (may break echo cancellation); off: never touched
+                               # like any app and are lowered while a dictation records (may
+                               # break echo cancellation); off: never touched
 boost_above_100 = false        # Windows: allow per-app volume above 100 % (delays the app's
                                # sound by 20–40 ms; needs build 20348 or later)
 
@@ -194,7 +195,8 @@ send_preview = false           # with "paste_and_send" and auto_actions: show th
                                # 2 seconds before it is pasted and sent; a value that is not
                                # true or false counts as true
 duck_others = true             # other apps play quieter while a dictation records (needs
-                               # per-app audio; calls and music production apps are not changed)
+                               # per-app audio; music production apps are not changed, call
+                               # apps only with [audio] allow_call_apps)
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
 ```

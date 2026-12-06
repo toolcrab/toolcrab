@@ -1243,7 +1243,7 @@ impl Shared {
                 .copied()
                 .unwrap_or_default()
                 .capped(self.max_volume());
-            let factor = if duckable(app) {
+            let factor = if duckable(app, self.call_apps_allowed()) {
                 self.duck_factor(app, Instant::now())
             } else {
                 1.0
@@ -1280,7 +1280,9 @@ impl Shared {
             .filter(|row| row.playing)
             .filter_map(AppRow::key)
             .collect();
-        lock(&self.ramp).map_or(Duck::NONE, |ramp| ramp.duck(now, playing))
+        let mut duck = lock(&self.ramp).map_or(Duck::NONE, |ramp| ramp.duck(now, playing));
+        duck.calls = self.call_apps_allowed();
+        duck
     }
 
     /// True while other apps are lowered or coming back.

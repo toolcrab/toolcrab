@@ -521,7 +521,7 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.duck_others),
             "Other apps play quieter while a dictation records, at duck_percent of their own \
              volume, and come back when it stops; a pause keeps them lower. Needs Per-app audio. \
-             Calls and music production apps are not changed.",
+             Music production apps are not changed; call apps only with audio.allow_call_apps.",
         ),
         spec(
             "duck_percent",

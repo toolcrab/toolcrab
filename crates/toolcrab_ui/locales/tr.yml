@@ -433,7 +433,7 @@ settings:
     order_description: "Kendi sıranızı belirlemek için bir uygulamayı simgesinden veya adından sürükleyin (ya da %{alt}%{shift}↑ / %{alt}%{shift}↓ tuşlarına basın); yerleştirmediğiniz uygulamalar ardından otomatik sırayla gelir."
     reset_order: "Otomatik sıraya sıfırla"
     listen_mic_description: "Ses paneli ekrandayken mikrofonu ölçer. Kapalı: mikrofon hiçbir zaman kaydedilmez."
-    allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
+    allow_call_apps_description: "Zoom, Teams, FaceTime ve diğer arama uygulamaları her uygulama gibi denetlenebilir ve dikte ederken sesleri kısılır. Bu, aramalarda yankı engellemeyi bozabilir. Kapalı: bunlara hiç dokunulmaz."
     boost_above_100_description: "Bir uygulama iki katına kadar yüksek sesli yapılabilir. Bu durumda sesi yaklaşık 20–40 ms gecikir: videolarda ses görüntüden kayar, oyunlarda ve aramalarda fark edilir. %100'ün üzerindeyken Windows ses düzeyi karıştırıcısı onu neredeyse %0'da gösterir ve Toolcrab beklenmedik şekilde kapanırsa uygulama, Toolcrab yeniden başlayana kadar neredeyse sessiz kalır. %100 veya altındaki uygulamalar etkilenmez. Kapalı: en fazla %100."
     volumes_description: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır."
     volumes_description_off: "Değiştirdiğiniz ses düzeyleri uygulama başına hatırlanır. Bunları sıfırlamak için Modüller'de “Uygulama başına ses” modülünü açın."
@@ -631,8 +631,8 @@ settings:
     pause_reminder_off: "Kapalı"
     pause_reminder_minutes: "%{minutes} dk"
     pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
-    duck_others_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Aramalar ve müzik prodüksiyonu uygulamaları değişmez."
-    duck_others_headset_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Aramalar ve müzik prodüksiyonu uygulamaları değişmez. Bluetooth kulaklık hem çalıp hem kendi mikrofonuyla kayıt yaparken değil: sistem o sırada sesini zaten kısar."
+    duck_others_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır."
+    duck_others_headset_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır. Bluetooth kulaklık hem çalıp hem kendi mikrofonuyla kayıt yaparken değil: sistem o sırada sesini zaten kısar."
     duck_silent: "Sessiz"
   timer:
     sound_description:

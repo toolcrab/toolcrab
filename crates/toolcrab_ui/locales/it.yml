@@ -439,7 +439,7 @@ settings:
     order_description: "Trascina un'app per l'icona o il nome (o premi %{alt}%{shift}↑ / %{alt}%{shift}↓) per impostare il tuo ordine; le app che non hai posizionato seguono in ordine automatico."
     reset_order: Ripristina ordine automatico
     listen_mic_description: "Il pannello audio misura il microfono finché è sullo schermo. Disattivato: il microfono non viene mai registrato."
-    allow_call_apps_description: "Zoom, Teams, FaceTime e le altre app per chiamate si possono regolare come qualsiasi app. Può compromettere la cancellazione dell'eco durante le chiamate. Disattivato: non vengono mai toccate."
+    allow_call_apps_description: "Zoom, Teams, FaceTime e le altre app per chiamate si possono regolare come qualsiasi app e si abbassano mentre detti. Può compromettere la cancellazione dell'eco durante le chiamate. Disattivato: non vengono mai toccate."
     boost_above_100_description: "Un'app può diventare fino al doppio più forte. Il suo suono arriva allora con circa 20–40 ms di ritardo: nei video audio e immagine si sfasano, e lo si avverte nei giochi e nelle chiamate. Finché supera il 100 %, il mixer del volume di Windows la mostra quasi a 0 %, e se Toolcrab si chiude inaspettatamente, l'app resta quasi muta finché Toolcrab non si riavvia. Le app al 100 % o meno non ne risentono. Disattivato: al massimo 100 %."
     volumes_description: I volumi che hai modificato vengono ricordati per ogni app.
     volumes_description_off: I volumi che hai modificato vengono ricordati per ogni app. Attiva Audio per app in Moduli per ripristinarli.
@@ -638,8 +638,8 @@ settings:
     pause_reminder_off: "No"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi."
-    duck_others_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le chiamate e le app di produzione musicale non cambiano."
-    duck_others_headset_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le chiamate e le app di produzione musicale non cambiano. Non mentre delle cuffie Bluetooth riproducono e registrano con il proprio microfono: il sistema le rende già più basse."
+    duck_others_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio."
+    duck_others_headset_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio. Non mentre delle cuffie Bluetooth riproducono e registrano con il proprio microfono: il sistema le rende già più basse."
     duck_silent: "Muto"
   timer:
     sound_description:

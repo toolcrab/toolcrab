@@ -439,7 +439,7 @@ settings:
     order_description: "Faites glisser une app par son icône ou son nom (ou appuyez sur %{alt}%{shift}↑ / %{alt}%{shift}↓) pour définir votre propre ordre ; les apps que vous n’avez pas placées suivent dans l’ordre automatique."
     reset_order: "Rétablir l’ordre automatique"
     listen_mic_description: "Le panneau du son mesure le micro tant qu'il est à l'écran. Désactivé : le micro n'est jamais enregistré."
-    allow_call_apps_description: "Zoom, Teams, FaceTime et les autres apps d’appels se règlent comme n’importe quelle app. Cela peut perturber l’annulation d’écho pendant les appels. Désactivé : elles ne sont jamais modifiées."
+    allow_call_apps_description: "Zoom, Teams, FaceTime et les autres apps d’appels se règlent comme n’importe quelle app et baissent pendant que vous dictez. Cela peut perturber l’annulation d’écho pendant les appels. Désactivé : elles ne sont jamais modifiées."
     boost_above_100_description: "Une app peut devenir jusqu’à deux fois plus forte. Son son arrive alors avec environ 20 à 40 ms de retard : dans les vidéos, l’image et le son se décalent, et on le sent dans les jeux et les appels. Tant qu’elle dépasse 100 %, le mélangeur de volume de Windows l’affiche à presque 0 %, et si Toolcrab s’arrête de façon inattendue, l’app reste presque inaudible jusqu’au prochain démarrage de Toolcrab. Les apps à 100 % ou moins ne sont pas touchées. Désactivé : 100 % au maximum."
     volumes_description: "Les volumes que vous avez modifiés sont mémorisés par app."
     volumes_description_off: "Les volumes que vous avez modifiés sont mémorisés par app. Activez Audio par app dans Modules pour les réinitialiser."
@@ -638,8 +638,8 @@ settings:
     pause_reminder_off: "Désactivé"
     pause_reminder_minutes: "%{minutes} min"
     pause_sound_description: "Un son bref quand vous parlez pendant que l’enregistrement est en pause, au plus une fois toutes les 30 secondes."
-    duck_others_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les appels et les apps de production musicale ne changent pas."
-    duck_others_headset_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les appels et les apps de production musicale ne changent pas. Pas pendant qu’un casque Bluetooth joue et enregistre avec son propre micro : le système le rend déjà moins fort."
+    duck_others_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les apps de production musicale ne changent pas. Les apps d’appels ne baissent que si le réglage de leur volume est autorisé dans Réglages → Audio."
+    duck_others_headset_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les apps de production musicale ne changent pas. Les apps d’appels ne baissent que si le réglage de leur volume est autorisé dans Réglages → Audio. Pas pendant qu’un casque Bluetooth joue et enregistre avec son propre micro : le système le rend déjà moins fort."
     duck_silent: "Muet"
   timer:
     sound_description:
