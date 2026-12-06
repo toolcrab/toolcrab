@@ -353,16 +353,26 @@ impl Shared {
         *lock(&self.notifier) = notifier;
     }
 
-    /// Runs `write` (Toolcrab writing the pasteboard) and remembers the change count after it,
-    /// so the watcher records that copy without a "Copied" notice. The watcher waits for the
-    /// lock, so it cannot see the new count before it is remembered.
-    pub fn own_write<R>(&self, pasteboard: &dyn Pasteboard, write: impl FnOnce() -> R) -> R {
+    /// Runs `write` (Toolcrab writing the pasteboard) and, when it succeeded and the change
+    /// count moved, remembers the count after it, so the watcher records that copy without a
+    /// "Copied" notice. A failed write leaves any change to the app rules, as another app's
+    /// copy. The watcher waits for the lock, so it cannot see the new count before it is
+    /// remembered.
+    pub fn own_write<R>(
+        &self,
+        pasteboard: &dyn Pasteboard,
+        write: impl FnOnce() -> Result<R>,
+    ) -> Result<R> {
         let mut own = lock(&self.own_write);
+        let before = pasteboard.change_count();
         let result = write();
-        own.last = Some(OwnWrite {
-            count: pasteboard.change_count(),
-            recorded: false,
-        });
+        let count = pasteboard.change_count();
+        if result.is_ok() && count != before {
+            own.last = Some(OwnWrite {
+                count,
+                recorded: false,
+            });
+        }
         result
     }
 
@@ -2316,9 +2326,12 @@ mod tests {
         copy_from(&service, &pasteboard, "older", Some("com.notes"));
         copy_from(&service, &pasteboard, "newer", None);
         shared.set_app_rule(&"com.banned".into(), Some(AppRule::Never));
-        shared.own_write(&pasteboard, || {
-            pasteboard.copy(text_from("older", "com.banned"))
-        });
+        shared
+            .own_write(&pasteboard, || {
+                pasteboard.copy(text_from("older", "com.banned"));
+                Ok(())
+            })
+            .unwrap();
         let entries = wait_for(&service, |e| texts(e) == ["older", "newer"]);
         assert_eq!(texts(&entries), ["older", "newer"]);
         assert_eq!(
@@ -2473,7 +2486,12 @@ mod tests {
         let (_dir, pasteboard, shared, service) = front_setup("svc-front-own");
         pasteboard.polls(&[(Some("com.never"), None)]);
         assert!(pasteboard.wait_polls());
-        shared.own_write(&pasteboard, || pasteboard.copy(plain(PASSWORD)));
+        shared
+            .own_write(&pasteboard, || {
+                pasteboard.copy(plain(PASSWORD));
+                Ok(())
+            })
+            .unwrap();
         let entries = wait_for(&service, |e| e.len() == 2);
         assert_eq!(texts(&entries), [PASSWORD, "first"]);
         assert_eq!(entries[0].source_app, None, "the own write names no app");
@@ -3074,7 +3092,12 @@ mod tests {
         copy_from(&service, &pasteboard, PASSWORD, Some("com.a"));
         copy_from(&service, &pasteboard, "other", None);
         let id = service.entries()[1].id.clone();
-        shared.own_write(&pasteboard, || pasteboard.copy_text(PASSWORD));
+        shared
+            .own_write(&pasteboard, || {
+                pasteboard.copy_text(PASSWORD);
+                Ok(())
+            })
+            .unwrap();
         let entries = wait_for(&service, |e| texts(e)[0] == PASSWORD);
         assert_eq!(
             (entries[0].id.as_str(), entries[0].secret),
@@ -3532,15 +3555,15 @@ mod tests {
         );
         settle(&pasteboard);
         *lock(&during_read) = Some(with_rtf("the user's words", "com.example.Notes"));
-        shared.own_write(&pasteboard, || {
-            pasteboard
-                .write(
+        shared
+            .own_write(&pasteboard, || {
+                pasteboard.write(
                     &PasteboardContent::Text("own".into()),
                     &RichText::default(),
                     false,
                 )
-                .unwrap()
-        });
+            })
+            .unwrap();
         wait_for(&service, |entries| {
             entries
                 .first()
@@ -3580,15 +3603,15 @@ mod tests {
         );
         settle(&pasteboard);
         *lock(&during_read) = Some(text_from("vault secret words", "com.example.Vault"));
-        shared.own_write(&pasteboard, || {
-            pasteboard
-                .write(
+        shared
+            .own_write(&pasteboard, || {
+                pasteboard.write(
                     &PasteboardContent::Text("own".into()),
                     &RichText::default(),
                     false,
                 )
-                .unwrap()
-        });
+            })
+            .unwrap();
         settle(&pasteboard);
         settle(&pasteboard);
         assert_eq!(
@@ -3599,6 +3622,84 @@ mod tests {
         let saved = fs::read_to_string(dir.join("history.json")).unwrap_or_default();
         assert!(!saved.contains("vault"), "{saved}");
         assert_eq!(texts_of(&notices), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_never_apps_copy_during_a_failed_own_write_is_not_saved() {
+        let dir = test_dir("svc-own-failed-never");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        shared.set_app_rules(never("com.example.Vault"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        let answer = shared.own_write(&pasteboard, || -> Result<()> {
+            pasteboard.copy(text_from("vault secret words", "com.example.Vault"));
+            anyhow::bail!("the write failed")
+        });
+        assert_eq!(answer.unwrap_err().to_string(), "the write failed");
+        assert_eq!(shared.own_write_at(pasteboard.change_count()), None);
+        settle(&pasteboard);
+        settle(&pasteboard);
+        assert_eq!(texts(&service.entries()), Vec::<String>::new());
+        assert_eq!(texts_of(&notices), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_app_copy_during_a_failed_own_write_is_recorded_as_the_apps() {
+        let dir = test_dir("svc-own-failed-app");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        let _ = shared.own_write(&pasteboard, || -> Result<()> {
+            pasteboard.copy(text_from("notes words", "com.example.Notes"));
+            anyhow::bail!("the write failed")
+        });
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["notes words"]);
+        assert_eq!(
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.example.Notes")
+        );
+        settle(&pasteboard);
+        assert_eq!(texts_of(&notices), ["Copied"]);
+    }
+
+    #[test]
+    fn only_a_successful_own_write_that_moved_the_count_is_own() {
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        let start = pasteboard.change_count();
+        let failed = shared.own_write(&pasteboard, || -> Result<()> { anyhow::bail!("no") });
+        assert!(failed.is_err());
+        assert_eq!(
+            shared.own_write_at(start),
+            None,
+            "a failed write, no change"
+        );
+
+        shared.own_write(&pasteboard, || Ok(())).unwrap();
+        assert_eq!(
+            shared.own_write_at(start),
+            None,
+            "a write that changed nothing"
+        );
+
+        let answer = shared.own_write(&pasteboard, || {
+            pasteboard.copy_text("own");
+            Ok(7)
+        });
+        assert_eq!(answer.unwrap(), 7);
+        let own = pasteboard.change_count();
+        assert_ne!(own, start);
+        assert_eq!(shared.own_write_at(own), Some(false));
+
+        let _ = shared.own_write(&pasteboard, || -> Result<()> { anyhow::bail!("no") });
+        assert_eq!(
+            shared.own_write_at(own),
+            Some(false),
+            "a failed write keeps the last own one"
+        );
     }
 
     /// A shared state whose notices land in the returned receiver.
@@ -3673,7 +3774,12 @@ mod tests {
             ["Copied", "Copied"],
             "a copy again of a marked entry is no new password"
         );
-        shared.own_write(&pasteboard, || pasteboard.copy_text("other"));
+        shared
+            .own_write(&pasteboard, || {
+                pasteboard.copy_text("other");
+                Ok(())
+            })
+            .unwrap();
         wait_for(&service, |e| texts(e)[0] == "other");
         settle(&pasteboard);
         assert_eq!(texts_of(&notices), Vec::<String>::new(), "our own write");

@@ -41,6 +41,9 @@ pre-release.
   system notification ("Timer done" and its label), so the end is no longer silent with the
   sound off. Timers that end together give one. macOS asks for permission the first time one is
   needed. With the island on, nothing changes.
+- Clipboard: when an agent's `clipboard.copy` fails, a copy another app makes at that moment
+  now follows that app's rule (a Never save app's copy is not saved) instead of being kept as
+  Toolcrab's own.
 
 ## [0.2.1] - 2026-12-05
 
