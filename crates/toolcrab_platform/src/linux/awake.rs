@@ -267,6 +267,7 @@ mod bus {
         // Watched before the call: the portal sends its Response (0 when granted) right after it.
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
+            .sender(portal::DESKTOP)?
             .interface("org.freedesktop.portal.Request")?
             .member("Response")?
             .build();
