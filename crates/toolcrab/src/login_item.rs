@@ -49,6 +49,33 @@ pub fn wanted(settings: &Settings) -> bool {
         .unwrap_or(true)
 }
 
+/// The setting as Settings and the Permissions list show it: while the config file is unread
+/// and the key is missing, the entry as the OS has it (what Start fresh saves); else `wanted`.
+pub fn shown(cx: &App) -> bool {
+    let status = STATUS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    shown_of(
+        settings::get(cx),
+        settings::config_unread(cx),
+        status.as_ref(),
+    )
+}
+
+fn shown_of(settings: &Settings, unread: bool, status: Option<&Status>) -> bool {
+    match status {
+        Some(Status::Item(item)) if unread && !settings.has_key(SECTION, KEY) => on_at_login(*item),
+        _ => wanted(settings),
+    }
+}
+
+/// `item` as the setting: an entry the system switched off counts as on, since Toolcrab wrote
+/// it and the setting on leaves it as the system keeps it.
+fn on_at_login(item: LoginItem) -> bool {
+    item != LoginItem::Off
+}
+
 /// The entry after the last reconcile, for the Settings row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -83,8 +110,7 @@ pub fn fill_unchosen(settings: &mut Settings) {
     }
 }
 
-/// `fill_unchosen` with the entry read by `read` for `command`. An entry the system switched off
-/// counts as on: Toolcrab wrote it, and the setting on leaves it as the system keeps it.
+/// `fill_unchosen` with the entry read by `read` for `command`, mapped by `on_at_login`.
 fn fill_from(
     settings: &mut Settings,
     command: anyhow::Result<LoginCommand>,
@@ -94,7 +120,7 @@ fn fill_from(
         return;
     }
     match command.and_then(|command| read(&command)) {
-        Ok(item) => settings.set_key_if_missing(SECTION, KEY, item != LoginItem::Off),
+        Ok(item) => settings.set_key_if_missing(SECTION, KEY, on_at_login(item)),
         Err(error) => log::warn!("launch at login: not saved, the entry was not read: {error:#}"),
     }
 }
@@ -522,6 +548,46 @@ mod tests {
             unreachable!("read only when missing")
         });
         assert_eq!(set.other[SECTION][KEY].as_str(), Some("flase"));
+    }
+
+    #[test]
+    fn an_unread_config_without_the_key_shows_the_entry_as_start_fresh_would_save_it() {
+        let on = LoginItem::On { stale: false };
+        let stale = LoginItem::On { stale: true };
+        let missing = Settings::default();
+        for item in [LoginItem::Off, on, stale, LoginItem::OffBySystem] {
+            assert_eq!(
+                shown_of(&missing, true, Some(&Status::Item(item))),
+                wanted(&start_fresh(Some(item), None)),
+                "as Start fresh saves it: {item:?}"
+            );
+        }
+        assert!(!shown_of(
+            &missing,
+            true,
+            Some(&Status::Item(LoginItem::Off))
+        ));
+        for unknown in [None, Some(Status::Failed("denied".into()))] {
+            assert!(
+                shown_of(&missing, true, unknown.as_ref()),
+                "not read: the setting, {unknown:?}"
+            );
+        }
+        let off = Status::Item(LoginItem::Off);
+        assert!(
+            shown_of(&missing, false, Some(&off)),
+            "config read: the setting"
+        );
+        let mut set = Settings::default();
+        set.set_key(SECTION, KEY, true);
+        assert!(
+            shown_of(&set, true, Some(&off)),
+            "the switch set in that session wins"
+        );
+        set.set_key(SECTION, KEY, false);
+        let by_system = Status::Item(LoginItem::OffBySystem);
+        assert!(!shown_of(&set, true, Some(&by_system)));
+        assert!(!shown_of(&set, false, Some(&by_system)));
     }
 
     fn this_command() -> anyhow::Result<LoginCommand> {

@@ -149,9 +149,7 @@ fn tray_icon_row(url: &'static str) -> Row {
 fn launch_at_login_row() -> Row {
     Row::new(
         Text::SettingLabel("general.launch_at_login"),
-        Control::switch("general.launch_at_login", |cx| {
-            crate::login_item::wanted(settings::get(cx))
-        }),
+        Control::switch("general.launch_at_login", crate::login_item::shown),
     )
     .description(crate::login_item::description())
     .needs(Some(Capability::LaunchAtLogin))

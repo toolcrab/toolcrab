@@ -108,7 +108,7 @@ pub fn entries(cx: &App) -> Vec<Entry> {
             needed: match need {
                 Need::Accessibility => uis.iter().any(|ui| ui.needs_accessibility(cx)),
                 Need::Microphone => uis.iter().any(|ui| ui.needs_microphone(cx)),
-                Need::LaunchAtLogin => crate::login_item::wanted(crate::settings::get(cx)),
+                Need::LaunchAtLogin => crate::login_item::shown(cx),
             },
         })
         .collect()
