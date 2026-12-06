@@ -374,11 +374,12 @@ impl Shared {
 
     /// Runs `write` (Toolcrab writing the pasteboard) and, when the change count moved across
     /// it, remembers the count after it, so the watcher records that copy without a "Copied"
-    /// notice: also when `write` failed after it had changed the pasteboard. Then, when `write`
-    /// succeeded, runs `then` (the steps after the write), whose result does not decide whose
-    /// the change is. A failure before `own_write` marks nothing, so another app's copy keeps
-    /// its rules. The watcher waits for the lock until `then` is done, so it cannot see the
-    /// new count before it is remembered.
+    /// notice: also when `write` failed after it had changed the pasteboard. A `write` that
+    /// failed before it changed anything (`is_pasteboard_untouched`) marks nothing, as a failure
+    /// before `own_write` does: the count moved for another app's copy, which keeps its rules.
+    /// Then, when `write` succeeded, runs `then` (the steps after the write), whose result does
+    /// not decide whose the change is. The watcher waits for the lock until `then` is done, so
+    /// it cannot see the new count before it is remembered.
     pub fn own_write<R>(
         &self,
         pasteboard: &dyn Pasteboard,
@@ -389,7 +390,10 @@ impl Shared {
         let before = pasteboard.change_count();
         let written = write();
         let count = pasteboard.change_count();
-        if count != before {
+        let untouched = written
+            .as_ref()
+            .is_err_and(toolcrab_platform::is_pasteboard_untouched);
+        if count != before && !untouched {
             own.last = Some(OwnWrite {
                 count,
                 recorded: false,
@@ -3731,6 +3735,76 @@ mod tests {
         assert_eq!(answer.unwrap_err().to_string(), "the write failed");
     }
 
+    /// A write that failed with `error` before it changed the pasteboard, while `meanwhile`
+    /// (another app's copy) landed and moved the count.
+    fn failed_untouched(
+        shared: &Shared,
+        pasteboard: &FakePasteboard,
+        error: anyhow::Error,
+        meanwhile: impl FnOnce(),
+    ) {
+        let answer = shared.own_write(
+            pasteboard,
+            || {
+                meanwhile();
+                Err(error)
+            },
+            || -> Result<()> { panic!("not after a failed write") },
+        );
+        assert!(toolcrab_platform::is_pasteboard_untouched(
+            &answer.unwrap_err()
+        ));
+    }
+
+    /// As a Windows write that found the clipboard held by another app.
+    fn busy() -> anyhow::Error {
+        anyhow::Error::from(toolcrab_platform::PasteboardBusy).context("opening the clipboard")
+    }
+
+    /// As an X11 claim that another app's copy beat.
+    fn claim_lost() -> anyhow::Error {
+        anyhow::anyhow!("another app took the clipboard first")
+            .context(toolcrab_platform::PasteboardUntouched)
+    }
+
+    #[test]
+    fn a_never_apps_copy_during_a_write_that_found_the_clipboard_busy_is_not_saved() {
+        let dir = test_dir("svc-own-busy-never");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        shared.set_app_rules(never("com.example.Vault"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        failed_untouched(&shared, &pasteboard, busy(), || {
+            pasteboard.copy(text_from("vault secret words", "com.example.Vault"));
+        });
+        assert_eq!(shared.own_write_at(pasteboard.change_count()), None);
+        settle(&pasteboard);
+        settle(&pasteboard);
+        assert_eq!(texts(&service.entries()), Vec::<String>::new());
+        assert_eq!(texts_of(&notices), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_app_copy_during_a_claim_it_beat_is_recorded_as_the_apps() {
+        let dir = test_dir("svc-own-claim-lost");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        failed_untouched(&shared, &pasteboard, claim_lost(), || {
+            pasteboard.copy(text_from("notes words", "com.example.Notes"));
+        });
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["notes words"]);
+        assert_eq!(
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.example.Notes")
+        );
+        settle(&pasteboard);
+        assert_eq!(texts_of(&notices), ["Copied"]);
+    }
+
     #[test]
     fn a_never_apps_copy_after_a_write_failed_before_writing_is_not_saved() {
         let dir = test_dir("svc-own-failed-never");
@@ -3768,7 +3842,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_that_moved_the_count_is_own_whatever_it_or_the_steps_after_returned() {
+    fn a_write_that_moved_the_count_is_own_unless_it_failed_before_changing_anything() {
         let pasteboard = FakePasteboard::new();
         let shared = expiring();
         let start = pasteboard.change_count();
@@ -3824,6 +3898,24 @@ mod tests {
             Some(false),
             "a write that failed after changing the pasteboard"
         );
+
+        for error in [busy(), claim_lost()] {
+            failed_untouched(&shared, &pasteboard, error, || {
+                pasteboard.copy_text("app's")
+            });
+            let app = pasteboard.change_count();
+            assert_ne!(app, partial);
+            assert_eq!(
+                shared.own_write_at(app),
+                None,
+                "a write that failed before changing the pasteboard while the count moved"
+            );
+            assert_eq!(
+                shared.own_write_at(partial),
+                Some(false),
+                "it keeps the last own one"
+            );
+        }
 
         let answer = shared.own_write(
             &pasteboard,

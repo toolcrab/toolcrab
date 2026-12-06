@@ -425,6 +425,25 @@ pub fn is_pasteboard_busy(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<PasteboardBusy>())
 }
 
+/// The error, or context, of a `Pasteboard::write` that failed before it changed the clipboard:
+/// a change seen meanwhile is another app's copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteboardUntouched;
+
+impl std::fmt::Display for PasteboardUntouched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the clipboard was not changed")
+    }
+}
+
+impl std::error::Error for PasteboardUntouched {}
+
+/// Whether `error`, of a `Pasteboard::write`, says the clipboard was not changed:
+/// `PasteboardUntouched`, or `PasteboardBusy` (the clipboard was never got).
+pub fn is_pasteboard_untouched(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<PasteboardUntouched>().is_some() || is_pasteboard_busy(error)
+}
+
 /// The error of `paste_into_frontmost` / `press_enter` when the app in front runs as
 /// administrator and Toolcrab does not: Windows would drop the keys without a word, so none are
 /// sent. What was copied stays on the clipboard.
@@ -489,7 +508,8 @@ pub trait Pasteboard: Send {
     /// Replaces the pasteboard content: text as plain text (plus the flavours of `rich`), an
     /// image as PNG, files as file URLs (`rich` is ignored for both). `concealed` adds the
     /// `org.nspasteboard.ConcealedType` marker, so other clipboard managers skip the content.
-    /// Bumps the change count like any copy: by exactly one on macOS and X11.
+    /// Bumps the change count like any copy: by exactly one on macOS and X11. A failure that
+    /// changed nothing says so (`is_pasteboard_untouched`).
     fn write(&self, content: &PasteboardContent, rich: &RichText, concealed: bool) -> Result<()>;
 
     /// Empties the pasteboard, so it reads as `PasteboardRead::Empty` and nothing pastes. Bumps
@@ -2764,6 +2784,22 @@ pub fn stop_process(pid: Pid, mode: StopMode) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_busy_or_untouched_write_error_says_the_clipboard_was_not_changed() {
+        let plain = anyhow::anyhow!("the formatting was not written");
+        assert!(!is_pasteboard_untouched(&plain));
+        assert!(!is_pasteboard_untouched(
+            &plain.context("copying the entry")
+        ));
+        let busy = anyhow::Error::from(PasteboardBusy).context("opening the clipboard");
+        assert!(is_pasteboard_untouched(&busy.context("copying the entry")));
+        let lost = anyhow::anyhow!("another app took the clipboard first")
+            .context(PasteboardUntouched)
+            .context("copying the entry");
+        assert!(is_pasteboard_untouched(&lost));
+        assert!(!is_pasteboard_busy(&lost), "not worth a retry");
+    }
+
     /// The change count, the last put-back and every write with whether it was concealed.
     type PutBackState = (
         i64,
