@@ -89,7 +89,8 @@ pre-release.
   Ctrl+V to paste it.
 - Linux: showing a file in the file manager no longer counts as failed when the file manager
   takes more than 2 seconds to start and then opens the window anyway; a kept config copy's
-  notice now goes away once it is shown.
+  notice now goes away once the file manager says it showed it. While it is still starting, or
+  after an error, the notice stays, so Show in file manager can be clicked again.
 - Windows: with Animation effects turned off (Settings → Accessibility → Visual effects), the
   island and the clipboard cards now move without animation, as they do on macOS and Linux
   when the system asks to reduce motion.

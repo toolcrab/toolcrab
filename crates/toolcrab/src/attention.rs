@@ -559,18 +559,19 @@ fn reveal_copy(copy: Option<std::path::PathBuf>) -> bool {
     let Some(copy) = copy else {
         return true;
     };
-    let shown = toolcrab_platform::reveal_in_file_manager(&copy);
+    let shown = toolcrab_platform::reveal_in_file_manager_answered(&copy);
     if let Err(error) = &shown {
         log::warn!("cannot show {}: {error:#}", copy.display());
     }
     copy_seen(&shown)
 }
 
-/// Whether a reveal's `result` lets the copy's item go: it was shown, or this OS shows no files
-/// and the item's text, which names the file, is all the user gets. A failed reveal keeps it.
-fn copy_seen(result: &anyhow::Result<()>) -> bool {
+/// Whether a reveal's `result` lets the copy's item go: the file manager answered that it showed
+/// it, or this OS shows no files and the item's text, which names the file, is all the user
+/// gets. A failed reveal, or one still waiting for the file manager, keeps it for another try.
+fn copy_seen(result: &anyhow::Result<bool>) -> bool {
     match result {
-        Ok(()) => true,
+        Ok(answered) => *answered,
         Err(error) => toolcrab_platform::is_unsupported(error),
     }
 }
@@ -722,7 +723,11 @@ mod tests {
 
     #[test]
     fn a_config_copy_item_goes_only_once_the_copy_was_shown() {
-        assert!(copy_seen(&Ok(())), "shown");
+        assert!(copy_seen(&Ok(true)), "shown");
+        assert!(
+            !copy_seen(&Ok(false)),
+            "the file manager has not answered yet: it may still fail"
+        );
         assert!(
             !copy_seen(&Err(anyhow::anyhow!("Explorer failed"))),
             "a failed reveal keeps the item"

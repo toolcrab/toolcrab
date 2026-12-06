@@ -136,6 +136,11 @@ mod os {
     }
 
     pub(crate) fn reveal_files(paths: &[PathBuf]) -> Result<()> {
+        reveal_files_answered(paths).map(drop)
+    }
+
+    /// `reveal_files`, and whether the file manager answered in time (`false`: still waiting).
+    fn reveal_files_answered(paths: &[PathBuf]) -> Result<bool> {
         ensure!(!paths.is_empty(), "no files to show");
         let uris: Vec<String> = paths
             .iter()
@@ -158,16 +163,19 @@ mod os {
             log::info!("the file manager did not answer within {SHOW_TIMEOUT:?}; still waiting");
         }
         if super::reveal_falls_back(&answer) {
-            super::folders(paths).into_iter().try_for_each(open_file)
-        } else {
-            Ok(())
+            super::folders(paths).into_iter().try_for_each(open_file)?;
         }
+        Ok(answer.is_some())
     }
 
     pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<()> {
+        reveal_in_file_manager_answered(path).map(drop)
+    }
+
+    pub(crate) fn reveal_in_file_manager_answered(path: &Path) -> Result<bool> {
         match crate::reveal_target(path, Path::exists)? {
-            RevealTarget::Select(path) => reveal_files(&[path.to_path_buf()]),
-            RevealTarget::OpenFolder(folder) => open_file(folder),
+            RevealTarget::Select(path) => reveal_files_answered(&[path.to_path_buf()]),
+            RevealTarget::OpenFolder(folder) => open_file(folder).map(|()| true),
         }
     }
 
@@ -185,7 +193,9 @@ mod os {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use os::{open_file, open_url, reveal_files, reveal_in_file_manager};
+pub(crate) use os::{
+    open_file, open_url, reveal_files, reveal_in_file_manager, reveal_in_file_manager_answered,
+};
 
 #[cfg(test)]
 mod tests {
