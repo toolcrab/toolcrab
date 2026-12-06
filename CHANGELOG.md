@@ -43,7 +43,10 @@ pre-release.
 - Windows: uninstalling Toolcrab now disconnects it from your agents and puts Claude Code's own
   status line back. An update keeps them connected. `toolcrab disconnect-agents` does the same
   by hand, without the app, on every system. Both take out only this copy of Toolcrab: what
-  another copy in another folder registered stays while its program is there.
+  another copy in another folder registered stays while its program is there. When an agent
+  cannot be disconnected (for example Claude Code's settings.json is read-only), the uninstall
+  still goes on and then says which agent to clean up by hand; a silent uninstall writes it to
+  its log instead.
 - Updates and speech models: a download now refuses a plain `http:` address, also when a
   server redirects to one. A downloaded update kept in its folder is checked against its SHA-256
   before it is used again; one that does not match is removed and downloaded again.

@@ -13,6 +13,7 @@
 //! Exit codes: 0 ok, 1 command error, 2 usage error, 3 app not running.
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -241,7 +242,7 @@ const DISCONNECT_AGENTS: &str = "disconnect-agents";
 
 /// Takes this copy of Toolcrab out of every agent on this computer (`connect::disconnect_all`:
 /// another copy's entries stay) and puts Claude Code's own status line back; the Windows
-/// uninstaller runs it. One line per agent; exit 1 when one failed.
+/// uninstaller runs it. One line per agent (`disconnect_report`); exit 1 when one failed.
 fn disconnect_agents() -> i32 {
     use crate::agents::{Os, RealSystem, connect, detect, status_bridge};
     let os = Os::CURRENT;
@@ -254,20 +255,37 @@ fn disconnect_agents() -> i32 {
     };
     let cli = Path::new(crate::settings_window::agents_page::cli_path());
     let detections = detect::detect(os, &RealSystem);
+    let results = connect::disconnect_all(os, &RealSystem, &detections, cli, &saved);
+    disconnect_report(&results, &mut io::stdout(), &mut io::stderr())
+}
+
+/// Writes one line per agent of `results`: `<agent>: disconnected` or `not installed` to `out`,
+/// `<agent>: <why>` to `err` for a failure, which the Windows uninstaller shows. `EXIT_COMMAND_ERROR`
+/// when one failed, else `EXIT_OK`.
+fn disconnect_report(
+    results: &[(
+        crate::agents::AgentId,
+        Result<(), crate::agents::connect::Error>,
+    )],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    use crate::agents::connect::Error;
     let mut code = EXIT_OK;
-    for (id, done) in connect::disconnect_all(os, &RealSystem, &detections, cli, &saved) {
+    for (id, done) in results {
         let name = id.agent().name;
-        match done {
-            Ok(()) => println!("{name}: disconnected"),
-            Err(connect::Error::NotInstalled) => println!("{name}: not installed"),
+        let _ = match done {
+            Ok(()) => writeln!(out, "{name}: disconnected"),
+            Err(Error::NotInstalled) => writeln!(out, "{name}: not installed"),
             Err(error) => {
-                eprintln!(
-                    "{name}: {}",
-                    crate::settings_window::agent_rows::error_text(&error)
-                );
                 code = EXIT_COMMAND_ERROR;
+                writeln!(
+                    err,
+                    "{name}: {}",
+                    crate::settings_window::agent_rows::error_text(error)
+                )
             }
-        }
+        };
     }
     code
 }
@@ -1577,6 +1595,52 @@ mod tests {
         assert!(
             USAGE.contains("toolcrab disconnect-agents "),
             "in the usage"
+        );
+    }
+
+    #[test]
+    fn disconnect_agents_exits_1_only_when_an_agent_failed_and_names_it_on_stderr() {
+        use crate::agents::AgentId;
+        use crate::agents::config_file::FileError;
+        use crate::agents::connect::Error;
+        let report = |results: &[(AgentId, Result<(), Error>)]| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = disconnect_report(results, &mut out, &mut err);
+            let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+            (code, text(out), text(err))
+        };
+        assert_eq!(report(&[]), (EXIT_OK, String::new(), String::new()));
+        assert_eq!(
+            report(&[
+                (AgentId::ClaudeCode, Ok(())),
+                (AgentId::Codex, Err(Error::NotInstalled)),
+            ]),
+            (
+                EXIT_OK,
+                "Claude Code: disconnected\nCodex: not installed\n".into(),
+                String::new()
+            )
+        );
+        let unwritable = Error::File(FileError::Unwritable {
+            path: PathBuf::from("/home/me/.claude/settings.json"),
+            reason: "read-only".into(),
+        });
+        let (code, out, err) = report(&[
+            (AgentId::ClaudeCode, Err(unwritable)),
+            (AgentId::Codex, Ok(())),
+            (AgentId::ClaudeDesktop, Err(Error::CliUnknown)),
+        ]);
+        assert_eq!(code, EXIT_COMMAND_ERROR);
+        assert_eq!(out, "Codex: disconnected\n");
+        let lines: Vec<&str> = err.lines().collect();
+        assert_eq!(lines.len(), 2, "{err}");
+        assert!(lines[0].starts_with("Claude Code: "), "{err}");
+        assert!(lines[0].contains("settings.json"), "{err}");
+        assert!(lines[1].starts_with("Claude Desktop: "), "{err}");
+        assert_eq!(
+            report(&[(AgentId::Hermes, Err(Error::CliUnknown))]).0,
+            EXIT_COMMAND_ERROR,
+            "one failure is enough"
         );
     }
 

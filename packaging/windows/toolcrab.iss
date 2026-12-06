@@ -86,6 +86,9 @@ Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 
 [CustomMessages]
 AddToPath=Add toolcrab-cli to PATH (for terminals)
+DisconnectAgentsFailed=Toolcrab could not be taken out of every AI agent:
+DisconnectAgentsUnknown=The check did not finish.
+DisconnectAgentsByHand=Such an agent may still try to start the removed Toolcrab. Remove the MCP server named toolcrab there by hand; in Claude Code also Toolcrab's status line and hooks in its settings.json.
 
 [Tasks]
 Name: "addtopath"; Description: "{cm:AddToPath}"
@@ -191,24 +194,44 @@ begin
   end;
 end;
 
-{ Takes Toolcrab out of this user's agents and puts Claude Code's own status line back
-  (`toolcrab disconnect-agents`) before the files go. Only the uninstaller runs it: an update
-  installs over the old version and keeps the agents connected. It is ended after 60 s, and a
-  failure never stops the uninstall. }
+{ Takes this copy of Toolcrab out of this user's agents and puts Claude Code's own status line
+  back (`toolcrab disconnect-agents`) before the files go. Only the uninstaller runs it: an update
+  installs over the old version and keeps the agents connected. It is ended after 60 s. A failure
+  never stops the uninstall: the lines the command wrote to stderr (one per failed agent, saved
+  again as UTF-8 with a BOM for LoadStringsFromFile) are shown in one message, or only logged
+  when the uninstall is silent. }
 procedure DisconnectAgents;
 var
-  App, Script: String;
-  ResultCode: Integer;
+  App, Errors, Script, Details, Notice: String;
+  Lines: TArrayOfString;
+  ResultCode, I: Integer;
 begin
   App := ExpandConstant('{app}\toolcrab.exe');
   if not FileExists(App) then
     Exit;
-  Script := '$p = Start-Process -FilePath ' + PowerShellQuoted(App) + ' -ArgumentList ''disconnect-agents'' '
-    + '-WindowStyle Hidden -PassThru; '
-    + 'if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }';
-  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+  Errors := ExpandConstant('{tmp}\disconnect-agents.txt');
+  Script := '$ErrorActionPreference = ''Stop''; $f = ' + PowerShellQuoted(Errors) + '; '
+    + '$p = Start-Process -FilePath ' + PowerShellQuoted(App) + ' -ArgumentList ''disconnect-agents'' '
+    + '-WindowStyle Hidden -PassThru -RedirectStandardError $f; $null = $p.Handle; '
+    + 'if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; exit 1 }; '
+    + 'if ($p.ExitCode -eq 0) { exit 0 }; '
+    + '(Get-Content -LiteralPath $f -Encoding UTF8) | Set-Content -LiteralPath $f -Encoding UTF8; exit 1';
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -Command "' + Script + '"', '', SW_HIDE,
-    ewWaitUntilTerminated, ResultCode);
+    ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    Exit;
+  Details := '';
+  if LoadStringsFromFile(Errors, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      if Trim(Lines[I]) <> '' then
+        Details := Details + Lines[I] + #13#10;
+  if Details = '' then
+    Details := CustomMessage('DisconnectAgentsUnknown') + #13#10;
+  Notice := CustomMessage('DisconnectAgentsFailed') + #13#10#13#10 + Details + #13#10
+    + CustomMessage('DisconnectAgentsByHand');
+  Log(Notice);
+  if not UninstallSilent then
+    SuppressibleMsgBox(Notice, mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
