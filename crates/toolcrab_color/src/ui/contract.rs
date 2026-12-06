@@ -21,9 +21,11 @@ pub struct ColorUi(pub Entity<ColorModel>);
 
 impl Global for ColorUi {}
 
-/// The `[color]` section, or its defaults when it is broken.
+/// The `[color]` section, or its defaults when it is broken (see
+/// `ColorSettings::keep_unless_chosen`).
 pub fn color_settings(cx: &App) -> ColorSettings {
-    host::section(cx, ID)
+    host::section::<ColorSettings>(cx, ID)
+        .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
 /// Gives the feature the saved settings (at start and after every change).

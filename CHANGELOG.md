@@ -95,6 +95,9 @@ pre-release.
   7 days; nothing is deleted until you choose a period.
 - Clipboard: when config.toml cannot be read, privacy mode is now on, so entries stay hidden
   until you point at them, until you turn it off in that session.
+- Colour picker: a history size that is not a whole number, or a config.toml Toolcrab cannot
+  read, no longer cuts the colour history to 50 at the next pick; it keeps up to 500 until you
+  choose a size.
 
 ## [0.2.1] - 2026-12-05
 
