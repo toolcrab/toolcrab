@@ -114,14 +114,17 @@ pre-release.
   string, or a config.toml it cannot read no longer deletes old recordings or prompts after
   7 days; nothing is deleted until you choose a period.
 - Clipboard: when config.toml cannot be read, privacy mode is now on, so entries stay hidden
-  until you point at them, until you turn it off in that session.
+  until you point at them, until you turn it off.
 - Hide from screen capture: when config.toml cannot be read, Toolcrab's windows now stay out of
-  screenshots, recordings and screen sharing (Always) until you choose otherwise in that
-  session. A value Toolcrab does not know also hides them, instead of hiding them only while
+  screenshots, recordings and screen sharing (Always) until you choose otherwise. A value Toolcrab does not know also hides them, instead of hiding them only while
   clipboard history shows.
 - Colour picker: a history size that is not a whole number, or a config.toml Toolcrab cannot
   read, no longer cuts the colour history to 50 at the next pick; it keeps up to 500 until you
   choose a size.
+- Start fresh after a config.toml that could not be read now saves the values that applied
+  instead of the defaults (Keep recordings and Keep prompts forever, a colour history of 500,
+  finished timers kept forever, privacy mode on, Hide from screen capture Always), except the
+  ones you changed, so they still apply after a restart.
 - Timer: a timer whose time in timers.json is damaged (a huge number) no longer ends at once or
   closes Toolcrab when you resume, restart or add time to it; it keeps running.
 

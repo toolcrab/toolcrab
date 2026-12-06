@@ -159,6 +159,12 @@ impl ColorSettings {
         self
     }
 
+    /// Writes into `raw` the `history_limit` that `keep_unless_chosen(false, raw)` applies when
+    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        raw.set_key_if_missing(crate::ID, "history_limit", MAX_HISTORY_LIMIT);
+    }
+
     pub fn history_limit(&self) -> usize {
         self.history_limit
             .clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT) as usize

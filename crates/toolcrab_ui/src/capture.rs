@@ -80,3 +80,9 @@ fn unset(loaded: bool) -> CaptureMode {
         CaptureMode::Always
     }
 }
+
+/// Writes into `raw` the mode `mode_of(raw, false)` gives without the key when `raw` lacks it,
+/// so a file saved from `raw` keeps that mode once it loads.
+pub fn fill_unchosen(raw: &mut Settings) {
+    raw.set_key_if_missing(SECTION, KEY, CaptureMode::Always.as_config());
+}

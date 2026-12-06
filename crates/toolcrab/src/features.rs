@@ -28,6 +28,17 @@ pub fn fresh_defaults(settings: &mut toolcrab_core::Settings) {
     }
 }
 
+/// Writes into `settings` each value that applies in place of a default the user never chose
+/// after a config file that failed to load, for keys they have not set since; saving them then
+/// keeps those values once the file loads.
+pub fn fill_unchosen(settings: &mut toolcrab_core::Settings) {
+    toolcrab_dictation::DictationSettings::fill_unchosen(settings);
+    toolcrab_color::ColorSettings::fill_unchosen(settings);
+    toolcrab_timer::TimerSettings::fill_unchosen(settings);
+    toolcrab_clipboard::ClipboardSettings::fill_unchosen(settings);
+    toolcrab_ui::capture::fill_unchosen(settings);
+}
+
 /// Every feature of the app, constructed but not started (constructing one is cheap), with
 /// the UI of each. The app registers these; `toolcrab mcp` reads their command specs.
 pub struct AppFeatures {

@@ -192,6 +192,20 @@ impl Settings {
         }
     }
 
+    /// Whether section `[id]` holds `key`, whatever its value.
+    pub fn has_key(&self, id: &str, key: &str) -> bool {
+        self.other
+            .get(id)
+            .is_some_and(|section| section.get(key).is_some())
+    }
+
+    /// `set_key` unless section `[id]` holds `key` already.
+    pub fn set_key_if_missing(&mut self, id: &str, key: &str, value: impl Into<toml::Value>) {
+        if !self.has_key(id, key) {
+            self.set_key(id, key, value);
+        }
+    }
+
     /// Sets `key` of the table `[id.table]` to the string `value`, or removes it when `None`,
     /// keeping the table's other keys. A missing table, or a value there that is not a table,
     /// becomes a table.
@@ -873,6 +887,40 @@ mod tests {
         settings.set_key("broken", "on", true);
         assert_eq!(settings.other["broken"]["on"].as_bool(), Some(true));
         assert_eq!(settings.other["broken"].as_table().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_key_if_missing_fills_only_an_absent_key() {
+        let mut settings = Settings::default();
+        assert!(!settings.has_key("timer", "keep_done"), "no section");
+        settings.set_key_if_missing("timer", "keep_done", "forever");
+        assert_eq!(
+            settings.other["timer"]["keep_done"].as_str(),
+            Some("forever")
+        );
+        settings.set_key("timer", "keep_done", "1h");
+        settings.set_key_if_missing("timer", "keep_done", "forever");
+        assert_eq!(
+            settings.other["timer"]["keep_done"].as_str(),
+            Some("1h"),
+            "a value already there is kept"
+        );
+        settings.set_key("timer", "sound", "not a bool");
+        settings.set_key_if_missing("timer", "sound", false);
+        assert_eq!(
+            settings.other["timer"]["sound"].as_str(),
+            Some("not a bool"),
+            "also one this version cannot read"
+        );
+        settings.set_key_if_missing("timer", "default_minutes", 5);
+        assert_eq!(settings.other["timer"].as_table().unwrap().len(), 3);
+        settings
+            .other
+            .insert("broken".into(), toml::Value::Integer(5));
+        assert!(
+            !settings.has_key("broken", "on"),
+            "a section that is no table"
+        );
     }
 
     #[test]

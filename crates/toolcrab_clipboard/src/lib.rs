@@ -164,6 +164,12 @@ impl ClipboardSettings {
         self
     }
 
+    /// Writes into `raw` the `privacy` that `private_unless_chosen(false, raw)` applies when
+    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        raw.set_key_if_missing("clipboard", "privacy", true);
+    }
+
     /// The copy-on-select switches.
     pub fn select_switches(&self) -> SelectSwitches {
         SelectSwitches {

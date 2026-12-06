@@ -273,6 +273,14 @@ impl DictationSettings {
         self
     }
 
+    /// Writes into `raw` the value `keep_unless_chosen(false, raw)` applies to each of its keys
+    /// that `raw` lacks, so a file saved from `raw` keeps applying it once it loads.
+    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        for key in ["audio_days", "prompt_days"] {
+            raw.set_key_if_missing(ID, key, AudioDays::Forever.as_config());
+        }
+    }
+
     /// What a stopped dictation does; the default for an unknown word.
     pub fn after_stop(&self) -> AfterStop {
         AfterStop::from_config(&self.after_stop).unwrap_or_default()

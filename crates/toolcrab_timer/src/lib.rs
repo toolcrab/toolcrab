@@ -124,6 +124,12 @@ impl TimerSettings {
         }
         self
     }
+
+    /// Writes into `raw` the `keep_done` that `keep_unless_chosen(false, raw)` applies when
+    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        raw.set_key_if_missing(ID, "keep_done", KeepDone::Forever.as_config());
+    }
 }
 
 /// The `[timer]` settings for the settings registry.
