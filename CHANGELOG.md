@@ -22,6 +22,9 @@ pre-release.
   of the word Done ("25:00", with "Done 3 min ago" under its label), so the row fits the narrow
   panel. A label too long for the row ends in "…" and shows in full on hover. `toolcrab timer
   list` adds the time to a done timer's line ("(set for 25:00)").
+- Timer: the "Timer done" notice, on the island and as a system notification, names each timer
+  with the time it was set for ("Tea · 25:00, Eggs · 7:00"); a timer without a label shows its
+  time alone.
 
 ### Changed
 

@@ -205,7 +205,8 @@ fn first_time(flag: &AtomicBool) -> bool {
 }
 
 /// The system notification for a "Timer done" notice no island showed: its text as the title,
-/// its labels as the body. One tag, so a newer one replaces the last where the system can.
+/// its detail ("Tea · 25:00, …") as the body. One tag, so a newer one replaces the last where
+/// the system can.
 fn system_notice(notice: &Notice) -> SystemNotification {
     let body = match &notice.detail {
         Some(Detail::Text(label)) => label_text(label),
@@ -865,7 +866,7 @@ mod tests {
             [SystemNotification {
                 tag: crate::service::DONE_NOTICE.into(),
                 title: "2 timers done".into(),
-                body: "tea, eggs".into(),
+                body: "tea · 0:05, eggs · 0:05".into(),
                 actions: Vec::new(),
             }]
         );
@@ -908,7 +909,7 @@ mod tests {
         cx.run_until_parked();
         let shown = cx.shown_system_notifications();
         assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].body.as_ref(), "tea");
+        assert_eq!(shown[0].body.as_ref(), "tea · 0:05");
     }
 
     #[gpui::test]
@@ -924,7 +925,7 @@ mod tests {
         cx.run_until_parked();
         let shown = cx.shown_system_notifications();
         assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].body.as_ref(), "tea");
+        assert_eq!(shown[0].body.as_ref(), "tea · 0:05");
     }
 
     #[test]

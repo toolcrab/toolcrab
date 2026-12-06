@@ -29,15 +29,19 @@ pub const DONE_SOUND: &str = "Glass";
 /// The most labels a notice for several ended timers names; the others are counted.
 const NAMED_AT_MOST: usize = 3;
 
-/// The notice for the timers that ended together: "Timer done" with its label for one; for
-/// several, "N timers done" with their labels joined (at most `NAMED_AT_MOST`, then "+N more",
-/// which counts unlabeled ones too; none labeled: no detail). `None` without any.
+/// The notice for the timers that ended together: "Timer done" for one, "N timers done" for
+/// several, with each timer as "label · set time" (an unlabeled one as its set time alone),
+/// joined, at most `NAMED_AT_MOST`, then "+N more". `None` without any.
 fn done_notice(ended: &[Timer]) -> Option<Notice> {
-    let labels: Vec<&str> = ended
+    let labels: Vec<String> = ended
         .iter()
-        .filter_map(|timer| timer.label.as_deref())
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
+        .map(|timer| {
+            let time = duration::format_remaining(timer.total());
+            match timer.label.as_deref().map(str::trim) {
+                Some(label) if !label.is_empty() => format!("{label} · {time}"),
+                _ => time,
+            }
+        })
         .collect();
     let mut notice = match ended {
         [] => return None,
@@ -49,14 +53,12 @@ fn done_notice(ended: &[Timer]) -> Option<Notice> {
         ),
     };
     let named = &labels[..labels.len().min(NAMED_AT_MOST)];
-    if !named.is_empty() {
-        let joined = named.join(", ");
-        let others = ended.len() - named.len();
-        notice = notice.detail(match others {
-            0 => Label::Plain(joined),
-            _ => Label::plural("timer.notice.more", others as u64).arg("labels", joined),
-        });
-    }
+    let joined = named.join(", ");
+    let others = ended.len() - named.len();
+    notice = notice.detail(match others {
+        0 => Label::Plain(joined),
+        _ => Label::plural("timer.notice.more", others as u64).arg("labels", joined),
+    });
     notice.priority = Priority::High;
     notice.duration = Duration::from_secs(5);
     Some(notice)
@@ -395,18 +397,23 @@ pub(crate) mod tests {
 
     use timers::tests::at;
 
-    /// Timers with `labels` that ended together.
-    fn ended(labels: &[Option<&str>]) -> Vec<Timer> {
+    /// Timers set for `(seconds, label)` that ended together.
+    fn ended(set: &[(u64, Option<&str>)]) -> Vec<Timer> {
         let mut timers = Timers::default();
-        let ids: Vec<u32> = labels
+        let ids: Vec<u32> = set
             .iter()
-            .map(|label| {
+            .map(|(seconds, label)| {
                 timers
-                    .start(Duration::from_secs(1), label.map(String::from), at(0))
+                    .start(
+                        Duration::from_secs(*seconds),
+                        label.map(String::from),
+                        at(0),
+                    )
                     .unwrap()
             })
             .collect();
-        assert_eq!(timers.refresh(at(1)), ids);
+        let last = set.iter().map(|(seconds, _)| *seconds).max().unwrap_or(0);
+        assert_eq!(timers.refresh(at(last)), ids);
         ids.iter()
             .map(|id| timers.get(*id).unwrap().clone())
             .collect()
@@ -429,53 +436,66 @@ pub(crate) mod tests {
     }
 
     /// The notice's title and detail in English.
-    fn said(labels: &[Option<&str>]) -> Option<(String, Option<String>)> {
-        let notice = done_notice(&ended(labels))?;
-        let detail = notice.detail.map(|detail| match detail {
-            toolcrab_core::notice::Detail::Text(label) => text(&label),
+    fn said(set: &[(u64, Option<&str>)]) -> (String, String) {
+        let notice = done_notice(&ended(set)).expect("a notice");
+        let detail = match notice.detail {
+            Some(toolcrab_core::notice::Detail::Text(label)) => text(&label),
             other => panic!("{other:?}"),
-        });
-        Some((text(&notice.text), detail))
+        };
+        (text(&notice.text), detail)
     }
 
     #[test]
-    fn timers_that_end_together_give_one_notice_naming_them() {
-        let said = |labels: &[Option<&str>]| said(labels).expect("a notice");
-        let pair =
-            |title: &str, detail: Option<&str>| (title.to_string(), detail.map(String::from));
+    fn timers_that_end_together_give_one_notice_naming_them_with_their_set_time() {
+        let pair = |title: &str, detail: &str| (title.to_string(), detail.to_string());
         assert!(done_notice(&[]).is_none(), "nothing ended");
-        assert_eq!(said(&[Some("Tea")]), pair("Timer done", Some("Tea")));
-        assert_eq!(said(&[None]), pair("Timer done", None));
         assert_eq!(
-            said(&[Some("  ")]),
-            pair("Timer done", None),
+            said(&[(1500, Some("Tea"))]),
+            pair("Timer done", "Tea · 25:00")
+        );
+        assert_eq!(
+            said(&[(1500, None)]),
+            pair("Timer done", "25:00"),
+            "no label: the time alone"
+        );
+        assert_eq!(
+            said(&[(1500, Some("  "))]),
+            pair("Timer done", "25:00"),
             "a blank label"
         );
         assert_eq!(
-            said(&[Some("Tea"), Some("Laundry")]),
-            pair("2 timers done", Some("Tea, Laundry"))
+            said(&[(1, Some(" Tea "))]),
+            pair("Timer done", "Tea · 0:01"),
+            "the shortest timer, label trimmed"
+        );
+        assert_eq!(said(&[(3599, Some("A"))]).1, "A · 59:59", "under an hour");
+        assert_eq!(said(&[(3600, Some("A"))]).1, "A · 1:00:00", "an hour");
+        assert_eq!(
+            said(&[(86_400, Some("A"))]).1,
+            "A · 24:00:00",
+            "the longest"
         );
         assert_eq!(
-            said(&[None, None]),
-            pair("2 timers done", None),
-            "none labeled"
+            said(&[(1500, Some("Tea")), (420, Some("Eggs"))]),
+            pair("2 timers done", "Tea · 25:00, Eggs · 7:00")
         );
         assert_eq!(
-            said(&[None, Some("Tea"), None]),
-            pair("3 timers done", Some("Tea +2 more")),
-            "the unlabeled ones are counted"
+            said(&[(60, None), (1500, Some("Tea")), (5400, None)]),
+            pair("3 timers done", "1:00, Tea · 25:00, 1:30:00"),
+            "unlabeled ones by their time"
         );
         assert_eq!(
-            said(&[Some("A"), Some("B"), Some("C")]),
-            pair("3 timers done", Some("A, B, C")),
-            "as many as are named"
+            said(&[
+                (60, Some("A")),
+                (60, Some("B")),
+                (60, Some("C")),
+                (60, Some("D")),
+                (60, None)
+            ]),
+            pair("5 timers done", "A · 1:00, B · 1:00, C · 1:00 +2 more"),
+            "over the cap"
         );
-        assert_eq!(
-            said(&[Some("A"), Some("B"), Some("C"), Some("D"), None]),
-            pair("5 timers done", Some("A, B, C +2 more")),
-            "one over the cap"
-        );
-        let notice = done_notice(&ended(&[Some("A"), Some("B")])).unwrap();
+        let notice = done_notice(&ended(&[(1, Some("A")), (1, Some("B"))])).unwrap();
         assert_eq!(
             (notice.kind, notice.priority),
             (DONE_NOTICE, Priority::High)
@@ -631,7 +651,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             notices[0].detail,
-            Some(toolcrab_core::notice::Detail::Text("tea".into()))
+            Some(toolcrab_core::notice::Detail::Text("tea · 0:05".into()))
         );
         assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
         assert!(store.load().unwrap().timers[0].is_done(), "saved as done");
@@ -900,7 +920,9 @@ pub(crate) mod tests {
             assert_eq!(got[0].text, Label::plural("timer.notice.done_many", 2));
             assert_eq!(
                 got[0].detail,
-                Some(toolcrab_core::notice::Detail::Text("tea, eggs".into()))
+                Some(toolcrab_core::notice::Detail::Text(
+                    "tea · 0:05, eggs · 0:05".into()
+                ))
             );
             assert!(rig.notices.lock().unwrap().is_empty());
             assert_eq!(
