@@ -1016,7 +1016,7 @@ attention:
     config_broken: "config.toml を読み込めなかったため、既定の設定を使用しています。ファイルは %{file} として保存されました"
     config_migrated: "設定をこのバージョンの Toolcrab 向けに更新しました。以前の config.toml は %{file} として保存されました"
     not_saved: "設定を config.toml に書き込めませんでした。変更はこのセッションの間だけ有効です"
-    config_unreadable: "config.toml を読み込めなかったため既定の設定を使用中で、変更は保存されません。ファイルを直して Toolcrab を再起動するか、最初からやり直してください"
+    config_unreadable: "config.toml を読み込めなかったため既定の設定を使用中で、変更は保存されず、クリップボード履歴は新しいコピーを記録しません。ファイルを直して Toolcrab を再起動するか、最初からやり直してください"
     config_unfit: "config.toml に合わない値があり、コピーも保存できなかったため変更は保存されません。ファイルを直して Toolcrab を再起動するか、コピーして保存してください"
     config_not_copied: "%{file} に config.toml のコピーを作成できなかったため、何も保存されませんでした。空き容量を確保するか、このフォルダへの書き込みを許可してから、もう一度お試しください"
   agents:

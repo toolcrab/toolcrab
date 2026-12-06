@@ -1080,7 +1080,7 @@ attention:
     config_broken: "No se pudo leer config.toml, así que se usa la configuración predeterminada; el archivo se guardó como %{file}"
     config_migrated: "Los ajustes se actualizaron para esta versión de Toolcrab; el config.toml anterior se guardó como %{file}"
     not_saved: "No se pudieron escribir los ajustes en config.toml, así que los cambios solo valen para esta sesión"
-    config_unreadable: "No se pudo leer config.toml, así que se usan los ajustes predeterminados y los cambios no se guardan; corrige el archivo y reinicia Toolcrab, o empieza de cero"
+    config_unreadable: "No se pudo leer config.toml, así que se usan los ajustes predeterminados, los cambios no se guardan y el historial del portapapeles no registra copias nuevas; corrige el archivo y reinicia Toolcrab, o empieza de cero"
     config_unfit: "Algunos valores de config.toml no son válidos y no se pudo guardar una copia, así que los cambios no se guardan; corrige el archivo y reinicia Toolcrab, o cópialo y guarda"
     config_not_copied: "No se pudo hacer una copia de config.toml en %{file}, así que no se guardó nada; libera espacio o permite escribir en esa carpeta y vuelve a intentarlo"
   agents:

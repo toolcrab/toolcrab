@@ -144,6 +144,7 @@ fn install_host(cx: &mut App) {
         close_panels,
         config_path: settings::config_path,
         loaded_at_start: settings::loaded_at_start,
+        config_unread: settings::config_unread,
         expected_width,
         rebind_hotkeys: crate::tray::rebind_hotkeys,
     });

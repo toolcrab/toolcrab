@@ -99,7 +99,8 @@ select_read_only = true        # macOS, with copy_on_select: text that cannot be
 select_fields = false          # with copy_on_select: text in text fields, in every app (Linux
                                # cannot tell them from other text: every selection)
 
-[clipboard.apps]               # per-app rules, by bundle id
+[clipboard.apps]               # per-app rules, by bundle id; while config.toml cannot
+                               # be read, no new copy is recorded until Start fresh
 "com.example.PasswordApp" = "never"      # never save what is copied there (images too)
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
                                          # (adds to "expire" and "mark"; nothing with "off")

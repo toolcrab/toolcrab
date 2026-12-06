@@ -1080,7 +1080,7 @@ attention:
     config_broken: "Impossible de lire config.toml, les réglages par défaut sont donc utilisés. Le fichier a été conservé sous le nom %{file}"
     config_migrated: "Les réglages ont été mis à jour pour cette version de Toolcrab. L'ancien config.toml a été conservé sous le nom %{file}"
     not_saved: "Les réglages n'ont pas pu être écrits dans config.toml. Les modifications ne valent que pour cette session"
-    config_unreadable: "config.toml n'a pas pu être lu : les réglages par défaut sont utilisés et les modifications ne sont pas enregistrées. Corrigez le fichier et redémarrez Toolcrab, ou repartez de zéro"
+    config_unreadable: "config.toml n'a pas pu être lu : les réglages par défaut sont utilisés, les modifications ne sont pas enregistrées et l'historique du presse-papiers n'enregistre aucune nouvelle copie. Corrigez le fichier et redémarrez Toolcrab, ou repartez de zéro"
     config_unfit: "Certaines valeurs de config.toml ne conviennent pas et aucune copie n'a pu être conservée : les modifications ne sont pas enregistrées. Corrigez le fichier et redémarrez Toolcrab, ou copiez-le et enregistrez"
     config_not_copied: "Aucune copie de config.toml n'a pu être faite dans %{file} : rien n'a été enregistré. Libérez de l'espace ou autorisez l'écriture dans ce dossier, puis réessayez"
   agents:

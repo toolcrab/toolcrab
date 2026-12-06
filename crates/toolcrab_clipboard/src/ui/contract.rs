@@ -81,6 +81,14 @@ fn apply_privacy(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Records no new copy while the config file failed to load and the user has not started
+/// fresh: its per-app rules are unknown then.
+pub fn apply_recording(cx: &mut App) {
+    if let Some(ClipboardUi(model)) = cx.try_global::<ClipboardUi>().cloned() {
+        model.read(cx).handle().set_paused(host::config_unread(cx));
+    }
+}
+
 /// Saves `[clipboard] privacy` after the model has it; redraws the settings page's switch.
 fn save_privacy(on: bool, cx: &mut App) {
     host::update(cx, |settings| settings.set_key(ID, "privacy", on));
@@ -257,6 +265,7 @@ impl FeatureUi for ClipboardFeatureUi {
     fn install(&self, cx: &mut App) {
         let config = clipboard_settings(cx);
         self.handle.set_app_rules(config.app_rules());
+        self.handle.set_paused(host::config_unread(cx));
         self.handle.set_secret_settings(config.secret_settings());
         self.handle.set_select_switches(config.select_switches());
         self.handle.set_select_app_rules(config.select_app_rules());

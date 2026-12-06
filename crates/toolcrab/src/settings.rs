@@ -350,6 +350,12 @@ pub fn loaded_at_start(cx: &App) -> bool {
     cx.global::<AppSettings>().loaded
 }
 
+/// Whether the config file failed to load at start and saving is still held for it: the user
+/// has neither started fresh nor fixed the file and restarted.
+pub fn config_unread(cx: &App) -> bool {
+    held(cx) == Some(Held::Unreadable)
+}
+
 /// The user has seen the copy: its attention item goes away (the copy stays on disk).
 pub fn forget_broken_copy(cx: &mut App) {
     cx.global_mut::<AppSettings>().broken_copy = None;
@@ -988,6 +994,34 @@ count = \"x\"
         assert_eq!(startup.broken_copy, None);
         assert!(!dir.join("config.toml.broken").exists());
         assert_eq!(fs::read_to_string(&path).unwrap(), "theme = \"purple\"\n");
+    }
+
+    #[gpui::test]
+    fn only_a_failed_load_not_yet_started_fresh_is_unread(cx: &mut gpui::TestAppContext) {
+        let dir = TempDir::new("app-settings-unread");
+        let path = dir.join("config.toml");
+        let begin = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                gpui_component::init(cx);
+                let (settings, plan) = load_start(&path, config_migrations::STEPS);
+                let loaded = plan.loaded;
+                store(cx, settings, Some(path.clone()), plan, loaded);
+                finish_start(cx);
+                config_unread(cx)
+            })
+        };
+        assert!(!begin(cx), "a first launch, no file");
+        fs::write(&path, "theme = \"dark\"\n").unwrap();
+        assert!(!begin(cx), "a file that loads");
+        fs::write(&path, "theme = 7\n").unwrap();
+        assert!(!begin(cx), "a file with a value that does not fit");
+        fs::write(&path, "theme = \"dark\n").unwrap();
+        assert!(begin(cx), "a file that fails to load");
+        assert!(cx.update(save_again), "Start fresh");
+        assert!(
+            !cx.update(|cx| config_unread(cx)),
+            "the defaults are the user's now"
+        );
     }
 
     #[cfg(unix)]

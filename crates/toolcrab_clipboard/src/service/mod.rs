@@ -217,6 +217,8 @@ pub struct Shared {
     agent_hold: Mutex<Option<AgentHold>>,
     secret_settings: Mutex<SecretSettings>,
     load_damage: Mutex<Option<LoadDamage>>,
+    /// The watcher records no copy (see `set_paused`).
+    paused: AtomicBool,
     /// The time `now` answers while a test holds it.
     #[cfg(test)]
     held_time: Mutex<Option<Instant>>,
@@ -498,6 +500,12 @@ impl Shared {
     /// `[clipboard] copy_on_select`, `select_read_only` and `select_fields`.
     pub fn set_select_switches(&self, switches: SelectSwitches) {
         *lock(&self.select_switches) = switches;
+    }
+
+    /// While `paused`, the pasteboard watcher records no copy, not even one made before it
+    /// resumes; the history stays readable and its entries can be pasted.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::SeqCst);
     }
 
     /// The copy-on-select switches applied now.
@@ -1152,6 +1160,9 @@ impl Worker {
                 continue;
             }
             let unread_count = std::mem::replace(&mut last_count, count);
+            if self.shared.paused.load(Ordering::SeqCst) {
+                continue;
+            }
             let own = match self.shared.own_write_at(count) {
                 Some(true) => continue,
                 own => own.is_some(),
@@ -2210,6 +2221,46 @@ mod tests {
         copy_from(&service, &pasteboard, "allowed", Some("com.other"));
         copy_from(&service, &pasteboard, "unknown", None);
         assert_eq!(texts(&service.entries()), ["unknown", "allowed"]);
+    }
+
+    #[test]
+    fn while_paused_no_copy_is_recorded_from_any_app_and_the_history_stays_readable() {
+        let dir = test_dir("svc-paused");
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "before", Some("com.other"));
+        shared.set_paused(true);
+        for (text, app) in [
+            ("from a vault", Some("com.vault")),
+            ("from anywhere", Some("com.other")),
+            ("Xk9mP2vL5qWzR7tB", None),
+        ] {
+            pasteboard.copy(match app {
+                Some(app) => text_from(text, app),
+                None => content(PasteboardContent::Text(text.into())),
+            });
+            settle(&pasteboard);
+            assert_eq!(texts(&service.entries()), ["before"], "{text}");
+        }
+        assert_eq!(saved_texts(&dir), ["before"]);
+        shared.set_paused(false);
+        settle(&pasteboard);
+        assert_eq!(
+            texts(&service.entries()),
+            ["before"],
+            "the copy made while paused stays out"
+        );
+        copy_from(&service, &pasteboard, "after", Some("com.other"));
+        assert_eq!(texts(&service.entries()), ["after", "before"]);
+        shared.set_app_rules(never("com.vault"));
+        pasteboard.copy(text_from("vault again", "com.vault"));
+        settle(&pasteboard);
+        assert_eq!(
+            texts(&service.entries()),
+            ["after", "before"],
+            "rules apply again"
+        );
     }
 
     #[test]

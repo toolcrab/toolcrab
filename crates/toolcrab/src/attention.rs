@@ -597,6 +597,7 @@ pub fn run(target: Target, cx: &mut App) {
         }
         Target::SaveSettings => {
             crate::settings::save_again(cx);
+            toolcrab_clipboard::ui::contract::apply_recording(cx);
         }
         Target::SettingsPage(page) => {
             // Non-short-circuit `|`: both are seen. The redraw takes their items off the island.

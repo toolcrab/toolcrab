@@ -404,6 +404,11 @@ impl ClipboardHandle {
         self.shared.app_rules()
     }
 
+    /// See `Shared::set_paused`.
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.set_paused(paused);
+    }
+
     /// Replaces every rule with the ones read from the config (reports no change).
     pub fn set_app_rules(&self, rules: AppRules) {
         self.shared.set_app_rules(rules);

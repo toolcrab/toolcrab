@@ -87,6 +87,9 @@ pre-release.
 - Windows: with Animation effects turned off (Settings → Accessibility → Visual effects), the
   island and the clipboard cards now move without animation, as they do on macOS and Linux
   when the system asks to reduce motion.
+- Clipboard: when config.toml cannot be read, the clipboard history now records no new copies
+  until you choose Start fresh (or fix the file and restart), since your Never save apps are
+  unknown then; the history can still be read and pasted from, and the notice says so.
 
 ## [0.2.1] - 2026-12-05
 
