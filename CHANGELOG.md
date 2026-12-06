@@ -7,6 +7,8 @@ pre-release.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+
 ### Added
 
 - Timer: finished timers now leave the list by themselves a set time after they ended: 1 hour,
