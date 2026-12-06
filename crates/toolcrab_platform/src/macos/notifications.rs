@@ -2,9 +2,8 @@
 //! time: gpui links the UserNotifications framework into the app).
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -51,9 +50,56 @@ pub(crate) fn request_notifications(answer: NotificationAnswer) {
 /// No `UNAuthorizationStatus` read yet, or none to read outside an app bundle.
 const UNKNOWN: isize = -1;
 
-/// The last `UNAuthorizationStatus` read.
-static STATUS: AtomicIsize = AtomicIsize::new(UNKNOWN);
-static READING: AtomicBool = AtomicBool::new(false);
+/// How long a read may go unanswered before another may start.
+const STALE: Duration = Duration::from_secs(5);
+
+/// The reads of `UNAuthorizationStatus`: at most one in flight unless it went `STALE`, and the
+/// answer of the latest-started read that answered.
+struct Reads {
+    /// When the read in flight started.
+    reading: Option<Instant>,
+    /// When the read whose answer `status` holds started.
+    answered: Option<Instant>,
+    status: isize,
+}
+
+impl Reads {
+    /// Whether a read starting `now` may go, marking it in flight.
+    fn start(&mut self, now: Instant) -> bool {
+        if self
+            .reading
+            .is_some_and(|started| now.saturating_duration_since(started) < STALE)
+        {
+            return false;
+        }
+        self.reading = Some(now);
+        true
+    }
+
+    /// The answer `status` of the read that started at `started`. A read overtaken by a later
+    /// one neither frees that one's place nor overwrites a newer answer.
+    fn answer(&mut self, started: Instant, status: isize) {
+        if self.reading == Some(started) {
+            self.reading = None;
+        }
+        if self.answered.is_none_or(|newest| started >= newest) {
+            self.answered = Some(started);
+            self.status = status;
+        }
+    }
+}
+
+static READS: Mutex<Reads> = Mutex::new(Reads {
+    reading: None,
+    answered: None,
+    status: UNKNOWN,
+});
+
+fn reads() -> std::sync::MutexGuard<'static, Reads> {
+    READS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// `UNAuthorizationStatus` as a permission: not determined can still be asked; denied cannot;
 /// authorized, provisional and ephemeral let notifications show.
@@ -69,22 +115,28 @@ fn permission(status: isize) -> Permission {
 /// The permission as last read, starting a fresh read for a later call: the center answers
 /// asynchronously. `NotNeeded` until the first answer.
 pub(crate) fn notifications() -> Permission {
-    if !READING.swap(true, Ordering::Relaxed) {
-        read_status(Box::new(|status| {
-            STATUS.store(status, Ordering::Relaxed);
-            READING.store(false, Ordering::Relaxed);
-        }));
+    let now = Instant::now();
+    // Started with the lock released: outside an app bundle the answer comes at once.
+    let (start, status) = {
+        let mut reads = reads();
+        (reads.start(now), reads.status)
+    };
+    if start {
+        read_status(Box::new(move |status| reads().answer(now, status)));
     }
-    permission(STATUS.load(Ordering::Relaxed))
+    permission(status)
 }
 
-/// `notifications`, waiting up to `timeout` for the first answer when none came yet.
+/// `notifications`, waiting up to `timeout` for the first answer when none came yet; a known
+/// answer returns at once.
 pub(crate) fn notifications_within(timeout: Duration) -> Permission {
-    if STATUS.load(Ordering::Relaxed) != UNKNOWN {
+    if reads().status != UNKNOWN {
         return notifications();
     }
     let (sender, answer) = mpsc::channel();
+    let started = Instant::now();
     read_status(Box::new(move |status| {
+        reads().answer(started, status);
         let _ = sender.send(status);
     }));
     permission(answer.recv_timeout(timeout).unwrap_or(UNKNOWN))
@@ -154,6 +206,48 @@ mod tests {
         );
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(super::notifications(), Permission::NotNeeded);
+    }
+
+    fn fresh() -> super::Reads {
+        super::Reads {
+            reading: None,
+            answered: None,
+            status: super::UNKNOWN,
+        }
+    }
+
+    #[test]
+    fn a_read_that_never_answers_holds_the_next_only_until_it_goes_stale() {
+        use super::STALE;
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut reads = fresh();
+        assert!(reads.start(t0), "the first read");
+        assert!(!reads.start(t0), "one at a time");
+        assert!(!reads.start(t0 + STALE - ms(1)), "just under: still waits");
+        assert!(reads.start(t0 + STALE), "stale: another goes");
+        let t1 = t0 + STALE;
+        assert!(!reads.start(t1 + ms(1)), "the new one is in flight");
+
+        reads.answer(t0, 1);
+        assert_eq!(reads.status, 1, "a late answer is still an answer");
+        assert!(
+            !reads.start(t1 + ms(2)),
+            "the old read's answer does not free the new one's place"
+        );
+        reads.answer(t1, 2);
+        assert_eq!(reads.status, 2);
+        assert!(reads.start(t1 + ms(3)), "answered: the next goes at once");
+
+        let t2 = t1 + ms(3);
+        reads.answer(t2, 0);
+        reads.answer(t0, 1);
+        assert_eq!(
+            reads.status, 0,
+            "an older answer does not overwrite a newer one"
+        );
+        assert!(reads.start(t2), "the clock may read the same instant again");
     }
 
     #[test]
