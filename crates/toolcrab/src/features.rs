@@ -207,6 +207,8 @@ pub fn start_features(cx: &mut App) {
         {
             log::warn!("what a paste put back stays concealed: {error:#}");
         }
+        // Last: a new instance (after an update) starts once the socket is free.
+        crate::ipc::stop(cx);
         async {}
     })
     .detach();

@@ -48,6 +48,9 @@ pre-release.
   `processes.ports` give, and then refuses when the pid now names another process, so an agent
   that asked you first never stops a new process that got the same pid meanwhile. Without it,
   `toolcrab processes stop <pid>` works as before.
+- Updates: the new version now starts only after the old one has stopped its modules (for
+  example after it put back what a dictation's paste replaced on the clipboard), so the two
+  never run them side by side.
 
 ## [0.2.1] - 2026-12-05
 

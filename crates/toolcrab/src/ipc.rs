@@ -25,7 +25,7 @@ pub fn endpoint() -> anyhow::Result<Endpoint> {
     })
 }
 
-/// The running server; taken out (and so stopped) when the app quits.
+/// The running server; taken out (and so stopped) by `stop`.
 struct IpcServer(Option<Server>);
 
 impl Global for IpcServer {}
@@ -133,12 +133,15 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
     .detach();
 
     cx.set_global(IpcServer(Some(server)));
-    cx.on_app_quit(|cx| {
-        cx.global_mut::<IpcServer>().0.take();
-        async {}
-    })
-    .detach();
     Ok(())
+}
+
+/// Stops the socket server, so a new instance can start; the app's quit calls it last, once
+/// the features have stopped. Does nothing when no server runs.
+pub fn stop(cx: &mut App) {
+    if cx.has_global::<IpcServer>() {
+        cx.global_mut::<IpcServer>().0.take();
+    }
 }
 
 /// How long a start after an update waits for the instance it replaces to quit.
@@ -376,6 +379,27 @@ mod tests {
         let ticket = Ticket::default();
         assert!(ticket.start());
         assert!(!ticket.start());
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn stop_frees_the_socket_for_the_next_instance(cx: &mut gpui::TestAppContext) {
+        let dir = toolcrab_core::testing::TempDir::new("ipc-stop");
+        let endpoint = Endpoint::UnixPath(dir.join("t.sock"));
+        let handler: Handler = Arc::new(|_, _| Ok(Value::Null));
+        cx.update(|cx| {
+            stop(cx);
+            let server = Server::start(&endpoint, handler.clone()).unwrap();
+            cx.set_global(IpcServer(Some(server)));
+            let Err(taken) = Server::start(&endpoint, handler.clone()) else {
+                panic!("a second server started beside the first");
+            };
+            assert!(taken.is::<toolcrab_ipc::AlreadyRunning>(), "{taken:#}");
+            stop(cx);
+            assert!(cx.global::<IpcServer>().0.is_none());
+            stop(cx);
+            Server::start(&endpoint, handler).expect("the socket is free");
+        });
     }
 
     #[test]
