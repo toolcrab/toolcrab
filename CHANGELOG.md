@@ -21,6 +21,9 @@ pre-release.
 - Clipboard: Clear all now also deletes the entries kept aside because they could not be read
   (`history.json.unread`), and their notice goes away; pinned entries stay as before. An agent's
   clear still leaves them, and a whole history moved aside is never deleted.
+- Clipboard on Linux and Windows: browsers, terminals and code editors are now guarded as on
+  macOS. Their entries show no one-click Never save, Add app gives them Delete passwords, and
+  choosing Never save for one in Settings asks first.
 - macOS: a rare crash when Toolcrab stopped watching the audio devices (for example when per-app
   audio was turned off) is gone.
 
