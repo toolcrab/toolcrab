@@ -11,6 +11,7 @@ pub mod service;
 pub mod ui;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -57,9 +58,12 @@ pub struct DictationSettings {
     pub fallback_language: String,
     /// An id of `toolcrab_speech::models::MODELS`.
     pub model: String,
-    /// An `AudioDays` word.
+    /// An `AudioDays` word. A value that is not a string reads as an unknown word.
+    #[serde(deserialize_with = "word_or_unknown")]
     pub audio_days: String,
-    /// An `AudioDays` word: how long a dictation with the built-in prompt tag is kept.
+    /// An `AudioDays` word: how long a dictation with the built-in prompt tag is kept. A value
+    /// that is not a string reads as an unknown word.
+    #[serde(deserialize_with = "word_or_unknown")]
     pub prompt_days: String,
     /// An `AfterStop` word: deliver a stopped dictation or keep it in review.
     pub after_stop: String,
@@ -110,6 +114,30 @@ pub struct DictationSettings {
     pub duck_others: bool,
     /// Percent of each other app's own volume it plays at while ducked; 0: silent.
     pub duck_percent: i64,
+}
+
+/// A string as it is, any other value as an empty word, which no `AudioDays` is.
+fn word_or_unknown<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(
+        match <Value as serde::Deserialize>::deserialize(deserializer)? {
+            Value::String(word) => word,
+            _ => String::new(),
+        },
+    )
+}
+
+/// An unknown `audio_days` and an unknown `prompt_days` are each logged once per run.
+static UNKNOWN_AUDIO_DAYS_LOGGED: AtomicBool = AtomicBool::new(false);
+static UNKNOWN_PROMPT_DAYS_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The period of `word`; `Forever` for an unknown one, so a typo deletes nothing.
+fn days_or_forever(word: &str, key: &str, logged: &AtomicBool) -> AudioDays {
+    AudioDays::from_config(word).unwrap_or_else(|| {
+        if !logged.swap(true, Ordering::Relaxed) {
+            log::warn!("unknown `{key}` in the [dictation] section; nothing is deleted for it");
+        }
+        AudioDays::Forever
+    })
 }
 
 /// A bool as it is, any other value as `true`: the safe side of a switch that guards sending.
@@ -210,15 +238,39 @@ impl DictationSettings {
             .expect("the catalog has the default model")
     }
 
-    /// How long audio is kept; the default for an unknown word.
+    /// How long audio is kept; `Forever` for an unknown word.
     pub fn audio_days(&self) -> AudioDays {
-        AudioDays::from_config(&self.audio_days).unwrap_or_default()
+        days_or_forever(&self.audio_days, "audio_days", &UNKNOWN_AUDIO_DAYS_LOGGED)
     }
 
-    /// How long a prompt (a dictation with `service::tags::PROMPT`) is kept; the default for
-    /// an unknown word.
+    /// How long a prompt (a dictation with `service::tags::PROMPT`) is kept; `Forever` for an
+    /// unknown word.
     pub fn prompt_days(&self) -> AudioDays {
-        AudioDays::from_config(&self.prompt_days).unwrap_or_default()
+        days_or_forever(
+            &self.prompt_days,
+            "prompt_days",
+            &UNKNOWN_PROMPT_DAYS_LOGGED,
+        )
+    }
+
+    /// After a config file that failed to load (`loaded` false), `audio_days` and `prompt_days`
+    /// are each "forever" unless `raw` holds one the user set since: a default they never
+    /// chose deletes nothing.
+    pub fn keep_unless_chosen(mut self, loaded: bool, raw: &toolcrab_core::Settings) -> Self {
+        if loaded {
+            return self;
+        }
+        let section = raw.other.get(ID);
+        let chosen = |key: &str| section.is_some_and(|section| section.get(key).is_some());
+        for (key, word) in [
+            ("audio_days", &mut self.audio_days),
+            ("prompt_days", &mut self.prompt_days),
+        ] {
+            if !chosen(key) {
+                *word = AudioDays::Forever.as_config().into();
+            }
+        }
+        self
     }
 
     /// What a stopped dictation does; the default for an unknown word.
@@ -2494,7 +2546,7 @@ mod tests {
     }
 
     #[test]
-    fn the_section_reads_defaults_explicit_values_and_rejects_wrong_types() {
+    fn the_section_reads_defaults_and_explicit_values() {
         let mut settings = toolcrab_core::Settings::default();
         let read = |settings: &toolcrab_core::Settings| settings.section::<DictationSettings>(ID);
         assert_eq!(read(&settings).unwrap(), DictationSettings::default());
@@ -2549,7 +2601,117 @@ mod tests {
         settings.set_key(ID, "builtin_replacements", false);
         assert!(!read(&settings).unwrap().builtin_replacements);
         settings.set_key(ID, "audio_days", 7);
-        assert!(read(&settings).is_err(), "a number is not an enum word");
+        assert_eq!(
+            read(&settings).unwrap().audio_days(),
+            AudioDays::Forever,
+            "a number is not a word"
+        );
+    }
+
+    /// `[dictation]` as the app reads it from a config file holding `toml`.
+    fn read_file(toml: &str) -> DictationSettings {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = toolcrab_core::testing::TempDir::new(&format!(
+            "dictation-config-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.toml");
+        std::fs::write(&path, toml).unwrap();
+        let raw = toolcrab_core::Settings::load(&path).unwrap();
+        let (settings, problems) = raw.section_by_key::<DictationSettings>(ID);
+        assert!(problems.is_empty(), "{problems:?}");
+        settings
+    }
+
+    #[test]
+    fn periods_from_the_file_a_missing_key_is_seven_days_and_a_wrong_one_keeps_for_ever() {
+        let both = |settings: DictationSettings| (settings.audio_days(), settings.prompt_days());
+        let seven = (AudioDays::Seven, AudioDays::Seven);
+        assert_eq!(both(read_file("")), seven, "no section");
+        assert_eq!(both(read_file("[dictation]\ncopy = false\n")), seven);
+        assert_eq!(
+            both(read_file(
+                "[dictation]\naudio_days = \"30\"\nprompt_days = \"1\"\n"
+            )),
+            (AudioDays::Thirty, AudioDays::One)
+        );
+        for value in [
+            "\"14\"",
+            "\"Forever\"",
+            "\" 7\"",
+            "\"\"",
+            "7",
+            "1.5",
+            "true",
+            "[\"7\"]",
+            "{ d = 7 }",
+        ] {
+            let settings = read_file(&format!(
+                "[dictation]\ncopy = false\naudio_days = {value}\nprompt_days = {value}\n"
+            ));
+            assert!(!settings.copy, "{value}: the other keys still read");
+            assert_eq!(
+                both(settings),
+                (AudioDays::Forever, AudioDays::Forever),
+                "{value}"
+            );
+        }
+        let one_wrong = read_file("[dictation]\naudio_days = 7\nprompt_days = \"30\"\n");
+        assert_eq!(
+            both(one_wrong),
+            (AudioDays::Forever, AudioDays::Thirty),
+            "each key alone"
+        );
+    }
+
+    #[test]
+    fn after_a_config_that_failed_to_load_only_a_chosen_period_deletes() {
+        let fallback = toolcrab_core::Settings::default();
+        let both = |settings: DictationSettings, loaded, raw: &toolcrab_core::Settings| {
+            let settings = settings.keep_unless_chosen(loaded, raw);
+            (settings.audio_days(), settings.prompt_days())
+        };
+        let forever = (AudioDays::Forever, AudioDays::Forever);
+        assert_eq!(
+            both(DictationSettings::default(), false, &fallback),
+            forever,
+            "the defaults after a failed load"
+        );
+        assert_eq!(
+            both(DictationSettings::default(), true, &fallback),
+            (AudioDays::Seven, AudioDays::Seven),
+            "a file without the keys"
+        );
+        let mut audio = fallback.clone();
+        audio.set_key(ID, "audio_days", "1");
+        let chosen = read_file("[dictation]\naudio_days = \"1\"\n");
+        assert_eq!(
+            both(chosen.clone(), false, &audio),
+            (AudioDays::One, AudioDays::Forever),
+            "only the key set since"
+        );
+        let mut prompt = fallback.clone();
+        prompt.set_key(ID, "prompt_days", "30");
+        assert_eq!(
+            both(
+                read_file("[dictation]\nprompt_days = \"30\"\n"),
+                false,
+                &prompt
+            ),
+            (AudioDays::Forever, AudioDays::Thirty)
+        );
+        let mut other = fallback.clone();
+        other.set_key(ID, "copy", false);
+        assert_eq!(
+            both(DictationSettings::default(), false, &other),
+            forever,
+            "another [dictation] key set since"
+        );
+        assert_eq!(
+            both(chosen, true, &fallback),
+            (AudioDays::One, AudioDays::Seven),
+            "a config that loaded is read as it is"
+        );
     }
 
     #[test]
@@ -2570,7 +2732,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_words_fall_back_to_the_defaults() {
+    fn unknown_words_fall_back_to_the_defaults_and_unknown_periods_keep_for_ever() {
         let settings = DictationSettings {
             fallback_language: "cy".into(),
             model: "large-v2".into(),
@@ -2590,8 +2752,12 @@ mod tests {
         assert_eq!(settings.review_hotkey(), ReviewHotkey::Paste);
         assert_eq!(settings.fallback(), None, "cy is not offered");
         assert_eq!(settings.model().id, TURBO_Q5);
-        assert_eq!(settings.audio_days(), AudioDays::Seven);
-        assert_eq!(settings.prompt_days(), AudioDays::Seven);
+        assert_eq!(settings.audio_days(), AudioDays::Forever, "deletes nothing");
+        assert_eq!(
+            settings.prompt_days(),
+            AudioDays::Forever,
+            "deletes nothing"
+        );
         let auto = DictationSettings {
             fallback_language: AUTO.into(),
             ..DictationSettings::default()

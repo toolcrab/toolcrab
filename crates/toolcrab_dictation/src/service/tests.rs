@@ -1660,6 +1660,53 @@ fn audio_days_apply_at_once_when_changed() {
     handle.shutdown();
 }
 
+#[test]
+fn a_period_the_user_did_not_choose_deletes_nothing_and_a_chosen_one_does() {
+    let fallback = toolcrab_core::Settings::default();
+    let mut wrong_types = toolcrab_core::Settings::default();
+    wrong_types.set_key(crate::ID, "audio_days", 7);
+    wrong_types.set_key(crate::ID, "prompt_days", true);
+    let wrong_types = wrong_types.section_by_key::<DictationSettings>(crate::ID).0;
+    let words = |audio: &str, prompt: &str| DictationSettings {
+        audio_days: audio.into(),
+        prompt_days: prompt.into(),
+        ..settings()
+    };
+    let cases = [
+        (
+            settings().keep_unless_chosen(false, &fallback),
+            "a config that failed to load",
+        ),
+        (words("14", "Forever"), "unknown words"),
+        (
+            words(&wrong_types.audio_days, &wrong_types.prompt_days),
+            "values that are not strings",
+        ),
+    ];
+    for (n, (unchosen, why)) in cases.into_iter().enumerate() {
+        let rig = rig(&format!("retention-unchosen-{n}"));
+        let store = rig.store();
+        let now = T0 - T0 % 1000;
+        rig.clock.now.store(now, Ordering::SeqCst);
+        let old = store::new_id(now - 30 * DAY_MS, 1);
+        saved(&store, &old, State::Done, Some(&one(1)));
+        let old_prompt = store::new_id(now - 30 * DAY_MS, 2);
+        let d = saved(&store, &old_prompt, State::Done, Some(&one(1)));
+        as_prompt(&store, d);
+        let handle = rig.start_with(unchosen);
+        let kept = |id: &str| find(&handle, id).audio == Audio::Kept;
+        assert!(kept(&old), "{why}: the audio");
+        assert!(listed(&handle, &old_prompt), "{why}: the prompt");
+        handle.apply_settings(words("1", "1")).unwrap();
+        assert!(!kept(&old), "{why}, then a chosen period: the audio");
+        assert!(
+            !listed(&handle, &old_prompt),
+            "{why}, then a chosen period: the prompt"
+        );
+        handle.shutdown();
+    }
+}
+
 impl Rig {
     /// Pushes `samples` into the recording `id` and waits until the file holds `total`.
     fn record(&self, id: &str, samples: &[f32], total: usize) {

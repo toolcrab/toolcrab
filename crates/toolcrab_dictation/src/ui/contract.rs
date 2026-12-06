@@ -69,9 +69,11 @@ pub struct DictationUi(pub Entity<DictationModel>);
 
 impl Global for DictationUi {}
 
-/// The `[dictation]` section, or its defaults when it is broken.
+/// The `[dictation]` section, or its defaults when it is broken (see
+/// `DictationSettings::keep_unless_chosen`).
 pub fn dictation_settings(cx: &App) -> DictationSettings {
-    host::section(cx, ID)
+    host::section::<DictationSettings>(cx, ID)
+        .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
 pub struct DictationFeatureUi {

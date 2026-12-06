@@ -90,6 +90,9 @@ pre-release.
 - Clipboard: when config.toml cannot be read, the clipboard history now records no new copies
   until you choose Start fresh (or fix the file and restart), since your Never save apps are
   unknown then; the history can still be read and pasted from, and the notice says so.
+- Dictation: a Keep recordings or Keep prompts value Toolcrab does not know, one that is not a
+  string, or a config.toml it cannot read no longer deletes old recordings or prompts after
+  7 days; nothing is deleted until you choose a period.
 
 ## [0.2.1] - 2026-12-05
 
