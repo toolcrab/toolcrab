@@ -7,6 +7,12 @@ pre-release.
 
 ## [Unreleased]
 
+### Changed
+
+- Linux AppImage: agent tools, the status line and hooks answer faster. Toolcrab no longer
+  rereads both program files on each request from the same program; a changed file is still
+  checked in full.
+
 ### Fixed
 
 - Updates and speech models: a download now refuses a plain `http:` address, also when a

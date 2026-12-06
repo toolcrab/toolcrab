@@ -143,6 +143,68 @@ pub(crate) fn same_bytes(mut a: std::fs::File, mut b: std::fs::File) -> io::Resu
     }
 }
 
+/// What identifies a file's content as `fstat` sees it through one open handle: any write
+/// changes `ctime`, which a user cannot set back.
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileKey {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+    pub(crate) size: u64,
+    pub(crate) modified: (i64, i64),
+    pub(crate) changed: (i64, i64),
+}
+
+/// The key of the open `file`, read from that same handle.
+#[cfg(unix)]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) fn file_key(file: &std::fs::File) -> io::Result<FileKey> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok(FileKey {
+        device: meta.dev(),
+        inode: meta.ino(),
+        size: meta.size(),
+        modified: (meta.mtime(), meta.mtime_nsec()),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+/// The last few `same_bytes` verdicts against our program, by the peer file's `FileKey`.
+#[cfg(any(unix, test))]
+#[derive(Default)]
+pub(crate) struct ContentCache(std::sync::Mutex<std::collections::VecDeque<(FileKey, bool)>>);
+
+#[cfg(any(unix, test))]
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+impl ContentCache {
+    /// How many files it remembers; the oldest goes first.
+    const SIZE: usize = 8;
+
+    /// The verdict remembered for `key`, else `compare`'s, remembered when it could be read.
+    pub(crate) fn verdict(
+        &self,
+        key: FileKey,
+        compare: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        let known = |entries: &std::collections::VecDeque<(FileKey, bool)>| {
+            entries.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+        };
+        if let Some(verdict) = known(&self.0.lock().unwrap()) {
+            return Ok(verdict);
+        }
+        let verdict = compare()?;
+        let mut entries = self.0.lock().unwrap();
+        if known(&entries).is_none() {
+            if entries.len() == Self::SIZE {
+                entries.pop_front();
+            }
+            entries.push_back((key, verdict));
+        }
+        Ok(verdict)
+    }
+}
+
 /// Whether two paths or file names are the same; on Windows letter case does not count.
 #[cfg(any(unix, windows, test))]
 fn same(a: &OsStr, b: &OsStr) -> bool {
@@ -182,7 +244,9 @@ mod unix {
 
     use anyhow::{Context, Result};
 
-    use super::{Endpoint, Peer, SameContent, Trust, judge, unsupported, wants_content};
+    use super::{
+        ContentCache, Endpoint, Peer, SameContent, Trust, judge, unsupported, wants_content,
+    };
     use crate::server::AlreadyRunning;
 
     pub(crate) use std::os::unix::net::UnixStream as Stream;
@@ -256,9 +320,10 @@ mod unix {
         let uid = unsafe { libc::geteuid() };
         let program = own_program();
         let in_appimage = toolcrab_platform::own_appimage().is_some();
+        let cache = ContentCache::default();
         move |stream| {
             judge(
-                &peer(stream, uid, program.as_deref(), in_appimage),
+                &peer(stream, uid, program.as_deref(), in_appimage, &cache),
                 uid,
                 program.as_deref(),
                 cfg!(debug_assertions),
@@ -277,7 +342,13 @@ mod unix {
 
     /// The user and the program of the process at the other end of `stream`, and its program's
     /// bytes against ours where `wants_content` asks.
-    fn peer(stream: &Stream, own_uid: u32, own: Option<&Path>, in_appimage: bool) -> Peer {
+    fn peer(
+        stream: &Stream,
+        own_uid: u32,
+        own: Option<&Path>,
+        in_appimage: bool,
+        cache: &ContentCache,
+    ) -> Peer {
         let (uid, pid) = credentials(stream);
         let pid = pid.filter(|pid| *pid > 0);
         let program = pid
@@ -291,16 +362,20 @@ mod unix {
         if let Some(pid) = pid
             && wants_content(&peer, own_uid, own, in_appimage)
         {
-            peer.same_content = content_of(pid);
+            peer.same_content = content_of(pid, cache);
         }
         peer
     }
 
-    /// The running program file of `pid` against ours, each read through one open handle.
+    /// The running program file of `pid` against ours, each read through one open handle; the
+    /// verdict for a file already compared comes from `cache`, keyed by that same handle.
     #[cfg(target_os = "linux")]
-    fn content_of(pid: libc::pid_t) -> SameContent {
-        let same = fs::File::open(format!("/proc/{pid}/exe"))
-            .and_then(|theirs| super::same_bytes(theirs, fs::File::open("/proc/self/exe")?));
+    fn content_of(pid: libc::pid_t, cache: &ContentCache) -> SameContent {
+        let same = fs::File::open(format!("/proc/{pid}/exe")).and_then(|theirs| {
+            cache.verdict(super::file_key(&theirs)?, || {
+                super::same_bytes(theirs, fs::File::open("/proc/self/exe")?)
+            })
+        });
         if matches!(same, Ok(true)) {
             SameContent::Yes
         } else {
@@ -309,7 +384,7 @@ mod unix {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn content_of(_: libc::pid_t) -> SameContent {
+    fn content_of(_: libc::pid_t, _: &ContentCache) -> SameContent {
         SameContent::NotChecked
     }
 
@@ -405,7 +480,13 @@ mod unix {
             let own = own_program();
             assert!(own.is_some());
             assert_eq!(
-                peer(&accepted, uid.unwrap(), own.as_deref(), true),
+                peer(
+                    &accepted,
+                    uid.unwrap(),
+                    own.as_deref(),
+                    true,
+                    &ContentCache::default()
+                ),
                 Peer {
                     uid,
                     program: own.clone(),
@@ -673,5 +754,132 @@ mod tests {
         assert!(same(5, 6), "both empty");
         assert!(!same(5, 0));
         assert!(same(7, 8), "exactly one chunk");
+    }
+
+    fn key(inode: u64) -> FileKey {
+        FileKey {
+            device: 1,
+            inode,
+            size: 100,
+            modified: (10, 0),
+            changed: (10, 0),
+        }
+    }
+
+    /// Asks `cache` about `key`; the compare answers `answer` and counts itself in `reads`.
+    fn ask(
+        cache: &ContentCache,
+        key: FileKey,
+        answer: io::Result<bool>,
+        reads: &mut u32,
+    ) -> io::Result<bool> {
+        cache.verdict(key, || {
+            *reads += 1;
+            answer
+        })
+    }
+
+    #[test]
+    fn the_same_file_is_compared_once_whatever_the_verdict() {
+        let cache = ContentCache::default();
+        let mut reads = 0;
+        for (inode, answer) in [(1, true), (2, false)] {
+            assert_eq!(
+                ask(&cache, key(inode), Ok(answer), &mut reads).unwrap(),
+                answer
+            );
+            assert_eq!(
+                ask(&cache, key(inode), Ok(!answer), &mut reads).unwrap(),
+                answer
+            );
+        }
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn any_change_of_the_key_compares_again() {
+        let base = key(1);
+        let changes = [
+            FileKey { device: 2, ..base },
+            FileKey { inode: 2, ..base },
+            FileKey { size: 101, ..base },
+            FileKey {
+                modified: (10, 1),
+                ..base
+            },
+            FileKey {
+                modified: (11, 0),
+                ..base
+            },
+            FileKey {
+                changed: (10, 1),
+                ..base
+            },
+            FileKey {
+                changed: (11, 0),
+                ..base
+            },
+        ];
+        for changed in changes {
+            let cache = ContentCache::default();
+            let mut reads = 0;
+            assert!(ask(&cache, base, Ok(true), &mut reads).unwrap());
+            assert!(
+                !ask(&cache, changed, Ok(false), &mut reads).unwrap(),
+                "{changed:?}"
+            );
+            assert_eq!(reads, 2, "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_read_is_not_remembered() {
+        let cache = ContentCache::default();
+        let mut reads = 0;
+        assert!(ask(&cache, key(1), Err(io::ErrorKind::Other.into()), &mut reads).is_err());
+        assert!(ask(&cache, key(1), Ok(true), &mut reads).unwrap());
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn the_cache_keeps_only_the_newest_files() {
+        let cache = ContentCache::default();
+        let mut reads = 0;
+        let size = ContentCache::SIZE as u64;
+        for inode in 0..=size {
+            ask(&cache, key(inode), Ok(true), &mut reads).unwrap();
+        }
+        assert_eq!(reads, size as u32 + 1);
+        for inode in 1..=size {
+            ask(&cache, key(inode), Ok(true), &mut reads).unwrap();
+        }
+        assert_eq!(reads, size as u32 + 1, "the newest ones are still known");
+        ask(&cache, key(0), Ok(true), &mut reads).unwrap();
+        assert_eq!(reads, size as u32 + 2, "the oldest one was dropped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_key_follows_the_open_file() {
+        let dir = crate::test_dir("file-key");
+        let path = dir.join("program");
+        std::fs::write(&path, b"one").unwrap();
+        let first = std::fs::File::open(&path).unwrap();
+        let before = file_key(&first).unwrap();
+        assert_eq!(
+            before,
+            file_key(&std::fs::File::open(&path).unwrap()).unwrap()
+        );
+        assert_eq!(before.size, 3);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"two").unwrap();
+        let replaced = file_key(&std::fs::File::open(&path).unwrap()).unwrap();
+        assert_ne!(before, replaced, "a new file under the old path");
+        let unlinked = file_key(&first).unwrap();
+        assert_eq!(
+            unlinked.inode, before.inode,
+            "the open handle keeps its file"
+        );
+        assert_ne!(unlinked, before, "unlinking it changed its ctime");
     }
 }
