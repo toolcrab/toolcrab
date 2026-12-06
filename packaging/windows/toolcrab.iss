@@ -150,6 +150,19 @@ begin
   end;
 end;
 
+{ S as a PowerShell single-quoted literal. PowerShell also reads the curly quotes U+2018 to
+  U+201B as single quotes (a profile folder O<U+2019>Brien), so each of the five is doubled. }
+function PowerShellQuoted(S: String): String;
+begin
+  Result := S;
+  StringChangeEx(Result, '''', '''''', True);
+  StringChangeEx(Result, #$2018, #$2018#$2018, True);
+  StringChangeEx(Result, #$2019, #$2019#$2019, True);
+  StringChangeEx(Result, #$201A, #$201A#$201A, True);
+  StringChangeEx(Result, #$201B, #$201B#$201B, True);
+  Result := '''' + Result + '''';
+end;
+
 { Ends every toolcrab.exe that runs from this install (the app, and the `toolcrab.exe mcp`
   servers agents start) and its toolcrab-cli.exe: a running one keeps its file and the folder,
   and the app writes its login entry back. Toolcrab has no quit command to ask first. Matching
@@ -162,9 +175,7 @@ var
 begin
   App := ExpandConstant('{app}\toolcrab.exe');
   Cli := ExpandConstant('{app}\bin\toolcrab-cli.exe');
-  StringChangeEx(App, '''', '''''', True);
-  StringChangeEx(Cli, '''', '''''', True);
-  Script := '$paths = ''' + App + ''', ''' + Cli + '''; '
+  Script := '$paths = ' + PowerShellQuoted(App) + ', ' + PowerShellQuoted(Cli) + '; '
     + 'function Ours { Get-CimInstance Win32_Process | Where-Object { $paths -contains $_.ExecutablePath } }; '
     + '$ids = @(Ours | ForEach-Object { $_.ProcessId }); '
     + 'if ($ids) { Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue; '
@@ -192,8 +203,7 @@ begin
   App := ExpandConstant('{app}\toolcrab.exe');
   if not FileExists(App) then
     Exit;
-  StringChangeEx(App, '''', '''''', True);
-  Script := '$p = Start-Process -FilePath ''' + App + ''' -ArgumentList ''disconnect-agents'' '
+  Script := '$p = Start-Process -FilePath ' + PowerShellQuoted(App) + ' -ArgumentList ''disconnect-agents'' '
     + '-WindowStyle Hidden -PassThru; '
     + 'if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }';
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
