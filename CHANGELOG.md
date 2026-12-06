@@ -18,6 +18,10 @@ pre-release.
 
 ### Fixed
 
+- Claude Code: when its status line and hooks still point to another copy of Toolcrab (the app
+  was moved, or a second copy runs), their reports no longer ask about an unnamed agent, fill
+  Recent agent changes with refused rows or flash a blocked notice. The Claude Code row still
+  says it needs an update, and Update fixes it.
 - Claude Code on macOS and Linux: the status line and hooks Toolcrab adds now do nothing when
   Toolcrab's program is gone, so removing Toolcrab no longer makes every session start and end
   report a hook error.

@@ -121,12 +121,7 @@ pub fn start(cx: &mut App) -> anyhow::Result<()> {
                     .spawn(async move { prepare() })
                     .await;
             }
-            let result =
-                if command.name == crate::agent_hub::claude::REPORT && caller.kind == Caller::Cli {
-                    cx.update(|cx| crate::agent_hub::receive(command.args, cx))
-                } else {
-                    cx.update(|cx| crate::agent_log::dispatch(command, caller, cx))
-                };
+            let result = cx.update(|cx| answer(command, caller, cx));
             let _ = reply.send(result);
         }
     })
@@ -218,6 +213,41 @@ fn start_request() -> Request {
     let mut args = Map::new();
     args.insert("tool".into(), crate::home::ID.into());
     Request::new(crate::ui_commands::WINDOW_OPEN, Value::Object(args))
+}
+
+/// Where a command that came over the socket goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// A Claude Code report from Toolcrab's own program: to the agent hub.
+    Report,
+    /// A Claude Code report from any other caller: refused without asking, logging or a notice.
+    Drop,
+    /// Everything else: through the agents' permission (`agent_log::dispatch`).
+    Dispatch,
+}
+
+fn route(name: &str, caller: Caller) -> Route {
+    match (name == crate::agent_hub::claude::REPORT, caller) {
+        (true, Caller::Cli) => Route::Report,
+        (true, _) => Route::Drop,
+        (false, _) => Route::Dispatch,
+    }
+}
+
+/// Runs `command` from `caller` where `route` sends it.
+fn answer(command: Command, caller: CallerId, cx: &mut App) -> Result<Value, CommandError> {
+    match route(&command.name, caller.kind) {
+        Route::Report => crate::agent_hub::receive(command.args, cx),
+        // A bridge registered with another copy of Toolcrab: the Claude Code row says so.
+        Route::Drop => {
+            log::debug!("a Claude Code report from another program was dropped");
+            Err(CommandError::new(
+                ErrorCode::InvalidArgs,
+                "only Toolcrab's own program sends Claude Code reports",
+            ))
+        }
+        Route::Dispatch => crate::agent_log::dispatch(command, caller, cx),
+    }
 }
 
 /// How long after closing the app's panels a call of `name` runs, when its spec declares it
@@ -438,6 +468,55 @@ mod tests {
             assert!(cx.global::<IpcServer>().0.is_none());
             stop(cx);
             Server::start(&endpoint, handler).expect("the socket is free");
+        });
+    }
+
+    #[test]
+    fn a_claude_code_report_reaches_the_hub_only_from_toolcrabs_own_program() {
+        use crate::agent_hub::claude::REPORT;
+        assert_eq!(route(REPORT, Caller::Cli), Route::Report);
+        assert_eq!(route(REPORT, Caller::Mcp), Route::Drop);
+    }
+
+    #[test]
+    fn every_other_command_goes_through_the_agents_permission_as_before() {
+        let near_misses = [
+            "agent_hub.claude_report ",
+            " agent_hub.claude_report",
+            "AGENT_HUB.CLAUDE_REPORT",
+            "agent_hub.claude_report.x",
+            "agent_hub.claude_repor",
+            "agent_hub",
+            "",
+            crate::ui_commands::WINDOW_OPEN,
+            toolcrab_core::COMMANDS_COMMAND,
+        ];
+        for name in near_misses {
+            for caller in [Caller::Cli, Caller::Mcp] {
+                assert_eq!(route(name, caller), Route::Dispatch, "{name:?} {caller:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_report_from_another_program_asks_nothing_and_logs_nothing(cx: &mut gpui::TestAppContext) {
+        let command = Command::new(
+            crate::agent_hub::claude::REPORT,
+            serde_json::json!({ "session_id": "s" }),
+        );
+        let unnamed = CallerId {
+            kind: Caller::Mcp,
+            agent: None,
+        };
+        cx.update(|cx| {
+            let error = answer(command, unnamed, cx).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgs);
+            assert!(!error.message.starts_with("Refused:"), "{}", error.message);
+            assert!(
+                cx.try_global::<crate::agents::permission::Questions>()
+                    .is_none()
+            );
+            assert!(crate::agent_log::recent_labels(usize::MAX, cx).is_empty());
         });
     }
 
