@@ -1,5 +1,7 @@
 //! The `[color]` section of the config and what it means. Pure.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Deserialize;
 use serde_json::json;
 use toolcrab_core::setting::{Kind, SettingSpec};
@@ -23,8 +25,29 @@ pub struct ColorSettings {
     pub copy_format: String,
     pub uppercase_hex: bool,
     pub legacy_commas: bool,
-    /// Colours kept in the history, 1–500.
+    /// Colours kept in the history, 1–500. A value that is not an integer reads as 500, so it
+    /// drops no colour.
+    #[serde(deserialize_with = "limit_or_most")]
     pub history_limit: i64,
+}
+
+/// A non-integer `history_limit` is logged once per run.
+static WRONG_LIMIT_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn limit_or_most<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    Ok(
+        match <serde_json::Value as Deserialize>::deserialize(deserializer)?.as_i64() {
+            Some(limit) => limit,
+            None => {
+                if !WRONG_LIMIT_LOGGED.swap(true, Ordering::Relaxed) {
+                    log::warn!(
+                        "invalid `history_limit` in the [color] section; no colour is dropped"
+                    );
+                }
+                MAX_HISTORY_LIMIT
+            }
+        },
+    )
 }
 
 impl Default for ColorSettings {
@@ -122,6 +145,26 @@ impl ColorSettings {
         }
     }
 
+    /// After a config file that failed to load (`loaded` false), `history_limit` is the
+    /// largest unless `raw` holds one the user set since: a default they never chose drops no
+    /// colour.
+    pub fn keep_unless_chosen(mut self, loaded: bool, raw: &toolcrab_core::Settings) -> Self {
+        let chosen = raw
+            .other
+            .get(crate::ID)
+            .is_some_and(|section| section.get("history_limit").is_some());
+        if !loaded && !chosen {
+            self.history_limit = MAX_HISTORY_LIMIT;
+        }
+        self
+    }
+
+    /// Writes into `raw` the `history_limit` that `keep_unless_chosen(false, raw)` applies when
+    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        raw.set_key_if_missing(crate::ID, "history_limit", MAX_HISTORY_LIMIT);
+    }
+
     pub fn history_limit(&self) -> usize {
         self.history_limit
             .clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT) as usize
@@ -191,6 +234,68 @@ mod tests {
         for choice in HISTORY_LIMIT_CHOICES {
             assert_eq!(limit(choice) as i64, choice);
         }
+    }
+
+    /// `[color]` as the app reads it from a config file holding `toml`.
+    fn read(toml: &str) -> ColorSettings {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = toolcrab_core::testing::TempDir::new(&format!(
+            "color-config-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.join("config.toml");
+        std::fs::write(&path, toml).unwrap();
+        let raw = toolcrab_core::Settings::load(&path).unwrap();
+        let (settings, problems) = raw.section_by_key::<ColorSettings>(crate::ID);
+        assert!(problems.is_empty(), "{problems:?}");
+        settings
+    }
+
+    #[test]
+    fn a_limit_that_is_not_an_integer_drops_no_colour_and_a_missing_one_is_fifty() {
+        assert_eq!(read("").history_limit(), 50, "no section");
+        assert_eq!(read("[color]\nuppercase_hex = true\n").history_limit(), 50);
+        assert_eq!(read("[color]\nhistory_limit = 10\n").history_limit(), 10);
+        assert_eq!(
+            read("[color]\nhistory_limit = 0\n").history_limit(),
+            1,
+            "clamped"
+        );
+        for value in ["\"100\"", "1.5", "true", "[10]", "{ n = 10 }"] {
+            let settings = read(&format!(
+                "[color]\nuppercase_hex = true\nhistory_limit = {value}\n"
+            ));
+            assert_eq!(settings.history_limit(), 500, "{value}");
+            assert!(settings.uppercase_hex, "{value}: the other keys still read");
+        }
+    }
+
+    #[test]
+    fn after_a_config_that_failed_to_load_only_a_chosen_limit_drops_colours() {
+        let fallback = toolcrab_core::Settings::default();
+        let limit = |settings: ColorSettings, loaded, raw: &toolcrab_core::Settings| {
+            settings.keep_unless_chosen(loaded, raw).history_limit()
+        };
+        assert_eq!(limit(ColorSettings::default(), false, &fallback), 500);
+        assert_eq!(
+            limit(ColorSettings::default(), true, &fallback),
+            50,
+            "a file without the key"
+        );
+        let mut chosen = fallback.clone();
+        chosen.set_key(crate::ID, "history_limit", 10);
+        assert_eq!(
+            limit(read("[color]\nhistory_limit = 10\n"), false, &chosen),
+            10,
+            "set by the user since"
+        );
+        let mut other = fallback.clone();
+        other.set_key(crate::ID, "uppercase_hex", true);
+        assert_eq!(
+            limit(ColorSettings::default(), false, &other),
+            500,
+            "another [color] key set since"
+        );
     }
 
     #[test]

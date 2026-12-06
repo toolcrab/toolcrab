@@ -572,6 +572,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_limit_the_user_did_not_choose_drops_no_colour_and_a_chosen_one_does() {
+        let dir = TempDir::new("color-limit-unchosen");
+        let colors: Vec<Rgb> = (0..120)
+            .map(|level| Rgb::new(level, level, level))
+            .collect();
+        Store::new(dir.path().to_path_buf()).save(&colors).unwrap();
+        let fallback = toolcrab_core::Settings::default();
+        let shared = Arc::new(Shared::default());
+        shared.set_settings(ColorSettings::default().keep_unless_chosen(false, &fallback));
+        shared.start(
+            Store::new(dir.path().to_path_buf()),
+            Box::new(FakePasteboard::default()),
+        );
+        assert_eq!(shared.history().len(), 120, "a config that failed to load");
+        let picker = FakePicker::default();
+        shared.pick(&picker).unwrap();
+        picker.finish(Some(BLUE));
+        let saved = || Store::new(dir.path().to_path_buf()).load().unwrap().len();
+        assert_eq!(saved(), 121, "a pick saves them all");
+        let mut chosen = fallback.clone();
+        chosen.set_key(crate::ID, "history_limit", 100);
+        shared.set_settings(
+            ColorSettings {
+                history_limit: 100,
+                ..ColorSettings::default()
+            }
+            .keep_unless_chosen(false, &chosen),
+        );
+        assert_eq!(
+            (shared.history().len(), saved()),
+            (100, 100),
+            "chosen since"
+        );
+    }
+
+    #[test]
     fn a_stopped_picker_copies_nothing() {
         let shared = Shared::default();
         assert!(shared.copy(BLUE, None).is_err());

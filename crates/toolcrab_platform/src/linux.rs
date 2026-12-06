@@ -387,7 +387,9 @@ pub(crate) fn activation_support() -> crate::Support {
 #[cfg(target_os = "linux")]
 pub(crate) use clipboard::system_pasteboard;
 #[cfg(target_os = "linux")]
-pub(crate) use files::{open_file, open_url, reveal_files, reveal_in_file_manager};
+pub(crate) use files::{
+    open_file, open_url, reveal_files, reveal_in_file_manager, reveal_in_file_manager_answered,
+};
 #[cfg(target_os = "linux")]
 pub(crate) use x11::{overlay_debug, set_input_zone, set_overlay_frame, watch_screens};
 

@@ -78,7 +78,9 @@ processes = false
 [general]
 hide_from_capture = "clipboard"  # keep windows out of screenshots, recordings and screen
                                  # sharing: "clipboard" (while they show clipboard history),
-                                 # "always" or "never"
+                                 # "always" or "never"; "always" while config.toml
+                                 # cannot be read, until you set it, and for a value
+                                 # Toolcrab does not know
 language = "system"              # "system" (the first system language Toolcrab has) or a
                                  # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
                                  # fr-FR, it, ja, pt-BR, tr
@@ -91,7 +93,8 @@ passwords = "skip"             # a copy that looks like a password: "skip" (not 
                                # "expire" (saved, deleted after 5 minutes), "mark" (saved),
                                # "off" (no detection: saved like any text)
 password_signal = true         # island notice and attention indicator for such copies
-privacy = false                # hide every entry's content until you point at it
+privacy = false                # hide every entry's content until you point at it; on
+                               # while config.toml cannot be read, until you set it
 copy_on_select = false         # macOS and Linux X11 sessions: a selection goes to the
                                # clipboard by itself, as if you had copied it
 select_read_only = true        # macOS, with copy_on_select: text that cannot be edited, in
@@ -99,7 +102,8 @@ select_read_only = true        # macOS, with copy_on_select: text that cannot be
 select_fields = false          # with copy_on_select: text in text fields, in every app (Linux
                                # cannot tell them from other text: every selection)
 
-[clipboard.apps]               # per-app rules, by bundle id
+[clipboard.apps]               # per-app rules, by bundle id; while config.toml cannot
+                               # be read, no new copy is recorded until Start fresh
 "com.example.PasswordApp" = "never"      # never save what is copied there (images too)
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
                                          # (adds to "expire" and "mark"; nothing with "off")
@@ -184,7 +188,10 @@ after_stop = "paste"           # "paste", "paste_and_send" (then Enter) or "revi
 audio_days = "7"               # keep recordings "1", "7", "30" days or "forever"; text stays
 prompt_days = "7"              # a dictation pasted into another app is tagged Prompt and
                                # deleted whole, text included, "1", "7", "30" days after
-                               # its last paste, from the list too; "forever" keeps it
+                               # its last paste, from the list too; "forever" keeps it;
+                               # for both, another word, a value that is not a string or
+                               # a config file that cannot be read (until you set it)
+                               # deletes nothing
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
 text_model_keep = "five_minutes"  # how long the text model stays in memory after it
                                   # answers: "at_once", "five_minutes" (without an answer)
@@ -201,6 +208,11 @@ duck_others = true             # other apps play quieter while a dictation recor
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
 
+[color]
+history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;
+                               # a value that is not a whole number, or a config file that
+                               # cannot be read (until you set it), keeps 500
+
 [timer]
 sound = true                   # a system sound when a timer ends
 default_minutes = 25           # 1 to 1440: what the quick-strip button starts
@@ -210,7 +222,8 @@ keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or 
                                # later: sleep, app closed); "forever" keeps it until you
                                # remove it; a pinned timer (timer.pin) always stays, and
                                # an unpinned one goes that long after the unpin; another
-                               # word, or a config file that cannot be read, keeps them all
+                               # word, or a config file that cannot be read (until you set
+                               # it), keeps them all
 ```
 
 ## Hotkeys

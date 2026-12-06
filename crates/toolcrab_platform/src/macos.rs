@@ -41,6 +41,7 @@ mod media;
 mod modifier_taps;
 mod monitor;
 mod mute;
+mod notifications;
 mod overlay;
 mod owner;
 mod paste;
@@ -67,6 +68,7 @@ pub(crate) use level::{microphone, request_microphone};
 pub(crate) use media::send_media_key;
 pub(crate) use monitor::system_sample;
 pub(crate) use mute::{Side as MuteSide, current_mute};
+pub(crate) use notifications::{notifications, notifications_within, request_notifications};
 pub(crate) use overlay::{
     displays, focus_overlay, modifier_held, overlay_debug, reduce_motion, set_capture_hidden,
     set_ignores_mouse, set_panel_frame, set_window_frame, top_of_screen, unfocus_overlay,

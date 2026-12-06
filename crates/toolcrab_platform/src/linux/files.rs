@@ -98,12 +98,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// What a reveal does with the file manager's answer that came after the reveal counted as
-/// shown: a refusal runs `fall_back` (open the folders), and its failure is logged.
+/// shown: a success runs `shown`; a refusal runs `fall_back` (open the folders), and its failure
+/// is logged.
 pub fn late_reveal<E: std::fmt::Display>(
     answer: Result<(), E>,
+    shown: impl FnOnce(),
     fall_back: impl FnOnce() -> anyhow::Result<()>,
 ) {
     let Err(error) = answer else {
+        shown();
         return;
     };
     log::warn!("the file manager failed to show the files late: {error}; opening the folders");
@@ -136,6 +139,15 @@ mod os {
     }
 
     pub(crate) fn reveal_files(paths: &[PathBuf]) -> Result<()> {
+        reveal_files_answered(paths, || {}).map(drop)
+    }
+
+    /// `reveal_files`, and whether the file manager answered in time (`false`: still waiting;
+    /// `shown_late` runs if it then says it showed them).
+    fn reveal_files_answered(
+        paths: &[PathBuf],
+        shown_late: impl FnOnce() + Send + 'static,
+    ) -> Result<bool> {
         ensure!(!paths.is_empty(), "no files to show");
         let uris: Vec<String> = paths
             .iter()
@@ -146,7 +158,7 @@ mod os {
             SHOW_TIMEOUT,
             move || show_items(&uris),
             move |shown| {
-                super::late_reveal(shown, || {
+                super::late_reveal(shown, shown_late, || {
                     super::folders(&owned).into_iter().try_for_each(open_file)
                 });
             },
@@ -158,16 +170,22 @@ mod os {
             log::info!("the file manager did not answer within {SHOW_TIMEOUT:?}; still waiting");
         }
         if super::reveal_falls_back(&answer) {
-            super::folders(paths).into_iter().try_for_each(open_file)
-        } else {
-            Ok(())
+            super::folders(paths).into_iter().try_for_each(open_file)?;
         }
+        Ok(answer.is_some())
     }
 
     pub(crate) fn reveal_in_file_manager(path: &Path) -> Result<()> {
+        reveal_in_file_manager_answered(path, || {}).map(drop)
+    }
+
+    pub(crate) fn reveal_in_file_manager_answered(
+        path: &Path,
+        shown_late: impl FnOnce() + Send + 'static,
+    ) -> Result<bool> {
         match crate::reveal_target(path, Path::exists)? {
-            RevealTarget::Select(path) => reveal_files(&[path.to_path_buf()]),
-            RevealTarget::OpenFolder(folder) => open_file(folder),
+            RevealTarget::Select(path) => reveal_files_answered(&[path.to_path_buf()], shown_late),
+            RevealTarget::OpenFolder(folder) => open_file(folder).map(|()| true),
         }
     }
 
@@ -185,7 +203,9 @@ mod os {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use os::{open_file, open_url, reveal_files, reveal_in_file_manager};
+pub(crate) use os::{
+    open_file, open_url, reveal_files, reveal_in_file_manager, reveal_in_file_manager_answered,
+};
 
 #[cfg(test)]
 mod tests {
@@ -251,23 +271,34 @@ mod tests {
     }
 
     #[test]
-    fn only_a_late_refusal_opens_the_folders() {
-        let mut opened = 0;
-        late_reveal::<String>(Ok(()), || {
-            opened += 1;
-            Ok(())
+    fn only_a_late_refusal_opens_the_folders_and_only_a_late_success_says_shown() {
+        let opened = std::cell::Cell::new(0);
+        let shown = std::cell::Cell::new(0);
+        let open = |result: anyhow::Result<()>| {
+            opened.set(opened.get() + 1);
+            result
+        };
+        let say_shown = || shown.set(shown.get() + 1);
+        late_reveal::<String>(Ok(()), say_shown, || open(Ok(())));
+        assert_eq!(
+            (opened.get(), shown.get()),
+            (0, 1),
+            "shown late: said, nothing opens"
+        );
+        late_reveal(Err("the file manager crashed"), say_shown, || open(Ok(())));
+        assert_eq!(
+            (opened.get(), shown.get()),
+            (1, 1),
+            "refused late: the folders open, not shown"
+        );
+        late_reveal(Err("no file manager"), say_shown, || {
+            open(Err(anyhow::anyhow!("no xdg-open")))
         });
-        assert_eq!(opened, 0, "shown late: nothing more");
-        late_reveal(Err("the file manager crashed"), || {
-            opened += 1;
-            Ok(())
-        });
-        assert_eq!(opened, 1, "refused late: the folders open");
-        late_reveal(Err("no file manager"), || {
-            opened += 1;
-            anyhow::bail!("no xdg-open")
-        });
-        assert_eq!(opened, 2, "tried, and its failure only logged");
+        assert_eq!(
+            (opened.get(), shown.get()),
+            (2, 1),
+            "tried once, and its failure only logged"
+        );
     }
 
     #[test]

@@ -14,10 +14,17 @@ pub enum Need {
     Microphone,
     /// The login entry, while the system's own switch keeps it from running.
     LaunchAtLogin,
+    /// System notifications ("Timer done" with the island off).
+    Notifications,
 }
 
 impl Need {
-    pub const ALL: [Need; 3] = [Need::Accessibility, Need::Microphone, Need::LaunchAtLogin];
+    pub const ALL: [Need; 4] = [
+        Need::Accessibility,
+        Need::Microphone,
+        Need::LaunchAtLogin,
+        Need::Notifications,
+    ];
 
     /// Its id in an attention item's target (`Target::RequestPermission`).
     pub fn id(self) -> &'static str {
@@ -25,6 +32,7 @@ impl Need {
             Need::Accessibility => "accessibility",
             Need::Microphone => "microphone",
             Need::LaunchAtLogin => "launch_at_login",
+            Need::Notifications => "notifications",
         }
     }
 
@@ -34,6 +42,7 @@ impl Need {
             Need::Accessibility => matches!(os, "macos" | "linux"),
             Need::Microphone => matches!(os, "macos" | "windows"),
             Need::LaunchAtLogin => matches!(os, "macos" | "windows" | "linux"),
+            Need::Notifications => os == "macos",
         }
     }
 
@@ -49,6 +58,7 @@ impl Need {
                 Need::Microphone.listed(std::env::consts::OS, toolcrab_platform::microphone())
             }
             Need::LaunchAtLogin => crate::login_item::permission(),
+            Need::Notifications => toolcrab_platform::notifications(),
         }
     }
 
@@ -72,6 +82,11 @@ impl Need {
             Need::LaunchAtLogin => {
                 permission::request(crate::login_item::request, crate::login_item::recheck, cx)
             }
+            Need::Notifications => permission::request(
+                toolcrab_platform::request_notification_permission,
+                toolcrab_platform::notifications,
+                cx,
+            ),
         }
     }
 }
@@ -81,19 +96,27 @@ impl Need {
 pub struct Entry {
     pub need: Need,
     pub state: Permission,
-    /// A feature that is on needs it (start at login: the setting is on).
+    /// A feature that is on uses it, so the Permissions group lists it.
+    pub used: bool,
+    /// A feature that is on needs it (start at login: the setting is on), so a missing one warns.
     pub needed: bool,
 }
 
 impl Entry {
-    /// Listed in the Permissions group: this OS asks for it and something that is on needs it.
+    /// Listed in the Permissions group: this OS asks for it and something that is on uses it.
     pub fn shown(self) -> bool {
-        self.needed && self.state != Permission::NotNeeded
+        self.used && self.state != Permission::NotNeeded
     }
 
-    /// Warned about in the island: needed and not given.
+    /// Warned about in the island: needed and not given. Notifications only once denied: the
+    /// timer asks for them itself at its first "Timer done".
     pub fn warns(self) -> bool {
-        self.needed && self.state.is_missing()
+        match self.need {
+            Need::Notifications => {
+                self.needed && self.state == Permission::Missing { can_request: false }
+            }
+            _ => self.needed && self.state.is_missing(),
+        }
     }
 }
 
@@ -102,16 +125,43 @@ pub fn entries(cx: &App) -> Vec<Entry> {
     let uis = cx.global::<UiRegistry>();
     Need::ALL
         .into_iter()
-        .map(|need| Entry {
-            need,
-            state: need.state(),
-            needed: match need {
-                Need::Accessibility => uis.iter().any(|ui| ui.needs_accessibility(cx)),
-                Need::Microphone => uis.iter().any(|ui| ui.needs_microphone(cx)),
-                Need::LaunchAtLogin => crate::login_item::wanted(crate::settings::get(cx)),
-            },
+        .map(|need| {
+            let (used, needed) = match need {
+                Need::Accessibility => {
+                    used_and_needed(uis.iter().any(|ui| ui.needs_accessibility(cx)))
+                }
+                Need::Microphone => used_and_needed(uis.iter().any(|ui| ui.needs_microphone(cx))),
+                Need::LaunchAtLogin => used_and_needed(crate::login_item::shown(cx)),
+                Need::Notifications => {
+                    let posts: Vec<bool> = uis
+                        .iter()
+                        .filter_map(|ui| ui.posts_notifications(cx))
+                        .collect();
+                    (!posts.is_empty(), posts.contains(&true))
+                }
+            };
+            Entry {
+                need,
+                state: state_for(need, used, Need::state),
+                used,
+                needed,
+            }
         })
         .collect()
+}
+
+/// `need` as `read` gives it, except notifications that nothing on posts: `NotNeeded`, unread,
+/// so the system's notification center is not touched for them.
+fn state_for(need: Need, used: bool, read: impl FnOnce(Need) -> Permission) -> Permission {
+    if need == Need::Notifications && !used {
+        Permission::NotNeeded
+    } else {
+        read(need)
+    }
+}
+
+fn used_and_needed(needed: bool) -> (bool, bool) {
+    (needed, needed)
 }
 
 #[cfg(test)]
@@ -125,6 +175,7 @@ mod tests {
         Entry {
             need: Need::Microphone,
             state,
+            used: needed,
             needed,
         }
     }
@@ -152,6 +203,88 @@ mod tests {
     }
 
     #[test]
+    fn a_permission_used_but_not_needed_is_listed_without_a_warning() {
+        let entry = |state, used, needed| Entry {
+            need: Need::Notifications,
+            state,
+            used,
+            needed,
+        };
+        for state in [ASKABLE, BLOCKED, Permission::Granted] {
+            assert!(entry(state, true, false).shown(), "{state:?}");
+            assert!(!entry(state, true, false).warns(), "{state:?}");
+            assert!(!entry(state, false, false).shown(), "unused: hidden");
+        }
+        assert!(entry(BLOCKED, true, true).warns());
+        assert!(
+            !entry(Permission::NotNeeded, true, true).shown(),
+            "unknown or outside an app bundle: hidden"
+        );
+    }
+
+    #[test]
+    fn notifications_warn_only_when_denied_and_timer_done_has_no_island() {
+        // (timer on, island connected) → (used, needed), as `entries` takes them from the timer.
+        let timer = [
+            ((false, false), (false, false)),
+            ((false, true), (false, false)),
+            ((true, true), (true, false)),
+            ((true, false), (true, true)),
+        ];
+        for ((on, island), (used, needed)) in timer {
+            for (state, listed, warns) in [
+                (Permission::NotNeeded, false, false),
+                (ASKABLE, used, false),
+                (BLOCKED, used, needed),
+                (Permission::Granted, used, false),
+            ] {
+                let entry = Entry {
+                    need: Need::Notifications,
+                    state,
+                    used,
+                    needed,
+                };
+                let case = format!("{state:?} timer on {on} island {island}");
+                assert_eq!(entry.shown(), listed, "{case}");
+                assert_eq!(entry.warns(), warns, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn notifications_are_read_only_while_something_on_posts_them() {
+        let reads = std::cell::Cell::new(0);
+        let read = |_| {
+            reads.set(reads.get() + 1);
+            BLOCKED
+        };
+        assert_eq!(
+            state_for(Need::Notifications, false, read),
+            Permission::NotNeeded
+        );
+        assert_eq!(reads.get(), 0, "timer off: not read");
+        assert_eq!(state_for(Need::Notifications, true, read), BLOCKED);
+        assert_eq!(reads.get(), 1);
+        for need in [Need::Accessibility, Need::Microphone, Need::LaunchAtLogin] {
+            for used in [false, true] {
+                assert_eq!(state_for(need, used, read), BLOCKED, "{need:?} {used}");
+            }
+        }
+        assert_eq!(reads.get(), 7, "the others are read whether used or not");
+    }
+
+    #[test]
+    fn notifications_are_asked_for_on_macos_only() {
+        assert!(Need::Notifications.asked_on("macos"));
+        for os in ["linux", "windows", "freebsd"] {
+            assert!(!Need::Notifications.asked_on(os), "{os}");
+        }
+        if std::env::consts::OS != "macos" {
+            assert_eq!(Need::Notifications.state(), Permission::NotNeeded);
+        }
+    }
+
+    #[test]
     fn on_windows_a_microphone_the_switches_allow_is_listed_as_allowed() {
         use toolcrab_platform::windows::settings::microphone;
         let allow = || Some("Allow".to_string());
@@ -166,6 +299,7 @@ mod tests {
             !Entry {
                 need: mic,
                 state: mic.listed("windows", allowed),
+                used: true,
                 needed: true,
             }
             .warns(),
@@ -175,6 +309,7 @@ mod tests {
             Entry {
                 need: mic,
                 state: mic.listed("windows", allowed),
+                used: true,
                 needed: true,
             }
             .shown(),
@@ -192,7 +327,11 @@ mod tests {
             Permission::NotNeeded,
             "Linux asks for nothing"
         );
-        for need in [Need::Accessibility, Need::LaunchAtLogin] {
+        for need in [
+            Need::Accessibility,
+            Need::LaunchAtLogin,
+            Need::Notifications,
+        ] {
             for os in ["macos", "windows", "linux"] {
                 assert_eq!(
                     need.listed(os, Permission::NotNeeded),

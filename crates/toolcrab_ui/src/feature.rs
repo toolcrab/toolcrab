@@ -205,6 +205,12 @@ pub trait FeatureUi {
         false
     }
 
+    /// Whether the running feature may post system notifications now: `Some(true)` when they are
+    /// the only way its notices show, so a refused permission is warned about.
+    fn posts_notifications(&self, _cx: &App) -> Option<bool> {
+        None
+    }
+
     /// Whether its tab and its tool's sidebar row carry the warning mark now (something to set
     /// up there); `observe_attention` tells when it may have changed.
     fn tab_mark(&self, _cx: &App) -> bool {

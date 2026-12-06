@@ -291,6 +291,23 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
     }
 }
 
+/// `reveal_in_file_manager`, and whether the file manager answered: `Ok(false)` on Linux while
+/// its answer is still on its way, so the files may not be on screen yet; `shown_late` runs, on
+/// another thread, if it then says it showed them.
+pub fn reveal_in_file_manager_answered(
+    path: &std::path::Path,
+    shown_late: impl FnOnce() + Send + 'static,
+) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    return linux::reveal_in_file_manager_answered(path, shown_late);
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = shown_late;
+        reveal_in_file_manager(path).map(|()| true)
+    }
+}
+
 /// Sets a window's content height, keeping its top edge where it is. Main thread only.
 pub fn set_window_height_keep_top(
     window: &dyn raw_window_handle::HasWindowHandle,
@@ -1020,6 +1037,66 @@ pub fn request_microphone() -> bool {
     );
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    true
+}
+
+/// Receives whether system notifications are allowed and, when the system gave one, why not.
+pub type NotificationAnswer = Box<dyn FnOnce(bool, Option<String>) + Send>;
+
+/// Asks for the permission to post system notifications and gives `answer` whether they are
+/// allowed, on any thread: on macOS at once once the user has answered, else after the
+/// system's prompt (shown once). Elsewhere there is nothing to ask: true at once.
+pub fn request_notifications(answer: NotificationAnswer) {
+    #[cfg(target_os = "macos")]
+    macos::request_notifications(answer);
+
+    #[cfg(not(target_os = "macos"))]
+    answer(true, None);
+}
+
+/// Whether this app may post system notifications: on macOS Notifications in System Settings as
+/// last read (each call starts a fresh read, since the system answers later), `NotNeeded` outside
+/// an app bundle and before the first answer. Elsewhere `NotNeeded`. Cheap enough for each
+/// redraw.
+pub fn notifications() -> Permission {
+    #[cfg(target_os = "macos")]
+    return macos::notifications();
+
+    #[cfg(not(target_os = "macos"))]
+    Permission::NotNeeded
+}
+
+/// `notifications`, waiting up to `timeout` for the system's first answer: for a one-shot
+/// command such as `toolcrab doctor`.
+pub fn notifications_within(timeout: Duration) -> Permission {
+    #[cfg(target_os = "macos")]
+    return macos::notifications_within(timeout);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = timeout;
+        Permission::NotNeeded
+    }
+}
+
+/// Asks for `notifications` from a button (`request_with`): the system's prompt while the user
+/// has not answered, else the Notifications pane. Returns whether they are allowed now.
+pub fn request_notification_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    return request_with(
+        NOTIFICATIONS_SETTINGS_URL,
+        || match notifications() {
+            Permission::Missing { can_request: true } => {
+                request_notifications(Box::new(|_, _| {}));
+                Answer::Prompted
+            }
+            Permission::Missing { can_request: false } => Answer::NoPrompt,
+            _ => Answer::Granted,
+        },
+        open_url,
+    );
+
+    #[cfg(not(target_os = "macos"))]
     true
 }
 
@@ -2415,6 +2492,11 @@ const MICROPHONE_SETTINGS_URL: &str =
 #[cfg(any(target_os = "macos", test))]
 const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// The macOS System Settings pane where apps are allowed to post notifications.
+#[cfg(target_os = "macos")]
+const NOTIFICATIONS_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
 /// Opens `setting` in the system's settings.
 pub fn open_system_settings(setting: SystemSetting) -> Result<()> {

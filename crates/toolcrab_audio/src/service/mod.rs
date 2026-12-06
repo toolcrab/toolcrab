@@ -41,7 +41,7 @@ pub use volume::{
     TapTarget, Wanted, active_routes, bundle_denial, can_heal, denial, device_percent,
     gain_of_percent, max_volume, mute_at_zero, plan, resolve, resolve_device, wanted_taps,
 };
-use volume::{linger, linger_end, plays_elsewhere, track_quiet};
+use volume::{linger, linger_end, plays_elsewhere, route_connected, track_quiet};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -596,17 +596,26 @@ impl Shared {
             }
         }
         lock(&self.errors).remove(&bundle);
-        self.persist(apply);
+        let saved = if self.persist(apply) {
+            "saved"
+        } else {
+            "not saved"
+        };
         let applied = self.reconcile(
             Some(bundle.clone()),
             apply == Apply::Wait && route.is_some(),
         );
+        // A device that went meanwhile is left out of the plan, which then succeeds without it.
+        let applied = applied.and_then(|()| match &route {
+            Some(route) if apply == Apply::Wait => route_connected(route, &self.outputs()),
+            _ => Ok(()),
+        });
         self.notify();
         if apply == Apply::Wait
             && let (Some(route), Err(why)) = (&route, applied)
         {
             return Err(format!(
-                "{bundle} on {}: saved, not applied: {why}",
+                "{bundle} on {}: {saved}, not applied: {why}",
                 route.name
             ));
         }
@@ -1309,24 +1318,29 @@ impl Shared {
         *lock(&self.ramp)
     }
 
-    fn persist(&self, apply: Apply) {
+    /// Saves now (`Apply::Wait`) or soon; false when the save now failed.
+    fn persist(&self, apply: Apply) -> bool {
         match apply {
             Apply::Wait => self.save(),
             Apply::Async => {
                 if let Some(control) = lock(&self.control).clone() {
                     let _ = control.send(Message::SaveSoon);
                 }
+                true
             }
         }
     }
 
-    fn save(&self) {
+    /// False when the file could not be written (the error is logged).
+    fn save(&self) -> bool {
         let store = lock(&self.store).clone();
         if let Some(store) = store
             && let Err(error) = store.save_all(&lock(&self.settings), &lock(&self.routes))
         {
             log::error!("cannot save the app volumes: {error:#}");
+            return false;
         }
+        true
     }
 
     /// Asks the controller to re-plan; with `wait`, returns its outcome for `retry`.

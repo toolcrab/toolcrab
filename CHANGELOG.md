@@ -18,6 +18,18 @@ pre-release.
   stays in the list until you remove it, ready to restart. Unpinning a finished timer gives it
   the full keep time again from then, so it never goes at the click. Agents and the CLI use
   `timer.pin` and `timer.unpin`.
+- Timer: a finished timer shows the time it was set for, the time Restart starts again, in place
+  of the word Done ("25:00", with "Done 3 min ago" under its label), so the row fits the narrow
+  panel. A label too long for the row ends in "…" and shows in full on hover. `toolcrab timer
+  list` adds the time to a done timer's line ("(set for 25:00)").
+- Timer: the "Timer done" notice, on the island and as a system notification, names each timer
+  with the time it was set for ("Tea · 25:00, Eggs · 7:00"); a timer without a label shows its
+  time alone.
+- macOS: Settings → General → Permissions lists Notifications while the timer is on, allowed or
+  not, with Allow (the system's prompt) or Open System Settings. With the island off, where
+  "Timer done" can only show as a system notification, notifications turned off in System
+  Settings also show a warning, "Notifications are off (Timer done)", which can be dismissed for
+  the session. `toolcrab doctor` lists them too.
 
 ### Changed
 
@@ -27,6 +39,8 @@ pre-release.
 - Dictation: with Allow volume control for call apps on, Zoom, Teams, FaceTime and other call
   apps are now lowered while you dictate, like any other app, and come back when you stop. Off,
   they are still never touched.
+- Timer: the line under a timer's label ("Done 3 min ago", "Paused") is a size smaller and
+  lighter, as the hint line on a clipboard card.
 
 ### Fixed
 
@@ -42,13 +56,20 @@ pre-release.
   and puts your own status line back.
 - Windows: uninstalling Toolcrab now disconnects it from your agents and puts Claude Code's own
   status line back. An update keeps them connected. `toolcrab disconnect-agents` does the same
-  by hand, without the app, on every system.
+  by hand, without the app, on every system. Both take out only this copy of Toolcrab: what
+  another copy in another folder registered stays while its program is there. When an agent
+  cannot be disconnected (for example Claude Code's settings.json is read-only), the uninstall
+  still goes on and then says which agent to clean up by hand; a silent uninstall writes it to
+  its log instead.
 - Updates and speech models: a download now refuses a plain `http:` address, also when a
   server redirects to one. A downloaded update kept in its folder is checked against its SHA-256
   before it is used again; one that does not match is removed and downloaded again.
-- Clipboard: Clear all now also deletes the entries kept aside because they could not be read
-  (`history.json.unread`), and their notice goes away; pinned entries stay as before. An agent's
-  clear still leaves them, and a whole history moved aside is never deleted.
+- Clipboard: Clear all, and `toolcrab clipboard clear` with or without `--all`, now also deletes
+  the entries kept aside because they could not be read (`history.json.unread` and older
+  `history.json.unread.*` copies), and their notice goes away; pinned entries stay as before
+  unless `--all`. An agent's clear still leaves them, and a whole history moved aside is never
+  deleted. When the cleared history cannot be saved, they stay too, so they never come back
+  without their copy.
 - Clipboard: Clear all can now be clicked while such entries are kept aside, also when the
   history lists only pinned entries.
 - Clipboard on Linux and Windows: browsers, terminals and code editors are now guarded as on
@@ -58,8 +79,10 @@ pre-release.
   audio was turned off) is gone.
 - Timer on macOS and Linux: a timer that ends while the island is off or cannot show now gives a
   system notification ("Timer done" and its label), so the end is no longer silent with the
-  sound off. Timers that end together give one. macOS asks for permission the first time one is
-  needed. With the island on, nothing changes.
+  sound off. Timers that end together give one, from Toolcrab by name. macOS asks for
+  permission the first time one is needed and shows that first one once you answer; it shows
+  none while notifications are off for Toolcrab in System Settings. With the island on, nothing
+  changes.
 - Clipboard: when an agent's `clipboard.copy` fails before it writes the clipboard, a copy
   another app makes at that moment now follows that app's rule (a Never save app's copy is
   not saved) instead of being kept as Toolcrab's own.
@@ -73,7 +96,9 @@ pre-release.
   never run them side by side.
 - Per-app audio: `audio.app_output` (agents and `toolcrab audio app-output`) now answers with
   an error ("saved, not applied" and why) when the app could not be moved to the chosen device,
-  instead of reporting success. The choice stays saved, as in the app's list.
+  instead of reporting success. The choice stays saved, as in the app's list. When the choice
+  could not be saved either, it says "not saved, not applied". A device unplugged at that moment
+  now gives "not applied" with "is not connected" too, instead of success.
 - Homebrew: when a check fails (offline, for example), `toolcrab homebrew outdated` now says so
   on its first line and marks the list after it as from the check before, instead of printing
   that list, or "up to date", as if it were new.
@@ -83,10 +108,41 @@ pre-release.
   Ctrl+V to paste it.
 - Linux: showing a file in the file manager no longer counts as failed when the file manager
   takes more than 2 seconds to start and then opens the window anyway; a kept config copy's
-  notice now goes away once it is shown.
+  notice now goes away once the file manager says it showed it. While it is still starting, or
+  after an error, the notice stays, so Show in file manager can be clicked again. When the file
+  manager refuses after those 2 seconds, the file's folder now opens instead, as it does on an
+  immediate refusal.
+- Linux: hotkeys and the keep awake request now take the desktop portal's signals only from the
+  portal itself (`org.freedesktop.portal.Desktop`), also after it restarts, so another program
+  on the session bus can no longer fire a hotkey by sending a signal with its id.
+- Linux (X11): an `Xft.dpi` of 0, a negative one or one that is not a number no longer gives
+  Toolcrab a zero or broken screen scale for placing its windows; it then takes the monitors'
+  RandR scale, else 1.
 - Windows: with Animation effects turned off (Settings → Accessibility → Visual effects), the
   island and the clipboard cards now move without animation, as they do on macOS and Linux
-  when the system asks to reduce motion.
+  when the system asks to reduce motion. The island follows a change of it at once, also while
+  it is open.
+- Clipboard: when config.toml cannot be read, the clipboard history now records no new copies
+  until you choose Start fresh (or fix the file and restart), since your Never save apps are
+  unknown then; the history can still be read and pasted from, and the notice says so.
+- Dictation: a Keep recordings or Keep prompts value Toolcrab does not know, one that is not a
+  string, or a config.toml it cannot read no longer deletes old recordings or prompts after
+  7 days; nothing is deleted until you choose a period.
+- Clipboard: when config.toml cannot be read, privacy mode is now on, so entries stay hidden
+  until you point at them, until you turn it off.
+- Hide from screen capture: when config.toml cannot be read, Toolcrab's windows now stay out of
+  screenshots, recordings and screen sharing (Always) until you choose otherwise. A value Toolcrab does not know also hides them, instead of hiding them only while
+  clipboard history shows.
+- Colour picker: a history size that is not a whole number, or a config.toml Toolcrab cannot
+  read, no longer cuts the colour history to 50 at the next pick; it keeps up to 500 until you
+  choose a size.
+- Start fresh after a config.toml that could not be read now saves the values that applied
+  instead of the defaults (Keep recordings and Keep prompts forever, a colour history of 500,
+  finished timers kept forever, privacy mode on, Hide from screen capture Always, Launch at
+  login as the system has it), except the ones you changed, so they still apply after a
+  restart. Launch at login no longer comes back on at the next start when you had turned it off.
+- Timer: a timer whose time in timers.json is damaged (a huge number) no longer ends at once or
+  closes Toolcrab when you resume, restart or add time to it; it keeps running.
 
 ## [0.2.1] - 2026-12-05
 

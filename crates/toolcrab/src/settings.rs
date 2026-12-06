@@ -350,6 +350,12 @@ pub fn loaded_at_start(cx: &App) -> bool {
     cx.global::<AppSettings>().loaded
 }
 
+/// Whether the config file failed to load at start and saving is still held for it: the user
+/// has neither started fresh nor fixed the file and restarted.
+pub fn config_unread(cx: &App) -> bool {
+    held(cx) == Some(Held::Unreadable)
+}
+
 /// The user has seen the copy: its attention item goes away (the copy stays on disk).
 pub fn forget_broken_copy(cx: &mut App) {
     cx.global_mut::<AppSettings>().broken_copy = None;
@@ -456,7 +462,8 @@ pub fn write_failed(cx: &App) -> bool {
 /// Writes the current settings again where they are saved (the user's "Try again", "Start
 /// fresh" or "Copy and save"); gives whether that worked. A held start is let go first, once
 /// the file is copied (`copy_before_release`); otherwise nothing is written and it stays held
-/// (`not_copied`).
+/// (`not_copied`). Letting go of a file that failed to load first fills in the values that
+/// apply in place of defaults the user never chose (`features::fill_unchosen`).
 pub fn save_again(cx: &mut App) -> bool {
     let app_settings = cx.global_mut::<AppSettings>();
     if let (Some(hold), Some(location)) = (app_settings.held, app_settings.location.clone()) {
@@ -467,6 +474,9 @@ pub fn save_again(cx: &mut App) -> bool {
                     if hold.held == Held::Unreadable {
                         app_settings.broken_copy = Some(copy);
                     }
+                }
+                if hold.held == Held::Unreadable {
+                    crate::features::fill_unchosen(&mut app_settings.settings);
                 }
                 app_settings.held = None;
                 app_settings.not_copied = false;
@@ -988,6 +998,126 @@ count = \"x\"
         assert_eq!(startup.broken_copy, None);
         assert!(!dir.join("config.toml.broken").exists());
         assert_eq!(fs::read_to_string(&path).unwrap(), "theme = \"purple\"\n");
+    }
+
+    #[gpui::test]
+    fn only_a_failed_load_not_yet_started_fresh_is_unread(cx: &mut gpui::TestAppContext) {
+        let dir = TempDir::new("app-settings-unread");
+        let path = dir.join("config.toml");
+        let begin = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                gpui_component::init(cx);
+                let (settings, plan) = load_start(&path, config_migrations::STEPS);
+                let loaded = plan.loaded;
+                store(cx, settings, Some(path.clone()), plan, loaded);
+                finish_start(cx);
+                config_unread(cx)
+            })
+        };
+        assert!(!begin(cx), "a first launch, no file");
+        fs::write(&path, "theme = \"dark\"\n").unwrap();
+        assert!(!begin(cx), "a file that loads");
+        fs::write(&path, "theme = 7\n").unwrap();
+        assert!(!begin(cx), "a file with a value that does not fit");
+        fs::write(&path, "theme = \"dark\n").unwrap();
+        assert!(begin(cx), "a file that fails to load");
+        assert!(cx.update(save_again), "Start fresh");
+        assert!(
+            !cx.update(|cx| config_unread(cx)),
+            "the defaults are the user's now"
+        );
+    }
+
+    /// What the fallbacks of a failed load (`loaded` false) give for `raw`.
+    fn applied(raw: &Settings, loaded: bool) -> String {
+        let section = |id| {
+            raw.other
+                .get(id)
+                .cloned()
+                .unwrap_or(toml::Value::Table(Default::default()))
+        };
+        let dictation: toolcrab_dictation::DictationSettings =
+            section(toolcrab_dictation::ID).try_into().unwrap();
+        let color: toolcrab_color::ColorSettings = section(toolcrab_color::ID).try_into().unwrap();
+        let timer: toolcrab_timer::TimerSettings = section(toolcrab_timer::ID).try_into().unwrap();
+        let clipboard: toolcrab_clipboard::ClipboardSettings =
+            section("clipboard").try_into().unwrap();
+        let dictation = dictation.keep_unless_chosen(loaded, raw);
+        format!(
+            "{:?} {:?} {} {:?} {} {:?}",
+            dictation.audio_days(),
+            dictation.prompt_days(),
+            color.keep_unless_chosen(loaded, raw).history_limit(),
+            timer.keep_unless_chosen(loaded, raw).keep_done(),
+            clipboard.private_unless_chosen(loaded, raw).privacy,
+            crate::capture::mode_of(raw, loaded),
+        )
+    }
+
+    #[gpui::test]
+    fn start_fresh_saves_the_values_that_apply_and_keeps_what_the_user_set(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = TempDir::new("app-settings-start-fresh-fallbacks");
+        let path = dir.join("config.toml");
+        fs::write(&path, "theme = \"dark\n").unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let (settings, plan) = load_start(&path, config_migrations::STEPS);
+            store(cx, settings, Some(path.clone()), plan, false);
+            finish_start(cx);
+            update(cx, |settings| {
+                settings.set_key(toolcrab_timer::ID, "keep_done", "1h")
+            });
+        });
+        let session = cx.update(|cx| applied(get(cx), false));
+        assert_eq!(
+            session, "Forever Forever 500 Hour true Always",
+            "the fallbacks, and the user's own keep_done"
+        );
+        assert!(cx.update(save_again), "Start fresh");
+        assert_eq!(
+            cx.update(|cx| applied(get(cx), false)),
+            session,
+            "this session"
+        );
+        let (reloaded, plan) = load_start(&path, config_migrations::STEPS);
+        assert!(plan.loaded);
+        assert_eq!(applied(&reloaded, true), session, "after a restart");
+        assert_eq!(
+            applied(&Settings::default(), true),
+            "Seven Seven 50 Day false Clipboard",
+            "what a file without these keys would give"
+        );
+    }
+
+    #[gpui::test]
+    fn saving_again_a_file_that_loaded_adds_no_key(cx: &mut gpui::TestAppContext) {
+        let dir = TempDir::new("app-settings-save-again-loaded");
+        let path = dir.join("config.toml");
+        fs::write(&path, "theme = \"dark\"\n").unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let (settings, plan) = load_start(&path, config_migrations::STEPS);
+            store(cx, settings, Some(path.clone()), plan, true);
+            finish_start(cx);
+        });
+        assert!(cx.update(save_again), "Try again");
+        let (reloaded, _) = load_start(&path, config_migrations::STEPS);
+        assert_eq!(
+            applied(&reloaded, true),
+            "Seven Seven 50 Day false Clipboard",
+            "the defaults, not the fallbacks"
+        );
+        for id in [
+            toolcrab_dictation::ID,
+            toolcrab_color::ID,
+            toolcrab_timer::ID,
+            "clipboard",
+            "general",
+        ] {
+            assert!(!reloaded.other.contains_key(id), "[{id}]");
+        }
     }
 
     #[cfg(unix)]

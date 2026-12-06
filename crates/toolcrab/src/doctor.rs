@@ -121,6 +121,9 @@ pub fn facts(app: AppState) -> Facts {
             Need::Accessibility => toolcrab_platform::accessibility(),
             Need::Microphone => Need::Microphone.state(),
             Need::LaunchAtLogin => crate::login_item::item_permission(login_item),
+            Need::Notifications => {
+                toolcrab_platform::notifications_within(std::time::Duration::from_secs(2))
+            }
         }),
         dirs,
     }
@@ -561,6 +564,7 @@ Directories:
             Need::Accessibility => Permission::Granted,
             Need::Microphone => Permission::NotNeeded,
             Need::LaunchAtLogin => Permission::Missing { can_request: true },
+            Need::Notifications => Permission::Missing { can_request: false },
         };
         for (os, rows) in [
             (
@@ -569,6 +573,7 @@ Directories:
                     ("accessibility", "granted"),
                     ("microphone", "not applicable"),
                     ("launch_at_login", "missing"),
+                    ("notifications", "missing"),
                 ][..],
             ),
             (

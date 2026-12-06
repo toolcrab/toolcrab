@@ -19,6 +19,15 @@ double click. On macOS, open the `.dmg` and drag Toolcrab to Applications in its
 (0.1.3 and earlier come as a `.zip`: unzip it and move the app there). With Homebrew: `brew install --cask toolcrab/tap/toolcrab` (the [tap](https://github.com/toolcrab/homebrew-tap) follows the latest release; the app still updates itself). The Windows and Linux builds are not signed yet: see [CHANGELOG.md](CHANGELOG.md)
 for how to open them. You can also build from source (below).
 
+To remove Toolcrab on macOS or Linux, first run `toolcrab disconnect-agents`
+(`/Applications/Toolcrab.app/Contents/MacOS/toolcrab disconnect-agents` on macOS; with the
+AppImage, run the AppImage file itself with `disconnect-agents`): it takes this copy of
+Toolcrab out of the agents you connected, Claude Code's status line and hooks too; another
+copy keeps its entries, so run it from each copy you remove. Then quit
+Toolcrab and delete the app (`brew uninstall --cask toolcrab` with Homebrew,
+`sudo apt remove toolcrab` for the `.deb`, or the AppImage file). The Windows uninstaller
+disconnects the agents itself.
+
 ## Features
 
 | Feature | What it does |
@@ -215,7 +224,8 @@ with their descriptions.
 ## CLI and MCP
 
 With the app running, `toolcrab --help` lists the commands (`toolcrab-cli` in a Windows
-terminal). `toolcrab --version` and `toolcrab doctor` work without the app.
+terminal). `toolcrab --version`, `toolcrab doctor`, `toolcrab report` and
+`toolcrab disconnect-agents` work without the app.
 
 ```sh
 toolcrab clipboard list --limit 5    # the five newest clipboard entries

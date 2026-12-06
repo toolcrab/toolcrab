@@ -442,6 +442,19 @@ pub fn active_routes(
         .collect()
 }
 
+/// Whether `route`'s device is among `connected` (by UID); when not, why the route cannot be
+/// applied.
+pub fn route_connected(
+    route: &Route,
+    connected: &[toolcrab_platform::OutputDevice],
+) -> Result<(), String> {
+    if connected.iter().any(|device| device.uid == route.uid) {
+        Ok(())
+    } else {
+        Err(format!("{} is not connected", route.name))
+    }
+}
+
 /// The device an app's row shows for its chosen `route`: the chosen one, or the one it keeps
 /// (`kept`, from its tap's meter) when it did not go there and that device is in `devices`.
 pub(super) fn shown_output(
@@ -1388,6 +1401,31 @@ mod tests {
             active_routes(&saved, &[], None, &BTreeMap::new()).is_empty(),
             "no devices"
         );
+    }
+
+    #[test]
+    fn a_route_is_connected_only_while_a_device_has_its_uid() {
+        let desk = Route {
+            uid: "desk".into(),
+            name: "Desk".into(),
+        };
+        let connected = [device("speakers", "Speakers"), device("desk", "Desk 2")];
+        assert_eq!(
+            route_connected(&desk, &connected),
+            Ok(()),
+            "renamed: same device"
+        );
+        assert_eq!(
+            route_connected(&desk, &connected[..1]),
+            Err("Desk is not connected".to_string()),
+            "gone, though another output plays"
+        );
+        assert_eq!(
+            route_connected(&desk, &[device("other", "Desk")]),
+            Err("Desk is not connected".to_string()),
+            "the same name is another device"
+        );
+        assert!(route_connected(&desk, &[]).is_err(), "no devices");
     }
 
     #[test]

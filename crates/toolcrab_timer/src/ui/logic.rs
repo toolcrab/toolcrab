@@ -29,7 +29,7 @@ pub fn remaining_text(timer: &Timer, now: SystemTime) -> String {
     }
 }
 
-/// The big time of a row: the time left, or "Done" in the user's language. The digits are
+/// The quick group's time: the time left, or "Done" in the user's language. The digits are
 /// those of `remaining_text`.
 pub fn remaining_label(timer: &Timer, now: SystemTime) -> String {
     match timer.state {
@@ -48,6 +48,15 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
         .unwrap_or(Duration::ZERO)
         .as_secs();
     Some(t!("timer.row.done_ago", ago = i18n::ago(ago)))
+}
+
+/// The big time of a list row: the time left, or for a done timer the time it was set for,
+/// which Restart starts again; the word Done is in the row's `done_ago` subtitle.
+pub fn row_time(timer: &Timer, now: SystemTime) -> String {
+    match timer.state {
+        State::Done { .. } => i18n::clock(timer.total()),
+        _ => i18n::clock(timer.remaining(now)),
+    }
 }
 
 /// The tooltip of a row's pin button.
@@ -94,12 +103,18 @@ pub fn table(timers: &[Timer], now: SystemTime) -> String {
                 State::Paused { .. } => "paused",
                 State::Done { .. } => "done",
             };
+            let set_for = if timer.is_done() {
+                format!(" (set for {})", format_remaining(timer.total()))
+            } else {
+                String::new()
+            };
             format!(
-                "{:>3}  {:<8} {:>8}  {}{}",
+                "{:>3}  {:<8} {:>8}  {}{}{}",
                 timer.id,
                 state,
                 remaining_text(timer, now),
                 timer.label.as_deref().unwrap_or("Timer"),
+                set_for,
                 if timer.pinned { " (pinned)" } else { "" }
             )
         })
@@ -353,6 +368,66 @@ mod tests {
             done_ago(&damaged, now).as_deref(),
             Some("Done just now"),
             "an end past what the OS clock holds"
+        );
+    }
+
+    #[test]
+    fn a_done_row_shows_the_time_it_was_set_for() {
+        let mut timers = timers();
+        timers.refresh(at(60));
+        let done = timers.get(2).unwrap().clone();
+        let later = at(60 + 180);
+        let big = |total_ms: u64| {
+            let mut timer = done.clone();
+            timer.total_ms = total_ms;
+            row_time(&timer, later)
+        };
+        assert_eq!(big(45_000), "0:45", "seconds only");
+        assert_eq!(big(1_000), "0:01", "the shortest timer");
+        assert_eq!(big(25 * 60_000), "25:00", "whole minutes");
+        assert_eq!(big(90_500), "1:31", "a part second rounds up");
+        assert_eq!(big(3_600_000 + 30 * 60_000), "1:30:00", "hours and minutes");
+        assert_eq!(big(86_400_000), "24:00:00", "the longest");
+        assert_eq!(big(0), "0:00", "a damaged empty timer");
+        assert_eq!(
+            done_ago(&done, later).as_deref(),
+            Some("Done 3 min ago"),
+            "the subtitle still says Done"
+        );
+        assert_eq!(
+            remaining_label(&done, later),
+            "Done",
+            "the quick group keeps the word"
+        );
+
+        let tea = timers.get(1).unwrap().clone();
+        assert_eq!(row_time(&tea, at(60)), "9:00", "running: the time left");
+        assert_eq!(row_time(&tea, at(60)), remaining_label(&tea, at(60)));
+        timers.pause(1, at(120)).unwrap();
+        let paused = timers.get(1).unwrap().clone();
+        assert_eq!(row_time(&paused, at(500)), "8:00", "paused: the time left");
+        assert_eq!(
+            row_time(&paused, at(500)),
+            remaining_label(&paused, at(500))
+        );
+        assert_eq!(done_ago(&paused, at(500)), None);
+    }
+
+    #[test]
+    fn the_table_gives_a_done_timer_the_time_it_was_set_for() {
+        let mut timers = timers();
+        timers.refresh(at(60));
+        let mut done = timers.get(2).unwrap().clone();
+        let tea = timers.get(1).unwrap().clone();
+        assert_eq!(
+            table(&[done.clone(), tea], at(60)),
+            "  2  done         Done  Timer (set for 1:00)\n  1  running      9:00  tea"
+        );
+        done.pinned = true;
+        done.total_ms = 3_600_000 + 5 * 60_000;
+        assert_eq!(
+            table(&[done], at(60)),
+            "  2  done         Done  Timer (set for 1:05:00) (pinned)"
         );
     }
 

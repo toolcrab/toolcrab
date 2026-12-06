@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::config_file::{self, Change, FileError, checked_splice, lookup};
+use super::connect::Owner;
 use super::jsonc::{self, Json, Kind, Lookup, Value};
 use super::{AgentId, Os, System, config_env_dir, home};
 use crate::settings_window::agent_rows::shell_quoted;
@@ -406,14 +407,16 @@ fn finish(
     })
 }
 
-/// The settings at `path` (text `before`) without the bridge, whatever its path: Toolcrab's
-/// status line replaced by `kept` (the user's, byte for byte) or removed, Toolcrab's hook groups
-/// removed, an event list or the `hooks` object they leave empty removed too. A status line the
-/// user set after the install stays. `None` when nothing of the bridge is there.
+/// The settings at `path` (text `before`) without the bridge, whatever its path, but for a
+/// command whose program (`None`: not read) `takes` refuses: Toolcrab's status line replaced by
+/// `kept` (the user's, byte for byte) or removed, Toolcrab's hook groups removed, an event list
+/// or the `hooks` object they leave empty removed too. A status line the user set after the
+/// install stays. `None` when nothing of the bridge goes.
 pub fn plan_remove(
     path: &Path,
     before: Option<String>,
     kept: Option<&str>,
+    takes: &dyn Fn(Option<&str>) -> bool,
 ) -> Result<Option<Change>, FileError> {
     let Some(text) = before.as_deref() else {
         return Ok(None);
@@ -426,7 +429,7 @@ pub fn plan_remove(
 
     if let Lookup::Found { object, index } = lookup(path, &root, &[STATUS_LINE])? {
         let value = &jsonc::members(object)[index].value;
-        if command_of(value).is_some_and(|line| is_ours(line, STATUS_LINE_ARG)) {
+        if command_of(value).is_some_and(|line| taken(line, STATUS_LINE_ARG, takes)) {
             let splices = match kept.filter(|kept| jsonc::parse(kept).is_ok()) {
                 Some(kept) => jsonc::replace(&after, &root, object, index, &Json::Raw(kept)),
                 None => jsonc::remove(&after, object, index),
@@ -441,7 +444,7 @@ pub fn plan_remove(
         let items = groups(path, &root, event)?;
         let theirs: Vec<Json> = items
             .iter()
-            .filter(|group| group_mark(group, ("", "")).is_none())
+            .filter(|group| !group_taken(group, takes))
             .map(|group| Json::Raw(jsonc::source(&after, group)))
             .collect();
         if theirs.len() == items.len() {
@@ -471,7 +474,7 @@ pub fn plan_remove(
     if after == text {
         return Ok(None);
     }
-    if status(path, Some(&after), Os::CURRENT, "")?.bridge != Bridge::Off {
+    if left(path, &after, takes)? {
         return Err(FileError::Unsafe(path.into()));
     }
     Ok(Some(Change {
@@ -479,6 +482,86 @@ pub fn plan_remove(
         before,
         after,
     }))
+}
+
+/// Whether `line` is Toolcrab's command of `arg` whose program `takes` takes.
+fn taken(line: &str, arg: &str, takes: &dyn Fn(Option<&str>) -> bool) -> bool {
+    is_ours(line, arg) && takes(program(line, arg).as_deref())
+}
+
+/// Whether `group` is Toolcrab's hook group (`group_mark`) with every program taken.
+fn group_taken(group: &Value, takes: &dyn Fn(Option<&str>) -> bool) -> bool {
+    if group_mark(group, ("", "")).is_none() {
+        return false;
+    }
+    let Some(Kind::Array(hooks)) = jsonc::field(group, HOOKS).map(|hooks| &hooks.kind) else {
+        return false;
+    };
+    hooks
+        .iter()
+        .all(|hook| command_of(hook).is_some_and(|line| taken(line, HOOK_ARG, takes)))
+}
+
+/// Whether `text` still holds a status line or hook group that `plan_remove` takes.
+fn left(path: &Path, text: &str, takes: &dyn Fn(Option<&str>) -> bool) -> Result<bool, FileError> {
+    let Some(root) = parse(path, text)? else {
+        return Ok(false);
+    };
+    if find(path, &root, &[STATUS_LINE])?
+        .and_then(command_of)
+        .is_some_and(|line| taken(line, STATUS_LINE_ARG, takes))
+    {
+        return Ok(true);
+    }
+    for event in EVENTS {
+        if groups(path, &root, event)?
+            .iter()
+            .any(|group| group_taken(group, takes))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The program of Toolcrab's command `line` of `arg`: the last shell word before ` arg`, in the
+/// forms `command` and `bare_command` write. `None` when the words do not parse.
+fn program(line: &str, arg: &str) -> Option<String> {
+    let head = line.strip_suffix(arg)?;
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = head.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => words.extend(word.take()),
+            '\'' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let word = word.get_or_insert_with(String::new);
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '\\' => match chars.next()? {
+                            c @ ('"' | '\\' | '$' | '`') => word.push(c),
+                            c => word.extend(['\\', c]),
+                        },
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_with(String::new).push(chars.next()?),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words.pop()
 }
 
 /// The text of `SAVED_FILE` keeping `previous` (the status line's JSON text; `None`: none).
@@ -531,8 +614,9 @@ pub fn install(os: Os, system: &dyn System, cli: &str, saved: &Path) -> Result<(
     config_file::apply(system, &plan.change)
 }
 
-/// Removes the bridge, putting back the status line kept in `saved`. Blocking.
-pub fn remove(os: Os, system: &dyn System, saved: &Path) -> Result<(), FileError> {
+/// Removes the bridge (the commands `owner` takes), putting back the status line kept in
+/// `saved`. Blocking.
+pub fn remove(os: Os, system: &dyn System, saved: &Path, owner: Owner) -> Result<(), FileError> {
     let (path, before) = read(os, system)?;
     let kept = system
         .read_file(saved)
@@ -540,7 +624,8 @@ pub fn remove(os: Os, system: &dyn System, saved: &Path) -> Result<(), FileError
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|text| saved_previous(&text));
-    match plan_remove(&path, before, kept.as_deref())? {
+    let takes = |program: Option<&str>| owner.takes(os, system, program);
+    match plan_remove(&path, before, kept.as_deref(), &takes)? {
         Some(change) => config_file::apply(system, &change),
         None => Ok(()),
     }

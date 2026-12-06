@@ -11,6 +11,7 @@ use gpui::{App, AppContext, Context, Entity, Global};
 use super::claude::{Event, Live};
 use crate::agent_log::unix_now;
 use crate::agents::config_file::FileError;
+use crate::agents::connect::Owner;
 use crate::agents::status_bridge::{self, Bridge, Found, SAVED_FILE};
 use crate::agents::{Os, RealSystem};
 use crate::settings_window::agent_rows::file_text;
@@ -151,7 +152,7 @@ impl ClaudeLink {
                     if install {
                         status_bridge::install(Os::CURRENT, &RealSystem, cli_path(), &saved)
                     } else {
-                        status_bridge::remove(Os::CURRENT, &RealSystem, &saved)
+                        status_bridge::remove(Os::CURRENT, &RealSystem, &saved, Owner::Any)
                     }
                 })
                 .await;

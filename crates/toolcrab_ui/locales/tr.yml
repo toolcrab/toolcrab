@@ -355,6 +355,8 @@ settings:
     microphone: "Mikrofon"
     microphone_why: "Dikte sesinizi kaydeder."
     launch_at_login: "Oturum açınca başlat"
+    notifications: "Bildirimler"
+    notifications_why: "Ada kapalıyken “Süre doldu” bildirimini gösterir."
     allowed: "İzin verildi"
     allow: "İzin ver"
     open_settings:
@@ -989,6 +991,8 @@ attention:
     missing: "Mikrofon erişimi kapalı (dikte)"
   launch_at_login:
     blocked: "Oturum açınca başlatma sistem tarafından kapatıldı"
+  notifications:
+    missing: "Bildirimler kapalı (Süre doldu)"
   quick:
     title: "Dikkat gerekiyor"
   button:
@@ -1048,7 +1052,7 @@ attention:
     config_broken: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor; dosya %{file} olarak saklandı"
     config_migrated: "Ayarlar Toolcrab'ın bu sürümü için güncellendi; önceki config.toml %{file} olarak saklandı"
     not_saved: "Ayarlar config.toml dosyasına yazılamadı, bu yüzden değişiklikler yalnızca bu oturum için geçerli"
-    config_unreadable: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor ve değişiklikler kaydedilmiyor; dosyayı düzeltip Toolcrab'ı yeniden başlatın ya da baştan başlayın"
+    config_unreadable: "config.toml okunamadı, bu yüzden varsayılan ayarlar kullanılıyor, değişiklikler kaydedilmiyor ve pano geçmişi yeni kopyaları kaydetmiyor; dosyayı düzeltip Toolcrab'ı yeniden başlatın ya da baştan başlayın"
     config_unfit: "config.toml içindeki bazı değerler uygun değil ve bir kopyası saklanamadı, bu yüzden değişiklikler kaydedilmiyor; dosyayı düzeltip Toolcrab'ı yeniden başlatın ya da kopyalayıp kaydedin"
     config_not_copied: "%{file} içinde config.toml dosyasının kopyası oluşturulamadı, bu yüzden hiçbir şey kaydedilmedi; yer açın ya da bu klasöre yazmaya izin verin ve yeniden deneyin"
   agents:

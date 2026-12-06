@@ -158,7 +158,7 @@ impl Timers {
             label,
             total_ms: total.as_millis() as u64,
             state: State::Running {
-                ends_at: millis(now) + total.as_millis() as u64,
+                ends_at: millis(now).saturating_add(total.as_millis() as u64),
             },
             pinned: false,
             kept_from: None,
@@ -205,7 +205,7 @@ impl Timers {
         match timer.state {
             State::Paused { remaining_ms } => {
                 timer.state = State::Running {
-                    ends_at: millis(now) + remaining_ms,
+                    ends_at: millis(now).saturating_add(remaining_ms),
                 };
                 Ok(())
             }
@@ -220,15 +220,18 @@ impl Timers {
     pub fn add(&mut self, id: u32, delta_ms: i64, now: SystemTime) -> Result<(), String> {
         let timer = self.find(id)?;
         let floor = MIN_DURATION.as_millis() as i64;
-        let remaining = timer.remaining(now).as_millis() as i64;
+        let remaining = i64::try_from(timer.remaining(now).as_millis()).unwrap_or(i64::MAX);
         let wanted = remaining.saturating_add(delta_ms).max(floor) as u64;
         match &mut timer.state {
-            State::Running { ends_at } => *ends_at = millis(now) + wanted,
+            State::Running { ends_at } => *ends_at = millis(now).saturating_add(wanted),
             State::Paused { remaining_ms } => *remaining_ms = wanted,
             State::Done { .. } => return Err(format!("timer {id} is done; restart it")),
         }
-        timer.total_ms =
-            ((timer.total_ms as i64).saturating_add(delta_ms).max(0) as u64).max(wanted);
+        timer.total_ms = (i64::try_from(timer.total_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_add(delta_ms)
+            .max(0) as u64)
+            .max(wanted);
         Ok(())
     }
 
@@ -236,7 +239,7 @@ impl Timers {
     pub fn restart(&mut self, id: u32, now: SystemTime) -> Result<(), String> {
         let timer = self.find(id)?;
         timer.state = State::Running {
-            ends_at: millis(now) + timer.total_ms,
+            ends_at: millis(now).saturating_add(timer.total_ms),
         };
         timer.kept_from = None;
         Ok(())
@@ -706,6 +709,51 @@ pub(crate) mod tests {
             system_time(1_000),
             Some(UNIX_EPOCH + Duration::from_secs(1))
         );
+    }
+
+    #[test]
+    fn huge_durations_from_a_damaged_file_resume_restart_and_add_without_ending() {
+        let later = at(10 * 365 * 86_400);
+        for ms in [u64::MAX, u64::MAX - 1] {
+            let paused = |timers: &mut Timers| {
+                let id = timers.start(MIN, None, at(0)).unwrap();
+                timers.find(id).unwrap().state = State::Paused { remaining_ms: ms };
+                id
+            };
+            let mut timers = Timers::default();
+            let resumed = paused(&mut timers);
+            timers.resume(resumed, at(1)).unwrap();
+            let done = timers.start(MIN, None, at(0)).unwrap();
+            let timer = timers.find(done).unwrap();
+            timer.total_ms = ms;
+            timer.state = State::Done { ended_at: 1 };
+            timers.restart(done, at(1)).unwrap();
+            let added_paused = paused(&mut timers);
+            timers.add(added_paused, 60_000, at(1)).unwrap();
+            let added_running = paused(&mut timers);
+            timers.resume(added_running, at(1)).unwrap();
+            timers.add(added_running, 60_000, at(1)).unwrap();
+            let taken = paused(&mut timers);
+            timers.find(taken).unwrap().total_ms = ms;
+            timers.add(taken, -60_000, at(1)).unwrap();
+
+            assert!(timers.refresh(later).is_empty(), "never due: {ms}");
+            for id in [resumed, done, added_running] {
+                assert!(timers.get(id).unwrap().is_running(), "{id} {ms}");
+            }
+            for id in [resumed, done, added_paused, added_running, taken] {
+                let timer = timers.get(id).unwrap();
+                let left = timer.remaining(later);
+                assert!(
+                    left > Duration::from_secs(1_000_000 * 365 * 86_400),
+                    "{id} {ms}"
+                );
+            }
+            for id in [added_paused, added_running, taken] {
+                let timer = timers.get(id).unwrap();
+                assert!(timer.total() >= timer.remaining(later), "{id} {ms}");
+            }
+        }
     }
 
     #[test]

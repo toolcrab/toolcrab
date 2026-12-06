@@ -355,6 +355,8 @@ settings:
     microphone: "Mikrofon"
     microphone_why: "Das Diktat nimmt deine Stimme auf."
     launch_at_login: "Bei der Anmeldung starten"
+    notifications: "Mitteilungen"
+    notifications_why: "Zeigt „Timer fertig“, wenn die Island aus ist."
     allowed: "Erlaubt"
     allow: "Erlauben"
     open_settings:
@@ -989,6 +991,8 @@ attention:
     missing: "Mikrofonzugriff ist aus (Diktat)"
   launch_at_login:
     blocked: "Start bei der Anmeldung ist vom System ausgeschaltet"
+  notifications:
+    missing: "Mitteilungen sind aus (Timer fertig)"
   quick:
     title: "Hinweise"
   button:
@@ -1048,7 +1052,7 @@ attention:
     config_broken: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen; die Datei wurde als %{file} aufbewahrt"
     config_migrated: "Die Einstellungen wurden für diese Version von Toolcrab aktualisiert; die bisherige config.toml wurde als %{file} aufbewahrt"
     not_saved: "Die Einstellungen konnten nicht in config.toml geschrieben werden, daher gelten Änderungen nur für diese Sitzung"
-    config_unreadable: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen und Änderungen werden nicht gespeichert; korrigiere die Datei und starte Toolcrab neu oder fang neu an"
+    config_unreadable: "config.toml konnte nicht gelesen werden, daher gelten die Standardeinstellungen, Änderungen werden nicht gespeichert und der Zwischenablage-Verlauf nimmt keine neuen Kopien auf; korrigiere die Datei und starte Toolcrab neu oder fang neu an"
     config_unfit: "Einige Werte in config.toml passen nicht und es konnte keine Kopie aufbewahrt werden, daher werden Änderungen nicht gespeichert; korrigiere die Datei und starte Toolcrab neu oder kopiere sie und speichere"
     config_not_copied: "In %{file} konnte keine Kopie von config.toml angelegt werden, daher wurde nichts gespeichert; schaffe Speicherplatz oder erlaube das Schreiben in diesen Ordner und versuche es erneut"
   agents:

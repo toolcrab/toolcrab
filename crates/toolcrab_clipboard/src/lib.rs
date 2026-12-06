@@ -151,6 +151,25 @@ impl ClipboardSettings {
         }
     }
 
+    /// After a config file that failed to load (`loaded` false), privacy mode is on unless
+    /// `raw` holds `privacy` set since: a default the user never chose shows no content.
+    pub fn private_unless_chosen(mut self, loaded: bool, raw: &toolcrab_core::Settings) -> Self {
+        let chosen = raw
+            .other
+            .get("clipboard")
+            .is_some_and(|section| section.get("privacy").is_some());
+        if !loaded && !chosen {
+            self.privacy = true;
+        }
+        self
+    }
+
+    /// Writes into `raw` the `privacy` that `private_unless_chosen(false, raw)` applies when
+    /// `raw` lacks it, so a file saved from `raw` keeps applying it once it loads.
+    pub fn fill_unchosen(raw: &mut toolcrab_core::Settings) {
+        raw.set_key_if_missing("clipboard", "privacy", true);
+    }
+
     /// The copy-on-select switches.
     pub fn select_switches(&self) -> SelectSwitches {
         SelectSwitches {
@@ -402,6 +421,11 @@ impl ClipboardHandle {
     /// The per-app rules, also while the feature is stopped.
     pub fn app_rules(&self) -> AppRules {
         self.shared.app_rules()
+    }
+
+    /// See `Shared::set_paused`.
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.set_paused(paused);
     }
 
     /// Replaces every rule with the ones read from the config (reports no change).
@@ -2634,6 +2658,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn after_a_config_that_failed_to_load_privacy_is_on_until_the_user_sets_it() {
+        let fallback = toolcrab_core::Settings::default();
+        let private = |settings: ClipboardSettings, loaded, raw: &toolcrab_core::Settings| {
+            settings.private_unless_chosen(loaded, raw).privacy
+        };
+        assert!(
+            private(ClipboardSettings::default(), false, &fallback),
+            "the defaults after a failed load"
+        );
+        assert!(
+            !private(ClipboardSettings::default(), true, &fallback),
+            "a file without the key, or a first launch"
+        );
+        let on = ClipboardSettings {
+            privacy: true,
+            ..ClipboardSettings::default()
+        };
+        assert!(private(on.clone(), true, &fallback), "a file that says on");
+        let mut off = fallback.clone();
+        off.set_key("clipboard", "privacy", false);
+        assert!(
+            !private(ClipboardSettings::default(), false, &off),
+            "turned off since"
+        );
+        let mut turned_on = fallback.clone();
+        turned_on.set_key("clipboard", "privacy", true);
+        assert!(private(on, false, &turned_on), "turned on since");
+        let mut other = fallback.clone();
+        other.set_key("clipboard", "paste_on_select", false);
+        assert!(
+            private(ClipboardSettings::default(), false, &other),
+            "another [clipboard] key set since"
+        );
     }
 
     #[test]

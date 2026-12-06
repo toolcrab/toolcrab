@@ -52,13 +52,37 @@ impl CaptureMode {
     }
 }
 
-/// `[general] hide_from_capture`; a missing, unknown or non-text value is `Clipboard`.
-pub fn mode_of(settings: &Settings) -> CaptureMode {
-    settings
-        .other
-        .get(SECTION)
-        .and_then(|section| section.get(KEY))
-        .and_then(|value| value.as_str())
-        .and_then(CaptureMode::parse)
-        .unwrap_or_default()
+/// `[general] hide_from_capture`. A missing key is `Clipboard`, except after a config file that
+/// failed to load (`loaded` false) until the key is set again; that, and a value this version
+/// cannot read (an unknown word, not text, `[general]` not a table), is `Always`.
+pub fn mode_of(settings: &Settings, loaded: bool) -> CaptureMode {
+    let Some(section) = settings.other.get(SECTION) else {
+        return unset(loaded);
+    };
+    let Some(section) = section.as_table() else {
+        return CaptureMode::Always;
+    };
+    match section.get(KEY) {
+        None => unset(loaded),
+        Some(value) => value
+            .as_str()
+            .and_then(CaptureMode::parse)
+            .unwrap_or(CaptureMode::Always),
+    }
+}
+
+/// The mode with no key: the default, or `Always` when the file that may hold the user's choice
+/// could not be read.
+fn unset(loaded: bool) -> CaptureMode {
+    if loaded {
+        CaptureMode::default()
+    } else {
+        CaptureMode::Always
+    }
+}
+
+/// Writes into `raw` the mode `mode_of(raw, false)` gives without the key when `raw` lacks it,
+/// so a file saved from `raw` keeps that mode once it loads.
+pub fn fill_unchosen(raw: &mut Settings) {
+    raw.set_key_if_missing(SECTION, KEY, CaptureMode::Always.as_config());
 }

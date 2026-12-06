@@ -7,6 +7,7 @@ pub mod contract;
 pub mod logic;
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -17,6 +18,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, IconName, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
@@ -47,6 +49,18 @@ pub struct TimerModel {
 impl TimerModel {
     /// Creates the model and starts listening for changes. Create it once per app.
     pub fn new(handle: TimerHandle, cx: &mut App) -> Entity<Self> {
+        let posts = posts_system_notifications(std::env::consts::OS);
+        Self::with_permission(handle, posts, toolcrab_platform::request_notifications, cx)
+    }
+
+    /// `new`, where a notice no island showed becomes a system notification only if `posts`,
+    /// asking for the permission to post through `ask`.
+    fn with_permission(
+        handle: TimerHandle,
+        posts: bool,
+        ask: AskPermission,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
         handle.on_change(move || {
             let _ = sender.unbounded_send(());
@@ -55,13 +69,39 @@ impl TimerModel {
         handle.on_unshown(move |notice| {
             let _ = unshown_sender.unbounded_send(notice);
         });
+        let (answer_sender, mut answers) =
+            futures::channel::mpsc::unbounded::<(Notice, bool, Option<String>)>();
         let shared = handle.clone();
-        cx.spawn(async move |cx| {
+        cx.spawn(async move |_| {
             while let Some(notice) = unshown.next().await {
                 // At launch the waiter can end a timer before the island has connected.
-                if !shared.shared().show_notice(notice.clone()) {
-                    cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
+                if shared.shared().show_notice(notice.clone()) {
+                    continue;
                 }
+                if !posts {
+                    if first_time(&NO_SYSTEM_NOTIFICATION) {
+                        log::info!(
+                            "timer: no island to show \"Timer done\"; no system notification here"
+                        );
+                    }
+                    continue;
+                }
+                // Posted once the system answers: one posted while its first prompt is up is lost.
+                let answer = answer_sender.clone();
+                ask(Box::new(move |allowed, error| {
+                    let _ = answer.unbounded_send((notice, allowed, error));
+                }));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some((notice, allowed, error)) = answers.next().await {
+                if !allowed && first_time(&NOTIFICATIONS_REFUSED) {
+                    log::info!("{}", refusal_line(error.as_deref()));
+                }
+                // Posted on a refusal too, as gpui does: a dev-signed bundle is refused at once
+                // and still shows it, and the system drops it where notifications are off.
+                cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
             }
         })
         .detach();
@@ -131,8 +171,48 @@ impl TimerModel {
     }
 }
 
+/// Whether a "Timer done" notice no island showed becomes a system notification on `os`
+/// (`std::env::consts::OS`). Not on Windows: gpui shows one there only for an app with an
+/// AppUserModelID, which Toolcrab does not set.
+fn posts_system_notifications(os: &str) -> bool {
+    os != "windows"
+}
+
+/// What the timer asks of system notifications on `os` (`FeatureUi::posts_notifications`):
+/// nothing unless it is `running` there; they are its only sign while no `island` is connected.
+fn notifications_need(os: &str, running: bool, island: bool) -> Option<bool> {
+    (running && posts_system_notifications(os)).then_some(!island)
+}
+
+/// Asks for the permission to post notifications and answers whether they are allowed
+/// (`toolcrab_platform::request_notifications`).
+type AskPermission = fn(PermissionAnswer);
+
+type PermissionAnswer = toolcrab_platform::NotificationAnswer;
+
+/// The line logged the first time the system refuses the permission, with its `error` if any.
+fn refusal_line(error: Option<&str>) -> String {
+    let why = error.map_or_else(
+        || "no error given".to_string(),
+        |error| format!("\"{error}\""),
+    );
+    format!(
+        "timer: the system did not grant Toolcrab notifications (granted=false, {why}); \
+         \"Timer done\" is posted anyway and shows only if System Settings allows it"
+    )
+}
+
+static NO_SYSTEM_NOTIFICATION: AtomicBool = AtomicBool::new(false);
+static NOTIFICATIONS_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// True the first time it is called with `flag`, so a line is logged once per run.
+fn first_time(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::Relaxed)
+}
+
 /// The system notification for a "Timer done" notice no island showed: its text as the title,
-/// its labels as the body. One tag, so a newer one replaces the last where the system can.
+/// its detail ("Tea · 25:00, …") as the body. One tag, so a newer one replaces the last where
+/// the system can.
 fn system_notice(notice: &Notice) -> SystemNotification {
     let body = match &notice.detail {
         Some(Detail::Text(label)) => label_text(label),
@@ -394,6 +474,8 @@ impl TimerSection {
             }
         });
         let fill = progress(timer, now);
+        let label = title(timer);
+        let full_label = label.clone();
         v_flex()
             .h(px(ROW_HEIGHT))
             .flex_none()
@@ -412,14 +494,21 @@ impl TimerSection {
                             .min_w_0()
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("timer-label-{id}")))
                                     .text_size(px(tokens::TEXT_SMALL))
                                     .truncate()
-                                    .child(title(timer)),
+                                    .child(label)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(toolcrab_ui::tooltip::text(&full_label))
+                                            .build(window, cx)
+                                    }),
                             )
                             .child(
+                                // As the clipboard card's hint line.
                                 div()
-                                    .text_size(px(tokens::TEXT_SMALL))
-                                    .text_color(theme.muted_foreground)
+                                    .text_size(px(tokens::TEXT_SMALL - 1.0))
+                                    .text_color(theme.muted_foreground.opacity(0.8))
+                                    .truncate()
                                     .child(subtitle),
                             ),
                     )
@@ -428,7 +517,7 @@ impl TimerSection {
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(18.0))
                             .when(done, |this| this.text_color(theme.warning))
-                            .child(remaining_label(timer, now)),
+                            .child(row_time(timer, now)),
                     )
                     .children(buttons),
             )
@@ -740,6 +829,19 @@ mod tests {
         dir: &TempDir,
         cx: &mut TestAppContext,
     ) {
+        ended_asking(labels, notifier, dir, true, |answer| answer(true, None), cx);
+    }
+
+    /// `ended_without_island` on a system that posts notifications only if `posts`, asking for
+    /// the permission to post them through `ask`.
+    fn ended_asking(
+        labels: &[&str],
+        notifier: &Notifier,
+        dir: &TempDir,
+        posts: bool,
+        ask: AskPermission,
+        cx: &mut TestAppContext,
+    ) {
         let rig = rig();
         rig.shared.set_notifier(notifier.clone());
         let handle = TimerHandle {
@@ -747,7 +849,7 @@ mod tests {
         };
         cx.update(|cx| {
             cx.set_app_identity("dev.toolcrab.test", "Toolcrab");
-            TimerModel::new(handle, cx);
+            TimerModel::with_permission(handle, posts, ask, cx);
         });
         rig.shared.load(Store::new(dir.path().to_path_buf()));
         for label in labels {
@@ -771,10 +873,98 @@ mod tests {
             [SystemNotification {
                 tag: crate::service::DONE_NOTICE.into(),
                 title: "2 timers done".into(),
-                body: "tea, eggs".into(),
+                body: "tea · 0:05, eggs · 0:05".into(),
                 actions: Vec::new(),
             }]
         );
+    }
+
+    thread_local! {
+        /// The answers `ask_later` holds back, as the system does while its prompt is up.
+        static PENDING: std::cell::RefCell<Vec<PermissionAnswer>> =
+            std::cell::RefCell::default();
+    }
+
+    fn ask_later(answer: PermissionAnswer) {
+        PENDING.with(|pending| pending.borrow_mut().push(answer));
+    }
+
+    fn answer_all(allowed: bool) -> usize {
+        let pending = PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+        let count = pending.len();
+        for answer in pending {
+            answer(
+                allowed,
+                (!allowed).then(|| "Notifications are not allowed".into()),
+            );
+        }
+        count
+    }
+
+    #[gpui::test]
+    fn the_notice_waits_for_the_permission_prompt_and_is_posted_once_allowed(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TempDir::new("timer-notice-prompt");
+        ended_asking(&["tea"], &Notifier::default(), &dir, true, ask_later, cx);
+        cx.run_until_parked();
+        assert!(
+            cx.shown_system_notifications().is_empty(),
+            "nothing is posted while the prompt is up"
+        );
+        assert_eq!(answer_all(true), 1, "asked once for the one notice");
+        cx.run_until_parked();
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].body.as_ref(), "tea · 0:05");
+    }
+
+    #[gpui::test]
+    fn a_refused_permission_still_posts_after_the_answer(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-notice-refused");
+        ended_asking(&["tea"], &Notifier::default(), &dir, true, ask_later, cx);
+        cx.run_until_parked();
+        assert!(
+            cx.shown_system_notifications().is_empty(),
+            "nothing is posted before the answer"
+        );
+        assert_eq!(answer_all(false), 1);
+        cx.run_until_parked();
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].body.as_ref(), "tea · 0:05");
+    }
+
+    #[test]
+    fn the_refusal_line_gives_the_system_error_or_says_there_was_none() {
+        assert_eq!(
+            refusal_line(Some("Notifications are not allowed for this application")),
+            "timer: the system did not grant Toolcrab notifications (granted=false, \
+             \"Notifications are not allowed for this application\"); \"Timer done\" is posted \
+             anyway and shows only if System Settings allows it"
+        );
+        assert!(refusal_line(None).contains("(granted=false, no error given)"));
+        assert!(
+            !refusal_line(None).contains("no \"Timer done\""),
+            "it never says the notice was dropped"
+        );
+    }
+
+    #[gpui::test]
+    fn a_system_that_posts_none_asks_no_permission_and_posts_nothing(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-notice-none");
+        ended_asking(
+            &["tea", "eggs"],
+            &Notifier::default(),
+            &dir,
+            false,
+            ask_later,
+            cx,
+        );
+        cx.run_until_parked();
+        assert_eq!(answer_all(true), 0, "no permission prompt");
+        cx.run_until_parked();
+        assert!(cx.shown_system_notifications().is_empty());
     }
 
     #[gpui::test]
@@ -794,6 +984,43 @@ mod tests {
             .filter(|glance| matches!(glance, Glance::Notice(_)))
             .count();
         assert_eq!(notices, 1);
+    }
+
+    #[test]
+    fn only_windows_gets_no_system_notification() {
+        assert!(posts_system_notifications("macos"));
+        assert!(posts_system_notifications("linux"));
+        assert!(!posts_system_notifications("windows"));
+    }
+
+    #[test]
+    fn notifications_are_needed_only_where_posted_without_an_island() {
+        for os in ["macos", "linux"] {
+            assert_eq!(notifications_need(os, true, false), Some(true), "{os}");
+            assert_eq!(
+                notifications_need(os, true, true),
+                Some(false),
+                "{os}: the island shows it"
+            );
+            for island in [true, false] {
+                assert_eq!(notifications_need(os, false, island), None, "{os}: off");
+            }
+        }
+        for (running, island) in [(true, false), (true, true), (false, false)] {
+            assert_eq!(notifications_need("windows", running, island), None);
+        }
+    }
+
+    #[test]
+    fn a_line_is_logged_only_the_first_time() {
+        let flag = AtomicBool::new(false);
+        assert!(first_time(&flag));
+        assert!(!first_time(&flag));
+        assert!(!first_time(&flag), "nor any time after");
+        assert!(
+            first_time(&AtomicBool::new(false)),
+            "another flag has its own first time"
+        );
     }
 
     #[test]

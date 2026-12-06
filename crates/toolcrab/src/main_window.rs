@@ -40,7 +40,7 @@ pub const TOOL_WIDTH: f32 =
     tokens::WINDOW_WIDTH - tokens::WINDOW_SIDEBAR - 2.0 * tokens::WINDOW_PADDING;
 
 const CONTEXT: &str = "MainWindow";
-const APP_NAME: &str = "Toolcrab";
+pub(crate) const APP_NAME: &str = "Toolcrab";
 
 /// Whether the window is in use: it exists and the platform presents it (not minimised,
 /// hidden with the app, fully covered or on another Space). Being the key window does not

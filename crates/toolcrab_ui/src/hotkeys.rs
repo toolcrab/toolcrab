@@ -1895,6 +1895,7 @@ mod tests {
                 close_panels: |_| {},
                 config_path: |_| None::<PathBuf>,
                 loaded_at_start: |_| true,
+                config_unread: |_| false,
                 expected_width: |_: Presentation, _| 0.0,
                 rebind_hotkeys,
             }

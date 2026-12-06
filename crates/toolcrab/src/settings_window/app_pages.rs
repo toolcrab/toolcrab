@@ -149,9 +149,7 @@ fn tray_icon_row(url: &'static str) -> Row {
 fn launch_at_login_row() -> Row {
     Row::new(
         Text::SettingLabel("general.launch_at_login"),
-        Control::switch("general.launch_at_login", |cx| {
-            crate::login_item::wanted(settings::get(cx))
-        }),
+        Control::switch("general.launch_at_login", crate::login_item::shown),
     )
     .description(crate::login_item::description())
     .needs(Some(Capability::LaunchAtLogin))
@@ -222,6 +220,7 @@ fn permission_name(need: crate::permissions::Need) -> String {
         Need::Accessibility => t!("settings.permissions.accessibility"),
         Need::Microphone => t!("settings.permissions.microphone"),
         Need::LaunchAtLogin => t!("settings.permissions.launch_at_login"),
+        Need::Notifications => t!("settings.permissions.notifications"),
     }
 }
 
@@ -231,6 +230,7 @@ fn permission_why(need: crate::permissions::Need) -> String {
         Need::Accessibility => t!("settings.permissions.accessibility_why"),
         Need::Microphone => t!("settings.permissions.microphone_why"),
         Need::LaunchAtLogin => crate::login_item::description().text(),
+        Need::Notifications => t!("settings.permissions.notifications_why"),
     }
 }
 

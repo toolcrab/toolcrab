@@ -312,13 +312,14 @@ fn finish(
     }))
 }
 
-/// `id`'s config at `path` (text `before`) without Toolcrab's entry, whatever its command; for
-/// OpenCode from both places. An object that held only the entry stays, empty. `None` when
-/// there is no entry.
+/// `id`'s config at `path` (text `before`) without Toolcrab's entries that `takes` the program
+/// of (`None`: the entry names none), whatever the rest of their command; for OpenCode from
+/// both places. An object that held only the entry stays, empty. `None` when no entry goes.
 pub fn plan_remove(
     id: AgentId,
     path: &Path,
     before: Option<String>,
+    takes: &dyn Fn(Option<&str>) -> bool,
 ) -> Result<Option<Change>, FileError> {
     let Some(text) = before.as_deref() else {
         return Ok(None);
@@ -328,7 +329,9 @@ pub fn plan_remove(
         let Some(root) = parse(id, path, &after)? else {
             return Ok(None);
         };
-        if let Lookup::Found { object, index } = lookup(path, &root, keys)? {
+        if let Lookup::Found { object, index } = lookup(path, &root, keys)?
+            && takes(program(id, &jsonc::members(object)[index].value))
+        {
             let splices = jsonc::remove(&after, object, index);
             after = checked_splice(path, &after, &splices)?;
         }
@@ -336,7 +339,13 @@ pub fn plan_remove(
     if after == text {
         return Ok(None);
     }
-    if status(id, path, Some(&after), "") != Ok(Status::NotConnected) {
+    let left = parse(id, path, &after).and_then(|root| match root {
+        Some(root) => Ok(entries(id, path, &root)?
+            .iter()
+            .any(|entry| takes(program(id, entry)))),
+        None => Ok(false),
+    });
+    if left != Ok(false) {
         return Err(FileError::Unsafe(path.into()));
     }
     Ok(Some(Change {
@@ -458,6 +467,20 @@ fn entries<'a>(id: AgentId, path: &Path, root: &'a Value) -> Result<Vec<&'a Valu
     Ok(found)
 }
 
+/// The program `entry` runs: Claude Desktop's `command`, the first item of OpenCode's.
+fn program(id: AgentId, entry: &Value) -> Option<&str> {
+    let command = &jsonc::field(entry, "command")?.kind;
+    let command = match (id, command) {
+        (AgentId::ClaudeDesktop, command) => command,
+        (_, Kind::Array(items)) => &items.first()?.kind,
+        _ => return None,
+    };
+    match command {
+        Kind::String(text) => Some(text),
+        _ => None,
+    }
+}
+
 /// Whether `entry` runs `cli mcp`, further arguments and other fields aside.
 fn is_ours(id: AgentId, entry: &Value, cli: &str) -> bool {
     let is_text = |value: Option<&Value>, want: &str| matches!(value.map(|value| &value.kind), Some(Kind::String(text)) if text == want);
@@ -523,7 +546,8 @@ mod tests {
         } else {
             OPENCODE
         };
-        plan_remove(id, Path::new(path), Some(before.into())).map(|change| change.map(|c| c.after))
+        plan_remove(id, Path::new(path), Some(before.into()), &|_| true)
+            .map(|change| change.map(|c| c.after))
     }
 
     fn ours() -> String {
@@ -823,7 +847,7 @@ mod tests {
         assert_eq!(remove(AgentId::OpenCode, &after), Ok(None));
         assert_eq!(remove(AgentId::OpenCode, ""), Ok(None));
         assert_eq!(
-            plan_remove(AgentId::OpenCode, Path::new(OPENCODE), None),
+            plan_remove(AgentId::OpenCode, Path::new(OPENCODE), None, &|_| true),
             Ok(None)
         );
     }
@@ -956,6 +980,7 @@ mod tests {
                 AgentId::ClaudeDesktop,
                 &path,
                 read(&RealSystem, &path).unwrap(),
+                &|_| true,
             )
             .unwrap()
             .unwrap();
@@ -973,9 +998,14 @@ mod tests {
             let path = dir.join("opencode.json");
             fs::write(&path, r#"{"mcp": {"toolcrab": {}}}"#).unwrap();
             set_mode(&path, 0o640);
-            let change = plan_remove(AgentId::OpenCode, &path, read(&RealSystem, &path).unwrap())
-                .unwrap()
-                .unwrap();
+            let change = plan_remove(
+                AgentId::OpenCode,
+                &path,
+                read(&RealSystem, &path).unwrap(),
+                &|_| true,
+            )
+            .unwrap()
+            .unwrap();
             apply(&RealSystem, &change).unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"mcp": {}}"#);
             assert_mode(&path, 0o640);

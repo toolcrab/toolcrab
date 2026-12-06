@@ -49,9 +49,10 @@ impl HasUi for ClipboardFeature {
 }
 
 /// `[clipboard]` with each key that does not fit at its default, so one bad key never drops
-/// the app rules.
+/// the app rules (and see `ClipboardSettings::private_unless_chosen`).
 fn clipboard_settings(cx: &App) -> ClipboardSettings {
-    host::section(cx, ID)
+    host::section::<ClipboardSettings>(cx, ID)
+        .private_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
 fn model(cx: &App) -> Entity<ClipboardModel> {
@@ -79,6 +80,14 @@ fn apply_privacy(cx: &mut App) {
     let model = model(cx);
     model.update(cx, |model, cx| model.set_privacy(on, cx));
     cx.refresh_windows();
+}
+
+/// Records no new copy while the config file failed to load and the user has not started
+/// fresh: its per-app rules are unknown then.
+pub fn apply_recording(cx: &mut App) {
+    if let Some(ClipboardUi(model)) = cx.try_global::<ClipboardUi>().cloned() {
+        model.read(cx).handle().set_paused(host::config_unread(cx));
+    }
 }
 
 /// Saves `[clipboard] privacy` after the model has it; redraws the settings page's switch.
@@ -257,6 +266,7 @@ impl FeatureUi for ClipboardFeatureUi {
     fn install(&self, cx: &mut App) {
         let config = clipboard_settings(cx);
         self.handle.set_app_rules(config.app_rules());
+        self.handle.set_paused(host::config_unread(cx));
         self.handle.set_secret_settings(config.secret_settings());
         self.handle.set_select_switches(config.select_switches());
         self.handle.set_select_app_rules(config.select_app_rules());
@@ -463,7 +473,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
         })
         .collect();
     let capture_field = Control::words("general.hide_from_capture", capture_options, |cx| {
-        SharedString::from(mode_of(host::settings(cx)).as_config())
+        SharedString::from(mode_of(host::settings(cx), host::loaded_at_start(cx)).as_config())
     });
     let rules_field = Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element());
     let privacy_field = Control::switch("clipboard.privacy", |cx| clipboard_settings(cx).privacy);
