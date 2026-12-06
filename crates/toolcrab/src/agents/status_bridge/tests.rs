@@ -107,12 +107,13 @@ fn run_sh(line: &str, input: &str) -> (i32, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("sh runs");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // A program that exits without reading its input (a missing one) closes the pipe first.
+    match stdin.write_all(input.as_bytes()) {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
+    drop(stdin);
     let out = child.wait_with_output().unwrap();
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
