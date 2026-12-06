@@ -44,6 +44,10 @@ pre-release.
 - Clipboard: when an agent's `clipboard.copy` fails, a copy another app makes at that moment
   now follows that app's rule (a Never save app's copy is not saved) instead of being kept as
   Toolcrab's own.
+- Processes: `processes.stop` takes the `started_us` that `processes.list` and
+  `processes.ports` give, and then refuses when the pid now names another process, so an agent
+  that asked you first never stops a new process that got the same pid meanwhile. Without it,
+  `toolcrab processes stop <pid>` works as before.
 
 ## [0.2.1] - 2026-12-05
 

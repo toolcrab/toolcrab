@@ -1753,8 +1753,8 @@ color.remove: changed | color.remove color=<color>
 color.remove odd: color.remove color=<color> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 color.copy: changed | color.copy format=hex
 color.copy odd: color.copy format=<format> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
-processes.stop: changed | processes.stop pid=2 port=0 force=true
-processes.stop odd: processes.stop pid=<pid> port=<port> force=<force> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+processes.stop: changed | processes.stop pid=2 port=0 started_us=7 force=true
+processes.stop odd: processes.stop pid=<pid> port=<port> started_us=<started_us> force=<force> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.toggle: changed | dictation.toggle
 dictation.toggle odd: dictation.toggle x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.start: changed | dictation.start
