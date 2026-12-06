@@ -58,7 +58,7 @@ fn the_settings_file_follows_claude_config_dir() {
 }
 
 #[test]
-fn commands_run_the_program_only_while_it_is_there_with_forward_slashes_on_windows() {
+fn commands_run_the_program_only_while_it_is_there_but_stay_bare_on_windows() {
     assert_eq!(
         command(Os::Mac, CLI, HOOK_ARG),
         "[ ! -x '/Applications/Tool Crab.app/Contents/MacOS/toolcrab' ] || \
@@ -74,12 +74,15 @@ fn commands_run_the_program_only_while_it_is_there_with_forward_slashes_on_windo
             r"C:\Users\Jo Ann\AppData\Local\Toolcrab\toolcrab.exe",
             HOOK_ARG
         ),
-        "[ ! -x 'C:/Users/Jo Ann/AppData/Local/Toolcrab/toolcrab.exe' ] || \
-         exec 'C:/Users/Jo Ann/AppData/Local/Toolcrab/toolcrab.exe' claude-hook"
+        "'C:/Users/Jo Ann/AppData/Local/Toolcrab/toolcrab.exe' claude-hook"
     );
     assert_eq!(
         command(Os::Windows, r"C:\Tools\toolcrab.exe", HOOK_ARG),
-        "[ ! -x C:/Tools/toolcrab.exe ] || exec C:/Tools/toolcrab.exe claude-hook"
+        "C:/Tools/toolcrab.exe claude-hook"
+    );
+    assert_eq!(
+        command(Os::Windows, r"C:\it's\toolcrab.exe", STATUS_LINE_ARG),
+        r"'C:/it'\''s/toolcrab.exe' claude-status-line"
     );
     assert_eq!(
         command(Os::Mac, "/a/it's/toolcrab", HOOK_ARG),
@@ -245,6 +248,45 @@ fn the_bare_form_of_0_2_1_stays_on_and_an_install_upgrades_it_in_place() {
 }
 
 #[test]
+fn windows_writes_the_bare_form_of_0_2_1_and_rewrites_only_a_guarded_one() {
+    let windows = r"C:\Users\Jo Ann\Toolcrab\toolcrab.exe";
+    let install = |before: &str| {
+        plan_install(&path(), Some(before.into()), Os::Windows, windows)
+            .unwrap()
+            .map(|plan| plan.change.after)
+    };
+    let written = install("{}").expect("installs");
+    assert!(
+        written.contains("\"'C:/Users/Jo Ann/Toolcrab/toolcrab.exe' claude-hook\""),
+        "{written}"
+    );
+    assert!(!written.contains("exec"), "{written}");
+    let found = status(&path(), Some(&written), Os::Windows, windows).unwrap();
+    assert_eq!(found.bridge, Bridge::On, "0.2.1's entries are current");
+    assert_eq!(install(&written), None, "nothing is rewritten");
+
+    let guarded = [STATUS_LINE_ARG, HOOK_ARG]
+        .iter()
+        .fold(written.clone(), |text, arg| {
+            let path = "'C:/Users/Jo Ann/Toolcrab/toolcrab.exe'";
+            text.replace(
+                &bare_command(Os::Windows, windows, arg),
+                &format!("[ ! -x {path} ] || exec {path} {arg}"),
+            )
+        });
+    assert!(guarded.contains("exec"), "{guarded}");
+    assert_eq!(
+        status(&path(), Some(&guarded), Os::Windows, windows)
+            .unwrap()
+            .bridge,
+        Bridge::Stale,
+        "a dev build's guarded form"
+    );
+    assert_eq!(install(&guarded).as_deref(), Some(written.as_str()));
+    assert_eq!(json(&remove_text(&guarded, None).unwrap()), json("{}"));
+}
+
+#[test]
 fn the_bare_form_of_0_2_1_is_removed_with_the_users_status_line_put_back() {
     let before = "{\"statusLine\": {\"type\": \"command\", \"command\": \"~/line.sh\"}}";
     let kept = install_text(Some(before), CLI).keep.flatten().unwrap();
@@ -272,28 +314,6 @@ fn the_bare_form_of_0_2_1_is_removed_with_the_users_status_line_put_back() {
         bridge(&half.to_string(), CLI),
         Bridge::On,
         "either form of this path"
-    );
-    let windows = r"C:\Users\Jo Ann\Toolcrab\toolcrab.exe";
-    let new_windows = plan_install(&path(), None, Os::Windows, windows)
-        .unwrap()
-        .unwrap()
-        .change
-        .after;
-    let bare_windows = [STATUS_LINE_ARG, HOOK_ARG]
-        .iter()
-        .fold(new_windows, |text, arg| {
-            text.replace(
-                &command(Os::Windows, windows, arg),
-                &bare_command(Os::Windows, windows, arg),
-            )
-        });
-    assert!(bare_windows.contains("\"'C:/Users/Jo Ann/Toolcrab/toolcrab.exe' claude-hook\""));
-    assert_eq!(
-        status(&path(), Some(&bare_windows), Os::Windows, windows)
-            .unwrap()
-            .bridge,
-        Bridge::On,
-        "Windows' bare form of this path"
     );
     assert_eq!(json(&remove_text(&moved, None).unwrap()), json("{}"));
     let ours = saved_text(Some(&format!(

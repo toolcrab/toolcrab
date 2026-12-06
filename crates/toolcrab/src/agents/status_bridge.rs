@@ -86,16 +86,20 @@ pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
     )
 }
 
-/// The shell command that runs `cli arg`, or does nothing and exits 0 once `cli` is gone, so a
-/// removed app leaves no failing hook. Claude Code runs it through `sh` (on Windows Git Bash),
-/// so the path is one POSIX word, with forward slashes on Windows as Git Bash needs. It ends
-/// with ` arg` like the bare `cli arg` of 0.2.1, so `is_ours` matches both forms.
+/// The shell command that runs `cli arg`. On macOS and Linux it does nothing and exits 0 once
+/// `cli` is gone, so a removed app leaves no failing hook; it ends with ` arg` like the bare
+/// form, so `is_ours` matches both. Windows keeps the bare form: it also runs where Claude Code
+/// uses no POSIX shell, and the uninstaller removes it. The path is one POSIX word, with
+/// forward slashes on Windows as Git Bash needs.
 pub fn command(os: Os, cli: &str, arg: &str) -> String {
+    if os == Os::Windows {
+        return bare_command(os, cli, arg);
+    }
     let path = quoted(os, cli);
     format!("[ ! -x {path} ] || exec {path} {arg}")
 }
 
-/// The bare `cli arg` that 0.2.1 wrote.
+/// The bare `cli arg` that 0.2.1 wrote everywhere and Windows still writes.
 fn bare_command(os: Os, cli: &str, arg: &str) -> String {
     format!("{} {arg}", quoted(os, cli))
 }

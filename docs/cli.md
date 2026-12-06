@@ -157,12 +157,13 @@ Hooks you already have for those events stay; Toolcrab's group is added after th
 line of your own is kept in Toolcrab's data folder (`claude-status-line.json`) and only its
 `command` is replaced, so `padding` and `refreshInterval` stay. `toolcrab claude-status-line`
 then runs your command with the same input and prints its output unchanged; without one it
-prints `Opus · 5h 23% · week 41%`. On Windows the path is written with forward slashes for Git
-Bash, which Claude Code uses there. Each command does nothing once Toolcrab's program is gone,
-so a removed Toolcrab leaves no failing hook, only an empty status line until you remove them.
-Toolcrab 0.2.1 wrote the bare `'…/toolcrab' claude-hook`: it still counts as connected, and the
-next write (Connect again, or Update after the app moved) puts it in this form, keeping your
-saved status line.
+prints `Opus · 5h 23% · week 41%`. On macOS and Linux each command does nothing once
+Toolcrab's program is gone, so a removed Toolcrab leaves no failing hook, only an empty status
+line until you remove them. Toolcrab 0.2.1 wrote the bare `'…/toolcrab' claude-hook`: it still
+counts as connected, and the next write (Connect again, or Update after the app moved) puts it
+in this form, keeping your saved status line. Windows keeps the bare form
+(`C:/Users/me/AppData/Local/Programs/Toolcrab/toolcrab.exe claude-hook`, forward slashes for
+Git Bash, which Claude Code uses there), and the uninstaller removes it.
 
 `toolcrab claude-status-line` and `toolcrab claude-hook` read Claude Code's JSON on stdin, hand
 the running app the session id, the project folder's name (never the path), the model name, the
