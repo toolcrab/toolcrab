@@ -361,6 +361,8 @@ settings:
     microphone: "Microfone"
     microphone_why: "O ditado grava a sua voz."
     launch_at_login: "Abrir ao iniciar sessão"
+    notifications: "Notificações"
+    notifications_why: "Mostra “Fim do timer” quando a ilha está desativada."
     allowed: "Permitido"
     allow: "Permitir"
     open_settings:
@@ -1010,6 +1012,8 @@ attention:
     missing: "O acesso ao microfone está desativado (ditado)"
   launch_at_login:
     blocked: "O sistema desativou a abertura ao iniciar sessão"
+  notifications:
+    missing: "As notificações estão desativadas (Fim do timer)"
   quick:
     title: "Requer atenção"
   button:

@@ -361,6 +361,8 @@ settings:
     microphone: "Micro"
     microphone_why: "La dictée enregistre votre voix."
     launch_at_login: "Lancer à l’ouverture de session"
+    notifications: "Notifications"
+    notifications_why: "Affiche « Minuteur terminé » quand l’îlot est désactivé."
     allowed: "Autorisé"
     allow: "Autoriser"
     open_settings:
@@ -1010,6 +1012,8 @@ attention:
     missing: "L’accès au micro est désactivé (dictée)"
   launch_at_login:
     blocked: "Le système a désactivé le lancement à l’ouverture de session"
+  notifications:
+    missing: "Les notifications sont désactivées (Minuteur terminé)"
   quick:
     title: "Attention requise"
   button:

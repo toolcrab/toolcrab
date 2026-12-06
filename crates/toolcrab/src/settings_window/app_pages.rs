@@ -220,6 +220,7 @@ fn permission_name(need: crate::permissions::Need) -> String {
         Need::Accessibility => t!("settings.permissions.accessibility"),
         Need::Microphone => t!("settings.permissions.microphone"),
         Need::LaunchAtLogin => t!("settings.permissions.launch_at_login"),
+        Need::Notifications => t!("settings.permissions.notifications"),
     }
 }
 
@@ -229,6 +230,7 @@ fn permission_why(need: crate::permissions::Need) -> String {
         Need::Accessibility => t!("settings.permissions.accessibility_why"),
         Need::Microphone => t!("settings.permissions.microphone_why"),
         Need::LaunchAtLogin => crate::login_item::description().text(),
+        Need::Notifications => t!("settings.permissions.notifications_why"),
     }
 }
 

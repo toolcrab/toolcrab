@@ -367,6 +367,8 @@ settings:
     microphone: "Мікрофон"
     microphone_why: "Диктування записує ваш голос."
     launch_at_login: "Запуск під час входу"
+    notifications: "Сповіщення"
+    notifications_why: "Показують «Час вийшов», коли острів вимкнено."
     allowed: "Дозволено"
     allow: "Дозволити"
     open_settings:
@@ -1031,6 +1033,8 @@ attention:
     missing: "Доступ до мікрофона вимкнено (диктування)"
   launch_at_login:
     blocked: "Запуск під час входу вимкнено системою"
+  notifications:
+    missing: "Сповіщення вимкнено (Час вийшов)"
   quick:
     title: "Потребує уваги"
   button:

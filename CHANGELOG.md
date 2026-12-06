@@ -25,6 +25,10 @@ pre-release.
 - Timer: the "Timer done" notice, on the island and as a system notification, names each timer
   with the time it was set for ("Tea · 25:00, Eggs · 7:00"); a timer without a label shows its
   time alone.
+- macOS: Settings → General → Permissions lists Notifications while the timer is on, allowed or
+  not, with Allow (the system's prompt) or Open System Settings. With the island off, where
+  "Timer done" can only show as a system notification, notifications that are off also show a
+  warning, "Notifications are off (Timer done)". `toolcrab doctor` lists them too.
 
 ### Changed
 

@@ -363,6 +363,8 @@ settings:
     microphone: "Microphone"
     microphone_why: "Dictation records your voice."
     launch_at_login: "Start at login"
+    notifications: "Notifications"
+    notifications_why: "Shows “Timer done” when the island is off."
     allowed: "Allowed"
     allow: "Allow"
     open_settings:
@@ -1010,6 +1012,8 @@ attention:
     missing: "Microphone access is off (dictation)"
   launch_at_login:
     blocked: "Start at login is turned off by the system"
+  notifications:
+    missing: "Notifications are off (Timer done)"
   quick:
     title: Needs attention
   button:

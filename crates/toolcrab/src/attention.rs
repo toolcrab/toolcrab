@@ -82,6 +82,10 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
                     "launch_at_login.blocked",
                     t!("attention.launch_at_login.blocked"),
                 ),
+                Need::Notifications => (
+                    "notifications.missing",
+                    t!("attention.notifications.missing"),
+                ),
             };
             Some(Item {
                 source: PERMISSIONS,
@@ -1116,6 +1120,7 @@ mod tests {
         let entry = |need, state, needed| Entry {
             need,
             state,
+            used: needed,
             needed,
         };
         let blocked = Permission::Missing { can_request: false };
@@ -1124,6 +1129,7 @@ mod tests {
             entry(Need::Accessibility, not_asked, true),
             entry(Need::Microphone, not_asked, true),
             entry(Need::LaunchAtLogin, blocked, true),
+            entry(Need::Notifications, blocked, true),
         ]);
         let shown: Vec<_> = items.iter().map(|item| (item.id, item.target)).collect();
         assert_eq!(
@@ -1137,9 +1143,14 @@ mod tests {
                     "launch_at_login.blocked",
                     Target::RequestPermission("launch_at_login")
                 ),
+                (
+                    "notifications.missing",
+                    Target::RequestPermission("notifications")
+                ),
             ],
             "Accessibility keeps its own item"
         );
+        assert_eq!(items[2].text, "Notifications are off (Timer done)");
         assert_eq!(items[0].tone, Tone::Warning);
         assert_eq!(items[0].text, "Microphone access is off (dictation)");
         assert_eq!(
@@ -1153,6 +1164,8 @@ mod tests {
             entry(Need::Microphone, Permission::NotNeeded, true),
             entry(Need::LaunchAtLogin, blocked, false),
             entry(Need::LaunchAtLogin, Permission::Granted, true),
+            entry(Need::Notifications, blocked, false),
+            entry(Need::Notifications, Permission::Granted, true),
         ] {
             assert!(permission_items(&[quiet]).is_empty(), "{quiet:?}");
         }
@@ -1695,6 +1708,7 @@ mod tests {
         let microphone = &permission_items(&[Entry {
             need: Need::Microphone,
             state: toolcrab_platform::Permission::Missing { can_request: true },
+            used: true,
             needed: true,
         }])[0];
         assert_eq!(

@@ -361,6 +361,8 @@ settings:
     microphone: "Micrófono"
     microphone_why: "El dictado graba tu voz."
     launch_at_login: "Abrir al iniciar sesión"
+    notifications: "Notificaciones"
+    notifications_why: "Muestra «Temporizador terminado» cuando la isla está desactivada."
     allowed: "Permitido"
     allow: "Permitir"
     open_settings:
@@ -1010,6 +1012,8 @@ attention:
     missing: "El acceso al micrófono está desactivado (dictado)"
   launch_at_login:
     blocked: "El sistema ha desactivado la apertura al iniciar sesión"
+  notifications:
+    missing: "Las notificaciones están desactivadas (Temporizador terminado)"
   quick:
     title: "Requiere atención"
   button:

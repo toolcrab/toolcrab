@@ -346,6 +346,11 @@ impl Notifier {
         inner.sink = Some(sink);
     }
 
+    /// Whether an island is connected, so `notice` shows what it is given.
+    pub fn connected(&self) -> bool {
+        self.lock().sink.is_some()
+    }
+
     /// Disconnects the island; later glances are dropped (activities are still remembered).
     pub fn disconnect(&self) {
         self.lock().sink = None;

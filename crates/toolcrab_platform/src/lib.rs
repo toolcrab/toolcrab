@@ -1054,6 +1054,52 @@ pub fn request_notifications(answer: NotificationAnswer) {
     answer(true, None);
 }
 
+/// Whether this app may post system notifications: on macOS Notifications in System Settings as
+/// last read (each call starts a fresh read, since the system answers later), `NotNeeded` outside
+/// an app bundle and before the first answer. Elsewhere `NotNeeded`. Cheap enough for each
+/// redraw.
+pub fn notifications() -> Permission {
+    #[cfg(target_os = "macos")]
+    return macos::notifications();
+
+    #[cfg(not(target_os = "macos"))]
+    Permission::NotNeeded
+}
+
+/// `notifications`, waiting up to `timeout` for the system's first answer: for a one-shot
+/// command such as `toolcrab doctor`.
+pub fn notifications_within(timeout: Duration) -> Permission {
+    #[cfg(target_os = "macos")]
+    return macos::notifications_within(timeout);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = timeout;
+        Permission::NotNeeded
+    }
+}
+
+/// Asks for `notifications` from a button (`request_with`): the system's prompt while the user
+/// has not answered, else the Notifications pane. Returns whether they are allowed now.
+pub fn request_notification_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    return request_with(
+        NOTIFICATIONS_SETTINGS_URL,
+        || match notifications() {
+            Permission::Missing { can_request: true } => {
+                request_notifications(Box::new(|_, _| {}));
+                Answer::Prompted
+            }
+            Permission::Missing { can_request: false } => Answer::NoPrompt,
+            _ => Answer::Granted,
+        },
+        open_url,
+    );
+
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 /// Seconds east of UTC of local time at `unix_secs`: from the system's time zone rules on macOS
 /// and Linux; on Windows the offset of now, whatever `unix_secs`. 0 where unknown. Cheap enough
 /// to call for every row of a list.
@@ -2446,6 +2492,11 @@ const MICROPHONE_SETTINGS_URL: &str =
 #[cfg(any(target_os = "macos", test))]
 const ACCESSIBILITY_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/// The macOS System Settings pane where apps are allowed to post notifications.
+#[cfg(target_os = "macos")]
+const NOTIFICATIONS_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
 /// Opens `setting` in the system's settings.
 pub fn open_system_settings(setting: SystemSetting) -> Result<()> {

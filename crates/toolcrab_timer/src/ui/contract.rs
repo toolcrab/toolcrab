@@ -121,6 +121,15 @@ impl FeatureUi for TimerFeatureUi {
         apply(cx);
     }
 
+    /// "Timer done" goes to a system notification while no island is connected.
+    fn posts_notifications(&self, cx: &App) -> Option<bool> {
+        super::notifications_need(
+            std::env::consts::OS,
+            host::is_running(cx, ID),
+            self.handle.shared().island_connected(),
+        )
+    }
+
     fn section(&self) -> Option<SectionSpec> {
         Some(SectionSpec {
             title_key: key!("timer.section.title"),

@@ -355,6 +355,8 @@ settings:
     microphone: "Mikrofon"
     microphone_why: "Dikte sesinizi kaydeder."
     launch_at_login: "Oturum açınca başlat"
+    notifications: "Bildirimler"
+    notifications_why: "Ada kapalıyken “Süre doldu” bildirimini gösterir."
     allowed: "İzin verildi"
     allow: "İzin ver"
     open_settings:
@@ -989,6 +991,8 @@ attention:
     missing: "Mikrofon erişimi kapalı (dikte)"
   launch_at_login:
     blocked: "Oturum açınca başlatma sistem tarafından kapatıldı"
+  notifications:
+    missing: "Bildirimler kapalı (Süre doldu)"
   quick:
     title: "Dikkat gerekiyor"
   button:

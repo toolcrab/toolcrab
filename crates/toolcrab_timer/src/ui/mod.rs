@@ -178,6 +178,12 @@ fn posts_system_notifications(os: &str) -> bool {
     os != "windows"
 }
 
+/// What the timer asks of system notifications on `os` (`FeatureUi::posts_notifications`):
+/// nothing unless it is `running` there; they are its only sign while no `island` is connected.
+fn notifications_need(os: &str, running: bool, island: bool) -> Option<bool> {
+    (running && posts_system_notifications(os)).then_some(!island)
+}
+
 /// Asks for the permission to post notifications and answers whether they are allowed
 /// (`toolcrab_platform::request_notifications`).
 type AskPermission = fn(PermissionAnswer);
@@ -985,6 +991,24 @@ mod tests {
         assert!(posts_system_notifications("macos"));
         assert!(posts_system_notifications("linux"));
         assert!(!posts_system_notifications("windows"));
+    }
+
+    #[test]
+    fn notifications_are_needed_only_where_posted_without_an_island() {
+        for os in ["macos", "linux"] {
+            assert_eq!(notifications_need(os, true, false), Some(true), "{os}");
+            assert_eq!(
+                notifications_need(os, true, true),
+                Some(false),
+                "{os}: the island shows it"
+            );
+            for island in [true, false] {
+                assert_eq!(notifications_need(os, false, island), None, "{os}: off");
+            }
+        }
+        for (running, island) in [(true, false), (true, true), (false, false)] {
+            assert_eq!(notifications_need("windows", running, island), None);
+        }
     }
 
     #[test]

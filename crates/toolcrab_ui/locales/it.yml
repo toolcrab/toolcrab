@@ -361,6 +361,8 @@ settings:
     microphone: "Microfono"
     microphone_why: "La dettatura registra la tua voce."
     launch_at_login: "Avvia al login"
+    notifications: "Notifiche"
+    notifications_why: "Mostra «Timer terminato» quando l’isola è disattivata."
     allowed: "Consentito"
     allow: "Consenti"
     open_settings:
@@ -1010,6 +1012,8 @@ attention:
     missing: "L’accesso al microfono è disattivato (dettatura)"
   launch_at_login:
     blocked: "L’avvio al login è stato disattivato dal sistema"
+  notifications:
+    missing: "Le notifiche sono disattivate (Timer terminato)"
   quick:
     title: Richiede attenzione
   button:

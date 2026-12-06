@@ -153,6 +153,11 @@ impl Shared {
         lock(&self.notifier).notice(notice)
     }
 
+    /// Whether an island shows the notices (`show_notice` would answer true).
+    pub fn island_connected(&self) -> bool {
+        lock(&self.notifier).connected()
+    }
+
     /// `[timer] sound`.
     pub fn set_sound(&self, on: bool) {
         self.sound.store(on, Ordering::SeqCst);
@@ -1240,8 +1245,10 @@ pub(crate) mod tests {
     fn show_notice_reports_whether_an_island_got_it() {
         let rig = rig();
         let notice = Notice::new(DONE_NOTICE, Glyph::Timer, "x");
+        assert!(rig.shared.island_connected());
         assert!(rig.shared.show_notice(notice.clone()));
         lock(&rig.shared.notifier).disconnect();
+        assert!(!rig.shared.island_connected());
         assert!(!rig.shared.show_notice(notice));
         assert_eq!(rig.notices.lock().unwrap().len(), 1);
     }

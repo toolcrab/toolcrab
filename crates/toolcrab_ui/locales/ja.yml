@@ -349,6 +349,8 @@ settings:
     microphone: "マイク"
     microphone_why: "音声入力があなたの声を録音します。"
     launch_at_login: "ログイン時に起動"
+    notifications: "通知"
+    notifications_why: "アイランドがオフのとき「タイマー終了」を表示します。"
     allowed: "許可済み"
     allow: "許可"
     open_settings:
@@ -968,6 +970,8 @@ attention:
     missing: "マイクへのアクセスがオフです（音声入力）"
   launch_at_login:
     blocked: "ログイン時の起動がシステムでオフになっています"
+  notifications:
+    missing: "通知がオフです（タイマー終了）"
   quick:
     title: "要確認"
   button:

@@ -689,6 +689,7 @@ mod tests {
         let entry = crate::permissions::Entry {
             need: crate::permissions::Need::LaunchAtLogin,
             state,
+            used: true,
             needed: true,
         };
         crate::attention::permission_items(&[entry])

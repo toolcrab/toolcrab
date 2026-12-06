@@ -355,6 +355,8 @@ settings:
     microphone: "Mikrofon"
     microphone_why: "Das Diktat nimmt deine Stimme auf."
     launch_at_login: "Bei der Anmeldung starten"
+    notifications: "Mitteilungen"
+    notifications_why: "Zeigt „Timer fertig“, wenn die Island aus ist."
     allowed: "Erlaubt"
     allow: "Erlauben"
     open_settings:
@@ -989,6 +991,8 @@ attention:
     missing: "Mikrofonzugriff ist aus (Diktat)"
   launch_at_login:
     blocked: "Start bei der Anmeldung ist vom System ausgeschaltet"
+  notifications:
+    missing: "Mitteilungen sind aus (Timer fertig)"
   quick:
     title: "Hinweise"
   button:
