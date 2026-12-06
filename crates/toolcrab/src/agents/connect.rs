@@ -401,16 +401,19 @@ fn is_server(os: Os, args: &[String], process: &ProcessSample, program: Option<&
         })
 }
 
-/// Whether two paths name the same program on `os`: on Windows without the `\\?\` prefix,
-/// with either slash and in any case.
+/// Whether two paths name the same program on `os`: on Windows without the `\\?\` prefix
+/// (`\\?\UNC\server\share` is `\\server\share`), with either slash and in any case.
 fn same_program(os: Os, a: &str, b: &str) -> bool {
     match os {
         Os::Windows => {
             let plain = |path: &str| {
-                path.strip_prefix(r"\\?\")
-                    .unwrap_or(path)
-                    .replace('/', r"\")
-                    .to_lowercase()
+                let path = path.replace('/', r"\").to_lowercase();
+                match path.strip_prefix(r"\\?\") {
+                    Some(rest) => rest
+                        .strip_prefix(r"unc\")
+                        .map_or_else(|| rest.to_string(), |unc| format!(r"\\{unc}")),
+                    None => path,
+                }
             };
             plain(a) == plain(b)
         }
@@ -1771,6 +1774,28 @@ mod tests {
             assert!(same_program(Os::Windows, path, cli), "{path}");
         }
         assert!(!same_program(Os::Windows, r"D:\Toolcrab\toolcrab.exe", cli));
+        let share = r"\\?\UNC\server\share\Toolcrab\toolcrab.exe";
+        for path in [
+            r"\\server\share\Toolcrab\toolcrab.exe",
+            r"\\SERVER\share\toolcrab\TOOLCRAB.EXE",
+            "//server/share/Toolcrab/toolcrab.exe",
+            r"\\?\unc\server\share\Toolcrab\toolcrab.exe",
+            share,
+        ] {
+            assert!(same_program(Os::Windows, path, share), "{path}");
+            assert!(
+                same_program(Os::Windows, share, path),
+                "{path}, the other way"
+            );
+        }
+        for path in [
+            r"\\other\share\Toolcrab\toolcrab.exe",
+            r"\\?\server\share\Toolcrab\toolcrab.exe",
+            r"\server\share\Toolcrab\toolcrab.exe",
+            r"C:\server\share\Toolcrab\toolcrab.exe",
+        ] {
+            assert!(!same_program(Os::Windows, path, share), "{path}");
+        }
         assert!(
             !same_program(Os::Mac, "/A/Toolcrab", "/A/toolcrab"),
             "case counts"
