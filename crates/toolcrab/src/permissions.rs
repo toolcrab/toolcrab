@@ -108,9 +108,15 @@ impl Entry {
         self.used && self.state != Permission::NotNeeded
     }
 
-    /// Warned about in the island: needed and not given.
+    /// Warned about in the island: needed and not given. Notifications only once denied: the
+    /// timer asks for them itself at its first "Timer done".
     pub fn warns(self) -> bool {
-        self.needed && self.state.is_missing()
+        match self.need {
+            Need::Notifications => {
+                self.needed && self.state == Permission::Missing { can_request: false }
+            }
+            _ => self.needed && self.state.is_missing(),
+        }
     }
 }
 
@@ -204,6 +210,35 @@ mod tests {
             !entry(Permission::NotNeeded, true, true).shown(),
             "unknown or outside an app bundle: hidden"
         );
+    }
+
+    #[test]
+    fn notifications_warn_only_when_denied_and_timer_done_has_no_island() {
+        // (timer on, island connected) → (used, needed), as `entries` takes them from the timer.
+        let timer = [
+            ((false, false), (false, false)),
+            ((false, true), (false, false)),
+            ((true, true), (true, false)),
+            ((true, false), (true, true)),
+        ];
+        for ((on, island), (used, needed)) in timer {
+            for (state, listed, warns) in [
+                (Permission::NotNeeded, false, false),
+                (ASKABLE, used, false),
+                (BLOCKED, used, needed),
+                (Permission::Granted, used, false),
+            ] {
+                let entry = Entry {
+                    need: Need::Notifications,
+                    state,
+                    used,
+                    needed,
+                };
+                let case = format!("{state:?} timer on {on} island {island}");
+                assert_eq!(entry.shown(), listed, "{case}");
+                assert_eq!(entry.warns(), warns, "{case}");
+            }
+        }
     }
 
     #[test]

@@ -27,8 +27,9 @@ pre-release.
   time alone.
 - macOS: Settings → General → Permissions lists Notifications while the timer is on, allowed or
   not, with Allow (the system's prompt) or Open System Settings. With the island off, where
-  "Timer done" can only show as a system notification, notifications that are off also show a
-  warning, "Notifications are off (Timer done)". `toolcrab doctor` lists them too.
+  "Timer done" can only show as a system notification, notifications turned off in System
+  Settings also show a warning, "Notifications are off (Timer done)", which can be dismissed for
+  the session. `toolcrab doctor` lists them too.
 
 ### Changed
 

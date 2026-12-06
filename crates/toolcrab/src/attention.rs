@@ -68,7 +68,8 @@ pub fn accessibility_items(granted: bool, needed: bool) -> Vec<Item> {
 }
 
 /// The items of the permissions besides Accessibility (`accessibility_items`): one for each that
-/// a feature that is on needs and the system has not given.
+/// a feature that is on needs and the system has not given (`Entry::warns`). Notifications may
+/// be off on purpose, so theirs can be dismissed.
 pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
     use crate::permissions::Need;
     entries
@@ -98,7 +99,7 @@ pub fn permission_items(entries: &[crate::permissions::Entry]) -> Vec<Item> {
                 target: Target::RequestPermission(entry.need.id()),
                 activity: None,
                 action: Some(OPEN_SETTINGS),
-                dismissible: false,
+                dismissible: entry.need == Need::Notifications,
                 version: None,
             })
         })
@@ -1166,9 +1167,48 @@ mod tests {
             entry(Need::LaunchAtLogin, Permission::Granted, true),
             entry(Need::Notifications, blocked, false),
             entry(Need::Notifications, Permission::Granted, true),
+            entry(Need::Notifications, not_asked, true),
         ] {
             assert!(permission_items(&[quiet]).is_empty(), "{quiet:?}");
         }
+    }
+
+    #[test]
+    fn denied_notifications_warn_until_dismissed_and_the_others_cannot_be() {
+        use crate::permissions::{Entry, Need};
+        let blocked = toolcrab_platform::Permission::Missing { can_request: false };
+        let entry = |need| Entry {
+            need,
+            state: blocked,
+            used: true,
+            needed: true,
+        };
+        let items = permission_items(&[entry(Need::Microphone), entry(Need::Notifications)]);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.dismissible)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        let mut all = Attention::default();
+        all.set(PERMISSIONS, items);
+        let dismissed: Vec<State> = all.items().iter().map(Item::state).collect();
+        assert_eq!(
+            ids(&visible(&all, &dismissed)),
+            ["microphone.missing"],
+            "the microphone stays"
+        );
+        assert!(
+            dismissed.iter().all(|d| still_dismissed(d, &all)),
+            "the next recheck keeps it hidden"
+        );
+        let mut allowed = Attention::default();
+        allowed.set(PERMISSIONS, permission_items(&[entry(Need::Microphone)]));
+        assert!(
+            still_dismissed(&dismissed[1], &allowed),
+            "while away it waits; denied again: still hidden"
+        );
     }
 
     #[test]
