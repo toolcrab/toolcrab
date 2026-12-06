@@ -49,9 +49,10 @@ impl HasUi for ClipboardFeature {
 }
 
 /// `[clipboard]` with each key that does not fit at its default, so one bad key never drops
-/// the app rules.
+/// the app rules (and see `ClipboardSettings::private_unless_chosen`).
 fn clipboard_settings(cx: &App) -> ClipboardSettings {
-    host::section(cx, ID)
+    host::section::<ClipboardSettings>(cx, ID)
+        .private_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
 fn model(cx: &App) -> Entity<ClipboardModel> {

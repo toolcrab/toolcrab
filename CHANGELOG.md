@@ -93,6 +93,8 @@ pre-release.
 - Dictation: a Keep recordings or Keep prompts value Toolcrab does not know, one that is not a
   string, or a config.toml it cannot read no longer deletes old recordings or prompts after
   7 days; nothing is deleted until you choose a period.
+- Clipboard: when config.toml cannot be read, privacy mode is now on, so entries stay hidden
+  until you point at them, until you turn it off in that session.
 
 ## [0.2.1] - 2026-12-05
 

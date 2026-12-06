@@ -91,7 +91,8 @@ passwords = "skip"             # a copy that looks like a password: "skip" (not 
                                # "expire" (saved, deleted after 5 minutes), "mark" (saved),
                                # "off" (no detection: saved like any text)
 password_signal = true         # island notice and attention indicator for such copies
-privacy = false                # hide every entry's content until you point at it
+privacy = false                # hide every entry's content until you point at it; on
+                               # while config.toml cannot be read, until you set it
 copy_on_select = false         # macOS and Linux X11 sessions: a selection goes to the
                                # clipboard by itself, as if you had copied it
 select_read_only = true        # macOS, with copy_on_select: text that cannot be edited, in
