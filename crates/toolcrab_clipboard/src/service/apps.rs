@@ -68,12 +68,18 @@ pub fn rule_for_copy(
     apps: &[Option<&AppId>],
     sources_known: bool,
 ) -> Option<AppRule> {
-    if sources_known || apps.iter().any(Option::is_some) {
+    if !app_unknown(apps, sources_known) {
         return strictest_rule(rules, apps);
     }
     [AppRule::Never, AppRule::Passwords]
         .into_iter()
         .find(|rule| rules.values().any(|have| have == rule))
+}
+
+/// Whether a copy from `apps` has no app the rules can pick out: the system does not tell
+/// (`sources_known`) and none of them is named.
+pub fn app_unknown(apps: &[Option<&AppId>], sources_known: bool) -> bool {
+    !sources_known && apps.iter().all(Option::is_none)
 }
 
 /// Browsers, terminals and editors by macOS bundle id: most of what people copy comes from
@@ -369,6 +375,17 @@ mod tests {
             rule_for_copy(&never, &[Some(&id("org.vault"))], true),
             Some(AppRule::Never)
         );
+    }
+
+    #[test]
+    fn an_app_is_unknown_only_where_the_system_cannot_tell_and_none_is_named() {
+        let app = id("com.a");
+        assert!(app_unknown(&[None, None], false));
+        assert!(app_unknown(&[], false));
+        assert!(!app_unknown(&[None, Some(&app)], false));
+        assert!(!app_unknown(&[Some(&app), None], false));
+        assert!(!app_unknown(&[None, None], true));
+        assert!(!app_unknown(&[Some(&app)], true));
     }
 
     #[test]

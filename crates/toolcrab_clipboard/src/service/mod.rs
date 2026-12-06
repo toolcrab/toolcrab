@@ -1186,16 +1186,16 @@ impl Worker {
         } else {
             (source_app, other_app)
         };
+        let named = [source_app.as_ref(), other_app.as_ref()];
         let rule = if own {
             None
         } else {
-            apps::rule_for_copy(
-                &lock(&self.shared.rules),
-                &[source_app.as_ref(), other_app.as_ref()],
-                sources_known(),
-            )
+            apps::rule_for_copy(&lock(&self.shared.rules), &named, sources_known())
         };
         if rule == Some(AppRule::Never) {
+            if apps::app_unknown(&named, sources_known()) {
+                log_unknown_app_not_saved();
+            }
             return Ok(None);
         }
         // An image or files copy is stored without its app: the frontmost app is no reliable
@@ -1361,6 +1361,19 @@ impl BusyRetries {
         }
         self.tries += 1;
         self.tries <= BUSY_RETRIES
+    }
+}
+
+/// Notes that a copy was not saved because its app is unknown and the list has a Never rule:
+/// once a run as info, then as debug.
+fn log_unknown_app_not_saved() {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let note = "clipboard: a copy from an app the system does not name not saved: \
+                the strictest app rule (Never save) applies to such copies";
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::debug!("{note}");
+    } else {
+        log::info!("{note}");
     }
 }
 
