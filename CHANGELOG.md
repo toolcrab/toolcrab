@@ -54,6 +54,9 @@ pre-release.
 - Per-app audio: `audio.app_output` (agents and `toolcrab audio app-output`) now answers with
   an error ("saved, not applied" and why) when the app could not be moved to the chosen device,
   instead of reporting success. The choice stays saved, as in the app's list.
+- Homebrew: when a check fails (offline, for example), `toolcrab homebrew outdated` now says so
+  on its first line and marks the list after it as from the check before, instead of printing
+  that list, or "up to date", as if it were new.
 
 ## [0.2.1] - 2026-12-05
 
