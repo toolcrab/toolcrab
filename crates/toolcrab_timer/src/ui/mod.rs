@@ -68,7 +68,8 @@ impl TimerModel {
         handle.on_unshown(move |notice| {
             let _ = unshown_sender.unbounded_send(notice);
         });
-        let (answer_sender, mut answers) = futures::channel::mpsc::unbounded::<(Notice, bool)>();
+        let (answer_sender, mut answers) =
+            futures::channel::mpsc::unbounded::<(Notice, bool, Option<String>)>();
         let shared = handle.clone();
         cx.spawn(async move |_| {
             while let Some(notice) = unshown.next().await {
@@ -86,22 +87,20 @@ impl TimerModel {
                 }
                 // Posted once the system answers: one posted while its first prompt is up is lost.
                 let answer = answer_sender.clone();
-                ask(Box::new(move |allowed| {
-                    let _ = answer.unbounded_send((notice, allowed));
+                ask(Box::new(move |allowed, error| {
+                    let _ = answer.unbounded_send((notice, allowed, error));
                 }));
             }
         })
         .detach();
         cx.spawn(async move |cx| {
-            while let Some((notice, allowed)) = answers.next().await {
-                if allowed {
-                    cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
-                } else if first_time(&NOTIFICATIONS_REFUSED) {
-                    log::info!(
-                        "timer: notifications are off for Toolcrab in System Settings, so no \
-                         \"Timer done\" without the island"
-                    );
+            while let Some((notice, allowed, error)) = answers.next().await {
+                if !allowed && first_time(&NOTIFICATIONS_REFUSED) {
+                    log::info!("{}", refusal_line(error.as_deref()));
                 }
+                // Posted on a refusal too, as gpui does: a dev-signed bundle is refused at once
+                // and still shows it, and the system drops it where notifications are off.
+                cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
             }
         })
         .detach();
@@ -182,7 +181,19 @@ fn posts_system_notifications(os: &str) -> bool {
 /// (`toolcrab_platform::request_notifications`).
 type AskPermission = fn(PermissionAnswer);
 
-type PermissionAnswer = Box<dyn FnOnce(bool) + Send>;
+type PermissionAnswer = toolcrab_platform::NotificationAnswer;
+
+/// The line logged the first time the system refuses the permission, with its `error` if any.
+fn refusal_line(error: Option<&str>) -> String {
+    let why = error.map_or_else(
+        || "no error given".to_string(),
+        |error| format!("\"{error}\""),
+    );
+    format!(
+        "timer: the system did not grant Toolcrab notifications (granted=false, {why}); \
+         \"Timer done\" is posted anyway and shows only if System Settings allows it"
+    )
+}
 
 static NO_SYSTEM_NOTIFICATION: AtomicBool = AtomicBool::new(false);
 static NOTIFICATIONS_REFUSED: AtomicBool = AtomicBool::new(false);
@@ -801,7 +812,7 @@ mod tests {
         dir: &TempDir,
         cx: &mut TestAppContext,
     ) {
-        ended_asking(labels, notifier, dir, true, |answer| answer(true), cx);
+        ended_asking(labels, notifier, dir, true, |answer| answer(true, None), cx);
     }
 
     /// `ended_without_island` on a system that posts notifications only if `posts`, asking for
@@ -865,7 +876,10 @@ mod tests {
         let pending = PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
         let count = pending.len();
         for answer in pending {
-            answer(allowed);
+            answer(
+                allowed,
+                (!allowed).then(|| "Notifications are not allowed".into()),
+            );
         }
         count
     }
@@ -889,13 +903,34 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_refused_permission_posts_nothing(cx: &mut TestAppContext) {
+    fn a_refused_permission_still_posts_after_the_answer(cx: &mut TestAppContext) {
         let dir = TempDir::new("timer-notice-refused");
         ended_asking(&["tea"], &Notifier::default(), &dir, true, ask_later, cx);
         cx.run_until_parked();
+        assert!(
+            cx.shown_system_notifications().is_empty(),
+            "nothing is posted before the answer"
+        );
         assert_eq!(answer_all(false), 1);
         cx.run_until_parked();
-        assert!(cx.shown_system_notifications().is_empty());
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].body.as_ref(), "tea");
+    }
+
+    #[test]
+    fn the_refusal_line_gives_the_system_error_or_says_there_was_none() {
+        assert_eq!(
+            refusal_line(Some("Notifications are not allowed for this application")),
+            "timer: the system did not grant Toolcrab notifications (granted=false, \
+             \"Notifications are not allowed for this application\"); \"Timer done\" is posted \
+             anyway and shows only if System Settings allows it"
+        );
+        assert!(refusal_line(None).contains("(granted=false, no error given)"));
+        assert!(
+            !refusal_line(None).contains("no \"Timer done\""),
+            "it never says the notice was dropped"
+        );
     }
 
     #[gpui::test]

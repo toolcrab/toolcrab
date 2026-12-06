@@ -1040,15 +1040,18 @@ pub fn request_microphone() -> bool {
     true
 }
 
+/// Receives whether system notifications are allowed and, when the system gave one, why not.
+pub type NotificationAnswer = Box<dyn FnOnce(bool, Option<String>) + Send>;
+
 /// Asks for the permission to post system notifications and gives `answer` whether they are
 /// allowed, on any thread: on macOS at once once the user has answered, else after the
 /// system's prompt (shown once). Elsewhere there is nothing to ask: true at once.
-pub fn request_notifications(answer: Box<dyn FnOnce(bool) + Send>) {
+pub fn request_notifications(answer: NotificationAnswer) {
     #[cfg(target_os = "macos")]
     macos::request_notifications(answer);
 
     #[cfg(not(target_os = "macos"))]
-    answer(true);
+    answer(true, None);
 }
 
 /// Seconds east of UTC of local time at `unix_secs`: from the system's time zone rules on macOS

@@ -66,8 +66,9 @@ pre-release.
 - Timer on macOS and Linux: a timer that ends while the island is off or cannot show now gives a
   system notification ("Timer done" and its label), so the end is no longer silent with the
   sound off. Timers that end together give one, from Toolcrab by name. macOS asks for
-  permission the first time one is needed and shows that first one once you allow it. With the
-  island on, nothing changes.
+  permission the first time one is needed and shows that first one once you answer; it shows
+  none while notifications are off for Toolcrab in System Settings. With the island on, nothing
+  changes.
 - Clipboard: when an agent's `clipboard.copy` fails before it writes the clipboard, a copy
   another app makes at that moment now follows that app's rule (a Never save app's copy is
   not saved) instead of being kept as Toolcrab's own.
