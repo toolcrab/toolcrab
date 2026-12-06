@@ -498,9 +498,10 @@ impl TimerSection {
                                     }),
                             )
                             .child(
+                                // As the clipboard card's hint line.
                                 div()
-                                    .text_size(px(tokens::TEXT_SMALL))
-                                    .text_color(theme.muted_foreground)
+                                    .text_size(px(tokens::TEXT_SMALL - 1.0))
+                                    .text_color(theme.muted_foreground.opacity(0.8))
                                     .truncate()
                                     .child(subtitle),
                             ),

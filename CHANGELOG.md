@@ -34,6 +34,8 @@ pre-release.
 - Dictation: with Allow volume control for call apps on, Zoom, Teams, FaceTime and other call
   apps are now lowered while you dictate, like any other app, and come back when you stop. Off,
   they are still never touched.
+- Timer: the line under a timer's label ("Done 3 min ago", "Paused") is a size smaller and
+  lighter, as the hint line on a clipboard card.
 
 ### Fixed
 
