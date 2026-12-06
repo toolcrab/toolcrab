@@ -180,6 +180,27 @@ begin
   end;
 end;
 
+{ Takes Toolcrab out of this user's agents and puts Claude Code's own status line back
+  (`toolcrab disconnect-agents`) before the files go. Only the uninstaller runs it: an update
+  installs over the old version and keeps the agents connected. It is ended after 60 s, and a
+  failure never stops the uninstall. }
+procedure DisconnectAgents;
+var
+  App, Script: String;
+  ResultCode: Integer;
+begin
+  App := ExpandConstant('{app}\toolcrab.exe');
+  if not FileExists(App) then
+    Exit;
+  StringChangeEx(App, '''', '''''', True);
+  Script := '$p = Start-Process -FilePath ''' + App + ''' -ArgumentList ''disconnect-agents'' '
+    + '-WindowStyle Hidden -PassThru; '
+    + 'if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }';
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "' + Script + '"', '', SW_HIDE,
+    ewWaitUntilTerminated, ResultCode);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Path: String;
@@ -188,7 +209,10 @@ var
 begin
   { usUninstall comes after the confirmation and before any file is removed. }
   if CurUninstallStep = usUninstall then
+  begin
     StopToolcrab;
+    DisconnectAgents;
+  end;
   if (CurUninstallStep = usPostUninstall)
     and RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
   begin

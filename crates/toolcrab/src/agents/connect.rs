@@ -468,6 +468,30 @@ pub fn disconnect(
     }
 }
 
+/// Removes Toolcrab from every agent of `detections`, as Disconnect does, Claude Code's usage
+/// bridge first (`status_bridge::remove` with `saved`, also when its CLI is missing). Each
+/// agent's result; `NotInstalled` for an agent whose CLI was not found. Blocking.
+pub fn disconnect_all(
+    os: Os,
+    system: &dyn System,
+    detections: &[Detection],
+    cli: &Path,
+    saved: &Path,
+) -> Vec<(AgentId, Result<(), Error>)> {
+    detections
+        .iter()
+        .map(|detection| {
+            let bridge = if detection.id == AgentId::ClaudeCode {
+                super::status_bridge::remove(os, system, saved)
+            } else {
+                Ok(())
+            };
+            let done = disconnect(os, system, detection, cli);
+            (detection.id, bridge.map_err(Error::File).and(done))
+        })
+        .collect()
+}
+
 /// Removes the entry, whatever its command: by the CLI, or from the config file (a no-op
 /// when it is not there).
 fn remove(os: Os, system: &dyn System, detection: &Detection, cli: &Path) -> Result<(), Error> {
@@ -1091,6 +1115,85 @@ mod tests {
         assert_eq!(system.text(&config_file::backup_path(&path)), Some(written));
         assert_eq!(disconnect(Os::Mac, &system, &desktop, cli), Ok(()));
         assert!(system.runs.borrow().is_empty());
+    }
+
+    #[test]
+    fn disconnect_all_removes_every_entry_and_claude_codes_bridge_even_without_its_cli() {
+        let cli = Path::new(CLI);
+        let settings = PathBuf::from("/home/me/.claude/settings.json");
+        let saved = Path::new("/data/claude-status-line.json");
+        let users = "{\"statusLine\": {\"type\": \"command\", \"command\": \"line.sh\"}}";
+        let mut system = machine(vec![
+            Ok(assumed_claude_get(CLI)),
+            Ok(ran(0, "Removed MCP server toolcrab\n", "")),
+        ])
+        .path("/home/me/.claude")
+        .path(desktop_file().parent().unwrap())
+        .file(&settings, users);
+        super::super::status_bridge::install(Os::Mac, &system, CLI, saved).unwrap();
+        let desktop = detection(AgentId::ClaudeDesktop, None);
+        connect(Os::Mac, &system, &desktop, cli).unwrap();
+        let claude = detection(AgentId::ClaudeCode, Some(CLAUDE));
+        let results = disconnect_all(
+            Os::Mac,
+            &system,
+            &[claude.clone(), desktop.clone()],
+            cli,
+            saved,
+        );
+        assert_eq!(
+            results,
+            vec![
+                (AgentId::ClaudeCode, Ok(())),
+                (AgentId::ClaudeDesktop, Ok(()))
+            ]
+        );
+        assert_eq!(
+            system.text(&settings).as_deref(),
+            Some(users),
+            "their line is back"
+        );
+        assert_eq!(
+            run_args(&system),
+            vec![
+                os_args(&["mcp", "get", "toolcrab"]),
+                os_args(&["mcp", "remove", "toolcrab", "--scope", "user"])
+            ]
+        );
+        assert_eq!(
+            status(Os::Mac, &system, &desktop, cli),
+            Ok(Status::NotConnected)
+        );
+
+        super::super::status_bridge::install(Os::Mac, &system, CLI, saved).unwrap();
+        let missing = detection(AgentId::ClaudeCode, None);
+        let results = disconnect_all(Os::Mac, &system, &[missing], cli, saved);
+        assert_eq!(
+            results,
+            vec![(AgentId::ClaudeCode, Err(Error::NotInstalled))]
+        );
+        assert_eq!(
+            system.text(&settings).as_deref(),
+            Some(users),
+            "the bridge goes without Claude Code's CLI"
+        );
+        assert_eq!(system.runs.borrow().len(), 2, "nothing more is run");
+
+        system.unreadable.insert(settings.clone());
+        system
+            .replies
+            .borrow_mut()
+            .push_back(Ok(assumed_claude_missing()));
+        let results = disconnect_all(Os::Mac, &system, &[claude, desktop], cli, saved);
+        assert!(
+            matches!(results[0], (AgentId::ClaudeCode, Err(Error::File(_)))),
+            "{results:?}"
+        );
+        assert_eq!(
+            results[1],
+            (AgentId::ClaudeDesktop, Ok(())),
+            "the rest still run"
+        );
     }
 
     #[test]
