@@ -190,7 +190,8 @@ prompt_days = "7"              # a dictation pasted into another app is tagged P
                                # deleted whole, text included, "1", "7", "30" days after
                                # its last paste, from the list too; "forever" keeps it;
                                # for both, another word, a value that is not a string or
-                               # a config file that cannot be read deletes nothing
+                               # a config file that cannot be read (until you set it)
+                               # deletes nothing
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
 text_model_keep = "five_minutes"  # how long the text model stays in memory after it
                                   # answers: "at_once", "five_minutes" (without an answer)
@@ -207,6 +208,11 @@ duck_others = true             # other apps play quieter while a dictation recor
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
 
+[color]
+history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;
+                               # a value that is not a whole number, or a config file that
+                               # cannot be read (until you set it), keeps 500
+
 [timer]
 sound = true                   # a system sound when a timer ends
 default_minutes = 25           # 1 to 1440: what the quick-strip button starts
@@ -216,7 +222,8 @@ keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or 
                                # later: sleep, app closed); "forever" keeps it until you
                                # remove it; a pinned timer (timer.pin) always stays, and
                                # an unpinned one goes that long after the unpin; another
-                               # word, or a config file that cannot be read, keeps them all
+                               # word, or a config file that cannot be read (until you set
+                               # it), keeps them all
 ```
 
 ## Hotkeys

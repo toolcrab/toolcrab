@@ -50,10 +50,12 @@ pre-release.
 - Updates and speech models: a download now refuses a plain `http:` address, also when a
   server redirects to one. A downloaded update kept in its folder is checked against its SHA-256
   before it is used again; one that does not match is removed and downloaded again.
-- Clipboard: Clear all now also deletes the entries kept aside because they could not be read
-  (`history.json.unread`), and their notice goes away; pinned entries stay as before. An agent's
-  clear still leaves them, and a whole history moved aside is never deleted. When the cleared
-  history cannot be saved, they stay too, so they never come back without their copy.
+- Clipboard: Clear all, and `toolcrab clipboard clear` with or without `--all`, now also deletes
+  the entries kept aside because they could not be read (`history.json.unread` and older
+  `history.json.unread.*` copies), and their notice goes away; pinned entries stay as before
+  unless `--all`. An agent's clear still leaves them, and a whole history moved aside is never
+  deleted. When the cleared history cannot be saved, they stay too, so they never come back
+  without their copy.
 - Clipboard: Clear all can now be clicked while such entries are kept aside, also when the
   history lists only pinned entries.
 - Clipboard on Linux and Windows: browsers, terminals and code editors are now guarded as on
@@ -92,7 +94,15 @@ pre-release.
 - Linux: showing a file in the file manager no longer counts as failed when the file manager
   takes more than 2 seconds to start and then opens the window anyway; a kept config copy's
   notice now goes away once the file manager says it showed it. While it is still starting, or
-  after an error, the notice stays, so Show in file manager can be clicked again.
+  after an error, the notice stays, so Show in file manager can be clicked again. When the file
+  manager refuses after those 2 seconds, the file's folder now opens instead, as it does on an
+  immediate refusal.
+- Linux: hotkeys and the keep awake request now take the desktop portal's signals only from the
+  portal itself (`org.freedesktop.portal.Desktop`), also after it restarts, so another program
+  on the session bus can no longer fire a hotkey by sending a signal with its id.
+- Linux (X11): an `Xft.dpi` of 0, a negative one or one that is not a number no longer gives
+  Toolcrab a zero or broken screen scale for placing its windows; it then takes the monitors'
+  RandR scale, else 1.
 - Windows: with Animation effects turned off (Settings → Accessibility → Visual effects), the
   island and the clipboard cards now move without animation, as they do on macOS and Linux
   when the system asks to reduce motion. The island follows a change of it at once, also while

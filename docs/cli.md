@@ -145,10 +145,10 @@ sessions" to turn it back on. What is added:
 {
   "statusLine": {
     "type": "command",
-    "command": "[ ! -x '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' ] || exec '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-status-line"
+    "command": "[ ! -x /Applications/Toolcrab.app/Contents/MacOS/toolcrab ] || exec /Applications/Toolcrab.app/Contents/MacOS/toolcrab claude-status-line"
   },
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "[ ! -x '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' ] || exec '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-hook" }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "[ ! -x /Applications/Toolcrab.app/Contents/MacOS/toolcrab ] || exec /Applications/Toolcrab.app/Contents/MacOS/toolcrab claude-hook" }] }],
     "SessionEnd": [ … the same … ],
     "SubagentStart": [ … the same … ],
     "SubagentStop": [ … the same … ]
@@ -163,7 +163,7 @@ line of your own is kept in Toolcrab's data folder (`claude-status-line.json`) a
 then runs your command with the same input and prints its output unchanged; without one it
 prints `Opus · 5h 23% · week 41%`. On macOS and Linux each command does nothing once
 Toolcrab's program is gone, so a removed Toolcrab leaves no failing hook, only an empty status
-line until you remove them. Toolcrab 0.2.1 wrote the bare `'…/toolcrab' claude-hook`: it still
+line until you remove them. Toolcrab 0.2.1 wrote the bare `…/toolcrab claude-hook`: it still
 counts as connected, and the next write (Connect again, or Update after the app moved) puts it
 in this form, keeping your saved status line. Windows keeps the bare form
 (`C:/Users/me/AppData/Local/Programs/Toolcrab/toolcrab.exe claude-hook`, forward slashes for
@@ -299,8 +299,10 @@ schema.
 
 In Claude Desktop, choose **Always allow** for `run_change` and leave `run_action` on ask: the
 agent then switches Awake on or starts a timer without asking you, and still asks before it
-deletes, clears or stops something. Which tool runs a command never changes what Toolcrab
-itself allows an agent.
+deletes, clears or stops something. A change can still lead to a removal later: a shorter
+`timer.keep_done`, or `timer.unpin` of a finished timer, lets Toolcrab remove finished timers
+once that keep period has passed, and a smaller `color.history_limit` drops the oldest colours.
+Which tool runs a command never changes what Toolcrab itself allows an agent.
 
 `toolcrab mcp --full` offers one tool per command instead, named with `_` for `.`
 (`clipboard_list`, `timer_start`). Each has a `title` and MCP `annotations` (`readOnlyHint`,
