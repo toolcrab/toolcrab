@@ -7,6 +7,12 @@ pre-release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Updates and speech models: a download now refuses a plain `http:` address, also when a
+  server redirects to one. An update or model file already in its folder is checked against its
+  SHA-256 before it is used; one that does not match is removed and downloaded again.
+
 ## [0.2.1] - 2026-12-05
 
 ### Added

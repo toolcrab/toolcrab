@@ -255,18 +255,23 @@ pub fn start(cx: &mut App) {
     let on_change: OnChange = Arc::new(move || {
         let _ = sender.unbounded_send(());
     });
+    let test_url = test_url(|name| std::env::var(name).ok());
+    let http = match test_url {
+        Some(_) => toolcrab_fetch::UreqHttp::allowing_http(),
+        None => toolcrab_fetch::UreqHttp::new(),
+    };
     let config = Config {
         facts: facts(TEST_BUILD),
         running: running(),
         arch: ARCH,
-        source: source(test_url(|name| std::env::var(name).ok())),
+        source: source(test_url),
         settings: wanted.service(),
     };
     let worker = toolcrab_platform::app_dirs()
         .and_then(|dirs| {
             Ok(Worker::start(
                 config,
-                Box::new(toolcrab_fetch::UreqHttp::new()),
+                Box::new(http),
                 Box::new(RealSystem::new(&dirs)),
                 on_change,
             )?)

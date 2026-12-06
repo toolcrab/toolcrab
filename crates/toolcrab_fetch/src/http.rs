@@ -55,8 +55,19 @@ pub struct UreqHttp {
 }
 
 impl UreqHttp {
+    /// Refuses an `http:` URL, a redirect to one included, before it connects.
     pub fn new() -> Self {
+        Self::build(true)
+    }
+
+    /// Also takes `http:` URLs: only for a local test server, never in a release build.
+    pub fn allowing_http() -> Self {
+        Self::build(false)
+    }
+
+    fn build(https_only: bool) -> Self {
         let agent = ureq::Agent::config_builder()
+            .https_only(https_only)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_per_read(Some(READ_IDLE_TIMEOUT))
             .http_status_as_error(false)
@@ -198,7 +209,7 @@ mod tests {
             "HTTP/1.1 200 OK\r\nETag: W/\"abc\"\r\nContent-Type: application/json",
             br#"[{"tag_name":"v1"}]"#.to_vec(),
         );
-        let response = UreqHttp::new().get_text(&url, None).unwrap();
+        let response = UreqHttp::allowing_http().get_text(&url, None).unwrap();
         assert_eq!(
             response,
             TextResponse {
@@ -229,7 +240,9 @@ mod tests {
     #[test]
     fn an_etag_is_sent_as_if_none_match_and_a_304_is_a_status() {
         let (url, server) = serve("HTTP/1.1 304 Not Modified\r\nETag: \"abc\"", Vec::new());
-        let response = UreqHttp::new().get_text(&url, Some("\"abc\"")).unwrap();
+        let response = UreqHttp::allowing_http()
+            .get_text(&url, Some("\"abc\""))
+            .unwrap();
         assert_eq!(response.status, 304);
         assert_eq!(response.etag.as_deref(), Some("\"abc\""));
         assert_eq!(response.body, "");
@@ -247,7 +260,7 @@ mod tests {
                 ),
                 br#"{"message":"API rate limit exceeded"}"#.to_vec(),
             );
-            let response = UreqHttp::new().get_text(&url, None).unwrap();
+            let response = UreqHttp::allowing_http().get_text(&url, None).unwrap();
             assert_eq!(response.status.to_string(), status[..3]);
             assert_eq!(response.rate_reset, Some(1_764_417_600));
             assert!(response.body.contains("rate limit"));
@@ -261,7 +274,7 @@ mod tests {
             "HTTP/1.1 403 Forbidden\r\nX-RateLimit-Reset: soon",
             Vec::new(),
         );
-        let response = UreqHttp::new().get_text(&url, None).unwrap();
+        let response = UreqHttp::allowing_http().get_text(&url, None).unwrap();
         assert_eq!((response.status, response.rate_reset), (403, None));
         server.join().unwrap();
     }
@@ -269,7 +282,7 @@ mod tests {
     #[test]
     fn a_server_error_is_a_status_with_its_body() {
         let (url, server) = serve("HTTP/1.1 500 Internal Server Error", b"oops".to_vec());
-        let response = UreqHttp::new().get_text(&url, None).unwrap();
+        let response = UreqHttp::allowing_http().get_text(&url, None).unwrap();
         assert_eq!((response.status, response.body.as_str()), (500, "oops"));
         assert_eq!((response.etag, response.rate_reset), (None, None));
         server.join().unwrap();
@@ -279,7 +292,7 @@ mod tests {
     fn a_body_exactly_at_the_cap_is_read_whole() {
         let body = vec![b'a'; MAX_TEXT_BYTES as usize];
         let (url, server) = serve("HTTP/1.1 200 OK", body.clone());
-        let response = UreqHttp::new().get_text(&url, None).unwrap();
+        let response = UreqHttp::allowing_http().get_text(&url, None).unwrap();
         assert_eq!(response.body.len() as u64, MAX_TEXT_BYTES);
         assert_eq!(response.body.as_bytes(), body);
         server.join().unwrap();
@@ -288,7 +301,7 @@ mod tests {
     #[test]
     fn a_body_one_byte_over_the_cap_is_an_error() {
         let (url, server) = serve("HTTP/1.1 200 OK", vec![b'a'; MAX_TEXT_BYTES as usize + 1]);
-        let result = UreqHttp::new().get_text(&url, None);
+        let result = UreqHttp::allowing_http().get_text(&url, None);
         assert!(result.is_err(), "{:?}", result.map(|r| r.body.len()));
         server.join().unwrap();
     }
@@ -296,7 +309,7 @@ mod tests {
     #[test]
     fn a_body_that_is_not_utf8_is_an_error() {
         let (url, server) = serve("HTTP/1.1 200 OK", vec![b'{', 0xff, 0xfe, b'}']);
-        let error = UreqHttp::new().get_text(&url, None).unwrap_err();
+        let error = UreqHttp::allowing_http().get_text(&url, None).unwrap_err();
         assert!(error.contains("UTF-8"), "{error}");
         server.join().unwrap();
     }
@@ -306,7 +319,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/releases", listener.local_addr().unwrap());
         drop(listener);
-        let http = UreqHttp::new();
+        let http = UreqHttp::allowing_http();
         assert!(http.get_text(&url, None).is_err());
         assert!(http.get(&url, None).is_err());
     }
@@ -317,7 +330,7 @@ mod tests {
             "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10",
             b"456789".to_vec(),
         );
-        let mut response = UreqHttp::new().get(&url, Some(4)).unwrap();
+        let mut response = UreqHttp::allowing_http().get(&url, Some(4)).unwrap();
         assert_eq!(
             (response.status, response.range_start, response.total),
             (206, Some(4), Some(10))
@@ -338,13 +351,45 @@ mod tests {
             &format!("HTTP/1.1 302 Found\r\nLocation: {target}"),
             Vec::new(),
         );
-        let response = UreqHttp::new().get_text(&url, Some("\"e\"")).unwrap();
+        let response = UreqHttp::allowing_http()
+            .get_text(&url, Some("\"e\""))
+            .unwrap();
         assert_eq!((response.status, response.body.as_str()), (200, "done"));
         first_server.join().unwrap();
         let headers = headers(&final_server.join().unwrap());
         assert_eq!(value(&headers, "user-agent"), Some(USER_AGENT));
         assert_eq!(value(&headers, "accept"), Some(TEXT_ACCEPT));
         assert_eq!(value(&headers, "if-none-match"), Some("\"e\""));
+    }
+
+    #[test]
+    fn the_default_client_refuses_http_before_it_connects() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/releases", listener.local_addr().unwrap());
+        let http = UreqHttp::new();
+        for error in [
+            http.get(&url, None).err(),
+            http.get(&url, Some(4)).err(),
+            http.get_text(&url, None).err(),
+        ] {
+            let error = error.expect("an http URL is refused");
+            assert!(error.contains("https only"), "{error}");
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "no connection was made"
+        );
+    }
+
+    #[test]
+    fn the_default_client_refuses_a_scheme_that_is_only_http_by_case_or_prefix() {
+        let http = UreqHttp::new();
+        for url in ["HTTP://127.0.0.1:1/x", "http://127.0.0.1:1/https://x"] {
+            let error = http.get(url, None).err().expect(url);
+            assert!(error.contains("https only"), "{url}: {error}");
+        }
     }
 
     #[test]
