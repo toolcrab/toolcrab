@@ -120,13 +120,13 @@ mod tests {
             timers.timers.iter().all(|timer| !timer.pinned),
             "a file without the field: none pinned"
         );
-        timers.set_pinned(3, true).unwrap();
+        timers.set_pinned(3, true, at(0)).unwrap();
         store.save(&timers).unwrap();
         let text = std::fs::read_to_string(store.path()).unwrap();
         assert_eq!(text.matches("\"pinned\"").count(), 1, "{text}");
         assert!(text.contains("\"version\": 1"), "the same version: {text}");
         assert_eq!(store.load().unwrap(), timers);
-        timers.set_pinned(3, false).unwrap();
+        timers.set_pinned(3, false, at(0)).unwrap();
         store.save(&timers).unwrap();
         assert!(
             !std::fs::read_to_string(store.path())
@@ -183,8 +183,8 @@ mod tests {
         let dir = TempDir::new("timer-pinned-released");
         let store = Store::new(dir.path().to_path_buf());
         let mut timers = fixture_timers();
-        timers.set_pinned(1, true).unwrap();
-        timers.set_pinned(2, true).unwrap();
+        timers.set_pinned(1, true, at(0)).unwrap();
+        timers.set_pinned(2, true, at(0)).unwrap();
         timers.start(Duration::from_secs(1), None, at(0)).unwrap();
         timers.refresh(at(500));
         store.save(&timers).unwrap();

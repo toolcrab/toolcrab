@@ -271,7 +271,7 @@ fn specs() -> Vec<CommandSpec> {
         ),
         id_spec(
             UNPIN,
-            "Unpin a timer: once done, it is removed after `timer.keep_done` like the others.",
+            "Unpin a timer: once done, it goes `timer.keep_done` after its end or the unpin.",
             Effect::Idempotent,
         ),
     ]
@@ -395,7 +395,7 @@ impl Feature for TimerFeature {
             DISMISS => changed(shared.change(|timers, _| timers.dismiss(id))),
             PIN | UNPIN => {
                 let pinned = command.name == PIN;
-                changed(shared.change(|timers, _| timers.set_pinned(id, pinned)))
+                changed(shared.change(|timers, now| timers.set_pinned(id, pinned, now)))
             }
             other => bail!("unknown command `{other}`"),
         }
@@ -563,6 +563,25 @@ mod tests {
         let list = run(&mut registry, LIST, json!({})).unwrap();
         assert_eq!(list["timers"][0]["pinned"], false);
         assert!(!list["text"].as_str().unwrap().contains("pinned"));
+    }
+
+    #[test]
+    fn unpinning_a_timer_done_long_ago_removes_nothing() {
+        use service::timers::tests::at;
+        let dir = TempDir::new("timer-commands-unpin-old");
+        let (mut registry, rig) = registry(&dir);
+        rig.shared.set_keep(KeepDone::Hour);
+        run(&mut registry, START, json!({ "duration": "5s" })).unwrap();
+        run(&mut registry, PIN, json!({ "id": 1 })).unwrap();
+        rig.clock.set(at(5 + 30 * 86_400));
+        let unpinned = run(&mut registry, UNPIN, json!({ "id": 1 })).unwrap();
+        assert_eq!(
+            (unpinned["state"].as_str(), unpinned["pinned"].as_bool()),
+            (Some("done"), Some(false))
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        let list = run(&mut registry, LIST, json!({})).unwrap();
+        assert_eq!(list["timers"][0]["id"], 1, "still listed after the unpin");
     }
 
     #[test]

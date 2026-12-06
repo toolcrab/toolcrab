@@ -92,8 +92,23 @@ impl Timer {
             return None;
         }
         let keep = keep.duration()?;
-        let from = ended_at.max(self.kept_from.unwrap_or(0));
-        Some(from.saturating_add(keep.as_millis() as u64))
+        Some(
+            self.kept_since(ended_at)
+                .saturating_add(keep.as_millis() as u64),
+        )
+    }
+
+    fn kept_since(&self, ended_at: u64) -> u64 {
+        ended_at.max(self.kept_from.unwrap_or(0))
+    }
+
+    /// A done timer's keep period starts again at `now` (unix ms) when that is later.
+    fn keep_from(&mut self, now: u64) {
+        if let State::Done { ended_at } = self.state
+            && now > self.kept_since(ended_at)
+        {
+            self.kept_from = Some(now);
+        }
     }
 }
 
@@ -155,7 +170,7 @@ impl Timers {
                 && ends_at <= now
             {
                 timer.state = State::Done { ended_at: ends_at };
-                timer.kept_from = (now > ends_at).then_some(now);
+                timer.keep_from(now);
                 ended.push(timer.id);
             }
         }
@@ -230,9 +245,14 @@ impl Timers {
         Ok(())
     }
 
-    /// Pins or unpins a timer in any state.
-    pub fn set_pinned(&mut self, id: u32, pinned: bool) -> Result<(), String> {
-        self.find(id)?.pinned = pinned;
+    /// Pins or unpins a timer in any state. Unpinning a done timer keeps it a full period from
+    /// `now`, so an unpin never removes it at once.
+    pub fn set_pinned(&mut self, id: u32, pinned: bool, now: SystemTime) -> Result<(), String> {
+        let timer = self.find(id)?;
+        if timer.pinned && !pinned {
+            timer.keep_from(millis(now));
+        }
+        timer.pinned = pinned;
         Ok(())
     }
 
@@ -703,27 +723,82 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_pinned_done_timer_is_never_swept_and_unpinned_goes_by_its_end() {
+    fn a_pinned_done_timer_is_never_swept_and_an_unpin_starts_a_full_period() {
+        const HOUR: u64 = 3600;
         let (mut timers, id) = ended_at_one();
-        timers.set_pinned(id, true).unwrap();
-        timers.set_pinned(id, true).unwrap();
-        let far = at(1 + 30 * 86_400);
+        timers.set_pinned(id, true, at(1)).unwrap();
+        timers.set_pinned(id, true, at(1)).unwrap();
+        let far = 1 + 30 * 86_400;
         for keep in KeepDone::ALL {
-            assert!(timers.sweep(keep, far).is_empty(), "{keep:?}");
+            assert!(timers.sweep(keep, at(far)).is_empty(), "{keep:?}");
             assert_eq!(timers.next_expiry(keep), None, "{keep:?}");
         }
-        timers.set_pinned(id, false).unwrap();
-        assert_eq!(
-            timers.next_expiry(KeepDone::Hour),
-            Some(at(1 + 3600)),
-            "the age counts from the end, not the unpin"
+        timers.set_pinned(id, false, at(far)).unwrap();
+        assert!(
+            timers.sweep(KeepDone::Hour, at(far)).is_empty(),
+            "the unpin removes nothing at once"
         );
-        assert!(timers.sweep(KeepDone::Forever, far).is_empty());
-        assert_eq!(timers.sweep(KeepDone::Week, far), [id]);
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(far + HOUR)));
+        assert!(
+            timers.sweep(KeepDone::Hour, at(far + HOUR - 1)).is_empty(),
+            "1 s before"
+        );
+        timers.set_pinned(id, true, at(far + 10)).unwrap();
+        assert!(
+            timers.sweep(KeepDone::Hour, at(far + 10 * HOUR)).is_empty(),
+            "pinned again"
+        );
+        assert_eq!(timers.next_expiry(KeepDone::Hour), None);
+        let again = far + 20 * HOUR;
+        timers.set_pinned(id, false, at(again)).unwrap();
+        assert!(timers.sweep(KeepDone::Forever, at(again * 2)).is_empty());
+        assert!(
+            timers.sweep(KeepDone::Week, at(again + HOUR)).is_empty(),
+            "a full week from the second unpin"
+        );
+        assert!(
+            timers
+                .sweep(KeepDone::Hour, at(again + HOUR - 1))
+                .is_empty()
+        );
+        assert_eq!(timers.sweep(KeepDone::Hour, at(again + HOUR)), [id]);
         assert_eq!(
-            timers.set_pinned(id, true),
+            timers.set_pinned(id, true, at(again)),
             Err(format!("there is no timer {id}"))
         );
+    }
+
+    #[test]
+    fn an_unpin_within_the_period_restarts_it_and_others_move_nothing() {
+        let (mut timers, id) = ended_at_one();
+        timers.set_pinned(id, true, at(1)).unwrap();
+        timers.set_pinned(id, false, at(1801)).unwrap();
+        assert_eq!(
+            timers.next_expiry(KeepDone::Hour),
+            Some(at(1801 + 3600)),
+            "half an hour in: a full hour from the unpin"
+        );
+        timers.set_pinned(id, false, at(3000)).unwrap();
+        assert_eq!(
+            timers.next_expiry(KeepDone::Hour),
+            Some(at(1801 + 3600)),
+            "an unpin of an unpinned timer moves nothing"
+        );
+        let (mut timers, id) = ended_at_one();
+        timers.set_pinned(id, true, at(1)).unwrap();
+        timers.set_pinned(id, false, at(0)).unwrap();
+        assert_eq!(
+            timers.get(id).unwrap().kept_from,
+            None,
+            "the clock went back: the end stays the base"
+        );
+        let mut timers = Timers::default();
+        let running = timers.start(MIN, None, at(0)).unwrap();
+        timers.set_pinned(running, true, at(0)).unwrap();
+        timers.set_pinned(running, false, at(30)).unwrap();
+        assert_eq!(timers.get(running).unwrap().kept_from, None, "not done");
+        timers.refresh(at(60));
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(60 + 3600)));
     }
 
     #[test]
@@ -731,7 +806,7 @@ pub(crate) mod tests {
         let mut timers = Timers::default();
         let pinned = timers.start(MIN, Some("tea".into()), at(0)).unwrap();
         let other = timers.start(MIN, None, at(0)).unwrap();
-        timers.set_pinned(pinned, true).unwrap();
+        timers.set_pinned(pinned, true, at(0)).unwrap();
         timers.pause(pinned, at(10)).unwrap();
         timers.resume(pinned, at(20)).unwrap();
         timers.add(pinned, 1_000, at(20)).unwrap();

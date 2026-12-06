@@ -14,8 +14,9 @@ pre-release.
   ended while the Mac slept or Toolcrab was closed counts from when its end was announced, so it
   is always seen first. Running and paused timers always stay.
 - Timer: the star on a timer pins it, as in the clipboard history: once done, a pinned timer
-  stays in the list until you remove it, ready to restart. Agents and the CLI use `timer.pin`
-  and `timer.unpin`.
+  stays in the list until you remove it, ready to restart. Unpinning a finished timer gives it
+  the full keep time again from then, so it never goes at the click. Agents and the CLI use
+  `timer.pin` and `timer.unpin`.
 
 ### Changed
 

@@ -207,7 +207,8 @@ presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8
 keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or "7d" after
                                # it ended (or after its end was announced, when that was
                                # later: sleep, app closed); "forever" keeps it until you
-                               # remove it; a pinned timer (timer.pin) always stays
+                               # remove it; a pinned timer (timer.pin) always stays, and
+                               # an unpinned one goes that long after the unpin
 ```
 
 ## Hotkeys
