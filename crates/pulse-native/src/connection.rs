@@ -1396,7 +1396,7 @@ mod tests {
             let mut got = Vec::new();
             let mut nones = 0;
             while got.len() < 2 {
-                match conn.next_event_timeout(Duration::from_millis(1)).unwrap() {
+                match conn.next_event_timeout(UNREACHED).unwrap() {
                     Some(e) => got.push(e),
                     None => nones += 1,
                 }
@@ -1407,10 +1407,7 @@ mod tests {
                 matches!(&got[0], Event::Data { channel: 3, payload, .. } if payload == &[1, 2, 3])
             );
             assert_eq!(got[1], Event::Started { channel: 3 });
-            assert_eq!(
-                conn.next_event_timeout(Duration::from_millis(1)).unwrap(),
-                None
-            );
+            assert_eq!(conn.next_event_timeout(UNREACHED).unwrap(), None);
         }
     }
 
@@ -1534,7 +1531,7 @@ mod tests {
     fn an_unsolicited_reply_during_a_timed_wait_is_a_protocol_error() {
         let mut conn = connected(35, reply(40, |_| {}));
         assert!(matches!(
-            conn.next_event_timeout(Duration::from_secs(1)),
+            conn.next_event_timeout(UNREACHED),
             Err(Error::Protocol(_))
         ));
     }

@@ -434,7 +434,7 @@ settings:
     sort_description: "Aus: Der Mixer behält seine Reihenfolge, solange er offen ist. Ein: Spielende Apps rücken nach oben, danach Apps mit geänderter Lautstärke."
     order_description: "Eine App an Symbol oder Namen ziehen (oder %{alt}%{shift}↑ / %{alt}%{shift}↓ drücken), um eine eigene Reihenfolge festzulegen; nicht platzierte Apps folgen in automatischer Reihenfolge."
     reset_order: "Auf automatische Reihenfolge zurücksetzen"
-    listen_mic_description: "Das Klangfeld misst das Mikrofon, solange es zu sehen ist. Aus: Das Mikrofon wird nie aufgenommen."
+    listen_mic_description: "Das Klangfeld misst das Mikrofon, solange es zu sehen ist. Aus: Das Klangfeld hört das Mikrofon nicht ab; ein gestartetes Diktat nimmt trotzdem auf."
     allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln und werden beim Diktieren leiser. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
     boost_above_100_description: "Eine App kann bis zu doppelt so laut werden. Ihr Ton kommt dann etwa 20–40 ms später: In Videos laufen Bild und Ton auseinander, in Spielen und Anrufen spürt man es. Solange sie über 100 % liegt, zeigt der Windows-Lautstärkemixer sie bei fast 0 %, und wenn Toolcrab unerwartet beendet wird, bleibt die App leise, bis Toolcrab wieder startet. Apps bei 100 % oder weniger sind nicht betroffen. Aus: höchstens 100 %."
     volumes_description: "Geänderte Lautstärken werden pro App gemerkt."

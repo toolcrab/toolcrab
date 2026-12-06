@@ -440,7 +440,7 @@ settings:
     sort_description: "Desativado: o mixer mantém a ordem enquanto está aberto. Ativado: os apps que reproduzem som vão para o topo, depois os apps com volume alterado."
     order_description: "Arraste um app pelo ícone ou pelo nome (ou pressione %{alt}%{shift}↑ / %{alt}%{shift}↓) para definir sua própria ordem; os apps que você não posicionou vêm depois, na ordem automática."
     reset_order: "Redefinir para a ordem automática"
-    listen_mic_description: "O painel de som mede o microfone enquanto está na tela. Desligado: o microfone nunca é gravado."
+    listen_mic_description: "O painel de som mede o microfone enquanto está na tela. Desligado: o painel não escuta o microfone; um ditado que você iniciar grava mesmo assim."
     allow_call_apps_description: "Zoom, Teams, FaceTime e outros apps de chamadas podem ser controlados como qualquer app e ficam mais baixos enquanto você dita. Isso pode prejudicar o cancelamento de eco nas chamadas. Desligado: eles nunca são alterados."
     boost_above_100_description: "Um app pode ficar até duas vezes mais alto. O som dele passa a chegar uns 20–40 ms atrasado: em vídeos, imagem e som saem de sincronia, e dá para sentir em jogos e chamadas. Enquanto ele estiver acima de 100 %, o mixer de volume do Windows o mostra em quase 0 %, e se o Toolcrab parar inesperadamente, o app fica quase mudo até o Toolcrab abrir de novo. Apps em 100 % ou menos não são afetados. Desligado: no máximo 100 %."
     volumes_description: "Os volumes que você alterou são lembrados por app."

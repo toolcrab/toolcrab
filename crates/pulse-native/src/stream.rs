@@ -606,13 +606,10 @@ mod tests {
         assert_eq!(s.read_timeout(Duration::from_millis(1)).unwrap(), None);
         let chunk = data(4, &[5, 6, 7, 8]);
         s.conn.get_mut().push_input(&chunk[..21]);
-        assert_eq!(s.read_timeout(Duration::ZERO).unwrap(), None);
+        assert_eq!(s.read_timeout(UNREACHED).unwrap(), None);
         assert_eq!(s.conn.rx_pending(), 21);
         s.conn.get_mut().push_input(&chunk[21..]);
-        assert_eq!(
-            s.read_timeout(Duration::from_secs(1)).unwrap(),
-            Some(vec![5, 6, 7, 8])
-        );
+        assert_eq!(s.read_timeout(UNREACHED).unwrap(), Some(vec![5, 6, 7, 8]));
     }
 
     #[test]
@@ -625,13 +622,10 @@ mod tests {
         }));
         let mut s = open(rest);
         s.conn.get_mut().stall_at_end = true;
-        assert_eq!(
-            s.read_timeout(Duration::from_secs(1)).unwrap(),
-            Some(vec![1])
-        );
+        assert_eq!(s.read_timeout(UNREACHED).unwrap(), Some(vec![1]));
         assert!(s.suspended());
         assert!(matches!(
-            s.read_timeout(Duration::from_secs(1)),
+            s.read_timeout(UNREACHED),
             Err(Error::StreamKilled)
         ));
         assert!(!s.suspended());
@@ -648,7 +642,7 @@ mod tests {
             .collect();
         let mut s = open(rest);
         s.conn.get_mut().stall_at_end = true;
-        assert_eq!(s.read_timeout(Duration::from_millis(5)).unwrap(), None);
+        assert_eq!(s.read_timeout(UNREACHED).unwrap(), None);
         assert!(s.suspended());
     }
 }
