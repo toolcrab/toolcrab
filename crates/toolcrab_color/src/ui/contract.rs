@@ -185,13 +185,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
         read: Rc::new(|cx| SharedString::from(color_settings(cx).copy_format().name())),
         write: Rc::new(|value, _| Format::from_name(value).map(|format| json!(format.name()))),
     };
-    let current = host::read_section::<ColorSettings>(settings, ID).0;
-    let limit = Control::integers(
-        "color.history_limit",
-        HISTORY_LIMIT_CHOICES,
-        current.history_limit() as i64,
-        |limit| limit.to_string(),
-    );
+    let limit = history_limit_control(settings);
     let options = Group::new()
         .row(
             Row::new(Text::SettingLabel("color.copy_format"), copy)
@@ -216,6 +210,22 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
                 .description(Text::Key(key!("settings.color.history_limit_description"))),
         );
     vec![formats, options]
+}
+
+/// The history size dropdown: the sizes offered, the one in `settings` among them, showing the
+/// size in use (`color_settings`), which differs after a config file that failed to load.
+fn history_limit_control(settings: &Settings) -> Control {
+    let saved = host::read_section::<ColorSettings>(settings, ID).0;
+    let mut limit = Control::integers(
+        "color.history_limit",
+        HISTORY_LIMIT_CHOICES,
+        saved.history_limit() as i64,
+        |limit| limit.to_string(),
+    );
+    if let Control::Dropdown { read, .. } = &mut limit {
+        *read = Rc::new(|cx| SharedString::from(color_settings(cx).history_limit().to_string()));
+    }
+    limit
 }
 
 #[cfg(test)]
@@ -277,5 +287,71 @@ mod tests {
     fn unchecking_the_last_format_saves_an_empty_list() {
         let settings = with_formats(Some(&["tuple"]));
         assert!(formats_toggled(&settings, Format::Tuple, false).is_empty());
+    }
+
+    /// The settings the test host gives, and whether they loaded at start.
+    struct Start(Settings, bool);
+
+    impl Global for Start {}
+
+    fn test_host() -> host::Host {
+        host::Host {
+            settings: |cx| &cx.global::<Start>().0,
+            log_problems: |_, _, _| {},
+            update: |_, _| {},
+            store: |_, _, _| {},
+            dispatch: |_, _| false,
+            leaves_panels: |_| false,
+            is_running: |_, _| true,
+            show_tool: |_, _| {},
+            show_settings: |_, _| {},
+            close_panels: |_| {},
+            config_path: |_| None,
+            loaded_at_start: |cx| cx.global::<Start>().1,
+            config_unread: |_| false,
+            expected_width: |_, _| 0.0,
+            rebind_hotkeys: |_| {},
+        }
+    }
+
+    #[gpui::test]
+    fn the_history_size_shows_the_size_in_use(cx: &mut gpui::TestAppContext) {
+        let shown = |settings: Settings, loaded: bool, cx: &mut gpui::TestAppContext| {
+            let Control::Dropdown { options, read, .. } = history_limit_control(&settings) else {
+                panic!("a dropdown");
+            };
+            let value = cx.update(|cx| {
+                cx.set_global(test_host());
+                cx.set_global(Start(settings, loaded));
+                read(cx).to_string()
+            });
+            assert!(
+                options.iter().any(|(option, _)| option.as_ref() == value),
+                "{value} is offered"
+            );
+            value
+        };
+        let limit = |limit: i64| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "history_limit", limit);
+            settings
+        };
+        assert_eq!(shown(Settings::default(), true, cx), "50", "the default");
+        assert_eq!(
+            shown(Settings::default(), false, cx),
+            "500",
+            "after a failed load"
+        );
+        assert_eq!(shown(limit(25), false, cx), "25", "set since a failed load");
+        assert_eq!(shown(limit(25), true, cx), "25", "saved");
+        assert_eq!(
+            shown(limit(75), false, cx),
+            "75",
+            "a size not among the choices"
+        );
+        assert_eq!(shown(limit(0), true, cx), "1", "below the smallest");
+        let mut typo = Settings::default();
+        typo.set_key(ID, "history_limit", "many");
+        assert_eq!(shown(typo, true, cx), "500", "not a number");
     }
 }
