@@ -156,6 +156,11 @@ impl Store {
         Some(names)
     }
 
+    /// Whether a kept file of unread entries (`history.json.unread*`) is there.
+    pub fn has_unread(&self) -> bool {
+        kept_copies(&self.history_path(), UNREAD).is_ok_and(|copies| !copies.is_empty())
+    }
+
     /// Deletes the kept files of unread entries (`history.json.unread*`); how many went. A
     /// whole history moved or copied aside (`history.json.broken*`) stays.
     pub fn delete_unread(&self) -> usize {

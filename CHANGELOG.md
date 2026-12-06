@@ -52,7 +52,8 @@ pre-release.
   before it is used again; one that does not match is removed and downloaded again.
 - Clipboard: Clear all now also deletes the entries kept aside because they could not be read
   (`history.json.unread`), and their notice goes away; pinned entries stay as before. An agent's
-  clear still leaves them, and a whole history moved aside is never deleted.
+  clear still leaves them, and a whole history moved aside is never deleted. When the cleared
+  history cannot be saved, they stay too, so they never come back without their copy.
 - Clipboard: Clear all can now be clicked while such entries are kept aside, also when the
   history lists only pinned entries.
 - Clipboard on Linux and Windows: browsers, terminals and code editors are now guarded as on
