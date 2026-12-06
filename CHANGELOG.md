@@ -64,6 +64,9 @@ pre-release.
 - Linux: showing a file in the file manager no longer counts as failed when the file manager
   takes more than 2 seconds to start and then opens the window anyway; a kept config copy's
   notice now goes away once it is shown.
+- Windows: with Animation effects turned off (Settings → Accessibility → Visual effects), the
+  island and the clipboard cards now move without animation, as they do on macOS and Linux
+  when the system asks to reduce motion.
 
 ## [0.2.1] - 2026-12-05
 

@@ -1345,8 +1345,9 @@ pub fn top_of_screen() -> Option<TopOfScreen> {
     None
 }
 
-/// True when the user asked the system to reduce motion (Accessibility → Display). Never
-/// waits: on Linux a cached value, read again in the background every few seconds.
+/// True when the user asked the system to reduce motion (macOS: Accessibility → Display;
+/// Windows: animation effects off). Never waits: on Linux a cached value, read again in the
+/// background every few seconds.
 pub fn reduce_motion() -> bool {
     #[cfg(target_os = "macos")]
     return macos::reduce_motion();
@@ -1354,7 +1355,10 @@ pub fn reduce_motion() -> bool {
     #[cfg(target_os = "linux")]
     return linux::motion::reduce_motion();
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    return windows::reduce_motion();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     false
 }
 

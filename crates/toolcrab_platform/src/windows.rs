@@ -113,6 +113,27 @@ pub(crate) fn play_system_sound(name: &str) -> bool {
     .as_bool()
 }
 
+/// Whether "Animation effects" (Settings → Accessibility → Visual effects) is off; a failed
+/// read counts as on.
+#[cfg(target_os = "windows")]
+pub(crate) fn reduce_motion() -> bool {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    use ::windows::core::BOOL;
+    let mut animate = BOOL(1);
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to `animate`, which outlives the call.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut animate).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && !animate.as_bool()
+}
+
 /// System sounds: always there, but never in a test build, so no test makes a sound.
 #[cfg(target_os = "windows")]
 pub(crate) fn sound_support() -> crate::Support {
