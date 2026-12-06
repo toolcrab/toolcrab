@@ -98,6 +98,8 @@ pre-release.
 - Colour picker: a history size that is not a whole number, or a config.toml Toolcrab cannot
   read, no longer cuts the colour history to 50 at the next pick; it keeps up to 500 until you
   choose a size.
+- Timer: a timer whose time in timers.json is damaged (a huge number) no longer ends at once or
+  closes Toolcrab when you resume, restart or add time to it; it keeps running.
 
 ## [0.2.1] - 2026-12-05
 
