@@ -1076,6 +1076,91 @@ pub(crate) mod tests {
         assert_eq!(rig.notices.lock().unwrap().len(), 1, "no second sign");
     }
 
+    /// Moves the fake clock to `time` and wakes the waiter.
+    fn move_clock(rig: &Rig, time: SystemTime) {
+        // Under the lock the waiter is either parked (and woken) or has not read the clock yet.
+        let _inner = lock(&rig.shared.inner);
+        rig.clock.set(time);
+        rig.shared.wake.notify_all();
+    }
+
+    #[test]
+    fn a_timer_that_ends_after_its_keep_period_is_announced_and_kept_a_full_period() {
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Hour);
+        let dir = TempDir::new("timer-sweep-late-end");
+        let store = Store::new(dir.path().to_path_buf());
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        let id = rig
+            .shared
+            .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
+            .unwrap();
+        // The Mac slept two hours past the end: the end and its hour both passed unseen.
+        let announced = 5 + 2 * 3600;
+        move_clock(&rig, at(announced));
+        wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&rig.shared.timers()),
+            [id],
+            "announced and still listed"
+        );
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
+        let saved = store.load().unwrap();
+        assert_eq!(
+            saved.get(id).unwrap().kept_from,
+            Some(timers::millis(at(announced)))
+        );
+        move_clock(&rig, at(announced + 3599));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(ids(&rig.shared.timers()), [id], "1 s before the hour");
+        move_clock(&rig, at(announced + 3600));
+        wait_for("the sweep", || rig.shared.timers().is_empty());
+        assert!(store.load().unwrap().timers.is_empty());
+    }
+
+    #[test]
+    fn a_timer_that_ended_days_before_the_launch_stays_a_full_period_across_restarts() {
+        let dir = TempDir::new("timer-sweep-launch-late");
+        let store = Store::new(dir.path().to_path_buf());
+        let mut saved = Timers::default();
+        let id = saved.start(Duration::from_secs(60), None, at(0)).unwrap();
+        store.save(&saved).unwrap();
+        let launch = 60 + 3 * 86_400;
+        let first = rig();
+        first.shared.set_keep(KeepDone::Day);
+        first.clock.set(at(launch));
+        let waiter = Waiter::start(first.shared.clone(), store.clone()).unwrap();
+        wait_for("the end at launch", || {
+            !first.notices.lock().unwrap().is_empty()
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&first.shared.timers()),
+            [id],
+            "announced and still listed"
+        );
+        drop(waiter);
+        let next = rig();
+        next.shared.set_keep(KeepDone::Day);
+        next.clock.set(at(launch + 86_399));
+        let waiter = Waiter::start(next.shared.clone(), store.clone()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&next.shared.timers()),
+            [id],
+            "the next launch keeps the base"
+        );
+        assert!(next.notices.lock().unwrap().is_empty(), "never twice");
+        drop(waiter);
+        let last = rig();
+        last.shared.set_keep(KeepDone::Day);
+        last.clock.set(at(launch + 86_400));
+        let _waiter = Waiter::start(last.shared.clone(), store.clone()).unwrap();
+        wait_for("the sweep", || last.shared.timers().is_empty());
+        assert!(store.load().unwrap().timers.is_empty());
+    }
+
     #[test]
     fn a_pinned_old_timer_stays_and_goes_at_once_when_unpinned() {
         let dir = TempDir::new("timer-sweep-unpin");

@@ -36,6 +36,11 @@ pub struct Timer {
     /// Never removed automatically once done; written only when set, so older apps read it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// A done timer's removal counts from this (unix ms) when it is later than the end: the
+    /// end was announced late (sleep, app closed) or the timer was unpinned. Written only
+    /// when set, so older apps read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_from: Option<u64>,
 }
 
 /// Unix milliseconds of `time` (0 before 1970).
@@ -77,8 +82,8 @@ impl Timer {
         matches!(self.state, State::Done { .. })
     }
 
-    /// When a done timer is removed under `keep` (unix ms); `None` while it is not done,
-    /// pinned or kept for ever. Its age counts from its end, pinned or not.
+    /// When a done timer is removed under `keep` (unix ms): `keep` after its end or
+    /// `kept_from`, whichever is later; `None` while it is not done, pinned or kept for ever.
     fn expires_at(&self, keep: KeepDone) -> Option<u64> {
         let State::Done { ended_at } = self.state else {
             return None;
@@ -87,7 +92,8 @@ impl Timer {
             return None;
         }
         let keep = keep.duration()?;
-        Some(ended_at.saturating_add(keep.as_millis() as u64))
+        let from = ended_at.max(self.kept_from.unwrap_or(0));
+        Some(from.saturating_add(keep.as_millis() as u64))
     }
 }
 
@@ -134,11 +140,13 @@ impl Timers {
                 ends_at: millis(now) + total.as_millis() as u64,
             },
             pinned: false,
+            kept_from: None,
         });
         Ok(id)
     }
 
-    /// Running timers whose end is at or before `now` become done; their ids.
+    /// Running timers whose end is at or before `now` become done; their ids. One that ended
+    /// before `now` is kept from `now`, so it is not removed before it was announced.
     pub fn refresh(&mut self, now: SystemTime) -> Vec<u32> {
         let now = millis(now);
         let mut ended = Vec::new();
@@ -147,6 +155,7 @@ impl Timers {
                 && ends_at <= now
             {
                 timer.state = State::Done { ended_at: ends_at };
+                timer.kept_from = (now > ends_at).then_some(now);
                 ended.push(timer.id);
             }
         }
@@ -208,6 +217,7 @@ impl Timers {
         timer.state = State::Running {
             ends_at: millis(now) + timer.total_ms,
         };
+        timer.kept_from = None;
         Ok(())
     }
 
@@ -353,6 +363,7 @@ pub(crate) mod tests {
             total_ms: 0,
             state: State::Paused { remaining_ms: 5 },
             pinned: false,
+            kept_from: None,
         };
         assert_eq!(empty.left(at(0)), 0.0, "no total, nothing left");
     }
@@ -583,6 +594,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_end_announced_late_is_kept_a_full_period_from_the_announce() {
+        let keep = KeepDone::Day;
+        let day = keep.duration().unwrap();
+        for late in [
+            Duration::from_millis(1),
+            Duration::from_secs(1800),
+            day,
+            day * 3,
+        ] {
+            let mut timers = Timers::default();
+            let id = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+            let announced = at(1) + late;
+            assert_eq!(timers.refresh(announced), [id], "{late:?}");
+            let timer = timers.get(id).unwrap();
+            assert_eq!(
+                timer.state,
+                State::Done {
+                    ended_at: millis(at(1))
+                },
+                "{late:?}: the end stays the planned one"
+            );
+            assert_eq!(timer.kept_from, Some(millis(announced)), "{late:?}");
+            assert!(timers.sweep(keep, announced).is_empty(), "{late:?}");
+            assert_eq!(timers.next_expiry(keep), Some(announced + day), "{late:?}");
+            let just_before = announced + day - Duration::from_millis(1);
+            assert!(timers.sweep(keep, just_before).is_empty(), "{late:?}");
+            assert_eq!(timers.sweep(keep, announced + day), [id], "{late:?}");
+        }
+    }
+
+    #[test]
+    fn an_end_on_time_has_no_base_and_a_restart_clears_one() {
+        let (mut timers, id) = ended_at_one();
+        assert_eq!(timers.get(id).unwrap().kept_from, None, "on time");
+        timers.restart(id, at(10)).unwrap();
+        timers.refresh(at(500));
+        assert_eq!(timers.get(id).unwrap().kept_from, Some(millis(at(500))));
+        timers.restart(id, at(600)).unwrap();
+        assert_eq!(timers.get(id).unwrap().kept_from, None, "restarted");
+        assert_eq!(timers.refresh(at(601)), [id]);
+        assert_eq!(
+            timers.next_expiry(KeepDone::Hour),
+            Some(at(601 + 3600)),
+            "the old base is gone"
+        );
+    }
+
+    #[test]
     fn forever_keeps_every_done_timer() {
         let (mut timers, _) = ended_at_one();
         let far = UNIX_EPOCH + Duration::from_millis(u64::MAX / 2);
@@ -634,6 +693,7 @@ pub(crate) mod tests {
             .collect();
         let later = timers.start(MIN * 2, None, at(0)).unwrap();
         let running = timers.start(MIN * 600, None, at(0)).unwrap();
+        assert_eq!(timers.refresh(at(60)), together);
         timers.refresh(at(120));
         assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(60 + 3600)));
         assert_eq!(timers.sweep(KeepDone::Hour, at(60 + 3600)), together);

@@ -135,7 +135,36 @@ mod tests {
         );
     }
 
-    /// A timer as 0.2.1 reads it: without `pinned`.
+    #[test]
+    fn a_late_end_base_round_trips_and_is_written_only_when_set() {
+        const FIXTURE: &str = include_str!("fixtures/timers_v1.json");
+        let dir = TempDir::new("timer-kept-from");
+        let store = Store::new(dir.path().to_path_buf());
+        std::fs::write(store.path(), FIXTURE).unwrap();
+        let mut timers = store.load().unwrap();
+        assert!(
+            timers.timers.iter().all(|timer| timer.kept_from.is_none()),
+            "a file without the field: no base"
+        );
+        let late = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        timers.refresh(at(500));
+        store.save(&timers).unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(text.matches("\"kept_from\"").count(), 1, "{text}");
+        assert!(text.contains("\"version\": 1"), "the same version: {text}");
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded, timers);
+        assert_eq!(loaded.get(late).unwrap().kept_from, Some(1_000_500_000));
+        timers.restart(late, at(600)).unwrap();
+        store.save(&timers).unwrap();
+        assert!(
+            !std::fs::read_to_string(store.path())
+                .unwrap()
+                .contains("kept_from")
+        );
+    }
+
+    /// A timer as 0.2.1 reads it: without `pinned` and `kept_from`.
     #[derive(Debug, Deserialize)]
     struct ReleasedTimer {
         id: u32,
@@ -150,13 +179,20 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_a_pin_still_reads_as_the_released_shape() {
+    fn a_file_with_a_pin_and_a_base_still_reads_as_the_released_shape() {
         let dir = TempDir::new("timer-pinned-released");
         let store = Store::new(dir.path().to_path_buf());
         let mut timers = fixture_timers();
         timers.set_pinned(1, true).unwrap();
         timers.set_pinned(2, true).unwrap();
+        timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        timers.refresh(at(500));
         store.save(&timers).unwrap();
+        assert!(
+            std::fs::read_to_string(store.path())
+                .unwrap()
+                .contains("kept_from")
+        );
         let text = std::fs::read_to_string(store.path()).unwrap();
         let released: ReleasedFile = serde_json::from_str(&text).unwrap();
         assert_eq!(released.version, 1);
