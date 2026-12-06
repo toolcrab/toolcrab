@@ -2452,18 +2452,78 @@ pub(crate) mod tests {
             json!({ "app": "Music", "volume": 50 }),
         )
         .unwrap();
-        run(
+        let refused = run(
             &mut setup.registry,
             APP_OUTPUT,
             json!({ "app": "Music", "device": "desk" }),
         )
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(
+            refused.message,
+            format!(
+                "com.apple.Music on Desk: saved, not applied: {}",
+                TapError::NoOutputDevice
+            )
+        );
         // The retry comes after the backoff; the fallback right after it, with no new snapshot.
         wait_until("on the default", || {
             setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
         });
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
         assert_eq!(starts_on(&setup, &[200]), 4, "set, desk twice, default");
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == "Music");
+        assert_eq!(
+            music.and_then(|app| app.output).map(|output| output.uid),
+            Some("desk".to_string()),
+            "the choice stays saved"
+        );
+    }
+
+    #[test]
+    fn the_uis_route_that_fails_returns_at_once_and_stays_saved() {
+        let setup = with_devices("au-route-fails-ui");
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        assert_eq!(
+            setup.handle.set_app_output("com.apple.Music", Some("desk")),
+            Ok(())
+        );
+        wait_until("tried on desk", || starts_on(&setup, &[200]) >= 1);
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == "Music");
+        assert_eq!(
+            music.and_then(|app| app.output).map(|output| output.uid),
+            Some("desk".to_string())
+        );
+    }
+
+    #[test]
+    fn a_waited_route_back_to_the_default_or_of_an_app_not_playing_succeeds() {
+        let mut setup = with_devices("au-route-default");
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        let back = run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "Music", "device": "default" }),
+        )
+        .unwrap();
+        assert_eq!(
+            back,
+            json!({ "app": "com.apple.Music", "device": null, "name": "System default" })
+        );
+        let absent = run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "com.example.Absent", "device": "desk" }),
+        )
+        .unwrap();
+        assert_eq!(absent["device"], "desk", "saved for when it plays");
     }
 
     #[test]

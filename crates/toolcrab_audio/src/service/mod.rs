@@ -546,7 +546,8 @@ impl Shared {
 
     /// Plays `app` (a running app's name or bundle id, or a bundle id) on `device` (a UID or a
     /// unique name of a connected device), or on the system default with `None`. Saved by
-    /// bundle id; returns the bundle id and the choice.
+    /// bundle id; returns the bundle id and the choice. With `Apply::Wait`, a device choice
+    /// that could not be applied is an error naming why; it stays saved all the same.
     pub fn set_app_output(
         &self,
         app: &str,
@@ -596,11 +597,19 @@ impl Shared {
         }
         lock(&self.errors).remove(&bundle);
         self.persist(apply);
-        let _ = self.reconcile(
+        let applied = self.reconcile(
             Some(bundle.clone()),
             apply == Apply::Wait && route.is_some(),
         );
         self.notify();
+        if apply == Apply::Wait
+            && let (Some(route), Err(why)) = (&route, applied)
+        {
+            return Err(format!(
+                "{bundle} on {}: saved, not applied: {why}",
+                route.name
+            ));
+        }
         Ok((bundle, route))
     }
 

@@ -51,6 +51,9 @@ pre-release.
 - Updates: the new version now starts only after the old one has stopped its modules (for
   example after it put back what a dictation's paste replaced on the clipboard), so the two
   never run them side by side.
+- Per-app audio: `audio.app_output` (agents and `toolcrab audio app-output`) now answers with
+  an error ("saved, not applied" and why) when the app could not be moved to the chosen device,
+  instead of reporting success. The choice stays saved, as in the app's list.
 
 ## [0.2.1] - 2026-12-05
 
