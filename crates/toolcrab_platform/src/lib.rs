@@ -292,13 +292,18 @@ pub fn reveal_in_file_manager(path: &std::path::Path) -> Result<()> {
 }
 
 /// `reveal_in_file_manager`, and whether the file manager answered: `Ok(false)` on Linux while
-/// its answer is still on its way, so the files may not be on screen yet.
-pub fn reveal_in_file_manager_answered(path: &std::path::Path) -> Result<bool> {
+/// its answer is still on its way, so the files may not be on screen yet; `shown_late` runs, on
+/// another thread, if it then says it showed them.
+pub fn reveal_in_file_manager_answered(
+    path: &std::path::Path,
+    shown_late: impl FnOnce() + Send + 'static,
+) -> Result<bool> {
     #[cfg(target_os = "linux")]
-    return linux::reveal_in_file_manager_answered(path);
+    return linux::reveal_in_file_manager_answered(path, shown_late);
 
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = shown_late;
         reveal_in_file_manager(path).map(|()| true)
     }
 }

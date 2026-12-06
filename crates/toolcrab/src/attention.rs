@@ -5,6 +5,7 @@
 //! (in the popover's header row and the island's quick strip), in the look of their highest
 //! tone.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -554,16 +555,53 @@ pub fn header_height(count: usize) -> f32 {
     }
 }
 
-/// Shows a kept config `copy` in the file manager; whether its item may go now.
-fn reveal_copy(copy: Option<std::path::PathBuf>) -> bool {
-    let Some(copy) = copy else {
-        return true;
+/// A reveal of a file, with what runs if the file manager says only later that it showed it.
+type Reveal = fn(&Path, Box<dyn FnOnce() + Send>) -> anyhow::Result<bool>;
+
+/// Shows the kept config copy that `copy` gives in the file manager with `reveal`, and lets its
+/// item go (`forget`) once it was shown, also when the file manager says so only later.
+fn reveal_copy(
+    copy: fn(&App) -> Option<PathBuf>,
+    forget: fn(&mut App),
+    reveal: Reveal,
+    cx: &mut App,
+) {
+    let Some(path) = copy(cx) else {
+        forget(cx);
+        return;
     };
-    let shown = toolcrab_platform::reveal_in_file_manager_answered(&copy);
+    let (send, shown_late) = futures::channel::oneshot::channel();
+    let shown = reveal(
+        &path,
+        Box::new(move || {
+            let _ = send.send(());
+        }),
+    );
     if let Err(error) = &shown {
-        log::warn!("cannot show {}: {error:#}", copy.display());
+        log::warn!("cannot show {}: {error:#}", path.display());
     }
-    copy_seen(&shown)
+    if copy_seen(&shown) {
+        forget(cx);
+    } else if matches!(shown, Ok(false)) {
+        cx.spawn(async move |cx| {
+            if shown_late.await.is_ok() {
+                cx.update(|cx| {
+                    if copy(cx).as_ref() == Some(&path) {
+                        forget(cx);
+                        cx.refresh_windows();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+fn reveal_in_file_manager(
+    path: &Path,
+    shown_late: Box<dyn FnOnce() + Send>,
+) -> anyhow::Result<bool> {
+    toolcrab_platform::reveal_in_file_manager_answered(path, shown_late)
 }
 
 /// Whether a reveal's `result` lets the copy's item go: the file manager answered that it showed
@@ -586,16 +624,18 @@ pub fn run(target: Target, cx: &mut App) {
                 need.request(cx);
             }
         }
-        Target::RevealConfigCopy => {
-            if reveal_copy(crate::settings::broken_copy(cx)) {
-                crate::settings::forget_broken_copy(cx);
-            }
-        }
-        Target::RevealMigratedCopy => {
-            if reveal_copy(crate::settings::migrated_copy(cx)) {
-                crate::settings::forget_migrated_copy(cx);
-            }
-        }
+        Target::RevealConfigCopy => reveal_copy(
+            crate::settings::broken_copy,
+            crate::settings::forget_broken_copy,
+            reveal_in_file_manager,
+            cx,
+        ),
+        Target::RevealMigratedCopy => reveal_copy(
+            crate::settings::migrated_copy,
+            crate::settings::forget_migrated_copy,
+            reveal_in_file_manager,
+            cx,
+        ),
         Target::SaveSettings => {
             crate::settings::save_again(cx);
             toolcrab_clipboard::ui::contract::apply_recording(cx);
@@ -737,7 +777,79 @@ mod tests {
             copy_seen(&Err(unsupported.context("cannot show"))),
             "an OS that shows no files: the text is all there is"
         );
-        assert!(reveal_copy(None), "no copy left: nothing to keep");
+    }
+
+    /// The kept copy the test reveals.
+    struct Kept(Option<PathBuf>);
+
+    impl gpui::Global for Kept {}
+
+    thread_local! {
+        /// What the next reveal answers in time.
+        static ANSWER: std::cell::RefCell<Option<anyhow::Result<bool>>> =
+            const { std::cell::RefCell::new(None) };
+        /// What the last reveal runs if the file manager says later that it showed the copy.
+        static LATE: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[gpui::test]
+    fn a_config_copy_item_goes_once_the_file_manager_says_it_showed_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let reveal: Reveal = |_, shown_late| {
+            LATE.with(|late| *late.borrow_mut() = Some(shown_late));
+            ANSWER.with(|answer| answer.borrow_mut().take().unwrap())
+        };
+        let copy = |cx: &App| cx.global::<Kept>().0.clone();
+        let forget = |cx: &mut App| cx.global_mut::<Kept>().0 = None;
+        let keep = |path: &str, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| cx.set_global(Kept(Some(PathBuf::from(path)))))
+        };
+        let click = |answer: anyhow::Result<bool>, cx: &mut gpui::TestAppContext| {
+            ANSWER.with(|slot| *slot.borrow_mut() = Some(answer));
+            cx.update(|cx| reveal_copy(copy, forget, reveal, cx));
+            cx.run_until_parked();
+        };
+        let kept = |cx: &mut gpui::TestAppContext| cx.update(|cx| copy(cx));
+        let late = || LATE.with(|late| late.borrow_mut().take().unwrap());
+
+        cx.update(|cx| cx.set_global(Kept(None)));
+        click(Ok(true), cx);
+        assert_eq!(kept(cx), None, "no copy left: nothing to keep");
+
+        keep("/c/config.toml.broken", cx);
+        click(Ok(true), cx);
+        assert_eq!(kept(cx), None, "shown at once");
+
+        keep("/c/config.toml.broken", cx);
+        click(Err(anyhow::anyhow!("no file manager")), cx);
+        drop(late());
+        cx.run_until_parked();
+        assert!(kept(cx).is_some(), "refused at once: kept for another try");
+
+        click(Ok(false), cx);
+        assert!(kept(cx).is_some(), "still waiting");
+        late()();
+        cx.run_until_parked();
+        assert_eq!(kept(cx), None, "shown late");
+
+        keep("/c/config.toml.broken", cx);
+        click(Ok(false), cx);
+        drop(late());
+        cx.run_until_parked();
+        assert!(kept(cx).is_some(), "refused late: kept for another try");
+
+        click(Ok(false), cx);
+        let shown_late = late();
+        keep("/c/config.toml.broken.1", cx);
+        shown_late();
+        cx.run_until_parked();
+        assert_eq!(
+            kept(cx),
+            Some(PathBuf::from("/c/config.toml.broken.1")),
+            "a newer copy kept meanwhile stays"
+        );
     }
 
     const HOMEBREW: &str = toolcrab_homebrew::ID;
