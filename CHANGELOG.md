@@ -105,6 +105,10 @@ pre-release.
   7 days; nothing is deleted until you choose a period.
 - Clipboard: when config.toml cannot be read, privacy mode is now on, so entries stay hidden
   until you point at them, until you turn it off in that session.
+- Hide from screen capture: when config.toml cannot be read, Toolcrab's windows now stay out of
+  screenshots, recordings and screen sharing (Always) until you choose otherwise in that
+  session. A value Toolcrab does not know also hides them, instead of hiding them only while
+  clipboard history shows.
 - Colour picker: a history size that is not a whole number, or a config.toml Toolcrab cannot
   read, no longer cuts the colour history to 50 at the next pick; it keeps up to 500 until you
   choose a size.

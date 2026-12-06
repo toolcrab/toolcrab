@@ -78,7 +78,9 @@ processes = false
 [general]
 hide_from_capture = "clipboard"  # keep windows out of screenshots, recordings and screen
                                  # sharing: "clipboard" (while they show clipboard history),
-                                 # "always" or "never"
+                                 # "always" or "never"; "always" while config.toml
+                                 # cannot be read, until you set it, and for a value
+                                 # Toolcrab does not know
 language = "system"              # "system" (the first system language Toolcrab has) or a
                                  # language code: en, uk, ru, de, es-419, es-ES, fr-CA,
                                  # fr-FR, it, ja, pt-BR, tr

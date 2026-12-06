@@ -473,7 +473,7 @@ fn page_groups(settings: &Settings) -> Vec<Group> {
         })
         .collect();
     let capture_field = Control::words("general.hide_from_capture", capture_options, |cx| {
-        SharedString::from(mode_of(host::settings(cx)).as_config())
+        SharedString::from(mode_of(host::settings(cx), host::loaded_at_start(cx)).as_config())
     });
     let rules_field = Control::custom("app-rules", |_, _, cx| rules_list(cx).into_any_element());
     let privacy_field = Control::switch("clipboard.privacy", |cx| clipboard_settings(cx).privacy);

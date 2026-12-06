@@ -1454,7 +1454,7 @@ pub(crate) mod tests {
         }
         let capture = registry_defaults("general");
         assert_eq!(
-            crate::capture::mode_of(&capture),
+            crate::capture::mode_of(&capture, true),
             crate::capture::CaptureMode::default()
         );
         assert_eq!(
