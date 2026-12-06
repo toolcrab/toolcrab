@@ -210,8 +210,9 @@ begin
   { usUninstall comes after the confirmation and before any file is removed. }
   if CurUninstallStep = usUninstall then
   begin
-    StopToolcrab;
+    { First, so no Claude Code session starts toolcrab.exe again after StopToolcrab. }
     DisconnectAgents;
+    StopToolcrab;
   end;
   if (CurUninstallStep = usPostUninstall)
     and RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Path) then
