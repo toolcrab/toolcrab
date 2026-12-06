@@ -1,11 +1,11 @@
 //! What the timer UI shows and what its quick button does. Pure, no GPUI.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use toolcrab_ui::{QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::service::duration::{DurationError, format_remaining};
-use crate::service::timers::{State, Timer};
+use crate::service::timers::{State, Timer, system_time};
 
 pub const ROW_HEIGHT: f32 = 44.0;
 pub const PRESET_HEIGHT: f32 = 26.0;
@@ -43,9 +43,8 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
     let State::Done { ended_at } = timer.state else {
         return None;
     };
-    let ended = UNIX_EPOCH + Duration::from_millis(ended_at);
-    let ago = now
-        .duration_since(ended)
+    let ago = system_time(ended_at)
+        .and_then(|ended| now.duration_since(ended).ok())
         .unwrap_or(Duration::ZERO)
         .as_secs();
     Some(t!("timer.row.done_ago", ago = i18n::ago(ago)))
@@ -348,6 +347,13 @@ mod tests {
             "the clock went back"
         );
         assert_eq!(done_ago(&list[1], now), None, "a running timer");
+        let mut damaged = done;
+        damaged.state = State::Done { ended_at: u64::MAX };
+        assert_eq!(
+            done_ago(&damaged, now).as_deref(),
+            Some("Done just now"),
+            "an end past what the OS clock holds"
+        );
     }
 
     #[test]

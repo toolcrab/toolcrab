@@ -43,6 +43,12 @@ pub struct Timer {
     pub kept_from: Option<u64>,
 }
 
+/// The time of `ms` unix milliseconds; `None` past what `SystemTime` holds on this OS (a
+/// damaged file can hold any value).
+pub fn system_time(ms: u64) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_millis(ms))
+}
+
 /// Unix milliseconds of `time` (0 before 1970).
 pub fn millis(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
@@ -287,13 +293,14 @@ impl Timers {
         removed
     }
 
-    /// When the next done timer is removed under `keep`.
+    /// When the next done timer is removed under `keep`; `None` also when that time is past
+    /// what `SystemTime` holds on this OS.
     pub fn next_expiry(&self, keep: KeepDone) -> Option<SystemTime> {
         self.timers
             .iter()
             .filter_map(|timer| timer.expires_at(keep))
             .min()
-            .map(|at| UNIX_EPOCH + Duration::from_millis(at))
+            .and_then(system_time)
     }
 
     /// The timers as shown: the newest added first, whatever their state. The list keeps the
@@ -329,10 +336,11 @@ impl Timers {
         })
     }
 
-    /// When the next running timer ends.
+    /// When the next running timer ends; `None` also when that time is past what `SystemTime`
+    /// holds on this OS.
     pub fn next_end(&self) -> Option<SystemTime> {
         self.nearest().and_then(|timer| match timer.state {
-            State::Running { ends_at } => Some(UNIX_EPOCH + Duration::from_millis(ends_at)),
+            State::Running { ends_at } => system_time(ends_at),
             _ => None,
         })
     }
@@ -664,10 +672,40 @@ pub(crate) mod tests {
     #[test]
     fn forever_keeps_every_done_timer() {
         let (mut timers, _) = ended_at_one();
-        let far = UNIX_EPOCH + Duration::from_millis(u64::MAX / 2);
+        let far = at(3000 * 365 * 86_400);
         assert!(timers.sweep(KeepDone::Forever, far).is_empty());
         assert_eq!(timers.next_expiry(KeepDone::Forever), None);
         assert_eq!(timers.timers.len(), 1);
+    }
+
+    #[test]
+    fn huge_times_from_a_damaged_file_neither_panic_nor_remove_a_timer() {
+        // Past year 30828 on Windows, still representable on Unix: either way no panic.
+        let far = at(3000 * 365 * 86_400);
+        for ms in [u64::MAX, u64::MAX - 1, u64::MAX / 2] {
+            let mut timers = Timers::default();
+            let running = timers.start(MIN, None, at(0)).unwrap();
+            timers.find(running).unwrap().state = State::Running { ends_at: ms };
+            let ended = timers.start(MIN, None, at(0)).unwrap();
+            timers.find(ended).unwrap().state = State::Done { ended_at: ms };
+            let kept = timers.start(MIN, None, at(0)).unwrap();
+            let timer = timers.find(kept).unwrap();
+            timer.state = State::Done { ended_at: 1 };
+            timer.kept_from = Some(ms);
+
+            assert!(timers.next_end().is_none_or(|end| end > far), "{ms}");
+            assert!(
+                timers.next_expiry(KeepDone::Hour).is_none_or(|at| at > far),
+                "{ms}"
+            );
+            assert!(timers.refresh(far).is_empty(), "never due: {ms}");
+            assert!(timers.sweep(KeepDone::Hour, far).is_empty(), "{ms}");
+            assert_eq!(timers.timers.len(), 3);
+        }
+        assert_eq!(
+            system_time(1_000),
+            Some(UNIX_EPOCH + Duration::from_secs(1))
+        );
     }
 
     #[test]
