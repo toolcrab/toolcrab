@@ -38,12 +38,19 @@ pub fn folders(paths: &[PathBuf]) -> Vec<&Path> {
         .collect()
 }
 
+/// Whether a reveal opens the files' folders instead, after the file manager's `answer` to
+/// `ShowItems`: only a refusal does. No answer in time (`None`) counts as shown: the call is
+/// still on its way and a file manager that starts slowly opens the window when it gets it.
+pub fn reveal_falls_back<E>(answer: &Option<Result<(), E>>) -> bool {
+    matches!(answer, Some(Err(_)))
+}
+
 #[cfg(target_os = "linux")]
 mod os {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use anyhow::{Context, Result, bail, ensure};
+    use anyhow::{Context, Result, ensure};
 
     use crate::RevealTarget;
 
@@ -67,10 +74,20 @@ mod os {
             .iter()
             .map(|path| super::super::selection::file_uri(path))
             .collect();
-        match super::super::tray::within(SHOW_TIMEOUT, move || show_items(&uris)) {
-            Some(Ok(())) => Ok(()),
-            Some(Err(_)) => super::folders(paths).into_iter().try_for_each(open_file),
-            None => bail!("the file manager did not answer within {SHOW_TIMEOUT:?}"),
+        let answer = super::super::tray::within(SHOW_TIMEOUT, move || {
+            let shown = show_items(&uris);
+            if let Err(error) = &shown {
+                log::warn!("the file manager cannot show the files: {error}");
+            }
+            shown
+        });
+        if answer.is_none() {
+            log::info!("the file manager did not answer within {SHOW_TIMEOUT:?}; still waiting");
+        }
+        if super::reveal_falls_back(&answer) {
+            super::folders(paths).into_iter().try_for_each(open_file)
+        } else {
+            Ok(())
         }
     }
 
@@ -103,6 +120,19 @@ mod tests {
 
     fn args(command: &Command) -> Vec<&std::ffi::OsStr> {
         command.get_args().collect()
+    }
+
+    #[test]
+    fn only_a_refusal_from_the_file_manager_opens_the_folders() {
+        assert!(!reveal_falls_back::<String>(&Some(Ok(()))), "shown");
+        assert!(
+            reveal_falls_back(&Some(Err("no such interface"))),
+            "refused: the folders open instead"
+        );
+        assert!(
+            !reveal_falls_back::<String>(&None),
+            "no answer in time: still on its way, so no second window and no error"
+        );
     }
 
     #[test]

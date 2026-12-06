@@ -61,6 +61,9 @@ pre-release.
   now shows "Copied" with "Not pasted: the app in front runs as administrator" on the island,
   as dictation does, instead of closing without a sign. The entry is on the clipboard; press
   Ctrl+V to paste it.
+- Linux: showing a file in the file manager no longer counts as failed when the file manager
+  takes more than 2 seconds to start and then opens the window anyway; a kept config copy's
+  notice now goes away once it is shown.
 
 ## [0.2.1] - 2026-12-05
 
