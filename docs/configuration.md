@@ -208,7 +208,8 @@ keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or 
                                # it ended (or after its end was announced, when that was
                                # later: sleep, app closed); "forever" keeps it until you
                                # remove it; a pinned timer (timer.pin) always stays, and
-                               # an unpinned one goes that long after the unpin
+                               # an unpinned one goes that long after the unpin; another
+                               # word, or a config file that cannot be read, keeps them all
 ```
 
 ## Hotkeys

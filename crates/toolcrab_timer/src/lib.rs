@@ -7,6 +7,7 @@ pub mod service;
 pub mod ui;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -46,9 +47,23 @@ pub struct TimerSettings {
     pub default_minutes: i64,
     /// The preset buttons, in minutes.
     pub presets: Vec<i64>,
-    /// A `KeepDone` word: how long a finished timer stays in the list.
+    /// A `KeepDone` word: how long a finished timer stays in the list. A value that is not a
+    /// string reads as an unknown word.
+    #[serde(deserialize_with = "any_word")]
     pub keep_done: String,
 }
+
+fn any_word<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(
+        match <Value as serde::Deserialize>::deserialize(deserializer)? {
+            Value::String(word) => word,
+            other => other.to_string(),
+        },
+    )
+}
+
+/// An unknown `keep_done` word is logged once per run.
+static UNKNOWN_KEEP_LOGGED: AtomicBool = AtomicBool::new(false);
 
 impl Default for TimerSettings {
     fn default() -> Self {
@@ -87,9 +102,27 @@ impl TimerSettings {
         Duration::from_secs(self.default_minutes.clamp(1, 1440) as u64 * 60)
     }
 
-    /// `keep_done`; the default for an unknown word.
+    /// `keep_done`; `Forever` for an unknown word, so a typo removes nothing.
     pub fn keep_done(&self) -> KeepDone {
-        KeepDone::from_config(&self.keep_done).unwrap_or_default()
+        KeepDone::from_config(&self.keep_done).unwrap_or_else(|| {
+            if !UNKNOWN_KEEP_LOGGED.swap(true, Ordering::Relaxed) {
+                log::warn!("unknown `keep_done` in the [timer] section; finished timers are kept");
+            }
+            KeepDone::Forever
+        })
+    }
+
+    /// After a config file that failed to load (`loaded` false), `keep_done` is "forever"
+    /// unless `raw` holds one the user set since: a default they never chose removes nothing.
+    pub fn keep_unless_chosen(mut self, loaded: bool, raw: &toolcrab_core::Settings) -> Self {
+        let chosen = raw
+            .other
+            .get(ID)
+            .is_some_and(|section| section.get("keep_done").is_some());
+        if !loaded && !chosen {
+            self.keep_done = KeepDone::Forever.as_config().into();
+        }
+        self
     }
 }
 
@@ -608,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_done_reads_each_word_and_falls_back_to_a_day() {
+    fn keep_done_reads_each_word_and_an_unknown_one_keeps_for_ever() {
         for keep in KeepDone::ALL {
             let settings = TimerSettings {
                 keep_done: keep.as_config().into(),
@@ -616,14 +649,121 @@ mod tests {
             };
             assert_eq!(settings.keep_done(), keep);
         }
-        for word in ["", "never", "24h", "1"] {
+        for word in ["", "Forever", "never", "7days", "24h", "1", " 1d", "1D"] {
             let settings = TimerSettings {
                 keep_done: word.into(),
                 ..TimerSettings::default()
             };
-            assert_eq!(settings.keep_done(), KeepDone::Day, "{word:?}");
+            assert_eq!(settings.keep_done(), KeepDone::Forever, "{word:?}");
         }
         assert_eq!(TimerSettings::default().keep_done(), KeepDone::Day);
+    }
+
+    /// `[timer]` as the app reads it from a config file holding `toml`.
+    fn read(toml: &str) -> TimerSettings {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = TempDir::new(&format!(
+            "timer-config-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, toml).unwrap();
+        let raw = toolcrab_core::Settings::load(&path).unwrap();
+        let (settings, problems) = raw.section_by_key::<TimerSettings>(ID);
+        assert!(problems.is_empty(), "{problems:?}");
+        settings
+    }
+
+    #[test]
+    fn keep_done_from_the_file_a_missing_key_is_a_day_and_a_wrong_type_keeps_for_ever() {
+        assert_eq!(read("").keep_done(), KeepDone::Day, "no section");
+        assert_eq!(read("[timer]\nsound = false\n").keep_done(), KeepDone::Day);
+        assert_eq!(
+            read("[timer]\nkeep_done = \"7d\"\n").keep_done(),
+            KeepDone::Week
+        );
+        for value in ["\"never\"", "7", "true", "[\"1d\"]", "{ d = 1 }"] {
+            let settings = read(&format!("[timer]\nsound = false\nkeep_done = {value}\n"));
+            assert_eq!(settings.keep_done(), KeepDone::Forever, "{value}");
+            assert!(!settings.sound, "{value}: the other keys still read");
+        }
+    }
+
+    #[test]
+    fn after_a_config_that_failed_to_load_only_a_chosen_keep_done_removes() {
+        let fallback = toolcrab_core::Settings::default();
+        let keep = |settings: TimerSettings, loaded, raw: &toolcrab_core::Settings| {
+            settings.keep_unless_chosen(loaded, raw).keep_done()
+        };
+        assert_eq!(
+            keep(TimerSettings::default(), false, &fallback),
+            KeepDone::Forever,
+            "the defaults after a failed load"
+        );
+        assert_eq!(
+            keep(TimerSettings::default(), true, &fallback),
+            KeepDone::Day,
+            "a file without the key"
+        );
+        let mut chosen = fallback.clone();
+        chosen.set_key(ID, "keep_done", "1h");
+        assert_eq!(
+            keep(read("[timer]\nkeep_done = \"1h\"\n"), false, &chosen),
+            KeepDone::Hour,
+            "set by the user since"
+        );
+        let mut other = fallback.clone();
+        other.set_key(ID, "sound", false);
+        assert_eq!(
+            keep(read("[timer]\nsound = false\n"), false, &other),
+            KeepDone::Forever,
+            "another [timer] key set since"
+        );
+    }
+
+    #[test]
+    fn fallback_settings_and_an_unknown_word_remove_nothing_and_a_chosen_period_does() {
+        use service::timers::tests::at;
+        let dir = TempDir::new("timer-keep-fallback");
+        let (mut registry, rig) = registry(&dir);
+        let handle = TimerHandle {
+            shared: rig.shared.clone(),
+        };
+        let fallback = toolcrab_core::Settings::default();
+        let unchosen = TimerSettings::default().keep_unless_chosen(false, &fallback);
+        run(&mut registry, START, json!({ "duration": "5s" })).unwrap();
+        rig.clock.set(at(5));
+        handle.apply(&unchosen);
+        let ended = || !rig.notices.lock().unwrap().is_empty();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !ended() {
+            assert!(std::time::Instant::now() < deadline, "the end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        rig.clock.set(at(5 + 30 * 86_400));
+        let listed = |registry: &mut Registry| {
+            std::thread::sleep(Duration::from_millis(50));
+            run(registry, LIST, json!({})).unwrap()["timers"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        handle.apply(&unchosen);
+        assert_eq!(listed(&mut registry), 1, "fallback settings");
+        let typo = TimerSettings {
+            keep_done: "Forever".into(),
+            ..TimerSettings::default()
+        };
+        handle.apply(&typo);
+        assert_eq!(listed(&mut registry), 1, "an unknown word");
+        let mut chosen = fallback.clone();
+        chosen.set_key(ID, "keep_done", "1h");
+        let hour = TimerSettings {
+            keep_done: "1h".into(),
+            ..TimerSettings::default()
+        };
+        handle.apply(&hour.keep_unless_chosen(false, &chosen));
+        assert_eq!(listed(&mut registry), 0, "a period the user set");
     }
 
     #[test]

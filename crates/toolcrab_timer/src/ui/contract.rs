@@ -22,9 +22,11 @@ pub struct TimerUi(pub Entity<TimerModel>);
 
 impl Global for TimerUi {}
 
-/// The `[timer]` section, or its defaults when it is broken.
+/// The `[timer]` section, or its defaults when it is broken (see
+/// `TimerSettings::keep_unless_chosen`).
 pub fn timer_settings(cx: &App) -> TimerSettings {
-    host::section(cx, ID)
+    host::section::<TimerSettings>(cx, ID)
+        .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
 /// Gives the feature and the model the saved settings (at start and after every change).

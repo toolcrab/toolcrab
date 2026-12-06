@@ -143,6 +143,7 @@ fn install_host(cx: &mut App) {
         leaves_panels: crate::panel_commands::leaves_panels,
         close_panels,
         config_path: settings::config_path,
+        loaded_at_start: settings::loaded_at_start,
         expected_width,
         rebind_hotkeys: crate::tray::rebind_hotkeys,
     });
