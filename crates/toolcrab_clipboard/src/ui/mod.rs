@@ -1270,6 +1270,7 @@ fn choose(
     cx: &mut App,
 ) {
     let paste = model.read(cx).pastes();
+    let handle = model.read(cx).handle.clone();
     let pasteboard = toolcrab_platform::system_pasteboard().ok();
     let before = pasteboard
         .as_ref()
@@ -1280,7 +1281,13 @@ fn choose(
     let (true, Some(pasteboard), Some(before)) = (paste, pasteboard, before) else {
         return;
     };
-    paste_after_close(pasteboard, before, closes, cx);
+    paste_after_close(
+        pasteboard,
+        before,
+        closes,
+        move |error| handle.paste_failed(error),
+        cx,
+    );
 }
 
 fn ids(entries: &[Entry]) -> Vec<&str> {

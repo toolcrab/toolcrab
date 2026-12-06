@@ -57,6 +57,10 @@ pre-release.
 - Homebrew: when a check fails (offline, for example), `toolcrab homebrew outdated` now says so
   on its first line and marks the list after it as from the check before, instead of printing
   that list, or "up to date", as if it were new.
+- Clipboard on Windows: choosing an entry while an app that runs as administrator is in front
+  now shows "Copied" with "Not pasted: the app in front runs as administrator" on the island,
+  as dictation does, instead of closing without a sign. The entry is on the clipboard; press
+  Ctrl+V to paste it.
 
 ## [0.2.1] - 2026-12-05
 

@@ -372,6 +372,14 @@ impl ClipboardHandle {
         names_likely_password(&self.entries(), wanted)
     }
 
+    /// Tells the user, on the island, about a paste of a chosen entry that failed with `error`
+    /// when they can act on it (`service::paste_failed_notice`).
+    pub fn paste_failed(&self, error: &anyhow::Error) {
+        if let Some(notice) = service::paste_failed_notice(error) {
+            self.shared.notice(notice);
+        }
+    }
+
     /// The stored PNG of an image entry, while the feature runs.
     pub fn image_path(&self, entry: &Entry) -> Option<PathBuf> {
         entry

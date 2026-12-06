@@ -277,6 +277,20 @@ pub fn copied_notice(kind: &EntryKind) -> Notice {
     .island_switch(NOTIFY_SWITCH)
 }
 
+/// "Copied, not pasted" for a chosen entry whose paste the app in front refused because it runs
+/// as administrator; the entry is on the clipboard, so the user can paste it by hand. `None`
+/// for any other failure, which only goes to the log.
+pub fn paste_failed_notice(error: &anyhow::Error) -> Option<Notice> {
+    toolcrab_platform::is_paste_into_elevated(error).then(|| {
+        Notice::new(
+            COPIED_NOTICE,
+            Glyph::Clipboard,
+            Label::key("clipboard.notice.copied"),
+        )
+        .detail(Label::key("dictation.notice.not_pasted_elevated"))
+    })
+}
+
 /// The `[island]` switch that gates "Copied".
 pub const NOTIFY_SWITCH: &str = "notify_copy";
 
@@ -351,6 +365,11 @@ impl Shared {
     /// Where the "Copied" notice goes.
     pub fn set_notifier(&self, notifier: Notifier) {
         *lock(&self.notifier) = notifier;
+    }
+
+    /// Shows `notice` on the island, when one is connected.
+    pub fn notice(&self, notice: Notice) {
+        lock(&self.notifier).notice(notice);
     }
 
     /// Runs `write` (Toolcrab writing the pasteboard) and, when it succeeded and the change
@@ -1511,6 +1530,50 @@ mod tests {
                 "password notices follow [clipboard] password_signal, not an island switch"
             );
         }
+    }
+
+    #[test]
+    fn only_a_paste_refused_by_an_elevated_app_tells_the_user() {
+        let elevated = anyhow::Error::new(toolcrab_platform::PasteIntoElevated);
+        let notice = paste_failed_notice(&elevated).expect("the elevated app is named");
+        assert_eq!(
+            (notice.kind, notice.glyph, notice.text.clone()),
+            (
+                COPIED_NOTICE,
+                Glyph::Clipboard,
+                Label::key("clipboard.notice.copied")
+            )
+        );
+        assert_eq!(
+            notice.detail,
+            Some(toolcrab_core::notice::Detail::Text(Label::key(
+                "dictation.notice.not_pasted_elevated"
+            )))
+        );
+        assert_eq!(
+            notice.island_switch, None,
+            "a paste that did not happen shows even with the Copied notices off"
+        );
+        assert_eq!(
+            english(&notice.text),
+            toolcrab_ui::i18n::text_in("en", "clipboard.notice.copied", &[])
+        );
+        assert!(
+            paste_failed_notice(&elevated.context("cannot send the paste keys")).is_some(),
+            "found under added context"
+        );
+        assert_eq!(
+            paste_failed_notice(&anyhow::anyhow!("the keys could not be sent")),
+            None,
+            "any other failure only goes to the log"
+        );
+        assert_eq!(
+            paste_failed_notice(&anyhow::anyhow!(
+                "Not pasted: the app in front runs as administrator"
+            )),
+            None,
+            "the error's type decides, not its words"
+        );
     }
 
     /// Waits until the service dealt with what `pasteboard` holds now, for checks that
