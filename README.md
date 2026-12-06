@@ -20,8 +20,10 @@ double click. On macOS, open the `.dmg` and drag Toolcrab to Applications in its
 for how to open them. You can also build from source (below).
 
 To remove Toolcrab on macOS or Linux, first run `toolcrab disconnect-agents`
-(`/Applications/Toolcrab.app/Contents/MacOS/toolcrab disconnect-agents` on macOS): it takes
-Toolcrab out of the agents you connected, Claude Code's status line and hooks too. Then quit
+(`/Applications/Toolcrab.app/Contents/MacOS/toolcrab disconnect-agents` on macOS; with the
+AppImage, run the AppImage file itself with `disconnect-agents`): it takes this copy of
+Toolcrab out of the agents you connected, Claude Code's status line and hooks too; another
+copy keeps its entries, so run it from each copy you remove. Then quit
 Toolcrab and delete the app (`brew uninstall --cask toolcrab` with Homebrew,
 `sudo apt remove toolcrab` for the `.deb`, or the AppImage file). The Windows uninstaller
 disconnects the agents itself.
