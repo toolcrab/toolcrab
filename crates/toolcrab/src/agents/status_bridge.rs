@@ -40,7 +40,7 @@ pub enum Bridge {
     Off,
     /// The status line and all four hooks, with this program's path.
     On,
-    /// Part of it, or with another path (the app moved): installing again fixes it.
+    /// Part of it, or with another path (the app moved) or form: installing again fixes it.
     Stale,
 }
 
@@ -61,7 +61,8 @@ pub struct Install {
     pub keep: Option<Option<String>>,
 }
 
-/// Whether a command is this program's (`Current`) or Toolcrab's with another path (`Old`).
+/// Whether a command is this program's (`Current`) or Toolcrab's with another path or form
+/// (`Old`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Current,
@@ -81,18 +82,22 @@ pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
     )
 }
 
-/// The shell command that runs `cli arg`. Claude Code runs it through `sh` (on Windows Git
-/// Bash), so the path is one POSIX word, with forward slashes on Windows as Git Bash needs.
+/// The shell command that runs `cli arg`, or does nothing and exits 0 once `cli` is gone, so a
+/// removed app leaves no failing hook. Claude Code runs it through `sh` (on Windows Git Bash),
+/// so the path is one POSIX word, with forward slashes on Windows as Git Bash needs. It ends
+/// with ` arg` like the bare `cli arg` of 0.2.1, so `is_ours` matches both forms.
 pub fn command(os: Os, cli: &str, arg: &str) -> String {
     let path = if os == Os::Windows {
         cli.replace('\\', "/")
     } else {
         cli.to_string()
     };
-    format!("{} {arg}", shell_quoted(&path))
+    let path = shell_quoted(&path);
+    format!("[ ! -x {path} ] || exec {path} {arg}")
 }
 
-/// Whether `line` runs a Toolcrab program's `arg`, whatever its path.
+/// Whether `line` runs a Toolcrab program's `arg`, whatever its path or form (`command`, or
+/// the bare `cli arg` an older version wrote, which then reads as stale).
 fn is_ours(line: &str, arg: &str) -> bool {
     line.strip_suffix(arg)
         .is_some_and(|head| head.ends_with(' ') && head.to_ascii_lowercase().contains("toolcrab"))

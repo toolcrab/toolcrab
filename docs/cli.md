@@ -137,10 +137,10 @@ sessions" to turn it back on. What is added:
 {
   "statusLine": {
     "type": "command",
-    "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-status-line"
+    "command": "[ ! -x '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' ] || exec '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-status-line"
   },
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-hook" }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "[ ! -x '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' ] || exec '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-hook" }] }],
     "SessionEnd": [ … the same … ],
     "SubagentStart": [ … the same … ],
     "SubagentStop": [ … the same … ]
@@ -154,7 +154,10 @@ line of your own is kept in Toolcrab's data folder (`claude-status-line.json`) a
 `command` is replaced, so `padding` and `refreshInterval` stay. `toolcrab claude-status-line`
 then runs your command with the same input and prints its output unchanged; without one it
 prints `Opus · 5h 23% · week 41%`. On Windows the path is written with forward slashes for Git
-Bash, which Claude Code uses there.
+Bash, which Claude Code uses there. Each command does nothing once Toolcrab's program is gone,
+so a removed Toolcrab leaves no failing hook, only an empty status line until you remove them.
+Toolcrab 0.2.1 wrote the bare `'…/toolcrab' claude-hook`: the card then offers Update, which
+rewrites them in this form and keeps your saved status line.
 
 `toolcrab claude-status-line` and `toolcrab claude-hook` read Claude Code's JSON on stdin, hand
 the running app the session id, the project folder's name (never the path), the model name, the

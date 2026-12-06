@@ -15,6 +15,10 @@ pre-release.
 
 ### Fixed
 
+- Claude Code: the status line and hooks Toolcrab adds now do nothing when Toolcrab's program is
+  gone, so removing Toolcrab no longer makes every session start and end report a hook error.
+  Ones added by 0.2.1 show Update on Claude Code's card, which rewrites them; Remove still takes
+  either form away and puts your own status line back.
 - Updates and speech models: a download now refuses a plain `http:` address, also when a
   server redirects to one. An update or model file already in its folder is checked against its
   SHA-256 before it is used; one that does not match is removed and downloaded again.
