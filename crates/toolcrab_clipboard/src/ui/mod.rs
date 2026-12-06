@@ -46,7 +46,9 @@ use toolcrab_ui::{
 };
 
 use crate::ClipboardHandle;
-use crate::service::{AppRule, Entry, PASSWORD_UNDO_WINDOW, PasswordMode, matches_shown};
+use crate::service::{
+    AppRule, Entry, LoadDamage, PASSWORD_UNDO_WINDOW, PasswordMode, matches_shown,
+};
 use apps_logic::{
     Banner, UNDO_BAR_HEIGHT, UNDO_WINDOW, action_label, agent_banner, app_name, kind_label,
     shown_banner,
@@ -259,6 +261,11 @@ impl ClipboardModel {
 }
 
 impl ClipboardModel {
+    /// Whether "Clear all" has something to remove (`can_clear`).
+    fn can_clear(&self) -> bool {
+        can_clear(&self.entries, self.handle.load_damage().as_ref())
+    }
+
     /// The entries as the model shows them: pinned first, then newest first.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
@@ -733,9 +740,12 @@ fn delete_tooltip() -> String {
     t!("clipboard.entry.delete")
 }
 
-/// True when there is something for "Clear all" to remove: an unpinned entry.
-pub fn can_clear(entries: &[Entry]) -> bool {
-    entries.iter().any(|entry| !entry.pinned)
+/// True when there is something for "Clear all" to remove: an unpinned entry, or entries a
+/// damaged load kept aside (`damage` with `dropped`), which a clear deletes too. A whole history
+/// moved aside is never deleted, so it does not count.
+pub fn can_clear(entries: &[Entry], damage: Option<&LoadDamage>) -> bool {
+    damage.is_some_and(|damage| damage.dropped.is_some())
+        || entries.iter().any(|entry| !entry.pinned)
 }
 
 /// The "Clear all" button of the popover list and the island cards, one per view: the first
@@ -762,7 +772,7 @@ impl ClearButton {
     }
 
     fn click(&mut self, cx: &mut Context<Self>) {
-        let enabled = can_clear(&self.model.read(cx).entries);
+        let enabled = self.model.read(cx).can_clear();
         match self.arm.click(Instant::now(), enabled) {
             ClearClick::Ignore => {}
             ClearClick::Arm => {
@@ -788,7 +798,7 @@ impl ClearButton {
 
 impl Render for ClearButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = can_clear(&self.model.read(cx).entries);
+        let enabled = self.model.read(cx).can_clear();
         if !enabled {
             self.arm.disarm();
             self.expiry = None;
@@ -1260,6 +1270,7 @@ fn choose(
     cx: &mut App,
 ) {
     let paste = model.read(cx).pastes();
+    let handle = model.read(cx).handle.clone();
     let pasteboard = toolcrab_platform::system_pasteboard().ok();
     let before = pasteboard
         .as_ref()
@@ -1270,7 +1281,13 @@ fn choose(
     let (true, Some(pasteboard), Some(before)) = (paste, pasteboard, before) else {
         return;
     };
-    paste_after_close(pasteboard, before, closes, cx);
+    paste_after_close(
+        pasteboard,
+        before,
+        closes,
+        move |error| handle.paste_failed(error),
+        cx,
+    );
 }
 
 fn ids(entries: &[Entry]) -> Vec<&str> {
@@ -1919,13 +1936,35 @@ mod tests {
             secret: None,
             origin: None,
         };
-        assert!(!can_clear(&[]), "nothing copied");
+        let pins = [entry("a", true), entry("b", true)];
+        let unread = LoadDamage {
+            dropped: Some(2),
+            kept: "history.json.unread".into(),
+        };
+        let none_read = LoadDamage {
+            dropped: Some(0),
+            ..unread.clone()
+        };
+        let moved_aside = LoadDamage {
+            dropped: None,
+            kept: "history.json.broken".into(),
+        };
+        assert!(!can_clear(&[], None), "nothing copied");
+        assert!(!can_clear(&pins, None), "only pins");
+        assert!(can_clear(&[entry("a", true), entry("b", false)], None));
+        assert!(can_clear(&[entry("a", false)], None));
         assert!(
-            !can_clear(&[entry("a", true), entry("b", true)]),
-            "only pins"
+            can_clear(&pins, Some(&unread)),
+            "only pins, unread copies kept"
         );
-        assert!(can_clear(&[entry("a", true), entry("b", false)]));
-        assert!(can_clear(&[entry("a", false)]));
+        assert!(can_clear(&[], Some(&unread)), "only unread copies kept");
+        assert!(can_clear(&[], Some(&none_read)));
+        assert!(
+            !can_clear(&pins, Some(&moved_aside)),
+            "a moved history is never cleared"
+        );
+        assert!(!can_clear(&[], Some(&moved_aside)));
+        assert!(can_clear(&[entry("a", false)], Some(&moved_aside)));
     }
 
     #[test]

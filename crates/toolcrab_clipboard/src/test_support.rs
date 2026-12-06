@@ -44,6 +44,8 @@ struct Log {
     snapshots: Vec<(PasteboardSnapshot, PasteboardRead, bool)>,
     /// Every `write_snapshot`: what it wrote and whether concealed.
     snapshot_writes: Vec<(PasteboardSnapshot, bool)>,
+    /// How the next `write` fails (see `fail_next_write`).
+    fail_write: Option<bool>,
 }
 
 impl FakePasteboard {
@@ -84,6 +86,12 @@ impl FakePasteboard {
     /// Every `write_snapshot` so far: what it wrote and whether concealed.
     pub(crate) fn snapshot_writes(&self) -> Vec<(PasteboardSnapshot, bool)> {
         self.1.lock().unwrap().snapshot_writes.clone()
+    }
+
+    /// The next `write` fails: with `changed`, after it put the plain text on (as a macOS write
+    /// whose formatting failed); else before it touched the pasteboard.
+    pub(crate) fn fail_next_write(&self, changed: bool) {
+        self.1.lock().unwrap().fail_write = Some(changed);
     }
 
     pub(crate) fn copy_text(&self, text: &str) {
@@ -204,6 +212,13 @@ impl Pasteboard for FakePasteboard {
             .unwrap()
             .writes
             .push((written.clone(), concealed));
+        let failing = self.1.lock().unwrap().fail_write.take();
+        if let Some(changed) = failing {
+            if changed {
+                self.copy(content(written.clone()));
+            }
+            anyhow::bail!("the write failed");
+        }
         if concealed {
             self.copy(PasteboardRead::Concealed);
             return Ok(());

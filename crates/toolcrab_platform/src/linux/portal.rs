@@ -610,9 +610,11 @@ fn listen(
     signs: &mpsc::Sender<Ask>,
     generation: u64,
 ) -> zbus::Result<()> {
-    // The namespace also covers the session objects, whose `Closed` the portal sends.
+    // The namespace also covers the session objects, whose `Closed` the portal sends. The bus
+    // matches the well-known sender against its owner at each signal, also after a restart.
     let portal = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
+        .sender(DESKTOP)?
         .path_namespace(DESKTOP_PATH)?
         .build();
     let owner = zbus::MatchRule::builder()

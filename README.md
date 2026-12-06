@@ -94,7 +94,8 @@ what this system offers.
 | Island | yes | yes | X11 session, or GNOME on Wayland (through XWayland) |
 | Hide windows from screen capture | yes | yes | no |
 | Dictation panel at the text caret | yes | yes | no |
-| Hotkeys, pasting, keep awake | yes | yes | through the desktop portal, where it offers them |
+| Hotkeys, pasting | yes | yes | through the desktop portal, where it offers them |
+| Keep awake | yes | yes | through the desktop portal, else the session's screensaver interface (KDE, Xfce) |
 
 On Linux the hotkeys need the desktop portal's global shortcuts (GlobalShortcuts). Desktops
 whose portal lacks them, such as Xfce, Cinnamon, MATE and i3, get no Toolcrab hotkeys: the
@@ -186,8 +187,9 @@ as another app); the Accessibility rows then say to remove it with "−" and pre
 ## Configuration
 
 Settings live in `config.toml`: `~/Library/Application Support/toolcrab/` on macOS,
-`~/.config/toolcrab/` on Linux, `%APPDATA%\toolcrab\` on Windows. The settings pages write it;
-you can edit it by hand while the app is stopped. For example:
+`$XDG_CONFIG_HOME/toolcrab/` (usually `~/.config/toolcrab/`) on Linux, `%APPDATA%\toolcrab\`
+on Windows. The settings pages write it; you can edit it by hand while the app is stopped. For
+example:
 
 ```toml
 [features]
@@ -201,7 +203,7 @@ hotkey = "ctrl+opt+cmd+d"
 after_stop = "review"          # "paste", "paste_and_send" or "review"
 ```
 
-The file locations, data folders, backups, every key and every id:
+The file locations, data folders, backups, an example of the keys and every id:
 [docs/configuration.md](docs/configuration.md).
 
 **Log.** Toolcrab writes problems and a start line per run to `toolcrab.log` in its state folder (at most about 2 MB),

@@ -183,9 +183,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: CLEAR.into(),
             description: "Clear the clipboard history: delete every unpinned entry. With --all, \
-                          pinned entries too. The user's clear with --all also deletes the entries \
-                          kept aside when some could not be read; a whole history moved aside \
-                          stays."
+                          pinned entries too. The user's clear also deletes the entries kept \
+                          aside when some could not be read; a whole history moved aside stays."
                 .into(),
             params: json!({
                 "type": "object",
@@ -289,11 +288,17 @@ pub fn handle(
             let rich = written_rich(plain, || service.rich_text(entry));
             // Marked, so other clipboard managers and Universal Clipboard skip it too.
             let concealed = entry.is_likely_secret();
-            pasteboard.write(&content_of(entry, &image_path)?, &rich, concealed)?;
-            if concealed {
-                service.wrote_concealed(entry)?;
-            }
-            Ok(json!({ "id": entry.id, "type": type_name(&entry.kind) }))
+            let content = content_of(entry, &image_path)?;
+            service.own_write(
+                pasteboard,
+                || pasteboard.write(&content, &rich, concealed),
+                || {
+                    if concealed {
+                        service.wrote_concealed(entry)?;
+                    }
+                    Ok(json!({ "id": entry.id, "type": type_name(&entry.kind) }))
+                },
+            )
         }
         PIN | UNPIN => {
             let id = find(&entries, wanted)?.id.clone();

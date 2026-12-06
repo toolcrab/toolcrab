@@ -1,7 +1,8 @@
 //! The timers' logic: parsing, the state machine, the file, and a waiter thread that sleeps
-//! until the nearest end (no ticking). Must not import gpui.
+//! until the nearest end or removal (no ticking). Must not import gpui.
 
 pub mod duration;
+pub mod retention;
 pub mod store;
 pub mod timers;
 
@@ -14,6 +15,7 @@ use anyhow::Result;
 use toolcrab_core::notice::{Activity, Glyph, Label, Notice, Notifier, Priority};
 use toolcrab_platform::{Sounder, TrayMark};
 
+use retention::KeepDone;
 use store::Store;
 use timers::{Timer, Timers};
 
@@ -63,6 +65,9 @@ fn done_notice(ended: &[Timer]) -> Option<Notice> {
 /// The waiter looks at the clock at least this often while a timer runs: the monotonic
 /// timeout does not advance while the Mac sleeps, but the wall clock does.
 pub const MAX_WAIT: Duration = Duration::from_secs(10);
+/// The waiter looks at the clock at least this often while a done timer waits to be removed,
+/// for the same reason.
+pub const SWEEP_WAIT: Duration = Duration::from_secs(60);
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> SystemTime;
@@ -78,11 +83,16 @@ impl Clock for SystemClock {
 
 pub type OnChange = Arc<dyn Fn() + Send + Sync>;
 
+/// Gets a "Timer done" notice that no island showed. Called on the poster's thread.
+pub type OnUnshown = Arc<dyn Fn(Notice) + Send + Sync>;
+
 #[derive(Default)]
 struct Inner {
     timers: Timers,
     store: Option<Store>,
     stopping: bool,
+    /// `[timer] keep_done`; `None` until the settings are applied, and nothing is removed.
+    keep: Option<KeepDone>,
 }
 
 /// What the waiter, the UI and the commands share; lives as long as the feature.
@@ -94,6 +104,7 @@ pub struct Shared {
     sound: AtomicBool,
     notifier: Mutex<Notifier>,
     on_change: Mutex<Option<OnChange>>,
+    on_unshown: Mutex<Option<OnUnshown>>,
     /// How often the waiter went round (for the "no wake-ups" check).
     rounds: AtomicUsize,
 }
@@ -114,6 +125,7 @@ impl Shared {
             sound: AtomicBool::new(true),
             notifier: Mutex::default(),
             on_change: Mutex::new(None),
+            on_unshown: Mutex::new(None),
             rounds: AtomicUsize::new(0),
         }
     }
@@ -130,9 +142,24 @@ impl Shared {
         *lock(&self.on_change) = Some(on_change);
     }
 
+    pub fn set_on_unshown(&self, on_unshown: OnUnshown) {
+        *lock(&self.on_unshown) = Some(on_unshown);
+    }
+
+    /// Shows `notice` on the island; false when no island is connected.
+    pub fn show_notice(&self, notice: Notice) -> bool {
+        lock(&self.notifier).notice(notice)
+    }
+
     /// `[timer] sound`.
     pub fn set_sound(&self, on: bool) {
         self.sound.store(on, Ordering::SeqCst);
+    }
+
+    /// `[timer] keep_done`: the waiter removes the finished timers older than it at once.
+    pub fn set_keep(&self, keep: KeepDone) {
+        lock(&self.inner).keep = Some(keep);
+        self.wake.notify_all();
     }
 
     fn notify(&self) {
@@ -217,7 +244,7 @@ impl Shared {
     }
 
     /// Loads the saved timers; the ones that ended meanwhile become done and signal once.
-    fn load(&self, store: Store) {
+    pub(crate) fn load(&self, store: Store) {
         let timers = store.load().unwrap_or_else(|error| {
             log::warn!("the timers start empty: {error:#}");
             Timers::default()
@@ -243,37 +270,62 @@ impl Shared {
         self.notify();
     }
 
+    /// Removes the done timers older than `keep`, saves and tells the UI.
+    fn sweep(&self) {
+        {
+            let mut inner = lock(&self.inner);
+            let Some(keep) = inner.keep else {
+                return;
+            };
+            if inner.store.is_none() || inner.timers.sweep(keep, self.now()).is_empty() {
+                return;
+            }
+            save(&inner);
+        }
+        self.notify();
+    }
+
     /// One notice for the timers that ended together (`done_notice`) and one sound; nothing
-    /// without any.
+    /// without any. A notice no island showed goes to `on_unshown`.
     fn announce(&self, ended: &[Timer]) {
         let Some(notice) = done_notice(ended) else {
             return;
         };
-        lock(&self.notifier).notice(notice);
+        if !self.show_notice(notice.clone()) {
+            let on_unshown = lock(&self.on_unshown).clone();
+            if let Some(on_unshown) = on_unshown {
+                on_unshown(notice);
+            }
+        }
         if self.sound.load(Ordering::SeqCst) {
             self.sounder.play();
         }
     }
 
-    /// The waiter: ends due timers, then sleeps until the nearest end (at most `MAX_WAIT`),
-    /// or until a change; without a running timer it sleeps until a change.
+    /// The waiter: ends due timers and removes old done ones, then sleeps until the nearest
+    /// end (at most `MAX_WAIT`) or removal (at most `SWEEP_WAIT`), or until a change; with
+    /// neither it sleeps until a change.
     fn run(&self) {
         loop {
             self.rounds.fetch_add(1, Ordering::SeqCst);
             self.end_due();
+            self.sweep();
             let inner = lock(&self.inner);
             if inner.stopping {
                 return;
             }
-            match inner.timers.next_end() {
+            let now = self.now();
+            let until = |at: SystemTime, most: Duration| {
+                at.duration_since(now).unwrap_or(Duration::ZERO).min(most)
+            };
+            let end = inner.timers.next_end().map(|end| until(end, MAX_WAIT));
+            let expiry = inner
+                .keep
+                .and_then(|keep| inner.timers.next_expiry(keep))
+                .map(|at| until(at, SWEEP_WAIT));
+            match end.into_iter().chain(expiry).min() {
                 None => drop(self.wake.wait(inner)),
-                Some(end) => {
-                    let wait = end
-                        .duration_since(self.now())
-                        .unwrap_or(Duration::ZERO)
-                        .min(MAX_WAIT);
-                    drop(self.wake.wait_timeout(inner, wait));
-                }
+                Some(wait) => drop(self.wake.wait_timeout(inner, wait)),
             }
         }
     }
@@ -773,10 +825,402 @@ pub(crate) mod tests {
     #[test]
     fn a_stopped_timer_feature_changes_nothing() {
         let rig = rig();
+        let unshown = unshown(&rig);
+        lock(&rig.shared.notifier).disconnect();
         assert!(
             rig.shared
                 .change(|timers, now| timers.start(Duration::from_secs(1), None, now))
                 .is_err()
         );
+        rig.clock.set(at(5));
+        rig.shared.end_due();
+        assert!(
+            unshown.lock().unwrap().is_empty(),
+            "no sign from a module that is off"
+        );
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 0);
+    }
+
+    /// The notices `rig` hands to `on_unshown`.
+    fn unshown(rig: &Rig) -> Arc<Mutex<Vec<Notice>>> {
+        let unshown: Arc<Mutex<Vec<Notice>>> = Arc::default();
+        let sink = unshown.clone();
+        rig.shared.set_on_unshown(Arc::new(move |notice| {
+            sink.lock().unwrap().push(notice);
+        }));
+        unshown
+    }
+
+    /// Loads an empty store and starts timers of `seconds` labelled `label`, at 0 s.
+    fn started(rig: &Rig, dir: &TempDir, timers: &[(u64, &str)]) -> (Store, Vec<u32>) {
+        let store = Store::new(dir.path().to_path_buf());
+        rig.shared.load(store.clone());
+        let ids = timers
+            .iter()
+            .map(|(seconds, label)| {
+                rig.shared
+                    .change(|timers, now| {
+                        timers.start(Duration::from_secs(*seconds), Some((*label).into()), now)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        (store, ids)
+    }
+
+    #[test]
+    fn with_an_island_the_done_notice_goes_there_and_nowhere_else() {
+        let rig = rig();
+        let unshown = unshown(&rig);
+        let dir = TempDir::new("timer-shown");
+        started(&rig, &dir, &[(5, "tea")]);
+        rig.clock.set(at(5));
+        rig.shared.end_due();
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
+        assert!(unshown.lock().unwrap().is_empty(), "no second sign");
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn without_an_island_timers_that_end_together_give_one_unshown_notice() {
+        for sound in [true, false] {
+            let rig = rig();
+            rig.shared.set_sound(sound);
+            let unshown = unshown(&rig);
+            lock(&rig.shared.notifier).disconnect();
+            let dir = TempDir::new("timer-unshown");
+            let (store, _) = started(&rig, &dir, &[(5, "tea"), (5, "eggs"), (60, "later")]);
+            rig.clock.set(at(4));
+            rig.shared.end_due();
+            assert!(unshown.lock().unwrap().is_empty(), "1 s before the end");
+            rig.clock.set(at(5));
+            rig.shared.end_due();
+            let got = unshown.lock().unwrap().clone();
+            assert_eq!(got.len(), 1, "one for the batch (sound {sound})");
+            assert_eq!(got[0].text, Label::plural("timer.notice.done_many", 2));
+            assert_eq!(
+                got[0].detail,
+                Some(toolcrab_core::notice::Detail::Text("tea, eggs".into()))
+            );
+            assert!(rig.notices.lock().unwrap().is_empty());
+            assert_eq!(
+                rig.sounds.0.load(Ordering::SeqCst),
+                usize::from(sound),
+                "the sound follows its switch alone"
+            );
+            rig.clock.set(at(30));
+            rig.shared.end_due();
+            assert_eq!(unshown.lock().unwrap().len(), 1, "never twice");
+            rig.clock.set(at(60));
+            rig.shared.end_due();
+            assert_eq!(
+                unshown.lock().unwrap().len(),
+                2,
+                "the next end gives its own"
+            );
+            assert!(store.load().unwrap().timers.iter().all(Timer::is_done));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_or_paused_timer_gives_no_sign() {
+        let rig = rig();
+        let unshown = unshown(&rig);
+        lock(&rig.shared.notifier).disconnect();
+        let dir = TempDir::new("timer-cancelled");
+        let (_, ids) = started(&rig, &dir, &[(5, "tea"), (5, "eggs")]);
+        rig.shared
+            .change(|timers, _| timers.cancel(ids[0]))
+            .unwrap();
+        rig.shared
+            .change(|timers, now| timers.pause(ids[1], now))
+            .unwrap();
+        rig.clock.set(at(60));
+        rig.shared.end_due();
+        assert!(unshown.lock().unwrap().is_empty());
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_unshown_notice_nobody_takes_leaves_the_end_intact() {
+        let rig = rig();
+        lock(&rig.shared.notifier).disconnect();
+        let (sender, receiver) = std::sync::mpsc::channel::<Notice>();
+        drop(receiver);
+        rig.shared.set_on_unshown(Arc::new(move |notice| {
+            let _ = sender.send(notice);
+        }));
+        let dir = TempDir::new("timer-unshown-lost");
+        let (store, ids) = started(&rig, &dir, &[(5, "tea")]);
+        rig.clock.set(at(5));
+        rig.shared.end_due();
+        assert_eq!(rig.sounds.0.load(Ordering::SeqCst), 1);
+        assert!(store.load().unwrap().timers[0].is_done(), "saved as done");
+        rig.shared
+            .change(|timers, _| timers.dismiss(ids[0]))
+            .unwrap();
+        assert!(rig.shared.timers().is_empty());
+    }
+
+    /// A store holding one timer that ended at 1 s and one paused at 0 s.
+    fn saved_with_an_old_done_timer(dir: &TempDir) -> (Store, u32, u32) {
+        let store = Store::new(dir.path().to_path_buf());
+        let mut saved = Timers::default();
+        let paused = saved.start(Duration::from_secs(60), None, at(0)).unwrap();
+        saved.pause(paused, at(0)).unwrap();
+        let done = saved.start(Duration::from_secs(1), None, at(0)).unwrap();
+        saved.refresh(at(1));
+        store.save(&saved).unwrap();
+        (store, paused, done)
+    }
+
+    fn ids(timers: &[Timer]) -> Vec<u32> {
+        timers.iter().map(|timer| timer.id).collect()
+    }
+
+    #[test]
+    fn at_start_old_done_timers_go_once_the_setting_is_known_and_never_before() {
+        let dir = TempDir::new("timer-sweep-start");
+        let (store, paused, done) = saved_with_an_old_done_timer(&dir);
+        let rig = rig();
+        rig.clock.set(at(1 + 3600));
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        wait_for("the first round", || {
+            rig.shared.rounds.load(Ordering::SeqCst) >= 1
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&rig.shared.timers()),
+            [done, paused],
+            "no setting yet: nothing goes"
+        );
+        rig.shared.set_keep(KeepDone::Hour);
+        wait_for("the sweep", || rig.shared.timers().len() == 1);
+        assert_eq!(ids(&rig.shared.timers()), [paused]);
+        assert_eq!(ids(&store.load().unwrap().timers), [paused], "saved");
+    }
+
+    #[test]
+    fn a_saved_setting_applied_before_start_sweeps_in_the_first_round() {
+        let dir = TempDir::new("timer-sweep-first-round");
+        let (store, paused, _) = saved_with_an_old_done_timer(&dir);
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Day);
+        rig.clock.set(at(1 + 86_400));
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        wait_for("the sweep", || rig.shared.timers().len() == 1);
+        assert_eq!(ids(&store.load().unwrap().timers), [paused]);
+        assert!(
+            rig.notices.lock().unwrap().is_empty(),
+            "a removal is silent"
+        );
+    }
+
+    #[test]
+    fn a_shorter_setting_applies_at_once_and_a_longer_one_keeps() {
+        let dir = TempDir::new("timer-sweep-setting");
+        let (store, paused, done) = saved_with_an_old_done_timer(&dir);
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Week);
+        rig.clock.set(at(1 + 2 * 3600));
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let seen = changes.clone();
+        rig.shared.set_on_change(Arc::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }));
+        for keep in [KeepDone::Forever, KeepDone::Day, KeepDone::Week] {
+            rig.shared.set_keep(keep);
+            thread::sleep(Duration::from_millis(50));
+            assert_eq!(ids(&rig.shared.timers()), [done, paused], "{keep:?}");
+        }
+        assert_eq!(changes.load(Ordering::SeqCst), 0, "nothing changed");
+        rig.shared.set_keep(KeepDone::Hour);
+        wait_for("the sweep", || rig.shared.timers().len() == 1);
+        wait_for("the UI hears of it", || changes.load(Ordering::SeqCst) == 1);
+        assert_eq!(ids(&store.load().unwrap().timers), [paused]);
+    }
+
+    #[test]
+    fn the_waiter_removes_a_done_timer_when_its_time_comes() {
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Hour);
+        let dir = TempDir::new("timer-sweep-due");
+        let store = Store::new(dir.path().to_path_buf());
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        rig.shared
+            .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
+            .unwrap();
+        {
+            let _inner = lock(&rig.shared.inner);
+            rig.clock.set(at(5));
+            rig.shared.wake.notify_all();
+        }
+        wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(rig.shared.timers().len(), 1, "just ended: kept");
+        {
+            let _inner = lock(&rig.shared.inner);
+            rig.clock.set(at(5 + 3599));
+            rig.shared.wake.notify_all();
+        }
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(rig.shared.timers().len(), 1, "1 s before the hour");
+        {
+            let _inner = lock(&rig.shared.inner);
+            rig.clock.set(at(5 + 3600));
+            rig.shared.wake.notify_all();
+        }
+        wait_for("the sweep", || rig.shared.timers().is_empty());
+        assert!(store.load().unwrap().timers.is_empty());
+        assert_eq!(rig.notices.lock().unwrap().len(), 1, "no second sign");
+    }
+
+    /// Moves the fake clock to `time` and wakes the waiter.
+    fn move_clock(rig: &Rig, time: SystemTime) {
+        // Under the lock the waiter is either parked (and woken) or has not read the clock yet.
+        let _inner = lock(&rig.shared.inner);
+        rig.clock.set(time);
+        rig.shared.wake.notify_all();
+    }
+
+    #[test]
+    fn a_timer_that_ends_after_its_keep_period_is_announced_and_kept_a_full_period() {
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Hour);
+        let dir = TempDir::new("timer-sweep-late-end");
+        let store = Store::new(dir.path().to_path_buf());
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        let id = rig
+            .shared
+            .change(|timers, now| timers.start(Duration::from_secs(5), None, now))
+            .unwrap();
+        // The Mac slept two hours past the end: the end and its hour both passed unseen.
+        let announced = 5 + 2 * 3600;
+        move_clock(&rig, at(announced));
+        wait_for("the end", || !rig.notices.lock().unwrap().is_empty());
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&rig.shared.timers()),
+            [id],
+            "announced and still listed"
+        );
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
+        let saved = store.load().unwrap();
+        assert_eq!(
+            saved.get(id).unwrap().kept_from,
+            Some(timers::millis(at(announced)))
+        );
+        move_clock(&rig, at(announced + 3599));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(ids(&rig.shared.timers()), [id], "1 s before the hour");
+        move_clock(&rig, at(announced + 3600));
+        wait_for("the sweep", || rig.shared.timers().is_empty());
+        assert!(store.load().unwrap().timers.is_empty());
+    }
+
+    #[test]
+    fn a_timer_that_ended_days_before_the_launch_stays_a_full_period_across_restarts() {
+        let dir = TempDir::new("timer-sweep-launch-late");
+        let store = Store::new(dir.path().to_path_buf());
+        let mut saved = Timers::default();
+        let id = saved.start(Duration::from_secs(60), None, at(0)).unwrap();
+        store.save(&saved).unwrap();
+        let launch = 60 + 3 * 86_400;
+        let first = rig();
+        first.shared.set_keep(KeepDone::Day);
+        first.clock.set(at(launch));
+        let waiter = Waiter::start(first.shared.clone(), store.clone()).unwrap();
+        wait_for("the end at launch", || {
+            !first.notices.lock().unwrap().is_empty()
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&first.shared.timers()),
+            [id],
+            "announced and still listed"
+        );
+        drop(waiter);
+        let next = rig();
+        next.shared.set_keep(KeepDone::Day);
+        next.clock.set(at(launch + 86_399));
+        let waiter = Waiter::start(next.shared.clone(), store.clone()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&next.shared.timers()),
+            [id],
+            "the next launch keeps the base"
+        );
+        assert!(next.notices.lock().unwrap().is_empty(), "never twice");
+        drop(waiter);
+        let last = rig();
+        last.shared.set_keep(KeepDone::Day);
+        last.clock.set(at(launch + 86_400));
+        let _waiter = Waiter::start(last.shared.clone(), store.clone()).unwrap();
+        wait_for("the sweep", || last.shared.timers().is_empty());
+        assert!(store.load().unwrap().timers.is_empty());
+    }
+
+    #[test]
+    fn a_pinned_old_timer_stays_and_an_unpin_keeps_it_a_full_period_from_then() {
+        let dir = TempDir::new("timer-sweep-unpin");
+        let (store, paused, done) = saved_with_an_old_done_timer(&dir);
+        let mut saved = store.load().unwrap();
+        saved.set_pinned(done, true, at(1)).unwrap();
+        store.save(&saved).unwrap();
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Hour);
+        let unpinned = 1 + 7 * 86_400;
+        rig.clock.set(at(unpinned));
+        let _waiter = Waiter::start(rig.shared.clone(), store.clone()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(ids(&rig.shared.timers()), [done, paused], "pinned");
+        rig.shared
+            .change(|timers, now| timers.set_pinned(done, false, now))
+            .unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ids(&rig.shared.timers()),
+            [done, paused],
+            "not at the unpin"
+        );
+        assert_eq!(ids(&store.load().unwrap().timers), [paused, done], "saved");
+        move_clock(&rig, at(unpinned + 3599));
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(ids(&rig.shared.timers()), [done, paused], "1 s before");
+        move_clock(&rig, at(unpinned + 3600));
+        wait_for("the sweep", || rig.shared.timers().len() == 1);
+        assert_eq!(ids(&store.load().unwrap().timers), [paused]);
+    }
+
+    #[test]
+    fn a_clock_that_went_back_keeps_the_done_timer() {
+        let dir = TempDir::new("timer-sweep-back");
+        let (store, paused, done) = saved_with_an_old_done_timer(&dir);
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Hour);
+        rig.clock.set(at(0));
+        let _waiter = Waiter::start(rig.shared.clone(), store).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(ids(&rig.shared.timers()), [done, paused]);
+    }
+
+    #[test]
+    fn a_stopped_feature_sweeps_nothing() {
+        let rig = rig();
+        rig.shared.set_keep(KeepDone::Hour);
+        rig.clock.set(at(100_000));
+        rig.shared.sweep();
+        assert!(rig.shared.timers().is_empty());
+    }
+
+    #[test]
+    fn show_notice_reports_whether_an_island_got_it() {
+        let rig = rig();
+        let notice = Notice::new(DONE_NOTICE, Glyph::Timer, "x");
+        assert!(rig.shared.show_notice(notice.clone()));
+        lock(&rig.shared.notifier).disconnect();
+        assert!(!rig.shared.show_notice(notice));
+        assert_eq!(rig.notices.lock().unwrap().len(), 1);
     }
 }

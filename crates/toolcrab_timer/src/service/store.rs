@@ -110,6 +110,106 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_round_trips_and_is_written_only_when_set() {
+        const FIXTURE: &str = include_str!("fixtures/timers_v1.json");
+        let dir = TempDir::new("timer-pinned");
+        let store = Store::new(dir.path().to_path_buf());
+        std::fs::write(store.path(), FIXTURE).unwrap();
+        let mut timers = store.load().unwrap();
+        assert!(
+            timers.timers.iter().all(|timer| !timer.pinned),
+            "a file without the field: none pinned"
+        );
+        timers.set_pinned(3, true, at(0)).unwrap();
+        store.save(&timers).unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(text.matches("\"pinned\"").count(), 1, "{text}");
+        assert!(text.contains("\"version\": 1"), "the same version: {text}");
+        assert_eq!(store.load().unwrap(), timers);
+        timers.set_pinned(3, false, at(0)).unwrap();
+        store.save(&timers).unwrap();
+        assert!(
+            !std::fs::read_to_string(store.path())
+                .unwrap()
+                .contains("pinned")
+        );
+    }
+
+    #[test]
+    fn a_late_end_base_round_trips_and_is_written_only_when_set() {
+        const FIXTURE: &str = include_str!("fixtures/timers_v1.json");
+        let dir = TempDir::new("timer-kept-from");
+        let store = Store::new(dir.path().to_path_buf());
+        std::fs::write(store.path(), FIXTURE).unwrap();
+        let mut timers = store.load().unwrap();
+        assert!(
+            timers.timers.iter().all(|timer| timer.kept_from.is_none()),
+            "a file without the field: no base"
+        );
+        let late = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        timers.refresh(at(500));
+        store.save(&timers).unwrap();
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        assert_eq!(text.matches("\"kept_from\"").count(), 1, "{text}");
+        assert!(text.contains("\"version\": 1"), "the same version: {text}");
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded, timers);
+        assert_eq!(loaded.get(late).unwrap().kept_from, Some(1_000_500_000));
+        timers.restart(late, at(600)).unwrap();
+        store.save(&timers).unwrap();
+        assert!(
+            !std::fs::read_to_string(store.path())
+                .unwrap()
+                .contains("kept_from")
+        );
+    }
+
+    /// A timer as 0.2.1 reads it: without `pinned` and `kept_from`.
+    #[derive(Debug, Deserialize)]
+    struct ReleasedTimer {
+        id: u32,
+        #[serde(flatten)]
+        state: crate::service::timers::State,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct ReleasedFile {
+        version: u32,
+        timers: Vec<ReleasedTimer>,
+    }
+
+    #[test]
+    fn a_file_with_a_pin_and_a_base_still_reads_as_the_released_shape() {
+        let dir = TempDir::new("timer-pinned-released");
+        let store = Store::new(dir.path().to_path_buf());
+        let mut timers = fixture_timers();
+        timers.set_pinned(1, true, at(0)).unwrap();
+        timers.set_pinned(2, true, at(0)).unwrap();
+        timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        timers.refresh(at(500));
+        store.save(&timers).unwrap();
+        assert!(
+            std::fs::read_to_string(store.path())
+                .unwrap()
+                .contains("kept_from")
+        );
+        let text = std::fs::read_to_string(store.path()).unwrap();
+        let released: ReleasedFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(released.version, 1);
+        let read: Vec<_> = released
+            .timers
+            .iter()
+            .map(|timer| (timer.id, timer.state))
+            .collect();
+        let saved: Vec<_> = timers
+            .timers
+            .iter()
+            .map(|timer| (timer.id, timer.state))
+            .collect();
+        assert_eq!(read, saved);
+    }
+
+    #[test]
     fn broken_and_newer_files_are_moved_aside_and_give_no_timers() {
         for content in [
             b"garbage".as_slice(),

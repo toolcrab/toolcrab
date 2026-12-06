@@ -315,10 +315,10 @@ pub const NEVER_DUCKED: &[(&str, Denial)] = &[
     ("cubase*", Denial::ProAudio),
 ];
 
-/// Why the ducking never lowers `app`: `denial` (call apps whatever the user allows), else a
-/// Linux or Windows id in `NEVER_DUCKED`, compared without regard to case.
-pub fn duck_denial(app: &AppId) -> Option<Denial> {
-    denial(Some(app), false).or_else(|| {
+/// Why the ducking never lowers `app`: `denial`, else a Linux or Windows id in `NEVER_DUCKED`,
+/// compared without regard to case; with `allow_calls`, call apps are lowered like any other.
+pub fn duck_denial(app: &AppId, allow_calls: bool) -> Option<Denial> {
+    denial(Some(app), allow_calls).or_else(|| {
         let name = match app.kind {
             AppIdKind::Bundle => return None,
             AppIdKind::Exe => app.exe_name()?,
@@ -332,6 +332,7 @@ pub fn duck_denial(app: &AppId) -> Option<Denial> {
                 None => name == *listed,
             })
             .map(|(_, denial)| *denial)
+            .filter(|denial| !(allow_calls && *denial == Denial::CallApp))
     })
 }
 
@@ -673,8 +674,8 @@ pub fn linger(
 /// ones (at 100 %), while they run and have a device to play to (see `plan` for the
 /// arguments). While `duck` is active, every other app that plays or has a tap (`taps`) gets
 /// one too (not one that plays elsewhere itself, `Duck::elsewhere`: a tap would move it), and
-/// each gain is lowered by its factor; call apps, music production apps and Toolcrab are
-/// never lowered.
+/// each gain is lowered by its factor; music production apps, Toolcrab and (unless
+/// `Duck::calls`) call apps are never lowered.
 pub fn wanted_taps(
     apps: &BTreeMap<String, Vec<Pid>>,
     settings: &BTreeMap<String, Setting>,
@@ -686,7 +687,7 @@ pub fn wanted_taps(
     apps.iter()
         .filter(|(_, pids)| !pids.is_empty())
         .filter_map(|(app, pids)| {
-            let ducked = duck.active && duckable(app);
+            let ducked = duck.active && duckable(app, duck.calls);
             let (setting, duck_only) = match settings.get(app) {
                 Some(setting) if !setting.is_default() => (*setting, false),
                 _ if routes.contains_key(app) => (Setting::default(), false),
@@ -1174,7 +1175,7 @@ mod tests {
 
     #[test]
     fn the_ducking_knows_call_and_music_production_apps_by_their_linux_and_windows_ids() {
-        let ducking = |app: &str| duck_denial(&AppId::parse(app));
+        let ducking = |app: &str| duck_denial(&AppId::parse(app), false);
         for app in [
             "desktop:us.zoom.Zoom",
             "desktop:Zoom",
@@ -1244,6 +1245,32 @@ mod tests {
             None,
             "the user may still control it"
         );
+    }
+
+    #[test]
+    fn allowing_calls_lets_the_ducking_lower_every_call_app_and_nothing_else() {
+        let allowed = |app: &str| duck_denial(&AppId::parse(app), true);
+        for (bundle_id, listed) in NEVER_CONTROLLED {
+            let want = (*listed != Denial::CallApp).then_some(*listed);
+            assert_eq!(allowed(bundle_id), want, "{bundle_id}");
+        }
+        for (listed, why) in NEVER_DUCKED {
+            let id = format!("desktop:{}", listed.trim_end_matches('*'));
+            let want = (*why != Denial::CallApp).then_some(*why);
+            assert_eq!(allowed(&id), want, "{id}");
+            assert_eq!(duck_denial(&AppId::parse(&id), false), Some(*why), "{id}");
+        }
+        for app in [
+            "exe:/opt/zoom/zoom",
+            r"exe:C:\Users\a\AppData\Local\DiscordPTB\app-1.0\DiscordPTB.exe",
+            "aumid:MSTeams_8wekyb3d8bbwe!MSTeams",
+            "com.microsoft.teams2",
+        ] {
+            assert_eq!(allowed(app), None, "{app}");
+        }
+        assert_eq!(allowed("org.toolcrab.Toolcrab"), Some(Denial::Toolcrab));
+        assert_eq!(allowed("exe:/opt/REAPER/reaper"), Some(Denial::ProAudio));
+        assert_eq!(allowed("com.spotify.client"), None);
     }
 
     fn rows() -> Vec<AppRow> {
@@ -2110,6 +2137,7 @@ mod tests {
             active: true,
             playing: playing.iter().map(|app| app.to_string()).collect(),
             elsewhere: BTreeSet::new(),
+            calls: false,
         }
     }
 
@@ -2269,6 +2297,82 @@ mod tests {
     }
 
     #[test]
+    fn a_duck_lowers_call_apps_only_while_they_are_allowed() {
+        let discord = r"exe:C:\Apps\Discord.exe";
+        let apps = map(&[
+            (ZOOM, pids_of(&[4])),
+            (LOGIC, pids_of(&[5])),
+            (TOOLCRAB, pids_of(&[6])),
+            ("desktop:us.zoom.Zoom", pids_of(&[8])),
+            (discord, pids_of(&[9])),
+            ("exe:/opt/REAPER/reaper", pids_of(&[10])),
+        ]);
+        let settings = map(&[(ZOOM, Setting::new(50, false))]);
+        let playing = [ZOOM, LOGIC, TOOLCRAB, "desktop:us.zoom.Zoom", discord];
+        let allowed = Duck {
+            calls: true,
+            ..ducking(0.2, &playing)
+        };
+        let low = ducked_gain(&Setting::default(), 0.2);
+        let create = |app: &str, pid, gain, duck_only| Action::Create {
+            app: app.into(),
+            target: target(&[pid], "out"),
+            gain,
+            duck_only,
+        };
+        assert_eq!(
+            duck_plan(
+                &apps,
+                &settings,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &allowed
+            ),
+            [
+                create("desktop:us.zoom.Zoom", 8, low, true),
+                create(discord, 9, low, true),
+                create(ZOOM, 4, ducked_gain(&Setting::new(50, false), 0.2), false),
+            ],
+            "50 % × 0.2 = 10 %; music production apps and Toolcrab stay"
+        );
+        assert_eq!(
+            duck_plan(
+                &apps,
+                &settings,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &ducking(0.2, &playing)
+            ),
+            [create(ZOOM, 4, Setting::new(50, false).gain(), false)],
+            "not allowed: no duck taps, its own volume unlowered"
+        );
+        let taps = map(&[(discord, target(&[9], "out"))]);
+        assert_eq!(
+            duck_plan(&apps, &BTreeMap::new(), &BTreeMap::new(), &taps, &{
+                Duck {
+                    calls: false,
+                    ..allowed.clone()
+                }
+            }),
+            [Action::Destroy {
+                app: discord.into()
+            }],
+            "turned off mid-duck: its duck tap goes"
+        );
+        let idle = Duck {
+            calls: true,
+            ..Duck::NONE
+        };
+        assert_eq!(
+            duck_plan(&apps, &BTreeMap::new(), &BTreeMap::new(), &taps, &idle),
+            [Action::Destroy {
+                app: discord.into()
+            }],
+            "allowed but no duck: nothing lowered"
+        );
+    }
+
+    #[test]
     fn a_duck_that_starts_taps_at_full_gain() {
         let apps = map(&[(SPOTIFY, pids_of(&[1]))]);
         let settings = map(&[(SPOTIFY, Setting::new(80, false))]);
@@ -2321,6 +2425,7 @@ mod tests {
                 .map(String::from)
                 .collect(),
             elsewhere: BTreeSet::new(),
+            calls: false,
         };
         let without = duck_plan(&apps, &settings, &routes, &taps, &Duck::NONE);
         assert_eq!(duck_plan(&apps, &settings, &routes, &taps, &idle), without);

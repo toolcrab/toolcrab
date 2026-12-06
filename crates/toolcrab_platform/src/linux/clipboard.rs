@@ -36,7 +36,10 @@ use super::selection::{
 };
 use super::source::{self, Own, SourceLookups};
 use crate::pasteboard_kind::{MAX_RICH_BYTES, RawPasteboard, read_offer};
-use crate::{AppId, Pasteboard, PasteboardContent, PasteboardRead, Pid, RichText, Unsupported};
+use crate::{
+    AppId, Pasteboard, PasteboardContent, PasteboardRead, PasteboardUntouched, Pid, RichText,
+    Unsupported,
+};
 
 /// How long the capability probe waits for the X server.
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -171,8 +174,10 @@ impl Pasteboard for X11Clipboard {
             .get_or_init(|| Owner::start().map_err(|error| format!("{error:#}")))
             .as_ref()
             .map_err(|error| anyhow!("{error}"))
-            .context("the clipboard owner")?
-            .claim(OwnOffer::new(content, rich, concealed))
+            .context("the clipboard owner")
+            .and_then(|owner| owner.claim(OwnOffer::new(content, rich, concealed)))
+            // `CHANGES` counts an own claim only once it succeeded.
+            .context(PasteboardUntouched)
     }
 
     // X11 has no empty CLIPBOARD to take: owning it with nothing on offer reads as empty, and

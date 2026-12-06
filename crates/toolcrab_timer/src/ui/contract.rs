@@ -11,9 +11,10 @@ use toolcrab_ui::feature::{
     Automatic, FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec, WidgetSpec,
 };
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
-use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, ShowSection, host, key};
+use toolcrab_ui::{Lucide, QuickItem, QuickShape, Section, ShowSection, host, key, t};
 
 use super::{QUICK_ID, TimerModel};
+use crate::service::retention::KeepDone;
 use crate::{ID, TimerFeature, TimerHandle, TimerSettings};
 
 /// The timers as a GPUI entity, for the section and the quick strip.
@@ -21,9 +22,11 @@ pub struct TimerUi(pub Entity<TimerModel>);
 
 impl Global for TimerUi {}
 
-/// The `[timer]` section, or its defaults when it is broken.
+/// The `[timer]` section, or its defaults when it is broken (see
+/// `TimerSettings::keep_unless_chosen`).
 pub fn timer_settings(cx: &App) -> TimerSettings {
-    host::section(cx, ID)
+    host::section::<TimerSettings>(cx, ID)
+        .keep_unless_chosen(host::loaded_at_start(cx), host::settings(cx))
 }
 
 /// Gives the feature and the model the saved settings (at start and after every change).
@@ -265,7 +268,16 @@ impl FeatureUi for TimerFeatureUi {
     }
 }
 
-/// The end sound, the quick button's default and the presets.
+fn keep_label(keep: KeepDone) -> String {
+    match keep {
+        KeepDone::Hour => t!("settings.timer.keep_hour"),
+        KeepDone::Day => t!("settings.timer.keep_day"),
+        KeepDone::Week => t!("settings.timer.keep_week"),
+        KeepDone::Forever => t!("settings.timer.keep_forever"),
+    }
+}
+
+/// The end sound, the quick button's default, the presets and how long finished timers stay.
 fn page_groups() -> Vec<Group> {
     let (min, max) = default_minutes_range();
     let default_field = Control::Number {
@@ -281,6 +293,18 @@ fn page_groups() -> Vec<Group> {
         read: Rc::new(|cx| SharedString::from(presets_text(cx))),
         write: Rc::new(|text, _| json!(presets_value(text))),
     };
+    let keep_options = KeepDone::ALL
+        .into_iter()
+        .map(|keep| {
+            (
+                SharedString::from(keep.as_config()),
+                SharedString::from(keep_label(keep)),
+            )
+        })
+        .collect();
+    let keep_field = Control::words("timer.keep_done", keep_options, |cx| {
+        SharedString::from(timer_settings(cx).keep_done().as_config())
+    });
     vec![
         Group::new()
             .row(
@@ -299,6 +323,10 @@ fn page_groups() -> Vec<Group> {
             .row(
                 Row::new(Text::SettingLabel("timer.presets"), presets_field)
                     .description(Text::Key(key!("settings.timer.presets_description"))),
+            )
+            .row(
+                Row::new(Text::SettingLabel("timer.keep_done"), keep_field)
+                    .description(Text::Key(key!("settings.timer.keep_done_description"))),
             ),
     ]
 }

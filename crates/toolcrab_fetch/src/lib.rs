@@ -64,10 +64,11 @@ impl std::error::Error for DownloadError {}
 ///
 /// The bytes go to `<file>.part`, which a later call resumes. The file is renamed to its final
 /// name only when its size is `file.bytes` and its sha256 is `file.sha256`. A file already
-/// installed with the right size is returned without a request. `cancel` is checked between
-/// reads, also while a `.part` is hashed before a resume. `progress(done, total)` gets bytes on
-/// disk (while resuming: bytes of the `.part` checked so far) and `file.bytes`, never decreasing
-/// except back to 0 when the server ignores the resume and sends the whole file again.
+/// installed passes the same check before it is returned without a request; one that fails it
+/// is removed and downloaded again. `cancel` is checked between reads, also while an installed
+/// file or a `.part` is hashed. `progress(done, total)` gets bytes on disk (while checking: bytes
+/// checked so far) and `file.bytes`, never decreasing except back to 0 when an installed file
+/// fails its check or the server ignores the resume and sends the whole file again.
 pub fn download(
     file: &File,
     dir: &Path,
@@ -77,7 +78,11 @@ pub fn download(
 ) -> Result<PathBuf, DownloadError> {
     let target = dir.join(file.name);
     if fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() == file.bytes) {
-        return Ok(target);
+        let (hasher, _) = hash_checked(&target, file.bytes, cancel, progress)?;
+        if verified(file, file.bytes, hasher) {
+            return Ok(target);
+        }
+        fs::remove_file(&target).map_err(DownloadError::Disk)?;
     }
     fs::create_dir_all(dir).map_err(DownloadError::Disk)?;
     let part_path = dir.join(format!("{}.part", file.name));
@@ -90,24 +95,11 @@ pub fn download(
         fs::remove_file(&part_path).map_err(DownloadError::Disk)?;
         done = 0;
     }
-    let mut hasher = Sha256::new();
-    let mut reported = None;
-    if done > 0 {
-        let whole = hash_file(&part_path, &mut hasher, |hashed| {
-            if cancel.load(Ordering::Relaxed) {
-                return false;
-            }
-            if hashed - reported.unwrap_or(0) >= PROGRESS_STEP || hashed == done {
-                progress(hashed, file.bytes);
-                reported = Some(hashed);
-            }
-            true
-        })
-        .map_err(DownloadError::Disk)?;
-        if !whole {
-            return Err(DownloadError::Cancelled);
-        }
-    }
+    let (mut hasher, reported) = if done > 0 {
+        hash_checked(&part_path, file.bytes, cancel, progress)?
+    } else {
+        (Sha256::new(), None)
+    };
     if cancel.load(Ordering::Relaxed) {
         return Err(DownloadError::Cancelled);
     }
@@ -225,6 +217,39 @@ fn hash_file(
     }
 }
 
+/// Hashes the file at `path`, reporting `progress(checked, total)` every `PROGRESS_STEP` and at
+/// its end; returns the hasher and the last value reported. `Cancelled` when `cancel` is set.
+fn hash_checked(
+    path: &Path,
+    total: u64,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(Sha256, Option<u64>), DownloadError> {
+    let len = fs::metadata(path).map_err(DownloadError::Disk)?.len();
+    let mut hasher = Sha256::new();
+    let mut reported = None;
+    let whole = hash_file(path, &mut hasher, |hashed| {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        if hashed - reported.unwrap_or(0) >= PROGRESS_STEP || hashed == len {
+            progress(hashed, total);
+            reported = Some(hashed);
+        }
+        true
+    })
+    .map_err(DownloadError::Disk)?;
+    if !whole {
+        return Err(DownloadError::Cancelled);
+    }
+    Ok((hasher, reported))
+}
+
+/// `done` bytes hashed into `hasher` are exactly `file`.
+fn verified(file: &File, done: u64, hasher: Sha256) -> bool {
+    done == file.bytes && to_hex(hasher) == file.sha256
+}
+
 /// Checks the size and the hash of the `.part`, then renames it to `target`.
 fn finish(
     file: &File,
@@ -233,7 +258,7 @@ fn finish(
     hasher: Sha256,
     target: &Path,
 ) -> Result<PathBuf, DownloadError> {
-    if done != file.bytes || to_hex(hasher) != file.sha256 {
+    if !verified(file, done, hasher) {
         return corrupt(part_path);
     }
     OpenOptions::new()
@@ -709,16 +734,79 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_file_of_the_right_size_needs_no_request() {
-        let dir = TempDir::new("dl-installed");
+    fn an_installed_file_with_the_right_hash_needs_no_request() {
+        for len in [0, 1, BUF_SIZE, LEN] {
+            let dir = TempDir::new("dl-installed");
+            let bytes = data(len);
+            fs::write(dir.file("m.bin"), &bytes).unwrap();
+            let server = Server::new(bytes.clone());
+            assert_installed(&dir, run(&file_of(&bytes), &dir.0, &server), &bytes);
+            assert!(server.calls().is_empty(), "{len}");
+        }
+    }
+
+    #[test]
+    fn an_installed_file_of_the_right_size_but_other_bytes_is_downloaded_again() {
+        for flip in [0, 500, 999] {
+            let dir = TempDir::new("dl-installed-swapped");
+            let bytes = data(1000);
+            let mut swapped = bytes.clone();
+            swapped[flip] ^= 1;
+            fs::write(dir.file("m.bin"), &swapped).unwrap();
+            let server = Server::new(bytes.clone());
+            assert_installed(&dir, run(&file_of(&bytes), &dir.0, &server), &bytes);
+            assert_eq!(server.calls(), [None], "{flip}");
+        }
+    }
+
+    #[test]
+    fn a_swapped_installed_file_is_never_returned_when_the_download_fails() {
+        let dir = TempDir::new("dl-installed-swapped-offline");
         let bytes = data(1000);
         fs::write(dir.file("m.bin"), vec![0; 1000]).unwrap();
-        let server = Server::new(bytes.clone());
-        assert_eq!(
-            run(&file_of(&bytes), &dir.0, &server).unwrap(),
-            dir.file("m.bin")
+        let server = Server {
+            status: Some(404),
+            ..Server::new(bytes.clone())
+        };
+        let result = run(&file_of(&bytes), &dir.0, &server);
+        assert!(matches!(result, Err(DownloadError::Http(404))));
+        assert!(!dir.file("m.bin").exists(), "the swapped file is removed");
+    }
+
+    #[test]
+    fn an_installed_file_shows_progress_while_it_is_checked() {
+        let dir = TempDir::new("dl-installed-progress");
+        let bytes = data(LEN);
+        fs::write(dir.file("m.bin"), &bytes).unwrap();
+        let seen = RefCell::new(Vec::new());
+        let result = download(
+            &file_of(&bytes),
+            &dir.0,
+            &Server::new(bytes.clone()),
+            &AtomicBool::new(false),
+            &|done, total| seen.borrow_mut().push((done, total)),
         );
+        assert_installed(&dir, result, &bytes);
+        let (step, len) = (PROGRESS_STEP, LEN as u64);
+        assert_eq!(
+            seen.into_inner(),
+            [(step, len), (2 * step, len), (3 * step, len), (len, len)]
+        );
+    }
+
+    #[test]
+    fn cancel_while_an_installed_file_is_checked_keeps_it_and_sends_no_request() {
+        let dir = TempDir::new("dl-installed-cancel");
+        let bytes = data(LEN);
+        fs::write(dir.file("m.bin"), &bytes).unwrap();
+        let server = Server::new(bytes.clone());
+        let cancel = AtomicBool::new(false);
+        let result = download(&file_of(&bytes), &dir.0, &server, &cancel, &|_, _| {
+            cancel.store(true, Ordering::Relaxed);
+        });
+        assert!(matches!(result, Err(DownloadError::Cancelled)));
         assert!(server.calls().is_empty());
+        assert_eq!(fs::read(dir.file("m.bin")).unwrap(), bytes);
     }
 
     #[test]

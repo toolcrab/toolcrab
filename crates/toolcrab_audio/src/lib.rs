@@ -121,8 +121,9 @@ pub fn settings() -> Vec<SettingSpec> {
             "Allow volume control for call apps",
             Kind::Bool,
             json!(false),
-            "Zoom, Teams, FaceTime and other call apps can be controlled like any app; this can \
-             break echo cancellation in calls. Off: they are never touched.",
+            "Zoom, Teams, FaceTime and other call apps can be controlled like any app and are \
+             lowered while a dictation records; this can break echo cancellation in calls. Off: \
+             they are never touched.",
         )
         .page("Audio"),
         SettingSpec::new(
@@ -2452,18 +2453,78 @@ pub(crate) mod tests {
             json!({ "app": "Music", "volume": 50 }),
         )
         .unwrap();
-        run(
+        let refused = run(
             &mut setup.registry,
             APP_OUTPUT,
             json!({ "app": "Music", "device": "desk" }),
         )
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(
+            refused.message,
+            format!(
+                "com.apple.Music on Desk: saved, not applied: {}",
+                TapError::NoOutputDevice
+            )
+        );
         // The retry comes after the backoff; the fallback right after it, with no new snapshot.
         wait_until("on the default", || {
             setup.source.tap_outputs() == [(vec![200], "speakers".to_string())]
         });
         assert_eq!(setup.source.taps(), [(vec![200], 0.25)], "the volume stays");
         assert_eq!(starts_on(&setup, &[200]), 4, "set, desk twice, default");
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == "Music");
+        assert_eq!(
+            music.and_then(|app| app.output).map(|output| output.uid),
+            Some("desk".to_string()),
+            "the choice stays saved"
+        );
+    }
+
+    #[test]
+    fn the_uis_route_that_fails_returns_at_once_and_stays_saved() {
+        let setup = with_devices("au-route-fails-ui");
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        assert_eq!(
+            setup.handle.set_app_output("com.apple.Music", Some("desk")),
+            Ok(())
+        );
+        wait_until("tried on desk", || starts_on(&setup, &[200]) >= 1);
+        let music = setup
+            .handle
+            .apps()
+            .into_iter()
+            .find(|app| app.name == "Music");
+        assert_eq!(
+            music.and_then(|app| app.output).map(|output| output.uid),
+            Some("desk".to_string())
+        );
+    }
+
+    #[test]
+    fn a_waited_route_back_to_the_default_or_of_an_app_not_playing_succeeds() {
+        let mut setup = with_devices("au-route-default");
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        let back = run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "Music", "device": "default" }),
+        )
+        .unwrap();
+        assert_eq!(
+            back,
+            json!({ "app": "com.apple.Music", "device": null, "name": "System default" })
+        );
+        let absent = run(
+            &mut setup.registry,
+            APP_OUTPUT,
+            json!({ "app": "com.example.Absent", "device": "desk" }),
+        )
+        .unwrap();
+        assert_eq!(absent["device"], "desk", "saved for when it plays");
     }
 
     #[test]
@@ -4979,7 +5040,7 @@ pub(crate) mod tests {
         );
         assert!(
             gain_on(&setup, &[520]).is_none(),
-            "a call app is never lowered"
+            "a call app is never lowered while not allowed"
         );
         assert!(setup.handle.ducked());
         assert_eq!(app_named(&setup, "com.apple.Music").volume, 50);
@@ -5258,15 +5319,55 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn call_apps_keep_their_own_volume_while_others_are_lowered() {
+    fn allowed_call_apps_are_lowered_from_their_own_volume_and_given_back() {
         let (mut setup, ducking) = ducked_at_once("au-duck-call");
         setup.handle.set_call_apps_allowed(true);
         set_volume(&mut setup, "zoom.us", 50);
         assert_eq!(gain_on(&setup, &[520]), Some(0.25));
         ducking.hold(Some(0.2));
         wait_until("browser", || gain_on(&setup, BROWSER) == Some(0.04));
+        wait_until("zoom at 50 % × 0.2", || {
+            gain_on(&setup, &[520]) == Some(0.01)
+        });
+        assert_eq!(app_named(&setup, "us.zoom.xos").volume, 50);
+
+        setup.handle.set_call_apps_allowed(false);
+        wait_until("the zoom tap released", || {
+            gain_on(&setup, &[520]).is_none()
+        });
         drained(&setup);
-        assert_eq!(gain_on(&setup, &[520]), Some(0.25));
+        assert_eq!(gain_on(&setup, BROWSER), Some(0.04), "the others stay low");
+
+        setup.handle.set_call_apps_allowed(true);
+        wait_until("zoom lowered again", || {
+            gain_on(&setup, &[520]) == Some(0.01)
+        });
+        ducking.hold(None);
+        wait_until("zoom given back", || gain_on(&setup, &[520]) == Some(0.25));
+        wait_until("the duck tap gone", || gain_on(&setup, BROWSER).is_none());
+        assert_eq!(saved_volume(&setup, "us.zoom.xos"), Some(50));
+    }
+
+    #[test]
+    fn a_playing_call_app_gets_a_duck_tap_only_while_allowed() {
+        let (setup, ducking) = ducked_at_once("au-duck-call-playing");
+        setup.source.emit(loud_scene(), Some("speakers"));
+        ducking.hold(Some(0.2));
+        wait_until("music", || gain_on(&setup, &[200]) == Some(0.04));
+        drained(&setup);
+        assert!(gain_on(&setup, &[520]).is_none(), "not allowed: no tap");
+
+        setup.handle.set_call_apps_allowed(true);
+        wait_until("zoom lowered", || gain_on(&setup, &[520]) == Some(0.04));
+        assert_eq!(
+            setup.source.relative_on(&[520]),
+            Some(true),
+            "it keeps its own volume, lowered"
+        );
+        assert_eq!(app_named(&setup, "us.zoom.xos").reason, None);
+        ducking.hold(None);
+        wait_until("the zoom tap gone", || gain_on(&setup, &[520]).is_none());
+        assert_eq!(setup.handle.saved_count(), 0, "nothing saved");
     }
 
     #[test]

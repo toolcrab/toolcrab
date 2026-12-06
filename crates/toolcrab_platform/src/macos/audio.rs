@@ -152,7 +152,7 @@ fn watch_loop(
     stopping: &AtomicBool,
     on_update: OnAudioUpdate,
 ) {
-    // The listeners get a pointer to this sender; it lives until they are all removed below.
+    // Leaked on purpose: the HAL may still run a queued callback after a remove, even a failed one.
     let client = Box::into_raw(Box::new(sender)).cast::<c_void>();
     for selector in SYSTEM_PROPERTIES {
         add_listener(SYSTEM, address(selector), client);
@@ -233,8 +233,6 @@ fn watch_loop(
         super::mute::Side::Input,
         client,
     );
-    // SAFETY: `client` came from `Box::into_raw` above and no listener refers to it any more.
-    drop(unsafe { Box::from_raw(client.cast::<mpsc::Sender<()>>()) });
 }
 
 /// The system object's properties the watcher listens to.
@@ -287,7 +285,7 @@ pub(crate) unsafe extern "C-unwind" fn on_property_change(
     _addresses: NonNull<AudioObjectPropertyAddress>,
     client: *mut c_void,
 ) -> i32 {
-    // SAFETY: `client` is the sender boxed in `watch_loop`, which outlives every listener.
+    // SAFETY: `client` is the sender leaked in `watch_loop`, so it is never freed.
     let sender = unsafe { &*client.cast::<mpsc::Sender<()>>() };
     let _ = sender.send(());
     0

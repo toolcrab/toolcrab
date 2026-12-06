@@ -221,10 +221,24 @@ fn outdated_value(shared: &Shared) -> Result<Value> {
         "checked_at": checked_at,
         "text": outdated_table(&state),
     });
-    if let Some(error) = state.check_error {
+    if let Some(error) = &state.check_error {
+        value["text"] = json!(failed_check_text(error, &state));
         value["error"] = json!(format!("the last check failed: {error}"));
     }
     Ok(value)
+}
+
+/// The text after a failed check: the failure first, then the list of the check before it;
+/// an empty list is never called up to date.
+fn failed_check_text(error: &service::CheckError, state: &State) -> String {
+    let failure = format!("The last check failed: {error}");
+    if !state.packages.iter().any(|package| package.outdated()) {
+        return failure;
+    }
+    format!(
+        "{failure}\nOutdated at the check before it:\n{}",
+        outdated_table(state)
+    )
 }
 
 fn refresh_value(shared: &Shared) -> Result<Value> {
@@ -421,7 +435,7 @@ mod tests {
 
     #[test]
     fn a_failed_first_check_is_an_error_and_a_later_one_a_warning() {
-        let (mut registry, _, runner) = registry();
+        let (mut registry, shared, runner) = registry();
         let failing = service::brew::Output {
             code: Some(1),
             stderr: "Error: offline".into(),
@@ -435,6 +449,38 @@ mod tests {
         *runner.outdated.lock().unwrap() = failing;
         let listed = settle(&mut registry, REFRESH).unwrap();
         assert_eq!(listed["count"], 2, "the last good list");
+        assert!(listed["error"].as_str().unwrap().contains("offline"));
+        let text = listed["text"].as_str().unwrap();
+        let (first, rest) = text.split_once('\n').unwrap();
+        assert!(first.starts_with("The last check failed: "), "{text}");
+        assert!(first.contains("offline"), "{text}");
+        assert_eq!(
+            rest,
+            format!(
+                "Outdated at the check before it:\n{}",
+                outdated_table(&shared.state())
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_check_after_an_empty_list_never_says_up_to_date() {
+        let (mut registry, _, runner) = registry();
+        *runner.outdated.lock().unwrap() = service::tests::ok(r#"{"formulae": [], "casks": []}"#);
+        let fresh = settle(&mut registry, OUTDATED).unwrap();
+        assert_eq!(fresh["text"], ui::logic::UP_TO_DATE);
+        assert_eq!(fresh.get("error"), None);
+        *runner.outdated.lock().unwrap() = service::brew::Output {
+            code: Some(1),
+            stderr: "Error: offline".into(),
+            ..Default::default()
+        };
+        let listed = settle(&mut registry, REFRESH).unwrap();
+        let text = listed["text"].as_str().unwrap();
+        assert!(text.starts_with("The last check failed: "), "{text}");
+        assert!(text.contains("offline") && !text.contains('\n'), "{text}");
+        assert!(!text.contains(ui::logic::UP_TO_DATE), "{text}");
+        assert_eq!(listed["count"], 0);
         assert!(listed["error"].as_str().unwrap().contains("offline"));
     }
 

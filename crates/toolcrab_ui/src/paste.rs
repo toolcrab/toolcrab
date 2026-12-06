@@ -78,11 +78,12 @@ pub fn paste_step(
 /// Starts a task that, `PASTE_DELAY` after the caller's surface was closed (or left open), sends
 /// the paste keys as `paste_step` decides: `count_before` is `pasteboard`'s change count before
 /// the copy, `closes` whether the surface really closed and so hands the focus back. A failed
-/// paste is reported in one line.
+/// paste is reported in one line; `failed` then gets its error, so the caller can tell the user.
 pub fn paste_after_close(
     pasteboard: Box<dyn Pasteboard>,
     count_before: i64,
     closes: bool,
+    failed: impl FnOnce(&anyhow::Error) + 'static,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
@@ -100,6 +101,7 @@ pub fn paste_after_close(
                 PasteStep::Paste => {
                     if let Err(error) = toolcrab_platform::paste_into_frontmost() {
                         log::error!("cannot paste: {error:#}");
+                        failed(&error);
                     }
                     return;
                 }

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
 use icu_plurals::{PluralCategory, PluralRules, PluralRulesPreferences};
+use toolcrab_core::notice::Label;
 use toolcrab_platform::OsWords;
 use toolcrab_platform::os_words::{LINUX, MACOS, WINDOWS, os_words};
 
@@ -211,6 +212,23 @@ pub fn locale() -> String {
 /// that no file has comes back as the key itself.
 pub fn text(key: &str, args: &[(&str, &dyn Display)]) -> String {
     text_in(&rust_i18n::locale(), key, args)
+}
+
+/// The text of `label` in the current language: a key is looked up, plain text is kept.
+pub fn label_text(label: &Label) -> String {
+    match label {
+        Label::Plain(text) => text.clone(),
+        Label::Key { key, count, args } => {
+            let args: Vec<(&str, &dyn Display)> = args
+                .iter()
+                .map(|(name, value)| (*name, value as &dyn Display))
+                .collect();
+            match count {
+                Some(count) => plural(key, *count, &args),
+                None => text(key, &args),
+            }
+        }
+    }
 }
 
 /// The OS words the texts take: this OS's (`toolcrab_platform::os_words`), or another's when

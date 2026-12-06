@@ -277,6 +277,20 @@ pub fn copied_notice(kind: &EntryKind) -> Notice {
     .island_switch(NOTIFY_SWITCH)
 }
 
+/// "Copied, not pasted" for a chosen entry whose paste the app in front refused because it runs
+/// as administrator; the entry is on the clipboard, so the user can paste it by hand. `None`
+/// for any other failure, which only goes to the log.
+pub fn paste_failed_notice(error: &anyhow::Error) -> Option<Notice> {
+    toolcrab_platform::is_paste_into_elevated(error).then(|| {
+        Notice::new(
+            COPIED_NOTICE,
+            Glyph::Clipboard,
+            Label::key("clipboard.notice.copied"),
+        )
+        .detail(Label::key("dictation.notice.not_pasted_elevated"))
+    })
+}
+
 /// The `[island]` switch that gates "Copied".
 pub const NOTIFY_SWITCH: &str = "notify_copy";
 
@@ -353,17 +367,40 @@ impl Shared {
         *lock(&self.notifier) = notifier;
     }
 
-    /// Runs `write` (Toolcrab writing the pasteboard) and remembers the change count after it,
-    /// so the watcher records that copy without a "Copied" notice. The watcher waits for the
-    /// lock, so it cannot see the new count before it is remembered.
-    pub fn own_write<R>(&self, pasteboard: &dyn Pasteboard, write: impl FnOnce() -> R) -> R {
+    /// Shows `notice` on the island, when one is connected.
+    pub fn notice(&self, notice: Notice) {
+        lock(&self.notifier).notice(notice);
+    }
+
+    /// Runs `write` (Toolcrab writing the pasteboard) and, when the change count moved across
+    /// it, remembers the count after it, so the watcher records that copy without a "Copied"
+    /// notice: also when `write` failed after it had changed the pasteboard. A `write` that
+    /// failed before it changed anything (`is_pasteboard_untouched`) marks nothing, as a failure
+    /// before `own_write` does: the count moved for another app's copy, which keeps its rules.
+    /// Then, when `write` succeeded, runs `then` (the steps after the write), whose result does
+    /// not decide whose the change is. The watcher waits for the lock until `then` is done, so
+    /// it cannot see the new count before it is remembered.
+    pub fn own_write<R>(
+        &self,
+        pasteboard: &dyn Pasteboard,
+        write: impl FnOnce() -> Result<()>,
+        then: impl FnOnce() -> Result<R>,
+    ) -> Result<R> {
         let mut own = lock(&self.own_write);
-        let result = write();
-        own.last = Some(OwnWrite {
-            count: pasteboard.change_count(),
-            recorded: false,
-        });
-        result
+        let before = pasteboard.change_count();
+        let written = write();
+        let count = pasteboard.change_count();
+        let untouched = written
+            .as_ref()
+            .is_err_and(toolcrab_platform::is_pasteboard_untouched);
+        if count != before && !untouched {
+            own.last = Some(OwnWrite {
+                count,
+                recorded: false,
+            });
+        }
+        written?;
+        then()
     }
 
     /// Whether Toolcrab made the pasteboard change `count`: `None` it did not, `Some(true)` it
@@ -912,21 +949,19 @@ impl ClipboardService {
         Ok(changed.is_some())
     }
 
-    /// Removes unpinned entries, or all when `all`, and saves; with `all` the entries a damaged
-    /// load could not read and kept aside (`history.json.unread*`) go too, with their notice.
-    /// A whole history moved aside is never deleted. Returns how many entries went. Inside
-    /// `as_agent`, held instead, and the kept files stay.
+    /// Removes unpinned entries, or all when `all`, and saves; the entries a damaged load could
+    /// not read and kept aside (`history.json.unread*`) go too, with their notice. A whole
+    /// history moved aside is never deleted. Returns how many entries went. Inside `as_agent`,
+    /// held instead, and the kept files stay.
     pub fn clear(&self, all: bool) -> Result<usize> {
         if let Some(agent) = acting_agent() {
             return self.hold_taken(agent, |history| history.take_cleared(all));
         }
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
-        if all {
-            self.store.delete_unread();
-            let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
-            if gone.is_some() {
-                self.shared.notify();
-            }
+        self.store.delete_unread();
+        let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
+        if gone.is_some() {
+            self.shared.notify();
         }
         Ok(removed.unwrap_or(0))
     }
@@ -951,6 +986,16 @@ impl ClipboardService {
         self.shared.notify();
         saved?;
         Ok(count)
+    }
+
+    /// `Shared::own_write` on this service's history.
+    pub fn own_write<R>(
+        &self,
+        pasteboard: &dyn Pasteboard,
+        write: impl FnOnce() -> Result<()>,
+        then: impl FnOnce() -> Result<R>,
+    ) -> Result<R> {
+        self.shared.own_write(pasteboard, write, then)
     }
 
     /// Records Toolcrab's own write of `entry` marked concealed, which the watcher cannot read
@@ -1188,16 +1233,16 @@ impl Worker {
         } else {
             (source_app, other_app)
         };
+        let named = [source_app.as_ref(), other_app.as_ref()];
         let rule = if own {
             None
         } else {
-            apps::rule_for_copy(
-                &lock(&self.shared.rules),
-                &[source_app.as_ref(), other_app.as_ref()],
-                sources_known(),
-            )
+            apps::rule_for_copy(&lock(&self.shared.rules), &named, sources_known())
         };
         if rule == Some(AppRule::Never) {
+            if apps::app_unknown(&named, sources_known()) {
+                log_unknown_app_not_saved();
+            }
             return Ok(None);
         }
         // An image or files copy is stored without its app: the frontmost app is no reliable
@@ -1366,6 +1411,19 @@ impl BusyRetries {
     }
 }
 
+/// Notes that a copy was not saved because its app is unknown and the list has a Never rule:
+/// once a run as info, then as debug.
+fn log_unknown_app_not_saved() {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let note = "clipboard: a copy from an app the system does not name not saved: \
+                the strictest app rule (Never save) applies to such copies";
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::debug!("{note}");
+    } else {
+        log::info!("{note}");
+    }
+}
+
 /// Whether this OS tells which app made a copy; its own tests run on any OS, with fakes.
 fn sources_known() -> bool {
     cfg!(test) || source_known_with(toolcrab_platform::capabilities().source_app)
@@ -1490,6 +1548,50 @@ mod tests {
                 "password notices follow [clipboard] password_signal, not an island switch"
             );
         }
+    }
+
+    #[test]
+    fn only_a_paste_refused_by_an_elevated_app_tells_the_user() {
+        let elevated = anyhow::Error::new(toolcrab_platform::PasteIntoElevated);
+        let notice = paste_failed_notice(&elevated).expect("the elevated app is named");
+        assert_eq!(
+            (notice.kind, notice.glyph, notice.text.clone()),
+            (
+                COPIED_NOTICE,
+                Glyph::Clipboard,
+                Label::key("clipboard.notice.copied")
+            )
+        );
+        assert_eq!(
+            notice.detail,
+            Some(toolcrab_core::notice::Detail::Text(Label::key(
+                "dictation.notice.not_pasted_elevated"
+            )))
+        );
+        assert_eq!(
+            notice.island_switch, None,
+            "a paste that did not happen shows even with the Copied notices off"
+        );
+        assert_eq!(
+            english(&notice.text),
+            toolcrab_ui::i18n::text_in("en", "clipboard.notice.copied", &[])
+        );
+        assert!(
+            paste_failed_notice(&elevated.context("cannot send the paste keys")).is_some(),
+            "found under added context"
+        );
+        assert_eq!(
+            paste_failed_notice(&anyhow::anyhow!("the keys could not be sent")),
+            None,
+            "any other failure only goes to the log"
+        );
+        assert_eq!(
+            paste_failed_notice(&anyhow::anyhow!(
+                "Not pasted: the app in front runs as administrator"
+            )),
+            None,
+            "the error's type decides, not its words"
+        );
     }
 
     /// Waits until the service dealt with what `pasteboard` holds now, for checks that
@@ -1952,44 +2054,83 @@ mod tests {
     }
 
     #[test]
-    fn only_the_users_clear_all_deletes_kept_unread_entries_never_a_history_moved_aside() {
+    fn only_the_users_clear_deletes_kept_unread_entries_never_a_history_moved_aside() {
         let partial = br#"{"version":1,"entries":[{"id":"bad"}]}"#;
-        for (name, content, kept_name, deleted) in [
-            ("reset", &b"{ not json"[..], "history.json.broken", false),
-            (
-                "newer",
-                &br#"{"version":99,"entries":[]}"#[..],
-                "history.json.broken",
-                false,
-            ),
-            ("partial", &partial[..], "history.json.unread", true),
-        ] {
-            let dir = test_dir(&format!("svc-damage-clear-{name}"));
-            fs::write(dir.join("history.json"), content).unwrap();
-            // A whole copy an older version made stays through every clear.
-            let older = dir.join("history.json.broken.7");
-            fs::write(&older, br#"{"version":1,"entries":[]}"#).unwrap();
-            let pasteboard = FakePasteboard::new();
-            let shared = Arc::new(Shared::default());
-            let service = start_with(&pasteboard, &dir, &shared);
-            let kept = wait_damage(&shared).expect(name).kept;
-            assert_eq!(kept, dir.join(kept_name), "{name}");
-            as_agent("claude", || service.clear(true)).unwrap();
-            assert!(kept.exists(), "{name}: an agent's clear leaves it");
-            assert!(shared.load_damage().is_some(), "{name}");
-            assert_eq!(service.clear(false).unwrap(), 0, "{name}: nothing listed");
-            assert!(kept.exists(), "{name}: a plain clear leaves it");
-            assert!(shared.load_damage().is_some(), "{name}: and its notice");
-            assert_eq!(service.clear(true).unwrap(), 0, "{name}");
-            assert_eq!(kept.exists(), !deleted, "{name}: clear all");
-            assert_eq!(
-                shared.load_damage().is_none(),
-                deleted,
-                "{name}: the notice goes with its file only"
-            );
-            assert!(older.exists(), "{name}: an older whole copy stays");
-            drop(service);
+        for all in [false, true] {
+            for (name, content, kept_name, deleted) in [
+                ("reset", &b"{ not json"[..], "history.json.broken", false),
+                (
+                    "newer",
+                    &br#"{"version":99,"entries":[]}"#[..],
+                    "history.json.broken",
+                    false,
+                ),
+                ("partial", &partial[..], "history.json.unread", true),
+            ] {
+                let name = format!("{name} all={all}");
+                let dir = test_dir(&format!("svc-damage-clear-{name}"));
+                fs::write(dir.join("history.json"), content).unwrap();
+                // A whole copy an older version made stays through every clear.
+                let older = dir.join("history.json.broken.7");
+                fs::write(&older, br#"{"version":1,"entries":[]}"#).unwrap();
+                let pasteboard = FakePasteboard::new();
+                let shared = Arc::new(Shared::default());
+                let service = start_with(&pasteboard, &dir, &shared);
+                let kept = wait_damage(&shared).expect(&name).kept;
+                assert_eq!(kept, dir.join(kept_name), "{name}");
+                for agent_all in [false, true] {
+                    as_agent("claude", || service.clear(agent_all)).unwrap();
+                    assert!(kept.exists(), "{name}: an agent's clear leaves it");
+                    assert!(shared.load_damage().is_some(), "{name}: and its notice");
+                }
+                assert_eq!(service.clear(all).unwrap(), 0, "{name}: nothing listed");
+                assert_eq!(kept.exists(), !deleted, "{name}: the user's clear");
+                assert_eq!(
+                    shared.load_damage().is_none(),
+                    deleted,
+                    "{name}: the notice goes with its file only"
+                );
+                assert!(older.exists(), "{name}: an older whole copy stays");
+                assert_eq!(
+                    service.clear(all).unwrap(),
+                    0,
+                    "{name}: again, nothing to do"
+                );
+                assert!(older.exists(), "{name}");
+                drop(service);
+            }
         }
+    }
+
+    #[test]
+    fn the_users_clear_of_unpinned_entries_deletes_every_unread_copy_and_keeps_the_pins() {
+        let dir = test_dir("svc-damage-clear-pinned");
+        let good = |id: &str, pinned: bool| {
+            serde_json::json!({"id": id, "kind": {"type": "text", "text": id},
+                "created_at": 1, "pinned": pinned, "source_app": null})
+        };
+        let file = serde_json::json!({"version": 1, "entries":
+            [good("pin", true), {"id": "bad"}, good("plain", false)]});
+        fs::write(dir.join("history.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+        // An older unread copy, from a damaged load before this one.
+        let older = dir.join("history.json.unread.1");
+        fs::write(&older, br#"{"version":1,"entries":[7]}"#).unwrap();
+        let broken = dir.join("history.json.broken");
+        fs::write(&broken, b"{ not json").unwrap();
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        let kept = wait_damage(&shared).expect("damaged").kept;
+        assert_eq!(kept, dir.join("history.json.unread"));
+
+        assert_eq!(service.clear(false).unwrap(), 1, "the unpinned entry");
+        let entries = service.entries();
+        assert_eq!(texts(&entries), ["pin"]);
+        assert!(entries[0].pinned, "the pin stays");
+        assert!(!kept.exists() && !older.exists(), "every unread copy goes");
+        assert_eq!(shared.load_damage(), None, "with its notice");
+        assert!(broken.exists(), "a whole history moved aside stays");
+        drop(service);
     }
 
     #[test]
@@ -2266,9 +2407,16 @@ mod tests {
         copy_from(&service, &pasteboard, "older", Some("com.notes"));
         copy_from(&service, &pasteboard, "newer", None);
         shared.set_app_rule(&"com.banned".into(), Some(AppRule::Never));
-        shared.own_write(&pasteboard, || {
-            pasteboard.copy(text_from("older", "com.banned"))
-        });
+        shared
+            .own_write(
+                &pasteboard,
+                || {
+                    pasteboard.copy(text_from("older", "com.banned"));
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap();
         let entries = wait_for(&service, |e| texts(e) == ["older", "newer"]);
         assert_eq!(texts(&entries), ["older", "newer"]);
         assert_eq!(
@@ -2423,7 +2571,16 @@ mod tests {
         let (_dir, pasteboard, shared, service) = front_setup("svc-front-own");
         pasteboard.polls(&[(Some("com.never"), None)]);
         assert!(pasteboard.wait_polls());
-        shared.own_write(&pasteboard, || pasteboard.copy(plain(PASSWORD)));
+        shared
+            .own_write(
+                &pasteboard,
+                || {
+                    pasteboard.copy(plain(PASSWORD));
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap();
         let entries = wait_for(&service, |e| e.len() == 2);
         assert_eq!(texts(&entries), [PASSWORD, "first"]);
         assert_eq!(entries[0].source_app, None, "the own write names no app");
@@ -3024,7 +3181,16 @@ mod tests {
         copy_from(&service, &pasteboard, PASSWORD, Some("com.a"));
         copy_from(&service, &pasteboard, "other", None);
         let id = service.entries()[1].id.clone();
-        shared.own_write(&pasteboard, || pasteboard.copy_text(PASSWORD));
+        shared
+            .own_write(
+                &pasteboard,
+                || {
+                    pasteboard.copy_text(PASSWORD);
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap();
         let entries = wait_for(&service, |e| texts(e)[0] == PASSWORD);
         assert_eq!(
             (entries[0].id.as_str(), entries[0].secret),
@@ -3482,15 +3648,19 @@ mod tests {
         );
         settle(&pasteboard);
         *lock(&during_read) = Some(with_rtf("the user's words", "com.example.Notes"));
-        shared.own_write(&pasteboard, || {
-            pasteboard
-                .write(
-                    &PasteboardContent::Text("own".into()),
-                    &RichText::default(),
-                    false,
-                )
-                .unwrap()
-        });
+        shared
+            .own_write(
+                &pasteboard,
+                || {
+                    pasteboard.write(
+                        &PasteboardContent::Text("own".into()),
+                        &RichText::default(),
+                        false,
+                    )
+                },
+                || Ok(()),
+            )
+            .unwrap();
         wait_for(&service, |entries| {
             entries
                 .first()
@@ -3530,15 +3700,19 @@ mod tests {
         );
         settle(&pasteboard);
         *lock(&during_read) = Some(text_from("vault secret words", "com.example.Vault"));
-        shared.own_write(&pasteboard, || {
-            pasteboard
-                .write(
-                    &PasteboardContent::Text("own".into()),
-                    &RichText::default(),
-                    false,
-                )
-                .unwrap()
-        });
+        shared
+            .own_write(
+                &pasteboard,
+                || {
+                    pasteboard.write(
+                        &PasteboardContent::Text("own".into()),
+                        &RichText::default(),
+                        false,
+                    )
+                },
+                || Ok(()),
+            )
+            .unwrap();
         settle(&pasteboard);
         settle(&pasteboard);
         assert_eq!(
@@ -3549,6 +3723,272 @@ mod tests {
         let saved = fs::read_to_string(dir.join("history.json")).unwrap_or_default();
         assert!(!saved.contains("vault"), "{saved}");
         assert_eq!(texts_of(&notices), Vec::<String>::new());
+    }
+
+    /// A write that failed before it touched the pasteboard, as a copy whose entry is gone.
+    fn failed_before_writing(shared: &Shared, pasteboard: &FakePasteboard) {
+        let answer = shared.own_write(
+            pasteboard,
+            || anyhow::bail!("the write failed"),
+            || -> Result<()> { panic!("not after a failed write") },
+        );
+        assert_eq!(answer.unwrap_err().to_string(), "the write failed");
+    }
+
+    /// A write that failed with `error` before it changed the pasteboard, while `meanwhile`
+    /// (another app's copy) landed and moved the count.
+    fn failed_untouched(
+        shared: &Shared,
+        pasteboard: &FakePasteboard,
+        error: anyhow::Error,
+        meanwhile: impl FnOnce(),
+    ) {
+        let answer = shared.own_write(
+            pasteboard,
+            || {
+                meanwhile();
+                Err(error)
+            },
+            || -> Result<()> { panic!("not after a failed write") },
+        );
+        assert!(toolcrab_platform::is_pasteboard_untouched(
+            &answer.unwrap_err()
+        ));
+    }
+
+    /// As a Windows write that found the clipboard held by another app.
+    fn busy() -> anyhow::Error {
+        anyhow::Error::from(toolcrab_platform::PasteboardBusy).context("opening the clipboard")
+    }
+
+    /// As an X11 claim that another app's copy beat.
+    fn claim_lost() -> anyhow::Error {
+        anyhow::anyhow!("another app took the clipboard first")
+            .context(toolcrab_platform::PasteboardUntouched)
+    }
+
+    #[test]
+    fn a_never_apps_copy_during_a_write_that_found_the_clipboard_busy_is_not_saved() {
+        let dir = test_dir("svc-own-busy-never");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        shared.set_app_rules(never("com.example.Vault"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        failed_untouched(&shared, &pasteboard, busy(), || {
+            pasteboard.copy(text_from("vault secret words", "com.example.Vault"));
+        });
+        assert_eq!(shared.own_write_at(pasteboard.change_count()), None);
+        settle(&pasteboard);
+        settle(&pasteboard);
+        assert_eq!(texts(&service.entries()), Vec::<String>::new());
+        assert_eq!(texts_of(&notices), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_app_copy_during_a_claim_it_beat_is_recorded_as_the_apps() {
+        let dir = test_dir("svc-own-claim-lost");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        failed_untouched(&shared, &pasteboard, claim_lost(), || {
+            pasteboard.copy(text_from("notes words", "com.example.Notes"));
+        });
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["notes words"]);
+        assert_eq!(
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.example.Notes")
+        );
+        settle(&pasteboard);
+        assert_eq!(texts_of(&notices), ["Copied"]);
+    }
+
+    #[test]
+    fn a_never_apps_copy_after_a_write_failed_before_writing_is_not_saved() {
+        let dir = test_dir("svc-own-failed-never");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        shared.set_app_rules(never("com.example.Vault"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        failed_before_writing(&shared, &pasteboard);
+        pasteboard.copy(text_from("vault secret words", "com.example.Vault"));
+        assert_eq!(shared.own_write_at(pasteboard.change_count()), None);
+        settle(&pasteboard);
+        settle(&pasteboard);
+        assert_eq!(texts(&service.entries()), Vec::<String>::new());
+        assert_eq!(texts_of(&notices), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_app_copy_after_a_write_failed_before_writing_is_recorded_as_the_apps() {
+        let dir = test_dir("svc-own-failed-app");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        failed_before_writing(&shared, &pasteboard);
+        pasteboard.copy(text_from("notes words", "com.example.Notes"));
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["notes words"]);
+        assert_eq!(
+            entries[0].source_app.as_ref().and_then(AppId::as_bundle),
+            Some("com.example.Notes")
+        );
+        settle(&pasteboard);
+        assert_eq!(texts_of(&notices), ["Copied"]);
+    }
+
+    #[test]
+    fn a_write_that_moved_the_count_is_own_unless_it_failed_before_changing_anything() {
+        let pasteboard = FakePasteboard::new();
+        let shared = expiring();
+        let start = pasteboard.change_count();
+        failed_before_writing(&shared, &pasteboard);
+        assert_eq!(
+            shared.own_write_at(start),
+            None,
+            "a failed write, no change"
+        );
+
+        let answer = shared.own_write(&pasteboard, || Ok(()), || Ok(7));
+        assert_eq!(answer.unwrap(), 7, "the steps after a good write answer");
+        assert_eq!(
+            shared.own_write_at(start),
+            None,
+            "a write that changed nothing"
+        );
+
+        shared
+            .own_write(
+                &pasteboard,
+                || {
+                    pasteboard.copy_text("own");
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap();
+        let own = pasteboard.change_count();
+        assert_ne!(own, start);
+        assert_eq!(shared.own_write_at(own), Some(false));
+
+        failed_before_writing(&shared, &pasteboard);
+        assert_eq!(
+            shared.own_write_at(own),
+            Some(false),
+            "a failed write keeps the last own one"
+        );
+
+        let answer = shared.own_write(
+            &pasteboard,
+            || {
+                pasteboard.copy_text("plain only");
+                anyhow::bail!("the formatting was not written")
+            },
+            || -> Result<()> { panic!("not after a failed write") },
+        );
+        assert!(answer.is_err());
+        let partial = pasteboard.change_count();
+        assert_ne!(partial, own);
+        assert_eq!(
+            shared.own_write_at(partial),
+            Some(false),
+            "a write that failed after changing the pasteboard"
+        );
+
+        for error in [busy(), claim_lost()] {
+            failed_untouched(&shared, &pasteboard, error, || {
+                pasteboard.copy_text("app's")
+            });
+            let app = pasteboard.change_count();
+            assert_ne!(app, partial);
+            assert_eq!(
+                shared.own_write_at(app),
+                None,
+                "a write that failed before changing the pasteboard while the count moved"
+            );
+            assert_eq!(
+                shared.own_write_at(partial),
+                Some(false),
+                "it keeps the last own one"
+            );
+        }
+
+        let answer = shared.own_write(
+            &pasteboard,
+            || {
+                pasteboard.copy_text("unsaved");
+                Ok(())
+            },
+            || -> Result<()> { anyhow::bail!("history not saved") },
+        );
+        assert_eq!(answer.unwrap_err().to_string(), "history not saved");
+        let unsaved = pasteboard.change_count();
+        assert_ne!(unsaved, partial);
+        assert_eq!(
+            shared.own_write_at(unsaved),
+            Some(false),
+            "the steps after a good write do not decide"
+        );
+    }
+
+    #[test]
+    fn a_write_that_failed_after_changing_the_pasteboard_is_recorded_as_own() {
+        let dir = test_dir("svc-own-failed-late");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        shared.set_app_rules(never("com.example.Vault"));
+        let service = start_with(&pasteboard, &dir, &shared);
+        copy_from(&service, &pasteboard, "first", None);
+        pasteboard.polls(&[(Some("com.example.Vault"), None)]);
+        assert!(pasteboard.wait_polls());
+        let answer = shared.own_write(
+            &pasteboard,
+            || {
+                pasteboard.copy_text("own words");
+                anyhow::bail!("the formatting was not written")
+            },
+            || -> Result<()> { panic!("not after a failed write") },
+        );
+        assert!(answer.is_err());
+        let entries = wait_for(&service, |e| e.len() == 2);
+        assert_eq!(
+            texts(&entries),
+            ["own words", "first"],
+            "the Never app in front"
+        );
+        assert_eq!(entries[0].source_app, None, "the own write names no app");
+        settle(&pasteboard);
+        assert_eq!(texts_of(&notices), ["Copied"], "for the first copy only");
+    }
+
+    #[test]
+    fn a_good_write_whose_history_step_failed_is_recorded_as_own() {
+        let dir = test_dir("svc-own-then-failed");
+        let pasteboard = FakePasteboard::new();
+        let (shared, notices) = noticed(SecretSettings::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        settle(&pasteboard);
+        let answer = shared.own_write(
+            &pasteboard,
+            || {
+                pasteboard.write(
+                    &PasteboardContent::Text("own words".into()),
+                    &RichText::default(),
+                    false,
+                )
+            },
+            || -> Result<()> { anyhow::bail!("history not saved") },
+        );
+        assert_eq!(answer.unwrap_err().to_string(), "history not saved");
+        let entries = wait_for(&service, |e| !e.is_empty());
+        assert_eq!(texts(&entries), ["own words"]);
+        assert_eq!(entries[0].source_app, None);
+        settle(&pasteboard);
+        assert_eq!(texts_of(&notices), Vec::<String>::new(), "no Copied");
     }
 
     /// A shared state whose notices land in the returned receiver.
@@ -3623,7 +4063,16 @@ mod tests {
             ["Copied", "Copied"],
             "a copy again of a marked entry is no new password"
         );
-        shared.own_write(&pasteboard, || pasteboard.copy_text("other"));
+        shared
+            .own_write(
+                &pasteboard,
+                || {
+                    pasteboard.copy_text("other");
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap();
         wait_for(&service, |e| texts(e)[0] == "other");
         settle(&pasteboard);
         assert_eq!(texts_of(&notices), Vec::<String>::new(), "our own write");

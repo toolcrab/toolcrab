@@ -1628,6 +1628,13 @@ pub(crate) mod tests {
                         };
                         Some(settings.text_model_keep().as_config().into())
                     }
+                    "timer.keep_done" => {
+                        let settings = toolcrab_timer::TimerSettings {
+                            keep_done: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.keep_done().as_config().into())
+                    }
                     other => panic!("no parser known for the enum `{other}`; add it here"),
                 };
                 assert_eq!(back.as_deref(), Some(*word), "{name}: {word}");

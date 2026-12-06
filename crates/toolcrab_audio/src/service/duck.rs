@@ -127,6 +127,7 @@ impl Ramp {
             active: factor < 1.0 || !self.settled(now),
             playing,
             elsewhere: BTreeSet::new(),
+            calls: false,
         }
     }
 }
@@ -160,6 +161,8 @@ pub struct Duck {
     /// The apps (keys) that play to another device than the default output themselves: a tap
     /// would move their sound to it (`plays_elsewhere`).
     pub elsewhere: BTreeSet<String>,
+    /// Call apps are lowered too: the user allows controlling them (`[audio] allow_call_apps`).
+    pub calls: bool,
 }
 
 impl Duck {
@@ -169,13 +172,14 @@ impl Duck {
         active: false,
         playing: BTreeSet::new(),
         elsewhere: BTreeSet::new(),
+        calls: false,
     };
 }
 
-/// True when the app (key) is lowered by a duck: never call apps (even where the user allows
-/// controlling them), music production apps or Toolcrab (see `duck_denial`).
-pub fn duckable(app: &str) -> bool {
-    duck_denial(&AppId::parse(app)).is_none()
+/// True when the app (key) is lowered by a duck: never music production apps or Toolcrab, and
+/// call apps only with `allow_calls` (see `duck_denial`).
+pub fn duckable(app: &str, allow_calls: bool) -> bool {
+    duck_denial(&AppId::parse(app), allow_calls).is_none()
 }
 
 /// The gain of an app at `setting` lowered by `factor` (clamped to 0..=1): the volume curve

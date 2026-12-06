@@ -18,6 +18,10 @@ These run without the app:
 - `toolcrab report` prints the details of the newest error report (or this system's details),
   with the last lines of the log, and opens an empty GitHub issue form to paste them into;
   nothing is in the link. `--print` prints the details and the form's link without opening it.
+- `toolcrab disconnect-agents` takes Toolcrab out of every agent on this computer, as Disconnect
+  in Settings → Agents does, Claude Code's status line and hooks too (your own status line comes
+  back). It prints one line per agent and exits 1 when one failed. The Windows uninstaller runs
+  it; on macOS and Linux run it before you delete Toolcrab.
 
 `doctor` and the app's commands take `--json` for the raw result.
 
@@ -40,6 +44,7 @@ toolcrab clipboard get <id> --reveal               # show a likely password (mas
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
+toolcrab timer pin 1                               # keep timer 1 in the list once it is done
 toolcrab awake on                                  # keep the computer awake
 toolcrab dictation toggle                          # start or stop a dictation
 toolcrab dictation list --query invoice            # the dictations that mention "invoice"
@@ -137,10 +142,10 @@ sessions" to turn it back on. What is added:
 {
   "statusLine": {
     "type": "command",
-    "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-status-line"
+    "command": "[ ! -x '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' ] || exec '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-status-line"
   },
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "'/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-hook" }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "[ ! -x '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' ] || exec '/Applications/Toolcrab.app/Contents/MacOS/toolcrab' claude-hook" }] }],
     "SessionEnd": [ … the same … ],
     "SubagentStart": [ … the same … ],
     "SubagentStop": [ … the same … ]
@@ -153,8 +158,13 @@ Hooks you already have for those events stay; Toolcrab's group is added after th
 line of your own is kept in Toolcrab's data folder (`claude-status-line.json`) and only its
 `command` is replaced, so `padding` and `refreshInterval` stay. `toolcrab claude-status-line`
 then runs your command with the same input and prints its output unchanged; without one it
-prints `Opus · 5h 23% · week 41%`. On Windows the path is written with forward slashes for Git
-Bash, which Claude Code uses there.
+prints `Opus · 5h 23% · week 41%`. On macOS and Linux each command does nothing once
+Toolcrab's program is gone, so a removed Toolcrab leaves no failing hook, only an empty status
+line until you remove them. Toolcrab 0.2.1 wrote the bare `'…/toolcrab' claude-hook`: it still
+counts as connected, and the next write (Connect again, or Update after the app moved) puts it
+in this form, keeping your saved status line. Windows keeps the bare form
+(`C:/Users/me/AppData/Local/Programs/Toolcrab/toolcrab.exe claude-hook`, forward slashes for
+Git Bash, which Claude Code uses there), and the uninstaller removes it.
 
 `toolcrab claude-status-line` and `toolcrab claude-hook` read Claude Code's JSON on stdin, hand
 the running app the session id, the project folder's name (never the path), the model name, the

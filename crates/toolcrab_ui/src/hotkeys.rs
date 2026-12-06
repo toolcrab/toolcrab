@@ -1894,6 +1894,7 @@ mod tests {
                 show_settings: |_, _| {},
                 close_panels: |_| {},
                 config_path: |_| None::<PathBuf>,
+                loaded_at_start: |_| true,
                 expected_width: |_: Presentation, _| 0.0,
                 rebind_hotkeys,
             }

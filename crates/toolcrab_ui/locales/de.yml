@@ -271,6 +271,8 @@ settings:
         label: "Schnelltaste startet"
       presets:
         label: "Vorgaben"
+      keep_done:
+        label: "Fertige Timer behalten"
     processes:
       agent_stop:
         label: "Agenten dürfen Prozesse beenden (MCP)"
@@ -433,7 +435,7 @@ settings:
     order_description: "Eine App an Symbol oder Namen ziehen (oder %{alt}%{shift}↑ / %{alt}%{shift}↓ drücken), um eine eigene Reihenfolge festzulegen; nicht platzierte Apps folgen in automatischer Reihenfolge."
     reset_order: "Auf automatische Reihenfolge zurücksetzen"
     listen_mic_description: "Das Klangfeld misst das Mikrofon, solange es zu sehen ist. Aus: Das Mikrofon wird nie aufgenommen."
-    allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
+    allow_call_apps_description: "Zoom, Teams, FaceTime und andere Anruf-Apps lassen sich wie jede App regeln und werden beim Diktieren leiser. Das kann die Echounterdrückung in Anrufen stören. Aus: Sie werden nie angetastet."
     boost_above_100_description: "Eine App kann bis zu doppelt so laut werden. Ihr Ton kommt dann etwa 20–40 ms später: In Videos laufen Bild und Ton auseinander, in Spielen und Anrufen spürt man es. Solange sie über 100 % liegt, zeigt der Windows-Lautstärkemixer sie bei fast 0 %, und wenn Toolcrab unerwartet beendet wird, bleibt die App leise, bis Toolcrab wieder startet. Apps bei 100 % oder weniger sind nicht betroffen. Aus: höchstens 100 %."
     volumes_description: "Geänderte Lautstärken werden pro App gemerkt."
     volumes_description_off: "Geänderte Lautstärken werden pro App gemerkt. Zum Zurücksetzen „Audio pro App“ in „Module“ einschalten."
@@ -631,8 +633,8 @@ settings:
     pause_reminder_off: "Aus"
     pause_reminder_minutes: "%{minutes} Min."
     pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden."
-    duck_others_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Anrufe und Apps zur Musikproduktion bleiben unverändert."
-    duck_others_headset_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Anrufe und Apps zur Musikproduktion bleiben unverändert. Nicht, während Bluetooth-Kopfhörer abspielen und mit ihrem eigenen Mikrofon aufnehmen: Das System macht sie dann schon leiser."
+    duck_others_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Apps zur Musikproduktion bleiben unverändert. Anruf-Apps werden nur leiser, solange ihre Lautstärkeregelung in Einstellungen → Audio erlaubt ist."
+    duck_others_headset_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Apps zur Musikproduktion bleiben unverändert. Anruf-Apps werden nur leiser, solange ihre Lautstärkeregelung in Einstellungen → Audio erlaubt ist. Nicht, während Bluetooth-Kopfhörer abspielen und mit ihrem eigenen Mikrofon aufnehmen: Das System macht sie dann schon leiser."
     duck_silent: "Stumm"
   timer:
     sound_description:
@@ -640,6 +642,11 @@ settings:
       others: "Spielt einmal einen kurzen Systemton in Systemlautstärke ab."
     default_minutes_description: "Minuten; die Taste der Schnellleiste startet diese Dauer, wenn kein Timer läuft."
     presets_description: "Minuten für die Vorgabetasten, etwa 5, 10, 15, 25, 45 (1–1440, höchstens 8)."
+    keep_done_description: "Wie lange ein fertiger Timer in der Liste bleibt, bevor er entfernt wird. Ein angehefteter Timer bleibt, bis du ihn entfernst."
+    keep_hour: "1 Stunde"
+    keep_day: "1 Tag"
+    keep_week: "7 Tage"
+    keep_forever: "Immer"
   processes:
     agents: "Agenten und Prozesse"
     agents_description: "Ob MCP-Agenten Prozesse beenden dürfen, wird auf der Seite „Agenten“ festgelegt. Die CLI darf immer beenden."
@@ -1715,6 +1722,8 @@ timer:
     restart: "Neu starten"
     cancel: "Abbrechen"
     dismiss: "Schließen"
+    pin: "Anheften (wird nicht automatisch entfernt)"
+    unpin: "Lösen"
   section:
     title: "Timer"
     input_placeholder: "Eigene Zeit: 1h20m, 90s, 1:30 … dann ein Name"

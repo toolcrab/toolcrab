@@ -92,11 +92,23 @@ passwords = "skip"             # a copy that looks like a password: "skip" (not 
                                # "off" (no detection: saved like any text)
 password_signal = true         # island notice and attention indicator for such copies
 privacy = false                # hide every entry's content until you point at it
+copy_on_select = false         # macOS and Linux X11 sessions: a selection goes to the
+                               # clipboard by itself, as if you had copied it
+select_read_only = true        # macOS, with copy_on_select: text that cannot be edited, in
+                               # every app
+select_fields = false          # with copy_on_select: text in text fields, in every app (Linux
+                               # cannot tell them from other text: every selection)
 
 [clipboard.apps]               # per-app rules, by bundle id
 "com.example.PasswordApp" = "never"      # never save what is copied there (images too)
 "com.example.Browser" = "passwords"      # save it, except what looks like a password
                                          # (adds to "expire" and "mark"; nothing with "off")
+
+[clipboard.select_apps]        # copy on select per app, keyed like [clipboard.apps]:
+"com.apple.Terminal" = "everywhere"      # every selection there, in text fields too
+"com.example.Editor" = "off"             # none there
+                               # absent: this system's terminals as "everywhere"; a table
+                               # you write replaces that list
 
 [popover]
 quick = ["audio.output_mute", "audio.mic_mute", "awake.keep", "color.pick"]
@@ -129,6 +141,11 @@ cards = ["gpu", "cpu", "memory"]
 wide = ["gpu"]
 
 [audio]
+listen_mic = false             # the sound panel shows the microphone level (it records while
+                               # the panel shows); off: the microphone is never recorded
+allow_call_apps = false        # Zoom, Teams, FaceTime and other call apps can be controlled
+                               # like any app and are lowered while a dictation records (may
+                               # break echo cancellation); off: never touched
 boost_above_100 = false        # Windows: allow per-app volume above 100 % (delays the app's
                                # sound by 20–40 ms; needs build 20348 or later)
 
@@ -168,9 +185,31 @@ prompt_days = "7"              # a dictation pasted into another app is tagged P
                                # deleted whole, text included, "1", "7", "30" days after
                                # its last paste, from the list too; "forever" keeps it
 text_model = "gemma-4-e4b"     # for text actions: "gemma-4-e2b", "gemma-4-e4b" or "gemma-4-12b"
+text_model_keep = "five_minutes"  # how long the text model stays in memory after it
+                                  # answers: "at_once", "five_minutes" (without an answer)
+                                  # or "while_running" (until the app quits)
 auto_actions = ["clean_up"]    # text actions run after each stop (see dictation.actions);
                                # where the panel cannot show (KDE, sway Wayland) the result,
                                # or after a failure the text as it stands, is pasted
+send_preview = false           # with "paste_and_send" and auto_actions: show the result for
+                               # 2 seconds before it is pasted and sent; a value that is not
+                               # true or false counts as true
+duck_others = true             # other apps play quieter while a dictation records (needs
+                               # per-app audio; music production apps are not changed, call
+                               # apps only with [audio] allow_call_apps)
+duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
+                               # 0 = silent
+
+[timer]
+sound = true                   # a system sound when a timer ends
+default_minutes = 25           # 1 to 1440: what the quick-strip button starts
+presets = [5, 10, 15, 25, 45]  # minutes of the preset buttons, at most 8
+keep_done = "1d"               # a finished timer leaves the list "1h", "1d" or "7d" after
+                               # it ended (or after its end was announced, when that was
+                               # later: sleep, app closed); "forever" keeps it until you
+                               # remove it; a pinned timer (timer.pin) always stays, and
+                               # an unpinned one goes that long after the unpin; another
+                               # word, or a config file that cannot be read, keeps them all
 ```
 
 ## Hotkeys

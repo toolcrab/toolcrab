@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use super::duration::MIN_DURATION;
+use super::retention::KeepDone;
 
 /// At most this many timers (running, paused and done together).
 pub const MAX_TIMERS: usize = 20;
@@ -32,6 +33,20 @@ pub struct Timer {
     pub total_ms: u64,
     #[serde(flatten)]
     pub state: State,
+    /// Never removed automatically once done; written only when set, so older apps read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// A done timer's removal counts from this (unix ms) when it is later than the end: the
+    /// end was announced late (sleep, app closed) or the timer was unpinned. Written only
+    /// when set, so older apps read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_from: Option<u64>,
+}
+
+/// The time of `ms` unix milliseconds; `None` past what `SystemTime` holds on this OS (a
+/// damaged file can hold any value).
+pub fn system_time(ms: u64) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_millis(ms))
 }
 
 /// Unix milliseconds of `time` (0 before 1970).
@@ -71,6 +86,35 @@ impl Timer {
 
     pub fn is_done(&self) -> bool {
         matches!(self.state, State::Done { .. })
+    }
+
+    /// When a done timer is removed under `keep` (unix ms): `keep` after its end or
+    /// `kept_from`, whichever is later; `None` while it is not done, pinned or kept for ever.
+    fn expires_at(&self, keep: KeepDone) -> Option<u64> {
+        let State::Done { ended_at } = self.state else {
+            return None;
+        };
+        if self.pinned {
+            return None;
+        }
+        let keep = keep.duration()?;
+        Some(
+            self.kept_since(ended_at)
+                .saturating_add(keep.as_millis() as u64),
+        )
+    }
+
+    fn kept_since(&self, ended_at: u64) -> u64 {
+        ended_at.max(self.kept_from.unwrap_or(0))
+    }
+
+    /// A done timer's keep period starts again at `now` (unix ms) when that is later.
+    fn keep_from(&mut self, now: u64) {
+        if let State::Done { ended_at } = self.state
+            && now > self.kept_since(ended_at)
+        {
+            self.kept_from = Some(now);
+        }
     }
 }
 
@@ -116,11 +160,14 @@ impl Timers {
             state: State::Running {
                 ends_at: millis(now) + total.as_millis() as u64,
             },
+            pinned: false,
+            kept_from: None,
         });
         Ok(id)
     }
 
-    /// Running timers whose end is at or before `now` become done; their ids.
+    /// Running timers whose end is at or before `now` become done; their ids. One that ended
+    /// before `now` is kept from `now`, so it is not removed before it was announced.
     pub fn refresh(&mut self, now: SystemTime) -> Vec<u32> {
         let now = millis(now);
         let mut ended = Vec::new();
@@ -129,6 +176,7 @@ impl Timers {
                 && ends_at <= now
             {
                 timer.state = State::Done { ended_at: ends_at };
+                timer.keep_from(now);
                 ended.push(timer.id);
             }
         }
@@ -190,6 +238,7 @@ impl Timers {
         timer.state = State::Running {
             ends_at: millis(now) + timer.total_ms,
         };
+        timer.kept_from = None;
         Ok(())
     }
 
@@ -199,6 +248,17 @@ impl Timers {
         if self.timers.len() == before {
             return Err(format!("there is no timer {id}"));
         }
+        Ok(())
+    }
+
+    /// Pins or unpins a timer in any state. Unpinning a done timer keeps it a full period from
+    /// `now`, so an unpin never removes it at once.
+    pub fn set_pinned(&mut self, id: u32, pinned: bool, now: SystemTime) -> Result<(), String> {
+        let timer = self.find(id)?;
+        if timer.pinned && !pinned {
+            timer.keep_from(millis(now));
+        }
+        timer.pinned = pinned;
         Ok(())
     }
 
@@ -216,6 +276,31 @@ impl Timers {
         let before = self.timers.len();
         self.timers.retain(|timer| !timer.is_done());
         before - self.timers.len()
+    }
+
+    /// Removes the done timers that ended `keep` or longer before `now`; their ids. An end
+    /// after `now` (the clock went back) is never old.
+    pub fn sweep(&mut self, keep: KeepDone, now: SystemTime) -> Vec<u32> {
+        let now = millis(now);
+        let mut removed = Vec::new();
+        self.timers.retain(|timer| {
+            let old = timer.expires_at(keep).is_some_and(|at| at <= now);
+            if old {
+                removed.push(timer.id);
+            }
+            !old
+        });
+        removed
+    }
+
+    /// When the next done timer is removed under `keep`; `None` also when that time is past
+    /// what `SystemTime` holds on this OS.
+    pub fn next_expiry(&self, keep: KeepDone) -> Option<SystemTime> {
+        self.timers
+            .iter()
+            .filter_map(|timer| timer.expires_at(keep))
+            .min()
+            .and_then(system_time)
     }
 
     /// The timers as shown: the newest added first, whatever their state. The list keeps the
@@ -251,10 +336,11 @@ impl Timers {
         })
     }
 
-    /// When the next running timer ends.
+    /// When the next running timer ends; `None` also when that time is past what `SystemTime`
+    /// holds on this OS.
     pub fn next_end(&self) -> Option<SystemTime> {
         self.nearest().and_then(|timer| match timer.state {
-            State::Running { ends_at } => Some(UNIX_EPOCH + Duration::from_millis(ends_at)),
+            State::Running { ends_at } => system_time(ends_at),
             _ => None,
         })
     }
@@ -304,6 +390,8 @@ pub(crate) mod tests {
             label: None,
             total_ms: 0,
             state: State::Paused { remaining_ms: 5 },
+            pinned: false,
+            kept_from: None,
         };
         assert_eq!(empty.left(at(0)), 0.0, "no total, nothing left");
     }
@@ -498,6 +586,281 @@ pub(crate) mod tests {
         );
         timers.cancel(running).unwrap();
         assert_eq!(shown(&timers), [newest, paused, done]);
+    }
+
+    /// One timer of 1 s started at 0 s, so it ended at 1 s.
+    fn ended_at_one() -> (Timers, u32) {
+        let mut timers = Timers::default();
+        let id = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+        assert_eq!(timers.refresh(at(1)), [id]);
+        (timers, id)
+    }
+
+    #[test]
+    fn a_done_timer_goes_exactly_at_the_end_of_each_period() {
+        for keep in [KeepDone::Hour, KeepDone::Day, KeepDone::Week] {
+            let span = keep.duration().unwrap();
+            let end = at(1);
+            let (mut timers, id) = ended_at_one();
+            assert_eq!(timers.next_expiry(keep), Some(end + span), "{keep:?}");
+            assert!(timers.sweep(keep, end).is_empty(), "{keep:?} just ended");
+            let just_before = end + span - Duration::from_millis(1);
+            assert!(
+                timers.sweep(keep, just_before).is_empty(),
+                "{keep:?} 1 ms before"
+            );
+            assert_eq!(timers.sweep(keep, end + span), [id], "{keep:?} exactly");
+            assert!(timers.timers.is_empty());
+            let (mut timers, id) = ended_at_one();
+            assert_eq!(
+                timers.sweep(keep, end + span * 3),
+                [id],
+                "{keep:?} long after"
+            );
+            assert_eq!(timers.next_expiry(keep), None, "{keep:?} nothing left");
+        }
+    }
+
+    #[test]
+    fn an_end_announced_late_is_kept_a_full_period_from_the_announce() {
+        let keep = KeepDone::Day;
+        let day = keep.duration().unwrap();
+        for late in [
+            Duration::from_millis(1),
+            Duration::from_secs(1800),
+            day,
+            day * 3,
+        ] {
+            let mut timers = Timers::default();
+            let id = timers.start(Duration::from_secs(1), None, at(0)).unwrap();
+            let announced = at(1) + late;
+            assert_eq!(timers.refresh(announced), [id], "{late:?}");
+            let timer = timers.get(id).unwrap();
+            assert_eq!(
+                timer.state,
+                State::Done {
+                    ended_at: millis(at(1))
+                },
+                "{late:?}: the end stays the planned one"
+            );
+            assert_eq!(timer.kept_from, Some(millis(announced)), "{late:?}");
+            assert!(timers.sweep(keep, announced).is_empty(), "{late:?}");
+            assert_eq!(timers.next_expiry(keep), Some(announced + day), "{late:?}");
+            let just_before = announced + day - Duration::from_millis(1);
+            assert!(timers.sweep(keep, just_before).is_empty(), "{late:?}");
+            assert_eq!(timers.sweep(keep, announced + day), [id], "{late:?}");
+        }
+    }
+
+    #[test]
+    fn an_end_on_time_has_no_base_and_a_restart_clears_one() {
+        let (mut timers, id) = ended_at_one();
+        assert_eq!(timers.get(id).unwrap().kept_from, None, "on time");
+        timers.restart(id, at(10)).unwrap();
+        timers.refresh(at(500));
+        assert_eq!(timers.get(id).unwrap().kept_from, Some(millis(at(500))));
+        timers.restart(id, at(600)).unwrap();
+        assert_eq!(timers.get(id).unwrap().kept_from, None, "restarted");
+        assert_eq!(timers.refresh(at(601)), [id]);
+        assert_eq!(
+            timers.next_expiry(KeepDone::Hour),
+            Some(at(601 + 3600)),
+            "the old base is gone"
+        );
+    }
+
+    #[test]
+    fn forever_keeps_every_done_timer() {
+        let (mut timers, _) = ended_at_one();
+        let far = at(3000 * 365 * 86_400);
+        assert!(timers.sweep(KeepDone::Forever, far).is_empty());
+        assert_eq!(timers.next_expiry(KeepDone::Forever), None);
+        assert_eq!(timers.timers.len(), 1);
+    }
+
+    #[test]
+    fn huge_times_from_a_damaged_file_neither_panic_nor_remove_a_timer() {
+        // Past year 30828 on Windows, still representable on Unix: either way no panic.
+        let far = at(3000 * 365 * 86_400);
+        for ms in [u64::MAX, u64::MAX - 1, u64::MAX / 2] {
+            let mut timers = Timers::default();
+            let running = timers.start(MIN, None, at(0)).unwrap();
+            timers.find(running).unwrap().state = State::Running { ends_at: ms };
+            let ended = timers.start(MIN, None, at(0)).unwrap();
+            timers.find(ended).unwrap().state = State::Done { ended_at: ms };
+            let kept = timers.start(MIN, None, at(0)).unwrap();
+            let timer = timers.find(kept).unwrap();
+            timer.state = State::Done { ended_at: 1 };
+            timer.kept_from = Some(ms);
+
+            assert!(timers.next_end().is_none_or(|end| end > far), "{ms}");
+            assert!(
+                timers.next_expiry(KeepDone::Hour).is_none_or(|at| at > far),
+                "{ms}"
+            );
+            assert!(timers.refresh(far).is_empty(), "never due: {ms}");
+            assert!(timers.sweep(KeepDone::Hour, far).is_empty(), "{ms}");
+            assert_eq!(timers.timers.len(), 3);
+        }
+        assert_eq!(
+            system_time(1_000),
+            Some(UNIX_EPOCH + Duration::from_secs(1))
+        );
+    }
+
+    #[test]
+    fn running_and_paused_timers_are_never_swept_whatever_their_age() {
+        let mut timers = Timers::default();
+        let running = timers
+            .start(Duration::from_secs(86_400), None, at(0))
+            .unwrap();
+        let paused = timers.start(MIN, None, at(0)).unwrap();
+        timers.pause(paused, at(1)).unwrap();
+        let far = at(365 * 86_400);
+        assert!(timers.sweep(KeepDone::Hour, far).is_empty());
+        assert_eq!(timers.next_expiry(KeepDone::Hour), None, "none is done");
+        assert!(timers.get(running).unwrap().is_running(), "never refreshed");
+        assert!(timers.get(paused).is_some());
+    }
+
+    #[test]
+    fn a_restarted_timer_is_not_swept_and_its_age_starts_again_at_its_next_end() {
+        let (mut timers, id) = ended_at_one();
+        timers.restart(id, at(3000)).unwrap();
+        assert!(timers.sweep(KeepDone::Hour, at(3601)).is_empty(), "running");
+        timers.refresh(at(3001));
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(3001 + 3600)));
+        assert!(timers.sweep(KeepDone::Hour, at(3601)).is_empty());
+        assert_eq!(timers.sweep(KeepDone::Hour, at(3001 + 3600)), [id]);
+    }
+
+    #[test]
+    fn an_end_after_now_is_never_old() {
+        let (mut timers, _) = ended_at_one();
+        for back in [at(0), UNIX_EPOCH] {
+            assert!(timers.sweep(KeepDone::Hour, back).is_empty(), "{back:?}");
+        }
+        assert_eq!(timers.timers.len(), 1);
+    }
+
+    #[test]
+    fn many_timers_that_ended_together_go_together_and_the_newer_stay() {
+        let mut timers = Timers::default();
+        let together: Vec<u32> = (0..MAX_TIMERS - 2)
+            .map(|_| timers.start(MIN, None, at(0)).unwrap())
+            .collect();
+        let later = timers.start(MIN * 2, None, at(0)).unwrap();
+        let running = timers.start(MIN * 600, None, at(0)).unwrap();
+        assert_eq!(timers.refresh(at(60)), together);
+        timers.refresh(at(120));
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(60 + 3600)));
+        assert_eq!(timers.sweep(KeepDone::Hour, at(60 + 3600)), together);
+        assert_eq!(shown(&timers), [running, later]);
+        assert_eq!(timers.sweep(KeepDone::Hour, at(120 + 3600)), [later]);
+        assert_eq!(shown(&timers), [running]);
+    }
+
+    #[test]
+    fn a_pinned_done_timer_is_never_swept_and_an_unpin_starts_a_full_period() {
+        const HOUR: u64 = 3600;
+        let (mut timers, id) = ended_at_one();
+        timers.set_pinned(id, true, at(1)).unwrap();
+        timers.set_pinned(id, true, at(1)).unwrap();
+        let far = 1 + 30 * 86_400;
+        for keep in KeepDone::ALL {
+            assert!(timers.sweep(keep, at(far)).is_empty(), "{keep:?}");
+            assert_eq!(timers.next_expiry(keep), None, "{keep:?}");
+        }
+        timers.set_pinned(id, false, at(far)).unwrap();
+        assert!(
+            timers.sweep(KeepDone::Hour, at(far)).is_empty(),
+            "the unpin removes nothing at once"
+        );
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(far + HOUR)));
+        assert!(
+            timers.sweep(KeepDone::Hour, at(far + HOUR - 1)).is_empty(),
+            "1 s before"
+        );
+        timers.set_pinned(id, true, at(far + 10)).unwrap();
+        assert!(
+            timers.sweep(KeepDone::Hour, at(far + 10 * HOUR)).is_empty(),
+            "pinned again"
+        );
+        assert_eq!(timers.next_expiry(KeepDone::Hour), None);
+        let again = far + 20 * HOUR;
+        timers.set_pinned(id, false, at(again)).unwrap();
+        assert!(timers.sweep(KeepDone::Forever, at(again * 2)).is_empty());
+        assert!(
+            timers.sweep(KeepDone::Week, at(again + HOUR)).is_empty(),
+            "a full week from the second unpin"
+        );
+        assert!(
+            timers
+                .sweep(KeepDone::Hour, at(again + HOUR - 1))
+                .is_empty()
+        );
+        assert_eq!(timers.sweep(KeepDone::Hour, at(again + HOUR)), [id]);
+        assert_eq!(
+            timers.set_pinned(id, true, at(again)),
+            Err(format!("there is no timer {id}"))
+        );
+    }
+
+    #[test]
+    fn an_unpin_within_the_period_restarts_it_and_others_move_nothing() {
+        let (mut timers, id) = ended_at_one();
+        timers.set_pinned(id, true, at(1)).unwrap();
+        timers.set_pinned(id, false, at(1801)).unwrap();
+        assert_eq!(
+            timers.next_expiry(KeepDone::Hour),
+            Some(at(1801 + 3600)),
+            "half an hour in: a full hour from the unpin"
+        );
+        timers.set_pinned(id, false, at(3000)).unwrap();
+        assert_eq!(
+            timers.next_expiry(KeepDone::Hour),
+            Some(at(1801 + 3600)),
+            "an unpin of an unpinned timer moves nothing"
+        );
+        let (mut timers, id) = ended_at_one();
+        timers.set_pinned(id, true, at(1)).unwrap();
+        timers.set_pinned(id, false, at(0)).unwrap();
+        assert_eq!(
+            timers.get(id).unwrap().kept_from,
+            None,
+            "the clock went back: the end stays the base"
+        );
+        let mut timers = Timers::default();
+        let running = timers.start(MIN, None, at(0)).unwrap();
+        timers.set_pinned(running, true, at(0)).unwrap();
+        timers.set_pinned(running, false, at(30)).unwrap();
+        assert_eq!(timers.get(running).unwrap().kept_from, None, "not done");
+        timers.refresh(at(60));
+        assert_eq!(timers.next_expiry(KeepDone::Hour), Some(at(60 + 3600)));
+    }
+
+    #[test]
+    fn a_pin_holds_through_every_state_and_only_on_its_own_timer() {
+        let mut timers = Timers::default();
+        let pinned = timers.start(MIN, Some("tea".into()), at(0)).unwrap();
+        let other = timers.start(MIN, None, at(0)).unwrap();
+        timers.set_pinned(pinned, true, at(0)).unwrap();
+        timers.pause(pinned, at(10)).unwrap();
+        timers.resume(pinned, at(20)).unwrap();
+        timers.add(pinned, 1_000, at(20)).unwrap();
+        timers.refresh(at(1000));
+        assert!(timers.get(pinned).unwrap().pinned, "done");
+        timers.restart(pinned, at(1000)).unwrap();
+        assert!(timers.get(pinned).unwrap().pinned, "restarted");
+        assert!(!timers.get(other).unwrap().pinned);
+        assert_eq!(timers.sweep(KeepDone::Hour, at(1060 + 3600)), [other]);
+        assert_eq!(timers.refresh(at(2000)), [pinned]);
+        assert!(timers.sweep(KeepDone::Hour, at(100_000)).is_empty());
+        assert_eq!(
+            timers.clear_done(),
+            1,
+            "clearing by hand takes a pinned one"
+        );
     }
 
     #[test]

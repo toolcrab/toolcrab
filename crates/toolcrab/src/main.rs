@@ -112,15 +112,12 @@ fn main() {
             // The socket goes first: it is how a second instance notices the first one, before
             // it starts a second clipboard watcher. Commands are only handled once this
             // callback returns, when the features below exist.
-            let listening = match start {
-                cli::Start::AfterUpdate => ipc::start_when_free(
-                    || ipc::start(cx),
-                    std::time::Instant::now,
-                    std::thread::sleep,
-                    ipc::AFTER_UPDATE_WAIT,
-                ),
-                cli::Start::Window | cli::Start::Background => ipc::start(cx),
-            };
+            let listening = ipc::start_when_free(
+                || ipc::start(cx),
+                std::time::Instant::now,
+                std::thread::sleep,
+                ipc::free_wait(start),
+            );
             if let Err(error) = listening {
                 let (code, message) = match start {
                     cli::Start::Window | cli::Start::AfterUpdate => {

@@ -61,12 +61,17 @@ pub struct Install {
     pub keep: Option<Option<String>>,
 }
 
-/// Whether a command is this program's (`Current`) or Toolcrab's with another path (`Old`).
+/// Whether a command is this program's (`Current`), this program's in the bare form of 0.2.1
+/// (`Bare`: on, rewritten by the next install) or Toolcrab's with another path (`Old`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Current,
+    Bare,
     Old,
 }
+
+/// The commands that run `arg` of this program: `command`'s form and the bare one.
+type Want<'a> = (&'a str, &'a str);
 
 /// Claude Code's user settings file with `CLAUDE_CONFIG_DIR` applied; it may not exist yet.
 pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
@@ -81,29 +86,58 @@ pub fn settings_file(os: Os, system: &dyn System) -> Option<PathBuf> {
     )
 }
 
-/// The shell command that runs `cli arg`. Claude Code runs it through `sh` (on Windows Git
-/// Bash), so the path is one POSIX word, with forward slashes on Windows as Git Bash needs.
+/// The shell command that runs `cli arg`. On macOS and Linux it does nothing and exits 0 once
+/// `cli` is gone, so a removed app leaves no failing hook; it ends with ` arg` like the bare
+/// form, so `is_ours` matches both. Windows keeps the bare form: it also runs where Claude Code
+/// uses no POSIX shell, and the uninstaller removes it. The path is one POSIX word, with
+/// forward slashes on Windows as Git Bash needs.
 pub fn command(os: Os, cli: &str, arg: &str) -> String {
-    let path = if os == Os::Windows {
-        cli.replace('\\', "/")
-    } else {
-        cli.to_string()
-    };
-    format!("{} {arg}", shell_quoted(&path))
+    if os == Os::Windows {
+        return bare_command(os, cli, arg);
+    }
+    let path = quoted(os, cli);
+    format!("[ ! -x {path} ] || exec {path} {arg}")
 }
 
-/// Whether `line` runs a Toolcrab program's `arg`, whatever its path.
+/// The bare `cli arg` that 0.2.1 wrote everywhere and Windows still writes.
+fn bare_command(os: Os, cli: &str, arg: &str) -> String {
+    format!("{} {arg}", quoted(os, cli))
+}
+
+fn quoted(os: Os, cli: &str) -> String {
+    if os == Os::Windows {
+        shell_quoted(&cli.replace('\\', "/"))
+    } else {
+        shell_quoted(cli)
+    }
+}
+
+/// Whether `line` runs a Toolcrab program's `arg`, whatever its path or form (`command`, or
+/// the bare `cli arg` 0.2.1 wrote).
 fn is_ours(line: &str, arg: &str) -> bool {
     line.strip_suffix(arg)
         .is_some_and(|head| head.ends_with(' ') && head.to_ascii_lowercase().contains("toolcrab"))
 }
 
-fn mark(line: &str, arg: &str, want: &str) -> Option<Mark> {
+fn mark(line: &str, arg: &str, (want, bare): Want) -> Option<Mark> {
     is_ours(line, arg).then_some(if line == want {
         Mark::Current
+    } else if line == bare {
+        Mark::Bare
     } else {
         Mark::Old
     })
+}
+
+/// The mark of several: `Current` when all are, else `Bare` when all are this program's.
+fn joint(marks: &[Mark]) -> Mark {
+    if marks.iter().all(|mark| *mark == Mark::Current) {
+        Mark::Current
+    } else if marks.iter().all(|mark| *mark != Mark::Old) {
+        Mark::Bare
+    } else {
+        Mark::Old
+    }
 }
 
 /// The `command` string of an object.
@@ -116,7 +150,7 @@ fn command_of(value: &Value) -> Option<&str> {
 
 /// Whether a hook group (an item of `hooks.<event>`) is Toolcrab's: it has hooks and every one
 /// runs `claude-hook`. A group that mixes the user's hooks with Toolcrab's counts as the user's.
-fn group_mark(group: &Value, want: &str) -> Option<Mark> {
+fn group_mark(group: &Value, want: Want) -> Option<Mark> {
     let Kind::Array(hooks) = &jsonc::field(group, HOOKS)?.kind else {
         return None;
     };
@@ -125,11 +159,7 @@ fn group_mark(group: &Value, want: &str) -> Option<Mark> {
         .map(|hook| mark(command_of(hook)?, HOOK_ARG, want))
         .collect();
     let marks = marks.filter(|marks| !marks.is_empty())?;
-    Some(if marks.iter().all(|mark| *mark == Mark::Current) {
-        Mark::Current
-    } else {
-        Mark::Old
-    })
+    Some(joint(&marks))
 }
 
 /// The top-level object; `None` for a blank text.
@@ -169,25 +199,37 @@ pub fn status(path: &Path, text: Option<&str>, os: Os, cli: &str) -> Result<Foun
     let Some(root) = text.map(|text| parse(path, text)).transpose()?.flatten() else {
         return Ok(off);
     };
-    let want_line = command(os, cli, STATUS_LINE_ARG);
-    let want_hook = command(os, cli, HOOK_ARG);
+    let (want_line, bare_line) = (
+        command(os, cli, STATUS_LINE_ARG),
+        bare_command(os, cli, STATUS_LINE_ARG),
+    );
+    let (want_hook, bare_hook) = (command(os, cli, HOOK_ARG), bare_command(os, cli, HOOK_ARG));
     let line = find(path, &root, &[STATUS_LINE])?;
-    let line_mark = line.and_then(|value| mark(command_of(value)?, STATUS_LINE_ARG, &want_line));
+    let line_mark = line.and_then(|value| {
+        mark(
+            command_of(value)?,
+            STATUS_LINE_ARG,
+            (&want_line, &bare_line),
+        )
+    });
     let mut marks = vec![line_mark];
     for event in EVENTS {
         let ours: Vec<Mark> = groups(path, &root, event)?
             .iter()
-            .filter_map(|group| group_mark(group, &want_hook))
+            .filter_map(|group| group_mark(group, (&want_hook, &bare_hook)))
             .collect();
         marks.push(match ours.as_slice() {
             [] => None,
-            [Mark::Current] => Some(Mark::Current),
+            [one] => Some(*one),
             _ => Some(Mark::Old),
         });
     }
     let bridge = if marks.iter().all(Option::is_none) {
         Bridge::Off
-    } else if marks.iter().all(|mark| *mark == Some(Mark::Current)) {
+    } else if marks
+        .iter()
+        .all(|mark| matches!(mark, Some(Mark::Current | Mark::Bare)))
+    {
         Bridge::On
     } else {
         Bridge::Stale
@@ -248,6 +290,7 @@ pub fn plan_install(
 ) -> Result<Option<Install>, FileError> {
     let want_line = command(os, cli, STATUS_LINE_ARG);
     let want_hook = command(os, cli, HOOK_ARG);
+    let bare_hook = bare_command(os, cli, HOOK_ARG);
     let blank = match before.as_deref() {
         Some(text) => parse(path, text)?.is_none(),
         None => true,
@@ -311,7 +354,7 @@ pub fn plan_install(
                 let items = groups(path, &root, event)?;
                 let marks: Vec<Option<Mark>> = items
                     .iter()
-                    .map(|group| group_mark(group, &want_hook))
+                    .map(|group| group_mark(group, (&want_hook, &bare_hook)))
                     .collect();
                 if marks.iter().flatten().copied().eq([Mark::Current]) {
                     continue;
@@ -398,7 +441,7 @@ pub fn plan_remove(
         let items = groups(path, &root, event)?;
         let theirs: Vec<Json> = items
             .iter()
-            .filter(|group| group_mark(group, "").is_none())
+            .filter(|group| group_mark(group, ("", "")).is_none())
             .map(|group| Json::Raw(jsonc::source(&after, group)))
             .collect();
         if theirs.len() == items.len() {

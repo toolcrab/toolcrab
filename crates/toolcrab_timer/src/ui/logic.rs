@@ -1,11 +1,11 @@
 //! What the timer UI shows and what its quick button does. Pure, no GPUI.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use toolcrab_ui::{QuickKind, QuickShape, i18n, t, tn, tokens};
 
 use crate::service::duration::{DurationError, format_remaining};
-use crate::service::timers::{State, Timer};
+use crate::service::timers::{State, Timer, system_time};
 
 pub const ROW_HEIGHT: f32 = 44.0;
 pub const PRESET_HEIGHT: f32 = 26.0;
@@ -43,12 +43,20 @@ pub fn done_ago(timer: &Timer, now: SystemTime) -> Option<String> {
     let State::Done { ended_at } = timer.state else {
         return None;
     };
-    let ended = UNIX_EPOCH + Duration::from_millis(ended_at);
-    let ago = now
-        .duration_since(ended)
+    let ago = system_time(ended_at)
+        .and_then(|ended| now.duration_since(ended).ok())
         .unwrap_or(Duration::ZERO)
         .as_secs();
     Some(t!("timer.row.done_ago", ago = i18n::ago(ago)))
+}
+
+/// The tooltip of a row's pin button.
+pub fn pin_tooltip(pinned: bool) -> String {
+    if pinned {
+        t!("timer.action.unpin")
+    } else {
+        t!("timer.action.pin")
+    }
 }
 
 /// Why the typed time was refused, as shown under the input; the commands answer with the
@@ -87,11 +95,12 @@ pub fn table(timers: &[Timer], now: SystemTime) -> String {
                 State::Done { .. } => "done",
             };
             format!(
-                "{:>3}  {:<8} {:>8}  {}",
+                "{:>3}  {:<8} {:>8}  {}{}",
                 timer.id,
                 state,
                 remaining_text(timer, now),
-                timer.label.as_deref().unwrap_or("Timer")
+                timer.label.as_deref().unwrap_or("Timer"),
+                if timer.pinned { " (pinned)" } else { "" }
             )
         })
         .collect::<Vec<_>>()
@@ -338,6 +347,13 @@ mod tests {
             "the clock went back"
         );
         assert_eq!(done_ago(&list[1], now), None, "a running timer");
+        let mut damaged = done;
+        damaged.state = State::Done { ended_at: u64::MAX };
+        assert_eq!(
+            done_ago(&damaged, now).as_deref(),
+            Some("Done just now"),
+            "an end past what the OS clock holds"
+        );
     }
 
     #[test]
@@ -578,6 +594,12 @@ mod tests {
             "Done",
             "the quick group shows the UI word"
         );
+    }
+
+    #[test]
+    fn the_pin_tooltip_names_the_action_for_each_state() {
+        assert_eq!(pin_tooltip(false), "Pin (not removed automatically)");
+        assert_eq!(pin_tooltip(true), "Unpin");
     }
 
     #[test]

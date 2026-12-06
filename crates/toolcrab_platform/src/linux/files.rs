@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 /// `xdg-open target`, without Toolcrab's input and output.
 pub fn xdg_open(target: &Path) -> Command {
@@ -38,12 +40,84 @@ pub fn folders(paths: &[PathBuf]) -> Vec<&Path> {
         .collect()
 }
 
+/// Whether a reveal opens the files' folders instead, after the file manager's `answer` to
+/// `ShowItems`: only a refusal does. No answer in time (`None`) counts as shown: the call is
+/// still on its way and a file manager that starts slowly opens the window when it gets it; a
+/// later refusal opens the folders then (`late_reveal`).
+pub fn reveal_falls_back<E>(answer: &Option<Result<(), E>>) -> bool {
+    matches!(answer, Some(Err(_)))
+}
+
+/// Runs `ask` on its own thread and gives its answer when it comes within `timeout`; an answer
+/// that comes later goes to `late` on that thread instead, so it is never lost.
+pub fn answer_within<T: Send + 'static>(
+    timeout: Duration,
+    ask: impl FnOnce() -> T + Send + 'static,
+    late: impl FnOnce(T) + Send + 'static,
+) -> Option<T> {
+    let slot = Arc::new(Mutex::new(Slot::Waiting));
+    let (sender, answered) = mpsc::sync_channel(1);
+    let shared = slot.clone();
+    let spawned = std::thread::Builder::new()
+        .name("file manager".into())
+        .spawn(move || {
+            let answer = ask();
+            let mut slot = lock(&shared);
+            if matches!(*slot, Slot::GaveUp) {
+                drop(slot);
+                late(answer);
+            } else {
+                *slot = Slot::Answered(answer);
+                drop(slot);
+                let _ = sender.send(());
+            }
+        });
+    if spawned.is_err() {
+        return None;
+    }
+    let _ = answered.recv_timeout(timeout);
+    // Decided under the lock, so an answer racing the timeout goes to exactly one side.
+    let mut slot = lock(&slot);
+    match std::mem::replace(&mut *slot, Slot::GaveUp) {
+        Slot::Answered(answer) => Some(answer),
+        Slot::Waiting | Slot::GaveUp => None,
+    }
+}
+
+/// Where `answer_within`'s answer stands.
+enum Slot<T> {
+    Waiting,
+    Answered(T),
+    GaveUp,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What a reveal does with the file manager's answer that came after the reveal counted as
+/// shown: a refusal runs `fall_back` (open the folders), and its failure is logged.
+pub fn late_reveal<E: std::fmt::Display>(
+    answer: Result<(), E>,
+    fall_back: impl FnOnce() -> anyhow::Result<()>,
+) {
+    let Err(error) = answer else {
+        return;
+    };
+    log::warn!("the file manager failed to show the files late: {error}; opening the folders");
+    if let Err(error) = fall_back() {
+        log::error!("cannot open the folders of the files to show: {error:#}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod os {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use anyhow::{Context, Result, bail, ensure};
+    use anyhow::{Context, Result, ensure};
 
     use crate::RevealTarget;
 
@@ -67,10 +141,26 @@ mod os {
             .iter()
             .map(|path| super::super::selection::file_uri(path))
             .collect();
-        match super::super::tray::within(SHOW_TIMEOUT, move || show_items(&uris)) {
-            Some(Ok(())) => Ok(()),
-            Some(Err(_)) => super::folders(paths).into_iter().try_for_each(open_file),
-            None => bail!("the file manager did not answer within {SHOW_TIMEOUT:?}"),
+        let owned = paths.to_vec();
+        let answer = super::answer_within(
+            SHOW_TIMEOUT,
+            move || show_items(&uris),
+            move |shown| {
+                super::late_reveal(shown, || {
+                    super::folders(&owned).into_iter().try_for_each(open_file)
+                });
+            },
+        );
+        if let Some(Err(error)) = &answer {
+            log::warn!("the file manager cannot show the files: {error}");
+        }
+        if answer.is_none() {
+            log::info!("the file manager did not answer within {SHOW_TIMEOUT:?}; still waiting");
+        }
+        if super::reveal_falls_back(&answer) {
+            super::folders(paths).into_iter().try_for_each(open_file)
+        } else {
+            Ok(())
         }
     }
 
@@ -103,6 +193,81 @@ mod tests {
 
     fn args(command: &Command) -> Vec<&std::ffi::OsStr> {
         command.get_args().collect()
+    }
+
+    #[test]
+    fn only_a_refusal_from_the_file_manager_opens_the_folders() {
+        assert!(!reveal_falls_back::<String>(&Some(Ok(()))), "shown");
+        assert!(
+            reveal_falls_back(&Some(Err("no such interface"))),
+            "refused: the folders open instead"
+        );
+        assert!(
+            !reveal_falls_back::<String>(&None),
+            "no answer in time: still on its way, so no second window and no error"
+        );
+    }
+
+    #[test]
+    fn an_answer_in_time_is_given_back_and_a_late_one_goes_to_late() {
+        let (late, got) = mpsc::channel();
+        let answer = answer_within(
+            Duration::from_secs(30),
+            || 7,
+            move |n| late.send(n).unwrap(),
+        );
+        assert_eq!(answer, Some(7));
+        assert!(got.try_recv().is_err(), "not late");
+
+        let (release, held) = mpsc::channel::<()>();
+        let (late, got) = mpsc::channel();
+        let answer = answer_within(
+            Duration::ZERO,
+            move || {
+                held.recv().unwrap();
+                8
+            },
+            move |n| late.send(n).unwrap(),
+        );
+        assert_eq!(answer, None, "no answer in time");
+        release.send(()).unwrap();
+        assert_eq!(got.recv_timeout(Duration::from_secs(30)), Ok(8));
+    }
+
+    #[test]
+    fn an_answer_racing_the_timeout_goes_to_exactly_one_side() {
+        for _ in 0..200 {
+            let (late, got) = mpsc::channel();
+            let answer = answer_within(
+                Duration::from_micros(50),
+                || 1,
+                move |n| {
+                    late.send(n).unwrap();
+                },
+            );
+            let late = got.recv_timeout(Duration::from_secs(30)).ok();
+            assert_eq!(answer.xor(late), Some(1), "{answer:?} {late:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_late_refusal_opens_the_folders() {
+        let mut opened = 0;
+        late_reveal::<String>(Ok(()), || {
+            opened += 1;
+            Ok(())
+        });
+        assert_eq!(opened, 0, "shown late: nothing more");
+        late_reveal(Err("the file manager crashed"), || {
+            opened += 1;
+            Ok(())
+        });
+        assert_eq!(opened, 1, "refused late: the folders open");
+        late_reveal(Err("no file manager"), || {
+            opened += 1;
+            anyhow::bail!("no xdg-open")
+        });
+        assert_eq!(opened, 2, "tried, and its failure only logged");
     }
 
     #[test]

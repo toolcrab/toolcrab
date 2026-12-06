@@ -74,6 +74,9 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(call) = report_call(args) {
         return run_local(call, crate::crash::run_cli);
     }
+    if let Some(call) = disconnect_agents_call(args) {
+        return run_local(call.map(|()| false), |_| disconnect_agents());
+    }
     let endpoint = match crate::ipc::endpoint() {
         Ok(endpoint) => endpoint,
         Err(error) => {
@@ -219,6 +222,54 @@ pub fn doctor_call(args: &[String]) -> Option<Result<bool, String>> {
 /// `Some(Err)` for any other word after `report`.
 pub fn report_call(args: &[String]) -> Option<Result<bool, String>> {
     local_call(args, "report", "--print")
+}
+
+/// `Some(Ok(()))` for `toolcrab disconnect-agents`, which runs here without the app;
+/// `Some(Err)` for any word after it.
+pub fn disconnect_agents_call(args: &[String]) -> Option<Result<(), String>> {
+    let (first, rest) = args.split_first()?;
+    (first == DISCONNECT_AGENTS).then(|| match rest {
+        [] => Ok(()),
+        _ => Err(format!(
+            "`toolcrab {DISCONNECT_AGENTS}` takes no arguments, not `{}`",
+            rest.join(" ")
+        )),
+    })
+}
+
+const DISCONNECT_AGENTS: &str = "disconnect-agents";
+
+/// Takes Toolcrab out of every agent on this computer, as Disconnect in Settings → Agents does,
+/// and puts Claude Code's own status line back; the Windows uninstaller runs it. One line per
+/// agent; exit 1 when one failed.
+fn disconnect_agents() -> i32 {
+    use crate::agents::{Os, RealSystem, connect, detect, status_bridge};
+    let os = Os::CURRENT;
+    let saved = match toolcrab_platform::app_dirs() {
+        Ok(dirs) => dirs.data.join(status_bridge::SAVED_FILE),
+        Err(error) => {
+            eprintln!("toolcrab: {error:#}");
+            return EXIT_COMMAND_ERROR;
+        }
+    };
+    let cli = Path::new(crate::settings_window::agents_page::cli_path());
+    let detections = detect::detect(os, &RealSystem);
+    let mut code = EXIT_OK;
+    for (id, done) in connect::disconnect_all(os, &RealSystem, &detections, cli, &saved) {
+        let name = id.agent().name;
+        match done {
+            Ok(()) => println!("{name}: disconnected"),
+            Err(connect::Error::NotInstalled) => println!("{name}: not installed"),
+            Err(error) => {
+                eprintln!(
+                    "{name}: {}",
+                    crate::settings_window::agent_rows::error_text(&error)
+                );
+                code = EXIT_COMMAND_ERROR;
+            }
+        }
+    }
+    code
 }
 
 /// `Some(Ok(flag given))` when `args` are `word` and at most its one `flag`.
@@ -595,6 +646,7 @@ Usage:
   toolcrab doctor [--json]                  what this system supports, for bug reports
   toolcrab report [--print]                 print the last error's details, open an issue form
                                             (--print: show the report and the link)
+  toolcrab disconnect-agents                take Toolcrab out of every agent, without the app
   toolcrab --version                        the version (also -V), without the app
   toolcrab <feature> --help                 commands of one feature
   toolcrab <feature> <command> --help       parameters of one command
@@ -1498,6 +1550,34 @@ mod tests {
             assert_eq!(start(call), None, "{call:?} is a CLI call");
         }
         assert!(USAGE.contains("toolcrab --background "), "in the usage");
+    }
+
+    #[test]
+    fn disconnect_agents_runs_here_and_takes_no_arguments() {
+        let call = |words: &[&str]| disconnect_agents_call(&args(words));
+        assert_eq!(call(&["disconnect-agents"]), Some(Ok(())));
+        for extra in [
+            &["disconnect-agents", "--json"][..],
+            &["disconnect-agents", "codex"],
+        ] {
+            assert!(
+                matches!(call(extra), Some(Err(message)) if message.contains("no arguments")),
+                "{extra:?}"
+            );
+        }
+        for other in [
+            &[][..],
+            &["--json", "disconnect-agents"],
+            &["agents", "disconnect-agents"],
+            &["disconnect-agent"],
+        ] {
+            assert_eq!(call(other), None, "{other:?}");
+        }
+        assert_eq!(app_start(&args(&["disconnect-agents"])), None);
+        assert!(
+            USAGE.contains("toolcrab disconnect-agents "),
+            "in the usage"
+        );
     }
 
     #[test]

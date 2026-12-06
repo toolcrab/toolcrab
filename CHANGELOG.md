@@ -7,6 +7,87 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Timer: finished timers now leave the list by themselves a set time after they ended: 1 hour,
+  1 day (the default), 7 days, or never, in Settings → Timer → Keep finished timers. A timer that
+  ended while the Mac slept or Toolcrab was closed counts from when its end was announced, so it
+  is always seen first. Running and paused timers always stay. A value Toolcrab does not know,
+  or a config file it cannot read, removes nothing.
+- Timer: the star on a timer pins it, as in the clipboard history: once done, a pinned timer
+  stays in the list until you remove it, ready to restart. Unpinning a finished timer gives it
+  the full keep time again from then, so it never goes at the click. Agents and the CLI use
+  `timer.pin` and `timer.unpin`.
+
+### Changed
+
+- Linux AppImage: agent tools, the status line and hooks answer faster. Toolcrab no longer
+  rereads both program files on each request from the same program; a changed file is still
+  checked in full.
+- Dictation: with Allow volume control for call apps on, Zoom, Teams, FaceTime and other call
+  apps are now lowered while you dictate, like any other app, and come back when you stop. Off,
+  they are still never touched.
+
+### Fixed
+
+- Claude Code: when its status line and hooks still point to another copy of Toolcrab (the app
+  was moved, or a second copy runs), their reports no longer ask about an unnamed agent, fill
+  Recent agent changes with refused rows or flash a blocked notice. The Claude Code row still
+  says it needs an update, and Update fixes it.
+- Claude Code on macOS and Linux: the status line and hooks Toolcrab adds now do nothing when
+  Toolcrab's program is gone, so removing Toolcrab no longer makes every session start and end
+  report a hook error.
+  Ones added by 0.2.1 keep working and count as connected; they get the new form the next time
+  Toolcrab writes them (Connect again, or after the app moved). Remove takes either form away
+  and puts your own status line back.
+- Windows: uninstalling Toolcrab now disconnects it from your agents and puts Claude Code's own
+  status line back. An update keeps them connected. `toolcrab disconnect-agents` does the same
+  by hand, without the app, on every system.
+- Updates and speech models: a download now refuses a plain `http:` address, also when a
+  server redirects to one. A downloaded update kept in its folder is checked against its SHA-256
+  before it is used again; one that does not match is removed and downloaded again.
+- Clipboard: Clear all now also deletes the entries kept aside because they could not be read
+  (`history.json.unread`), and their notice goes away; pinned entries stay as before. An agent's
+  clear still leaves them, and a whole history moved aside is never deleted.
+- Clipboard: Clear all can now be clicked while such entries are kept aside, also when the
+  history lists only pinned entries.
+- Clipboard on Linux and Windows: browsers, terminals and code editors are now guarded as on
+  macOS. Their entries show no one-click Never save, Add app gives them Delete passwords, and
+  choosing Never save for one in Settings asks first.
+- macOS: a rare crash when Toolcrab stopped watching the audio devices (for example when per-app
+  audio was turned off) is gone.
+- Timer on macOS and Linux: a timer that ends while the island is off or cannot show now gives a
+  system notification ("Timer done" and its label), so the end is no longer silent with the
+  sound off. Timers that end together give one. macOS asks for permission the first time one is
+  needed. With the island on, nothing changes.
+- Clipboard: when an agent's `clipboard.copy` fails before it writes the clipboard, a copy
+  another app makes at that moment now follows that app's rule (a Never save app's copy is
+  not saved) instead of being kept as Toolcrab's own.
+- Processes: `processes.stop` takes the `started_us` that `processes.list` and
+  `processes.ports` give, and then refuses when the pid now names another process. An agent
+  that passes the `started_us` it read from the list never stops a new process that got the
+  same pid meanwhile; a stop by pid without it works as before, `toolcrab processes stop <pid>`
+  too.
+- Updates: the new version now starts only after the old one has stopped its modules (for
+  example after it put back what a dictation's paste replaced on the clipboard), so the two
+  never run them side by side.
+- Per-app audio: `audio.app_output` (agents and `toolcrab audio app-output`) now answers with
+  an error ("saved, not applied" and why) when the app could not be moved to the chosen device,
+  instead of reporting success. The choice stays saved, as in the app's list.
+- Homebrew: when a check fails (offline, for example), `toolcrab homebrew outdated` now says so
+  on its first line and marks the list after it as from the check before, instead of printing
+  that list, or "up to date", as if it were new.
+- Clipboard on Windows: choosing an entry while an app that runs as administrator is in front
+  now shows "Copied" with "Not pasted: the app in front runs as administrator" on the island,
+  as dictation does, instead of closing without a sign. The entry is on the clipboard; press
+  Ctrl+V to paste it.
+- Linux: showing a file in the file manager no longer counts as failed when the file manager
+  takes more than 2 seconds to start and then opens the window anyway; a kept config copy's
+  notice now goes away once it is shown.
+- Windows: with Animation effects turned off (Settings → Accessibility → Visual effects), the
+  island and the clipboard cards now move without animation, as they do on macOS and Linux
+  when the system asks to reduce motion.
+
 ## [0.2.1] - 2026-12-05
 
 ### Added

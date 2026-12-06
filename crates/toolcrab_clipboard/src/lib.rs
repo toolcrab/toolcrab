@@ -372,6 +372,14 @@ impl ClipboardHandle {
         names_likely_password(&self.entries(), wanted)
     }
 
+    /// Tells the user, on the island, about a paste of a chosen entry that failed with `error`
+    /// when they can act on it (`service::paste_failed_notice`).
+    pub fn paste_failed(&self, error: &anyhow::Error) {
+        if let Some(notice) = service::paste_failed_notice(error) {
+            self.shared.notice(notice);
+        }
+    }
+
     /// The stored PNG of an image entry, while the feature runs.
     pub fn image_path(&self, entry: &Entry) -> Option<PathBuf> {
         entry
@@ -607,11 +615,6 @@ impl Feature for ClipboardFeature {
         let (Some(service), Some(writer)) = (&self.service, &self.writer) else {
             anyhow::bail!("the clipboard is not running");
         };
-        if command.name == COPY {
-            return self.shared.own_write(writer.as_ref(), || {
-                commands::handle(service, writer.as_ref(), &command)
-            });
-        }
         commands::handle(service, writer.as_ref(), &command)
     }
 }
@@ -1083,6 +1086,58 @@ mod tests {
         assert!(
             written_rich(&pasteboard).is_empty(),
             "plain on a plain entry: the same"
+        );
+    }
+
+    #[test]
+    fn a_copy_whose_formatting_failed_stays_own_and_keeps_the_entrys_formatting() {
+        let (mut registry, pasteboard, dir, got) = with_notices("feat-rich-copy-failed");
+        rich_copy(
+            &pasteboard,
+            "styled",
+            Some(b"{\\rtf1 s}"),
+            Some(b"<b>s</b>"),
+        );
+        notice_details(&got, 1);
+        pasteboard.copy_text("other");
+        notice_details(&got, 2);
+        wait_list(&mut registry, |items| items.len() == 2);
+
+        pasteboard.fail_next_write(true);
+        assert!(run(&mut registry, commands::COPY, json!({ "entry": "2" })).is_err());
+        assert_eq!(pasteboard.current(), content(text("styled")), "plain only");
+        let items = wait_list(&mut registry, |items| items[0]["preview"] == "styled");
+        assert_eq!(previews(&items), ["styled", "other"]);
+        assert!(pasteboard.wait_poll(), "the watcher polled again");
+        assert_eq!(got.lock().unwrap().len(), 2, "no Copied for our own write");
+        assert_eq!(extensions(&rich_files(&dir)), ["html", "rtf"]);
+        run(&mut registry, commands::COPY, json!({ "entry": "1" })).unwrap();
+        assert_eq!(
+            written_rich(&pasteboard).rtf.as_deref(),
+            Some(b"{\\rtf1 s}".as_slice()),
+            "the entry kept its formatting"
+        );
+    }
+
+    #[test]
+    fn a_copy_that_failed_before_writing_changes_nothing() {
+        let (mut registry, pasteboard, _dir, got) = with_notices("feat-copy-failed-early");
+        pasteboard.copy_text("older");
+        notice_details(&got, 1);
+        pasteboard.copy_text("newer");
+        notice_details(&got, 2);
+        wait_list(&mut registry, |items| items.len() == 2);
+        pasteboard.fail_next_write(false);
+        assert!(run(&mut registry, commands::COPY, json!({ "entry": "2" })).is_err());
+        pasteboard.copy_text("third");
+        assert_eq!(
+            notice_details(&got, 3),
+            ["Text", "Text", "Text"],
+            "the next copy is another app's"
+        );
+        assert_eq!(
+            previews(&wait_list(&mut registry, |items| items.len() == 3)),
+            ["third", "newer", "older"]
         );
     }
 

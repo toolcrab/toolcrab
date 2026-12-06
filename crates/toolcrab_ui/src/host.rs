@@ -39,6 +39,9 @@ pub struct Host {
     pub close_panels: fn(&mut App),
     /// Where the config file is; `None` when unknown.
     pub config_path: fn(&App) -> Option<PathBuf>,
+    /// Whether the settings at start came from the config file (or there was none yet); false
+    /// when it failed to load, so the defaults in use are not the user's.
+    pub loaded_at_start: fn(&App) -> bool,
     /// A section's width before it is first measured, at `presentation`; `island` is the
     /// width it asks for in the island (`None`: the island's usual width).
     pub expected_width: fn(Presentation, Option<f32>) -> f32,
@@ -54,6 +57,10 @@ fn host(cx: &App) -> &Host {
 
 pub fn settings(cx: &App) -> &Settings {
     (host(cx).settings)(cx)
+}
+
+pub fn loaded_at_start(cx: &App) -> bool {
+    (host(cx).loaded_at_start)(cx)
 }
 
 /// Section `[id]` as `T`; a key that does not fit takes its default alone

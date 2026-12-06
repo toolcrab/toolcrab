@@ -181,13 +181,16 @@ pub fn specs() -> Vec<CommandSpec> {
                           on Unix; on Windows a close request to its windows / \
                           TerminateProcess). Unsaved work in that process is lost, \
                           so ask the user first unless the user asked for the stop. System \
-                          processes, other users' processes and Toolcrab are refused."
+                          processes, other users' processes and Toolcrab are refused. When you \
+                          stop by a pid you listed, also pass its `started_us`, so a new process \
+                          that got the same pid meanwhile is not stopped."
                 .into(),
             params: json!({
                 "type": "object",
                 "properties": {
                     "pid": { "type": "integer", "minimum": 2, "maximum": i32::MAX, "description": "The process id." },
                     "port": { "type": "integer", "minimum": 0, "maximum": 65535, "description": "Stop the process listening on this TCP port." },
+                    "started_us": { "type": "integer", "description": "The `started_us` that processes.list or processes.ports gave for this pid: refused if the pid now names another process." },
                     "force": { "type": "boolean", "description": "SIGKILL instead of SIGTERM: no chance to clean up." },
                 },
                 "x-positional": ["pid"],
@@ -252,6 +255,7 @@ fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
     let port = number(args, "port")?
         .map(|port| u16::try_from(port).map_err(|_| anyhow!("a port is 0 to 65535")))
         .transpose()?;
+    let started = number(args, "started_us")?;
     let (pid, started_us) = match port {
         Some(port) => {
             let (pid, started_us) = listener_on(&shared.current(false).ports, port, pid)
@@ -263,9 +267,9 @@ fn stop_value(shared: &Shared, args: &Value) -> Result<Value> {
                      again: toolcrab processes ports {port}"
                 );
             }
-            (pid, Some(started_us))
+            (pid, Some(started.unwrap_or(started_us)))
         }
-        None => (pid.ok_or_else(|| anyhow!("name a pid or a port"))?, None),
+        None => (pid.ok_or_else(|| anyhow!("name a pid or a port"))?, started),
     };
     let name = shared
         .stop(pid, started_us, force)
@@ -684,6 +688,83 @@ mod tests {
         assert!(text.starts_with("Sent SIGKILL to "), "{text}");
         assert!(text.ends_with(" (pid 12)."), "no force hint: {text}");
         assert_eq!(signals(&source), [(Pid(12), StopMode::Force)]);
+    }
+
+    #[test]
+    fn stop_by_pid_with_the_listed_start_time_stops_only_that_run() {
+        use toolcrab_core::ErrorCode;
+        let (mut registry, source) = registry();
+        let listed = run(&mut registry, LIST, json!({ "filter": "12", "limit": 500 })).unwrap();
+        let started = listed["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["pid"] == 12)
+            .map(|row| row["started_us"].as_i64().unwrap())
+            .unwrap();
+        let ports = run(&mut registry, PORTS, json!({})).unwrap();
+        assert!(
+            ports["ports"][0]["started_us"].is_i64(),
+            "ports give it too"
+        );
+
+        for wrong in [started + 1, started - 1, 0, -1, i64::MAX] {
+            let error = run(
+                &mut registry,
+                STOP,
+                json!({ "pid": 12, "started_us": wrong }),
+            )
+            .unwrap_err();
+            assert!(error.contains("has ended"), "{wrong}: {error}");
+        }
+        assert!(signals(&source).is_empty(), "nothing signalled");
+
+        for bad in [json!("soon"), json!(1.5), json!(true), json!([started])] {
+            let error = registry
+                .dispatch(Command::new(
+                    STOP,
+                    json!({ "pid": 12, "started_us": bad.clone() }),
+                ))
+                .unwrap_err();
+            assert_eq!(
+                error.code,
+                ErrorCode::InvalidArgs,
+                "{bad}: {}",
+                error.message
+            );
+        }
+        assert!(signals(&source).is_empty(), "nothing signalled");
+
+        let stopped = run(
+            &mut registry,
+            STOP,
+            json!({ "pid": 12, "started_us": started }),
+        )
+        .unwrap();
+        assert_eq!(stopped["pid"], 12);
+        assert_eq!(signals(&source), [(Pid(12), StopMode::AskToClose)]);
+    }
+
+    #[test]
+    fn stop_by_port_with_another_start_time_sends_nothing() {
+        let (mut registry, source) = registry();
+        let ports = run(&mut registry, PORTS, json!({ "filter": "3000" })).unwrap();
+        let started = ports["ports"][0]["started_us"].as_i64().unwrap();
+        let error = run(
+            &mut registry,
+            STOP,
+            json!({ "port": 3000, "started_us": started + 1 }),
+        )
+        .unwrap_err();
+        assert!(error.contains("no longer the process"), "{error}");
+        assert!(signals(&source).is_empty());
+        run(
+            &mut registry,
+            STOP,
+            json!({ "port": 3000, "started_us": started }),
+        )
+        .unwrap();
+        assert_eq!(signals(&source), [(Pid(11), StopMode::AskToClose)]);
     }
 
     #[test]

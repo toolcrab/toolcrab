@@ -603,22 +603,7 @@ enum EarDetail {
     Meter(f32),
 }
 
-/// The text of `label` in the current language: a key is looked up, plain text is kept.
-pub fn label_text(label: &Label) -> String {
-    match label {
-        Label::Plain(text) => text.clone(),
-        Label::Key { key, count, args } => {
-            let args: Vec<(&str, &dyn std::fmt::Display)> = args
-                .iter()
-                .map(|(name, value)| (*name, value as &dyn std::fmt::Display))
-                .collect();
-            match count {
-                Some(count) => toolcrab_ui::i18n::plural(key, *count, &args),
-                None => toolcrab_ui::i18n::text(key, &args),
-            }
-        }
-    }
-}
+pub use toolcrab_ui::i18n::label_text;
 
 pub struct IslandView {
     screen: Screen,

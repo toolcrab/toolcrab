@@ -58,14 +58,15 @@ fn the_settings_file_follows_claude_config_dir() {
 }
 
 #[test]
-fn commands_are_one_shell_word_with_forward_slashes_on_windows() {
+fn commands_run_the_program_only_while_it_is_there_but_stay_bare_on_windows() {
     assert_eq!(
         command(Os::Mac, CLI, HOOK_ARG),
-        "'/Applications/Tool Crab.app/Contents/MacOS/toolcrab' claude-hook"
+        "[ ! -x '/Applications/Tool Crab.app/Contents/MacOS/toolcrab' ] || \
+         exec '/Applications/Tool Crab.app/Contents/MacOS/toolcrab' claude-hook"
     );
     assert_eq!(
         command(Os::Linux, "/opt/toolcrab", STATUS_LINE_ARG),
-        "/opt/toolcrab claude-status-line"
+        "[ ! -x /opt/toolcrab ] || exec /opt/toolcrab claude-status-line"
     );
     assert_eq!(
         command(
@@ -80,9 +81,292 @@ fn commands_are_one_shell_word_with_forward_slashes_on_windows() {
         "C:/Tools/toolcrab.exe claude-hook"
     );
     assert_eq!(
-        command(Os::Mac, "/a/it's/toolcrab", HOOK_ARG),
-        r"'/a/it'\''s/toolcrab' claude-hook"
+        command(Os::Windows, r"C:\it's\toolcrab.exe", STATUS_LINE_ARG),
+        r"'C:/it'\''s/toolcrab.exe' claude-status-line"
     );
+    assert_eq!(
+        command(Os::Mac, "/a/it's/toolcrab", HOOK_ARG),
+        r"[ ! -x '/a/it'\''s/toolcrab' ] || exec '/a/it'\''s/toolcrab' claude-hook"
+    );
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        for arg in [HOOK_ARG, STATUS_LINE_ARG] {
+            assert!(is_ours(&command(os, CLI, arg), arg), "{os:?} {arg}");
+        }
+    }
+}
+
+/// Runs `line` through `sh` as Claude Code does, with `input` on stdin: its exit code and output.
+#[cfg(unix)]
+fn run_sh(line: &str, input: &str) -> (i32, String) {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("sh")
+        .args(["-c", line])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("sh runs");
+    let mut stdin = child.stdin.take().unwrap();
+    // A program that exits without reading its input (a missing one) closes the pipe first.
+    match stdin.write_all(input.as_bytes()) {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.code().unwrap_or(-1), text)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_program_does_nothing_and_a_present_one_keeps_its_input_and_exit_code() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!(
+        "toolcrab bridge it's {}-{}",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("toolcrab");
+    let cli = program.to_str().unwrap();
+    for arg in [HOOK_ARG, STATUS_LINE_ARG] {
+        let line = command(Os::Mac, cli, arg);
+        assert_eq!(run_sh(&line, "{}"), (0, String::new()), "missing: {line}");
+    }
+
+    std::fs::write(&program, "#!/bin/sh\necho \"$1 $(cat)\"\nexit 3\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        run_sh(&command(Os::Mac, cli, HOOK_ARG), "{\"a\":1}"),
+        (3, "claude-hook {\"a\":1}\n".into()),
+        "runs it with stdin and keeps its exit code"
+    );
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        run_sh(&command(Os::Mac, cli, STATUS_LINE_ARG), "{}"),
+        (0, String::new()),
+        "a file that cannot run is skipped as well"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What 0.2.1 wrote: the bare `cli arg`, without the check for a missing program.
+fn bare(cli: &str, arg: &str) -> String {
+    format!(
+        "{} {arg}",
+        crate::settings_window::agent_rows::shell_quoted(cli)
+    )
+}
+
+/// The bridge as 0.2.1 installed it for `cli`, beside the user's `before`.
+fn bare_install(before: &str, cli: &str) -> String {
+    let after = install_text(Some(before), cli).change.after;
+    let mut value = json(&after);
+    value["statusLine"]["command"] = bare(cli, STATUS_LINE_ARG).into();
+    for event in EVENTS {
+        for group in value["hooks"][event].as_array_mut().unwrap() {
+            for hook in group["hooks"].as_array_mut().unwrap() {
+                if hook["command"] == command(Os::Mac, cli, HOOK_ARG) {
+                    hook["command"] = bare(cli, HOOK_ARG).into();
+                }
+            }
+        }
+    }
+    serde_json::to_string_pretty(&value).unwrap()
+}
+
+#[test]
+fn the_bare_form_of_0_2_1_stays_on_and_an_install_upgrades_it_in_place() {
+    let theirs = serde_json::json!({"hooks": [{"type": "command", "command": "echo hi"}]});
+    let before = serde_json::json!({"model": "opus", "hooks": {"SessionStart": [theirs]}});
+    let old = bare_install(&before.to_string(), CLI);
+    assert!(!old.contains("exec"), "{old}");
+    let found = status(&path(), Some(&old), Os::Mac, CLI).unwrap();
+    assert_eq!(found.bridge, Bridge::On, "connected as before the update");
+    assert!(
+        !found.own_status_line,
+        "the bare line is ours, not the user's"
+    );
+    let shown = crate::agent_hub::usage::usage(crate::agent_hub::usage::Inputs {
+        found: Some(&Ok(found)),
+        working: false,
+        error: None,
+        preview: None,
+        live: &crate::agent_hub::claude::Live::default(),
+        now: 0,
+        offset: 0,
+    })
+    .unwrap();
+    assert_eq!(
+        shown.show,
+        crate::agent_hub::usage::Show::Waiting,
+        "the bars' place, no Update offer"
+    );
+
+    let plan = install_text(Some(&old), CLI);
+    assert_eq!(
+        plan.keep, None,
+        "the user's saved status line is not overwritten"
+    );
+    assert_eq!(bridge(&plan.change.after, CLI), Bridge::On);
+    let value = json(&plan.change.after);
+    assert_eq!(
+        value["statusLine"]["command"],
+        command(Os::Mac, CLI, STATUS_LINE_ARG)
+    );
+    assert_eq!(value["model"], "opus");
+    let start = value["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(start.len(), 2, "upgraded, not added beside: {start:?}");
+    assert_eq!(start[0], theirs, "theirs stays first");
+    assert!(
+        is_ours(
+            value["statusLine"]["command"].as_str().unwrap(),
+            STATUS_LINE_ARG
+        ),
+        "0.2.1's recogniser still takes the new form as ours"
+    );
+    for event in EVENTS {
+        let groups = value["hooks"][event].as_array().unwrap();
+        let ours: Vec<_> = groups
+            .iter()
+            .filter(|group| group["hooks"][0]["command"] != "echo hi")
+            .collect();
+        assert_eq!(ours.len(), 1, "{event}");
+        assert_eq!(
+            ours[0]["hooks"][0]["command"],
+            command(Os::Mac, CLI, HOOK_ARG),
+            "{event}"
+        );
+    }
+    assert_eq!(
+        plan_install(&path(), Some(plan.change.after), Os::Mac, CLI).unwrap(),
+        None,
+        "an upgraded bridge is not rewritten again"
+    );
+}
+
+#[test]
+fn windows_writes_the_bare_form_of_0_2_1_and_rewrites_only_a_guarded_one() {
+    let windows = r"C:\Users\Jo Ann\Toolcrab\toolcrab.exe";
+    let install = |before: &str| {
+        plan_install(&path(), Some(before.into()), Os::Windows, windows)
+            .unwrap()
+            .map(|plan| plan.change.after)
+    };
+    let written = install("{}").expect("installs");
+    assert!(
+        written.contains("\"'C:/Users/Jo Ann/Toolcrab/toolcrab.exe' claude-hook\""),
+        "{written}"
+    );
+    assert!(!written.contains("exec"), "{written}");
+    let found = status(&path(), Some(&written), Os::Windows, windows).unwrap();
+    assert_eq!(found.bridge, Bridge::On, "0.2.1's entries are current");
+    assert_eq!(install(&written), None, "nothing is rewritten");
+
+    let guarded = [STATUS_LINE_ARG, HOOK_ARG]
+        .iter()
+        .fold(written.clone(), |text, arg| {
+            let path = "'C:/Users/Jo Ann/Toolcrab/toolcrab.exe'";
+            text.replace(
+                &bare_command(Os::Windows, windows, arg),
+                &format!("[ ! -x {path} ] || exec {path} {arg}"),
+            )
+        });
+    assert!(guarded.contains("exec"), "{guarded}");
+    assert_eq!(
+        status(&path(), Some(&guarded), Os::Windows, windows)
+            .unwrap()
+            .bridge,
+        Bridge::Stale,
+        "a dev build's guarded form"
+    );
+    assert_eq!(install(&guarded).as_deref(), Some(written.as_str()));
+    assert_eq!(json(&remove_text(&guarded, None).unwrap()), json("{}"));
+}
+
+#[test]
+fn the_bare_form_of_0_2_1_is_removed_with_the_users_status_line_put_back() {
+    let before = "{\"statusLine\": {\"type\": \"command\", \"command\": \"~/line.sh\"}}";
+    let kept = install_text(Some(before), CLI).keep.flatten().unwrap();
+    let old = bare_install(before, CLI);
+    let removed = remove_text(&old, Some(&kept)).expect("removes");
+    assert_eq!(json(&removed), json(before));
+    assert_eq!(bridge(&removed, CLI), Bridge::Off);
+    let moved = bare_install("{}", MOVED);
+    assert_eq!(
+        bridge(&moved, CLI),
+        Bridge::Stale,
+        "an old path stays stale"
+    );
+    assert_eq!(bridge(&moved, MOVED), Bridge::On);
+    let mut mixed = json(&old);
+    mixed["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = bare(MOVED, HOOK_ARG).into();
+    assert_eq!(
+        bridge(&mixed.to_string(), CLI),
+        Bridge::Stale,
+        "one hook of another path"
+    );
+    let mut half = json(&old);
+    half["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = command(Os::Mac, CLI, HOOK_ARG).into();
+    assert_eq!(
+        bridge(&half.to_string(), CLI),
+        Bridge::On,
+        "either form of this path"
+    );
+    assert_eq!(json(&remove_text(&moved, None).unwrap()), json("{}"));
+    let ours = saved_text(Some(&format!(
+        "{{\"command\": {}}}",
+        serde_json::to_string(&command(Os::Mac, CLI, STATUS_LINE_ARG)).unwrap()
+    )));
+    assert_eq!(
+        saved_command(&ours),
+        None,
+        "never runs itself in the new form"
+    );
+}
+
+#[test]
+fn foreign_commands_like_ours_are_never_matched_or_touched() {
+    let foreign = [
+        "[ ! -x /x/other ] || exec /x/other claude-hook",
+        "/x/other claude-hook",
+        "/x/toolcrab claude-hook --extra",
+        "/x/toolcrab claude-hook; echo done",
+        "~/toolcrab-line.sh",
+    ];
+    for line in foreign {
+        assert!(!is_ours(line, HOOK_ARG), "{line}");
+        assert!(!is_ours(line, STATUS_LINE_ARG), "{line}");
+        let hooks: serde_json::Map<String, serde_json::Value> = EVENTS
+            .iter()
+            .map(|event| {
+                let group = serde_json::json!([{"hooks": [{"type": "command", "command": line}]}]);
+                (event.to_string(), group)
+            })
+            .collect();
+        let text = serde_json::json!({
+            "statusLine": {"type": "command", "command": line},
+            "hooks": hooks,
+        })
+        .to_string();
+        let found = status(&path(), Some(&text), Os::Mac, CLI).unwrap();
+        assert_eq!(found.bridge, Bridge::Off, "{line}");
+        assert!(found.own_status_line, "{line}");
+        assert_eq!(remove_text(&text, None), None, "{line}");
+        let plan = install_text(Some(&text), CLI);
+        let after = json(&plan.change.after);
+        assert_eq!(after["hooks"]["SessionEnd"][0]["hooks"][0]["command"], line);
+        assert_eq!(after["hooks"]["SessionEnd"].as_array().unwrap().len(), 2);
+        assert!(
+            plan.keep
+                .flatten()
+                .unwrap()
+                .contains(&serde_json::to_string(line).unwrap())
+        );
+    }
 }
 
 #[test]
