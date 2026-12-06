@@ -2485,6 +2485,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_route_neither_saved_nor_applied_says_so() {
+        let mut setup = with_devices("au-route-unsaved");
+        let file = setup.dir.path().join("volumes.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("blocked")).unwrap();
+        let route = |setup: &mut Setup, device: &str| {
+            run(
+                &mut setup.registry,
+                APP_OUTPUT,
+                json!({ "app": "Music", "device": device }),
+            )
+            .map_err(|error| error.message)
+        };
+        // Applied but not saved: the route works, as before, and the error is logged.
+        assert!(route(&mut setup, "desk").is_ok());
+        assert!(route(&mut setup, "default").is_ok());
+        setup.source.0.lock().unwrap().fail_on = Some("desk".into());
+        let why = TapError::NoOutputDevice;
+        assert_eq!(
+            route(&mut setup, "desk"),
+            Err(format!(
+                "com.apple.Music on Desk: not saved, not applied: {why}"
+            ))
+        );
+        std::fs::remove_dir_all(&file).unwrap();
+        assert!(route(&mut setup, "default").is_ok());
+        assert_eq!(
+            route(&mut setup, "desk"),
+            Err(format!(
+                "com.apple.Music on Desk: saved, not applied: {why}"
+            )),
+            "saved again: only the tap failed"
+        );
+    }
+
+    #[test]
     fn the_uis_route_that_fails_returns_at_once_and_stays_saved() {
         let setup = with_devices("au-route-fails-ui");
         setup.source.0.lock().unwrap().fail_on = Some("desk".into());

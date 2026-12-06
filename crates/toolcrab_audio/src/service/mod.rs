@@ -596,7 +596,11 @@ impl Shared {
             }
         }
         lock(&self.errors).remove(&bundle);
-        self.persist(apply);
+        let saved = if self.persist(apply) {
+            "saved"
+        } else {
+            "not saved"
+        };
         let applied = self.reconcile(
             Some(bundle.clone()),
             apply == Apply::Wait && route.is_some(),
@@ -606,7 +610,7 @@ impl Shared {
             && let (Some(route), Err(why)) = (&route, applied)
         {
             return Err(format!(
-                "{bundle} on {}: saved, not applied: {why}",
+                "{bundle} on {}: {saved}, not applied: {why}",
                 route.name
             ));
         }
@@ -1309,24 +1313,29 @@ impl Shared {
         *lock(&self.ramp)
     }
 
-    fn persist(&self, apply: Apply) {
+    /// Saves now (`Apply::Wait`) or soon; false when the save now failed.
+    fn persist(&self, apply: Apply) -> bool {
         match apply {
             Apply::Wait => self.save(),
             Apply::Async => {
                 if let Some(control) = lock(&self.control).clone() {
                     let _ = control.send(Message::SaveSoon);
                 }
+                true
             }
         }
     }
 
-    fn save(&self) {
+    /// False when the file could not be written (the error is logged).
+    fn save(&self) -> bool {
         let store = lock(&self.store).clone();
         if let Some(store) = store
             && let Err(error) = store.save_all(&lock(&self.settings), &lock(&self.routes))
         {
             log::error!("cannot save the app volumes: {error:#}");
+            return false;
         }
+        true
     }
 
     /// Asks the controller to re-plan; with `wait`, returns its outcome for `retry`.
