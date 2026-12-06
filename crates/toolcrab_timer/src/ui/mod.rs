@@ -48,6 +48,11 @@ pub struct TimerModel {
 impl TimerModel {
     /// Creates the model and starts listening for changes. Create it once per app.
     pub fn new(handle: TimerHandle, cx: &mut App) -> Entity<Self> {
+        Self::with_permission(handle, toolcrab_platform::request_notifications, cx)
+    }
+
+    /// `new`, asking for the permission to post notifications through `ask`.
+    fn with_permission(handle: TimerHandle, ask: AskPermission, cx: &mut App) -> Entity<Self> {
         let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
         handle.on_change(move || {
             let _ = sender.unbounded_send(());
@@ -56,18 +61,38 @@ impl TimerModel {
         handle.on_unshown(move |notice| {
             let _ = unshown_sender.unbounded_send(notice);
         });
+        let (answer_sender, mut answers) = futures::channel::mpsc::unbounded::<(Notice, bool)>();
         let shared = handle.clone();
-        cx.spawn(async move |cx| {
+        cx.spawn(async move |_| {
             while let Some(notice) = unshown.next().await {
                 // At launch the waiter can end a timer before the island has connected.
                 if shared.shared().show_notice(notice.clone()) {
                     continue;
                 }
-                if posts_system_notifications(std::env::consts::OS) {
+                if !posts_system_notifications(std::env::consts::OS) {
+                    if first_time(&NO_SYSTEM_NOTIFICATION) {
+                        log::info!(
+                            "timer: no island to show \"Timer done\"; no system notification here"
+                        );
+                    }
+                    continue;
+                }
+                // Posted once the system answers: one posted while its first prompt is up is lost.
+                let answer = answer_sender.clone();
+                ask(Box::new(move |allowed| {
+                    let _ = answer.unbounded_send((notice, allowed));
+                }));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some((notice, allowed)) = answers.next().await {
+                if allowed {
                     cx.update(|cx| cx.show_system_notification(system_notice(&notice)));
-                } else if first_time(&NO_SYSTEM_NOTIFICATION) {
+                } else if first_time(&NOTIFICATIONS_REFUSED) {
                     log::info!(
-                        "timer: no island to show \"Timer done\"; no system notification here"
+                        "timer: notifications are off for Toolcrab in System Settings, so no \
+                         \"Timer done\" without the island"
                     );
                 }
             }
@@ -146,7 +171,14 @@ fn posts_system_notifications(os: &str) -> bool {
     os != "windows"
 }
 
+/// Asks for the permission to post notifications and answers whether they are allowed
+/// (`toolcrab_platform::request_notifications`).
+type AskPermission = fn(PermissionAnswer);
+
+type PermissionAnswer = Box<dyn FnOnce(bool) + Send>;
+
 static NO_SYSTEM_NOTIFICATION: AtomicBool = AtomicBool::new(false);
+static NOTIFICATIONS_REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// True the first time it is called with `flag`, so a line is logged once per run.
 fn first_time(flag: &AtomicBool) -> bool {
@@ -762,6 +794,17 @@ mod tests {
         dir: &TempDir,
         cx: &mut TestAppContext,
     ) {
+        ended_asking(labels, notifier, dir, |answer| answer(true), cx);
+    }
+
+    /// `ended_without_island`, asking for the permission to post notifications through `ask`.
+    fn ended_asking(
+        labels: &[&str],
+        notifier: &Notifier,
+        dir: &TempDir,
+        ask: AskPermission,
+        cx: &mut TestAppContext,
+    ) {
         let rig = rig();
         rig.shared.set_notifier(notifier.clone());
         let handle = TimerHandle {
@@ -769,7 +812,7 @@ mod tests {
         };
         cx.update(|cx| {
             cx.set_app_identity("dev.toolcrab.test", "Toolcrab");
-            TimerModel::new(handle, cx);
+            TimerModel::with_permission(handle, ask, cx);
         });
         rig.shared.load(Store::new(dir.path().to_path_buf()));
         for label in labels {
@@ -797,6 +840,53 @@ mod tests {
                 actions: Vec::new(),
             }]
         );
+    }
+
+    thread_local! {
+        /// The answers `ask_later` holds back, as the system does while its prompt is up.
+        static PENDING: std::cell::RefCell<Vec<PermissionAnswer>> =
+            std::cell::RefCell::default();
+    }
+
+    fn ask_later(answer: PermissionAnswer) {
+        PENDING.with(|pending| pending.borrow_mut().push(answer));
+    }
+
+    fn answer_all(allowed: bool) -> usize {
+        let pending = PENDING.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+        let count = pending.len();
+        for answer in pending {
+            answer(allowed);
+        }
+        count
+    }
+
+    #[gpui::test]
+    fn the_notice_waits_for_the_permission_prompt_and_is_posted_once_allowed(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TempDir::new("timer-notice-prompt");
+        ended_asking(&["tea"], &Notifier::default(), &dir, ask_later, cx);
+        cx.run_until_parked();
+        assert!(
+            cx.shown_system_notifications().is_empty(),
+            "nothing is posted while the prompt is up"
+        );
+        assert_eq!(answer_all(true), 1, "asked once for the one notice");
+        cx.run_until_parked();
+        let shown = cx.shown_system_notifications();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].body.as_ref(), "tea");
+    }
+
+    #[gpui::test]
+    fn a_refused_permission_posts_nothing(cx: &mut TestAppContext) {
+        let dir = TempDir::new("timer-notice-refused");
+        ended_asking(&["tea"], &Notifier::default(), &dir, ask_later, cx);
+        cx.run_until_parked();
+        assert_eq!(answer_all(false), 1);
+        cx.run_until_parked();
+        assert!(cx.shown_system_notifications().is_empty());
     }
 
     #[gpui::test]
