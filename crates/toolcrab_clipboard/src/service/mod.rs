@@ -912,21 +912,19 @@ impl ClipboardService {
         Ok(changed.is_some())
     }
 
-    /// Removes unpinned entries, or all when `all`, and saves; with `all` the entries a damaged
-    /// load could not read and kept aside (`history.json.unread*`) go too, with their notice.
-    /// A whole history moved aside is never deleted. Returns how many entries went. Inside
-    /// `as_agent`, held instead, and the kept files stay.
+    /// Removes unpinned entries, or all when `all`, and saves; the entries a damaged load could
+    /// not read and kept aside (`history.json.unread*`) go too, with their notice. A whole
+    /// history moved aside is never deleted. Returns how many entries went. Inside `as_agent`,
+    /// held instead, and the kept files stay.
     pub fn clear(&self, all: bool) -> Result<usize> {
         if let Some(agent) = acting_agent() {
             return self.hold_taken(agent, |history| history.take_cleared(all));
         }
         let removed = self.change(|history| Some(history.clear(all)).filter(|(n, _)| *n > 0))?;
-        if all {
-            self.store.delete_unread();
-            let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
-            if gone.is_some() {
-                self.shared.notify();
-            }
+        self.store.delete_unread();
+        let gone = lock(&self.shared.load_damage).take_if(|damage| !damage.kept.exists());
+        if gone.is_some() {
+            self.shared.notify();
         }
         Ok(removed.unwrap_or(0))
     }
@@ -1952,44 +1950,83 @@ mod tests {
     }
 
     #[test]
-    fn only_the_users_clear_all_deletes_kept_unread_entries_never_a_history_moved_aside() {
+    fn only_the_users_clear_deletes_kept_unread_entries_never_a_history_moved_aside() {
         let partial = br#"{"version":1,"entries":[{"id":"bad"}]}"#;
-        for (name, content, kept_name, deleted) in [
-            ("reset", &b"{ not json"[..], "history.json.broken", false),
-            (
-                "newer",
-                &br#"{"version":99,"entries":[]}"#[..],
-                "history.json.broken",
-                false,
-            ),
-            ("partial", &partial[..], "history.json.unread", true),
-        ] {
-            let dir = test_dir(&format!("svc-damage-clear-{name}"));
-            fs::write(dir.join("history.json"), content).unwrap();
-            // A whole copy an older version made stays through every clear.
-            let older = dir.join("history.json.broken.7");
-            fs::write(&older, br#"{"version":1,"entries":[]}"#).unwrap();
-            let pasteboard = FakePasteboard::new();
-            let shared = Arc::new(Shared::default());
-            let service = start_with(&pasteboard, &dir, &shared);
-            let kept = wait_damage(&shared).expect(name).kept;
-            assert_eq!(kept, dir.join(kept_name), "{name}");
-            as_agent("claude", || service.clear(true)).unwrap();
-            assert!(kept.exists(), "{name}: an agent's clear leaves it");
-            assert!(shared.load_damage().is_some(), "{name}");
-            assert_eq!(service.clear(false).unwrap(), 0, "{name}: nothing listed");
-            assert!(kept.exists(), "{name}: a plain clear leaves it");
-            assert!(shared.load_damage().is_some(), "{name}: and its notice");
-            assert_eq!(service.clear(true).unwrap(), 0, "{name}");
-            assert_eq!(kept.exists(), !deleted, "{name}: clear all");
-            assert_eq!(
-                shared.load_damage().is_none(),
-                deleted,
-                "{name}: the notice goes with its file only"
-            );
-            assert!(older.exists(), "{name}: an older whole copy stays");
-            drop(service);
+        for all in [false, true] {
+            for (name, content, kept_name, deleted) in [
+                ("reset", &b"{ not json"[..], "history.json.broken", false),
+                (
+                    "newer",
+                    &br#"{"version":99,"entries":[]}"#[..],
+                    "history.json.broken",
+                    false,
+                ),
+                ("partial", &partial[..], "history.json.unread", true),
+            ] {
+                let name = format!("{name} all={all}");
+                let dir = test_dir(&format!("svc-damage-clear-{name}"));
+                fs::write(dir.join("history.json"), content).unwrap();
+                // A whole copy an older version made stays through every clear.
+                let older = dir.join("history.json.broken.7");
+                fs::write(&older, br#"{"version":1,"entries":[]}"#).unwrap();
+                let pasteboard = FakePasteboard::new();
+                let shared = Arc::new(Shared::default());
+                let service = start_with(&pasteboard, &dir, &shared);
+                let kept = wait_damage(&shared).expect(&name).kept;
+                assert_eq!(kept, dir.join(kept_name), "{name}");
+                for agent_all in [false, true] {
+                    as_agent("claude", || service.clear(agent_all)).unwrap();
+                    assert!(kept.exists(), "{name}: an agent's clear leaves it");
+                    assert!(shared.load_damage().is_some(), "{name}: and its notice");
+                }
+                assert_eq!(service.clear(all).unwrap(), 0, "{name}: nothing listed");
+                assert_eq!(kept.exists(), !deleted, "{name}: the user's clear");
+                assert_eq!(
+                    shared.load_damage().is_none(),
+                    deleted,
+                    "{name}: the notice goes with its file only"
+                );
+                assert!(older.exists(), "{name}: an older whole copy stays");
+                assert_eq!(
+                    service.clear(all).unwrap(),
+                    0,
+                    "{name}: again, nothing to do"
+                );
+                assert!(older.exists(), "{name}");
+                drop(service);
+            }
         }
+    }
+
+    #[test]
+    fn the_users_clear_of_unpinned_entries_deletes_every_unread_copy_and_keeps_the_pins() {
+        let dir = test_dir("svc-damage-clear-pinned");
+        let good = |id: &str, pinned: bool| {
+            serde_json::json!({"id": id, "kind": {"type": "text", "text": id},
+                "created_at": 1, "pinned": pinned, "source_app": null})
+        };
+        let file = serde_json::json!({"version": 1, "entries":
+            [good("pin", true), {"id": "bad"}, good("plain", false)]});
+        fs::write(dir.join("history.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+        // An older unread copy, from a damaged load before this one.
+        let older = dir.join("history.json.unread.1");
+        fs::write(&older, br#"{"version":1,"entries":[7]}"#).unwrap();
+        let broken = dir.join("history.json.broken");
+        fs::write(&broken, b"{ not json").unwrap();
+        let pasteboard = FakePasteboard::new();
+        let shared = Arc::new(Shared::default());
+        let service = start_with(&pasteboard, &dir, &shared);
+        let kept = wait_damage(&shared).expect("damaged").kept;
+        assert_eq!(kept, dir.join("history.json.unread"));
+
+        assert_eq!(service.clear(false).unwrap(), 1, "the unpinned entry");
+        let entries = service.entries();
+        assert_eq!(texts(&entries), ["pin"]);
+        assert!(entries[0].pinned, "the pin stays");
+        assert!(!kept.exists() && !older.exists(), "every unread copy goes");
+        assert_eq!(shared.load_damage(), None, "with its notice");
+        assert!(broken.exists(), "a whole history moved aside stays");
+        drop(service);
     }
 
     #[test]

@@ -12,6 +12,9 @@ pre-release.
 - Updates and speech models: a download now refuses a plain `http:` address, also when a
   server redirects to one. An update or model file already in its folder is checked against its
   SHA-256 before it is used; one that does not match is removed and downloaded again.
+- Clipboard: Clear all now also deletes the entries kept aside because they could not be read
+  (`history.json.unread`), and their notice goes away; pinned entries stay as before. An agent's
+  clear still leaves them, and a whole history moved aside is never deleted.
 
 ## [0.2.1] - 2026-12-05
 
