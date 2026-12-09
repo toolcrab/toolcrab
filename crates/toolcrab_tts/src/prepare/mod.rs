@@ -1,6 +1,7 @@
 //! Text preparation: input text (plain or markdown) to the pieces the model speaks, each with its
 //! own time budget. Pure and synchronous. Order: clean → paragraphs and sentences → language per
-//! sentence → expand → syllables → pieces → budgets; the limits and budgets see the expanded text.
+//! sentence → expand (when `PrepareOptions::expand`) → syllables → pieces → budgets; the limits
+//! and budgets see the text the model gets.
 
 mod clean;
 mod expand;
@@ -23,6 +24,9 @@ pub struct PrepareOptions {
     /// value that is not finite counts as 1.0. Not the listener's speed setting, which the player
     /// applies.
     pub model_speed: f64,
+    /// Numbers, dates and short forms are written as words. Off: the text goes to the model as
+    /// written; cleaning, the cut into pieces and the budgets still run.
+    pub expand: bool,
 }
 
 /// One piece of text for one engine call.
@@ -92,7 +96,12 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
         while let Some(((_, chars), language)) = rest.next_if(|((index, _), _)| *index == paragraph)
         {
             let chars = clean::name_links(&chars, language);
-            let spoken = expand::sentence(&clean::text(&chars), language);
+            let written = clean::text(&chars);
+            let spoken = if options.expand {
+                expand::sentence(&written, language)
+            } else {
+                written
+            };
             items.extend(cut(&spoken, language, &chars, first, speed));
             first = false;
         }
@@ -160,9 +169,10 @@ impl Measure {
     }
 }
 
-/// `text`, the expanded sentence, as items within the limits. A part with nothing to say joins
-/// the part before it when they fit together, else is dropped. `chars` is the sentence before
-/// expansion; a part's source is mapped through it by its share of the characters.
+/// `text`, the sentence to speak (expanded when `expand` is on), as items within the limits. A part
+/// with nothing to say joins the part before it when they fit together, else is dropped. `chars` is
+/// the sentence before expansion, if any; a part's source is mapped through it by its share of the
+/// characters.
 fn cut(text: &str, language: Language, chars: &[Ch], first: bool, speed: f64) -> Vec<Item> {
     let mut parts: Vec<Range<usize>> = Vec::new();
     for part in self::parts(text, language, speed) {
@@ -290,6 +300,7 @@ pub(crate) mod tests {
     pub(crate) const RU: PrepareOptions = PrepareOptions {
         default_language: Language::Ru,
         model_speed: 1.0,
+        expand: true,
     };
 
     /// `prepare` with checks every result must pass: the engine accepts each piece, sources are
@@ -622,6 +633,20 @@ pub(crate) mod tests {
         );
         let written = Measure::of(text).seconds(Language::Ru, 1.0);
         assert!(pieces[0].duration > written + 1.0, "{pieces:?}");
+    }
+
+    #[test]
+    fn expansion_can_be_off() {
+        let text = "Телефон стоит 12 500 руб.";
+        let off = PrepareOptions {
+            expand: false,
+            ..RU
+        };
+        assert_eq!(texts(&prepared(text, &off)), [text]);
+        assert_eq!(
+            texts(&prepared(text, &RU)),
+            ["Телефон стоит двенадцать тысяч пятьсот рублей."]
+        );
     }
 
     #[test]

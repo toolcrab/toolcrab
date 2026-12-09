@@ -649,7 +649,8 @@ sentence's language as words: cardinals with digit groups, decimals, percent, un
 words, money with its noun in the right form, ranges, dates, years, time and ordinal suffixes,
 with the genitive after a closed list of ru / uk words; plus a table of short forms per
 language. Numbers of an unknown shape (versions, IPs, phones, `1/2`, glued to letters except
-ordinal suffixes) stay as written. Markdown marks, fenced code and file paths are removed, runs
+ordinal suffixes) stay as written. Expansion is on by default; `PrepareOptions::expand` off sends
+the text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file paths are removed, runs
 of end marks are shortened, a URL becomes the word for "link". The first sentence is a piece
 alone, so speech starts fast; then two sentences per piece (three when one would be left alone
 at a paragraph end), never across a paragraph or a change of language, each
