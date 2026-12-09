@@ -644,11 +644,15 @@ at a repository commit.
 
 **Text to speech** (`toolcrab_tts`). `prepare` is pure: input text (plain or markdown) →
 paragraphs and sentences (ru / uk / en abbreviations, decimals and initials do not split) →
-language per sentence by its letters → expansion of numbers and short forms (not written
-yet: the text passes as is) → pieces. Markdown marks, fenced code and file
-paths are removed, runs of end marks are shortened, a URL becomes the word for "link". The first
-sentence is a piece alone, so speech starts fast; then two sentences per piece (three when one
-would be left alone at a paragraph end), never across a paragraph or a change of language, each
+language per sentence by its letters → expansion → pieces. Expansion writes numbers in the
+sentence's language as words: cardinals with digit groups, decimals, percent, units and scale
+words, money with its noun in the right form, ranges, dates, years, time and ordinal suffixes,
+with the genitive after a closed list of ru / uk words; plus a table of short forms per
+language. Numbers of an unknown shape (versions, IPs, phones, `1/2`, glued to letters except
+ordinal suffixes) stay as written. Markdown marks, fenced code and file paths are removed, runs
+of end marks are shortened, a URL becomes the word for "link". The first sentence is a piece
+alone, so speech starts fast; then two sentences per piece (three when one would be left alone
+at a paragraph end), never across a paragraph or a change of language, each
 piece within the helper's limits (500 characters, 30 s); a longer sentence is cut at a clause
 mark, else between words. Each piece carries its time budget, by syllables and pause marks at the
 model's speed, clamped to 0.5–2.0 (the listener's speed is the player's), and the input bytes it

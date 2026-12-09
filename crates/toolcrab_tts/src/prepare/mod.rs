@@ -3,6 +3,7 @@
 //! sentence → expand → syllables → pieces → budgets; the limits and budgets see the expanded text.
 
 mod clean;
+mod expand;
 mod language;
 mod split;
 
@@ -91,7 +92,7 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
         while let Some(((_, chars), language)) = rest.next_if(|((index, _), _)| *index == paragraph)
         {
             let chars = clean::name_links(&chars, language);
-            let spoken = expand(&clean::text(&chars), language);
+            let spoken = expand::sentence(&clean::text(&chars), language);
             items.extend(cut(&spoken, language, &chars, first, speed));
             first = false;
         }
@@ -103,11 +104,6 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
 /// A letter, a digit or a link: what makes a sentence or a part of one worth speaking.
 fn says_something(c: char) -> bool {
     c == LINK || c.is_alphanumeric()
-}
-
-/// Numbers, dates and short forms in `sentence` written as words.
-fn expand(sentence: &str, _language: Language) -> String {
-    sentence.to_owned()
 }
 
 /// A sentence or a part of one, on its way to a piece.
@@ -430,7 +426,7 @@ pub(crate) mod tests {
 
     #[test]
     fn floor_on_short_budgets() {
-        let pieces = prepared("42", &RU);
+        let pieces = prepared("Хм", &RU);
         assert_eq!(pieces[0].duration, MIN_DURATION);
     }
 
@@ -540,7 +536,8 @@ pub(crate) mod tests {
         let count = 200_000 / 6;
         let pieces = prepared(&"2026. ".repeat(count), &RU);
         assert!(pieces.iter().all(|piece| piece.language == Language::Ru));
-        let sentences: usize = pieces.iter().map(|p| p.text.matches("2026.").count()).sum();
+        let said = "две тысячи двадцать шесть.";
+        let sentences: usize = pieces.iter().map(|p| p.text.matches(said).count()).sum();
         assert_eq!(sentences, count);
 
         let text = "[a](".repeat(50_000);
@@ -581,5 +578,63 @@ pub(crate) mod tests {
         }
         assert_eq!(&text[pieces[0].source.clone()], "Заголовок");
         assert_eq!(&text[pieces[3].source.clone()], "Пункт два? Да!");
+    }
+
+    /// The joined text of the pieces, with whitespace made uniform.
+    fn spoken(text: &str, language: Language) -> String {
+        let options = PrepareOptions {
+            default_language: language,
+            ..RU
+        };
+        let pieces = prepared(text, &options);
+        let joined = texts(&pieces).join(" ");
+        joined.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn russian_paragraph_in_words() {
+        let text = "В магазине было 1 250 товаров, а скидка составила 12,5%. Заказ оформили 08.12.2026 в 14:30, и он стоил 3 480 руб. Доставка занимает 2–3 дня, то есть около 5 тыс. км, и т. д.";
+        let said = "В магазине было тысяча двести пятьдесят товаров, а скидка составила двенадцать с половиной процентов. Заказ оформили восьмого декабря две тысячи двадцать шестого года в четырнадцать тридцать, и он стоил три тысячи четыреста восемьдесят рублей. Доставка занимает два-три дня, то есть около пяти тысяч километров, и так далее.";
+        assert_eq!(spoken(text, Language::Ru), said);
+    }
+
+    #[test]
+    fn ukrainian_paragraph_in_words() {
+        let text = "У магазині було 1 250 товарів, а знижка склала 12,5%. Замовлення оформили 08.12.2026 о 14:30, і воно коштувало 3 480 грн. Доставка займає 2–3 дні, тобто близько 5 тис. км, і т. д.";
+        let said = "У магазині було тисяча двісті п'ятдесят товарів, а знижка склала дванадцять з половиною відсотків. Замовлення оформили восьмого грудня дві тисячі двадцять шостого року о чотирнадцятій тридцять, і воно коштувало три тисячі чотириста вісімдесят гривень. Доставка займає два-три дні, тобто близько п'яти тисяч кілометрів, і так далі.";
+        assert_eq!(spoken(text, Language::Uk), said);
+    }
+
+    #[test]
+    fn english_paragraph_in_words() {
+        let text = "The shop had 1,250 items, and the discount was 12.5%. The order was placed on 08.12.2026 at 14:30 and cost $3,480. Dr. Smith said delivery covers about 5 km, e.g. the city centre.";
+        let said = "The shop had one thousand two hundred and fifty items, and the discount was twelve and a half percent. The order was placed on the eighth of December twenty twenty-six at half past two in the afternoon and cost three thousand four hundred and eighty dollars. Doctor Smith said delivery covers about five kilometres, for example the city centre.";
+        assert_eq!(spoken(text, Language::En), said);
+    }
+
+    #[test]
+    fn budgets_follow_the_spoken_words() {
+        let text = "Телефон стоит 12 500 руб.";
+        let pieces = prepared(text, &RU);
+        assert_eq!(
+            texts(&pieces),
+            ["Телефон стоит двенадцать тысяч пятьсот рублей."]
+        );
+        let written = Measure::of(text).seconds(Language::Ru, 1.0);
+        assert!(pieces[0].duration > written + 1.0, "{pieces:?}");
+    }
+
+    #[test]
+    fn expansion_over_the_limit_is_cut() {
+        let numbers = vec!["777 777 777"; 30].join(", ");
+        let text = format!("Старт. Числа: {numbers}.");
+        assert!(text.chars().count() < MAX_TEXT_CHARS);
+        let pieces = prepared(&text, &RU);
+        assert!(pieces.len() > 2, "{pieces:?}");
+        assert!(
+            pieces[1..]
+                .iter()
+                .all(|piece| piece.text.contains("семьсот"))
+        );
     }
 }

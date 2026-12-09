@@ -6,6 +6,7 @@ use super::clean::{Ch, LINK};
 /// Words that end with a dot inside a sentence: lower case, without the dot. Single letters are
 /// the ends of "т. д.", "т. п.", "т. е.", "т. к.", "т. ч.", "г.", "р.", "e.g.", "i.e."; an upper-case
 /// single letter is an initial. "etc." is not here: before a lower-case word it never splits.
+/// "no." is one only before a digit ("No. 5").
 const ABBREVIATIONS: &[&str] = &[
     "т", "д", "п", "е", "к", "ч", "г", "р", "e", "g", "i", "тыс", "млн", "млрд", "руб", "коп",
     "грн", "ул", "см", "напр", "тис", "вул", "див", "mr", "mrs", "ms", "dr", "prof", "jr", "st",
@@ -34,10 +35,9 @@ pub(super) fn sentences(chars: &[Ch]) -> Vec<&[Ch]> {
         }
         let ends = match chars.get(i) {
             None => true,
-            Some(ch) if ch.c == ' ' => {
-                chars.get(i + 1).is_some_and(|next| starts_sentence(next.c))
-                    && !(lone_dot && abbreviation(&chars[start..marks]))
-            }
+            Some(ch) if ch.c == ' ' => chars.get(i + 1).is_some_and(|next| {
+                starts_sentence(next.c) && !(lone_dot && abbreviation(&chars[start..marks], next.c))
+            }),
             Some(_) => false,
         };
         if ends {
@@ -55,8 +55,8 @@ fn starts_sentence(c: char) -> bool {
     c.is_uppercase() || c.is_numeric() || c == LINK || "\"'«“„(".contains(c)
 }
 
-/// Whether `before`, the text up to a dot, ends with an abbreviation.
-fn abbreviation(before: &[Ch]) -> bool {
+/// Whether `before`, the text up to a dot with `next` after the space, ends with an abbreviation.
+fn abbreviation(before: &[Ch], next: char) -> bool {
     let letters = before
         .iter()
         .rev()
@@ -67,7 +67,7 @@ fn abbreviation(before: &[Ch]) -> bool {
         .flat_map(|ch| ch.c.to_lowercase())
         .collect();
     let initial = letters == 1 && before[before.len() - 1].c.is_uppercase();
-    initial || ABBREVIATIONS.contains(&word.as_str())
+    initial || ABBREVIATIONS.contains(&word.as_str()) || word == "no" && next.is_ascii_digit()
 }
 
 #[cfg(test)]
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn sentence_ends() {
-        let cases: [(&str, &[&str]); 12] = [
+        let cases: [(&str, &[&str]); 13] = [
             ("Раз. Два.", &["Раз.", "Два."]),
             ("Правда?! Да.", &["Правда?!", "Да."]),
             ("Ну... Ладно", &["Ну...", "Ладно"]),
@@ -112,6 +112,10 @@ mod tests {
                 &["Так воно і є.", "Далі пішли."],
             ),
             ("Раз. \u{E000} тут.", &["Раз.", "\u{E000} тут."]),
+            (
+                "He said no. Then he left.",
+                &["He said no.", "Then he left."],
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(split(text), expected, "{text:?}");
@@ -137,6 +141,7 @@ mod tests {
             "Mr. Smith met Mrs. Jones and Dr. Who.",
             "Fruits, e.g. Apples, i.e. Red ones.",
             "Rust vs. Go here.",
+            "See No. 5 here.",
             "Pens, paper etc. are here.",
             "Поэт А. С. Пушкин родился.",
             "Едем, т. к. Надо.",
