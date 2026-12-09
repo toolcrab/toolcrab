@@ -1,0 +1,415 @@
+//! The engine that runs `toolcrab-tts` as a child process (the protocol is in the crate docs of
+//! `toolcrab_tts_helper`).
+//!
+//! - **Load:** spawn the helper and wait for its `Ready` frame. EOF on stdout before it means the
+//!   load failed (the message is why the stream ended, the exit status and the helper's last
+//!   stderr line); no `Ready` within the load timeout kills it. A `Ready` later is a broken stream.
+//! - **Threads:** one drains stderr into `log` at debug level and keeps the last line; one reads
+//!   frames from stdout into a channel and marks the helper dead on EOF or a bad frame. `speak`
+//!   waits on the channel in short steps, so a blocked read never delays Stop.
+//! - **Stop and death:** a set cancel flag kills and reaps the helper; so does any break of the
+//!   stream, a panic in `on_audio` and `Drop`. A helper that died while idle is reaped by
+//!   `is_alive`, and the next `speak` reports its end. After that the `ProcessLoaded` is dead for
+//!   good: load again.
+
+use std::io::{self, BufReader, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::engine::{Engine, Error, LoadOptions, Result, Unit};
+use crate::protocol::{Frame, request_line};
+
+/// How long `load` waits for the model by default.
+pub const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// How often `speak` looks at the cancel flag while it waits for a frame.
+const POLL: Duration = Duration::from_millis(10);
+/// How long a dying helper gets to exit on its own and finish its stderr before it is killed.
+const GRACE: Duration = Duration::from_millis(300);
+/// Longest stderr line kept, in bytes; ggml may log without newlines.
+const MAX_LINE: usize = 4096;
+/// `CREATE_NO_WINDOW`: a GUI-subsystem parent has no console to share, so one would flash.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Starts the helper program at a path and talks to it.
+#[derive(Debug, Clone)]
+pub struct ProcessEngine {
+    helper: PathBuf,
+    load_timeout: Duration,
+}
+
+impl ProcessEngine {
+    /// The engine over the `toolcrab-tts` binary at `helper`.
+    pub fn new(helper: PathBuf) -> Self {
+        Self {
+            helper,
+            load_timeout: LOAD_TIMEOUT,
+        }
+    }
+
+    /// `load` gives up and kills the helper after `timeout` without its `Ready` frame.
+    pub fn with_load_timeout(mut self, timeout: Duration) -> Self {
+        self.load_timeout = timeout;
+        self
+    }
+}
+
+/// What a helper reader thread sends: a frame, or why the stream ended.
+type Event = std::result::Result<Frame, String>;
+
+struct Session {
+    stdin: ChildStdin,
+    frames: Receiver<Event>,
+    next_id: u64,
+}
+
+/// The last stderr line and whether stderr reached EOF.
+#[derive(Default)]
+struct Tail {
+    state: Mutex<(String, bool)>,
+    done: Condvar,
+}
+
+impl Tail {
+    fn line(&self, text: &[u8]) {
+        let text = String::from_utf8_lossy(text);
+        let text = text.trim();
+        if !text.is_empty() {
+            log::debug!(target: "toolcrab_tts::helper", "{text}");
+            lock(&self.state).0 = text.to_owned();
+        }
+    }
+
+    fn drain(&self, mut stderr: impl Read) {
+        let mut buf = [0u8; 8192];
+        let mut line = Vec::new();
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for &b in &buf[..n] {
+                        if b == b'\n' {
+                            self.line(&line);
+                            line.clear();
+                        } else if line.len() < MAX_LINE {
+                            line.push(b);
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        self.line(&line);
+        lock(&self.state).1 = true;
+        self.done.notify_all();
+    }
+
+    /// Forgets the kept line, so a later report names only what came after.
+    fn clear(&self) {
+        lock(&self.state).0.clear();
+    }
+
+    /// The last line, after waiting up to `wait` for stderr to end.
+    fn last(&self, wait: Duration) -> Option<String> {
+        let state = lock(&self.state);
+        let (state, _) = self
+            .done
+            .wait_timeout_while(state, wait, |(_, done)| !*done)
+            .unwrap_or_else(|e| e.into_inner());
+        Some(state.0.clone()).filter(|l| !l.is_empty())
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read_frames(stdout: impl Read, frames: Sender<Event>, dead: &AtomicBool) {
+    let mut out = BufReader::new(stdout);
+    let end = loop {
+        match Frame::read(&mut out) {
+            Ok(Some(frame)) => {
+                if frames.send(Ok(frame)).is_err() {
+                    return;
+                }
+            }
+            Ok(None) => break "the helper closed its output".to_owned(),
+            Err(e) => break format!("bad output from the helper: {e}"),
+        }
+    };
+    dead.store(true, Ordering::SeqCst);
+    let _ = frames.send(Err(end));
+}
+
+/// A running helper with its model loaded. Dropping it kills and reaps the process.
+pub struct ProcessLoaded {
+    child: Mutex<Child>,
+    pid: u32,
+    session: Mutex<Session>,
+    /// The helper is gone or going: set by the stdout reader when the stream ends, by `is_alive`
+    /// once the process exited, and by every stop.
+    dead: Arc<AtomicBool>,
+    /// The helper was stopped or its end was reported: `speak` answers `NotLoaded`.
+    ended: AtomicBool,
+    tail: Arc<Tail>,
+}
+
+impl std::fmt::Debug for ProcessLoaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessLoaded")
+            .field("pid", &self.pid)
+            .field("dead", &self.dead.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProcessLoaded {
+    /// The helper's process id.
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// False once the helper is gone (died or stopped); reaps a helper that exited on its own.
+    pub fn is_alive(&self) -> bool {
+        if let Ok(mut child) = self.child.try_lock()
+            && let Ok(Some(_)) = child.try_wait()
+        {
+            self.dead.store(true, Ordering::SeqCst);
+        }
+        !self.dead.load(Ordering::SeqCst)
+    }
+
+    fn end(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    fn stop(&self) {
+        self.end();
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Reaps the helper (it gets [`GRACE`] to exit on its own, then is killed) and describes its
+    /// end: `reason`, the exit status and the last stderr line.
+    fn die(&self, reason: &str) -> String {
+        self.end();
+        let status = self.reap();
+        match self.tail.last(GRACE) {
+            Some(line) => format!("{reason} ({status}): {line}"),
+            None => format!("{reason} ({status})"),
+        }
+    }
+
+    fn reap(&self) -> String {
+        let mut child = lock(&self.child);
+        let deadline = Instant::now() + GRACE;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.to_string(),
+                Ok(None) => std::thread::sleep(POLL),
+                Err(_) => break,
+            }
+        }
+        let _ = child.kill();
+        child
+            .wait()
+            .map_or_else(|e| e.to_string(), |status| status.to_string())
+    }
+
+    fn ready(&self, timeout: Duration) -> Result<()> {
+        // `recv_timeout` waits without a deadline when `timeout` overflows `Instant`.
+        match lock(&self.session).frames.recv_timeout(timeout) {
+            Ok(Ok(Frame::Ready)) => Ok(()),
+            Ok(Ok(frame)) => {
+                self.stop();
+                Err(Error::LoadFailed(format!(
+                    "a frame before Ready: {frame:?}"
+                )))
+            }
+            Ok(Err(reason)) => Err(self.load_failed(&reason)),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(self.load_failed("the helper reader stopped"))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                self.stop();
+                Err(Error::LoadFailed(format!(
+                    "not ready within {} s",
+                    timeout.as_secs_f32()
+                )))
+            }
+        }
+    }
+
+    /// The helper ended during the load.
+    fn load_failed(&self, reason: &str) -> Error {
+        Error::LoadFailed(self.die(reason))
+    }
+
+    fn speak(
+        &self,
+        unit: &Unit,
+        on_audio: &mut dyn FnMut(&[i16]),
+        cancel: &AtomicBool,
+    ) -> Result<usize> {
+        unit.check()?;
+        if cancel.load(Ordering::SeqCst) {
+            self.stop();
+            return Err(Error::Cancelled);
+        }
+        let mut session = lock(&self.session);
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(Error::NotLoaded);
+        }
+        match session.frames.try_recv() {
+            Err(TryRecvError::Empty) => {}
+            Ok(Ok(frame)) => {
+                return Err(Error::HelperDied(
+                    self.die(&format!("a frame out of turn: {frame:?}")),
+                ));
+            }
+            Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
+            Err(TryRecvError::Disconnected) => {
+                return Err(Error::HelperDied(self.die("the helper reader stopped")));
+            }
+        }
+        // Drops the helper's log of an earlier unit from a later death report.
+        self.tail.clear();
+        let id = session.next_id;
+        let line = request_line(id, unit)?;
+        session.next_id += 1;
+        if let Err(e) = session
+            .stdin
+            .write_all(&line)
+            .and_then(|()| session.stdin.flush())
+        {
+            return Err(Error::HelperDied(
+                self.die(&format!("cannot write to the helper: {e}")),
+            ));
+        }
+        let mut total = 0;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                self.stop();
+                return Err(Error::Cancelled);
+            }
+            let frame = match session.frames.recv_timeout(POLL) {
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::HelperDied(self.die("the helper reader stopped")));
+                }
+                Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
+                Ok(Ok(frame)) => frame,
+            };
+            match frame {
+                Frame::Start { id: of } if of == id => {}
+                Frame::Audio { id: of, pcm } if of == id => {
+                    if cancel.load(Ordering::SeqCst) {
+                        self.stop();
+                        return Err(Error::Cancelled);
+                    }
+                    total += pcm.len();
+                    // This unit's later frames would reach the next unit: stop the helper.
+                    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| on_audio(&pcm))) {
+                        self.stop();
+                        resume_unwind(panic);
+                    }
+                }
+                Frame::End { id: of, result } if of == id => {
+                    return result.map(|()| total).map_err(Error::BadRequest);
+                }
+                frame => {
+                    return Err(Error::HelperDied(self.die(&format!(
+                        "a frame out of turn during request {id}: {frame:?}"
+                    ))));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ProcessLoaded {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(f)
+        .map(drop)
+}
+
+impl Engine for ProcessEngine {
+    type Loaded = ProcessLoaded;
+
+    fn load(&self, model: &Path, codec: &Path, options: &LoadOptions) -> Result<ProcessLoaded> {
+        let mut command = Command::new(&self.helper);
+        command.arg(model).arg(codec);
+        if let Some(threads) = options.threads {
+            command.arg(threads.to_string());
+        }
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => Error::HelperMissing(self.helper.clone()),
+                _ => Error::Io(format!("cannot start {}: {e}", self.helper.display())),
+            })?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            unreachable!("all three pipes were requested");
+        };
+        let (frames_tx, frames) = mpsc::channel();
+        let loaded = ProcessLoaded {
+            pid: child.id(),
+            child: Mutex::new(child),
+            session: Mutex::new(Session {
+                stdin,
+                frames,
+                next_id: 1,
+            }),
+            dead: Arc::new(AtomicBool::new(false)),
+            ended: AtomicBool::new(false),
+            tail: Arc::new(Tail::default()),
+        };
+        let tail = loaded.tail.clone();
+        let dead = loaded.dead.clone();
+        spawn_thread("tts-helper-stderr", move || tail.drain(stderr))
+            .and_then(|()| {
+                spawn_thread("tts-helper-stdout", move || {
+                    read_frames(stdout, frames_tx, &dead);
+                })
+            })
+            .map_err(|e| Error::Io(format!("cannot start a thread: {e}")))?;
+        loaded.ready(self.load_timeout)?;
+        Ok(loaded)
+    }
+
+    fn speak(
+        &self,
+        model: &ProcessLoaded,
+        unit: &Unit,
+        on_audio: &mut dyn FnMut(&[i16]),
+        cancel: &AtomicBool,
+    ) -> Result<usize> {
+        model.speak(unit, on_audio, cancel)
+    }
+
+    fn is_alive(&self, model: &ProcessLoaded) -> bool {
+        model.is_alive()
+    }
+}

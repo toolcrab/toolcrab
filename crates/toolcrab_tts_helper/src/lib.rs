@@ -9,7 +9,8 @@
 //! (codec) and the CPU thread count (absent or 0: half of the logical cores; more than the
 //! logical cores: the logical cores, see [`clamp_threads`]). The model loads
 //! once at start; if that fails the process writes one `toolcrab-tts: …` line to stderr and
-//! exits with 1 (2 for bad arguments). Logs go to stderr only, and there are many: the parent
+//! exits with 1 (2 for bad arguments). Once it is loaded the helper writes one `Ready` frame,
+//! then reads stdin. Logs go to stderr only, and there are many: the parent
 //! must read or redirect stderr, or a full pipe stalls the helper.
 //!
 //! # Requests (stdin)
@@ -36,7 +37,8 @@
 //! # Replies (stdout)
 //!
 //! Binary frames ([`Frame`]): a 13-byte header (kind `u8`, request id `u64` LE, payload length
-//! `u32` LE), then the payload. Every request line gets, in order: one `Start` (sent before
+//! `u32` LE), then the payload. First comes one `Ready` (kind 4, id 0, no payload), once, after
+//! the model loaded. Every request line gets, in order: one `Start` (sent before
 //! synthesis begins), zero or more `Audio` (PCM s16le, 24 kHz, mono, at most
 //! [`MAX_AUDIO_SAMPLES`] samples each; together the whole unit, all sent when the unit is done),
 //! one `End` (status byte 0 = ok, 1 = error, then a UTF-8 message). A bad request (bad JSON,
@@ -91,6 +93,7 @@ pub const MAX_VOICE_FRAMES: u32 = MAX_VOICE_SECS * FRAME_RATE;
 const KIND_START: u8 = 1;
 const KIND_AUDIO: u8 = 2;
 const KIND_END: u8 = 3;
+const KIND_READY: u8 = 4;
 
 /// One line of stdin.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -175,15 +178,26 @@ pub fn clamp_threads(requested: u32, available: Option<usize>) -> u32 {
 /// One frame of stdout.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
-    Start { id: u64 },
-    Audio { id: u64, pcm: Vec<i16> },
-    End { id: u64, result: Result<(), String> },
+    /// The model is loaded; the first frame, sent once.
+    Ready,
+    Start {
+        id: u64,
+    },
+    Audio {
+        id: u64,
+        pcm: Vec<i16>,
+    },
+    End {
+        id: u64,
+        result: Result<(), String>,
+    },
 }
 
 impl Frame {
     /// Writes the frame (header and payload); does not flush.
     pub fn write(&self, w: &mut impl Write) -> io::Result<()> {
         match self {
+            Frame::Ready => write_frame(w, KIND_READY, 0, &[]),
             Frame::Start { id } => write_frame(w, KIND_START, *id, &[]),
             Frame::Audio { id, pcm } => {
                 let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -224,6 +238,7 @@ impl Frame {
         r.read_exact(&mut payload)?;
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
         let frame = match header[0] {
+            KIND_READY if id == 0 && len == 0 => Frame::Ready,
             KIND_START => Frame::Start { id },
             KIND_AUDIO if len.is_multiple_of(2) => Frame::Audio {
                 id,
@@ -284,6 +299,7 @@ mod tests {
     #[test]
     fn frames_roundtrip() {
         for frame in [
+            Frame::Ready,
             Frame::Start { id: 7 },
             Frame::Audio {
                 id: u64::MAX,
@@ -321,6 +337,9 @@ mod tests {
         .write(&mut buf)
         .unwrap();
         assert_eq!(buf, [3, 9, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, b'x']);
+        buf.clear();
+        Frame::Ready.write(&mut buf).unwrap();
+        assert_eq!(buf, [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -337,6 +356,8 @@ mod tests {
         assert!(Frame::read(&mut odd_audio.as_slice()).is_err());
         let bad_status = [3u8, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 7];
         assert!(Frame::read(&mut bad_status.as_slice()).is_err());
+        let ready_with_id = [4u8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(kind(&ready_with_id), io::ErrorKind::InvalidData);
     }
 
     #[test]

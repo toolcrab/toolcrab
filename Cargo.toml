@@ -27,6 +27,7 @@ toolcrab_processes = { path = "crates/toolcrab_processes" }
 toolcrab_secret = { path = "crates/toolcrab_secret" }
 toolcrab_speech = { path = "crates/toolcrab_speech" }
 toolcrab_timer = { path = "crates/toolcrab_timer" }
+toolcrab_tts = { path = "crates/toolcrab_tts" }
 toolcrab_island = { path = "crates/toolcrab_island" }
 toolcrab_media = { path = "crates/toolcrab_media" }
 toolcrab_ui = { path = "crates/toolcrab_ui" }

@@ -46,6 +46,7 @@ flowchart TD
     speech[toolcrab_speech]
     fetch[toolcrab_fetch]
     llm[toolcrab_llm]
+    tts_engine[toolcrab_tts]
     ipc[toolcrab_ipc]
     core[toolcrab_core]
     platform[toolcrab_platform]
@@ -84,8 +85,8 @@ Rules the diagram encodes:
   `Feature::available`. It knows nothing about UI.
 - `toolcrab_update` uses `toolcrab_fetch` (HTTP), `toolcrab_core` (`VersionedFile`) and
   `toolcrab_platform` (`spawn_detached`, `AppDirs`); the binary starts its worker in `update.rs`.
-- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli`
-  depend on no other Toolcrab crate.
+- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `toolcrab_tts`, `pulse-native` and
+  `toolcrab_cli` depend on no other Toolcrab crate.
 - `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
   own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
@@ -117,8 +118,9 @@ Rules the diagram encodes:
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
+| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), a scripted `fake` engine. A test-only scripted helper (`testing/fake_helper.rs`) never ships |
 | `toolcrab_cli` | `toolcrab-cli`, the Windows console entry: runs `toolcrab.exe` with the same arguments |
-| `toolcrab_tts_helper` | `toolcrab-tts`, the text-to-speech helper process over the vendored omnivoice.cpp (`vendor/omnivoice.cpp`): JSON requests on stdin, framed PCM on stdout; the protocol is in its crate docs. macOS only, a stub elsewhere |
+| `toolcrab_tts_helper` | `toolcrab-tts`, the text-to-speech helper process over the vendored omnivoice.cpp (`vendor/omnivoice.cpp`): JSON requests on stdin; binary frames on stdout: one `Ready` once the model is loaded, then `Start`, `Audio` (PCM) and `End` per request; the protocol is in its crate docs. macOS only, a stub elsewhere |
 | `toolcrab_secret` | The one "likely password" check of a copied text; pure |
 
 ## 4. The feature contract
@@ -624,7 +626,8 @@ tests) on every push to main and every pull request; Linux and Windows run with
 
 ## 8. Dictation, speech and text models
 
-`toolcrab_speech` and `toolcrab_llm` are engines with no UI, no settings and no per-OS code.
+`toolcrab_speech`, `toolcrab_llm` and `toolcrab_tts` are engines with no UI, no settings and no
+per-OS logic (only a Windows process flag).
 `toolcrab_dictation` is the feature. It needs no capability, so it runs on every OS; options
 that need `synthetic_paste`, `app_activation`, `caret_position` or `overlay_windows` are hidden
 where absent.
@@ -796,7 +799,8 @@ Invariants:
   not only the usual case.
 - **Fakes for the OS.** Services reach the OS through traits: `FakeSource`, `FakePasteboard`,
   `FakeClock`, `FakeRunner` (every Homebrew upgrade is tested only against it), `FakeBackend`
-  (MCP), `FakeHal`, `FakeSystem` (agents), fake speech engines and `toolcrab_llm::fake`.
+  (MCP), `FakeHal`, `FakeSystem` (agents), fake speech engines, `toolcrab_llm::fake` and
+  `toolcrab_tts::fake`; `toolcrab_tts`'s process tests run a scripted `toolcrab-tts`.
   `toolcrab_core::testing` (feature `test-support`) gives a temporary directory guard.
 - **Golden outputs** in `crates/toolcrab/src/snapshots/`: `settings.list`,
   `toolcrab.capabilities`, the MCP tool list and the UI declarations, byte for byte.

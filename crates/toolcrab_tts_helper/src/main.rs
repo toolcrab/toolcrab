@@ -63,6 +63,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(e) = Frame::Ready.write(&mut out).and_then(|()| out.flush()) {
+        eprintln!("toolcrab-tts: cannot send Ready: {e}");
+        return ExitCode::FAILURE;
+    }
     let mut voices = HashMap::new();
 
     let mut stdin = io::stdin().lock();

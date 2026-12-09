@@ -2,8 +2,8 @@
 //! two `.gguf` files), `TOOLCRAB_TTS_VOICE` (a `.rvq`) and `TOOLCRAB_TTS_VOICE_TEXT` (its
 //! transcript file). Without them the test passes without running.
 //!
-//! One process: a unit, a line that is not JSON, a missing voice file, the same unit again, then
-//! stdin EOF.
+//! One process: `Ready`, then a unit, a line that is not JSON, a missing voice file, the same unit
+//! again, then stdin EOF.
 
 #![cfg(target_os = "macos")]
 
@@ -64,10 +64,12 @@ fn speaks_units_and_survives_bad_requests() {
     while let Some(frame) = Frame::read(&mut r).unwrap() {
         frames.push(frame);
     }
+    assert_eq!(frames.first(), Some(&Frame::Ready));
 
     let mut replies: Vec<(u64, Vec<i16>, Result<(), String>)> = Vec::new();
-    for frame in frames {
+    for frame in frames.into_iter().skip(1) {
         match frame {
+            Frame::Ready => panic!("a second Ready"),
             Frame::Start { id } => replies.push((id, Vec::new(), Ok(()))),
             Frame::Audio { id, pcm } => {
                 let last = replies.last_mut().unwrap();
