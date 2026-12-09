@@ -1,0 +1,174 @@
+omnivoice.cpp at a650381a67905fd6ad08b323ed026b042a07b623 (https://github.com/ServeurpersoCom/omnivoice.cpp,
+2026-11-17) with its ggml submodule at ef4555b7aede4467a5de803b103615e0a5f30dd8
+(https://github.com/ServeurpersoCom/ggml), vendored in omnivoice.cpp/ with these changes. Built only by
+crates/toolcrab_tts_helper (the toolcrab-tts helper process), never linked into the app.
+
+Kept: CMakeLists.txt, LICENSE, src/, ggml/{CMakeLists.txt, LICENSE, ggml.pc.in, cmake/, include/, src/}.
+Left out: tools/, tests/, examples/, docs/, vendor/ (cpp-httplib, yyjson), models, the ggml backends
+other than CPU, BLAS, Metal and Vulkan (ggml-cann, -cuda, -et, -hexagon, -hip, -musa, -opencl,
+-openvino, -rpc, -sycl, -virtgpu, -webgpu, -zdnn, -zendnn; ggml's CMake only enters the directory of
+an enabled backend).
+
+To re-vendor: check out the new commit with its submodule, copy the files above into
+vendor/omnivoice.cpp, delete the backend directories listed above, then run
+`patch -p1 -d vendor/omnivoice.cpp < vendor/omnivoice.cpp.patch` and update the hashes here, the
+version string in crates/toolcrab_tts_helper/build.rs and THIRD-PARTY-NOTICES.md.
+
+1. The CPU thread count can be set: ov_init_params gets a tail field n_threads (<= 0 keeps half of
+the logical cores), OV_ABI_VERSION 4 -> 5, and backend_init takes the count. Upstream hardcodes half
+of the cores (src/backend.h).
+
+2. CMakeLists.txt: option OMNIVOICE_BUILD_TOOLS (default ON) leaves out the CLI tools, tts-server,
+cpp-httplib, yyjson and the ABI test when OFF; OMNIVOICE_VERSION set at configure time writes
+version.h with that string instead of asking git (inside the Toolcrab repo git would report
+Toolcrab's commit).
+
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-09 09:54:51
++++ b/CMakeLists.txt	2026-12-09 09:54:51
+@@ -6,14 +6,24 @@
+ 
+ # version.h: embed git commit hash into all binaries.
+ # runs on every build, only rewrites if the hash changed.
++# OMNIVOICE_VERSION set at configure time (a source tree without its own
++# git, such as a vendored copy) writes that string instead.
+ set(VERSION_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/version.h")
++if(DEFINED OMNIVOICE_VERSION)
++    file(WRITE "${VERSION_OUTPUT}" "#pragma once\n#define OMNIVOICE_VERSION \"${OMNIVOICE_VERSION}\"\n")
++    add_custom_target(version)
++else()
+ add_custom_target(version ALL
+     COMMAND "${CMAKE_COMMAND}" "-DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUTPUT=${VERSION_OUTPUT}"
+             -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/version.cmake"
+     BYPRODUCTS "${VERSION_OUTPUT}"
+     COMMENT "Checking git version"
+ )
++endif()
+ 
++# OFF builds only the omnivoice-core library (and the shared one if asked).
++option(OMNIVOICE_BUILD_TOOLS "Build the CLI tools, the server and the ABI test" ON)
++
+ # pthread: required explicitly on older glibc (< 2.34) where libpthread
+ # is not merged into libc. Modern distros link it implicitly but aarch64
+ # and older x86_64 toolchains need the explicit dependency.
+@@ -65,6 +75,7 @@
+ set(GGML_SOURCE_DIR "${CMAKE_SOURCE_DIR}/ggml" CACHE PATH "ggml source tree")
+ add_subdirectory(${GGML_SOURCE_DIR} ggml)
+ 
++if(OMNIVOICE_BUILD_TOOLS)
+ # cpp-httplib (HTTP server library, no SSL, behind reverse proxy in prod).
+ # Used by tts-server.
+ add_subdirectory(vendor/cpp-httplib)
+@@ -77,6 +88,7 @@
+ else()
+     target_compile_options(yyjson PRIVATE -w)
+ endif()
++endif()
+ 
+ # Shared compile options and ggml linkage
+ macro(link_ggml_backends target)
+@@ -156,6 +168,7 @@
+     link_ggml_backends(omnivoice)
+ endif()
+ 
++if(OMNIVOICE_BUILD_TOOLS)
+ # quantize: GGUF requantizer (BF16 -> K-quants), shared with acestep.cpp policy
+ add_executable(quantize tools/quantize.cpp)
+ link_ggml_backends(quantize)
+@@ -198,4 +211,4 @@
+ )
+ target_link_libraries(test-abi-c PRIVATE omnivoice-core)
+ link_ggml_backends(test-abi-c)
+-
++endif()
+diff -ruN a/src/backend.h b/src/backend.h
+--- a/src/backend.h	2026-12-09 09:54:51
++++ b/src/backend.h	2026-12-09 09:54:51
+@@ -117,10 +117,11 @@
+ // Initialize backends: the device named by device, or the best available
+ // one (CUDA, Metal, Vulkan...) when device is NULL, keep CPU as fallback.
+ // label: log prefix, e.g. "DiT", "VAE", "LM"
++// n_threads: CPU backend threads, <= 0 takes backend_cpu_n_threads().
+ // Each call returns a fresh backend pair with its own memory pool.
+ // Returns a BackendPair with .backend == NULL when initialisation fails;
+ // the caller must check this before passing it to any pipeline_*_load.
+-static BackendPair backend_init(const char * label, const char * device) {
++static BackendPair backend_init(const char * label, const char * device, int n_threads) {
+     backend_load();
+ 
+     BackendPair bp = {};
+@@ -134,7 +135,9 @@
+         return BackendPair{};
+     }
+     bool best_is_cpu = (strcmp(ggml_backend_name(bp.backend), "CPU") == 0);
+-    int  n_threads   = backend_cpu_n_threads();
++    if (n_threads <= 0) {
++        n_threads = backend_cpu_n_threads();
++    }
+     if (best_is_cpu) {
+         ggml_backend_free(bp.backend);
+         bp.backend     = cpu_backend_new(n_threads);
+diff -ruN a/src/omnivoice.cpp b/src/omnivoice.cpp
+--- a/src/omnivoice.cpp	2026-12-09 09:54:51
++++ b/src/omnivoice.cpp	2026-12-09 09:54:51
+@@ -180,6 +180,7 @@
+     p->use_fa      = true;
+     p->clamp_fp16  = false;
+     p->device      = nullptr;
++    p->n_threads   = 0;
+ }
+ 
+ void ov_tts_default_params(struct ov_tts_params * p) {
+@@ -241,9 +242,10 @@
+     // ov_free, which is idempotent on partial state (NULL-safe sched, NULL
+     // GGUF handles, refcount-correct backend release).
+     try {
+-        // The device field exists from ABI 4, an older struct takes the
+-        // best available device.
+-        ov->bp = backend_init("LM", params->abi_version >= 4 ? params->device : nullptr);
++        // The device field exists from ABI 4 and n_threads from ABI 5, an
++        // older struct takes the best available device and the default count.
++        ov->bp = backend_init("LM", params->abi_version >= 4 ? params->device : nullptr,
++                              params->abi_version >= 5 ? params->n_threads : 0);
+         if (!ov->bp.backend) {
+             ov_throw("ov_init: backend_init failed (no GGML backend available)");
+         }
+diff -ruN a/src/omnivoice.h b/src/omnivoice.h
+--- a/src/omnivoice.h	2026-12-09 09:54:51
++++ b/src/omnivoice.h	2026-12-09 09:54:51
+@@ -54,7 +54,7 @@
+ // There is no separate semver triple. The runtime build identity is the
+ // git short hash + commit date string returned by ov_version(); for
+ // binding compat checks, OV_ABI_VERSION is the only number that matters.
+-#define OV_ABI_VERSION 4
++#define OV_ABI_VERSION 5
+ 
+ // Returns a static string of the form "<git-hash> (<date>)" identifying
+ // the exact commit this binary was built from. Safe to call from any
+@@ -106,8 +106,10 @@
+ // attention when a GPU backend is present; clamp_fp16 guards FP16
+ // matmul accumulation on sub-Ampere CUDA. device names the GGML device
+ // the handle runs on (CUDA0, Vulkan0, MTL0, CPU...), NULL selects the
+-// best available one (since ABI 4). abi_version stays first so a future
+-// struct growth keeps reading the version field at offset 0.
++// best available one (since ABI 4). n_threads is the CPU backend thread
++// count, <= 0 takes half of the logical cores (since ABI 5). abi_version
++// stays first so a future struct growth keeps reading the version field
++// at offset 0.
+ struct ov_init_params {
+     int          abi_version;
+     const char * model_path;
+@@ -115,10 +117,12 @@
+     bool         use_fa;
+     bool         clamp_fp16;
+     const char * device;
++    int          n_threads;
+ };
+ 
+ // Initialise to the standard defaults: codec_path NULL (caller must set
+-// it for synthesis), use_fa true, clamp_fp16 false, device NULL.
++// it for synthesis), use_fa true, clamp_fp16 false, device NULL,
++// n_threads 0.
+ OV_API void ov_init_default_params(struct ov_init_params * p);
+ 
+ // Allocate every module described by params. Returns NULL on any failure

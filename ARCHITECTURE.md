@@ -53,6 +53,7 @@ flowchart TD
     ui[toolcrab_ui]
     cli["toolcrab_cli (toolcrab-cli)"]
     update[toolcrab_update]
+    tts["toolcrab_tts_helper (toolcrab-tts)"]
 
     app --> features
     app --> ipc
@@ -85,6 +86,8 @@ Rules the diagram encodes:
   `toolcrab_platform` (`spawn_detached`, `AppDirs`); the binary starts its worker in `update.rs`.
 - `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli`
   depend on no other Toolcrab crate.
+- `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
+  own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
   needs of another goes through `toolcrab_ui` (the media controls read the mixer's apps through
   `toolcrab_ui::playback`).
@@ -115,6 +118,7 @@ Rules the diagram encodes:
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
 | `toolcrab_cli` | `toolcrab-cli`, the Windows console entry: runs `toolcrab.exe` with the same arguments |
+| `toolcrab_tts_helper` | `toolcrab-tts`, the text-to-speech helper process over the vendored omnivoice.cpp (`vendor/omnivoice.cpp`): JSON requests on stdin, framed PCM on stdout; the protocol is in its crate docs. macOS only, a stub elsewhere |
 | `toolcrab_secret` | The one "likely password" check of a copied text; pure |
 
 ## 4. The feature contract

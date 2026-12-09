@@ -16,6 +16,8 @@ app, the Windows installer, the `.deb` and the AppImage) carries this file, the 
 | whisper.cpp 1.8.3 (speech to text) | Vendored in `vendor/whisper-rs-sys/whisper.cpp/` as part of the `whisper-rs-sys` 0.15.0 crate, with the changes in `vendor/whisper-rs-sys.patch`; built from source | MIT, Copyright (c) 2023-2024 The ggml authors (`vendor/whisper-rs-sys/whisper.cpp/LICENSE`) |
 | `whisper-rs` 0.16.0, `whisper-rs-sys` 0.15.0 (the Rust bindings to whisper.cpp) | crates.io; `whisper-rs-sys` vendored as above | Unlicense |
 | llama.cpp and ggml (the text model runtime; whisper.cpp is built against the same ggml) | The source shipped inside the `llama-cpp-sys-2` 0.1.161 crate, used through `llama-cpp-2` 0.1.161; built from source | MIT, Copyright (c) 2023-2026 The ggml authors (`llama.cpp/LICENSE` in that crate); the crates themselves are MIT OR Apache-2.0 |
+| omnivoice.cpp a650381 (text to speech, in the `toolcrab-tts` helper program, not in the app binary) | Vendored in `vendor/omnivoice.cpp/` from <https://github.com/ServeurpersoCom/omnivoice.cpp>, with the changes in `vendor/omnivoice.cpp.patch`; built from source | MIT, Copyright (c) 2023-2026 The omnivoice.cpp authors (`vendor/omnivoice.cpp/LICENSE`) |
+| ggml fork ef4555b (the runtime of omnivoice.cpp, separate from the app's ggml) | Vendored in `vendor/omnivoice.cpp/ggml/` from <https://github.com/ServeurpersoCom/ggml>; built from source | MIT, Copyright (c) 2023-2026 The ggml authors (`vendor/omnivoice.cpp/ggml/LICENSE`) |
 | `webpki-roots` 1.0.12 (the root certificates `ureq` trusts when it downloads a model) | crates.io | CDLA-Permissive-2.0 |
 
 ## Downloaded at run time, not shipped

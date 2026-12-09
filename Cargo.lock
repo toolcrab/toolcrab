@@ -7621,6 +7621,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolcrab_tts_helper"
+version = "0.2.2"
+dependencies = [
+ "cc",
+ "cmake",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "toolcrab_ui"
 version = "0.2.2"
 dependencies = [
