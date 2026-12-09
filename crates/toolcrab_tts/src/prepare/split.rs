@@ -1,7 +1,7 @@
 //! Sentences of a cleaned paragraph.
 
-use super::END_MARKS;
 use super::clean::{Ch, LINK};
+use super::{END_MARKS, WIDE_END_MARKS, wide};
 
 /// Words that end with a dot inside a sentence: lower case, without the dot. Single letters are
 /// the ends of "т. д.", "т. п.", "т. е.", "т. к.", "т. ч.", "г.", "р.", "e.g.", "i.e."; an upper-case
@@ -15,26 +15,34 @@ const ABBREVIATIONS: &[&str] = &[
 
 /// The sentences of `chars`, a cleaned paragraph. A sentence ends at a run of `. ! ? …` (closing
 /// quotes and brackets kept) before a space and an upper-case letter, digit, opening quote or
-/// bracket, or a link, or at the end. A lone dot after an abbreviation does not end one.
+/// bracket, or a link, or at the end. A lone dot after an abbreviation does not end one. A run
+/// that ends with one of [`WIDE_END_MARKS`] ends a sentence unless closing brackets after it are
+/// followed directly by a [`wide`] letter (`「はい。」と言った`).
 pub(super) fn sentences(chars: &[Ch]) -> Vec<&[Ch]> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut i = 0;
     while i < chars.len() {
-        if !END_MARKS.contains(&chars[i].c) {
+        if !end_mark(chars[i].c) {
             i += 1;
             continue;
         }
         let marks = i;
-        while chars.get(i).is_some_and(|ch| END_MARKS.contains(&ch.c)) {
+        while chars.get(i).is_some_and(|ch| end_mark(ch.c)) {
             i += 1;
         }
         let lone_dot = i - marks == 1 && chars[marks].c == '.';
-        while chars.get(i).is_some_and(|ch| "\"'»”)]".contains(ch.c)) {
+        let wide_end = WIDE_END_MARKS.contains(&chars[i - 1].c);
+        let closing = i;
+        while chars
+            .get(i)
+            .is_some_and(|ch| "\"'»”)]」』）".contains(ch.c))
+        {
             i += 1;
         }
         let ends = match chars.get(i) {
             None => true,
+            Some(ch) if wide_end => i == closing || !wide(ch.c),
             Some(ch) if ch.c == ' ' => chars.get(i + 1).is_some_and(|next| {
                 starts_sentence(next.c) && !(lone_dot && abbreviation(&chars[start..marks], next.c))
             }),
@@ -42,13 +50,17 @@ pub(super) fn sentences(chars: &[Ch]) -> Vec<&[Ch]> {
         };
         if ends {
             out.push(&chars[start..i]);
-            start = i + 1;
+            start = i + usize::from(chars.get(i).is_some_and(|ch| ch.c == ' '));
         }
     }
     if start < chars.len() {
         out.push(&chars[start..]);
     }
     out
+}
+
+fn end_mark(c: char) -> bool {
+    END_MARKS.contains(&c) || WIDE_END_MARKS.contains(&c)
 }
 
 fn starts_sentence(c: char) -> bool {
@@ -148,6 +160,38 @@ mod tests {
             "Цена 12.5 рубля, дата 08.12.2026, файл main.rs тут.",
         ] {
             assert_eq!(split(text), [text], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn wide_end_marks() {
+        let cases: [(&str, &[&str]); 11] = [
+            (
+                "今日は晴れです。明日は雨です。",
+                &["今日は晴れです。", "明日は雨です。"],
+            ),
+            ("本当？はい！そうです", &["本当？", "はい！", "そうです"]),
+            ("本当？！ はい。", &["本当？！", "はい。"]),
+            // A quote that the sentence goes on after does not end it.
+            (
+                "始め。「行こう。」と彼は言った。",
+                &["始め。", "「行こう。」と彼は言った。"],
+            ),
+            (
+                "彼は「はい。」って言った。",
+                &["彼は「はい。」って言った。"],
+            ),
+            // Closing brackets stay with their sentence.
+            ("「行こう。」 次。", &["「行こう。」", "次。"]),
+            ("「行こう。」「はい。」", &["「行こう。」", "「はい。」"]),
+            ("（はい。）", &["（はい。）"]),
+            ("「はい。」OK.", &["「はい。」", "OK."]),
+            ("終わり。", &["終わり。"]),
+            // Mixed with Latin: a Latin mark still needs a capital after it.
+            ("OK. はい。done. Next", &["OK. はい。", "done.", "Next"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(split(text), expected, "{text:?}");
         }
     }
 

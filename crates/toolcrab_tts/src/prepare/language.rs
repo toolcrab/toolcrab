@@ -1,12 +1,38 @@
-//! The language of each sentence, by its letters.
+//! The language of each sentence: its script first, then marker letters (Cyrillic) and a
+//! detector (Latin).
 
-/// A language the text is spoken in.
+use whatlang::{Detector, Lang};
+
+use super::{WIDE_UNITS, wide};
+
+/// A language the text is spoken in. Ru, Uk and En are prepared: numbers are written as words and
+/// each piece has its own time budget. The others go to the model as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Ru,
     Uk,
     En,
+    De,
+    Es,
+    Fr,
+    It,
+    Pt,
+    Tr,
+    Ja,
+    /// Any other language, or one the detector is not sure of.
+    Other,
 }
+
+/// The seven Latin languages and their detector codes.
+const LATIN: [(Language, Lang); 7] = [
+    (Language::En, Lang::Eng),
+    (Language::De, Lang::Deu),
+    (Language::Es, Lang::Spa),
+    (Language::Fr, Lang::Fra),
+    (Language::It, Lang::Ita),
+    (Language::Pt, Lang::Por),
+    (Language::Tr, Lang::Tur),
+];
 
 /// What a sentence's letters say.
 #[derive(Clone, Copy)]
@@ -14,6 +40,9 @@ enum Guess {
     Known(Language),
     /// Cyrillic without a letter only Russian or only Ukrainian has.
     Cyrillic,
+    Latin,
+    /// Mostly Han characters, no kana.
+    Han,
     /// No letters.
     Unknown,
 }
@@ -21,13 +50,42 @@ enum Guess {
 const UK_LETTERS: &str = "іїєґ";
 const RU_LETTERS: &str = "ыэъё";
 
-/// The language of each of `sentences`. More Latin than Cyrillic letters: En; else `і ї є ґ`: Uk;
-/// else `ы э ъ ё`: Ru. Cyrillic without these takes the nearest sentence in Ru or Uk (earlier
-/// first), else the side with more of these letters over the whole text, else `default`. A
-/// sentence without letters takes the nearest decided sentence, else `default`.
+/// Lowest detector confidence taken for Latin text. On the test corpus every wrong answer for
+/// one of the seven Latin languages was at most 0.29.
+const LATIN_CONFIDENCE: f64 = 0.35;
+/// An unsure Latin sentence of fewer words and without a digit takes the assumed language
+/// without asking the detector again.
+const SHORT_WORDS: usize = 8;
+
+/// The language of each of `sentences`.
+///
+/// Letters are weighed per script: a wide letter (kana, Han, Hangul, …) counts [`WIDE_UNITS`],
+/// any other 1.
+/// - Kana and Han outweighing Latin, Cyrillic and other letters: Ja when the sentence has kana,
+///   else Ja when another sentence is Ja, else Other. Mostly letters of another script (Greek,
+///   Arabic, Hangul, …): Other.
+/// - Cyrillic: `і ї є ґ`: Uk; else `ы э ъ ё`: Ru; else the nearest sentence in Ru or Uk (earlier
+///   first), else the side with more of these letters over the whole text, else `default` when
+///   that is Ru or Uk, else Ru.
+/// - Latin (more Latin than Cyrillic letters): the detector on the sentence when it is sure, else
+///   on all Latin sentences joined when it is sure; a sure answer outside the seven Latin
+///   languages is Other. Else [`unsure_latin`].
+/// - No letters: the nearest decided sentence, else `default`.
 pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> {
     let guesses: Vec<Guess> = sentences.iter().map(|text| guess(text)).collect();
-    let whole = {
+    let japanese = guesses
+        .iter()
+        .any(|guess| matches!(guess, Guess::Known(Language::Ja)));
+    let latin_whole = {
+        let parts: Vec<&str> = sentences
+            .iter()
+            .zip(&guesses)
+            .filter(|(_, guess)| matches!(guess, Guess::Latin))
+            .map(|(text, _)| text.as_str())
+            .collect();
+        latin(&parts.join(" "))
+    };
+    let cyrillic_whole = {
         let all: String = sentences.concat().to_lowercase();
         let uk = all.chars().filter(|c| UK_LETTERS.contains(*c)).count();
         let ru = all.chars().filter(|c| RU_LETTERS.contains(*c)).count();
@@ -36,7 +94,11 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
             std::cmp::Ordering::Less => Some(Language::Ru),
             std::cmp::Ordering::Equal => None,
         }
-    };
+    }
+    .unwrap_or(match default {
+        Language::Ru | Language::Uk => default,
+        _ => Language::Ru,
+    });
     let ru_uk: Vec<Option<Language>> = guesses
         .iter()
         .map(|guess| match guess {
@@ -46,10 +108,18 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
         .collect();
     let decided: Vec<Option<Language>> = guesses
         .iter()
+        .zip(sentences)
         .zip(nearest(&ru_uk))
-        .map(|(guess, near)| match guess {
+        .map(|((guess, text), near)| match guess {
             Guess::Known(language) => Some(*language),
-            Guess::Cyrillic => Some(near.or(whole).unwrap_or(default)),
+            Guess::Cyrillic => Some(near.unwrap_or(cyrillic_whole)),
+            Guess::Latin => Some(
+                latin(text)
+                    .or(latin_whole)
+                    .unwrap_or_else(|| unsure_latin(text, default)),
+            ),
+            Guess::Han if japanese => Some(Language::Ja),
+            Guess::Han => Some(Language::Other),
             Guess::Unknown => None,
         })
         .collect();
@@ -58,6 +128,51 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
         .zip(nearest(&decided))
         .map(|(own, near)| own.or(near).unwrap_or(default))
         .collect()
+}
+
+/// The language of a Latin `text` when the detector is sure of it: one of the seven Latin
+/// languages, or Other.
+fn latin(text: &str) -> Option<Language> {
+    let info = whatlang::detect(text).filter(|info| info.confidence() >= LATIN_CONFIDENCE)?;
+    Some(
+        LATIN
+            .iter()
+            .find(|(_, lang)| *lang == info.lang())
+            .map_or(Language::Other, |(language, _)| *language),
+    )
+}
+
+/// A Latin sentence the detector is not sure of. The assumed language is `default` when that is
+/// Latin, else En. Under [`SHORT_WORDS`] words and without a digit: the assumed language. Else
+/// the assumed language only when the detector, without the other six Latin languages, ranks it
+/// first at any confidence; else Other.
+fn unsure_latin(text: &str, default: Language) -> Language {
+    let assumed = if default.latin() {
+        default
+    } else {
+        Language::En
+    };
+    let digit = text.chars().any(|c| c.is_ascii_digit());
+    if !digit && text.split_whitespace().count() < SHORT_WORDS {
+        return assumed;
+    }
+    let (own, others): (Vec<_>, Vec<_>) =
+        LATIN.iter().partition(|(language, _)| *language == assumed);
+    let own = own.first().map(|&&(_, lang)| lang);
+    let others = others.into_iter().map(|&(_, lang)| lang).collect();
+    let first = Detector::with_denylist(others).detect_lang(text);
+    if first.is_some() && first == own {
+        assumed
+    } else {
+        Language::Other
+    }
+}
+
+impl Language {
+    /// One of the seven Latin languages.
+    fn latin(self) -> bool {
+        LATIN.iter().any(|(language, _)| *language == self)
+    }
 }
 
 /// For each item, the value of the nearest other item before it that has one, else of the
@@ -77,22 +192,61 @@ fn nearest<T: Copy>(values: &[Option<T>]) -> Vec<Option<T>> {
     out
 }
 
+/// Hiragana or katakana.
+fn kana(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}')
+}
+
+/// A Han character (kanji), or the repeat mark `々`.
+fn han(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3005}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{3FFFF}'
+    )
+}
+
+fn latin_letter(c: char) -> bool {
+    matches!(c, 'a'..='z' | 'A'..='Z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
+}
+
 fn guess(text: &str) -> Guess {
-    let (mut cyrillic, mut latin, mut uk, mut ru) = (0, 0, 0, 0);
+    let (mut cyrillic, mut latin, mut kanas, mut hans, mut other, mut uk, mut ru) =
+        (0, 0, 0, 0, 0, 0, 0);
     for c in text.chars().flat_map(char::to_lowercase) {
         if UK_LETTERS.contains(c) {
             uk += 1;
         } else if RU_LETTERS.contains(c) {
             ru += 1;
         }
+        if !c.is_alphabetic() {
+            continue;
+        }
+        let weight = if wide(c) { WIDE_UNITS } else { 1 };
         if ('\u{0400}'..='\u{04FF}').contains(&c) {
             cyrillic += 1;
-        } else if c.is_alphabetic() {
+        } else if latin_letter(c) {
             latin += 1;
+        } else if kana(c) {
+            kanas += weight;
+        } else if han(c) {
+            hans += weight;
+        } else {
+            other += weight;
         }
     }
-    if latin > cyrillic {
-        Guess::Known(Language::En)
+    let alphabets = latin.max(cyrillic);
+    let east_asian = kanas + hans;
+    if east_asian > alphabets && east_asian >= other {
+        if kanas > 0 {
+            Guess::Known(Language::Ja)
+        } else {
+            Guess::Han
+        }
+    } else if other > alphabets {
+        Guess::Known(Language::Other)
+    } else if latin > cyrillic {
+        Guess::Latin
     } else if cyrillic == 0 {
         Guess::Unknown
     } else if uk > 0 {
@@ -105,9 +259,13 @@ fn guess(text: &str) -> Guess {
 }
 
 #[cfg(test)]
+mod corpus;
+
+#[cfg(test)]
 mod tests {
+    use super::corpus::{LONG, PARAGRAPHS, SHORT};
     use super::*;
-    use Language::{En, Ru, Uk};
+    use Language::{De, En, Es, Fr, It, Ja, Other, Pt, Ru, Tr, Uk};
 
     fn langs(sentences: &[&str], default: Language) -> Vec<Language> {
         let sentences: Vec<String> = sentences.iter().map(|s| (*s).to_owned()).collect();
@@ -152,5 +310,301 @@ mod tests {
         assert_eq!(langs(&["Вода."], Ru), [Ru]);
         assert_eq!(langs(&["2026."], En), [En]);
         assert_eq!(langs(&["Вода.", "42"], Ru), [Ru, Ru]);
+        assert_eq!(langs(&["2026."], De), [De]);
+        assert_eq!(langs(&[], De), []);
+    }
+
+    #[test]
+    fn cyrillic_without_markers_takes_a_ru_or_uk_default() {
+        let ru = "Команда проверила каждую страницу магазина и исправила ошибки в корзине.";
+        let uk = "Хочу подякувати вам за допомогу та роботу.";
+        let unmarked = [
+            "Спасибо за помощь. Доставка завтра, 25 штук.",
+            "Сервер упал в 3 часа ночи. Перезапуск занял 20 минут.",
+        ];
+        for text in [ru, uk, unmarked[0], unmarked[1]] {
+            assert_eq!(langs(&[text], Ru), [Ru], "{text}");
+            assert_eq!(langs(&[text], Uk), [Uk], "{text}");
+        }
+        let sentences = ["Сервер упал в 3 часа ночи.", "Перезапуск занял 20 минут."];
+        assert_eq!(langs(&sentences, Ru), [Ru, Ru]);
+        assert_eq!(langs(&sentences, Uk), [Uk, Uk]);
+        // A marker letter anywhere decides before the default.
+        assert_eq!(langs(&[ru, "Ще є."], Ru), [Uk, Uk]);
+        assert_eq!(langs(&[uk, "The word «ы»."], Uk), [Ru, En]);
+        assert_eq!(langs(&[unmarked[0], "Всё."], Uk), [Ru, Ru]);
+    }
+
+    #[test]
+    fn cyrillic_without_markers_and_another_default_gives_ru() {
+        let inputs = [
+            "Спасибо за помощь. Доставка завтра, 25 штук.",
+            "Сервер упал в 3 часа ночи. Перезапуск занял 20 минут.",
+            // Ukrainian without a marker letter too.
+            "Хочу подякувати вам за допомогу та роботу.",
+        ];
+        for default in [En, De, Ja, Other] {
+            for text in inputs {
+                assert_eq!(langs(&[text], default), [Ru], "{text}");
+            }
+            assert_eq!(langs(&["2026.", inputs[0], "42"], default), [Ru, Ru, Ru]);
+            assert_eq!(langs(&["Вода."], default), [Ru]);
+            // Marker letters still decide Ukrainian.
+            let uk = "Дякую вам і всім за допомогу.";
+            assert_eq!(langs(&[uk], default), [Uk]);
+            assert_eq!(langs(&[inputs[2], uk], default), [Uk, Uk]);
+        }
+    }
+
+    #[test]
+    fn scripts() {
+        let cases: [(&[&str], Language, &[Language]); 10] = [
+            (&["今日は晴れです。"], En, &[Ja]),
+            (&["カタカナだけ"], Ru, &[Ja]),
+            (&["ｶﾀｶﾅ"], Ru, &[Ja]),
+            // Han alone: Japanese only when the text has kana.
+            (&["東京都。", "今日は晴れです。"], En, &[Ja, Ja]),
+            (&["今天天气很好。"], En, &[Other]),
+            (&["今天天气很好。", "Hello there."], En, &[Other, En]),
+            (&["Καλημέρα σας.", "Γεια."], En, &[Other, Other]),
+            (&["안녕하세요.", "123."], Ru, &[Other, Other]),
+            (&["مرحبا بالعالم"], En, &[Other]),
+            (&["שלום עולם"], Uk, &[Other]),
+        ];
+        for (sentences, default, expected) in cases {
+            assert_eq!(langs(sentences, default), expected, "{sentences:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_scripts_in_a_sentence() {
+        let cases = [
+            // Kana and Han decide only as the heaviest group of letters, 3 each.
+            ("We say ありがとうございます.", Ja),
+            // 5 kana weigh 15 against 18 Cyrillic letters.
+            ("Слово «ありがとう» значит спасибо.", Ru),
+            ("Settingsを開いてModulesをクリックしてください。", Ja),
+            // 7 kana and Han weigh 21 against 17 Latin letters.
+            ("GitHubでPull Requestを作成します。", Ja),
+            ("Rustのcargo buildを実行してください。", Ja),
+            ("Settings를 열고 Modules를 클릭하세요.", Other),
+            ("Ну и ладно ¯\\_(ツ)_/¯ Встреча в 15:30, приходи.", Ru),
+            ("Сервер упал (ノಠ益ಠ)ノ彡┻━┻ Перезапуск через 5 минут.", Ru),
+            (
+                "Well, whatever ¯\\_(ツ)_/¯ The meeting is at 3:30 tomorrow.",
+                En,
+            ),
+            ("Rustは速い言語です。", Ja),
+            ("The sign 東 means east in this old map of the city.", En),
+            ("Иероглиф 東 значит восток.", Ru),
+            // More Greek than Latin letters.
+            ("Το Rust είναι γλώσσα.", Other),
+            ("Rust and Go are languages (λ).", En),
+            // Latin wins a tie only when it has more letters than Cyrillic.
+            ("Ab вг", Ru),
+            ("Abc вг", En),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(langs(&[text], Ru), [expected], "{text}");
+        }
+    }
+
+    #[test]
+    fn wide_letters_weigh_three() {
+        let with = |wide: &str, n: usize, letter: &str, letters: usize| {
+            guess(&format!("{} {}", wide.repeat(n), letter.repeat(letters)))
+        };
+        for n in [1, 2, 5, 10] {
+            // Just under three per wide letter: the wide script; a tie or more: the alphabet.
+            assert!(matches!(with("ア", n, "a", 3 * n - 1), Guess::Known(Ja)));
+            assert!(matches!(with("ア", n, "a", 3 * n), Guess::Latin));
+            assert!(matches!(with("ア", n, "a", 3 * n + 1), Guess::Latin));
+            assert!(matches!(with("ア", n, "д", 3 * n - 1), Guess::Known(Ja)));
+            assert!(matches!(with("ア", n, "д", 3 * n), Guess::Cyrillic));
+            assert!(matches!(with("東", n, "a", 3 * n - 1), Guess::Han));
+            assert!(matches!(with("東", n, "a", 3 * n), Guess::Latin));
+            // Hangul is wide too.
+            assert!(matches!(with("한", n, "a", 3 * n - 1), Guess::Known(Other)));
+            assert!(matches!(with("한", n, "a", 3 * n), Guess::Latin));
+        }
+        // Greek is not wide.
+        assert!(matches!(with("α", 2, "a", 1), Guess::Known(Other)));
+        assert!(matches!(with("α", 2, "a", 2), Guess::Latin));
+    }
+
+    #[test]
+    fn no_letters() {
+        for default in [Ru, En, De, Ja, Other] {
+            assert_eq!(langs(&["2026.", "42 %", "—"], default), [default; 3]);
+        }
+        assert_eq!(langs(&["今日は晴れです。", "2026。"], En), [Ja, Ja]);
+        assert_eq!(langs(&["Γεια.", "42"], Ru), [Other, Other]);
+    }
+
+    /// The detector alone on each short sentence: right, wrong (another of the seven) and not
+    /// sure or outside the seven, per language. Pinned, so a change of version or threshold shows.
+    #[test]
+    fn detector_on_short_sentences() {
+        let mut table = Vec::new();
+        for (language, sentences) in SHORT {
+            let (mut right, mut wrong, mut other) = (0, 0, 0);
+            for text in sentences {
+                match latin(text) {
+                    Some(found) if found == *language => right += 1,
+                    Some(Other) | None => other += 1,
+                    Some(_) => wrong += 1,
+                }
+            }
+            table.push((*language, right, wrong, other));
+        }
+        assert_eq!(
+            table,
+            [
+                (En, 6, 0, 4),
+                (De, 5, 0, 5),
+                (Es, 1, 0, 9),
+                (Fr, 5, 0, 5),
+                (It, 2, 0, 8),
+                (Pt, 4, 0, 6),
+                (Tr, 3, 0, 7),
+            ]
+        );
+    }
+
+    #[test]
+    fn long_sentences_and_paragraphs_are_sure() {
+        for (expected, text) in LONG.iter().chain(PARAGRAPHS) {
+            assert_eq!(latin(text), Some(*expected), "{text}");
+            // The default does not matter once the detector is sure.
+            for default in [En, De, Ru] {
+                assert_eq!(langs(&[text], default), [*expected], "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn short_sentences_take_the_selection() {
+        // Each paragraph as sentences: the unsure ones take the paragraph's language.
+        for (expected, text) in PARAGRAPHS {
+            let sentences: Vec<&str> = text.split_inclusive(". ").map(str::trim).collect();
+            assert_eq!(sentences.len(), 3);
+            for default in [En, Tr, Ru] {
+                assert_eq!(langs(&sentences, default), [*expected; 3], "{text}");
+            }
+        }
+        // The short sentences of one language together.
+        for (expected, sentences) in SHORT {
+            assert_eq!(langs(sentences, Ru), [*expected; 10], "{expected:?}");
+        }
+    }
+
+    /// Each short sentence alone, with its own language, En and Ru as the default: right, wrong
+    /// (another of the seven) and Other. Pinned, so a change of version or rule shows.
+    #[test]
+    fn short_sentences_alone() {
+        let mut table = Vec::new();
+        for default in [None, Some(En), Some(Ru)] {
+            let (mut right, mut wrong, mut other) = (0, 0, 0);
+            for (language, sentences) in SHORT {
+                for text in sentences {
+                    match langs(&[text], default.unwrap_or(*language))[0] {
+                        found if found == *language => right += 1,
+                        Other => other += 1,
+                        _ => {
+                            // Only where no number can be said in the wrong language.
+                            assert!(!text.contains(|c: char| c.is_ascii_digit()), "{text}");
+                            wrong += 1;
+                        }
+                    }
+                }
+            }
+            table.push((default, right, wrong, other));
+        }
+        assert_eq!(
+            table,
+            [
+                (None, 61, 0, 9),
+                (Some(En), 27, 24, 19),
+                (Some(Ru), 27, 24, 19)
+            ]
+        );
+    }
+
+    #[test]
+    fn unsure_latin_falls_back() {
+        // Unsure, short, no digit: the assumed language (a Latin default, else En).
+        assert_eq!(langs(&["Hello."], Tr), [Tr]);
+        assert_eq!(langs(&["Hello."], Ru), [En]);
+        assert_eq!(langs(&["Hello."], Ja), [En]);
+        // With a digit or longer: only when the detector, without the other six, ranks it first.
+        for text in [
+            "I will call you back in about 10 minutes, after my next meeting.",
+            "Click Settings, then Modules, then turn on Clipboard history 2 times.",
+        ] {
+            assert_eq!(latin(text), None, "{text}");
+            assert_eq!(langs(&[text], En), [En], "{text}");
+            assert_eq!(langs(&[text], Ru), [En], "{text}");
+        }
+        for text in [
+            "Version 2 is out.",
+            "We have 4 new users.",
+            "Order 1234 shipped.",
+        ] {
+            assert_eq!(latin(text), None, "{text}");
+            assert_eq!(langs(&[text], Ru), [En], "{text}");
+        }
+        // Short English with a digit that a language outside the seven ranks first: Other, so the
+        // model reads it as written.
+        for text in [
+            "It costs 25 dollars.",
+            "Call me at 5 pm.",
+            "Chapter 5 starts here.",
+            "Dr. Smith will see you at 10 am on Monday.",
+        ] {
+            assert_eq!(latin(text), None, "{text}");
+            assert_eq!(langs(&[text], En), [Other], "{text}");
+        }
+        for text in [
+            "Es kostet 25 Euro.",
+            "Ik heb 3 boeken gekocht.",
+            "Cuesta 25 euros.",
+            "Stojí to 25 korun.",
+            // English ranks second after a language outside the seven.
+            "Hoofdstuk 5 begint hier.",
+            "Costa 25 euros al mes.",
+            "Version 2 ist da.",
+            "Tot morgen om 10 uur.",
+        ] {
+            assert_eq!(latin(text), None, "{text}");
+            for default in [En, Ru, Uk] {
+                assert_eq!(langs(&[text], default), [Other], "{text}");
+            }
+        }
+        // Seven words without a digit is still short, eight is not.
+        let seven = "Login, Logout, Settings, Profile, Dashboard, Export, Import.";
+        let eight = "Login, Logout, Settings, Profile, Dashboard, Export, Import, Help.";
+        assert_eq!((latin(seven), latin(eight)), (None, None));
+        assert_eq!(langs(&[seven], De), [De]);
+        assert_eq!(langs(&[eight], De), [Other]);
+        // Sure of a language outside the seven.
+        let names = "Anna, Marco, Pierre, Hans, Jan, Olga, Mehmet, Sofia.";
+        assert_eq!(latin(names), Some(Other));
+        assert_eq!(langs(&[names], En), [Other]);
+    }
+
+    #[test]
+    fn mixed_selections() {
+        // A Russian paragraph with one English sentence.
+        let text = [
+            "Мы обновили магазин.",
+            "The release is on Tuesday.",
+            "Всё готово.",
+        ];
+        assert_eq!(langs(&text, Ru), [Ru, En, Ru]);
+        // A sure foreign sentence inside an English paragraph is not English.
+        let (en, pl) = (PARAGRAPHS[0].1, PARAGRAPHS[7].1);
+        assert_eq!(langs(&[en, pl], En), [En, Other]);
+        // German and English paragraphs keep their own languages.
+        assert_eq!(langs(&[PARAGRAPHS[1].1, en], En), [De, En]);
     }
 }

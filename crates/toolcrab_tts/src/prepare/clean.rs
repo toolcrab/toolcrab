@@ -103,7 +103,12 @@ pub(super) fn name_links(chars: &[Ch], language: Language) -> Vec<Ch> {
     let word = match language {
         Language::Ru => "ссылка",
         Language::Uk => "посилання",
-        Language::En => "link",
+        Language::En | Language::It | Language::Pt | Language::Other => "link",
+        Language::De => "Link",
+        Language::Es => "enlace",
+        Language::Fr => "lien",
+        Language::Tr => "bağlantı",
+        Language::Ja => "リンク",
     };
     let mut out = Vec::with_capacity(chars.len());
     for &ch in chars {
@@ -543,6 +548,16 @@ mod tests {
                 "See https://a.io/x for more.",
                 "See link for more.",
                 Language::En,
+            ),
+            (
+                "詳しくは https://a.io/x を見てください。",
+                "詳しくは リンク を見てください。",
+                Language::Ja,
+            ),
+            (
+                "Weitere Informationen über den Laden und die Preise findest du unter https://a.io/x heute.",
+                "Weitere Informationen über den Laden und die Preise findest du unter Link heute.",
+                Language::De,
             ),
         ];
         for (text, spoken, language) in cases {

@@ -9,6 +9,7 @@ publish.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+whatlang.workspace = true
 
 # Test-only scripted toolcrab-tts; a dependency's binaries are never built or packaged.
 [[bin]]

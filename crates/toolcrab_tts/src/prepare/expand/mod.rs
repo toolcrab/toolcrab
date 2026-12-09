@@ -168,12 +168,21 @@ fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
     }
 }
 
-/// `sentence` with numbers, dates, time, money and short forms written as words in `language`.
+/// `sentence` with numbers, dates, time, money and short forms written as words in `language`;
+/// as written in a language without tables.
 pub(super) fn sentence(sentence: &str, language: Language) -> String {
     let lang = match language {
         Language::Ru => &ru::LANG,
         Language::Uk => &uk::LANG,
         Language::En => &en::LANG,
+        Language::De
+        | Language::Es
+        | Language::Fr
+        | Language::It
+        | Language::Pt
+        | Language::Tr
+        | Language::Ja
+        | Language::Other => return sentence.to_owned(),
     };
     let tokens = tokens(sentence);
     let mut out = String::with_capacity(sentence.len() * 2);

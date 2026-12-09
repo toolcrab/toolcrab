@@ -70,6 +70,8 @@ whisper-rs = "=0.16.0"
 # built against (vendor/whisper-rs-sys). GPU features are set per OS by toolcrab_llm.
 llama-cpp-2 = { version = "=0.1.161", default-features = false }
 uuid = { version = "1", features = ["v4"] }
+# Latin language detection for read aloud; trigram tables, no model files.
+whatlang = { version = "=0.18.0", default-features = false }
 # Password strength estimate for the clipboard's "likely password" check; no builder API needed.
 zxcvbn = { version = "=3.1.1", default-features = false }
 objc2 = "0.6"

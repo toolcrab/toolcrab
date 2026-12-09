@@ -642,22 +642,35 @@ at a repository commit.
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
 
-**Text to speech** (`toolcrab_tts`). `prepare` is pure: input text (plain or markdown) →
-paragraphs and sentences (ru / uk / en abbreviations, decimals and initials do not split) →
-language per sentence by its letters → expansion → pieces. Expansion writes numbers in the
-sentence's language as words: cardinals with digit groups, decimals, percent, units and scale
-words, money with its noun in the right form, ranges, dates, years, time and ordinal suffixes,
-with the genitive after a closed list of ru / uk words; plus a table of short forms per
-language. Numbers of an unknown shape (versions, IPs, phones, `1/2`, glued to letters except
-ordinal suffixes) stay as written. Expansion is on by default; `PrepareOptions::expand` off sends
-the text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file paths are removed, runs
-of end marks are shortened, a URL becomes the word for "link". The first sentence is a piece
-alone, so speech starts fast; then two sentences per piece (three when one would be left alone
-at a paragraph end), never across a paragraph or a change of language, each
-piece within the helper's limits (500 characters, 30 s); a longer sentence is cut at a clause
-mark, else between words. Each piece carries its time budget, by syllables and pause marks at the
-model's speed, clamped to 0.5–2.0 (the listener's speed is the player's), and the input bytes it
-covers.
+**Text to speech** (`toolcrab_tts`). `prepare` is pure: input text (plain or markdown) → paragraphs
+and sentences (ru / uk / en abbreviations, decimals and initials do not split; `。！？` end one unless
+a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
+pieces. The language comes from the script first, a wide letter (kana, Han, Hangul) weighing 3
+letters of an alphabet: when kana and Han weigh most, the sentence is Japanese if it has kana, or if
+another sentence is Japanese; else "other". Mostly other scripts are "other". Cyrillic is Russian or
+Ukrainian by marker letters, then the neighbours, then marker letters over the whole text, then the
+default when it is ru / uk, else Russian. The `whatlang` detector serves Latin only: Latin asks it
+per sentence, then on all Latin sentences joined, and takes an answer only above a confidence
+measured on a corpus in the tests; a language outside en / de / es / fr / it / pt / tr is "other".
+An unsure sentence takes the assumed language (the default when it is Latin, else English) when it
+is under 8 words without a digit, or when `whatlang` without the six other Latin languages ranks the
+assumed one first; else "other" (looser rules also took Dutch, Spanish or German sentences for
+English). Ru, uk and en are prepared: expansion writes numbers in the sentence's language as words:
+cardinals with digit groups, decimals, percent, units and scale words, money with its noun in the
+right form, ranges, dates, years, time and ordinal suffixes, with the genitive after a closed list
+of ru / uk words; plus a table of short forms per language. Numbers of an unknown shape (versions,
+IPs, phones, `1/2`, glued to letters except ordinal suffixes) stay as written. Every other language
+goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
+text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file
+paths are removed, runs of end marks are shortened, a URL becomes the word for "link". The first
+sentence is a piece alone, so speech starts fast; then two sentences per piece (three when one would
+be left alone at a paragraph end), never across a paragraph or a change of language, each piece
+within the helper's limits (500 characters, 30 s); a longer sentence is cut after `。！？` (with
+closing brackets) inside it, else at a clause mark (also `、`), else between words, else between
+characters. A piece of a prepared language carries its time budget, by syllables and pause marks at
+the model's speed, clamped to 0.5–2.0 (the listener's speed is the player's); any other piece has
+none (the engine estimates it) and is kept to 300 length units (a digit or East Asian character
+counts 3), so that estimate stays well under 30 s. Each piece carries the input bytes it covers.
 
 **Downloads** (`toolcrab_fetch`). `download` resumes a `<name>.part` and installs it only when
 size and SHA-256 match. `Http::get_text` is a capped (1 MiB) request with an ETag. Requests

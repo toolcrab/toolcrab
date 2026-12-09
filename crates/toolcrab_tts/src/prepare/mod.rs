@@ -1,7 +1,7 @@
 //! Text preparation: input text (plain or markdown) to the pieces the model speaks, each with its
-//! own time budget. Pure and synchronous. Order: clean → paragraphs and sentences → language per
-//! sentence → expand (when `PrepareOptions::expand`) → syllables → pieces → budgets; the limits
-//! and budgets see the text the model gets.
+//! own time budget in a prepared language. Pure and synchronous. Order: clean → paragraphs and
+//! sentences → language per sentence → expand (when `PrepareOptions::expand`) → syllables →
+//! pieces → budgets; the limits and budgets see the text the model gets.
 
 mod clean;
 mod expand;
@@ -35,8 +35,9 @@ pub struct Piece {
     /// What the model gets: 1..=[`MAX_TEXT_CHARS`] characters, never blank.
     pub text: String,
     pub language: Language,
-    /// The time budget in seconds, in (0, [`MAX_DURATION_SECS`]].
-    pub duration: f64,
+    /// The time budget in seconds, in (0, [`MAX_DURATION_SECS`]]. `None` in a language that is
+    /// not prepared: the engine estimates it.
+    pub duration: Option<f64>,
     /// The last piece of its paragraph.
     pub paragraph_end: bool,
     /// Bytes of the input this piece covers, from the start of its first sentence to the end of
@@ -52,21 +53,44 @@ const TAIL: f64 = 0.45;
 const MIN_DURATION: f64 = 0.6;
 
 const END_MARKS: [char; 4] = ['.', '!', '?', '…'];
+/// Japanese and Chinese sentence end marks; a sentence ends after them with or without a space.
+const WIDE_END_MARKS: [char; 3] = ['。', '！', '？'];
+/// Japanese and Chinese closing brackets, kept with the end mark before them.
+const WIDE_CLOSING: &str = "」』）";
 const CLAUSE_MARKS: [char; 4] = [',', ';', ':', '—'];
+/// Japanese and Chinese marks a long sentence is cut after.
+const WIDE_CLAUSE_MARKS: [char; 2] = ['、', '，'];
 const VOWELS: &str = "аеёиоуыэюяіїєaeiouy";
 
-/// Syllables per second of pure speech at model speed 1.0. Calibrated for ru only; uk and en
-/// reuse the ru value.
-const fn syllables_per_second(language: Language) -> f64 {
+/// Length units per piece of a language without our own budget: a digit or a [`wide`] letter
+/// counts [`WIDE_UNITS`], any other character 1; about 18 s in the engine's own estimate at its
+/// default pace.
+const PASS_UNITS: usize = 300;
+/// The weight of a [`wide`] letter against a letter of an alphabet: in length units, and in the
+/// count of letters that picks a sentence's script.
+const WIDE_UNITS: usize = 3;
+
+/// Syllables per second of pure speech at model speed 1.0, for a prepared language. Calibrated for
+/// ru only; uk and en reuse the ru value.
+const fn syllables_per_second(language: Language) -> Option<f64> {
     match language {
-        Language::Ru | Language::Uk | Language::En => 5.29,
+        Language::Ru | Language::Uk | Language::En => Some(5.29),
+        Language::De
+        | Language::Es
+        | Language::Fr
+        | Language::It
+        | Language::Pt
+        | Language::Tr
+        | Language::Ja
+        | Language::Other => None,
     }
 }
 
 /// The pieces to speak for `text`, in order; empty when it has nothing to say. The first sentence
 /// is a piece alone, so speech starts fast; after it, pieces of two sentences, never across a
 /// paragraph or a change of language; an odd last sentence of a paragraph joins the pair before
-/// it when it fits. A sentence over a limit is cut at a clause mark, else between words.
+/// it when it fits. A sentence over a limit is cut after a Japanese or Chinese end mark inside it,
+/// else at a clause mark, else between words, else between characters.
 pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     let speed = if options.model_speed.is_finite() {
         options.model_speed.clamp(0.5, 2.0)
@@ -110,6 +134,11 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     pieces
 }
 
+/// A letter from U+2E80 up: kana, Han, Hangul and the like.
+fn wide(c: char) -> bool {
+    c >= '\u{2E80}' && c.is_alphabetic()
+}
+
 /// A letter, a digit or a link: what makes a sentence or a part of one worth speaking.
 fn says_something(c: char) -> bool {
     c == LINK || c.is_alphanumeric()
@@ -128,6 +157,7 @@ struct Item {
 #[derive(Default, Clone, Copy)]
 struct Measure {
     chars: usize,
+    units: usize,
     syllables: usize,
     ends: usize,
     clauses: usize,
@@ -143,6 +173,11 @@ impl Measure {
 
     fn add(&mut self, c: char) {
         self.chars += 1;
+        self.units += if c.is_numeric() || wide(c) {
+            WIDE_UNITS
+        } else {
+            1
+        };
         if c.to_lowercase().any(|c| VOWELS.contains(c)) {
             self.syllables += 1;
         }
@@ -155,17 +190,24 @@ impl Measure {
         self.last = c;
     }
 
-    /// The budget in seconds before the floor and the ceiling.
-    fn seconds(&self, language: Language, speed: f64) -> f64 {
-        (self.syllables as f64 / syllables_per_second(language)
-            + END_PAUSE * self.ends as f64
-            + CLAUSE_PAUSE * self.clauses as f64)
-            / speed
-            + TAIL
+    /// The budget in seconds before the floor and the ceiling; `None` when `language` is not
+    /// prepared.
+    fn seconds(&self, language: Language, speed: f64) -> Option<f64> {
+        let rate = syllables_per_second(language)?;
+        Some(
+            (self.syllables as f64 / rate
+                + END_PAUSE * self.ends as f64
+                + CLAUSE_PAUSE * self.clauses as f64)
+                / speed
+                + TAIL,
+        )
     }
 
     fn fits(&self, language: Language, speed: f64) -> bool {
-        self.chars <= MAX_TEXT_CHARS && self.seconds(language, speed) <= MAX_DURATION_SECS
+        self.chars <= MAX_TEXT_CHARS
+            && self
+                .seconds(language, speed)
+                .map_or(self.units <= PASS_UNITS, |s| s <= MAX_DURATION_SECS)
     }
 }
 
@@ -205,14 +247,15 @@ fn cut(text: &str, language: Language, chars: &[Ch], first: bool, speed: f64) ->
 }
 
 /// Byte ranges of `text` that each fit the limits: all of it when it fits, else cut at the last
-/// clause mark that keeps a part within them, else at the last space, else inside the word.
+/// of [`WIDE_END_MARKS`] (with the closing brackets after it) that keeps a part within them, else
+/// at the last clause mark, else at the last space, else inside the word.
 fn parts(text: &str, language: Language, speed: f64) -> Vec<Range<usize>> {
     let mut parts = Vec::new();
     let mut start = 0;
     while start < text.len() {
         let rest = &text[start..];
         let mut measure = Measure::default();
-        let (mut clause, mut space, mut hard) = (None, None, None);
+        let (mut wide_end, mut clause, mut space, mut hard) = (None, None, None, None);
         let mut previous = ' ';
         let mut over = false;
         for (i, c) in rest.char_indices() {
@@ -221,13 +264,20 @@ fn parts(text: &str, language: Language, speed: f64) -> Vec<Range<usize>> {
                 over = true;
                 break;
             }
+            let after = i + c.len_utf8();
             if c == ' ' {
                 space = Some(i);
                 if CLAUSE_MARKS.contains(&previous) {
                     clause = Some(i);
                 }
+            } else if WIDE_CLAUSE_MARKS.contains(&c) {
+                clause = Some(after);
+            } else if WIDE_END_MARKS.contains(&c)
+                || (WIDE_CLOSING.contains(c) && wide_end == Some(i))
+            {
+                wide_end = Some(after);
             }
-            hard = Some(i + c.len_utf8());
+            hard = Some(after);
             previous = c;
         }
         if !over {
@@ -235,7 +285,7 @@ fn parts(text: &str, language: Language, speed: f64) -> Vec<Range<usize>> {
             break;
         }
         let first_char = rest.chars().next().map_or(1, char::len_utf8);
-        let end = clause.or(space).or(hard).unwrap_or(first_char);
+        let end = wide_end.or(clause).or(space).or(hard).unwrap_or(first_char);
         parts.push(start..start + rest[..end].trim_end().len());
         start += end + (rest.len() - end - rest[end..].trim_start().len());
     }
@@ -268,7 +318,7 @@ fn group(items: Vec<Item>, speed: f64, pieces: &mut Vec<Piece>) {
         Piece {
             duration: Measure::of(&draft.text)
                 .seconds(draft.language, speed)
-                .clamp(MIN_DURATION, MAX_DURATION_SECS),
+                .map(|seconds| seconds.clamp(MIN_DURATION, MAX_DURATION_SECS)),
             text: draft.text,
             language: draft.language,
             paragraph_end: i == last,
@@ -282,7 +332,12 @@ fn join(a: &Item, b: &Item, speed: f64) -> Option<Item> {
     if !(a.open && b.open && a.language == b.language) {
         return None;
     }
-    let text = format!("{} {}", a.text, b.text);
+    // Japanese and Chinese put no space between sentences.
+    let space = match b.text.chars().next() {
+        Some(c) if wide(c) || "「『（".contains(c) => "",
+        _ => " ",
+    };
+    let text = format!("{}{space}{}", a.text, b.text);
     let fits = Measure::of(&text).fits(a.language, speed);
     fits.then_some(Item {
         text,
@@ -314,11 +369,19 @@ pub(crate) mod tests {
         let mut end = 0;
         for piece in &pieces {
             let unit = Unit {
-                duration: Some(piece.duration),
+                duration: piece.duration,
                 ..Unit::new(piece.text.clone(), voice.clone())
             };
             assert!(unit.check().is_ok(), "{piece:?}");
-            assert!(piece.duration >= MIN_DURATION, "{piece:?}");
+            assert!(
+                piece.duration.is_none_or(|d| d >= MIN_DURATION),
+                "{piece:?}"
+            );
+            let prepared = matches!(piece.language, Language::Ru | Language::Uk | Language::En);
+            assert_eq!(piece.duration.is_some(), prepared, "{piece:?}");
+            if piece.duration.is_none() {
+                assert!(Measure::of(&piece.text).units <= PASS_UNITS, "{piece:?}");
+            }
             assert!(end <= piece.source.start, "{piece:?}");
             assert!(text.get(piece.source.clone()).is_some(), "{piece:?}");
             end = piece.source.end;
@@ -386,7 +449,10 @@ pub(crate) mod tests {
             assert_eq!(pieces.len(), expected.len());
             for (piece, (text, duration, end)) in pieces.iter().zip(expected) {
                 assert_eq!(piece.text, text);
-                assert!((piece.duration - duration).abs() < 1e-9, "{piece:?}");
+                assert!(
+                    (piece.duration.unwrap() - duration).abs() < 1e-9,
+                    "{piece:?}"
+                );
                 assert_eq!(piece.paragraph_end, end, "{piece:?}");
                 assert_eq!(piece.language, Language::Ru);
             }
@@ -438,7 +504,7 @@ pub(crate) mod tests {
     #[test]
     fn floor_on_short_budgets() {
         let pieces = prepared("Хм", &RU);
-        assert_eq!(pieces[0].duration, MIN_DURATION);
+        assert_eq!(pieces[0].duration, Some(MIN_DURATION));
     }
 
     /// `count` copies of `word`, the first capitalised.
@@ -523,7 +589,7 @@ pub(crate) mod tests {
     fn runs_of_end_marks_count_once() {
         let pieces = prepared(&format!("Ура{}", "!".repeat(200)), &RU);
         assert_eq!(texts(&pieces), ["Ура!"]);
-        assert!(pieces[0].duration < 2.0, "{pieces:?}");
+        assert!(pieces[0].duration.unwrap() < 2.0, "{pieces:?}");
         let duration = |text: &str| prepared(text, &RU)[0].duration;
         assert_eq!(duration("Ну..."), duration("Ну…"));
         assert_eq!(duration("Ну?!"), duration("Ну?"));
@@ -631,8 +697,8 @@ pub(crate) mod tests {
             texts(&pieces),
             ["Телефон стоит двенадцать тысяч пятьсот рублей."]
         );
-        let written = Measure::of(text).seconds(Language::Ru, 1.0);
-        assert!(pieces[0].duration > written + 1.0, "{pieces:?}");
+        let written = Measure::of(text).seconds(Language::Ru, 1.0).unwrap();
+        assert!(pieces[0].duration.unwrap() > written + 1.0, "{pieces:?}");
     }
 
     #[test]
@@ -660,6 +726,142 @@ pub(crate) mod tests {
             pieces[1..]
                 .iter()
                 .all(|piece| piece.text.contains("семьсот"))
+        );
+    }
+
+    const DE: PrepareOptions = PrepareOptions {
+        default_language: Language::De,
+        ..RU
+    };
+    const JA: PrepareOptions = PrepareOptions {
+        default_language: Language::Ja,
+        ..RU
+    };
+
+    #[test]
+    fn japanese_is_split_and_passed_through() {
+        let text = "今日は晴れです。明日は雨が降るでしょう！本当？はい、２０２６年です。";
+        for options in [RU, JA] {
+            let pieces = prepared(text, &options);
+            assert_eq!(
+                texts(&pieces),
+                [
+                    "今日は晴れです。",
+                    "明日は雨が降るでしょう！本当？はい、２０２６年です。"
+                ]
+            );
+            for piece in &pieces {
+                assert_eq!((piece.language, piece.duration), (Language::Ja, None));
+            }
+            assert_eq!(
+                &text[pieces[1].source.clone()],
+                &text[pieces[0].source.end..]
+            );
+        }
+    }
+
+    #[test]
+    fn long_japanese_is_cut() {
+        // No mark: 100 kana per piece (3 units each), cut between characters.
+        let long = format!("{}。", "あ".repeat(250));
+        let pieces = prepared(&long, &JA);
+        let lengths: Vec<usize> = pieces.iter().map(|p| p.text.chars().count()).collect();
+        assert_eq!(lengths, [100, 100, 51]);
+        assert_eq!(texts(&pieces).concat(), long);
+
+        // Cut after the last 、 that fits.
+        let clause = "これは長い文の一部です、";
+        let text = format!("始め。{}終わり。", clause.repeat(20));
+        let pieces = prepared(&text, &JA);
+        assert!(pieces.len() > 3, "{pieces:?}");
+        for piece in &pieces[1..pieces.len() - 1] {
+            assert!(piece.text.ends_with('、'), "{piece:?}");
+            assert_eq!(piece.text.chars().count() % clause.chars().count(), 0);
+        }
+        assert_eq!(texts(&pieces[1..]).concat(), &text["始め。".len()..]);
+
+        // Quoted speech is one sentence: cut after `。」`, never inside the quote.
+        let quote = "彼は「はい。」と言った";
+        let text = format!("始め。{}。", quote.repeat(80));
+        let pieces = prepared(&text, &JA);
+        assert!(pieces.len() > 3, "{pieces:?}");
+        for (i, piece) in pieces[1..pieces.len() - 1].iter().enumerate() {
+            assert!(piece.text.ends_with("。」"), "{piece:?}");
+            let start = if i == 0 { "彼は「" } else { "と言った" };
+            assert!(piece.text.starts_with(start), "{piece:?}");
+            assert!(Measure::of(&piece.text).units <= PASS_UNITS, "{piece:?}");
+        }
+        assert!(pieces.last().unwrap().text.ends_with("と言った。"));
+        assert_eq!(texts(&pieces[1..]).concat(), &text["始め。".len()..]);
+        // An end mark beats a later clause mark; `？` and `』` count too.
+        for unit in ["「ああ。」いい、", "『ああ？』いい、", "（ああ！）いい、"]
+        {
+            let text = format!("始め。{}", unit.repeat(60));
+            let pieces = prepared(&text, &JA);
+            assert!(pieces.len() > 2, "{pieces:?}");
+            let close = unit.chars().nth(4).unwrap();
+            for piece in &pieces[1..pieces.len() - 1] {
+                assert!(piece.text.ends_with(close), "{piece:?}");
+            }
+            assert_eq!(texts(&pieces[1..]).concat(), &text["始め。".len()..]);
+        }
+
+        // Digits weigh like kana: 100 per piece.
+        let digits = prepared(&format!("番号{}。", "７".repeat(300)), &JA);
+        assert!(digits.iter().all(|p| p.text.chars().count() <= 100));
+    }
+
+    #[test]
+    fn other_languages_are_passed_through() {
+        let text = "Der Laden hat seit dem 08.12.2026 genau 1.250 Artikel und gibt 12,5 % Rabatt bis 14:30 Uhr.";
+        let pieces = prepared(text, &RU);
+        assert_eq!(texts(&pieces), [text]);
+        assert_eq!(
+            (pieces[0].language, pieces[0].duration),
+            (Language::De, None)
+        );
+        // Polish is not one of ours: as written too.
+        let pl = "Sklep został otwarty w 2019 roku i szybko stał się popularny w okolicy.";
+        let pieces = prepared(pl, &RU);
+        assert_eq!(texts(&pieces), [pl]);
+        assert_eq!(
+            (pieces[0].language, pieces[0].duration),
+            (Language::Other, None)
+        );
+    }
+
+    #[test]
+    fn long_latin_pass_through_is_cut_between_words() {
+        let sentence = format!(
+            "{}.",
+            ["Der Laden hat heute geöffnet und verkauft frisches Brot"; 12].join(" und ")
+        );
+        let text = format!("Start. {sentence}");
+        let pieces = prepared(&text, &DE);
+        assert!(pieces.len() > 3, "{pieces:?}");
+        for piece in &pieces[1..] {
+            assert_eq!(piece.language, Language::De);
+            assert!(piece.text.chars().count() <= PASS_UNITS, "{piece:?}");
+        }
+        assert_eq!(texts(&pieces[1..]).join(" "), sentence);
+        // Two sentences that fit alone but not together stay apart.
+        let half = format!("{}.", ["Der Laden hat heute geöffnet"; 6].join(" und "));
+        let pieces = prepared(&format!("Start. {half} {half}"), &DE);
+        assert_eq!(texts(&pieces)[1..], [half.as_str(), half.as_str()]);
+    }
+
+    #[test]
+    fn joined_sentences_keep_their_spacing() {
+        let en = PrepareOptions {
+            default_language: Language::En,
+            ..RU
+        };
+        let pieces = prepared("Start. Really？ Yes. Ok！ Fine.", &en);
+        assert_eq!(texts(&pieces), ["Start.", "Really？ Yes.", "Ok！ Fine."]);
+        let pieces = prepared("始め。「行こう。」と彼は言った。それで？「はい。」", &JA);
+        assert_eq!(
+            texts(&pieces),
+            ["始め。", "「行こう。」と彼は言った。それで？「はい。」"]
         );
     }
 }
