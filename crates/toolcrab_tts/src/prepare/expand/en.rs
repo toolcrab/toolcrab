@@ -3,7 +3,10 @@
 use super::Form::NomM;
 use super::Gender::M;
 use super::ShortKind::{Lead, Number, Plain};
-use super::{Kind, Lang, Noun, Phrase, Short, Token, Value, date, is, money, noun, short};
+use super::{
+    Kind, Lang, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value, Words, date, is, money,
+    noun, one_by_one, shape, short,
+};
 
 const CENT: Noun = noun(&[], ["cent", "cents", "cent", "cents"], M);
 const PENNY: Noun = noun(&[], ["penny", "pence", "penny", "pence"], M);
@@ -102,7 +105,16 @@ pub(super) static LANG: Lang = Lang {
     year_ranges: &[],
     year_ranges_short: "",
     suffixes: &[("st", NomM), ("nd", NomM), ("rd", NomM), ("th", NomM)],
-    numbers: None,
+    words: Words::Latin(&LATIN),
+};
+
+static LATIN: Latin = Latin {
+    say,
+    decimal_comma: false,
+    capital_nouns: false,
+    scales: &[],
+    token: month_first,
+    number: day_first,
 };
 
 const ONES: [&str; 20] = [
@@ -273,9 +285,10 @@ fn date_ends(t: &[Token], j: usize) -> bool {
     }
 }
 
-/// "8 December", "8th Dec" at `i` → "the eighth of December", and the index after the month.
-pub(super) fn day_first(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
-    if lang.numbers.is_some() {
+/// "8 December", "8th Dec" at `i` → "the eighth of December", and the index after the month;
+/// only where `run` is a whole number.
+fn day_first(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
+    if !matches!(shape(lang, run, false), Some(Shape::Amount(Value::Int(_)))) {
         return None;
     }
     let (day, k) = day_at(t, i)?;
@@ -289,8 +302,8 @@ pub(super) fn day_first(lang: &Lang, t: &[Token], i: usize) -> Option<(String, u
 }
 
 /// "December 8", "Dec 8th" at `i` → "December eighth", and the index after the day.
-pub(super) fn month_first(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
-    if lang.numbers.is_some() || t[i].kind != Kind::Word || !is(t.get(i + 1), Kind::Space) {
+fn month_first(_: &Lang, t: &[Token], i: usize) -> Option<Said> {
+    if t[i].kind != Kind::Word || !is(t.get(i + 1), Kind::Space) {
         return None;
     }
     let month = month(t[i].text)?;
@@ -302,12 +315,7 @@ pub(super) fn month_first(lang: &Lang, t: &[Token], i: usize) -> Option<(String,
     Some((format!("{} {}", LANG.months[month - 1], ordinal(day)), next))
 }
 
-/// `noun` for one of it or for more.
-fn counted(noun: &Noun, one: bool) -> &'static str {
-    if one { noun.forms[0] } else { noun.forms[3] }
-}
-
-pub(super) fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
+fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
     Some(match phrase {
         Phrase::Amount { value, unit, .. } => {
             let (words, one) = match value {
@@ -321,10 +329,10 @@ pub(super) fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
                     let part: u64 = digits.parse().ok()?;
                     let mut words = Vec::new();
                     if whole > 0 || part == 0 {
-                        words.push(format!("{} {}", cardinal(whole), counted(unit, whole == 1)));
+                        words.push(format!("{} {}", cardinal(whole), unit.counted(whole == 1)));
                     }
                     if part > 0 {
-                        words.push(format!("{} {}", cardinal(part), counted(cents, part == 1)));
+                        words.push(format!("{} {}", cardinal(part), cents.counted(part == 1)));
                     }
                     return Some(words.join(" "));
                 }
@@ -332,16 +340,12 @@ pub(super) fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
                     (format!("{} and a half", cardinal(whole)), false)
                 }
                 Value::Decimal(whole, digits) => {
-                    let digits: Vec<&str> = digits
-                        .bytes()
-                        .map(|digit| ONES[usize::from(digit - b'0')])
-                        .collect();
-                    let point = digits.join(" ");
+                    let point = one_by_one(&digits, &ONES);
                     (format!("{} point {point}", cardinal(whole)), false)
                 }
             };
             match unit {
-                Some(unit) => format!("{words} {}", counted(unit, one)),
+                Some(unit) => format!("{words} {}", unit.counted(one)),
                 None => words,
             }
         }

@@ -4,7 +4,7 @@ use super::Form::{Dat, Gen, Instr, Loc, NomF, NomM, NomN, PlGen};
 use super::Gender::{F, M, N};
 use super::ShortKind::{Aside, Lead, Plain};
 use super::slavic::Numbers;
-use super::{Lang, Noun, Short, money, noun, short};
+use super::{Lang, Noun, Short, Words, money, noun, short};
 
 const KOPECK: Noun = noun(&["коп"], ["копейка", "копейки", "копейки", "копеек"], F);
 const CENT: Noun = noun(&[], ["цент", "цента", "цента", "центов"], M);
@@ -344,7 +344,7 @@ pub(super) static LANG: Lang = Lang {
         ("м", Loc),
         ("х", PlGen),
     ],
-    numbers: Some(&NUMBERS),
+    words: Words::Slavic(&NUMBERS),
 };
 
 #[cfg(test)]

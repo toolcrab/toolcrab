@@ -1,15 +1,21 @@
 //! Numbers, dates, time, money and short forms written as words, one sentence at a time, in the
 //! sentence's language. When a shape is not clearly known the token stays as written: a cardinal
 //! glued to letters other than an ordinal suffix (`1st`; in ru / uk after a hyphen, `5-й`), a
-//! suffix not known (`5-летний`), a leading zero, more than 12 digits, versions, IPs, phones,
-//! `1/2`, a score (`счёт 1:10`), a short form that may be a unit (`10х15 см.`).
+//! suffix not known (`5-летний`), a leading zero, more than 12 digits, versions, IPs, phones
+//! (German says one of a phone's shape digit by digit), `1/2`, a score (`счёт 1:10`), a short form that may be a unit (`10х15 см.`). Russian and
+//! Ukrainian share one grammar (`slavic`); English and German each have their own code ([`Latin`]).
 
+mod de;
 mod en;
 mod ru;
 mod slavic;
 mod uk;
 
 use super::Language;
+use super::split::Joins;
+
+/// The languages whose sentences go on after some dots, and where.
+pub(super) static JOINS: [(Language, &Joins); 1] = [(Language::De, &de::JOINS)];
 
 /// The case of a cardinal: genitive after a word that takes it, accusative before the accusative
 /// of a feminine noun of the tables ("одну минуту"; it differs from the nominative only there),
@@ -31,7 +37,7 @@ enum Gender {
 /// The form of an ordinal: nominative of each gender, then masculine genitive, locative and
 /// instrumental, feminine locative ("о чотирнадцятій"), masculine dative, plural nominative,
 /// plural genitive ("девяностых"), feminine genitive ("до вісімнадцятої") and feminine
-/// accusative ("на сьому"). English has one form.
+/// accusative ("на сьому"). English uses only `NomM`; German says no ordinal through it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
     NomM,
@@ -50,15 +56,23 @@ enum Form {
 
 /// A noun counted by a number: a unit, a currency or a scale word.
 struct Noun {
-    /// What replaces the noun after a number: short forms and signs, case-sensitive.
+    /// What replaces the noun after a number: short forms and signs, case-sensitive; a key ending
+    /// in a dot is a short form written with one, matched with or without it.
     short: &'static [&'static str],
     /// Nominative singular, after 2–4 (ru genitive singular, uk nominative plural), genitive
-    /// singular, genitive plural; English uses the first and the last. Written out after a number,
+    /// singular, genitive plural; a Latin language uses the first and the last. Written out after a number,
     /// they stay as written and give the number its gender.
     forms: [&'static str; 4],
     gender: Gender,
     /// The hundredth part, for money.
     cents: Option<&'static Noun>,
+}
+
+impl Noun {
+    /// The form for one of it, or for more: in a Latin language.
+    fn counted(&self, one: bool) -> &'static str {
+        if one { self.forms[0] } else { self.forms[3] }
+    }
 }
 
 const fn noun(short: &'static [&'static str], forms: [&'static str; 4], gender: Gender) -> Noun {
@@ -88,7 +102,8 @@ const fn money(
 enum ShortKind {
     /// Its last dot may also end the sentence.
     Plain,
-    /// Its dot never ends the sentence: a title before a name, or a form that leads into more.
+    /// A title before a name, or a form that leads into more: its dot ends the sentence only at
+    /// the end of the text.
     Lead,
     /// Only before a number.
     Number,
@@ -114,7 +129,7 @@ struct Lang {
     shorts: &'static [Short],
     /// Words, lower case, after which a cardinal is genitive.
     genitive: &'static [&'static str],
-    /// Month names: genitive for ru / uk, as written for English.
+    /// Month names: genitive for ru / uk, as written for a Latin language.
     months: [&'static str; 12],
     /// The nouns after an ordinal year and the form each gives it.
     years: &'static [(&'static str, Form)],
@@ -130,8 +145,57 @@ struct Lang {
     year_ranges_short: &'static str,
     /// Ordinal suffixes after a number (`5-й`, `1st`); in ru / uk only after a hyphen.
     suffixes: &'static [(&'static str, Form)],
-    /// Russian and Ukrainian number words; English has its own code.
-    numbers: Option<&'static slavic::Numbers>,
+    words: Words,
+}
+
+/// The number words of a language and the rules its family has.
+enum Words {
+    /// Russian and Ukrainian: one grammar over each language's tables.
+    Slavic(&'static slavic::Numbers),
+    /// A language with its own code for words and for the shapes only it writes.
+    Latin(&'static Latin),
+}
+
+/// Words, and the index after the tokens they replace.
+type Said = (String, usize);
+
+/// What a language with its own code gives the shared rules.
+struct Latin {
+    say: fn(&Lang, Phrase) -> Option<String>,
+    /// A decimal comma and dots between digit groups ("1.250,5"); else a decimal point and commas.
+    decimal_comma: bool,
+    /// Nouns start with a capital, so a capital after a dot inside a sentence does not end it.
+    capital_nouns: bool,
+    /// Scale words after a number ("Mio."), like units.
+    scales: &'static [Noun],
+    /// The language's rules at any token, tried after short forms and before numbers.
+    token: fn(&Lang, &[Token], usize) -> Option<Said>,
+    /// The language's rules at a number with no sign before it, not after `+` or a letter: the
+    /// number at `i` and its run. Tried before the shared rules.
+    number: fn(&Lang, &[Token], usize, &Run) -> Option<Said>,
+}
+
+impl Lang {
+    fn numbers(&self) -> Option<&'static slavic::Numbers> {
+        match self.words {
+            Words::Slavic(numbers) => Some(numbers),
+            Words::Latin(_) => None,
+        }
+    }
+
+    fn latin(&self) -> Option<&'static Latin> {
+        match self.words {
+            Words::Slavic(_) => None,
+            Words::Latin(latin) => Some(latin),
+        }
+    }
+
+    fn scales(&self) -> &'static [Noun] {
+        match self.words {
+            Words::Slavic(numbers) => &numbers.scales,
+            Words::Latin(latin) => latin.scales,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,9 +236,9 @@ enum Phrase<'a> {
 }
 
 fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
-    match lang.numbers {
-        Some(numbers) => slavic::say(lang, numbers, phrase),
-        None => en::say(lang, phrase),
+    match lang.words {
+        Words::Slavic(numbers) => slavic::say(lang, numbers, phrase),
+        Words::Latin(latin) => (latin.say)(lang, phrase),
     }
 }
 
@@ -185,8 +249,8 @@ pub(super) fn sentence(sentence: &str, language: Language) -> String {
         Language::Ru => &ru::LANG,
         Language::Uk => &uk::LANG,
         Language::En => &en::LANG,
-        Language::De
-        | Language::Es
+        Language::De => &de::LANG,
+        Language::Es
         | Language::Fr
         | Language::It
         | Language::Pt
@@ -199,11 +263,14 @@ pub(super) fn sentence(sentence: &str, language: Language) -> String {
     let mut i = 0;
     while i < tokens.len() {
         let found = short_form(lang, &tokens, i)
-            .or_else(|| en::month_first(lang, &tokens, i))
+            .or_else(|| {
+                lang.latin()
+                    .and_then(|latin| (latin.token)(lang, &tokens, i))
+            })
             .or_else(|| number(lang, &tokens, i));
         match found {
             Some((words, next)) => {
-                if let Some(numbers) = lang.numbers {
+                if let Some(numbers) = lang.numbers() {
                     lengthen_since(numbers, &mut out, &words);
                 }
                 out.push_str(&words);
@@ -358,22 +425,39 @@ fn digits(token: &Token) -> String {
     token.text.chars().filter(char::is_ascii_digit).collect()
 }
 
-/// Whether a dot before `j` also ends the sentence: nothing or a capital follows.
-fn ends_sentence(t: &[Token], j: usize) -> bool {
+/// The ASCII digits of `text` one by one in `ones` (the words for 0–9), a comma where anything
+/// else (a group space) breaks them.
+fn one_by_one(text: &str, ones: &[&str]) -> String {
+    let groups: Vec<String> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|group| !group.is_empty())
+        .map(|group| {
+            let words: Vec<&str> = group.bytes().map(|d| ones[usize::from(d - b'0')]).collect();
+            words.join(" ")
+        })
+        .collect();
+    groups.join(", ")
+}
+
+/// Whether a dot before `j` also ends the sentence: nothing follows, or a capital where nouns
+/// have none.
+fn ends_sentence(lang: &Lang, t: &[Token], j: usize) -> bool {
     match t.get(j) {
         None => true,
-        Some(token) if token.kind == Kind::Space => t
-            .get(j + 1)
-            .and_then(|next| next.text.chars().next())
-            .is_some_and(char::is_uppercase),
+        Some(token) if token.kind == Kind::Space => {
+            !lang.latin().is_some_and(|latin| latin.capital_nouns)
+                && t.get(j + 1)
+                    .and_then(|next| next.text.chars().next())
+                    .is_some_and(char::is_uppercase)
+        }
         _ => false,
     }
 }
 
 /// The index after an optional dot at `j`, and whether that dot ends the sentence.
-fn dot_after(t: &[Token], j: usize) -> (usize, bool) {
+fn dot_after(lang: &Lang, t: &[Token], j: usize) -> (usize, bool) {
     if t.get(j).is_some_and(|token| token.text == ".") {
-        (j + 1, ends_sentence(t, j + 1))
+        (j + 1, ends_sentence(lang, t, j + 1))
     } else {
         (j, false)
     }
@@ -437,9 +521,10 @@ fn short_form(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
                     words.push(' ');
                 }
             }
-            ShortKind::Plain if short.from.ends_with('.') && ends_sentence(t, j) => {
+            ShortKind::Plain if short.from.ends_with('.') && ends_sentence(lang, t, j) => {
                 words.push('.');
             }
+            ShortKind::Lead if short.from.ends_with('.') && j == t.len() => words.push('.'),
             ShortKind::Aside => {
                 let opens = t[..i]
                     .iter()
@@ -506,7 +591,12 @@ fn shape(lang: &Lang, run: &Run, counted: bool) -> Option<Shape> {
         s.parse().ok()
     };
     let num = |k: usize| d[k].parse::<u64>().ok();
-    let slavic = lang.numbers.is_some();
+    let slavic = lang.numbers().is_some();
+    let (group, point) = if lang.latin().is_some_and(|latin| latin.decimal_comma) {
+        ('.', ',')
+    } else {
+        (',', '.')
+    };
     match run.marks.as_str() {
         "" => int(0).map(|n| Shape::Amount(Value::Int(n))),
         ".." if len(0) <= 2 && len(1) <= 2 && len(2) == 4 => date(num(0)?, num(1)?, num(2)),
@@ -523,12 +613,14 @@ fn shape(lang: &Lang, run: &Run, counted: bool) -> Option<Shape> {
                 .flatten()
                 .or_else(|| Some(Shape::Amount(Value::Decimal(int(0)?, d[1].clone()))))
         }
-        "." => Some(Shape::Amount(Value::Decimal(int(0)?, d[1].clone()))),
-        marks if !slavic && marks.starts_with(',') => {
-            let groups = d.len() - usize::from(marks.ends_with('.'));
-            let commas = marks.trim_end_matches('.');
-            let valid = commas.chars().all(|c| c == ',')
-                && commas.len() == groups - 1
+        marks if marks.len() == 1 && marks.starts_with(point) => {
+            Some(Shape::Amount(Value::Decimal(int(0)?, d[1].clone())))
+        }
+        marks if !slavic && marks.starts_with(group) => {
+            let groups = d.len() - usize::from(marks.ends_with(point));
+            let between = marks.trim_end_matches(point);
+            let valid = between.chars().all(|c| c == group)
+                && between.len() == groups - 1
                 && (1..=3).contains(&len(0))
                 && !d[0].starts_with('0')
                 && (1..groups).all(|k| len(k) == 3);
@@ -576,18 +668,40 @@ enum Found {
     Written(&'static Noun),
 }
 
-fn noun_at(nouns: &'static [Noun], t: &[Token], j: usize) -> Option<Found> {
+/// The noun of `nouns` at `j`, after at most one space: by a short form of up to three tokens with
+/// no space between ("km/h", "°C", "m²"), or by a written form. A short form ending in a letter
+/// takes a dot after it, unless nouns have capitals and its key has no dot ("°C", "kg"): there
+/// the dot stays in the text.
+fn noun_at(lang: &Lang, nouns: &'static [Noun], t: &[Token], j: usize) -> Option<Found> {
     let k = j + usize::from(is(t.get(j), Kind::Space));
     let token = t
         .get(k)
         .filter(|token| matches!(token.kind, Kind::Word | Kind::Mark))?;
-    if let Some(noun) = nouns.iter().find(|noun| noun.short.contains(&token.text)) {
-        let (next, dot) = if token.kind == Kind::Word {
-            dot_after(t, k + 1)
-        } else {
-            (k + 1, false)
+    for len in (1..=3).rev() {
+        let Some(parts) = t.get(k..k + len) else {
+            continue;
         };
-        return Some(Found::Short(noun, next, dot));
+        if parts.iter().any(|part| part.kind == Kind::Space) {
+            continue;
+        }
+        let text: String = parts.iter().map(|part| part.text).collect();
+        if let Some((noun, key)) = nouns.iter().find_map(|noun| {
+            let key = noun
+                .short
+                .iter()
+                .find(|key| key.strip_suffix('.').unwrap_or(key) == text)?;
+            Some((noun, key))
+        }) {
+            let last = k + len - 1;
+            let capital_nouns = lang.latin().is_some_and(|latin| latin.capital_nouns);
+            let (next, dot) =
+                if t[last].kind == Kind::Word && (key.ends_with('.') || !capital_nouns) {
+                    dot_after(lang, t, last + 1)
+                } else {
+                    (last + 1, false)
+                };
+            return Some(Found::Short(noun, next, dot));
+        }
     }
     nouns
         .iter()
@@ -622,7 +736,7 @@ fn year_noun(
     } else {
         Form::Gen
     };
-    let (next, dot) = dot_after(t, j + 2);
+    let (next, dot) = dot_after(lang, t, j + 2);
     (next > j + 2).then_some((form, next, dot, None))
 }
 
@@ -675,10 +789,17 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     if prefix.is_none() && before.is_some_and(|token| token.kind == Kind::Word) {
         return as_written(end);
     }
-    let scales = lang.numbers.map_or(&[][..], |numbers| &numbers.scales[..]);
+    if prefix.is_none()
+        && let Some(said) = lang
+            .latin()
+            .and_then(|latin| (latin.number)(lang, t, i, &run))
+    {
+        return Some(said);
+    }
+    let scales = lang.scales();
     let counted = prefix.is_some()
-        || noun_at(lang.units, t, end).is_some()
-        || noun_at(scales, t, end).is_some();
+        || noun_at(lang, lang.units, t, end).is_some()
+        || noun_at(lang, scales, t, end).is_some();
     let Some(shape) = shape(lang, &run, counted) else {
         return as_written(end);
     };
@@ -698,7 +819,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
                 (next, dot) = (after, ends);
             }
             let form = lang
-                .numbers
+                .numbers()
                 .map_or(Form::Gen, |numbers| day_form(numbers, &word.to_lowercase()));
             let words = say(
                 lang,
@@ -719,7 +840,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             if SCORES.contains(&word.to_lowercase().as_str()) || SCORES.contains(&after.as_str()) {
                 return as_written(end);
             }
-            let until_time = lang.numbers.is_some_and(|numbers| {
+            let until_time = lang.numbers().is_some_and(|numbers| {
                 opens_range(numbers, &word.to_lowercase())
                     && after_word(t, end, numbers.until)
                         .is_some_and(|k| clock_at(lang, t, k, &numbers.hour.forms))
@@ -740,8 +861,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             if all_digits { part.text.len() } else { 0 }
         };
         let said = match value {
-            Value::Int(n) => en::day_first(lang, t, i)
-                .or_else(|| suffixed(lang, t, i, end, n))
+            Value::Int(n) => suffixed(lang, t, i, end, n)
                 .or_else(|| year(lang, t, i, end, n, len(&run.parts[0]), word))
                 .or_else(|| day(lang, t, end, n, len(&run.parts[0]), word))
                 .or_else(|| hour(lang, t, i, end, n, word)),
@@ -749,7 +869,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
                 year_range(lang, t, end, (a, b), word)
             }
             Value::Range(a, b)
-                if lang.numbers.is_some()
+                if lang.numbers().is_some()
                     && (1..=2).contains(&len(&run.parts[0]))
                     && (1..=2).contains(&len(&run.parts[1]))
                     && date(a, 1, None).is_some()
@@ -766,7 +886,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     }
     let lower = word.to_lowercase();
     // A written-out noun makes the number genitive only in its genitive form: not "с 2 минуты".
-    let genitive_noun = |nouns: &'static [Noun]| match (noun_at(nouns, t, end), &value) {
+    let genitive_noun = |nouns: &'static [Noun]| match (noun_at(lang, nouns, t, end), &value) {
         (Some(Found::Written(noun)), Value::Int(n)) => {
             let k = end + usize::from(is(t.get(end), Kind::Space));
             t.get(k)
@@ -774,7 +894,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
         }
         (found, _) => matches!(found, Some(Found::Written(_))),
     };
-    let since = lang.numbers.is_some_and(|numbers| {
+    let since = lang.numbers().is_some_and(|numbers| {
         numbers.since.contains(&lower.as_str())
             && (followed_by(t, end, numbers.until)
                 || genitive_noun(lang.units)
@@ -788,7 +908,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     let (mut next, mut dot) = (end, false);
     let mut gender = prefix.map_or(Gender::M, |noun| noun.gender);
     let mut scale = None;
-    match noun_at(scales, t, next) {
+    match noun_at(lang, scales, t, next) {
         Some(Found::Short(noun, after, ends)) => {
             (scale, gender, next, dot) = (Some(noun), noun.gender, after, ends);
         }
@@ -797,7 +917,7 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     }
     let mut unit = prefix;
     if prefix.is_none() {
-        match noun_at(lang.units, t, next) {
+        match noun_at(lang, lang.units, t, next) {
             Some(Found::Short(noun, after, ends)) => {
                 (unit, next, dot) = (Some(noun), after, ends);
                 if scale.is_none() {
@@ -833,12 +953,12 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     Some((format!("{words}{}", if dot { "." } else { "" }), next))
 }
 
-/// `n` at `i..end` with an ordinal suffix: glued in English (`1st`), after a hyphen in ru / uk
-/// (`5-й`, `1990-х`, `2-х`). A suffix not known, or one its words do not end with, leaves the
-/// whole token as written.
+/// `n` at `i..end` with an ordinal suffix: glued in a Latin language (`1st`), after a hyphen in
+/// ru / uk (`5-й`, `1990-х`, `2-х`). A suffix not known, or one its words do not end with, leaves
+/// the whole token as written.
 fn suffixed(lang: &Lang, t: &[Token], i: usize, end: usize, n: u64) -> Option<(String, usize)> {
     let next = t.get(end)?;
-    let Some(numbers) = lang.numbers else {
+    let Some(numbers) = lang.numbers() else {
         if next.kind != Kind::Word {
             return None;
         }
@@ -873,8 +993,8 @@ fn suffixed(lang: &Lang, t: &[Token], i: usize, end: usize, n: u64) -> Option<(S
     Some(said.map_or_else(|| written(t, i, end + 2), |words| (words, end + 2)))
 }
 
-/// `n` at `i..end` (`len` digits, 0 when grouped) as a year: before a year noun, bare in English,
-/// or in ru / uk after a day and a month name.
+/// `n` at `i..end` (`len` digits, 0 when grouped) as a year: before a year noun, bare (1100–2099)
+/// where the language says a year (English), or in ru / uk after a day and a month name.
 fn year(
     lang: &Lang,
     t: &[Token],
@@ -905,16 +1025,16 @@ fn year(
         let dot = if dot { "." } else { "" };
         return Some((format!("{words} {}{dot}", year_word(lang, form)), next));
     }
-    if len != 4 || noun_at(lang.units, t, end).is_some() {
+    if len != 4 || noun_at(lang, lang.units, t, end).is_some() {
         return None;
     }
-    if lang.numbers.is_none() {
+    if lang.latin().is_some() {
         return (1100..=2099)
             .contains(&n)
             .then(|| Some((say(lang, Phrase::Year(n))?, end)))
             .flatten();
     }
-    let numbers = lang.numbers?;
+    let numbers = lang.numbers()?;
     let range_start = opens_range(numbers, &before.to_lowercase())
         && after_word(t, end, numbers.until).is_some_and(|k| {
             t.get(k)
@@ -1017,7 +1137,7 @@ fn day(
     len: usize,
     word: &str,
 ) -> Option<(String, usize)> {
-    let numbers = lang.numbers?;
+    let numbers = lang.numbers()?;
     if !(1..=2).contains(&len) || date(n, 1, None).is_none() {
         return None;
     }
@@ -1075,7 +1195,7 @@ fn day_range(
     (first, first_month): (u64, &str),
     (last, last_month): (u64, &str),
 ) -> Option<String> {
-    let numbers = lang.numbers?;
+    let numbers = lang.numbers()?;
     let before = before.to_lowercase();
     let ranges = ranges_days(lang, numbers, &before);
     let (first_form, last_form) = if ranges {
@@ -1117,7 +1237,7 @@ fn hour(
     n: u64,
     before: &str,
 ) -> Option<(String, usize)> {
-    let numbers = lang.numbers?;
+    let numbers = lang.numbers()?;
     let nouns = numbers.ordinal_hours?;
     let before = before.to_lowercase();
     let (form, noun) = slavic::hour_form(lang, numbers, &before);
@@ -1175,8 +1295,8 @@ fn feminine_accusative(nouns: &[Noun], word: &str) -> bool {
         })
 }
 
-/// A range of two years: bare in English, before a plural year noun in ru / uk ("1941–1945
-/// годах").
+/// A range of two years: bare where the language says a year (English), before a plural year
+/// noun in ru / uk ("1941–1945 годах").
 fn year_range(
     lang: &Lang,
     t: &[Token],
@@ -1184,9 +1304,10 @@ fn year_range(
     (a, b): (u64, u64),
     before: &str,
 ) -> Option<(String, usize)> {
-    if lang.numbers.is_none() {
+    if lang.latin().is_some() {
         let years = 1100..=2099;
-        if !years.contains(&a) || !years.contains(&b) || noun_at(lang.units, t, end).is_some() {
+        if !years.contains(&a) || !years.contains(&b) || noun_at(lang, lang.units, t, end).is_some()
+        {
             return None;
         }
         let (first, last) = (say(lang, Phrase::Year(a))?, say(lang, Phrase::Year(b))?);
@@ -1200,7 +1321,7 @@ fn year_range(
     let (form, next, dot) = match lang.year_ranges.iter().find(|(noun, _)| *noun == word) {
         Some(&(_, form)) => (form, end + 2, false),
         None if word == lang.year_ranges_short => {
-            let (next, dot) = dot_after(t, end + 2);
+            let (next, dot) = dot_after(lang, t, end + 2);
             let form = if in_year(lang, before) {
                 Form::Loc
             } else {

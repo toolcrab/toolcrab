@@ -1,5 +1,5 @@
 //! Text preparation: input text (plain or markdown) to the pieces the model speaks, each with its
-//! own time budget in a prepared language. Pure and synchronous. Order: clean → paragraphs and
+//! own time budget in a budgeted language. Pure and synchronous. Order: clean → paragraphs and
 //! sentences → language per sentence → expand (when `PrepareOptions::expand`) → syllables →
 //! pieces → budgets; the limits and budgets see the text the model gets.
 
@@ -36,7 +36,7 @@ pub struct Piece {
     pub text: String,
     pub language: Language,
     /// The time budget in seconds, in (0, [`MAX_DURATION_SECS`]]. `None` in a language that is
-    /// not prepared: the engine estimates it.
+    /// not budgeted: the engine estimates it.
     pub duration: Option<f64>,
     /// The last piece of its paragraph.
     pub paragraph_end: bool,
@@ -70,7 +70,7 @@ const PASS_UNITS: usize = 300;
 /// count of letters that picks a sentence's script.
 const WIDE_UNITS: usize = 3;
 
-/// Syllables per second of pure speech at model speed 1.0, for a prepared language. Calibrated for
+/// Syllables per second of pure speech at model speed 1.0, for a budgeted language. Calibrated for
 /// ru only; uk and en reuse the ru value.
 const fn syllables_per_second(language: Language) -> Option<f64> {
     match language {
@@ -97,28 +97,16 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     } else {
         1.0
     };
-    let mut sentences: Vec<(usize, Vec<Ch>)> = Vec::new();
-    for (paragraph, chars) in clean::paragraphs(text).iter().enumerate() {
-        for sentence in split::sentences(chars) {
-            if sentence.iter().any(|ch| says_something(ch.c)) {
-                sentences.push((paragraph, sentence.to_vec()));
-            }
-        }
-    }
-    let texts: Vec<String> = sentences
-        .iter()
-        .map(|(_, chars)| clean::text(chars))
-        .collect();
-    let languages = language::resolve(&texts, options.default_language);
-
     let mut pieces = Vec::new();
     let mut first = true;
-    let mut rest = sentences.into_iter().zip(languages).peekable();
-    while let Some(((paragraph, _), _)) = rest.peek() {
+    let paragraphs = clean::paragraphs(text);
+    let mut rest = sentences(&paragraphs, options.default_language)
+        .into_iter()
+        .peekable();
+    while let Some((paragraph, _, _)) = rest.peek() {
         let paragraph = *paragraph;
         let mut items = Vec::new();
-        while let Some(((_, chars), language)) = rest.next_if(|((index, _), _)| *index == paragraph)
-        {
+        while let Some((_, chars, language)) = rest.next_if(|(index, _, _)| *index == paragraph) {
             let chars = clean::name_links(&chars, language);
             let written = clean::text(&chars);
             let spoken = if options.expand {
@@ -132,6 +120,99 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
         group(items, speed, &mut pieces);
     }
     pieces
+}
+
+/// A paragraph and a range of it: a part, or a whole joined sentence.
+type Span = (usize, Range<usize>);
+
+/// The sentences of `paragraphs` that say something, with their paragraph and language. Each
+/// sentence [`split::sentences`] gives (a part) takes the language it has alone, or Other (as
+/// written) when it is not [`evident`] in it. Parts that a language's [`split::Joins`] goes on
+/// between, in one paragraph, are one sentence unless one of them alone is in a language other
+/// than that one and Other; the joined sentence is in the joining language when its text is and
+/// each part is [`evident`], else Other.
+fn sentences(paragraphs: &[Vec<Ch>], default: Language) -> Vec<(usize, Vec<Ch>, Language)> {
+    let mut runs: Vec<(usize, Vec<Range<usize>>, Option<Language>)> = Vec::new();
+    for (paragraph, chars) in paragraphs.iter().enumerate() {
+        for range in split::sentences(chars) {
+            if let Some((index, parts, by)) = runs.last_mut()
+                && *index == paragraph
+                && let Some(last) = parts.last().filter(|last| last.end + 1 >= range.start)
+                && let Some(&(language, _)) = expand::JOINS.iter().find(|(language, joins)| {
+                    by.is_none_or(|by| by == *language)
+                        && split::goes_on(&chars[last.clone()], &chars[range.clone()], joins)
+                })
+            {
+                parts.push(range);
+                *by = Some(language);
+            } else if chars[range.clone()].iter().any(|ch| says_something(ch.c)) {
+                runs.push((paragraph, vec![range], None));
+            }
+        }
+    }
+    let texts = |spans: &[Span]| -> Vec<String> {
+        spans
+            .iter()
+            .map(|(paragraph, range)| clean::text(&paragraphs[*paragraph][range.clone()]))
+            .collect()
+    };
+    let parts: Vec<Span> = runs
+        .iter()
+        .flat_map(|(paragraph, parts, _)| parts.iter().map(|part| (*paragraph, part.clone())))
+        .collect();
+    let part_texts = texts(&parts);
+    let alone = language::resolve(&part_texts, default);
+    let wholes: Vec<Span> = runs
+        .iter()
+        .map(|(paragraph, parts, _)| (*paragraph, parts[0].start..parts[parts.len() - 1].end))
+        .collect();
+    let joined = if parts.len() == runs.len() {
+        alone.clone()
+    } else {
+        language::resolve(&texts(&wholes), default)
+    };
+    let mut alone = parts.into_iter().zip(part_texts).zip(alone);
+    let mut out: Vec<(Span, Language)> = Vec::new();
+    for (((_, ranges, by), whole), joined) in runs.into_iter().zip(wholes).zip(joined) {
+        let run: Vec<_> = alone.by_ref().take(ranges.len()).collect();
+        let apart = run
+            .iter()
+            .any(|(_, own)| Some(*own) != by && *own != Language::Other);
+        let Some(by) = by.filter(|_| !apart) else {
+            out.extend(run.into_iter().map(|((part, text), own)| {
+                (
+                    part,
+                    if evident(&text, own) {
+                        own
+                    } else {
+                        Language::Other
+                    },
+                )
+            }));
+            continue;
+        };
+        let german = joined == by && run.iter().all(|((_, text), _)| evident(text, by));
+        out.push((whole, if german { by } else { Language::Other }));
+    }
+    out.into_iter()
+        .map(|((paragraph, range), language)| {
+            (paragraph, paragraphs[paragraph][range].to_vec(), language)
+        })
+        .collect()
+}
+
+/// Whether a sentence or a part of one, `text`, may be expanded in `language`: `language` joins
+/// none in [`expand::JOINS`], or `text` has no ASCII digit and none of `€ $ £ % ° ² ³`, or it is
+/// Latin text the detector guesses as `language`, and that beats En by
+/// [`language::PART_OVER_ENGLISH`].
+fn evident(text: &str, language: Language) -> bool {
+    !expand::JOINS.iter().any(|(joins, _)| *joins == language)
+        || !text
+            .chars()
+            .any(|c| c.is_ascii_digit() || "€$£%°²³".contains(c))
+        || language::latin_script(text)
+            && language::likely(text) == Some(language)
+            && language::over_english(text, language, language::PART_OVER_ENGLISH)
 }
 
 /// A letter from U+2E80 up: kana, Han, Hangul and the like.
@@ -191,7 +272,7 @@ impl Measure {
     }
 
     /// The budget in seconds before the floor and the ceiling; `None` when `language` is not
-    /// prepared.
+    /// budgeted.
     fn seconds(&self, language: Language, speed: f64) -> Option<f64> {
         let rate = syllables_per_second(language)?;
         Some(
@@ -377,8 +458,8 @@ pub(crate) mod tests {
                 piece.duration.is_none_or(|d| d >= MIN_DURATION),
                 "{piece:?}"
             );
-            let prepared = matches!(piece.language, Language::Ru | Language::Uk | Language::En);
-            assert_eq!(piece.duration.is_some(), prepared, "{piece:?}");
+            let budgeted = matches!(piece.language, Language::Ru | Language::Uk | Language::En);
+            assert_eq!(piece.duration.is_some(), budgeted, "{piece:?}");
             if piece.duration.is_none() {
                 assert!(Measure::of(&piece.text).units <= PASS_UNITS, "{piece:?}");
             }
@@ -690,6 +771,15 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_short_form_at_the_text_end_keeps_its_dot() {
+        assert_eq!(
+            spoken("Мы живём на ул.", Language::Ru),
+            "Мы живём на улица."
+        );
+        assert_eq!(spoken("Ask Mr.", Language::En), "Ask Mister.");
+    }
+
+    #[test]
     fn budgets_follow_the_spoken_words() {
         let text = "Телефон стоит 12 500 руб.";
         let pieces = prepared(text, &RU);
@@ -812,15 +902,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn other_languages_are_passed_through() {
+    fn german_is_expanded_without_a_budget() {
         let text = "Der Laden hat seit dem 08.12.2026 genau 1.250 Artikel und gibt 12,5 % Rabatt bis 14:30 Uhr.";
-        let pieces = prepared(text, &RU);
-        assert_eq!(texts(&pieces), [text]);
-        assert_eq!(
-            (pieces[0].language, pieces[0].duration),
-            (Language::De, None)
-        );
-        // Polish is not one of ours: as written too.
+        let said = "Der Laden hat seit dem 08.12.2026 genau tausendzweihundertfünfzig Artikel und gibt zwölf Komma fünf Prozent Rabatt bis 14:30 Uhr.";
+        for options in [RU, DE] {
+            let pieces = prepared(text, &options);
+            assert_eq!(texts(&pieces), [said]);
+            assert_eq!(
+                (pieces[0].language, pieces[0].duration),
+                (Language::De, None)
+            );
+        }
+        // Polish is not one of ours: as written.
         let pl = "Sklep został otwarty w 2019 roku i szybko stał się popularny w okolicy.";
         let pieces = prepared(pl, &RU);
         assert_eq!(texts(&pieces), [pl]);
@@ -828,6 +921,706 @@ pub(crate) mod tests {
             (pieces[0].language, pieces[0].duration),
             (Language::Other, None)
         );
+    }
+
+    #[test]
+    fn german_paragraph_in_words() {
+        let text = "Der Termin ist um 14:30 Uhr im dritten Stock. Bitte überweisen Sie 25,50 € für 1 Person. Der Kurs dauert 6–10 Wochen und ist 120 km entfernt, in der Goethestraße 12 in Berlin.";
+        // The detector cannot call the short middle sentence German: as written.
+        let said = "Der Termin ist um 14:30 Uhr im dritten Stock. Bitte überweisen Sie 25,50 € für 1 Person. Der Kurs dauert sechs bis zehn Wochen und ist hundertzwanzig Kilometer entfernt, in der Goethestraße zwölf in Berlin.";
+        // Joined at dots with parts the detector cannot call German: as written.
+        let joined = "Der Termin ist am 8. Dezember um 14:30 Uhr im 3. Stock. Bitte überweisen Sie bis zum 15. Januar 25,50 €, d. h. den Betrag für 1 Person.";
+        for default in [Language::De, Language::Ru, Language::En] {
+            let options = PrepareOptions {
+                default_language: default,
+                ..RU
+            };
+            assert_eq!(spoken(text, default), said);
+            let pieces = prepared(text, &options);
+            let languages: Vec<_> = pieces.iter().map(|piece| piece.language).collect();
+            assert_eq!(languages, [Language::De, Language::Other, Language::De]);
+            assert!(pieces.iter().all(|piece| piece.duration.is_none()));
+            let pieces = prepared(joined, &options);
+            assert_eq!(texts(&pieces).join(" "), joined);
+            for piece in &pieces {
+                assert_eq!(piece.language, Language::Other);
+            }
+        }
+    }
+
+    #[test]
+    fn german_and_russian_sentences() {
+        let text = "Мы открылись 8 декабря в 10:00. Unser Geschäft hat seit dem 8. Dezember wieder von 10 bis 18 Uhr geöffnet und hat 1.250 Artikel. Заходите.";
+        let pieces = prepared(text, &RU);
+        assert_eq!(
+            texts(&pieces),
+            [
+                "Мы открылись восьмого декабря в десять часов.",
+                "Unser Geschäft hat seit dem 8. Dezember wieder von 10 bis 18 Uhr geöffnet und hat tausendzweihundertfünfzig Artikel.",
+                "Заходите."
+            ]
+        );
+        let languages: Vec<Language> = pieces.iter().map(|piece| piece.language).collect();
+        assert_eq!(languages, [Language::Ru, Language::De, Language::Ru]);
+        assert_eq!(pieces[1].duration, None);
+        assert!(pieces[0].duration.is_some() && pieces[2].duration.is_some());
+    }
+
+    #[test]
+    fn german_expansion_over_the_limit_is_cut() {
+        let numbers = ["777.777.777"; 8].join(", ");
+        let sentence = format!("Die Zahlen lauten heute: {numbers}.");
+        assert!(Measure::of(&sentence).units <= PASS_UNITS);
+        let text = format!("Wir haben geöffnet. {sentence}");
+        let off = PrepareOptions {
+            expand: false,
+            ..DE
+        };
+        assert_eq!(texts(&prepared(&text, &off))[1..], [sentence.as_str()]);
+        let pieces = prepared(&text, &DE);
+        for piece in &pieces {
+            assert_eq!((piece.language, piece.duration), (Language::De, None));
+        }
+        let n = "siebenhundertsiebenundsiebzig Millionen siebenhundertsiebenundsiebzigtausendsiebenhundertsiebenundsiebzig";
+        let pair = format!("{n}, {n},");
+        assert_eq!(
+            texts(&pieces),
+            [
+                "Wir haben geöffnet.",
+                &format!("Die Zahlen lauten heute: {pair}"),
+                &pair,
+                &pair,
+                &format!("{n}, {n}."),
+            ]
+        );
+    }
+
+    /// The sentences of `text` with `default`, as [`prepare`] cuts them, and their languages.
+    fn sentences_of(text: &str, default: Language) -> Vec<(String, Language)> {
+        sentences(&clean::paragraphs(text), default)
+            .into_iter()
+            .map(|(_, chars, language)| (clean::text(&chars), language))
+            .collect()
+    }
+
+    #[test]
+    fn sentences_go_on_only_in_german() {
+        use Language::{De, En, Other, Ru};
+        type Case<'a> = (&'a str, Language, &'a [(&'a str, Language)]);
+        let cases: [Case; 19] = [
+            (
+                "I am 17. My parents live in Berlin.",
+                En,
+                &[("I am 17.", Other), ("My parents live in Berlin.", En)],
+            ),
+            (
+                "The car drove at 100 km/h. Then it stopped.",
+                En,
+                &[("The car drove at 100 km/h.", En), ("Then it stopped.", En)],
+            ),
+            (
+                "I love u. See you tomorrow.",
+                En,
+                &[("I love u.", En), ("See you tomorrow.", En)],
+            ),
+            (
+                "We need plan b. Then we go home.",
+                En,
+                &[("We need plan b.", En), ("Then we go home.", En)],
+            ),
+            (
+                "From a to z. Then it was over.",
+                En,
+                &[("From a to z.", En), ("Then it was over.", En)],
+            ),
+            (
+                "He finished 1. April came soon after that.",
+                En,
+                &[
+                    ("He finished 1.", Other),
+                    ("April came soon after that.", En),
+                ],
+            ),
+            (
+                "Ему 8. Потом он вырос.",
+                Ru,
+                &[("Ему 8.", Ru), ("Потом он вырос.", Ru)],
+            ),
+            (
+                "Скорость 60 km/h. Потом мы остановились.",
+                Ru,
+                &[("Скорость 60 km/h.", Ru), ("Потом мы остановились.", Ru)],
+            ),
+            (
+                "Вариант b. Потом другой.",
+                De,
+                &[("Вариант b.", Ru), ("Потом другой.", Ru)],
+            ),
+            // A dot before a word that is never a noun ends a German sentence.
+            (
+                "Der Umsatz stieg auf 5 Mio. Im Vorjahr waren es 4 Mio. Das ist ein gutes Ergebnis.",
+                De,
+                &[
+                    ("Der Umsatz stieg auf 5 Mio.", De),
+                    ("Im Vorjahr waren es 4 Mio.", De),
+                    ("Das ist ein gutes Ergebnis.", De),
+                ],
+            ),
+            (
+                "Wir verkaufen Äpfel, Birnen usw. Der nächste Markt ist am Montag.",
+                De,
+                &[
+                    ("Wir verkaufen Äpfel, Birnen usw.", De),
+                    ("Der nächste Markt ist am Montag.", De),
+                ],
+            ),
+            (
+                "Fahren Sie hier 50 km/h. Danach links abbiegen.",
+                De,
+                &[
+                    ("Fahren Sie hier 50 km/h.", De),
+                    ("Danach links abbiegen.", De),
+                ],
+            ),
+            (
+                "Ich wohne seit vielen Jahren in Berlin und arbeite dort sehr gern. I am 17. My parents live in London and I visit them every summer.",
+                En,
+                &[
+                    (
+                        "Ich wohne seit vielen Jahren in Berlin und arbeite dort sehr gern.",
+                        De,
+                    ),
+                    ("I am 17.", Other),
+                    (
+                        "My parents live in London and I visit them every summer.",
+                        En,
+                    ),
+                ],
+            ),
+            (
+                "Ab 1. Juli ist alles anders.",
+                De,
+                &[("Ab 1. Juli ist alles anders.", Other)],
+            ),
+            // After a short form that closes a clause, a capital starts a sentence.
+            (
+                "Wir kaufen Obst usw. Gemüse gibt es auch im Laden.",
+                De,
+                &[
+                    ("Wir kaufen Obst usw.", De),
+                    ("Gemüse gibt es auch im Laden.", De),
+                ],
+            ),
+            (
+                "Wir verkaufen Obst, Gemüse usw. Viele Kunden kommen jeden Tag.",
+                De,
+                &[
+                    ("Wir verkaufen Obst, Gemüse usw.", De),
+                    ("Viele Kunden kommen jeden Tag.", De),
+                ],
+            ),
+            (
+                "In der Stadt gilt 50 km/h. Viele fahren trotzdem schneller.",
+                De,
+                &[
+                    ("In der Stadt gilt 50 km/h.", De),
+                    ("Viele fahren trotzdem schneller.", De),
+                ],
+            ),
+            // With a Ru default the tail alone is En: not joined, and "1." stays as written.
+            (
+                "Ab 1. Juli ist alles anders.",
+                Ru,
+                &[("Ab 1.", Other), ("Juli ist alles anders.", En)],
+            ),
+            (
+                "8. Dezember 2026: Wir eröffnen unser neues Geschäft in der Stadt.",
+                De,
+                &[(
+                    "8. Dezember 2026: Wir eröffnen unser neues Geschäft in der Stadt.",
+                    Other,
+                )],
+            ),
+        ];
+        for (text, default, expected) in cases {
+            let expected: Vec<(String, Language)> = expected
+                .iter()
+                .map(|&(sentence, language)| (sentence.to_owned(), language))
+                .collect();
+            assert_eq!(sentences_of(text, default), expected, "{text:?}");
+        }
+        // One sentence with every default: De, or Other (as written) when the joined text or a
+        // part with a number is not surely German.
+        for (text, language) in [
+            ("Wir kommen am 8. Dezember 2026 in Berlin an.", Other),
+            ("Zu meinem 18. Geburtstag kamen alle meine Freunde.", De),
+            ("Wir kaufen z. B. Äpfel und Birnen auf dem Markt.", De),
+            ("Das ist d. h. Wichtig für uns alle hier.", De),
+            ("Es sind nur 10 Min. Fußweg bis zum Bahnhof.", Other),
+            (
+                "Wir feiern am 24.12. Geburtstag mit der ganzen Familie.",
+                Other,
+            ),
+            ("Das Büro ist in der Goethestr. 12 in Berlin.", Other),
+            ("Wir sehen uns am Fr. Abend im Kino in der Stadt.", De),
+            ("Die Schüler der 3. Klasse machen einen Ausflug.", De),
+        ] {
+            for default in [De, Ru, En] {
+                assert_eq!(
+                    sentences_of(text, default),
+                    [(text.to_owned(), language)],
+                    "{text:?} {default:?}"
+                );
+            }
+        }
+        // A short German part alone is En with a default that is not Latin: no join.
+        for (text, de, ru) in [
+            (
+                "Der Umsatz lag bei 5 Mio. Euro im letzten Jahr.",
+                De,
+                [
+                    ("Der Umsatz lag bei 5 Mio.", Other),
+                    ("Euro im letzten Jahr.", En),
+                ],
+            ),
+            (
+                "Rufen Sie uns unter Tel. 030 1234567 an, bitte.",
+                Other,
+                [
+                    ("Rufen Sie uns unter Tel.", En),
+                    ("030 1234567 an, bitte.", Other),
+                ],
+            ),
+        ] {
+            assert_eq!(sentences_of(text, De), [(text.to_owned(), de)], "{text:?}");
+            let ru: Vec<(String, Language)> = ru
+                .iter()
+                .map(|&(part, language)| (part.to_owned(), language))
+                .collect();
+            assert_eq!(sentences_of(text, Ru), ru, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_join_puts_no_german_word_into_another_language() {
+        use Language::{De, En, Fr, Other, Ru, Uk};
+        const M: &str = "Wir treffen uns morgen früh mit allen Kollegen aus der Abteilung am 8.";
+        const ALL: &[Language] = &[De, Ru, En];
+        type Case<'a> = (&'a str, &'a [Language], &'a [(&'a str, Language)]);
+        let cases: [Case; 47] = [
+            (
+                "Our team has 12 people and 3 interns, we meet in room 4. Frau Schmidt leitet das Treffen.",
+                ALL,
+                &[(
+                    "Our team has 12 people and 3 interns, we meet in room 4. Frau Schmidt leitet das Treffen.",
+                    Other,
+                )],
+            ),
+            (
+                "Der Kunde schrieb uns gestern eine kurze Nachricht. We need 2 more boxes by Friday, ideally 3. Herr Müller hat sofort geantwortet.",
+                ALL,
+                &[
+                    ("Der Kunde schrieb uns gestern eine kurze Nachricht.", De),
+                    (
+                        "We need 2 more boxes by Friday, ideally 3. Herr Müller hat sofort geantwortet.",
+                        Other,
+                    ),
+                ],
+            ),
+            (
+                "{M} I have 2 dogs and 25 cats and my sister has 3. Hunde haben wir auch noch.",
+                ALL,
+                &[(
+                    "{M} I have 2 dogs and 25 cats and my sister has 3. Hunde haben wir auch noch.",
+                    Other,
+                )],
+            ),
+            ("{M} It costs 5 €.", ALL, &[("{M} It costs 5 €.", Other)]),
+            ("{M} Buy 3 now.", ALL, &[("{M} Buy 3 now.", Other)]),
+            ("{M} Merci 20 fois.", ALL, &[("{M} Merci 20 fois.", Other)]),
+            (
+                "{M} Gracias 20 veces.",
+                ALL,
+                &[("{M} Gracias 20 veces.", Other)],
+            ),
+            (
+                "{M} Dziękuję 20 razy.",
+                ALL,
+                &[("{M} Dziękuję 20 razy.", Other)],
+            ),
+            (
+                "{M} Bedankt 20 keer.",
+                ALL,
+                &[("{M} Bedankt 20 keer.", Other)],
+            ),
+            ("{M} OK 25 %.", ALL, &[("{M} OK 25 %.", Other)]),
+            ("{M} Total 25 Euro.", ALL, &[("{M} Total 25 Euro.", Other)]),
+            (
+                "{M} August has 31 days.",
+                ALL,
+                &[("{M} August has 31 days.", Other)],
+            ),
+            (
+                "{M} My sister is 30.",
+                ALL,
+                &[("{M} My sister is 30.", Other)],
+            ),
+            (
+                "{M} I have 25 cats.",
+                ALL,
+                &[("{M} I have 25 cats.", Other)],
+            ),
+            (
+                "{M} My son is 12 years old.",
+                ALL,
+                &[("{M} My son is 12 years old.", Other)],
+            ),
+            (
+                "{M} Buy 3, get 1 free.",
+                ALL,
+                &[("{M} Buy 3, get 1 free.", Other)],
+            ),
+            (
+                "{M} Grazie per i 20 euro.",
+                ALL,
+                &[("{M} Grazie per i 20 euro.", Other)],
+            ),
+            (
+                "Der Umsatz stieg auf 5 Mio. Buy 3 now.",
+                ALL,
+                &[("Der Umsatz stieg auf 5 Mio. Buy 3 now.", Other)],
+            ),
+            (
+                "Il prezzo è 25 euro per 3. Kinder zahlen nichts.",
+                &[De],
+                &[("Il prezzo è 25 euro per 3. Kinder zahlen nichts.", Other)],
+            ),
+            (
+                "Il prezzo è 25 euro per 3. Kinder zahlen nichts.",
+                &[Ru, En],
+                &[
+                    ("Il prezzo è 25 euro per 3.", Other),
+                    ("Kinder zahlen nichts.", En),
+                ],
+            ),
+            (
+                "I am 8. August has 31 days.",
+                ALL,
+                &[("I am 8. August has 31 days.", Other)],
+            ),
+            (
+                "Seite 12. September starts school for 3 kids.",
+                &[De],
+                &[("Seite 12. September starts school for 3 kids.", Other)],
+            ),
+            (
+                "Seite 12. September starts school for 3 kids.",
+                &[Ru, En],
+                &[
+                    ("Seite 12.", Other),
+                    ("September starts school for three kids.", En),
+                ],
+            ),
+            (
+                "I am 25. My sister is 30.",
+                ALL,
+                &[("I am 25. My sister is 30.", Other)],
+            ),
+            (
+                "Der Zug fährt von Gleis 4. The trip takes 3 hours.",
+                ALL,
+                &[("Der Zug fährt von Gleis 4. The trip takes 3 hours.", Other)],
+            ),
+            (
+                "Die Konferenz beginnt am 5. We expect 200 guests.",
+                ALL,
+                &[("Die Konferenz beginnt am 5. We expect 200 guests.", Other)],
+            ),
+            (
+                "{M} Спасибо за 20 долларов.",
+                ALL,
+                &[("{M}", De), ("Спасибо за двадцать долларов.", Ru)],
+            ),
+            (
+                "{M} Дякуємо за 20 доларів.",
+                ALL,
+                &[("{M}", De), ("Дякуємо за двадцять доларів.", Uk)],
+            ),
+            (
+                "{M} Please bring 3 copies of the report.",
+                ALL,
+                &[
+                    ("{M}", De),
+                    ("Please bring three copies of the report.", En),
+                ],
+            ),
+            (
+                "{M} Merci beaucoup pour votre aide précieuse.",
+                ALL,
+                &[
+                    ("{M}", De),
+                    ("Merci beaucoup pour votre aide précieuse.", Fr),
+                ],
+            ),
+            (
+                "{M} Ευχαριστώ πολύ για όλα.",
+                ALL,
+                &[("{M} Ευχαριστώ πολύ για όλα.", De)],
+            ),
+            (
+                "Ему 8. Morgen fährt er mit 25 Freunden nach Berlin.",
+                ALL,
+                &[
+                    ("Ему восемь.", Ru),
+                    (
+                        "Morgen fährt er mit fünfundzwanzig Freunden nach Berlin.",
+                        De,
+                    ),
+                ],
+            ),
+            (
+                "Das kostet ca. 500 €.",
+                &[De],
+                &[("Das kostet ca. 500 €.", Other)],
+            ),
+            (
+                "Das kostet ca. 500 €.",
+                &[Ru, En],
+                &[("Das kostet ca.", En), ("five hundred euros.", En)],
+            ),
+            (
+                "Die Reparatur kostet ca. 500 € und dauert zwei Tage.",
+                &[De],
+                &[(
+                    "Die Reparatur kostet circa fünfhundert Euro und dauert zwei Tage.",
+                    De,
+                )],
+            ),
+            (
+                "Die Reparatur kostet ca. 500 € und dauert zwei Tage.",
+                &[Ru, En],
+                &[
+                    ("Die Reparatur kostet ca.", En),
+                    ("500 € und dauert zwei Tage.", Other),
+                ],
+            ),
+            (
+                "Wir haben 2 Mrd. Gewinn gemacht.",
+                ALL,
+                &[("Wir haben zwei Milliarden Gewinn gemacht.", De)],
+            ),
+            (
+                "Der Termin ist am 8. Dezember.",
+                &[De],
+                &[("Der Termin ist am 8. Dezember.", Other)],
+            ),
+            (
+                "Der Termin ist am 8. Dezember.",
+                &[Ru, En],
+                &[("Der Termin ist am 8.", Other), ("Dezember.", En)],
+            ),
+            (
+                "Wir sehen uns am 8. Dezember wieder.",
+                ALL,
+                &[("Wir sehen uns am 8. Dezember wieder.", De)],
+            ),
+            (
+                "Zu meinem 18. Geburtstag kamen 25 Gäste.",
+                ALL,
+                &[("Zu meinem 18. Geburtstag kamen fünfundzwanzig Gäste.", De)],
+            ),
+            (
+                "Es sind 10 Min. Fußweg.",
+                ALL,
+                &[("Es sind 10 Min. Fußweg.", Other)],
+            ),
+            (
+                "Am 8. Dezember 2026 kostet das Ticket 1.250 €.",
+                ALL,
+                &[("Am 8. Dezember 2026 kostet das Ticket 1.250 €.", Other)],
+            ),
+            (
+                "Bitte bringen Sie ggf. Ihre Unterlagen mit.",
+                &[De],
+                &[("Bitte bringen Sie gegebenenfalls Ihre Unterlagen mit.", De)],
+            ),
+            (
+                "Bitte bringen Sie ggf. Ihre Unterlagen mit.",
+                &[Ru, En],
+                &[("Bitte bringen Sie ggf.", En), ("Ihre Unterlagen mit.", De)],
+            ),
+            (
+                "Die 2. Bitte des Kunden wurde abgelehnt.",
+                &[De],
+                &[("Die 2. Bitte des Kunden wurde abgelehnt.", De)],
+            ),
+            (
+                "Die 2. Bitte des Kunden wurde abgelehnt.",
+                &[Ru, En],
+                &[("Die 2.", Other), ("Bitte des Kunden wurde abgelehnt.", En)],
+            ),
+        ];
+        for (text, defaults, expected) in cases {
+            let text = text.replace("{M}", M);
+            let expected: Vec<(String, Language)> = expected
+                .iter()
+                .map(|&(piece, language)| (piece.replace("{M}", M), language))
+                .collect();
+            for &default in defaults {
+                let options = PrepareOptions {
+                    default_language: default,
+                    ..RU
+                };
+                let said: Vec<(String, Language)> = prepared(&text, &options)
+                    .into_iter()
+                    .map(|piece| (piece.text, piece.language))
+                    .collect();
+                assert_eq!(said, expected, "{text:?} {default:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn evidence_of_a_part() {
+        for (text, evident) in [
+            ("Gewinn gemacht.", true),
+            ("Спасибо.", true),
+            ("Wir haben 2 Mrd.", true),
+            ("Geburtstag kamen 25 Gäste.", true),
+            ("It costs 5 €.", false),
+            ("August has 31 days.", false),
+            ("My sister is 30.", false),
+            ("Gracias 20 veces.", false),
+            ("Es sind 10 Min.", false),
+            ("Dezember 2026 kostet es 1.250 €.", false),
+            ("Спасибо за 20 долларов.", false),
+            ("500 €.", false),
+            ("%", false),
+            ("€", false),
+            ("m²", false),
+            ("Alle Angaben in % und ohne Gewähr.", true),
+            ("Wir haben heute 5 Kisten gekauft.", true),
+            (
+                "Wir haben heute 5 Kisten gekauft カタカナカタカナカタカナ.",
+                false,
+            ),
+        ] {
+            assert_eq!(super::evident(text, Language::De), evident, "{text:?}");
+        }
+        assert_eq!(
+            language::likely("Wir haben heute 5 Kisten gekauft カタカナカタカナカタカナ."),
+            Some(Language::De)
+        );
+        assert_eq!(language::likely("Спасибо за 20 долларов."), None);
+        let near = "Ich bin 30 Jahre alt.";
+        assert!(super::evident(near, Language::De));
+        assert!(language::over_english(
+            near,
+            Language::De,
+            language::PART_OVER_ENGLISH
+        ));
+        assert!(!language::over_english(near, Language::De, 0.25));
+        for (text, language) in [("Es sind 10 Min.", Language::Ru), ("5 €.", Language::En)] {
+            assert!(super::evident(text, language), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn only_evident_sentences_with_a_number_get_german_words() {
+        use Language::{De, En, Other, Ru};
+        const GERMAN: &str = "Wir haben das Lager gestern aufgeräumt und alle Kisten neu sortiert.";
+        for english in [
+            "Call me after 5 pm.",
+            "Meeting at 3 pm.",
+            "Back in 10 minutes.",
+            "Order now and get 10 % off.",
+            "Only 5 left in stock.",
+            "See you at 8 pm.",
+        ] {
+            for default in [De, Ru, En] {
+                let after = format!("{GERMAN} {english}");
+                let options = PrepareOptions {
+                    default_language: default,
+                    ..RU
+                };
+                let pieces: Vec<_> = prepared(&after, &options)
+                    .into_iter()
+                    .map(|piece| (piece.text, piece.language))
+                    .collect();
+                assert_eq!(
+                    pieces,
+                    [(GERMAN.to_owned(), De), (english.to_owned(), Other)],
+                    "{default:?}"
+                );
+                assert_eq!(spoken(&after, default), after);
+                assert_eq!(spoken(english, default), english);
+                assert_eq!(prepared(english, &options)[0].language, Other);
+            }
+        }
+        // The detector rates this English sentence German over En at 0.43.
+        let turn = "Turn left after 200 meters.";
+        let said = "Turn left after zweihundert meters.";
+        for default in [De, Ru, En] {
+            assert_eq!(
+                sentences_of(&format!("{GERMAN} {turn}"), default)[1],
+                (turn.to_owned(), De)
+            );
+            assert_eq!(
+                spoken(&format!("{GERMAN} {turn}"), default),
+                format!("{GERMAN} {said}")
+            );
+        }
+        assert_eq!(spoken(turn, De), said);
+        assert_eq!(sentences_of(turn, Ru), [(turn.to_owned(), Other)]);
+        assert_eq!(sentences_of(turn, En), [(turn.to_owned(), Other)]);
+        assert_eq!(
+            sentences_of("Es kostet 25 Euro.", De),
+            [("Es kostet 25 Euro.".to_owned(), Other)]
+        );
+        assert_eq!(
+            sentences_of("Das Wetter ist schön.", De),
+            [("Das Wetter ist schön.".to_owned(), De)]
+        );
+        for (text, said) in [
+            (
+                "Bitte überweisen Sie den Betrag von 25,50 € bis Ende der Woche auf unser Konto.",
+                "Bitte überweisen Sie den Betrag von fünfundzwanzig Euro fünfzig bis Ende der Woche auf unser Konto.",
+            ),
+            (
+                "Unser Geschäft hat heute geöffnet und verkauft 40 Sorten frisches Brot.",
+                "Unser Geschäft hat heute geöffnet und verkauft vierzig Sorten frisches Brot.",
+            ),
+            (
+                "In unserer Firma arbeiten inzwischen 250 Menschen aus mehr als 30 Ländern.",
+                "In unserer Firma arbeiten inzwischen zweihundertfünfzig Menschen aus mehr als dreißig Ländern.",
+            ),
+        ] {
+            for default in [De, Ru, En] {
+                assert_eq!(
+                    sentences_of(text, default),
+                    [(text.to_owned(), De)],
+                    "{default:?}"
+                );
+                assert_eq!(spoken(text, default), said);
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_with_a_part_in_another_language_is_not_joined() {
+        use Language::{De, En, Other, Ru};
+        let text = "Der Kurs beginnt am 8. Мы придём в 9. Januar ist gut.";
+        for (default, last) in [(De, De), (Ru, En), (En, En)] {
+            assert_eq!(
+                sentences_of(text, default),
+                [
+                    ("Der Kurs beginnt am 8.".to_owned(), Other),
+                    ("Мы придём в 9.".to_owned(), Ru),
+                    ("Januar ist gut.".to_owned(), last),
+                ],
+                "{default:?}"
+            );
+        }
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //! runs of end marks shortened, whitespace collapsed, the text cut into paragraphs. Each kept character knows the bytes of the
 //! input it stands for.
 
+use std::collections::HashMap;
+
 use super::END_MARKS;
 use super::Language;
 
@@ -38,6 +40,9 @@ enum Block {
     Text,
     Heading,
     Item,
+    /// A list item with a number: "1) Раз", or "1. Раз" when [`list_numbers`] takes it; else
+    /// "8. Dezember 2026: …" is text.
+    Numbered,
 }
 
 /// The cleaned paragraphs of `text`, none empty. A paragraph ends at a blank line, a fence, a line
@@ -45,23 +50,26 @@ enum Block {
 /// paragraphs of their own. U+2028 and U+2029 break lines as `\n` does.
 pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
     const BREAKS: [char; 3] = ['\n', '\u{2028}', '\u{2029}'];
+    let lines: Vec<&str> = text.split_inclusive(BREAKS).collect();
+    let bodies: Vec<&str> = lines
+        .iter()
+        .map(|line| line.trim_end_matches(|c| BREAKS.contains(&c) || c == '\r'))
+        .collect();
     let mut out = Vec::new();
     let mut current: Vec<Ch> = Vec::new();
     let mut fence = false;
     let mut offset = 0;
     let mut line_end = 0;
-    for line in text.split_inclusive(BREAKS) {
+    for ((line, body), numbered) in lines.iter().zip(&bodies).zip(list_numbers(&bodies)) {
         let start = offset;
         offset += line.len();
-        let body = line.trim_end_matches(|c| BREAKS.contains(&c) || c == '\r');
         let previous_end = std::mem::replace(&mut line_end, start + body.len());
-        let trimmed = trim_start(body);
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        if fence_line(body) {
             fence = !fence;
             flush(&mut current, &mut out);
             continue;
         }
-        let (skip, block) = block_prefix(body);
+        let (skip, block) = block_prefix(body, numbered);
         let content = &body[skip..];
         if fence || !content.chars().any(char::is_alphanumeric) {
             flush(&mut current, &mut out);
@@ -132,8 +140,8 @@ fn flush(current: &mut Vec<Ch>, out: &mut Vec<Vec<Ch>>) {
 }
 
 /// Bytes of the block marks at the start of `line` (indent, `>`, `#`, a list bullet or number)
-/// and the kind of block it starts.
-fn block_prefix(line: &str) -> (usize, Block) {
+/// and the kind of block it starts; a number with a dot only when `numbered`.
+fn block_prefix(line: &str, numbered: bool) -> (usize, Block) {
     let mut rest = trim_start(line);
     while let Some(after) = rest.strip_prefix('>') {
         rest = trim_start(after);
@@ -153,14 +161,76 @@ fn block_prefix(line: &str) -> (usize, Block) {
         && let Some(after) = rest[digits..]
             .strip_prefix(['.', ')'])
             .filter(|after| after.starts_with(' '))
+            .filter(|_| numbered || rest[digits..].starts_with(')'))
     {
         rest = after;
-        Block::Item
+        Block::Numbered
     } else {
         Block::Text
     };
     let rest = trim_start(rest);
     (line.len() - rest.len(), block)
+}
+
+fn fence_line(line: &str) -> bool {
+    let trimmed = trim_start(line);
+    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+}
+
+/// The indent (the bytes before the digits, quote marks too), the end of the digits and the
+/// number of a line that starts with "N. " or "N) ", and whether it is "N. ".
+fn number(line: &str) -> Option<(usize, usize, usize, bool)> {
+    let (skip, block) = block_prefix(line, true);
+    if block != Block::Numbered {
+        return None;
+    }
+    let head = line[..skip].trim_end();
+    let dot = head.ends_with('.');
+    let head = &head[..head.len() - 1];
+    let digits = head.trim_start_matches(|c: char| !c.is_ascii_digit());
+    Some((
+        head.len() - digits.len(),
+        head.len(),
+        digits.parse().ok()?,
+        dot,
+    ))
+}
+
+/// Which of `lines` start with a list number: "N) " always, "N. " when N is 1 or the nearest
+/// numbered line before or after it at the same level has N − 1 or N + 1. Two numbered lines are
+/// at the same level when their digits start or end at the same byte. Lines in a fence have none.
+fn list_numbers(lines: &[&str]) -> Vec<bool> {
+    let mut fence = false;
+    let numbers: Vec<Option<(usize, usize, usize, bool)>> = lines
+        .iter()
+        .map(|line| {
+            fence ^= fence_line(line);
+            number(line).filter(|_| !fence)
+        })
+        .collect();
+    let mut near = vec![Vec::new(); numbers.len()];
+    for backward in [false, true] {
+        let mut last = HashMap::new();
+        let mut indices: Vec<usize> = (0..numbers.len()).collect();
+        if backward {
+            indices.reverse();
+        }
+        for i in indices {
+            if let Some((start, end, n, _)) = numbers[i] {
+                near[i].extend(last.insert((true, start), n));
+                near[i].extend(last.insert((false, end), n));
+            }
+        }
+    }
+    numbers
+        .iter()
+        .zip(near)
+        .map(|(number, near)| {
+            number.is_some_and(|(_, _, n, dot)| {
+                !dot || n == 1 || near.iter().any(|m: &usize| m.abs_diff(n) == 1)
+            })
+        })
+        .collect()
 }
 
 /// Whether the raw paragraph so far ends with a sentence end mark, closing marks aside.
@@ -430,6 +500,105 @@ mod tests {
                 &["Команда cargo test проходит."],
             ),
             ("До\n```rust\nfn main() {}\n```\nПосле", &["До", "После"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_with_a_dot_is_a_list_number_only_in_a_list() {
+        let cases: [(&str, &[&str]); 45] = [
+            ("1. Раз\n2. Два", &["Раз", "Два"]),
+            ("1. Купить молоко", &["Купить молоко"]),
+            (
+                "Список дел:\n1. Купить молоко",
+                &["Список дел:", "Купить молоко"],
+            ),
+            ("1. Install the package.", &["Install the package."]),
+            (
+                "1. Раз\n2. Два\n1. Ещё\n2. Всё",
+                &["Раз", "Два", "Ещё", "Всё"],
+            ),
+            ("  1. Раз\n> 2. Два", &["Раз", "Два"]),
+            (
+                "Список:\n1. Раз\nи всё.\n3. Три",
+                &["Список:", "Раз и всё.", "3. Три"],
+            ),
+            ("1) Раз", &["Раз"]),
+            ("1) Раз\n5) Пять", &["Раз", "Пять"]),
+            (
+                "8. Dezember 2026: Wir eröffnen.",
+                &["8. Dezember 2026: Wir eröffnen."],
+            ),
+            (
+                "Neu.\n8. Dezember 2026: Wir eröffnen.",
+                &["Neu.", "8. Dezember 2026: Wir eröffnen."],
+            ),
+            (
+                "1. Mai: Feiertag.\n3. Oktober: Feiertag.",
+                &["Mai: Feiertag.", "3. Oktober: Feiertag."],
+            ),
+            (
+                "10. Mai: Fest.\n11. Mai: Markt.",
+                &["Mai: Fest.", "Mai: Markt."],
+            ),
+            (
+                "```\n1. a\n2. b\n```\n8. Dezember 2026: Wir eröffnen.",
+                &["8. Dezember 2026: Wir eröffnen."],
+            ),
+            ("1. Mai: Wir feiern.", &["Mai: Wir feiern."]),
+            ("1000. Mal\n2. Mal", &["1000. Mal 2. Mal"]),
+            (
+                "1. Шаг один\n   1. Подшаг\n   2. Подшаг\n2. Шаг два",
+                &["Шаг один", "Подшаг", "Подшаг", "Шаг два"],
+            ),
+            (
+                "1. Step one\n   1. Substep\n   2. Substep\n2. Step two",
+                &["Step one", "Substep", "Substep", "Step two"],
+            ),
+            (
+                "1. Купить молоко\n2. Купить хлеб\n\n8. марта у нас праздник.",
+                &["Купить молоко", "Купить хлеб", "8. марта у нас праздник."],
+            ),
+            ("1. a\n\n2. b", &["a", "b"]),
+            ("1. a.\n2. b.\n1. c.\n3. d.", &["a.", "b.", "c.", "3. d."]),
+            ("1. a.\r\n2. b.\r\n4. c.", &["a.", "b.", "4. c."]),
+            ("1. a\n  1. b.\n  3. c.\n2. d", &["a", "b.", "3. c.", "d"]),
+            ("1. a\n  1. b\n2. c.\n  2. d.", &["a", "b", "c.", "d."]),
+            ("```\n1. a\n```\n2. b", &["2. b"]),
+            (
+                "3. Купить хлеб\n4. Купить молоко\n5. Позвонить маме",
+                &["Купить хлеб", "Купить молоко", "Позвонить маме"],
+            ),
+            (
+                "3. Купити хліб\n4. Купити молоко",
+                &["Купити хліб", "Купити молоко"],
+            ),
+            ("3. Buy bread\n4. Buy milk", &["Buy bread", "Buy milk"]),
+            ("1) Раз\n2. Два", &["Раз", "Два"]),
+            ("1. Раз\n2) Два\n3. Три", &["Раз", "Два", "Три"]),
+            ("8. a\n\n9. b", &["a", "b"]),
+            ("8. a\r\n9. b\r\n", &["a", "b"]),
+            ("```\n7. a\n```\n8. b", &["8. b"]),
+            ("8. a\n```\n9. b\n```", &["8. a"]),
+            ("1. a\n  2. b", &["a 2. b"]),
+            ("  1. a\n2. b", &["a 2. b"]),
+            ("2. a\n  1. b\n  2. c\n3. d", &["a", "b", "c", "d"]),
+            ("> 4. a\n> 5. b", &["a", "b"]),
+            ("# 1. Title\n2. b", &["1. Title", "2. b"]),
+            (
+                " 8. Купить хлеб\n 9. Купить молоко\n10. Позвонить маме",
+                &["Купить хлеб", "Купить молоко", "Позвонить маме"],
+            ),
+            (
+                " 8. Buy bread\n 9. Buy milk\n10. Call mum",
+                &["Buy bread", "Buy milk", "Call mum"],
+            ),
+            (" 9. a\n10. b", &["a", "b"]),
+            ("99. a\n100. b", &["a", "b"]),
+            (" 99. a\n100. b", &["a", "b"]),
+            ("9. a\n 10. b", &["9. a 10. b"]),
         ];
         for (text, expected) in cases {
             assert_eq!(cleaned(text), expected, "{text:?}");

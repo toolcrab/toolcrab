@@ -5,8 +5,9 @@ use whatlang::{Detector, Lang};
 
 use super::{WIDE_UNITS, wide};
 
-/// A language the text is spoken in. Ru, Uk and En are prepared: numbers are written as words and
-/// each piece has its own time budget. The others go to the model as written.
+/// A language the text is spoken in. Ru, Uk, En and De are expanded: numbers are written as words.
+/// Ru, Uk and En are also budgeted: each piece has its own time budget. The others go to the model
+/// as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Ru,
@@ -53,6 +54,17 @@ const RU_LETTERS: &str = "ыэъё";
 /// Lowest detector confidence taken for Latin text. On the test corpus every wrong answer for
 /// one of the seven Latin languages was at most 0.29.
 const LATIN_CONFIDENCE: f64 = 0.35;
+/// Lowest confidence of an assumed language other than En against En alone. On the test corpus,
+/// of the English sentences German won this way all but one (0.43) were at most 0.03; German ones
+/// at least 0.26.
+pub(super) const OVER_ENGLISH: f64 = 0.1;
+/// The same bar for a sentence or a part of one that carries a number. German won against En on
+/// short non-German parts at up to 0.18 ("Gracias 20 veces.", "My sister is 30." 0.16, "August
+/// has 31 days." 0.15); on German ones from 0.15 ("Es sind 10 Min.") to 1.0.
+pub(super) const PART_OVER_ENGLISH: f64 = 0.2;
+/// The same bar for an unsure sentence that takes the language of all Latin sentences: the
+/// sentence alone must pick that language over En at all; 0.1 lost a German sentence.
+const WHOLE_OVER_ENGLISH: f64 = 0.0;
 /// An unsure Latin sentence of fewer words and without a digit takes the assumed language
 /// without asking the detector again.
 const SHORT_WORDS: usize = 8;
@@ -68,8 +80,9 @@ const SHORT_WORDS: usize = 8;
 ///   first), else the side with more of these letters over the whole text, else `default` when
 ///   that is Ru or Uk, else Ru.
 /// - Latin (more Latin than Cyrillic letters): the detector on the sentence when it is sure, else
-///   on all Latin sentences joined when it is sure; a sure answer outside the seven Latin
-///   languages is Other. Else [`unsure_latin`].
+///   on all Latin sentences joined when it is sure and, when that is not En, the sentence alone
+///   still picks it over En (else Other); a sure answer outside the seven Latin languages is
+///   Other. Else [`unsure_latin`].
 /// - No letters: the nearest decided sentence, else `default`.
 pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> {
     let guesses: Vec<Guess> = sentences.iter().map(|text| guess(text)).collect();
@@ -113,11 +126,11 @@ pub(super) fn resolve(sentences: &[String], default: Language) -> Vec<Language> 
         .map(|((guess, text), near)| match guess {
             Guess::Known(language) => Some(*language),
             Guess::Cyrillic => Some(near.unwrap_or(cyrillic_whole)),
-            Guess::Latin => Some(
-                latin(text)
-                    .or(latin_whole)
-                    .unwrap_or_else(|| unsure_latin(text, default)),
-            ),
+            Guess::Latin => Some(latin(text).unwrap_or_else(|| match latin_whole {
+                Some(whole) if over_english(text, whole, WHOLE_OVER_ENGLISH) => whole,
+                Some(_) => Language::Other,
+                None => unsure_latin(text, default),
+            })),
             Guess::Han if japanese => Some(Language::Ja),
             Guess::Han => Some(Language::Other),
             Guess::Unknown => None,
@@ -142,10 +155,21 @@ fn latin(text: &str) -> Option<Language> {
     )
 }
 
+/// The detector's guess for `text` among the seven Latin languages, sure or not.
+pub(super) fn likely(text: &str) -> Option<Language> {
+    let lang = Detector::with_allowlist(LATIN.iter().map(|&(_, lang)| lang).collect())
+        .detect_lang(text)?;
+    LATIN
+        .iter()
+        .find(|(_, own)| *own == lang)
+        .map(|(language, _)| *language)
+}
+
 /// A Latin sentence the detector is not sure of. The assumed language is `default` when that is
 /// Latin, else En. Under [`SHORT_WORDS`] words and without a digit: the assumed language. Else
 /// the assumed language only when the detector, without the other six Latin languages, ranks it
-/// first at any confidence; else Other.
+/// first at any confidence, and, when it is not En, also wins against En alone by at least
+/// [`OVER_ENGLISH`]; else Other.
 fn unsure_latin(text: &str, default: Language) -> Language {
     let assumed = if default.latin() {
         default
@@ -161,11 +185,23 @@ fn unsure_latin(text: &str, default: Language) -> Language {
     let own = own.first().map(|&&(_, lang)| lang);
     let others = others.into_iter().map(|&(_, lang)| lang).collect();
     let first = Detector::with_denylist(others).detect_lang(text);
-    if first.is_some() && first == own {
+    if first.is_some() && first == own && over_english(text, assumed, OVER_ENGLISH) {
         assumed
     } else {
         Language::Other
     }
+}
+
+/// Whether `language` is En, or a Latin language that wins against En alone on `text` with a
+/// confidence of at least `bar`; false for a language outside the seven.
+pub(super) fn over_english(text: &str, language: Language, bar: f64) -> bool {
+    let Some(&(_, own)) = LATIN.iter().find(|(other, _)| *other == language) else {
+        return false;
+    };
+    language == Language::En
+        || Detector::with_allowlist(vec![Lang::Eng, own])
+            .detect(text)
+            .is_some_and(|info| info.lang() == own && info.confidence() >= bar)
 }
 
 impl Language {
@@ -190,6 +226,11 @@ fn nearest<T: Copy>(values: &[Option<T>]) -> Vec<Option<T>> {
         next = value.or(next);
     }
     out
+}
+
+/// Whether `text` has more Latin letters than Cyrillic ones and is not mostly of another script.
+pub(super) fn latin_script(text: &str) -> bool {
+    matches!(guess(text), Guess::Latin)
 }
 
 /// Hiragana or katakana.
@@ -263,13 +304,33 @@ mod corpus;
 
 #[cfg(test)]
 mod tests {
-    use super::corpus::{LONG, PARAGRAPHS, SHORT};
+    use super::corpus::{DIGITS_DE, DIGITS_EN, DIGITS_OTHER, LONG, PARAGRAPHS, SHORT};
     use super::*;
     use Language::{De, En, Es, Fr, It, Ja, Other, Pt, Ru, Tr, Uk};
 
     fn langs(sentences: &[&str], default: Language) -> Vec<Language> {
         let sentences: Vec<String> = sentences.iter().map(|s| (*s).to_owned()).collect();
         resolve(&sentences, default)
+    }
+
+    /// The guess among the seven Latin languages only: Polish takes one of them.
+    #[test]
+    fn likely_guess() {
+        let cases = [
+            ("Wir fahren morgen mit dem Zug nach Hamburg.", Some(De)),
+            ("We take the train to London tomorrow.", Some(En)),
+            (
+                "Sklep został otwarty w 2019 roku i szybko stał się popularny w okolicy.",
+                Some(It),
+            ),
+            ("Jutro jedziemy pociągiem do Krakowa.", Some(Pt)),
+            ("12 345", None),
+            ("...", None),
+            ("", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(likely(text), expected, "{text:?}");
+        }
     }
 
     #[test]
@@ -590,6 +651,40 @@ mod tests {
         let names = "Anna, Marco, Pierre, Hans, Jan, Olga, Mehmet, Sofia.";
         assert_eq!(latin(names), Some(Other));
         assert_eq!(langs(&[names], En), [Other]);
+    }
+
+    /// Each sentence with a digit alone, per default: how many of the English, German and other
+    /// sentences take the default. Pinned, so a change of version or rule shows. A German default
+    /// must not take English sentences, whose numbers it would say in German words.
+    #[test]
+    fn sentences_with_digits_per_default() {
+        let mut table = Vec::new();
+        for default in [En, De] {
+            let count = |sentences: &[&str]| {
+                sentences
+                    .iter()
+                    .filter(|text| langs(&[text], default) == [default])
+                    .count()
+            };
+            table.push((
+                default,
+                count(&DIGITS_EN),
+                count(&DIGITS_DE),
+                count(&DIGITS_OTHER),
+            ));
+        }
+        assert_eq!(table, [(En, 21, 0, 0), (De, 1, 30, 1)]);
+        // German wins against English alone below the bar: Other, not German words.
+        for text in [
+            "I will call you back in about 10 minutes, after my next meeting.",
+            "Buy 3, get 1 free.",
+        ] {
+            assert_eq!(latin(text), None, "{text}");
+            assert_eq!(langs(&[text], De), [Other], "{text}");
+            assert_eq!(langs(&[text], En), [En], "{text}");
+        }
+        assert_eq!(langs(&["Die Strecke ist 120 km lang."], De), [De]);
+        assert_eq!(langs(&["Ruf mich um 5 an."], De), [De]);
     }
 
     #[test]

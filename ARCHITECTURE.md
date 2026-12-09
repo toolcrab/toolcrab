@@ -645,35 +645,70 @@ at a repository commit.
 **Text to speech** (`toolcrab_tts`). `prepare` is pure: input text (plain or markdown) → paragraphs
 and sentences (ru / uk / en abbreviations, decimals and initials do not split; `。！？` end one unless
 a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
-pieces. The language comes from the script first, a wide letter (kana, Han, Hangul) weighing 3
+pieces. The splitter does not know the sentence's language; a language may give a join table
+(`split::Joins`, German only; the ru / uk / en abbreviation list stays in the splitter) of where its
+sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr."), weekdays, and
+1–3 digits before a letter ("am 8. Dezember"), unless the next word is one that is never a noun
+("Der", "Im", "Dann", "Viele"), so "5 Mio. Im Vorjahr" still ends one; short forms that close a
+clause ("usw.", "etc.", "km/h.") always end one. Each sentence the splitter gives (a part) first
+takes the language it has alone.
+Parts the table goes on between, in one paragraph, are not joined when one of them alone is in a
+language other than German and "other" (a Russian, English or French sentence after "am 8." keeps
+its own piece and language; one such part in a chain keeps the whole chain apart). Else they are
+one sentence: German when the joined text is German and every part that carries a number (an ASCII
+digit or `€ $ £ % ° ² ³`) is Latin text the detector guesses as German and that beats English on
+the part alone by `PART_OVER_ENGLISH` (0.2); a part with no number needs no evidence. A joined
+sentence that is not surely German is "other" and goes as written: a kept join only removes a cut,
+a German number word in a foreign part is the one harm. The same evidence holds for a sentence that
+is not joined: German with a number but not German-evident is "other" too, so German words go only
+into text that carries a number and is German-evident (known ceiling: the detector rates "Turn left
+after 200 meters." German over English at 0.43). A line "N. " is a list item when N is 1 or
+the nearest numbered line ("N. " or "N) ") before or after it at the same level (digits that
+start or end in the same column, so right-aligned " 9." / "10." count) has N − 1 or N + 1; lines in fences do not count, blank lines between items do not matter. Any other "N. " line
+keeps its number as text, so a lone "8. Dezember 2026: …" and "8. марта" after a list keep their
+days; a lone "1. Mai: …" and neighbouring "10. Mai …" / "11. Mai …" lose them (known ceiling). "N) " is always a list item. The language comes from the script first, a wide letter (kana, Han, Hangul) weighing 3
 letters of an alphabet: when kana and Han weigh most, the sentence is Japanese if it has kana, or if
 another sentence is Japanese; else "other". Mostly other scripts are "other". Cyrillic is Russian or
 Ukrainian by marker letters, then the neighbours, then marker letters over the whole text, then the
 default when it is ru / uk, else Russian. The `whatlang` detector serves Latin only: Latin asks it
 per sentence, then on all Latin sentences joined, and takes an answer only above a confidence
 measured on a corpus in the tests; a language outside en / de / es / fr / it / pt / tr is "other".
+The joined answer, when it is not English, must also beat English on the sentence alone (`whatlang`
+with English and it alone), else the sentence is "other". A German sentence that carries a number
+also needs the evidence above, so "I have 25 cats." among German sentences stays as written, not
+"fünfundzwanzig".
 An unsure sentence takes the assumed language (the default when it is Latin, else English) when it
 is under 8 words without a digit, or when `whatlang` without the six other Latin languages ranks the
-assumed one first; else "other" (looser rules also took Dutch, Spanish or German sentences for
-English). Ru, uk and en are prepared: expansion writes numbers in the sentence's language as words:
+assumed one first and, when it is not English, `whatlang` with English and it alone gives it at least
+0.1; else "other" (looser rules also took Dutch, Spanish or German sentences for English, and
+English for German). Ru, uk, en and de are expanded: expansion writes numbers in the sentence's
+language as words:
 cardinals with digit groups, decimals, percent, units and scale words, money with its noun in the
 right form, ranges, dates, years, time and ordinal suffixes, with the genitive after a closed list
 of ru / uk words and after "с" / "з" in time and ranges; on a day and a uk clock hour (an ordinal)
 the case a closed list of prepositions asks for ("на десятое мая", "на сьому годину"); "одну"
 before a feminine table noun in the accusative; a bare day range as "с … по …"; the hour noun once
 in a time range; plus a table of short forms per language. Numbers of an unknown shape (versions,
-IPs, phones, `1/2`, glued to letters except ordinal suffixes) stay as written. Every other language
-goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
+IPs, phones, `1/2`, glued to letters except ordinal suffixes) stay as written. Ru and uk share one
+grammar over tables (`slavic`); en and de each have their own code behind `Latin` in `expand/mod.rs`
+(the words, the decimal mark, capitalised nouns, scale words, and hooks for shapes only that language
+writes). German writes as words only what needs no case or gender: cardinals, decimals, money,
+percent, units, scales, short forms, dash ranges ("bis"), a minus, "100,– €", phone numbers digit by
+digit (an area code of 3–6 digits with a leading zero, 6 digits or more, no "Uhr" after; so
+"08-18 Uhr", "06-10 Jahre", "Zimmer 01-05" stay as written), and the one sure case, the dative days of "vom 5. bis 10. Mai"; ordinals with a dot, dates, times,
+years and a 1 before a word stay as written, which the model reads right itself (measured by
+Whisper). Every other language goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
 text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file
 paths are removed, runs of end marks are shortened, a URL becomes the word for "link". The first
 sentence is a piece alone, so speech starts fast; then two sentences per piece (three when one would
 be left alone at a paragraph end), never across a paragraph or a change of language, each piece
 within the helper's limits (500 characters, 30 s); a longer sentence is cut after `。！？` (with
 closing brackets) inside it, else at a clause mark (also `、`), else between words, else between
-characters. A piece of a prepared language carries its time budget, by syllables and pause marks at
+characters. A piece of a budgeted language (ru, uk, en) carries its time budget, by syllables and pause marks at
 the model's speed, clamped to 0.5–2.0 (the listener's speed is the player's); any other piece has
-none (the engine estimates it) and is kept to 300 length units (a digit or East Asian character
-counts 3), so that estimate stays well under 30 s. Each piece carries the input bytes it covers.
+none (the engine estimates it; German too, as nobody has calibrated it by ear) and is kept to 300
+length units (a digit or East Asian character counts 3) of the expanded text, so that estimate stays
+well under 30 s. Each piece carries the input bytes it covers.
 
 **Downloads** (`toolcrab_fetch`). `download` resumes a `<name>.part` and installs it only when
 size and SHA-256 match. `Http::get_text` is a capped (1 MiB) request with an ETag. Requests
