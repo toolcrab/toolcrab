@@ -1,0 +1,156 @@
+//! Sentences of a cleaned paragraph.
+
+use super::END_MARKS;
+use super::clean::{Ch, LINK};
+
+/// Words that end with a dot inside a sentence: lower case, without the dot. Single letters are
+/// the ends of "т. д.", "т. п.", "т. е.", "т. к.", "т. ч.", "г.", "р.", "e.g.", "i.e."; an upper-case
+/// single letter is an initial. "etc." is not here: before a lower-case word it never splits.
+const ABBREVIATIONS: &[&str] = &[
+    "т", "д", "п", "е", "к", "ч", "г", "р", "e", "g", "i", "тыс", "млн", "млрд", "руб", "коп",
+    "грн", "ул", "см", "напр", "тис", "вул", "див", "mr", "mrs", "ms", "dr", "prof", "jr", "st",
+    "vs",
+];
+
+/// The sentences of `chars`, a cleaned paragraph. A sentence ends at a run of `. ! ? …` (closing
+/// quotes and brackets kept) before a space and an upper-case letter, digit, opening quote or
+/// bracket, or a link, or at the end. A lone dot after an abbreviation does not end one.
+pub(super) fn sentences(chars: &[Ch]) -> Vec<&[Ch]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if !END_MARKS.contains(&chars[i].c) {
+            i += 1;
+            continue;
+        }
+        let marks = i;
+        while chars.get(i).is_some_and(|ch| END_MARKS.contains(&ch.c)) {
+            i += 1;
+        }
+        let lone_dot = i - marks == 1 && chars[marks].c == '.';
+        while chars.get(i).is_some_and(|ch| "\"'»”)]".contains(ch.c)) {
+            i += 1;
+        }
+        let ends = match chars.get(i) {
+            None => true,
+            Some(ch) if ch.c == ' ' => {
+                chars.get(i + 1).is_some_and(|next| starts_sentence(next.c))
+                    && !(lone_dot && abbreviation(&chars[start..marks]))
+            }
+            Some(_) => false,
+        };
+        if ends {
+            out.push(&chars[start..i]);
+            start = i + 1;
+        }
+    }
+    if start < chars.len() {
+        out.push(&chars[start..]);
+    }
+    out
+}
+
+fn starts_sentence(c: char) -> bool {
+    c.is_uppercase() || c.is_numeric() || c == LINK || "\"'«“„(".contains(c)
+}
+
+/// Whether `before`, the text up to a dot, ends with an abbreviation.
+fn abbreviation(before: &[Ch]) -> bool {
+    let letters = before
+        .iter()
+        .rev()
+        .take_while(|ch| ch.c.is_alphabetic())
+        .count();
+    let word: String = before[before.len() - letters..]
+        .iter()
+        .flat_map(|ch| ch.c.to_lowercase())
+        .collect();
+    let initial = letters == 1 && before[before.len() - 1].c.is_uppercase();
+    initial || ABBREVIATIONS.contains(&word.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::clean::text;
+    use super::*;
+
+    fn split(input: &str) -> Vec<String> {
+        let chars: Vec<Ch> = input
+            .char_indices()
+            .map(|(i, c)| Ch {
+                c,
+                start: i,
+                end: i + c.len_utf8(),
+                escaped: false,
+            })
+            .collect();
+        sentences(&chars)
+            .iter()
+            .map(|sentence| text(sentence))
+            .collect()
+    }
+
+    #[test]
+    fn sentence_ends() {
+        let cases: [(&str, &[&str]); 12] = [
+            ("Раз. Два.", &["Раз.", "Два."]),
+            ("Правда?! Да.", &["Правда?!", "Да."]),
+            ("Ну... Ладно", &["Ну...", "Ладно"]),
+            ("Ну… Ладно…", &["Ну…", "Ладно…"]),
+            (
+                "Он сказал «Нет.» Потом ушёл.",
+                &["Он сказал «Нет.»", "Потом ушёл."],
+            ),
+            ("Конец. «Начало» тут.", &["Конец.", "«Начало» тут."]),
+            ("В 2026 году. 15 человек.", &["В 2026 году.", "15 человек."]),
+            ("Без точки в конце", &["Без точки в конце"]),
+            ("Раз. два. Три!", &["Раз. два.", "Три!"]),
+            ("Это был я. Потом ушли.", &["Это был я.", "Потом ушли."]),
+            (
+                "Так воно і є. Далі пішли.",
+                &["Так воно і є.", "Далі пішли."],
+            ),
+            ("Раз. \u{E000} тут.", &["Раз.", "\u{E000} тут."]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(split(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn no_split_inside() {
+        for text in [
+            "Купили яблоки, груши и т. д. Всё свежее.",
+            "Купили яблоки и т.п. Всё свежее.",
+            "То есть т. е. Москва.",
+            "Около 5 тыс. Человек пришло.",
+            "Это 2 млн. Рублей.",
+            "Стоит 100 руб. Или 40 грн. Или так.",
+            "Это было в 1999 г. Тогда же.",
+            "Живу на ул. Ленина.",
+            "Подробнее см. Главу два.",
+            "Есть варианты, напр. Москва.",
+            "Це 5 тис. Гривень.",
+            "Живу на вул. Шевченка.",
+            "Це було у 2020 р. Тоді.",
+            "Mr. Smith met Mrs. Jones and Dr. Who.",
+            "Fruits, e.g. Apples, i.e. Red ones.",
+            "Rust vs. Go here.",
+            "Pens, paper etc. are here.",
+            "Поэт А. С. Пушкин родился.",
+            "Едем, т. к. Надо.",
+            "Цена 12.5 рубля, дата 08.12.2026, файл main.rs тут.",
+        ] {
+            assert_eq!(split(text), [text], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn etc_ends_a_sentence_before_a_capital() {
+        assert_eq!(
+            split("Pens, paper etc. The rest is here."),
+            ["Pens, paper etc.", "The rest is here."]
+        );
+    }
+}

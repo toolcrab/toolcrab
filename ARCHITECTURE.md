@@ -118,7 +118,7 @@ Rules the diagram encodes:
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
-| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), a scripted `fake` engine. A test-only scripted helper (`testing/fake_helper.rs`) never ships |
+| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), a scripted `fake` engine, and `prepare` (input text to pieces with time budgets). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
 | `toolcrab_cli` | `toolcrab-cli`, the Windows console entry: runs `toolcrab.exe` with the same arguments |
 | `toolcrab_tts_helper` | `toolcrab-tts`, the text-to-speech helper process over the vendored omnivoice.cpp (`vendor/omnivoice.cpp`): JSON requests on stdin; binary frames on stdout: one `Ready` once the model is loaded, then `Start`, `Audio` (PCM) and `End` per request; the protocol is in its crate docs. macOS only, a stub elsewhere |
 | `toolcrab_secret` | The one "likely password" check of a copied text; pure |
@@ -641,6 +641,18 @@ at a repository commit.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
+
+**Text to speech** (`toolcrab_tts`). `prepare` is pure: input text (plain or markdown) →
+paragraphs and sentences (ru / uk / en abbreviations, decimals and initials do not split) →
+language per sentence by its letters → expansion of numbers and short forms (not written
+yet: the text passes as is) → pieces. Markdown marks, fenced code and file
+paths are removed, runs of end marks are shortened, a URL becomes the word for "link". The first
+sentence is a piece alone, so speech starts fast; then two sentences per piece (three when one
+would be left alone at a paragraph end), never across a paragraph or a change of language, each
+piece within the helper's limits (500 characters, 30 s); a longer sentence is cut at a clause
+mark, else between words. Each piece carries its time budget, by syllables and pause marks at the
+model's speed, clamped to 0.5–2.0 (the listener's speed is the player's), and the input bytes it
+covers.
 
 **Downloads** (`toolcrab_fetch`). `download` resumes a `<name>.part` and installs it only when
 size and SHA-256 match. `Http::get_text` is a capped (1 MiB) request with an ETag. Requests
