@@ -11,11 +11,14 @@ mod uk;
 
 use super::Language;
 
-/// The case of a cardinal: genitive after a word that takes it, else nominative.
+/// The case of a cardinal: genitive after a word that takes it, accusative before the accusative
+/// of a feminine noun of the tables ("одну минуту"; it differs from the nominative only there),
+/// else nominative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Case {
     Nom,
     Gen,
+    Acc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,8 +29,9 @@ enum Gender {
 }
 
 /// The form of an ordinal: nominative of each gender, then masculine genitive, locative and
-/// instrumental, feminine locative ("о чотирнадцятій"), masculine dative, plural nominative and
-/// plural genitive ("девяностых"). English has one form.
+/// instrumental, feminine locative ("о чотирнадцятій"), masculine dative, plural nominative,
+/// plural genitive ("девяностых"), feminine genitive ("до вісімнадцятої") and feminine
+/// accusative ("на сьому"). English has one form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
     NomM,
@@ -40,6 +44,8 @@ enum Form {
     Dat,
     PlNom,
     PlGen,
+    GenF,
+    AccF,
 }
 
 /// A noun counted by a number: a unit, a currency or a scale word.
@@ -147,16 +153,20 @@ enum Phrase<'a> {
     },
     Ordinal(u64, Form),
     /// Month 1–12.
+    /// `form`: the day's (ru / uk; genitive unless a preposition asks for another).
     Date {
         day: u64,
         month: usize,
         year: Option<u64>,
+        form: Form,
     },
-    /// `before`: the word before the time.
+    /// `before`: the word before the time; `noun`: whether a round hour takes its hour noun (ru /
+    /// uk; not in "с 9:00 до 18:00", where only the last hour does).
     Time {
         hour: u64,
         minute: u64,
         before: &'a str,
+        noun: bool,
     },
     Year(u64),
 }
@@ -193,6 +203,9 @@ pub(super) fn sentence(sentence: &str, language: Language) -> String {
             .or_else(|| number(lang, &tokens, i));
         match found {
             Some((words, next)) => {
+                if let Some(numbers) = lang.numbers {
+                    lengthen_since(numbers, &mut out, &words);
+                }
                 out.push_str(&words);
                 i = next;
             }
@@ -203,6 +216,27 @@ pub(super) fn sentence(sentence: &str, language: Language) -> String {
         }
     }
     out
+}
+
+/// `out` with the first word of `since` it ends with, and a space, replaced by the form
+/// `slavic::since_before` gives before `words` ("С 2 мая" → "Со второго мая").
+fn lengthen_since(numbers: &slavic::Numbers, out: &mut String, words: &str) {
+    let (short, long) = (numbers.since[0], slavic::since_before(numbers, words));
+    if long == short {
+        return;
+    }
+    for (from, to) in [
+        (short.to_owned(), long.to_owned()),
+        (capitalised(short), capitalised(long)),
+    ] {
+        let Some(head) = out.strip_suffix(&format!("{from} ")) else {
+            continue;
+        };
+        if !head.chars().next_back().is_some_and(char::is_alphabetic) {
+            *out = format!("{head}{to} ");
+        }
+        return;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -663,7 +697,18 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             {
                 (next, dot) = (after, ends);
             }
-            let words = say(lang, Phrase::Date { day, month, year })?;
+            let form = lang
+                .numbers
+                .map_or(Form::Gen, |numbers| day_form(numbers, &word.to_lowercase()));
+            let words = say(
+                lang,
+                Phrase::Date {
+                    day,
+                    month,
+                    year,
+                    form,
+                },
+            )?;
             return Some((format!("{words}{}", if dot { "." } else { "" }), next));
         }
         Shape::Time(hour, minute) => {
@@ -674,10 +719,16 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             if SCORES.contains(&word.to_lowercase().as_str()) || SCORES.contains(&after.as_str()) {
                 return as_written(end);
             }
+            let until_time = lang.numbers.is_some_and(|numbers| {
+                opens_range(numbers, &word.to_lowercase())
+                    && after_word(t, end, numbers.until)
+                        .is_some_and(|k| clock_at(lang, t, k, &numbers.hour.forms))
+            });
             let phrase = Phrase::Time {
                 hour,
                 minute,
                 before: word,
+                noun: !until_time,
             };
             return Some((say(lang, phrase)?, end));
         }
@@ -692,17 +743,20 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             Value::Int(n) => en::day_first(lang, t, i)
                 .or_else(|| suffixed(lang, t, i, end, n))
                 .or_else(|| year(lang, t, i, end, n, len(&run.parts[0]), word))
-                .or_else(|| day(lang, t, end, n, len(&run.parts[0]))),
+                .or_else(|| day(lang, t, end, n, len(&run.parts[0]), word))
+                .or_else(|| hour(lang, t, i, end, n, word)),
             Value::Range(a, b) if len(&run.parts[0]) == 4 && len(&run.parts[1]) == 4 => {
                 year_range(lang, t, end, (a, b), word)
             }
-            Value::Range(a, b) if (1..=2).contains(&len(&run.parts[0])) => {
-                day(lang, t, end, b, len(&run.parts[1]))
-                    .filter(|_| date(a, 1, None).is_some())
-                    .and_then(|(last, next)| {
-                        let first = say(lang, Phrase::Ordinal(a, Form::Gen))?;
-                        Some((format!("{first} — {last}"), next))
-                    })
+            Value::Range(a, b)
+                if lang.numbers.is_some()
+                    && (1..=2).contains(&len(&run.parts[0]))
+                    && (1..=2).contains(&len(&run.parts[1]))
+                    && date(a, 1, None).is_some()
+                    && date(b, 1, None).is_some()
+                    && month_after(lang, t, end) =>
+            {
+                day_range(lang, word, (a, ""), (b, t[end + 1].text)).map(|words| (words, end + 2))
             }
             _ => None,
         };
@@ -710,7 +764,23 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             return said;
         }
     }
-    let case = if lang.genitive.contains(&word.to_lowercase().as_str()) {
+    let lower = word.to_lowercase();
+    // A written-out noun makes the number genitive only in its genitive form: not "с 2 минуты".
+    let genitive_noun = |nouns: &'static [Noun]| match (noun_at(nouns, t, end), &value) {
+        (Some(Found::Written(noun)), Value::Int(n)) => {
+            let k = end + usize::from(is(t.get(end), Kind::Space));
+            t.get(k)
+                .is_some_and(|word| word.text == slavic::counted(noun, *n, Case::Gen))
+        }
+        (found, _) => matches!(found, Some(Found::Written(_))),
+    };
+    let since = lang.numbers.is_some_and(|numbers| {
+        numbers.since.contains(&lower.as_str())
+            && (followed_by(t, end, numbers.until)
+                || genitive_noun(lang.units)
+                || genitive_noun(scales))
+    });
+    let mut case = if lang.genitive.contains(&lower.as_str()) || since {
         Case::Gen
     } else {
         Case::Nom
@@ -737,6 +807,18 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
             Some(Found::Written(noun)) if scale.is_none() => gender = noun.gender,
             _ => {}
         }
+    }
+    let accusative = is(t.get(next), Kind::Space)
+        && t.get(next + 1).is_some_and(|noun| {
+            feminine_accusative(lang.units, noun.text) || feminine_accusative(scales, noun.text)
+        });
+    if case == Case::Nom
+        && scale.is_none()
+        && unit.is_none()
+        && matches!(value, Value::Int(n) if slavic::one(n))
+        && accusative
+    {
+        (case, gender) = (Case::Acc, Gender::F);
     }
     let phrase = Phrase::Amount {
         value,
@@ -805,7 +887,7 @@ fn year(
     if let Some((form, next, dot, full)) = year_noun(lang, t, end, before) {
         let year = match full {
             Some(noun) => {
-                let one = n % 10 == 1 && n % 100 != 11;
+                let one = slavic::one(n);
                 let few = (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100));
                 let counts = one || few && noun == lang.year_few;
                 len > 0 && (1..=2999).contains(&n) && (n >= 1000 || !counts)
@@ -832,6 +914,16 @@ fn year(
             .then(|| Some((say(lang, Phrase::Year(n))?, end)))
             .flatten();
     }
+    let numbers = lang.numbers?;
+    let range_start = opens_range(numbers, &before.to_lowercase())
+        && after_word(t, end, numbers.until).is_some_and(|k| {
+            t.get(k)
+                .is_some_and(|token| token.kind == Kind::Num && token.text.len() == 4)
+                && year_noun(lang, t, k + 1, numbers.until).is_some()
+        });
+    if range_start && (1000..=2999).contains(&n) {
+        return Some((say(lang, Phrase::Ordinal(n, Form::Gen))?, end));
+    }
     let after_date = i >= 4
         && is(t.get(i - 1), Kind::Space)
         && lang.months.contains(&t[i - 2].text)
@@ -845,17 +937,242 @@ fn year(
     Some((format!("{words} {}", year_word(lang, Form::Gen)), end))
 }
 
-/// A ru / uk day before a month name, as a genitive ordinal ("восьмого декабря").
-fn day(lang: &Lang, t: &[Token], end: usize, n: u64, len: usize) -> Option<(String, usize)> {
-    let month = lang.numbers.is_some()
-        && (1..=2).contains(&len)
-        && is(t.get(end), Kind::Space)
-        && t.get(end + 1)
+/// Whether a space and a month name come at `j`.
+fn month_after(lang: &Lang, t: &[Token], j: usize) -> bool {
+    is(t.get(j), Kind::Space)
+        && t.get(j + 1)
             .is_some_and(|token| lang.months.contains(&token.text))
-        && date(n, 1, None).is_some();
-    month
-        .then(|| Some((say(lang, Phrase::Ordinal(n, Form::Gen))?, end)))
+}
+
+/// Whether a space and `word` (lower case or capitalised) come at `j`.
+fn followed_by(t: &[Token], j: usize, word: &str) -> bool {
+    is(t.get(j), Kind::Space)
+        && t.get(j + 1)
+            .is_some_and(|token| token.text == word || token.text == capitalised(word))
+}
+
+/// The index after a space, `word` and a space at `j` ("до" in "с 9 до 18").
+fn after_word(t: &[Token], j: usize, word: &str) -> Option<usize> {
+    (followed_by(t, j, word) && is(t.get(j + 2), Kind::Space)).then_some(j + 3)
+}
+
+/// Whether a clock hour starts at `j`: a time, or a number up to 24 before one of `nouns`.
+fn clock_at(lang: &Lang, t: &[Token], j: usize, nouns: &[&str]) -> bool {
+    time_at(lang, t, j)
+        || t.get(j).is_some_and(|token| {
+            token.kind == Kind::Num && token.text.parse().is_ok_and(|h: u64| h <= 24)
+        }) && nouns.iter().any(|&noun| followed_by(t, j + 1, noun))
+}
+
+/// Whether a time (`H:MM`) starts at `j`.
+fn time_at(lang: &Lang, t: &[Token], j: usize) -> bool {
+    is(t.get(j), Kind::Num)
+        && t.get(j + 1).is_some_and(|mark| mark.text == ":")
+        && matches!(shape(lang, &run(t, j), false), Some(Shape::Time(..)))
+}
+
+/// A day of 1–2 digits at `j`: its number and the index after it.
+fn day_at(t: &[Token], j: usize) -> Option<(u64, usize)> {
+    let token = t
+        .get(j)
+        .filter(|token| token.kind == Kind::Num && token.text.len() <= 2)?;
+    let n = token.text.parse().ok()?;
+    date(n, 1, None).map(|_| (n, j + 1))
+}
+
+/// A dash at `j` (hyphen, en or em dash, spaces around or not) and a day after it.
+fn dash_day(t: &[Token], j: usize) -> Option<(u64, usize)> {
+    let k = j + usize::from(is(t.get(j), Kind::Space));
+    if !t
+        .get(k)
+        .is_some_and(|token| ["-", "–", "—"].contains(&token.text))
+    {
+        return None;
+    }
+    let k = k + 1;
+    day_at(t, k + usize::from(is(t.get(k), Kind::Space)))
+}
+
+/// The form of a ru / uk day after `before` (lower case): accusative after `through` or a word of
+/// `accusative` ("по десятое мая"), dative after a word of `dative`, else genitive.
+fn day_form(numbers: &slavic::Numbers, before: &str) -> Form {
+    if before == numbers.through || numbers.accusative.contains(&before) {
+        Form::NomN
+    } else if numbers.dative.contains(&before) {
+        Form::Dat
+    } else {
+        Form::Gen
+    }
+}
+
+/// A ru / uk day before a month name, as an ordinal in the form `day_form` gives ("восьмого
+/// декабря", "по десятое мая"). Also the first day of a range: "5 мая – 10 июня", "5 – 10 мая",
+/// and, genitive, before "по" / "до" (after "с" also "на") and a day with its month ("с 5 по 10
+/// мая", "с 2 на 3 мая").
+fn day(
+    lang: &Lang,
+    t: &[Token],
+    end: usize,
+    n: u64,
+    len: usize,
+    word: &str,
+) -> Option<(String, usize)> {
+    let numbers = lang.numbers?;
+    if !(1..=2).contains(&len) || date(n, 1, None).is_none() {
+        return None;
+    }
+    let (month, from) = if month_after(lang, t, end) {
+        (t[end + 1].text, end + 2)
+    } else {
+        ("", end)
+    };
+    if let Some((last, k)) = dash_day(t, from).filter(|&(_, k)| month_after(lang, t, k)) {
+        return day_range(lang, word, (n, month), (last, t[k + 1].text))
+            .map(|words| (words, k + 2));
+    }
+    let form = if month.is_empty() {
+        let since = numbers.since.contains(&word.to_lowercase().as_str());
+        let mut between = vec![numbers.through, numbers.until];
+        if since {
+            between.push(numbers.accusative[0]);
+        }
+        let first = between.iter().any(|&between| {
+            after_word(t, end, between)
+                .and_then(|k| day_at(t, k))
+                .is_some_and(|(_, k)| month_after(lang, t, k))
+        });
+        if !first {
+            return None;
+        }
+        Form::Gen
+    } else {
+        day_form(numbers, &word.to_lowercase())
+    };
+    Some((say(lang, Phrase::Ordinal(n, form))?, end))
+}
+
+/// Whether a dash between days reads as "с … по …" after `before`: after a word of `since` or a
+/// word that is no preposition of the word lists ("отдыхали 5–10 мая", not "на 5–10 мая").
+fn ranges_days(lang: &Lang, numbers: &slavic::Numbers, before: &str) -> bool {
+    let lists = [
+        lang.genitive,
+        lang.year_in,
+        numbers.at,
+        numbers.accusative,
+        numbers.dative,
+        numbers.other_prepositions,
+    ];
+    numbers.since.contains(&before)
+        || before != numbers.through && !lists.iter().any(|list| list.contains(&before))
+}
+
+/// A ru / uk range of days, each with its month or the last one only: "с пятого (мая) по десятое
+/// июня", no "с" when `before` already is one. After a preposition that keeps the dash, both days
+/// take the form it asks for: "на пятое — десятое мая", "до пятого — десятого мая".
+fn day_range(
+    lang: &Lang,
+    before: &str,
+    (first, first_month): (u64, &str),
+    (last, last_month): (u64, &str),
+) -> Option<String> {
+    let numbers = lang.numbers?;
+    let before = before.to_lowercase();
+    let ranges = ranges_days(lang, numbers, &before);
+    let (first_form, last_form) = if ranges {
+        (Form::Gen, Form::NomN)
+    } else {
+        let form = day_form(numbers, &before);
+        (form, form)
+    };
+    let first = say(lang, Phrase::Ordinal(first, first_form))?;
+    let last = say(lang, Phrase::Ordinal(last, last_form))?;
+    let first = if first_month.is_empty() {
+        first
+    } else {
+        format!("{first} {first_month}")
+    };
+    if !ranges {
+        return Some(format!("{first} — {last} {last_month}"));
+    }
+    let since = if numbers.since.contains(&before.as_str()) {
+        String::new()
+    } else {
+        format!("{} ", slavic::since_before(numbers, &first))
+    };
+    Some(format!(
+        "{since}{first} {} {last} {last_month}",
+        numbers.through
+    ))
+}
+
+/// A bare hour as an ordinal where hours are ordinals (uk), before its hour noun: after a word of
+/// `at` ("о 9 годині"), or after a genitive word ("до 18 години"; 1 or 21 only as the end of a
+/// range, since "до 1 години" may count hours). Also either end of a range of clock hours: "з 9
+/// до 18 години", "з 9 до 18:00", "з 9:00 до 18".
+fn hour(
+    lang: &Lang,
+    t: &[Token],
+    i: usize,
+    end: usize,
+    n: u64,
+    before: &str,
+) -> Option<(String, usize)> {
+    let numbers = lang.numbers?;
+    let nouns = numbers.ordinal_hours?;
+    let before = before.to_lowercase();
+    let (form, noun) = slavic::hour_form(lang, numbers, &before);
+    let noun_at = |k: usize| followed_by(t, k, nouns[noun]);
+    let clock = match form {
+        Form::LocF => noun_at(end),
+        Form::GenF => {
+            let starts = opens_range(numbers, &before)
+                && after_word(t, end, numbers.until)
+                    .is_some_and(|k| clock_at(lang, t, k, &[nouns[noun]]));
+            let ends = ends_hour_range(numbers, t, i, &before);
+            starts || ends == Some(true) || noun_at(end) && (!slavic::one(n) || ends.is_some())
+        }
+        _ => false,
+    };
+    (n <= 24 && clock)
+        .then(|| Some((say(lang, Phrase::Ordinal(n, form))?, end)))
         .flatten()
+}
+
+/// Whether `before` (lower case) opens a range of hours or years: a word of `since` or `from`.
+fn opens_range(numbers: &slavic::Numbers, before: &str) -> bool {
+    numbers.since.contains(&before) || before == numbers.from
+}
+
+/// Whether the number at `i`, after `before` (lower case), ends a range of hours ("з 9 до 1
+/// години"): `Some(true)` when the range starts with a time ("з 9:00 до 18").
+fn ends_hour_range(numbers: &slavic::Numbers, t: &[Token], i: usize, before: &str) -> Option<bool> {
+    let last = i.checked_sub(4)?;
+    let time = last >= 2 && t[last - 1].text == ":";
+    let first = if time { last - 2 } else { last };
+    let range = before == numbers.until
+        && is(t.get(i - 3), Kind::Space)
+        && t[last].kind == Kind::Num
+        && t[first].kind == Kind::Num
+        && t[first].text.parse().is_ok_and(|h: u64| h <= 24)
+        && opens_range(numbers, &word_before(t, first).to_lowercase());
+    range.then_some(time)
+}
+
+/// Whether `word` is the accusative of a feminine noun of `nouns` ("минуту", "тысячу"): its
+/// nominative with -а / -я turned to -у / -ю.
+fn feminine_accusative(nouns: &[Noun], word: &str) -> bool {
+    nouns
+        .iter()
+        .filter(|noun| noun.gender == Gender::F)
+        .any(|noun| {
+            [("а", "у"), ("я", "ю")]
+                .iter()
+                .any(|(nominative, accusative)| {
+                    noun.forms[0]
+                        .strip_suffix(nominative)
+                        .is_some_and(|stem| word.strip_suffix(accusative) == Some(stem))
+                })
+        })
 }
 
 /// A range of two years: bare in English, before a plural year noun in ru / uk ("1941–1945

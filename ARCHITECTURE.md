@@ -658,7 +658,10 @@ assumed one first; else "other" (looser rules also took Dutch, Spanish or German
 English). Ru, uk and en are prepared: expansion writes numbers in the sentence's language as words:
 cardinals with digit groups, decimals, percent, units and scale words, money with its noun in the
 right form, ranges, dates, years, time and ordinal suffixes, with the genitive after a closed list
-of ru / uk words; plus a table of short forms per language. Numbers of an unknown shape (versions,
+of ru / uk words and after "с" / "з" in time and ranges; on a day and a uk clock hour (an ordinal)
+the case a closed list of prepositions asks for ("на десятое мая", "на сьому годину"); "одну"
+before a feminine table noun in the accusative; a bare day range as "с … по …"; the hour noun once
+in a time range; plus a table of short forms per language. Numbers of an unknown shape (versions,
 IPs, phones, `1/2`, glued to letters except ordinal suffixes) stay as written. Every other language
 goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
 text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file

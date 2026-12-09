@@ -19,6 +19,8 @@ pub(super) struct Numbers {
     pub units: [[&'static str; 10]; 2],
     /// By case, then gender (masculine, feminine, neuter).
     pub one: [[&'static str; 3]; 2],
+    /// Feminine one, accusative ("одну").
+    pub one_f_acc: &'static str,
     /// Feminine two, nominative.
     pub two_f: &'static str,
     pub teens: [[&'static str; 10]; 2],
@@ -34,7 +36,7 @@ pub(super) struct Numbers {
     pub hundred_stems: [&'static str; 10],
     pub scale_stems: [&'static str; 3],
     /// Ending sets, each indexed by `Form`.
-    pub endings: [[&'static str; 10]; 3],
+    pub endings: [[&'static str; 12]; 3],
     /// "целая".
     pub whole: Noun,
     /// Tenths, hundredths, thousandths.
@@ -44,6 +46,36 @@ pub(super) struct Numbers {
     pub hour: Noun,
     /// Words, lower case, after which a time's hour is a feminine locative ordinal.
     pub at: &'static [&'static str],
+    /// The hour noun after an ordinal hour (nominative, genitive, locative, accusative) where a
+    /// time's hour is an ordinal ("чотирнадцята година"); `None` where it is a cardinal.
+    pub ordinal_hours: Option<[&'static str; 4]>,
+    /// Words, lower case, for "from" before a number: the first opens a range of days ("с пятого
+    /// по десятое мая"). After any of them a time is genitive, and so is a cardinal before `until`
+    /// or a written-out noun of the tables in its genitive form.
+    pub since: &'static [&'static str],
+    /// Another word for "from", before a range of hours or years ("от 9:00 до 18:00").
+    pub from: &'static str,
+    /// Starts of number words before which the first word of `since` takes its second ("со
+    /// второго", "со ста").
+    pub since_long: &'static [&'static str],
+    /// The word before the last day of a range; a day after it is accusative ("по десятое").
+    pub through: &'static str,
+    /// "Until": the other word between two days or hours ("с 5 до 10 мая").
+    pub until: &'static str,
+    /// Words, lower case, after which a day is accusative ("на десятое мая"), and so is an ordinal
+    /// hour ("на сьому годину"); `through` is one more. The first ("на") also joins two days after
+    /// a word of `since` ("с 2 на 3 мая").
+    pub accusative: &'static [&'static str],
+    /// Words, lower case, after which a day is dative ("к десятому мая").
+    pub dative: &'static [&'static str],
+    /// Prepositions, lower case, in no other word list here or in `Lang`. After them, as after a
+    /// word of those lists other than `since`, a dash between days stays a dash ("при 5–10 мая").
+    pub other_prepositions: &'static [&'static str],
+}
+
+/// Whether `n` counts as one ("21", not "11").
+pub(super) fn one(n: u64) -> bool {
+    matches!(count(n), Count::One)
 }
 
 fn count(n: u64) -> Count {
@@ -55,10 +87,15 @@ fn count(n: u64) -> Count {
     }
 }
 
+/// The form of `noun` counted by `n` in `case`.
+pub(super) fn counted(noun: &Noun, n: u64, case: Case) -> &'static str {
+    form(noun, count(n), case)
+}
+
 fn form(noun: &Noun, count: Count, case: Case) -> &'static str {
     let index = match (case, count) {
-        (Case::Nom, Count::One) => 0,
-        (Case::Nom, Count::Few) => 1,
+        (Case::Nom | Case::Acc, Count::One) => 0,
+        (Case::Nom | Case::Acc, Count::Few) => 1,
         (_, Count::Part) | (Case::Gen, Count::One) => 2,
         _ => 3,
     };
@@ -69,7 +106,7 @@ fn form(noun: &Noun, count: Count, case: Case) -> &'static str {
 /// million that leads the number has no "one" ("тысяча двести", "миллиард один миллион").
 pub(super) fn cardinal(t: &Numbers, n: u64, case: Case, gender: Gender) -> String {
     if n == 0 {
-        return t.units[case as usize][0].to_owned();
+        return t.units[usize::from(case == Case::Gen)][0].to_owned();
     }
     let mut words = Vec::new();
     for (k, scale) in t.scales.iter().enumerate().rev() {
@@ -87,7 +124,7 @@ pub(super) fn cardinal(t: &Numbers, n: u64, case: Case, gender: Gender) -> Strin
 }
 
 fn below_thousand(t: &Numbers, n: u64, case: Case, gender: Gender, words: &mut Vec<&str>) {
-    let c = case as usize;
+    let c = usize::from(case == Case::Gen);
     let (h, r) = ((n / 100) as usize, (n % 100) as usize);
     if h > 0 {
         words.push(t.hundreds[c][h]);
@@ -105,8 +142,9 @@ fn below_thousand(t: &Numbers, n: u64, case: Case, gender: Gender, words: &mut V
     };
     match unit {
         0 => {}
+        1 if gender == Gender::F && case == Case::Acc => words.push(t.one_f_acc),
         1 => words.push(t.one[c][gender as usize]),
-        2 if gender == Gender::F && case == Case::Nom => words.push(t.two_f),
+        2 if gender == Gender::F && case != Case::Gen => words.push(t.two_f),
         _ => words.push(t.units[c][unit]),
     }
 }
@@ -189,6 +227,33 @@ pub(super) fn suffixed(
     ends(words)
 }
 
+/// The first word of `since` before `words`, the second when they start with a word of
+/// `since_long` ("со второго").
+pub(super) fn since_before(t: &Numbers, words: &str) -> &'static str {
+    let long = t.since_long.iter().any(|start| words.starts_with(start));
+    t.since[usize::from(long)]
+}
+
+/// Whether a number after `before` (lower case) is genitive: after a genitive word or `since`.
+fn genitive(lang: &Lang, t: &Numbers, before: &str) -> bool {
+    lang.genitive.contains(&before) || t.since.contains(&before)
+}
+
+/// The form of an ordinal hour after `before` (lower case) and the index of its noun in
+/// `ordinal_hours`: locative after `at`, accusative after `accusative` or `through`, genitive as
+/// `genitive` says, else nominative.
+pub(super) fn hour_form(lang: &Lang, t: &Numbers, before: &str) -> (Form, usize) {
+    if t.at.contains(&before) {
+        (Form::LocF, 2)
+    } else if t.accusative.contains(&before) || before == t.through {
+        (Form::AccF, 3)
+    } else if genitive(lang, t, before) {
+        (Form::GenF, 1)
+    } else {
+        (Form::NomF, 0)
+    }
+}
+
 pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
     match phrase {
         Phrase::Amount {
@@ -254,8 +319,13 @@ pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
             Some(words.join(" "))
         }
         Phrase::Ordinal(n, form) => Some(ordinal(t, n, form)),
-        Phrase::Date { day, month, year } => {
-            let mut words = format!("{} {}", ordinal(t, day, Form::Gen), lang.months[month - 1]);
+        Phrase::Date {
+            day,
+            month,
+            year,
+            form: day_form,
+        } => {
+            let mut words = format!("{} {}", ordinal(t, day, day_form), lang.months[month - 1]);
             if let Some(year) = year {
                 let noun = super::year_word(lang, Form::Gen);
                 words = format!("{words} {} {noun}", ordinal(t, year, Form::Gen));
@@ -266,18 +336,29 @@ pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
             hour,
             minute,
             before,
+            noun: with_noun,
         } => {
             let before = before.to_lowercase();
-            let case = if lang.genitive.contains(&before.as_str()) {
+            let round = minute == 0 && with_noun;
+            // Minutes after an ordinal hour stay nominative ("до вісімнадцятої тридцять").
+            let case = if t.ordinal_hours.is_none() && genitive(lang, t, &before) {
                 Case::Gen
             } else {
                 Case::Nom
             };
-            let hour = if t.at.contains(&before.as_str()) {
-                ordinal(t, hour, Form::LocF)
-            } else if minute == 0 {
+            let hour = if let Some(nouns) = t.ordinal_hours {
+                let (form, noun) = hour_form(lang, t, &before);
+                let hour = ordinal(t, hour, form);
+                if round {
+                    format!("{hour} {}", nouns[noun])
+                } else {
+                    hour
+                }
+            } else if round {
                 let noun = form(&t.hour, count(hour), case);
                 format!("{} {noun}", cardinal(t, hour, case, t.hour.gender))
+            } else if minute == 0 {
+                cardinal(t, hour, case, t.hour.gender)
             } else {
                 cardinal(t, hour, case, Gender::M)
             };

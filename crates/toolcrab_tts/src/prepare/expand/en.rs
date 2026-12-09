@@ -346,7 +346,9 @@ pub(super) fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
             }
         }
         Phrase::Ordinal(n, _) => ordinal(n),
-        Phrase::Date { day, month, year } => {
+        Phrase::Date {
+            day, month, year, ..
+        } => {
             let date = format!("the {} of {}", ordinal(day), lang.months[month - 1]);
             match year {
                 Some(n) => format!("{date} {}", self::year(n)),
@@ -471,6 +473,16 @@ mod tests {
                 ("a 1:10 ratio", "a 1:10 ratio"),
                 ("December 32", "December thirty-two"),
                 ("1990-1995", "nineteen ninety to nineteen ninety-five"),
+                ("5–10 May", "five to ten May"),
+                ("on 5–10 May", "on five to ten May"),
+                (
+                    "1-3 January 2027",
+                    "one to three January twenty twenty-seven",
+                ),
+                (
+                    "Open 21–23 September in London.",
+                    "Open twenty-one to twenty-three September in London.",
+                ),
                 ("1st", "first"),
                 ("2nd", "second"),
                 ("3rd", "third"),
