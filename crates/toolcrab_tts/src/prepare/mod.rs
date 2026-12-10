@@ -1905,6 +1905,120 @@ pub(crate) mod tests {
         );
     }
 
+    /// Italian words go only into Italian-evident sentences: sentences in another language with
+    /// numbers, before and after an Italian one, stay as written whatever the default.
+    #[test]
+    fn only_evident_sentences_with_a_number_get_italian_words() {
+        use Language::{De, En, Es, It, Ru};
+        const ITALIAN: &str = "Il treno parte alle 18:30 e costa 12,50 €.";
+        const SAID: &str = "Il treno parte alle diciotto e trenta e costa dodici euro e cinquanta.";
+        for foreign in [
+            "Turn left after 200 meters.",
+            "We sold 21 cars in 2024 for 12,500 dollars.",
+            "It costs $20 and takes 45 min.",
+            "Es kostet 25 Euro und dauert 3 Stunden.",
+            "La inflación fue del 2,5 % este año y los precios suben.",
+            "El tren sale a las 18:30 y cuesta 12,50 €.",
+            "Le train part à 18 h 30 et coûte 12,50 €.",
+            "Il y a 350 places dans le stade.",
+            "Temos 21 alunos e 3 professores.",
+        ] {
+            for default in [It, Es, En, De, Ru] {
+                let options = PrepareOptions {
+                    default_language: default,
+                    ..RU
+                };
+                for text in [
+                    format!("{ITALIAN} {foreign}"),
+                    format!("{foreign} {ITALIAN}"),
+                ] {
+                    let italian: Vec<_> = prepared(&text, &options)
+                        .into_iter()
+                        .filter(|piece| piece.language == It)
+                        .map(|piece| piece.text)
+                        .collect();
+                    assert_eq!(italian, [SAID], "{text} {default:?}");
+                }
+                let alone = prepared(foreign, &options);
+                assert!(alone.iter().all(|piece| piece.language != It), "{foreign}");
+            }
+        }
+    }
+
+    /// An Italian sentence goes on after its short forms, not after "ecc." before a capital.
+    #[test]
+    fn italian_sentences_go_on_after_their_short_forms() {
+        use Language::It;
+        for (text, said) in [
+            (
+                "Il sig. Rossi arriva domani mattina con il treno delle nove.",
+                "Il signor Rossi arriva domani mattina con il treno delle nove.",
+            ),
+            (
+                "Il dott. Ferri lavora in questo ospedale da molti anni.",
+                "Il dottor Ferri lavora in questo ospedale da molti anni.",
+            ),
+            (
+                "Per favore, leggete la pag. 12 del libro prima della lezione.",
+                "Per favore, leggete la pagina dodici del libro prima della lezione.",
+            ),
+        ] {
+            assert_eq!(sentences_of(text, It), [(text.to_owned(), It)]);
+            assert_eq!(spoken(text, It), said);
+        }
+        assert_eq!(
+            sentences_of(
+                "Abbiamo comprato pane, latte ecc. Poi siamo tornati a casa.",
+                It
+            ),
+            [
+                ("Abbiamo comprato pane, latte ecc.".to_owned(), It),
+                ("Poi siamo tornati a casa.".to_owned(), It),
+            ]
+        );
+    }
+
+    /// Short Italian sentences with a number that the detector does not rate Italian over each
+    /// rival by the evidence margin stay as written (known ceiling).
+    #[test]
+    fn short_italian_sentences_with_a_number_may_lack_evidence() {
+        use Language::{It, Other};
+        for text in [
+            "Ieri ho comprato 7 libri nuovi.",
+            "L'azienda ha ormai 1.250 dipendenti.",
+            "La fiera dura dal 5 al 10 maggio.",
+        ] {
+            assert_eq!(sentences_of(text, It), [(text.to_owned(), Other)]);
+            assert_eq!(spoken(text, It), text);
+        }
+        let text = "Il libro costa solo 12,50 €.";
+        assert_eq!(sentences_of(text, It), [(text.to_owned(), It)]);
+        assert_eq!(
+            spoken(text, It),
+            "Il libro costa solo dodici euro e cinquanta."
+        );
+    }
+
+    /// Known ceilings with an Italian default: Portuguese (no rival of Italian) and Latin
+    /// sentences that the detector rates Italian get Italian words.
+    #[test]
+    fn italian_default_ceilings() {
+        use Language::It;
+        for (text, said) in [
+            (
+                "O comboio parte às 18:30 e custa 12,50 €.",
+                "O comboio parte às diciotto e trenta e custa dodici euro e cinquanta.",
+            ),
+            ("A loja fecha às 21:00.", "A loja fecha às ventuno."),
+            (
+                "Roma condita est anno 753 ante Christum.",
+                "Roma condita est anno settecentocinquantatré ante Christum.",
+            ),
+        ] {
+            assert_eq!(spoken(text, It), said);
+        }
+    }
+
     /// A part that holds a letter of a non-Latin script is never Spanish-evident: a Russian or
     /// Ukrainian sentence joined to a Spanish one after a short form, or a Spanish sentence with a
     /// Greek or Cyrillic word, stays as written (the second a known ceiling). Greek "μ" / "Ω" typed

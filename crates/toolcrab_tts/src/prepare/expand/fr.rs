@@ -467,6 +467,7 @@ static FR: Romance = Romance {
         feminine: &["re"],
         before_noun: &[],
         neutral: &["e", "ème"],
+        glued: &[],
     },
     centuries: &[],
     phone: Phone {
@@ -475,6 +476,7 @@ static FR: Romance = Romance {
         first: "0",
         cues: PHONE_CUES,
         pairs: true,
+        longest: 3,
     },
     time: Time {
         before: TIME_BEFORE,
@@ -484,10 +486,13 @@ static FR: Romance = Romance {
         hour_mark: "h",
         say: time,
         mark_minutes: true,
+        dot: false,
     },
     year_set: "spellout-numbering",
     first_day: Some("premier"),
     elision: ("d'", "aeiouyhàâéèêëîïôûü"),
+    written_years: 0..=0,
+    first_day_ordinal: false,
 };
 
 fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
