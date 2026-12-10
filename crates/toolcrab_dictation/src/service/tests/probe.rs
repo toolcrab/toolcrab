@@ -314,3 +314,43 @@ fn a_shutdown_while_it_listens_leaves_no_file() {
     handle.shutdown();
     assert!(!rig.probe_wav().exists());
 }
+
+#[test]
+fn it_stops_the_replay_as_it_opens() {
+    let rig = rig("probe-replay");
+    rig.install();
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    handle.probe_start().unwrap();
+    assert_eq!(handle.snapshot().playing, None);
+    assert!(!rig.speaker.running());
+    assert_eq!(rig.arbiter.sounding(), None);
+    handle.shutdown();
+}
+
+#[test]
+fn it_stops_another_voice_but_a_replay_during_it_is_still_granted() {
+    let rig = rig("probe-voices");
+    rig.install();
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let other = rig
+        .arbiter
+        .take(Voice::ReadAloud, || Ok::<_, ()>(OtherVoice(stops.clone())))
+        .unwrap();
+    handle.probe_start().unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert!(!other.is_on());
+    assert_eq!(
+        (rig.arbiter.sounding(), rig.arbiter.recording()),
+        (None, false),
+        "the probe holds no recording on the arbiter"
+    );
+    handle.play(&a, None).unwrap();
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    assert_eq!(state(&handle), Some(ProbeState::Listening));
+    drop(other);
+    handle.shutdown();
+}

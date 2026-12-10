@@ -462,7 +462,8 @@ audio feature (which lowers other apps while one is held), so neither crate depe
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A
 voice takes the floor (`Arbiter::take`, `speech_player::read_aloud`): the voice that has it is
 stopped first, then the new one starts. A dictation recording (`Arbiter::record`, new or a
-continuation, not the microphone probe) stops any voice and refuses voices until it ends.
+continuation) stops any voice and refuses voices until it ends; the microphone probe stops any
+voice (`Arbiter::hush`) but does not refuse them.
 
 **Attention** (`attention.rs`, model in `toolcrab_ui::attention`). Items the user should act on,
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
@@ -663,7 +664,7 @@ sample; the pause after the last unit is played before `End`; the module has no 
 it (stopping it) when another voice takes the floor or a recording starts; each grant has a token,
 so the late end of an older voice frees nothing. The stop of the old voice and the start of the
 new one run in one turn on the caller's thread, outside the state lock: they may ask the arbiter
-and drop floors, but must not call `take` or `record`; a stop that panics is caught. Known
+and drop floors, but must not call `take`, `record` or `hush`; a stop that panics is caught. Known
 limit: the turn is one lock, so a slow `start` (opening a device) holds up a recording start
 behind it.
 

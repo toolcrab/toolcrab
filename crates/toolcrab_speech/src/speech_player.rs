@@ -320,7 +320,9 @@ impl SpeechPlayer {
 
 /// [`SpeechPlayer::start`] as the read-aloud voice of `arbiter`: the voice that sounds stops
 /// first; refused while a recording is on. Dropping the floor stops the speech; drop it on
-/// `End` too, so the floor is free. `on_event` must not call `Arbiter::take` or `record`.
+/// `End` too, so the floor is free. `on_event` must not call `Arbiter::take`, `record` or
+/// `hush`, nor wait for the dictation service thread, which may wait in those for this
+/// speech's drop: a deadlock.
 pub fn read_aloud(
     arbiter: &Arbiter,
     output: Box<dyn Output>,

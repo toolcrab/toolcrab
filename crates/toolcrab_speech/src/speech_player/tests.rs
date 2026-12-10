@@ -1190,10 +1190,7 @@ fn read_aloud_stops_the_replay_before_it_starts_and_plays_on_the_floor_to_its_en
         "the replay stopped once, before the speech's output started"
     );
     assert!(!replay.is_on());
-    assert_eq!(
-        (arbiter.sounding(), floor.voice()),
-        (Some(Voice::ReadAloud), Voice::ReadAloud)
-    );
+    assert_eq!(arbiter.sounding(), Some(Voice::ReadAloud));
     assert!(output.running());
     let unit = clip(&[framed()], &[], false);
     let expected = prepared(unit.clone());

@@ -1,4 +1,8 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use super::*;
 
@@ -173,7 +177,7 @@ fn the_rules_step_by_step() {
             match step {
                 Take(voice, who) => {
                     if let Some(floor) = take(&arbiter, &log, voice, who) {
-                        assert_eq!(floor.voice(), voice);
+                        assert_eq!(arbiter.sounding(), Some(voice));
                         floors.insert(who, floor);
                     }
                 }
@@ -260,24 +264,204 @@ fn a_stop_may_call_back_into_the_arbiter_and_drop_its_own_floor() {
 #[test]
 fn a_panicking_stop_does_not_leave_the_arbiter_stuck() {
     let (arbiter, log) = (Arbiter::default(), Log::default());
-    for stop_by in ["take", "record"] {
+    for by_take in [true, false] {
         let mut a = sound("a", &log);
         a.on_stop = Some(Box::new(|| panic!("a stop that panics")));
         let a = arbiter.take(Replay, || Ok::<_, ()>(a)).unwrap();
-        if stop_by == "take" {
+        if by_take {
             let b = take(&arbiter, &log, ReadAloud, "b").unwrap();
-            assert_eq!(arbiter.sounding(), Some(ReadAloud), "{stop_by}");
+            assert_eq!(arbiter.sounding(), Some(ReadAloud));
             drop(b);
         } else {
             let on = arbiter.record();
             assert_eq!((arbiter.sounding(), arbiter.recording()), (None, true));
             drop(on);
         }
-        assert!(!a.is_on(), "{stop_by}");
+        assert!(!a.is_on(), "by take: {by_take}");
         drop(a);
-        assert_eq!(arbiter.sounding(), None, "{stop_by}");
-        assert!(take(&arbiter, &log, Replay, "c").is_some(), "{stop_by}");
-        assert_eq!(arbiter.sounding(), None, "{stop_by}: c's floor was dropped");
+        assert_eq!(arbiter.sounding(), None, "by take: {by_take}");
+        assert!(
+            take(&arbiter, &log, Replay, "c").is_some(),
+            "by take: {by_take}"
+        );
+        assert_eq!(
+            arbiter.sounding(),
+            None,
+            "by take: {by_take}: c's floor was dropped"
+        );
         drain(&log);
     }
+}
+
+#[test]
+fn hush_stops_the_voice_once_and_refuses_no_voice_after() {
+    let (arbiter, log) = (Arbiter::default(), Log::default());
+    let (seen, back) = (log.clone(), arbiter.clone());
+    let mut a = sound("a", &log);
+    a.on_stop = Some(Box::new(move || {
+        let state = format!("a sees {:?} {}", back.sounding(), back.recording());
+        seen.lock().unwrap().push(state);
+    }));
+    let a = arbiter.take(Replay, || Ok::<_, ()>(a)).unwrap();
+    arbiter.hush();
+    assert_eq!(drain(&log), ["a sees None false", "stop a"]);
+    assert!(!a.is_on());
+    assert_eq!((arbiter.sounding(), arbiter.recording()), (None, false));
+    drop(a);
+    assert_eq!(drain(&log), Vec::<String>::new(), "stopped exactly once");
+
+    let b = take(&arbiter, &log, ReadAloud, "b").expect("a take right after is granted");
+    assert_eq!(drain(&log), ["start b"]);
+    assert_eq!(arbiter.sounding(), Some(ReadAloud));
+    drop(b);
+}
+
+#[test]
+fn hush_with_no_voice_does_nothing_and_keeps_a_recording_on() {
+    let (arbiter, log) = (Arbiter::default(), Log::default());
+    arbiter.hush();
+    assert_eq!((arbiter.sounding(), arbiter.recording()), (None, false));
+    assert!(take(&arbiter, &log, Replay, "a").is_some());
+
+    let on = arbiter.record();
+    arbiter.hush();
+    assert!(arbiter.recording(), "hush keeps the recording count");
+    assert!(take(&arbiter, &log, Replay, "b").is_none());
+    drop(on);
+    assert!(!arbiter.recording(), "one RecordingOn, one count");
+    assert_eq!(drain(&log), ["start a", "stop a", "refused b"]);
+}
+
+#[test]
+fn a_sound_whose_drop_takes_the_floor_on_its_own_thread_does_not_hang() {
+    let (arbiter, log) = (Arbiter::default(), Log::default());
+    let (done_tx, done) = mpsc::channel();
+    let (by, seen) = (arbiter.clone(), log.clone());
+    thread::spawn(move || {
+        let (back, inner) = (by.clone(), seen.clone());
+        let next: Arc<Mutex<Option<Floor<Sound>>>> = Arc::default();
+        let kept = next.clone();
+        let mut a = sound("a", &seen);
+        a.on_stop = Some(Box::new(move || {
+            *kept.lock().unwrap() = take(&back, &inner, ReadAloud, "b");
+        }));
+        let a = by.take(Replay, || Ok::<_, ()>(a)).unwrap();
+        drop(a);
+        done_tx.send(next.lock().unwrap().take()).unwrap();
+    });
+    let b = done
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the drop hung on itself")
+        .expect("the drop's take was granted");
+    assert_eq!(drain(&log), ["start b", "stop a"]);
+    assert_eq!(
+        (arbiter.sounding(), arbiter.recording()),
+        (Some(ReadAloud), false),
+        "the drop's voice has the floor; the old floor's release frees nothing"
+    );
+    assert!(b.is_on());
+    drop(b);
+    assert_eq!(arbiter.sounding(), None);
+}
+
+/// A floor whose sound's drop blocks on another thread until the gate is opened; the floor is
+/// dropped there, and this returns once the drop has begun.
+fn drop_blocked(arbiter: &Arbiter, log: &Log) -> (mpsc::Sender<()>, thread::JoinHandle<()>) {
+    let (entered_tx, entered) = mpsc::channel();
+    let (gate, gate_rx) = mpsc::channel::<()>();
+    let mut a = sound("a", log);
+    a.on_stop = Some(Box::new(move || {
+        entered_tx.send(()).unwrap();
+        gate_rx.recv().unwrap();
+    }));
+    let a = arbiter.take(Replay, || Ok::<_, ()>(a)).unwrap();
+    let owner = thread::spawn(move || drop(a));
+    entered.recv().unwrap();
+    (gate, owner)
+}
+
+/// Waits until the other thread's call took the old voice off the floor (its stop runs).
+fn until_stop_runs(arbiter: &Arbiter) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while arbiter.sounding() == Some(Replay) {
+        assert!(std::time::Instant::now() < deadline, "the stop never ran");
+        thread::yield_now();
+    }
+    // Room for a call that wrongly took the old drop as done to run ahead and log first.
+    thread::sleep(Duration::from_millis(20));
+}
+
+#[test]
+fn a_record_waits_for_the_drop_the_holder_has_under_way_on_another_thread() {
+    let (arbiter, log) = (Arbiter::default(), Log::default());
+    let (gate, owner) = drop_blocked(&arbiter, &log);
+    let (by, seen) = (arbiter.clone(), log.clone());
+    let recorder = thread::spawn(move || {
+        let on = by.record();
+        seen.lock().unwrap().push("recording on".into());
+        on
+    });
+    until_stop_runs(&arbiter);
+    gate.send(()).unwrap();
+    owner.join().unwrap();
+    let on = recorder.join().unwrap();
+    assert_eq!(drain(&log), ["stop a", "recording on"]);
+    assert_eq!((arbiter.sounding(), arbiter.recording()), (None, true));
+    drop(on);
+}
+
+#[test]
+fn a_take_starts_the_new_voice_only_after_the_drop_the_holder_has_under_way() {
+    let (arbiter, log) = (Arbiter::default(), Log::default());
+    let (gate, owner) = drop_blocked(&arbiter, &log);
+    let (by, seen) = (arbiter.clone(), log.clone());
+    let taker = thread::spawn(move || take(&by, &seen, ReadAloud, "b").unwrap());
+    until_stop_runs(&arbiter);
+    gate.send(()).unwrap();
+    owner.join().unwrap();
+    let b = taker.join().unwrap();
+    assert_eq!(drain(&log), ["stop a", "start b"]);
+    assert_eq!(
+        arbiter.sounding(),
+        Some(ReadAloud),
+        "a's late release frees nothing"
+    );
+    drop(b);
+}
+
+#[test]
+fn many_threads_taking_and_dropping_never_sound_two_at_once() {
+    let arbiter = Arbiter::default();
+    let (on, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let workers: Vec<_> = (0..4)
+        .map(|n| {
+            let (arbiter, on, most) = (arbiter.clone(), on.clone(), most.clone());
+            thread::spawn(move || {
+                let log = Log::default();
+                for i in 0..300 {
+                    let ended = on.clone();
+                    let floor = arbiter.take(if n % 2 == 0 { Replay } else { ReadAloud }, || {
+                        most.fetch_max(on.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        let mut s = sound("s", &log);
+                        s.on_stop = Some(Box::new(move || {
+                            thread::yield_now();
+                            ended.fetch_sub(1, Ordering::SeqCst);
+                        }));
+                        Ok::<_, ()>(s)
+                    });
+                    if i % 3 == 0 {
+                        drop(arbiter.record());
+                    }
+                    drop(floor);
+                    drain(&log);
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+    assert_eq!(on.load(Ordering::SeqCst), 0);
+    assert_eq!((arbiter.sounding(), arbiter.recording()), (None, false));
 }

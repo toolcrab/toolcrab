@@ -351,7 +351,8 @@ pub struct Deps {
     pub text: Arc<dyn TextHolder>,
     /// The machine's memory in bytes, for the text model advice; `None` when unknown.
     pub memory: Option<u64>,
-    /// The app's one voice at a time: a recording is on there, the replay takes the floor.
+    /// The app's one voice at a time: a recording holds a `RecordingOn`, the probe hushes any
+    /// voice, the replay takes the floor.
     pub arbiter: Arbiter,
 }
 
@@ -2435,7 +2436,8 @@ impl Controller {
     }
 
     /// Ends the recording on the recorder's side: the file is closed, the activity, the keep
-    /// awake, the ducking and the live numbers go. The id and how many samples the file holds.
+    /// awake, the ducking, the live numbers and the arbiter's recording go. The id and how many
+    /// samples the file holds.
     fn end_recording(&mut self) -> Option<(String, u32)> {
         let Recording {
             id,
@@ -2722,7 +2724,9 @@ impl Controller {
         if self.model != ModelState::Ready {
             return Err(Error::NoModel);
         }
-        self.stop_playback();
+        // The microphone would hear a voice; voices that start later are not refused.
+        self.arbiter.hush();
+        self.silenced();
         let capture = self.open_mic()?;
         let audio = self.store.probe_path();
         if let Some(dir) = audio.parent() {

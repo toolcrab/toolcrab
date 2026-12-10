@@ -4,15 +4,20 @@
 //! while a recording is on a voice is refused, not queued. Each grant has its own token, so the
 //! late end of an older voice never frees the floor of a newer one.
 //!
-//! Threads: any thread may call any method; one `Arbiter` is shared by clones. The stop of a
-//! voice (dropping its sound) and `take`'s `start` run on the calling thread, outside the state
-//! lock but inside the turn that gives the floor or starts a recording. So they, and a sound's own
-//! threads a stop waits for (a player's feeder), may call `sounding`, `recording`,
-//! [`Floor::with`] and drop a `Floor` or a `RecordingOn`, but never `take` or `record`: those
-//! wait for the turn they run in. A stop that panics is caught and the floor is still given.
+//! Threads: any thread may call any method; one `Arbiter` is shared by clones. A sound's drop
+//! ends before the next voice starts or a recording begins, on whichever thread it runs: the
+//! holder's own drop of its `Floor`, or the stop by `take` / `record`, which waits for a drop the
+//! holder has under way. The stop and `take`'s `start` run on the calling thread, outside the
+//! state lock but inside the turn that gives the floor or starts a recording. So `start`, a
+//! sound's drop, and a sound's own threads its drop waits for (a player's feeder, a read-aloud
+//! `on_event`), may call `sounding`, `recording`, [`Floor::with`] and drop a `Floor` or a
+//! `RecordingOn`, but never `take`, `record` or `hush`, nor anything that waits for a thread
+//! which may itself wait in those (the dictation service thread): those wait for the turn, which
+//! may wait for that drop, a deadlock. A stop that panics is caught and the floor is still given.
 
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, ThreadId};
 
 /// Who sounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +31,7 @@ pub enum Voice {
 /// Why `take` gave no floor.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused<E> {
-    /// A recording is on; the voice that sounds (none) is left as it is.
+    /// A recording is on: no voice sounds, and `start` did not run.
     Recording,
     /// `start` failed; the voice that sounded before is stopped all the same.
     Failed(E),
@@ -77,7 +82,13 @@ impl Arbiter {
             state.holder.take()
         };
         silence(old);
-        let sound = Arc::new(Mutex::new(Some(start().map_err(Refused::Failed)?)));
+        let sound = Arc::new(Slot {
+            state: Mutex::new(SoundState {
+                sound: Some(start().map_err(Refused::Failed)?),
+                dropping: None,
+            }),
+            dropped: Condvar::new(),
+        });
         let slot = sound.clone();
         let mut state = lock(&self.0.state);
         state.last += 1;
@@ -85,11 +96,10 @@ impl Arbiter {
         state.holder = Some(Holder {
             token,
             voice,
-            stop: Box::new(move || drop(take_sound(&slot))),
+            stop: Box::new(move || slot.stop_and_wait()),
         });
         Ok(Floor {
             token,
-            voice,
             sound,
             arbiter: self.clone(),
         })
@@ -98,17 +108,30 @@ impl Arbiter {
     /// A recording starts: the voice that sounds stops, and `take` is refused until every
     /// `RecordingOn` is dropped.
     pub fn record(&self) -> RecordingOn {
-        let _turn = lock(&self.0.turn);
-        let old = {
-            let mut state = lock(&self.0.state);
-            state.recordings += 1;
-            state.holder.take()
-        };
-        silence(old);
+        self.stop_holder(true);
         RecordingOn(self.clone())
     }
 
-    /// The voice that has the floor.
+    /// Stops the voice that has the floor, if any, without starting a recording: voices are not
+    /// refused after it.
+    pub fn hush(&self) {
+        self.stop_holder(false);
+    }
+
+    /// Takes the floor from its voice and stops it in one turn; `record` counts a recording first.
+    fn stop_holder(&self, record: bool) {
+        let _turn = lock(&self.0.turn);
+        let old = {
+            let mut state = lock(&self.0.state);
+            if record {
+                state.recordings += 1;
+            }
+            state.holder.take()
+        };
+        silence(old);
+    }
+
+    /// The voice that has the floor now.
     pub fn sounding(&self) -> Option<Voice> {
         lock(&self.0.state).holder.as_ref().map(|h| h.voice)
     }
@@ -149,24 +172,72 @@ impl Drop for RecordingOn {
 /// also frees the floor, unless a newer voice has it. Drop it when the sound ends by itself.
 pub struct Floor<S> {
     token: u64,
-    voice: Voice,
-    sound: Arc<Mutex<Option<S>>>,
+    sound: Arc<Slot<S>>,
     arbiter: Arbiter,
+}
+
+/// The sound of one floor, shared by the `Floor` and the arbiter's stop.
+struct Slot<S> {
+    state: Mutex<SoundState<S>>,
+    /// Notified when `dropping` is cleared.
+    dropped: Condvar,
+}
+
+struct SoundState<S> {
+    sound: Option<S>,
+    /// The thread dropping the sound, taken out and its drop not ended yet.
+    dropping: Option<ThreadId>,
+}
+
+/// Clears `dropping` when the drop of the sound ends, by a panic too.
+struct DropEnd<'a, S>(&'a Slot<S>);
+
+impl<S> Drop for DropEnd<'_, S> {
+    fn drop(&mut self) {
+        lock(&self.0.state).dropping = None;
+        self.0.dropped.notify_all();
+    }
+}
+
+impl<S> Slot<S> {
+    /// Drops the sound, if still there, outside the slot's lock: a sound's threads may call
+    /// [`Floor::with`] while its drop waits for them.
+    fn stop(&self) {
+        let sound = {
+            let mut state = lock(&self.state);
+            let Some(sound) = state.sound.take() else {
+                return;
+            };
+            state.dropping = Some(thread::current().id());
+            sound
+        };
+        let _end = DropEnd(self);
+        drop(sound);
+    }
+
+    /// Stops the sound, or waits for its drop the holder has under way on another thread. On the
+    /// dropping thread itself (a drop that wrongly calls `take` / `record`) it does not wait.
+    fn stop_and_wait(&self) {
+        self.stop();
+        let me = thread::current().id();
+        let state = lock(&self.state);
+        drop(
+            self.dropped
+                .wait_while(state, |s| s.dropping.is_some_and(|by| by != me))
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
 }
 
 impl<S> Floor<S> {
     /// Runs `f` on the sound; `None` once it was stopped. A stop waits for `f` to return.
     pub fn with<R>(&self, f: impl FnOnce(&S) -> R) -> Option<R> {
-        lock(&self.sound).as_ref().map(f)
+        lock(&self.sound.state).sound.as_ref().map(f)
     }
 
     /// The sound was not stopped yet.
     pub fn is_on(&self) -> bool {
-        lock(&self.sound).is_some()
-    }
-
-    pub fn voice(&self) -> Voice {
-        self.voice
+        lock(&self.sound.state).sound.is_some()
     }
 
     /// Stops the sound and frees the floor, as dropping it does.
@@ -177,15 +248,10 @@ impl<S> Floor<S> {
 
 impl<S> Drop for Floor<S> {
     fn drop(&mut self) {
-        // The sound stops before the floor is free, so a voice granted next never overlaps it.
-        drop(take_sound(&self.sound));
+        // No wait here: a stop's drop of this sound may drop this floor on its own thread.
+        self.sound.stop();
         self.arbiter.release(self.token);
     }
-}
-
-/// Takes the sound out of its slot, so it is dropped outside the slot's lock.
-fn take_sound<S>(slot: &Mutex<Option<S>>) -> Option<S> {
-    lock(slot).take()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
