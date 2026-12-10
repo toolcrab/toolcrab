@@ -4,7 +4,8 @@
 //! them the test passes without running.
 //!
 //! A load of a missing model fails with the helper's line. One load: a short unit, then a long one
-//! cancelled mid-synthesis (the time from cancel to return is printed).
+//! cancelled mid-synthesis (the time from cancel to return is printed). A second test speaks in an
+//! embedded voice written out by `voices`; it needs only the helper, model and codec.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,7 +13,50 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use toolcrab_tts::{Engine, Error, LoadOptions, ProcessEngine, Unit, Voice};
+use toolcrab_tts::{Engine, Error, LoadOptions, ProcessEngine, Unit, Voice, voices};
+
+#[test]
+fn speaks_in_an_embedded_voice() {
+    let env = |name: &str| std::env::var(name).ok();
+    let (Some(helper), Some(model), Some(codec)) = (
+        env("TOOLCRAB_TTS_HELPER"),
+        env("TOOLCRAB_TTS_MODEL"),
+        env("TOOLCRAB_TTS_CODEC"),
+    ) else {
+        eprintln!("skipped: TOOLCRAB_TTS_HELPER / _MODEL / _CODEC not set");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("toolcrab-tts-real-voice-{}", std::process::id()));
+    let voice = voices::voice("ru-m2").unwrap().write_to(&dir).unwrap();
+    let engine = ProcessEngine::new(helper.into());
+    let loaded = engine
+        .load(
+            Path::new(&model),
+            Path::new(&codec),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+    let unit = Unit {
+        duration: Some(2.0),
+        ..Unit::new("Добрый вечер, это проверка.", voice)
+    };
+    let mut pcm = Vec::new();
+    let total = engine
+        .speak(
+            &loaded,
+            &unit,
+            &mut |p| pcm.extend_from_slice(p),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(total, 48_000);
+    assert_eq!(pcm.len(), 48_000);
+    assert!(
+        pcm.iter().any(|&s| s.unsigned_abs() > 1000),
+        "silent output"
+    );
+}
 
 #[test]
 fn speaks_a_unit_and_stops_a_long_one() {
