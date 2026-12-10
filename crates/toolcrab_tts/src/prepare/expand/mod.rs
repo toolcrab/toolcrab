@@ -7,6 +7,11 @@
 
 mod de;
 mod en;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no language speaks through CLDR rules yet")
+)]
+mod rbnf;
 mod ru;
 mod slavic;
 mod uk;

@@ -7641,6 +7641,7 @@ dependencies = [
 name = "toolcrab_tts"
 version = "0.2.2"
 dependencies = [
+ "icu_plurals",
  "log",
  "serde",
  "serde_json",

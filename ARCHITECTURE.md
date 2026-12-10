@@ -720,6 +720,23 @@ none (the engine estimates it; German too, as nobody has calibrated it by ear) a
 length units (a digit or East Asian character counts 3) of the expanded text, so that estimate stays
 well under 30 s. Each piece carries the input bytes it covers.
 
+**Numbers from CLDR rules** (`expand/rbnf.rs`, not used by any language yet). A small interpreter
+of Unicode CLDR spellout rules (RBNF) writes whole numbers as words for es, fr, it, pt, tr and ja
+by a rule set named as in CLDR (`spellout-numbering`, `spellout-numbering-year`,
+`spellout-cardinal[-masculine|-feminine]`). Contract: for the shipped rule text the words equal
+ICU's (compared on about two million numbers, every base value × k ± 1 among them; pinned by the
+per-language tables in the tests). The loader accepts only a small closed grammar, the constructs
+the shipped data uses, and rejects a language whole on anything else, so new syntax in a data
+update fails the "all shipped rules load" test instead of reaching a user; rule text outside the
+shipped data is not claimed to match ICU. For any input, `spell(language, set, n)` gives the words
+for the whole number or `None`, never part of them and never a panic, with the work bounded by a
+fixed number of steps; `None` for an unknown language or set, a number below the set's first base
+value or one the rules hand to digits (10^18 and up), or rules that loop or take more steps.
+Plural words ("million" / "millions") take the category from `icu_plurals`. The rules are vendored
+as plain text in `crates/toolcrab_tts/data/rbnf/` from CLDR tag `release-49` (Unicode-3.0, notice
+beside them); `convert.py` there regenerates them from a newer tag (see its README), and the tests
+then pin the words of sample numbers. Ru, uk, en and de keep their own code.
+
 **Downloads** (`toolcrab_fetch`). `download` resumes a `<name>.part` and installs it only when
 size and SHA-256 match. `Http::get_text` is a capped (1 MiB) request with an ETag. Requests
 carry no header beyond `User-Agent: Toolcrab/<version>`, `Accept` and `Range` / `If-None-Match`.
