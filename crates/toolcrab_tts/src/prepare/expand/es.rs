@@ -6,9 +6,9 @@
 //!
 //! Invariants:
 //! - Words go only into Spanish-evident text: Spanish has a join table, so the evidence rule of
-//!   `prepare` holds for it (Spanish must beat each of its rivals, English and German, alone). A
-//!   sentence without a number needs no evidence, so its short forms are said; a sentence with a
-//!   number that is not evident goes as written whole.
+//!   `prepare` holds for it (Spanish must beat each of its rivals alone: English, German, French,
+//!   Italian and Portuguese). A sentence without a number needs no evidence, so its short forms
+//!   are said; a sentence with a number that is not evident goes as written whole.
 //! - A number whose words depend on the gender of the noun after it (a group ending in 1 but not
 //!   11, "un / una"; a hundreds digit 2–9 below the millions, "doscientos / doscientas") stays as
 //!   written before an ordinary word and alone. It is said where the token fixes the gender: a
@@ -39,20 +39,17 @@
 //! `not_nouns`: "1.000.000 personas", "1.000.000 PERSONAS"; "1.000.000 euros" is "un millón de
 //! euros", "1.000.000 y más" "un millón y más"), a glued sign-first amount before a scale word
 //! written out, in any case ("$5 mil", "€21 millones", "$5 MILLONES"; "€21 mill." is "veintiún
-//! millones de euros"), a sign after a letter ("US$5").
+//! millones de euros"), a sign after a letter ("US$5"), spaced minutes after the hour mark ("a
+//! las 18 h 30"), the hour noun after the mark ("a las 21 h horas").
 //! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
-use super::romance::{self, Marks, Ordinal, Phone, Romance, Time, cardinal, phrase};
+use super::romance::{self, Marks, Ordinal, Phone, Romance, Time, cardinal, forms, phrase};
 use super::{
     Lang, Language, Latin, Noun, Phrase, Run, Said, Short, Token, Words, money, noun, short,
 };
-
-const fn forms(one: &'static str, many: &'static str) -> [&'static str; 4] {
-    [one, many, one, many]
-}
 
 const CENT: Noun = noun(&[], forms("céntimo", "céntimos"), M);
 const CENTAVO: Noun = noun(&[], forms("centavo", "centavos"), M);
@@ -308,7 +305,13 @@ static LATIN: Latin = Latin {
     say,
     decimal_comma: true,
     capital_nouns: false,
-    rivals: &[Language::En, Language::De],
+    rivals: &[
+        Language::En,
+        Language::De,
+        Language::Fr,
+        Language::It,
+        Language::Pt,
+    ],
     scales: &SCALES,
     scales_written: &["mil"],
     token,
@@ -331,13 +334,7 @@ const fn ordinal(
 /// lone 1 is "mil"), or has a hundreds digit 2–9 ("doscientos / doscientas"); the millions and up
 /// agree with "millón".
 fn gendered(n: u64) -> bool {
-    [n % 1000, n / 1000 % 1000]
-        .into_iter()
-        .enumerate()
-        .any(|(k, group)| {
-            group % 10 == 1 && group % 100 != 11 && !(k == 1 && group == 1)
-                || (2..=9).contains(&(group / 100))
-        })
+    romance::groups_gendered(n, 1..=1)
 }
 
 /// Words, lower case, one of which among the three words before nine digits grouped like
@@ -400,17 +397,6 @@ fn time(r: &Romance, hour: u64, minute: u64, hours: Option<&Noun>) -> Option<Str
     Some(phrase(&[&hour_words, &zero, &minutes, noun]))
 }
 
-/// "ocho de diciembre de dos mil veintiséis": the bare day, "de", the month, "de" and the year.
-fn date(r: &Romance, day: u64, month: &str, year: Option<u64>) -> Option<String> {
-    let day = cardinal(r.code, day, None)?;
-    let year = match year {
-        Some(n) => romance::year(r, n)?,
-        None => String::new(),
-    };
-    let of_year = if year.is_empty() { "" } else { r.date_of };
-    Some(phrase(&[&day, r.date_of, month, of_year, &year]))
-}
-
 static ES: Romance = Romance {
     code: "es",
     gendered,
@@ -423,7 +409,6 @@ static ES: Romance = Romance {
     cents_with: "con",
     of: "de",
     date_of: "de",
-    date,
     day_until: "al",
     year_after: &["en", "de", "del", "desde", "hasta", "año", "entre"],
     year_links: &["a", "al", "hasta", "o", "y"],
@@ -455,6 +440,7 @@ static ES: Romance = Romance {
         glued: &[],
     },
     centuries: &["siglo", "siglos"],
+    ordinal_centuries: false,
     phone: Phone {
         country: "34",
         digits: 9,
@@ -468,15 +454,15 @@ static ES: Romance = Romance {
         range: ("de", "a"),
         after: TIME_AFTER,
         ratios: RATIOS,
-        hour_mark: "h",
         say: time,
         mark_minutes: false,
         dot: false,
     },
     year_set: "spellout-numbering-year",
-    first_day: None,
     elision: ("", ""),
-    written_years: 0..=0,
+    elided: &[],
+    #[allow(clippy::reversed_empty_ranges)]
+    written_years: 1..=0,
     first_day_ordinal: false,
 };
 
@@ -494,14 +480,8 @@ fn number(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{check, sentence};
+    use super::super::{as_written, check};
     use crate::prepare::Language;
-
-    fn written(texts: &[&str]) {
-        for text in texts {
-            assert_eq!(sentence(text, Language::Es), *text);
-        }
-    }
 
     #[test]
     fn gender_free_numbers_are_said_everywhere() {
@@ -530,26 +510,29 @@ mod tests {
     /// gender: as written before an ordinary word and alone.
     #[test]
     fn gender_dependent_numbers_stay_before_a_word_and_alone() {
-        written(&[
-            "1",
-            "21",
-            "21 personas",
-            "31 años",
-            "101 dálmatas",
-            "200 personas",
-            "201 páginas",
-            "211 casas",
-            "350 asientos",
-            "1001 noches",
-            "1.250 empleados",
-            "4500 vecinos",
-            "12.500 personas",
-            "21 000 personas",
-            "21.000",
-            "1.200.000 personas",
-            "3.400.000 habitantes",
-            "Tengo 1.",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "1",
+                "21",
+                "21 personas",
+                "31 años",
+                "101 dálmatas",
+                "200 personas",
+                "201 páginas",
+                "211 casas",
+                "350 asientos",
+                "1001 noches",
+                "1.250 empleados",
+                "4500 vecinos",
+                "12.500 personas",
+                "21 000 personas",
+                "21.000",
+                "1.200.000 personas",
+                "3.400.000 habitantes",
+                "Tengo 1.",
+            ],
+        );
     }
 
     #[test]
@@ -593,7 +576,10 @@ mod tests {
     /// stays as written; a thousands part that is not gendered is said.
     #[test]
     fn a_feminine_noun_after_gendered_thousands_stays() {
-        written(&["200.000 libras", "21 000 libras", "21.000 h", "1.201.000 h"]);
+        as_written(
+            Language::Es,
+            &["200.000 libras", "21 000 libras", "21.000 h", "1.201.000 h"],
+        );
         check(
             Language::Es,
             &[
@@ -618,22 +604,25 @@ mod tests {
                 ),
             ],
         );
-        written(&[
-            "€1,5 millones",
-            "€21 millones",
-            "€1 millón",
-            "$200 millones de dólares",
-            "Costó €21 millones.",
-            "$5 MILLONES",
-            "$5 Millones",
-            "$5 millones",
-            "-$5 millones",
-            "$5 mil",
-            "€21 mil",
-            "$5 MIL",
-            "US$5 millones",
-            "US$5",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "€1,5 millones",
+                "€21 millones",
+                "€1 millón",
+                "$200 millones de dólares",
+                "Costó €21 millones.",
+                "$5 MILLONES",
+                "$5 Millones",
+                "$5 millones",
+                "-$5 millones",
+                "$5 mil",
+                "€21 mil",
+                "$5 MIL",
+                "US$5 millones",
+                "US$5",
+            ],
+        );
     }
 
     /// The known ceilings, as they are said.
@@ -694,19 +683,22 @@ mod tests {
                 ),
             ],
         );
-        written(&[
-            "2 mill. personas",
-            "5 mill. habitantes",
-            "2,5 mill. personas",
-            "1.000.000 personas",
-            "2.000.000 personas",
-            "21.000.000 personas",
-            "1.200.000 personas",
-            "1.000.000 PERSONAS",
-            "1.000.000 Habitantes",
-            "1.000.000 Seat Ibiza",
-            "3.000.000 EUROS",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "2 mill. personas",
+                "5 mill. habitantes",
+                "2,5 mill. personas",
+                "1.000.000 personas",
+                "2.000.000 personas",
+                "21.000.000 personas",
+                "1.200.000 personas",
+                "1.000.000 PERSONAS",
+                "1.000.000 Habitantes",
+                "1.000.000 Seat Ibiza",
+                "3.000.000 EUROS",
+            ],
+        );
     }
 
     #[test]
@@ -759,17 +751,20 @@ mod tests {
                 ("2,5 h", "dos coma cinco horas"),
             ],
         );
-        written(&[
-            "1,5",
-            "1,5 toneladas",
-            "200,5 toneladas",
-            "1,5 h",
-            "21,5 h",
-            "-21 personas",
-            "100km",
-            "5x",
-            "a-5",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "1,5",
+                "1,5 toneladas",
+                "200,5 toneladas",
+                "1,5 h",
+                "21,5 h",
+                "-21 personas",
+                "100km",
+                "5x",
+                "a-5",
+            ],
+        );
     }
 
     #[test]
@@ -798,7 +793,7 @@ mod tests {
                 ("1.000.000,50 €", "un millón de euros con cincuenta"),
             ],
         );
-        written(&["12,505 €"]);
+        as_written(Language::Es, &["12,505 €"]);
     }
 
     #[test]
@@ -818,15 +813,18 @@ mod tests {
                 ("2-3", "dos a tres"),
             ],
         );
-        written(&[
-            "5-3 días",
-            "2-2",
-            "1-2 personas",
-            "20-21 personas",
-            "200-300 personas",
-            "1990-1995",
-            "Ganó 2-1.",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "5-3 días",
+                "2-2",
+                "1-2 personas",
+                "20-21 personas",
+                "200-300 personas",
+                "1990-1995",
+                "Ganó 2-1.",
+            ],
+        );
     }
 
     #[test]
@@ -872,23 +870,26 @@ mod tests {
                 ("vimos 2010 a 2021", "vimos dos mil diez a 2021"),
             ],
         );
-        written(&[
-            "1999",
-            "Vinieron 1999 personas.",
-            "de 1900 personas",
-            "en 1500 casas",
-            "en 999",
-            "en 2101",
-            "en 2500",
-            "en 1.999",
-            "de 1200 a 1500 personas",
-            "desde 1200 hasta 1500 plazas",
-            "en 1200 o 1300 casas",
-            "en 1900 y 1950 casas",
-            "a 2021",
-            "de 1200 a 2021 personas",
-            "entre 2001 y 2021 personas",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "1999",
+                "Vinieron 1999 personas.",
+                "de 1900 personas",
+                "en 1500 casas",
+                "en 999",
+                "en 2101",
+                "en 2500",
+                "en 1.999",
+                "de 1200 a 1500 personas",
+                "desde 1200 hasta 1500 plazas",
+                "en 1200 o 1300 casas",
+                "en 1900 y 1950 casas",
+                "a 2021",
+                "de 1200 a 2021 personas",
+                "entre 2001 y 2021 personas",
+            ],
+        );
     }
 
     #[test]
@@ -915,20 +916,23 @@ mod tests {
                 ("del 1 al 21 de mayo", "del uno al veintiuno de mayo"),
             ],
         );
-        written(&[
-            "31/04/2026",
-            "08/12/0999",
-            "08-12-2026",
-            "1-2-3",
-            "08/13/2026",
-            "8/12",
-            "08/12/26",
-            "1/2",
-            "24/7",
-            "41 de mayo",
-            "1 de los niños",
-            "21 de ellos",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "31/04/2026",
+                "08/12/0999",
+                "08-12-2026",
+                "1-2-3",
+                "08/13/2026",
+                "8/12",
+                "08/12/26",
+                "1/2",
+                "24/7",
+                "41 de mayo",
+                "1 de los niños",
+                "21 de ellos",
+            ],
+        );
     }
 
     #[test]
@@ -969,27 +973,30 @@ mod tests {
                 ),
             ],
         );
-        written(&[
-            "24:00",
-            "18:60",
-            "18:30hs",
-            "14:30:00",
-            "1:2",
-            "a escala 1:50",
-            "una proporción de 1:10",
-            "en relación 3:20 con",
-            "el marcador 10:15",
-            "una proporción de 10:30",
-            "el marcador final: 12:10",
-            "el resultado fue 12:10",
-            "venció por 21:15",
-            "ganó 21:15",
-            "ganó a las 21:15",
-            "perdió 18:21 ayer",
-            "empataron 21:21",
-            "Llegó 9:30",
-            "9:30",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "24:00",
+                "18:60",
+                "18:30hs",
+                "14:30:00",
+                "1:2",
+                "a escala 1:50",
+                "una proporción de 1:10",
+                "en relación 3:20 con",
+                "el marcador 10:15",
+                "una proporción de 10:30",
+                "el marcador final: 12:10",
+                "el resultado fue 12:10",
+                "venció por 21:15",
+                "ganó 21:15",
+                "ganó a las 21:15",
+                "perdió 18:21 ayer",
+                "empataron 21:21",
+                "Llegó 9:30",
+                "9:30",
+            ],
+        );
     }
 
     #[test]
@@ -1016,21 +1023,24 @@ mod tests {
                 ("el 7.º día", "el séptimo día"),
             ],
         );
-        written(&[
-            "el 1.º premio",
-            "el 1º premio",
-            "1.º Premio",
-            "el 3.º piso",
-            "1.º también",
-            "11.º",
-            "11.ª planta",
-            "0.º",
-            "01.º",
-            "2.er",
-            "1.os",
-            "1.as",
-            "1.e",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "el 1.º premio",
+                "el 1º premio",
+                "1.º Premio",
+                "el 3.º piso",
+                "1.º también",
+                "11.º",
+                "11.ª planta",
+                "0.º",
+                "01.º",
+                "2.er",
+                "1.os",
+                "1.as",
+                "1.e",
+            ],
+        );
     }
 
     /// "º" glued to a number or after a space, without a dot, may be a degree sign: as written.
@@ -1042,20 +1052,31 @@ mod tests {
                 ("Hace 5 ºC.", "Hace cinco grados."),
                 ("5 º C", "cinco grados"),
                 ("la 3ª planta", "la tercera planta"),
+                // Only "º" / "°" glued before "C", "F" or a unit is a degree sign.
+                ("Vive en la 2ª C", "Vive en la segunda C"),
+                ("La 2ª F", "La segunda F"),
+                ("Es el 1er C", "Es el primer C"),
+                ("Es la 1ª h", "Es la primera h"),
+                ("Hace 20°C", "Hace veinte grados"),
             ],
         );
-        written(&[
-            "1º",
-            "solo 5º de temperatura",
-            "hasta los 3º",
-            "Hace 5º en Burgos.",
-            "Estamos a -3º.",
-            "Gira 5º a la derecha.",
-            "25 º",
-            "Vive en el 5º piso.",
-            "5º C",
-            "5ºC",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "1º",
+                "solo 5º de temperatura",
+                "hasta los 3º",
+                "Hace 5º en Burgos.",
+                "Estamos a -3º.",
+                "Gira 5º a la derecha.",
+                "25 º",
+                "Vive en el 5º piso.",
+                "5º C",
+                "5ºC",
+                "5º km",
+                "5º F",
+            ],
+        );
     }
 
     #[test]
@@ -1072,14 +1093,17 @@ mod tests {
                 ("siglo XXX", "siglo treinta"),
             ],
         );
-        written(&[
-            "Carlos III",
-            "siglo IIII",
-            "siglo XXXI",
-            "siglo XL",
-            "siglo xxi",
-            "Felipe VI",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "Carlos III",
+                "siglo IIII",
+                "siglo XXXI",
+                "siglo XL",
+                "siglo xxi",
+                "Felipe VI",
+            ],
+        );
     }
 
     #[test]
@@ -1143,26 +1167,29 @@ mod tests {
                 ),
             ],
         );
-        written(&[
-            "al 912 345 678 esta tarde",
-            "812 300 450 habitantes",
-            "…el número gratuito 900 100 100 está disponible…",
-            "Llama gratis ya al 900 100 100.",
-            "912 345 678",
-            "600 100 100 personas",
-            "600 000 000 de euros",
-            "Llame al +34  y espere.",
-            "+34 ",
-            "+34",
-            "912345678",
-            "512 345 678",
-            "912 345 67",
-            "912 345 6789",
-            "+44 912 345 678",
-            "+34 512 345 678",
-            "(91) 234 56 78",
-            "Tengo 2 3",
-        ]);
+        as_written(
+            Language::Es,
+            &[
+                "al 912 345 678 esta tarde",
+                "812 300 450 habitantes",
+                "…el número gratuito 900 100 100 está disponible…",
+                "Llama gratis ya al 900 100 100.",
+                "912 345 678",
+                "600 100 100 personas",
+                "600 000 000 de euros",
+                "Llame al +34  y espere.",
+                "+34 ",
+                "+34",
+                "912345678",
+                "512 345 678",
+                "912 345 67",
+                "912 345 6789",
+                "+44 912 345 678",
+                "+34 512 345 678",
+                "(91) 234 56 78",
+                "Tengo 2 3",
+            ],
+        );
     }
 
     #[test]
@@ -1195,7 +1222,7 @@ mod tests {
                 ),
             ],
         );
-        written(&["n.º uno", "Sr"]);
+        as_written(Language::Es, &["n.º uno", "Sr"]);
         check(Language::Es, &[("c/ Mayor 5", "c/ Mayor cinco")]);
     }
 
@@ -1471,6 +1498,68 @@ mod tests {
                     "Vinieron aprox. 300 personas.",
                     "Vinieron aproximadamente 300 personas.",
                 ),
+            ],
+        );
+    }
+
+    /// The shared rules that Italian's data turns on stay off for Spanish.
+    #[test]
+    fn shared_rules_stay_off_for_spanish() {
+        check(
+            Language::Es,
+            &[
+                ("El 1 de mayo", "El uno de mayo"),
+                ("en 1999", "en mil novecientos noventa y nueve"),
+                ("08/12/2026", "ocho de diciembre de dos mil veintiséis"),
+                ("el 3° piso", "el tres° piso"),
+            ],
+        );
+        as_written(
+            Language::Es,
+            &["a las 21.00", "1 mayo", "llame al 612 3456 78"],
+        );
+    }
+
+    /// No minutes after the hour mark in Spanish; the hour noun after a time is said once.
+    #[test]
+    fn the_hour_mark_and_noun_after_a_time() {
+        check(
+            Language::Es,
+            &[
+                ("a las 14:30 horas", "a las catorce treinta horas"),
+                ("a las 14:30 h", "a las catorce treinta horas"),
+                ("a las 18 h", "a las dieciocho horas"),
+            ],
+        );
+        as_written(Language::Es, &["a las 18 h 30", "a las 9 h 05"]);
+    }
+
+    /// The hour mark, a space and two digits stay as written up to the end of the whole number
+    /// and its unit, with or without a cue, as the glued "18h30" does; a duration with no cue is
+    /// said. The hour noun written out after the mark stays as written with it.
+    #[test]
+    fn spaced_minutes_and_the_hour_noun_after_the_mark() {
+        as_written(
+            Language::Es,
+            &[
+                "a las 9 h 10,5 km",
+                "a las 9 h 10:30",
+                "a las 9 h 30 min",
+                "Abre 18 h 30",
+                "Abre de 18 h 30-19 h",
+                "a las 21 h horas",
+                "a las 21h horas",
+                "Dura 3 h horas",
+            ],
+        );
+        check(
+            Language::Es,
+            &[
+                ("a las 9 h 10,5 km hoy", "a las 9 h 10,5 km hoy"),
+                ("Tardó 5 h 20 min", "Tardó cinco horas veinte minutos"),
+                ("a las 9 h 5", "a las nueve horas cinco"),
+                ("Son 18 h 305", "Son dieciocho horas 305"),
+                ("a las 21 h hoy", "a las veintiuna horas hoy"),
             ],
         );
     }

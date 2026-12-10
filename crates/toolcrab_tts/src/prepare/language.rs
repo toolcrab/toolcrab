@@ -5,7 +5,7 @@ use whatlang::{Detector, Lang};
 
 use super::{WIDE_UNITS, wide};
 
-/// A language the text is spoken in. Ru, Uk, En, De, Es, Fr and It are expanded: numbers are
+/// A language the text is spoken in. Ru, Uk, En, De, Es, Fr, It and Pt are expanded: numbers are
 /// written as words. Ru, Uk and En are also budgeted: each piece has its own time budget. The
 /// others go to the model as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +61,8 @@ const OVER_ENGLISH: f64 = 0.1;
 /// The same bar, against each rival alone, for a sentence or a part of one that carries a number.
 /// Measured with German against English only: German won on short non-German parts at up to 0.18
 /// ("Gracias 20 veces.", "My sister is 30." 0.16, "August has 31 days." 0.15); on German ones from
-/// 0.15 ("Es sind 10 Min.") to 1.0. Spanish against German and English takes the same bar.
+/// 0.15 ("Es sind 10 Min.") to 1.0. Spanish, French, Italian and Portuguese against their rivals take
+/// the same bar.
 pub(super) const PART_OVER_RIVAL: f64 = 0.2;
 /// The same bar for an unsure sentence that takes the language of all Latin sentences: the
 /// sentence alone must pick that language over En at all; 0.1 lost a German sentence.

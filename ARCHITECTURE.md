@@ -646,7 +646,7 @@ at a repository commit.
 and sentences (ru / uk / en abbreviations, decimals and initials do not split; `。！？` end one unless
 a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
 pieces. The splitter does not know the sentence's language; a language may give a join table
-(`split::Joins`, German and Spanish; the ru / uk / en abbreviation list stays in the splitter) of
+(`split::Joins`: German, Spanish, French, Italian and Portuguese; the ru / uk / en abbreviation list stays in the splitter) of
 where its sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr.", "Sr.",
 "EE. UU.", "pág."), German weekdays, and,
 when the table's `ordinal_dot` switch is on (German), 1–3 digits before a letter ("am 8.
@@ -656,7 +656,7 @@ clause ("usw.", "etc.", "km/h.") always end one. Spanish nouns have no capital, 
 are the capitalised sentence openers ("El", "Luego", "Mi"); a capital after its short form is a
 name ("Sr. García"). Each sentence the splitter gives (a part) first takes the language it has
 alone. Invariant J1: each table's joins are judged on their own. The tables go in turn (German,
-then Spanish) over the parts no earlier table kept; a table's chain is the parts it goes on
+Spanish, French, Italian, Portuguese) over the parts no earlier table kept; a table's chain is the parts it goes on
 between, in one paragraph. A chain is not joined when one of its parts alone is in a language
 other than the table's language and "other" (a Russian, English or French sentence after "am 8."
 keeps its own piece and language; one such part keeps the whole chain apart). It is kept as one
@@ -669,9 +669,10 @@ broken by a Spanish one ("Unter Tel. 030 1234567 … 5 Mill. Euro") nor the othe
 alone (tested against a single table; where its pieces are cut may differ). A kept join only removes a cut; a number word of L in a foreign part is
 the one harm. Invariant E1 (evidence): a part is L-evident when it is Latin text that passes the check for
 L: the detector guesses it as L, and L beats each of its rivals alone (`expand::rivals`, data of
-the language: German against English, Spanish against English and German) by `PART_OVER_RIVAL`
+the language: German against English; Spanish, French, Italian and Portuguese each against English,
+German and the other three) by `PART_OVER_RIVAL`
 (0.2).
-Names are not evidence: for an L whose nouns are lower-case (`capital_nouns` false: Spanish) the
+Names are not evidence: for an L whose nouns are lower-case (`capital_nouns` false: Spanish, French, Italian, Portuguese) the
 part passes the check whole, passes it again without its capitalised words (a capital then a
 lower-case letter; ALL-CAPS words stay; the first word with a letter stays, whatever "¿", quote or
 list mark comes before it), and keeps at least `WORDS_LEFT` (2) words with a letter without them.
@@ -680,17 +681,18 @@ rain …", Title Case ("Del Mar Racetrack Draws 40.000 Fans.") and a part of not
 numbers ("Plaza Mayor 5, Madrid.") are not Spanish-evident and go as written, as do short parts
 ("Precio: 25 €"; "300 personas." after "Vinieron aprox.", since each part of a chain is judged
 alone). German keeps the check on the whole part only (its nouns are capitalised). Measured: 85 / 50
-/ 50 of 379 German lines get German number words (defaults De / Ru / En), and 32 of the 73 rows of
-the Spanish set get Spanish words; 3 words left would cost Spanish sentences such as "José Luis
-García, 45 años.". German needs to beat English only, so its labels and words are those it has
-without the Spanish table. Known ceilings: German text whose leftover words still look Spanish
+/ 50 of 379 German lines get German number words (defaults De / Ru / En); with its own default, 31
+of the 73 rows of the Spanish set get Spanish words, 52 of 73 French, 41 of 73 Italian and 33 of 79
+Portuguese rows words of their language (the other three Romance languages as rivals cost 1, 2, 3
+and 3 of them); 3 words left would cost Spanish sentences such as "José Luis García, 45 años.". German needs to beat
+English only, so its labels and words are those it has without the Romance tables. Known ceilings: German text whose leftover words still look Spanish
 ("Die Casa de los Tiros liegt 200 m …"), Catalan next to a Spanish sentence, a Spanish name or
 accented loanword as the first word of English or German text with a Spanish default ("Begoña has 3
 kids." says "tres kids"; the first word always stays), and Esperanto with a Spanish default. The
 same evidence holds
 for a sentence that is not joined: L with a number but not L-evident is "other" too, so words of a
-joining language go only into text that carries a number and is evident in it (L is German or
-Spanish; known ceilings: the detector rates "Turn left after 200 meters." German over English at
+joining language go only into text that carries a number and is evident in it (L is German or a
+Romance language with tables; known ceilings: the detector rates "Turn left after 200 meters." German over English at
 0.43, and short Spanish sentences such as "Ayer compré 7 libros nuevos." are not Spanish-evident and
 stay as written). A line "N. " is a list item when N is 1 or
 the nearest numbered line ("N. " or "N) ") before or after it at the same level (digits that
@@ -718,7 +720,7 @@ An unsure sentence takes the assumed language (the default when it is Latin, els
 is under 8 words without a digit, or when `whatlang` without the six other Latin languages ranks the
 assumed one first and, when it is not English, `whatlang` with English and it alone gives it at least
 0.1; else "other" (looser rules also took Dutch, Spanish or German sentences for English, and
-English for German). Ru, uk, en, de and es are expanded: expansion writes numbers in the sentence's
+English for German). Ru, uk, en, de, es, fr, it and pt are expanded: expansion writes numbers in the sentence's
 language as words:
 cardinals with digit groups, decimals, percent, units and scale words, money with its noun in the
 right form, ranges, dates, years, time and ordinal suffixes, with the genitive after a closed list
@@ -727,7 +729,7 @@ the case a closed list of prepositions asks for ("на десятое мая", "
 before a feminine table noun in the accusative; a bare day range as "с … по …"; the hour noun once
 in a time range; plus a table of short forms per language. Numbers of an unknown shape (versions,
 IPs, phones, `1/2`, glued to letters except ordinal suffixes) stay as written. Ru and uk share one
-grammar over tables (`slavic`); en, de and es each have their own code behind `Latin` in
+grammar over tables (`slavic`); en, de, es, fr, it and pt each have their own code behind `Latin` in
 `expand/mod.rs` (the words, the decimal mark, capitalised nouns, the rival languages of the evidence
 rule, the scale words said and those only known, and hooks for shapes only that language writes). German writes as words only what needs no case or gender: cardinals, decimals, money,
 percent, units, scales, short forms, dash ranges ("bis"), a minus, "100,– €", phone numbers digit by
@@ -766,10 +768,14 @@ de <month>" ("uno de mayo"), times only with a cue ("la" or "las" before, "de �
 before ("escala 1:50", "el resultado fue 12:10", "venció por 21:15" stay; "por la tarde 16:30 h" is
 a time; "a las dieciocho treinta horas", "de nueve a
 catorce"), a bare hour with "h" after "la(s)" (no hour noun after one o'clock: "a la 1 h" and "a
-la 1:00 h" say "a la una"), ordinals 1–10 with "º" after a dot and "ª / er" after a dot or glued
+la 1:00 h" say "a la una"; the hour mark, a space and two digits stay as written up to the end of
+that number and its unit, with a cue or none, as "18h30" does: "a las 18 h 30", "a las 9 h 10,5
+km", "de 18 h 30-19 h", except a duration with no cue, "5 h 20 min": "cinco horas veinte minutos";
+so does the hour noun after the mark, "a las 21 h horas"), ordinals 1–10 with "º" after a dot and "ª / er" after a dot or glued
 ("1.º" / "3.º" before a word that may be a noun stay as written, since "primer premio" and "primero
 también" cannot be told apart; "1.er" says "primer"; "º" glued or after a space may be a degree
-sign, so "5º", "-3º" and "25 º" stay as written), a Roman century 1–30 after
+sign, so "5º", "-3º" and "25 º" stay as written; "º" glued before a unit's short form, "C" or
+"F" stays as written with it, "5º C", "5º km", while "2ª C" and "1er C" say "segunda C", "primer C"), a Roman century 1–30 after
 "siglo(s)", phones of 9 digits in groups of 2–3 starting 6–9 digit by digit (grouped like
 thousands, "912 345 678", or with a word that may be a noun after them, only after "+34" or a cue
 word among the three words before, such as "tel.", "móvil", "llame": "llame al 600 000 000 hoy"),
@@ -777,10 +783,11 @@ an amount when a unit, a currency or a scale word follows a phone's shape ("712 
 the phone's shape stays as written whole ("912 345 678", "600 100 100 personas"), and short forms
 (n.º, Sr., Sra., Dr., EE. UU., p. ej., Ud., pág., aprox., tel., etc.). The shared part (`romance`)
 holds no word of one language: it says a number in a gender (`romance::cardinal`) and applies each
-rule through the language's data (`Romance`: gender test, linking words, cue lists, the time and
-date wording as functions of the language); some rules have a Spanish / Portuguese shape and need
-data or a hook for French or Italian (listed in the header of `romance.rs`); `minus` and the money cents are shared
-with German (`expand::minus`, `expand::with_cents`). Known ceilings: Galician text passes as
+rule through the language's data (`Romance`: gender test, linking words, cue lists, the time wording
+as a function of the language; a date is the day, the linking word, the month and the year in
+every language); where the languages differ is data (listed in the header of `romance.rs`), and a
+shape only one language writes is a hook in its file; `minus` and the money cents are shared
+with German (`expand::minus`, `expand::with_cents`). Known ceilings: Galician text may pass as
 Spanish when the default is Spanish (the detector has no Galician); with the German table present,
 Spanish-only text may be joined after "min." / "h." into one sentence where the Spanish table
 alone cuts it ("Son 2 h. Vale 5 euros.": one sentence as written, not two; the same words);
@@ -811,7 +818,104 @@ Cyrillic and German gets German words ("Купил 3 кг яблок и т. д. 
 кг …"); a Spanish part with a number that holds a letter of a non-Latin script stays as written
 ("El símbolo π vale 3,14.", "La palabra «мир» tiene 3 letras."; also a Russian sentence joined
 to a Spanish one after "г." or "млн."), but the Greek "μ" and "Ω" typed for micro and ohm are no
-such letter ("50 μg": "cincuenta μg"); styled Latin letters ("𝐦", "Ⓜ") count as one. Every other language goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
+such letter ("50 μg": "cincuenta μg"); styled Latin letters ("𝐦", "Ⓜ") count as one.
+
+French (`expand/fr.rs`, tables and thin hooks over `romance`) holds I1–I3 as Spanish does. Its
+gendered numbers end in 1 but not 11, 71 or 91 ("un / une", "vingt-et-un / -une", "deux cent un
+/ une"); hundreds and thousands carry no gender ("350 places", "21 000 personnes" are said); a decimal with such a whole part stays before a
+feminine noun ("1,5 h"), money with cents takes the currency's gender ("1,50 £": "une livre
+cinquante"). CLDR: `spellout-numbering` for a bare number, a day, a year (`year_set`: "mille neuf
+cent quatre-vingt-dix-neuf", not "dix-neuf-cent"), a digit, a phone's pair and "pour cent";
+`spellout-cardinal-masculine` / `-feminine` before a noun and for a time's hour and minutes; not
+from CLDR: the ordinals 1–10 and a century's ordinal, the cardinal with "ième" ("vingt-et-unième").
+French says: groups with spaces (also no-break and narrow no-break), decimals "trois virgule
+cinq", money "douze euros cinquante", a scale before a unit with the elided "d'" ("un million
+d'euros"), "trois à cinq jours", years after "en", "de", "depuis", "dès", "année", "entre",
+"jusqu'en", "l'an" or a month, dates with no linking word ("huit décembre deux mille vingt-six",
+day 1 "premier"), times with a cue as in Spanish and with the hour mark between hour and minutes or
+glued after a bare hour ("18h30", "18 h 30", "21h": "dix-huit heures trente", "vingt-et-une
+heures"; `Time::mark_minutes`), ordinals 1–10 with "er", "re", "e" or "ème" glued ("e" / "ème"
+give words only where both genders agree, so "1e" stays), a Roman century with its mark glued
+before "siècle(s)" ("XXIe siècle"), phones of 10 digits from 0 in groups of 2–3 with two-digit
+groups as numbers ("zéro six, douze, …"; with a noun after them only with a cue), and short forms
+(n°, M., Mme, p. ex., c.-à-d., env., av., etc.; "M." is "monsieur" before a capitalised word that
+does not open a sentence, not after an initial or a capitalised word that opens none: "Pierre M.
+Dupont" stays, "Selon M. Martin" is "monsieur Martin"). As written: ordinals over 10 ("21e"),
+"1ère", "+33 6 12 34 56 78", "1 000 000 d'euros", "9h-18h", "18h30min", "à 18 h 30 min", spaced
+minutes the time rule does not take, up to the end of that number and its unit ("de 18 h 30-19
+h", "à 9 h 10,5 km", as "18h30-19h"; "2 h 30 min" with no cue is a duration), a clock time or the
+hour mark before the hour noun ("à 9:00 heures", "à 21h heures"), a number said with "un" / "une"
+first right after "de" or "que", also after a sign ("de 1 %", "plus de 1 000 000 €", "de €1";
+French elides them, `Romance::elided`), "M." before a sentence opener ("la taille M. Merci"), a
+Roman numeral not right before "siècle"; only "º" / "°" glued before "C", "F" or a unit's short
+form is a degree sign ("2e C" is "deuxième C", "dès le 1er €" "dès le premier €"). Known limits: "0 h" says
+"zéro heures", "24h/24" "24h/vingt-quatre", "XVe et XVIe siècles" "XVe et seizième siècles", "18 h
+30 personnes" "dix-huit heures trente personnes", "Bonjour M. Dupont" stays (a capitalised word
+before "M." may be a first name), "M." before a name-like capitalised word is "monsieur" even when
+a sentence ends there ("la station M. Dupont"), the splitter keeps "M. Merci" in one piece (the
+dot stays in the text),
+"2er" "deuxième", "1,01 €" "un euro un", a dash range of years is said as numbers; the detector
+rates "Our sales grew by 12 percent in 2025." French, also against English alone (0.5, over the
+rival bar), so it says "douze percent in deux mille vingt-cinq" under every default; Catalan after a
+French sentence gets French words.
+
+Italian (`expand/it.rs`) holds I1–I3 too. Only a lone 1 is gendered ("un / uno / una": "1 sorella"
+stays); 21, 31 … take CLDR's "ventuno" for both genders, hundreds and "mila" none; a decimal whose
+whole part is 1 stays alone and before a feminine noun ("1,5 h"). Italian elides "una" before a
+vowel, so a lone 1 before the hour noun ("1 h", "1 ora") and a time at hour 1 ("alle 1:00", "alle
+1 h", "alle 1.00") stay as written; "21 h" says "ventuno ore". Years 1900–2099 where a year stands
+stay as written, also in a date ("otto dicembre 2026"; `written_years`: the model reads them itself,
+and it garbled "duemilaventisei"); older years take `spellout-numbering-year`. Italian says: groups
+with dots, decimals "tre virgola cinque", money "dodici euro e cinquanta", "€15", "tre a cinque
+giorni", dates with no linking word and day 1 "primo" ("1 maggio", "1º maggio"; "dal 5 al 10
+maggio"), times "diciotto e trenta", "dalle 9 alle 14", "ore 18", `H.MM` only right after "alle",
+"dalle", "ore", "le" or "delle" ("alle 21.00": `Time::dot`), ordinals 1–10 with "º" glued
+before a word that may be a noun ("3º piano"; "3º" alone stays; `Marks::glued`) and "ª"; "°" is a
+degree sign, never an ordinal mark: a number with "°" stays as written (`Marks::dotted`: "3°
+piano", "1° maggio", "3.°", "5° C"; "5°C" and "5 °C" are "gradi"), phones of 10 digits from 3 or 0 in groups of 2–4 (`Phone::longest`; grouped like thousands
+or with a noun after them only after "+39" or a cue), and short forms (sig., sig.ra, dott., prof.,
+ecc., n., pag., p. es., ca.). As written: Roman numerals ("XXI secolo"; CLDR has no Italian ordinal
+words), ordinals from 11, the hour mark and spaced minutes up to the end of that number and its
+unit, with a cue or none ("alle 18 h 30", "alle 9 h 10,5 km", "18 h 30-19 h": no minutes after
+the mark in Italian, nor in Spanish), except a duration with no cue, "2 h 30 min": "due ore trenta
+minuti"; the hour noun after the mark ("alle 21 h ore"), "º" glued before "C" or a unit ("5º C"). Known limits:
+"alle 14:30 ore" says "quattordici e trenta ore", no elision of a day ("il 08/12/2026" says "il otto dicembre
+2026"), "1.001 notti" "milleuno notti", "21 mila" "ventuno mila", ten digits with no spaces are a
+number, a dash range of years is said as numbers, "41 maggio" "quarantuno maggio"; with an Italian
+default a Latin sentence the detector rates Italian ("Roma condita est anno 753 …") and a
+Portuguese one rated Italian over Portuguese ("O museu abre às 10 h …": "dieci ore") get Italian
+words.
+
+Portuguese (`expand/pt.rs`) holds I1–I3 too. Its gendered numbers have a units or thousands group
+that ends in 1 or 2 but not 11 or 12 ("um / uma", "dois / duas", "duas mil") or a hundreds digit
+2–9 ("duzentos / duzentas"); the millions agree with "milhão"; CLDR inflects the thousands
+(`feminine_thousands` on); a decimal with a gendered whole part stays before a feminine noun ("2,5
+h"). The vendored CLDR rules are Brazilian ("dezesseis", "um bilhão") and serve European text too.
+Portuguese says: groups with dots or spaces, decimals "três vírgula cinco", money in euros, dollars
+and reais ("doze euros e cinquenta", "R$ 20", "R$ 12,50", "R$ 1.500,00": a hook for "R$"), "três
+a cinco dias", years after "em", "de", "desde", "até", "ano", "entre", dates with "de" ("oito de
+dezembro de dois mil e vinte e seis", "08/12/2026"; "1º de maio" "primeiro de maio", "1 de maio"
+"um de maio"), times "dezoito e trinta" with a cue and the hour noun with the hour mark ("18h30"
+"dezoito horas e trinta", also spaced "às 18 h 30", "21h" "vinte e uma horas", "das 9h às
+14h"; the shared `Time::mark_minutes`), ordinals 1–10 by "º" / "ª" with or without a dot, "século
+XXI" (cardinal; I–X the masculine ordinal, "século V" "século quinto":
+`Romance::ordinal_centuries`), phones of 9 digits from 2 or 9 in groups of 2–3 (grouped like thousands or with a noun after them only after
+"+351" or a cue) and Brazilian ones "(11) 98765-4321" (a hook: the area code as a number, the rest
+digit by digit), and short forms (Sr., Sra., n.º, nº, pág., p. ex., aprox., Av., etc.; "Dr." /
+"Dra." join a sentence but stay as written: the model reads them better). As written: an hour
+glued to "h" above 23 ("48h"), a time with the hour mark before a unit or a range mark ("2h30 min",
+"às 18 h 30 min", "9h-18h", "18 h 30-19 h" as "18h30-19h"), a clock time or the hour mark before
+the hour noun ("às 14:30 horas", "às 21h horas"), a sign-first amount before a scale word written
+out ("R$ 2 milhões"), "º" glued before "C", "F" or a unit ("5º C"; the shared ordinal rule; "5ª
+C" is "quinta C"), years outside a year context. Known limits: "Estão 5º lá fora." says "quinto"
+("º" may be a degree), "25 º" "vinte e cinco º", nine digits with no cue among the three words
+before stay ("Ligue-me para o 912 345 678"), "1,50 £" stays and "12,50 £" is a decimal ("doze
+vírgula cinquenta libras"), "BR$ 20" says "BR$ vinte", a bracketed number of no phone's shape is a
+number ("(11) 987-4321": "(onze) 987-4321"); with a Portuguese default Galician ("Temos 21 alumnos e
+3 profesores."), Catalan next to a Portuguese sentence and Spanish short forms ("El Sr. García":
+"El senhor García") get Portuguese words.
+
+Every other language goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
 text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file
 paths are removed, runs of end marks are shortened, a URL becomes the word for "link". The first
 sentence is a piece alone, so speech starts fast; then two sentences per piece (three when one would
@@ -824,7 +928,7 @@ none (the engine estimates it; German too, as nobody has calibrated it by ear) a
 length units (a digit or East Asian character counts 3) of the expanded text, so that estimate stays
 well under 30 s. Each piece carries the input bytes it covers.
 
-**Numbers from CLDR rules** (`expand/rbnf.rs`, used by Spanish). A small interpreter
+**Numbers from CLDR rules** (`expand/rbnf.rs`, used by Spanish, French, Italian and Portuguese). A small interpreter
 of Unicode CLDR spellout rules (RBNF) writes whole numbers as words for es, fr, it, pt, tr and ja
 by a rule set named as in CLDR (`spellout-numbering`, `spellout-numbering-year`,
 `spellout-cardinal[-masculine|-feminine]`). Contract: for the shipped rule text the words equal

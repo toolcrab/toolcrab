@@ -1999,17 +1999,22 @@ pub(crate) mod tests {
         );
     }
 
-    /// Known ceilings with an Italian default: Portuguese (no rival of Italian) and Latin
-    /// sentences that the detector rates Italian get Italian words.
+    /// Known ceilings with an Italian default: a Latin sentence, and a Portuguese one on which the
+    /// detector rates Italian over Portuguese, get Italian words. Other Portuguese beats Italian
+    /// (a rival) and stays as written.
     #[test]
     fn italian_default_ceilings() {
         use Language::It;
         for (text, said) in [
             (
-                "O comboio parte às 18:30 e custa 12,50 €.",
-                "O comboio parte às diciotto e trenta e custa dodici euro e cinquanta.",
+                "O museu abre às 10 h e custa 15 €.",
+                "O museu abre às dieci ore e custa quindici euro.",
             ),
-            ("A loja fecha às 21:00.", "A loja fecha às ventuno."),
+            (
+                "O comboio parte às 18:30 e custa 12,50 €.",
+                "O comboio parte às 18:30 e custa 12,50 €.",
+            ),
+            ("A loja fecha às 21:00.", "A loja fecha às 21:00."),
             (
                 "Roma condita est anno 753 ante Christum.",
                 "Roma condita est anno settecentocinquantatré ante Christum.",
@@ -2070,8 +2075,9 @@ pub(crate) mod tests {
     }
 
     /// Known ceilings with a Spanish default: a Spanish first word, Spanish names that leave German
-    /// words looking Spanish, Catalan after a Spanish sentence, Galician and Esperanto give the
-    /// sentence Spanish words.
+    /// words looking Spanish and Esperanto give the sentence Spanish words. Catalan after a Spanish
+    /// sentence and Galician are not Spanish-evident (a Romance rival beats Spanish on them) and
+    /// stay as written.
     #[test]
     fn spanish_default_ceilings() {
         use Language::Es;
@@ -2081,11 +2087,11 @@ pub(crate) mod tests {
                 "Me llamo Carlos y tengo 30 años. La botiga tanca a les 19:30.",
                 Es
             ),
-            "Me llamo Carlos y tengo treinta años. La botiga tanca a les diecinueve treinta."
+            "Me llamo Carlos y tengo treinta años. La botiga tanca a les 19:30."
         );
         assert_eq!(
             spoken("A tenda pecha ás 19:30.", Es),
-            "A tenda pecha ás diecinueve treinta."
+            "A tenda pecha ás 19:30."
         );
         assert_eq!(
             spoken("La trajno foriras je la 18:30 de la centra stacidomo.", Es),
@@ -2180,15 +2186,19 @@ pub(crate) mod tests {
         }
     }
 
-    /// Known ceilings: an English sentence the detector takes for French, and Catalan after a
-    /// French sentence, get French words.
+    /// Known ceilings: an English sentence the detector takes for French, also against English
+    /// alone (0.5, over the rival bar), gets French words under every default; Catalan after a
+    /// French sentence gets French words.
     #[test]
     fn french_ceilings() {
-        use Language::{En, Fr};
-        assert_eq!(
-            spoken("Our sales grew by 12 percent in 2025.", En),
-            "Our sales grew by douze percent in deux mille vingt-cinq."
-        );
+        use Language::{De, En, Es, Fr, It, Pt, Ru, Uk};
+        for default in [En, Fr, Es, It, Pt, De, Ru, Uk] {
+            assert_eq!(
+                spoken("Our sales grew by 12 percent in 2025.", default),
+                "Our sales grew by douze percent in deux mille vingt-cinq.",
+                "{default:?}"
+            );
+        }
         assert_eq!(
             spoken(
                 "Le train part à 18 h 30 et coûte 12,50 €. El partit comença a les 20:00.",
@@ -2399,12 +2409,13 @@ pub(crate) mod tests {
                     ("Euro, mehr unter Tel. 030 123456.", Other),
                 ],
             ),
-            // German joins at "h.", Spanish at "Sr.": only the Spanish join is kept.
+            // German joins at "h.", Spanish at "Sr.": only the Spanish join is kept; the short
+            // first part is not Spanish-evident.
             (
                 "El viaje dura 12 h. Luego nos recoge el Sr. García en la estación.",
                 Es,
                 &[
-                    ("El viaje dura 12 h.", Es),
+                    ("El viaje dura 12 h.", Other),
                     ("Luego nos recoge el Sr. García en la estación.", Es),
                 ],
             ),
@@ -2503,7 +2514,7 @@ pub(crate) mod tests {
             (
                 cases[4].0,
                 Es,
-                "El viaje dura doce horas. Luego nos recoge el señor García en la estación.",
+                "El viaje dura 12 h. Luego nos recoge el señor García en la estación.",
             ),
             (
                 cases[5].0,
@@ -2635,6 +2646,8 @@ pub(crate) mod tests {
                     );
                     let leaked = rest.split_whitespace().find(|word| WORDS.contains(word));
                     assert_eq!(leaked, None, "{default:?} {text}");
+                    // "15 %": "quinze" and "cento" are French and Italian words, the phrase is not.
+                    assert!(!rest.contains("por cento"), "{default:?} {text}");
                 }
             }
         }

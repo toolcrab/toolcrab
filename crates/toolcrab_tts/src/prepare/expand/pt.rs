@@ -1,16 +1,17 @@
 //! Portuguese words for numbers, units and short forms: a decimal comma, dots or spaces between
 //! digit groups ("1.250,50", "1 250"). The rules are those of [`romance`] over the tables here,
-//! plus three Portuguese shapes: "R$" before an amount, an hour glued to "h" ("21h", "18h30") and
-//! a Brazilian phone with its area code in brackets ("(11) 98765-4321"). Every number word comes
-//! from CLDR, except the ordinals 1–10 of the table (`spellout-numbering` for a bare number, a
-//! day, a digit and "por cento", `spellout-numbering-year` for a year,
-//! `spellout-cardinal-masculine` / `-feminine` before a noun). The CLDR data is Brazilian
+//! with the hour mark glued to an hour or spaced ("21h", "18h30", "18 h 30"), plus two Portuguese
+//! shapes: "R$" before an amount and a Brazilian phone with its area code in brackets ("(11)
+//! 98765-4321"). Every number word comes from CLDR, except the ordinals 1–10 of the table
+//! (`spellout-numbering` for a bare number, a day, a digit and "por cento",
+//! `spellout-numbering-year` for a year, `spellout-cardinal-masculine` / `-feminine` before a noun,
+//! `-feminine` for a time's hour). The CLDR data is Brazilian
 //! ("dezesseis", "um bilhão"); it is used for European Portuguese too.
 //!
 //! Invariants:
 //! - Words go only into Portuguese-evident text: Portuguese has a join table, so the evidence rule
-//!   of `prepare` holds for it (Portuguese must beat each of its rivals, English, German and
-//!   Spanish, alone).
+//!   of `prepare` holds for it (Portuguese must beat each of its rivals alone: English, German,
+//!   Spanish, French and Italian).
 //! - A number whose words depend on the gender of the noun after it ([`gendered`]: "um / uma",
 //!   "dois / duas", also in 21, 22 …; a hundreds digit 2–9, "duzentos / duzentas"; the same in the
 //!   thousands group, "duas mil") stays as written before an ordinary word and alone. It is said
@@ -27,21 +28,21 @@
 //! de maio"; ordinals 1–10 by "º" / "ª", with or without a dot.
 //! As written: the gender cases above, years outside a year context, a sign-first amount before a
 //! scale word written out ("R$ 2 milhões", "R$ 5 mi"), an hour glued to "h" above 23 ("48h"),
-//! "º" glued to a number before a unit ("5º C"), "Dr." / "Dra." (the model reads them better).
-//! Known ceilings: the test `known_ceilings`.
+//! a time with the hour mark before a unit or a range mark ("2h30 min", "às 18 h 30 min",
+//! "9h-18h", "18 h 30-19 h"), a clock time or the hour mark before the hour noun ("às 14:30
+//! horas", "às 21h horas"), "º" glued to a number before "C", "F" or a unit ("5º C"; "5ª C" is
+//! "quinta C"), "Dr." / "Dra." (the model reads them better).
+//! Centuries I–X take the masculine ordinal ("século quinto"), from XI the cardinal.
+//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
-use super::romance::{self, Marks, Ordinal, Phone, Romance, Time, cardinal, phrase};
+use super::romance::{self, Marks, Phone, Romance, Time, cardinal, forms, phrase, plain_ordinal};
 use super::{
     Case, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value, Words,
-    is, money, noun, noun_at, one_by_one, phone_end, shape, short, written, written_scale,
+    is, money, noun, phone_end, shape, short, written, written_scale,
 };
-
-const fn forms(one: &'static str, many: &'static str) -> [&'static str; 4] {
-    [one, many, one, many]
-}
 
 const CENT: Noun = noun(&[], forms("cêntimo", "cêntimos"), M);
 const CENTAVO: Noun = noun(&[], forms("centavo", "centavos"), M);
@@ -279,34 +280,24 @@ static LATIN: Latin = Latin {
     say,
     decimal_comma: true,
     capital_nouns: false,
-    rivals: &[Language::En, Language::De, Language::Es],
+    rivals: &[
+        Language::En,
+        Language::De,
+        Language::Es,
+        Language::Fr,
+        Language::It,
+    ],
     scales: &SCALES,
     scales_written: &["mil", "mi", "bi"],
     token,
     number,
 };
 
-const fn ordinal(masculine: &'static str, feminine: &'static str) -> Ordinal {
-    Ordinal {
-        masculine,
-        before_noun: masculine,
-        feminine,
-    }
-}
-
 /// A group of the units or the thousands that ends in 1 or 2 but not 11 or 12 ("um / uma",
 /// "dois / duas"; the thousands' lone 1 is "mil"), or has a hundreds digit 2–9 ("duzentos /
 /// duzentas"); the millions and up agree with "milhão".
 fn gendered(n: u64) -> bool {
-    [n % 1000, n / 1000 % 1000]
-        .into_iter()
-        .enumerate()
-        .any(|(k, group)| {
-            (1..=2).contains(&(group % 10))
-                && !(11..=12).contains(&(group % 100))
-                && !(k == 1 && group == 1)
-                || (2..=9).contains(&(group / 100))
-        })
+    romance::groups_gendered(n, 1..=2)
 }
 
 /// Words, lower case, one of which among the three words before nine digits grouped like
@@ -327,7 +318,7 @@ const PHONE_CUES: &[&str] = &[
 /// Words, lower case, right before a time ("às 9:30", "à 1:30").
 const TIME_BEFORE: &[&str] = &["às", "à", "as"];
 /// What may follow a time.
-const TIME_AFTER: &[&str] = &["h", "horas"];
+const TIME_AFTER: &[&str] = &["h"];
 /// Words, lower case, after which `H:MM` is a ratio or a score ("venceu por 21:15").
 const RATIOS: &[&str] = &[
     "escala",
@@ -361,17 +352,6 @@ fn time(r: &Romance, hour: u64, minute: u64, hours: Option<&Noun>) -> Option<Str
     Some(phrase(&[&hour_words, noun, &minutes]))
 }
 
-/// "oito de dezembro de dois mil e vinte e seis": the bare day, "de", the month, "de" and the year.
-fn date(r: &Romance, day: u64, month: &str, year: Option<u64>) -> Option<String> {
-    let day = cardinal(r.code, day, None)?;
-    let year = match year {
-        Some(n) => romance::year(r, n)?,
-        None => String::new(),
-    };
-    let of_year = if year.is_empty() { "" } else { r.date_of };
-    Some(phrase(&[&day, r.date_of, month, of_year, &year]))
-}
-
 static PT: Romance = Romance {
     code: "pt",
     gendered,
@@ -383,7 +363,6 @@ static PT: Romance = Romance {
     cents_with: "e",
     of: "de",
     date_of: "de",
-    date,
     day_until: "a",
     year_after: &["em", "de", "desde", "até", "ano", "entre"],
     year_links: &["a", "até", "e", "ou"],
@@ -395,16 +374,16 @@ static PT: Romance = Romance {
         "após", "durante", "meu", "teu", "seu", "este", "esta", "esse", "essa",
     ],
     ordinals: [
-        ordinal("primeiro", "primeira"),
-        ordinal("segundo", "segunda"),
-        ordinal("terceiro", "terceira"),
-        ordinal("quarto", "quarta"),
-        ordinal("quinto", "quinta"),
-        ordinal("sexto", "sexta"),
-        ordinal("sétimo", "sétima"),
-        ordinal("oitavo", "oitava"),
-        ordinal("nono", "nona"),
-        ordinal("décimo", "décima"),
+        plain_ordinal("primeiro", "primeira"),
+        plain_ordinal("segundo", "segunda"),
+        plain_ordinal("terceiro", "terceira"),
+        plain_ordinal("quarto", "quarta"),
+        plain_ordinal("quinto", "quinta"),
+        plain_ordinal("sexto", "sexta"),
+        plain_ordinal("sétimo", "sétima"),
+        plain_ordinal("oitavo", "oitava"),
+        plain_ordinal("nono", "nona"),
+        plain_ordinal("décimo", "décima"),
     ],
     marks: Marks {
         masculine: &["º"],
@@ -415,6 +394,7 @@ static PT: Romance = Romance {
         glued: &[],
     },
     centuries: &["século", "séculos"],
+    ordinal_centuries: true,
     phone: Phone {
         country: "351",
         digits: 9,
@@ -428,15 +408,15 @@ static PT: Romance = Romance {
         range: ("das", "às"),
         after: TIME_AFTER,
         ratios: RATIOS,
-        hour_mark: "h",
         say: time,
-        mark_minutes: false,
+        mark_minutes: true,
         dot: false,
     },
     year_set: "spellout-numbering-year",
-    first_day: None,
     elision: ("", ""),
-    written_years: 0..=0,
+    elided: &[],
+    #[allow(clippy::reversed_empty_ranges)]
+    written_years: 1..=0,
     first_day_ordinal: false,
 };
 
@@ -451,13 +431,7 @@ fn token(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
 }
 
 fn number(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
-    // A glued "º" before a unit is a degree sign ("5º C"), not an ordinal mark.
-    if t.get(run.end).is_some_and(|token| token.text == "º")
-        && noun_at(lang, lang.units, t, run.end).is_some()
-    {
-        return Some(written(t, i, run.end));
-    }
-    glued_hour(lang, t, i, run).or_else(|| romance::number(&PT, lang, t, i, run))
+    romance::number(&PT, lang, t, i, run)
 }
 
 /// "R$", an optional space and an amount ("R$ 12,50"): the amount in reais, or all of it as
@@ -493,31 +467,6 @@ fn real(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     Some(say(lang, phrase).map_or_else(|| written(t, i, end), |words| (words, end)))
 }
 
-/// An hour 0–23 of 1–2 digits with "h" glued after it and, glued after that, two digits of
-/// minutes ("21h", "18h30"): said by [`time`] with the hour noun. `None` when a letter follows.
-fn glued_hour(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
-    let end = run.end;
-    if run.parts.len() != 1 || t[i].text.len() > 2 || t.get(end)?.text != "h" {
-        return None;
-    }
-    let hour = t[i].text.parse::<u64>().ok().filter(|&hour| hour <= 23)?;
-    let (minute, next) = match t.get(end + 1) {
-        Some(token) if token.kind == Kind::Num => {
-            let minute = token.text.parse::<u64>().ok();
-            (
-                minute.filter(|&m| token.text.len() == 2 && m <= 59)?,
-                end + 2,
-            )
-        }
-        _ => (0, end + 1),
-    };
-    if is(t.get(next), Kind::Word) {
-        return None;
-    }
-    let hours = lang.units.iter().find(|noun| noun.short.contains(&"h"));
-    Some((time(&PT, hour, minute, hours)?, next))
-}
-
 /// A Brazilian phone, "(11) 98765-4321": a two-digit area code in brackets, a space, 4–5 digits,
 /// a hyphen and 4 digits, no more digits after. The area code as a number ("onze"), the rest
 /// digit by digit, a comma between groups.
@@ -537,26 +486,16 @@ fn bracketed_phone(t: &[Token], i: usize) -> Option<Said> {
     if !shaped || phone_end(t, i + 4) != i + 7 || is(t.get(i + 7), Kind::Word) {
         return None;
     }
-    let ones: Vec<String> = (0..10)
-        .map(|d| cardinal(PT.code, d, None))
-        .collect::<Option<_>>()?;
-    let ones: Vec<&str> = ones.iter().map(String::as_str).collect();
     let area = cardinal(PT.code, text(i + 1).parse().ok()?, None)?;
-    let rest = one_by_one(&format!("{} {}", text(i + 4), text(i + 6)), &ones);
+    let rest = romance::digit_words(&PT, &format!("{} {}", text(i + 4), text(i + 6)))?;
     Some((format!("{area}, {rest}"), i + 7))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{check, sentence};
+    use super::super::{as_written, check, sentence};
     use super::gendered;
     use crate::prepare::Language;
-
-    fn written(texts: &[&str]) {
-        for text in texts {
-            assert_eq!(sentence(text, Language::Pt), *text);
-        }
-    }
 
     #[test]
     fn the_gender_rule_at_its_boundaries() {
@@ -632,23 +571,26 @@ mod tests {
     /// an ordinary word and alone.
     #[test]
     fn gender_dependent_numbers_stay_before_a_word_and_alone() {
-        written(&[
-            "1",
-            "2",
-            "22",
-            "21 pessoas",
-            "32 anos",
-            "201 páginas",
-            "350 lugares",
-            "1.250 funcionários",
-            "1 250 funcionários",
-            "4500 habitantes",
-            "12.500 pessoas",
-            "2000 pessoas",
-            "22.000",
-            "3.400.000 habitantes",
-            "Tenho 2 irmãs e 1 irmão.",
-        ]);
+        as_written(
+            Language::Pt,
+            &[
+                "1",
+                "2",
+                "22",
+                "21 pessoas",
+                "32 anos",
+                "201 páginas",
+                "350 lugares",
+                "1.250 funcionários",
+                "1 250 funcionários",
+                "4500 habitantes",
+                "12.500 pessoas",
+                "2000 pessoas",
+                "22.000",
+                "3.400.000 habitantes",
+                "Tenho 2 irmãs e 1 irmão.",
+            ],
+        );
     }
 
     #[test]
@@ -708,7 +650,10 @@ mod tests {
                 ("3,5 h", "três vírgula cinco horas"),
             ],
         );
-        written(&["1,5", "2,5 h", "1,5 h", "-21 pessoas", "5ºC", "5º C"]);
+        as_written(
+            Language::Pt,
+            &["1,5", "2,5 h", "1,5 h", "-21 pessoas", "5ºC", "5º C"],
+        );
     }
 
     #[test]
@@ -732,16 +677,19 @@ mod tests {
                 ("custa R$ 20.", "custa vinte reais."),
             ],
         );
-        written(&[
-            "R$ 2 milhões",
-            "R$ 5 mi",
-            "R$ 10-20",
-            "R$ 12,505",
-            "R$ 20abc",
-            "R$",
-            "R$ x",
-            "12,505 €",
-        ]);
+        as_written(
+            Language::Pt,
+            &[
+                "R$ 2 milhões",
+                "R$ 5 mi",
+                "R$ 10-20",
+                "R$ 12,505",
+                "R$ 20abc",
+                "R$",
+                "R$ x",
+                "12,505 €",
+            ],
+        );
     }
 
     #[test]
@@ -756,7 +704,7 @@ mod tests {
                 ("1-2 €", "um a dois euros"),
             ],
         );
-        written(&["5-3 dias", "1-2 pessoas", "20-22 pessoas"]);
+        as_written(Language::Pt, &["5-3 dias", "1-2 pessoas", "20-22 pessoas"]);
     }
 
     #[test]
@@ -786,14 +734,17 @@ mod tests {
                 ("até 1999", "até mil novecentos e noventa e nove"),
             ],
         );
-        written(&[
-            "1999",
-            "Vieram 1999 pessoas.",
-            "em 2500",
-            "de 1200 a 1500 pessoas",
-            "Em 1999 mudei-me",
-            "Desde 2026 trabalho",
-        ]);
+        as_written(
+            Language::Pt,
+            &[
+                "1999",
+                "Vieram 1999 pessoas.",
+                "em 2500",
+                "de 1200 a 1500 pessoas",
+                "Em 1999 mudei-me",
+                "Desde 2026 trabalho",
+            ],
+        );
     }
 
     #[test]
@@ -819,7 +770,10 @@ mod tests {
                 ("22 de Junho", "vinte e dois de Junho"),
             ],
         );
-        written(&["31/04/2026", "08/13/2026", "41 de maio", "1 de abriu"]);
+        as_written(
+            Language::Pt,
+            &["31/04/2026", "08/13/2026", "41 de maio", "1 de abriu"],
+        );
     }
 
     #[test]
@@ -845,23 +799,64 @@ mod tests {
                 ("das 9:00 às 14:00", "das nove às catorze"),
                 ("às 21 h", "às vinte e uma horas"),
                 ("dura 12h", "dura doze horas"),
+                ("às 18 h 30", "às dezoito horas e trinta"),
+                ("às 18 h 21", "às dezoito horas e vinte e um"),
+                ("18 h 30", "dezoito horas e trinta"),
+                ("às 0 h 05", "às zero horas e cinco"),
             ],
         );
-        written(&[
-            "24h",
-            "48h",
-            "21hs",
-            "18h60",
-            "18h3",
-            "18h300",
-            "18h30min",
-            "007h",
-            "1,5h",
-            "123h",
-            "9:30",
-            "a escala 1:50",
-            "venceu por 21:15",
-        ]);
+        for (spaced, glued) in [
+            ("às 18 h 30", "às 18h30"),
+            ("às 18 h 21", "às 18h21"),
+            ("às 9 h 01", "às 9h01"),
+            ("às 23 h 59", "às 23h59"),
+            ("Aberto 18 h 30", "Aberto 18h30"),
+        ] {
+            assert_eq!(
+                sentence(spaced, Language::Pt),
+                sentence(glued, Language::Pt),
+                "{spaced}"
+            );
+        }
+        as_written(
+            Language::Pt,
+            &[
+                "24h",
+                "48h",
+                "21hs",
+                "18h60",
+                "18h3",
+                "18h300",
+                "18h30min",
+                "2h30 min",
+                "9h-18h",
+                "007h",
+                "1,5h",
+                "123h",
+                "9:30",
+                "a escala 1:50",
+                "venceu por 21:15",
+                // Spaced minutes before a unit, an hour above 23, the hour noun after a clock time.
+                "às 18 h 30 min",
+                "às 24 h 30",
+                "às 14:30 horas",
+                "às 9:00 hora",
+                // Spaced minutes the time rule does not take: as written up to the end of the
+                // whole number and its unit, as the glued shape; the hour noun after the mark.
+                "às 9 h 10,5 km",
+                "às 9 h 10:30",
+                "Aberto 18 h 30-19 h",
+                "Aberto 18h30-19h",
+                "18 h 60",
+                "às 21h horas",
+                "às 21 h horas",
+                "às 21h Horas",
+            ],
+        );
+        check(
+            Language::Pt,
+            &[("às 21h hoje", "às vinte e uma horas hoje")],
+        );
     }
 
     #[test]
@@ -876,9 +871,17 @@ mod tests {
                 ("o 1.º prémio", "o primeiro prémio"),
                 ("10.ª", "décima"),
                 ("Chegou 2º.", "Chegou segundo."),
+                // Only "º" / "°" glued before "C", "F" or a unit is a degree sign.
+                ("5ª C", "quinta C"),
+                ("a 2ª F", "a segunda F"),
             ],
         );
-        written(&["11.º", "11º", "0º", "1.os", "1.e"]);
+        as_written(
+            Language::Pt,
+            &[
+                "11.º", "11º", "0º", "1.os", "1.e", "5º C", "5ºC", "3º F", "2º km",
+            ],
+        );
     }
 
     #[test]
@@ -888,9 +891,15 @@ mod tests {
             &[
                 ("século XXI", "século vinte e um"),
                 ("séculos XV", "séculos quinze"),
+                ("O século V.", "O século quinto."),
+                ("século I", "século primeiro"),
+                ("século III", "século terceiro"),
+                ("século X", "século décimo"),
+                ("século XI", "século onze"),
+                ("Século IX", "Século nono"),
             ],
         );
-        written(&["D. João VI", "século XL"]);
+        as_written(Language::Pt, &["D. João VI", "século XL"]);
     }
 
     #[test]
@@ -916,7 +925,7 @@ mod tests {
                 ),
             ],
         );
-        written(&["912 345 678", "(01) 98765-4321"]);
+        as_written(Language::Pt, &["912 345 678", "(01) 98765-4321"]);
     }
 
     #[test]
@@ -935,7 +944,7 @@ mod tests {
                 ("Av. Paulista", "avenida Paulista"),
             ],
         );
-        written(&["O Dr. Pereira", "A Dra. Lima"]);
+        as_written(Language::Pt, &["O Dr. Pereira", "A Dra. Lima"]);
     }
 
     /// The dot of each short form lets the sentence go on, unless it closes a clause.

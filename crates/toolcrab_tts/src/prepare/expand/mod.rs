@@ -2,15 +2,16 @@
 //! sentence's language. When a shape is not clearly known the token stays as written: a cardinal
 //! glued to letters other than an ordinal suffix (`1st`; in ru / uk after a hyphen, `5-й`), a
 //! suffix not known (`5-летний`), a leading zero, more than 12 digits, versions, IPs, phones
-//! (German and Spanish say one of a phone's shape digit by digit), `1/2`, a score (`счёт 1:10`),
+//! (German, Spanish, Italian and Portuguese say one of a phone's shape digit by digit, the
+//! Brazilian area code in brackets as a number, French in pairs), `1/2`, a score (`счёт 1:10`),
 //! a short form that may be a unit (`10х15 см.`), a unit sign written before a number after a
 //! letter (`US$5`, `Rabatt%20`), a
 //! currency sign's (in German also a code's) amount (the sign glued; in German also after a
 //! space) before a scale word
 //! written out, in any case (`$5 million`, `€ 21 Millionen`, `$5 MILLONES`). Russian and Ukrainian share one grammar
-//! (`slavic`); English and German each have their own code ([`Latin`]); Spanish takes its number
-//! words from CLDR rules (`rbnf`) through the shared rules of `romance`.
-//! French does the same and says a phone's digits in pairs.
+//! (`slavic`); English and German each have their own code ([`Latin`]); Spanish, French, Italian
+//! and Portuguese take their number words from CLDR rules (`rbnf`) through the shared rules of
+//! `romance`.
 
 mod de;
 mod en;
@@ -1447,5 +1448,13 @@ fn year_range(
 fn check(language: Language, cases: &[(&str, &str)]) {
     for (input, expected) in cases {
         assert_eq!(sentence(input, language), *expected, "{input}");
+    }
+}
+
+/// Texts in `language` that stay as written.
+#[cfg(test)]
+fn as_written(language: Language, texts: &[&str]) {
+    for text in texts {
+        assert_eq!(sentence(text, language), *text, "{text}");
     }
 }

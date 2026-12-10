@@ -8,9 +8,9 @@
 //!
 //! Invariants:
 //! - Words go only into French-evident text: French has a join table, so the evidence rule of
-//!   `prepare` holds for it (French must beat each of its rivals, English, German and Spanish,
-//!   alone). A sentence without a number needs no evidence, so its short forms are said; a
-//!   sentence with a number that is not evident goes as written whole.
+//!   `prepare` holds for it (French must beat each of its rivals alone: English, German, Spanish,
+//!   Italian and Portuguese). A sentence without a number needs no evidence, so its short forms
+//!   are said; a sentence with a number that is not evident goes as written whole.
 //! - A number whose words depend on the gender of the noun after it (one that ends in 1 but not in
 //!   11, 71 or 91: "un / une", "vingt-et-un / vingt-et-une", "deux cent un / une") stays as written
 //!   before an ordinary word and alone; hundreds and thousands carry no gender ("vingt-et-un mille
@@ -34,24 +34,22 @@
 //! day 1 "premier" ("le premier mai"); "un million d'euros"; "M." before a name "monsieur".
 //! As written: the gender cases above, ordinals over 10 with digits ("21e"), "1e" (either
 //! gender), "1ère", "+33 6 12 34 56 78", "1 000 000 d'euros" (a written-out noun with an elided
-//! "d'"), "9h-18h", "18h30min", a Roman numeral with a mark not right before "siècle".
-//! Known ceilings: the test `known_ceilings`.
+//! "d'"), "9h-18h", "18h30min", "18 h 30-19 h", the hour mark before the hour noun ("à 21h
+//! heures"), a sign-first amount said with "un" / "une" first after "de" or "que" ("de €1"), a
+//! Roman numeral with a mark not right before "siècle".
+//! Known ceilings: ARCHITECTURE.md §8 and the test `known_ceilings`.
 
 use super::super::split::Joins;
 use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
-use super::romance::{self, Marks, Ordinal, Phone, Romance, Time, cardinal, phrase};
+use super::romance::{self, Marks, Phone, Romance, Time, cardinal, forms, phrase, plain_ordinal};
 use super::{
     Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Short, Token, Words, is, money, noun,
     short,
 };
 
-const fn forms(one: &'static str, many: &'static str) -> [&'static str; 4] {
-    [one, many, one, many]
-}
-
 const CENTIME: Noun = noun(&[], forms("centime", "centimes"), M);
-const CENT: Noun = noun(&[], forms("cent", "cents"), M);
+const DOLLAR_CENT: Noun = noun(&[], forms("cent", "cents"), M);
 const PENNY: Noun = noun(&[], forms("penny", "pence"), M);
 const HOUR: Noun = noun(&["h"], forms("heure", "heures"), F);
 
@@ -78,7 +76,7 @@ static UNITS: [Noun; 20] = [
     noun(&["min"], forms("minute", "minutes"), F),
     noun(&["s"], forms("seconde", "secondes"), F),
     money(&["€", "EUR"], forms("euro", "euros"), M, &CENTIME),
-    money(&["$", "USD"], forms("dollar", "dollars"), M, &CENT),
+    money(&["$", "USD"], forms("dollar", "dollars"), M, &DOLLAR_CENT),
     money(&["£", "GBP"], forms("livre", "livres"), F, &PENNY),
 ];
 
@@ -256,20 +254,18 @@ static LATIN: Latin = Latin {
     say,
     decimal_comma: true,
     capital_nouns: false,
-    rivals: &[Language::En, Language::De, Language::Es],
+    rivals: &[
+        Language::En,
+        Language::De,
+        Language::Es,
+        Language::It,
+        Language::Pt,
+    ],
     scales: &SCALES,
     scales_written: &["mille"],
     token,
     number,
 };
-
-const fn ordinal(word: &'static str, feminine: &'static str) -> Ordinal {
-    Ordinal {
-        masculine: word,
-        before_noun: word,
-        feminine,
-    }
-}
 
 /// A number that ends in 1 but not in 11, 71 or 91 ("un / une", "quatre-vingt-un / -une").
 fn gendered(n: u64) -> bool {
@@ -297,7 +293,7 @@ const PHONE_CUES: &[&str] = &[
 /// Words, lower case, right before a time ("à 9:30").
 const TIME_BEFORE: &[&str] = &["à", "vers", "dès"];
 /// What may follow a time.
-const TIME_AFTER: &[&str] = &["h", "heures"];
+const TIME_AFTER: &[&str] = &["h"];
 /// Words, lower case, after which `H:MM` is a ratio or a score ("battu 21:15").
 const RATIOS: &[&str] = &[
     "échelle",
@@ -327,23 +323,10 @@ fn time(r: &Romance, hour: u64, minute: u64, _: Option<&Noun>) -> Option<String>
     Some(phrase(&[&hour_words, HOUR.counted(hour <= 1), &minutes]))
 }
 
-/// "huit décembre deux mille vingt-six": the day (1 is "premier"), the month and the year.
-fn date(r: &Romance, day: u64, month: &str, year: Option<u64>) -> Option<String> {
-    let day = match r.first_day {
-        Some(first) if day == 1 => first.to_owned(),
-        _ => cardinal(r.code, day, None)?,
-    };
-    let year = match year {
-        Some(n) => romance::year(r, n)?,
-        None => String::new(),
-    };
-    Some(phrase(&[&day, month, &year]))
-}
-
 static FR: Romance = Romance {
     code: "fr",
     gendered,
-    // CLDR's French feminine set keeps the thousands masculine ("vingt-et-un mille").
+    // No effect: `gendered` never holds for whole thousands.
     feminine_thousands: false,
     point: "virgule",
     minus: "moins",
@@ -352,7 +335,6 @@ static FR: Romance = Romance {
     cents_with: "",
     of: "de",
     date_of: "",
-    date,
     day_until: "au",
     year_after: &[
         "en",
@@ -450,16 +432,16 @@ static FR: Romance = Romance {
         "seulement",
     ],
     ordinals: [
-        ordinal("premier", "première"),
-        ordinal("deuxième", "deuxième"),
-        ordinal("troisième", "troisième"),
-        ordinal("quatrième", "quatrième"),
-        ordinal("cinquième", "cinquième"),
-        ordinal("sixième", "sixième"),
-        ordinal("septième", "septième"),
-        ordinal("huitième", "huitième"),
-        ordinal("neuvième", "neuvième"),
-        ordinal("dixième", "dixième"),
+        plain_ordinal("premier", "première"),
+        plain_ordinal("deuxième", "deuxième"),
+        plain_ordinal("troisième", "troisième"),
+        plain_ordinal("quatrième", "quatrième"),
+        plain_ordinal("cinquième", "cinquième"),
+        plain_ordinal("sixième", "sixième"),
+        plain_ordinal("septième", "septième"),
+        plain_ordinal("huitième", "huitième"),
+        plain_ordinal("neuvième", "neuvième"),
+        plain_ordinal("dixième", "dixième"),
     ],
     marks: Marks {
         masculine: &["er"],
@@ -470,6 +452,7 @@ static FR: Romance = Romance {
         glued: &[],
     },
     centuries: &[],
+    ordinal_centuries: false,
     phone: Phone {
         country: "33",
         digits: 10,
@@ -483,16 +466,16 @@ static FR: Romance = Romance {
         range: ("de", "à"),
         after: TIME_AFTER,
         ratios: RATIOS,
-        hour_mark: "h",
         say: time,
         mark_minutes: true,
         dot: false,
     },
     year_set: "spellout-numbering",
-    first_day: Some("premier"),
     elision: ("d'", "aeiouyhàâéèêëîïôûü"),
-    written_years: 0..=0,
-    first_day_ordinal: false,
+    elided: &["de", "que"],
+    #[allow(clippy::reversed_empty_ranges)]
+    written_years: 1..=0,
+    first_day_ordinal: true,
 };
 
 fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
@@ -538,29 +521,28 @@ fn century(t: &[Token], i: usize) -> Option<Said> {
     Some((words, i + 1))
 }
 
-/// "M." before a capitalised word, not after an initial ("J. M. Dupont", "J.-M. Dupont"):
-/// "monsieur".
+/// "M." before a capitalised word that does not open a sentence (`JOINS.starts`), not after an
+/// initial or a capitalised word other than one of `JOINS.starts` ("J. M. Dupont", "J.-M.
+/// Dupont", "Pierre M. Dupont"; "Selon M. Martin" is "monsieur"): "monsieur".
 fn monsieur(t: &[Token], i: usize) -> Option<Said> {
+    let capitalised =
+        |word: &Token| word.kind == Kind::Word && word.text.starts_with(char::is_uppercase);
     let initial = i >= 1 && t[i - 1].text == "-"
-        || i >= 2 && t[i - 1].kind == Kind::Space && t[i - 2].text == ".";
+        || i >= 2
+            && t[i - 1].kind == Kind::Space
+            && (t[i - 2].text == "."
+                || capitalised(&t[i - 2]) && !JOINS.starts.contains(&t[i - 2].text));
     let name = t.get(i + 1).is_some_and(|dot| dot.text == ".")
         && is(t.get(i + 2), Kind::Space)
-        && t.get(i + 3).is_some_and(|word| {
-            word.kind == Kind::Word && word.text.starts_with(char::is_uppercase)
-        });
+        && t.get(i + 3)
+            .is_some_and(|word| capitalised(word) && !JOINS.starts.contains(&word.text));
     (t[i].text == "M" && name && !initial).then(|| ("monsieur".to_owned(), i + 2))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{check, sentence};
+    use super::super::{as_written, check, sentence};
     use crate::prepare::Language;
-
-    fn written(texts: &[&str]) {
-        for text in texts {
-            assert_eq!(sentence(text, Language::Fr), *text);
-        }
-    }
 
     #[test]
     fn gender_free_numbers_are_said_everywhere() {
@@ -601,20 +583,23 @@ mod tests {
     /// an ordinary word and alone.
     #[test]
     fn gender_dependent_numbers_stay_before_a_word_and_alone() {
-        written(&[
-            "1",
-            "21",
-            "21 filles",
-            "31 ans",
-            "61 filles",
-            "81 personnes",
-            "101 dalmatiens",
-            "201 pages",
-            "1001 nuits",
-            "1 251 salariés",
-            "1 000 001",
-            "J'en ai 1.",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "1",
+                "21",
+                "21 filles",
+                "31 ans",
+                "61 filles",
+                "81 personnes",
+                "101 dalmatiens",
+                "201 pages",
+                "1001 nuits",
+                "1 251 salariés",
+                "1 000 001",
+                "J'en ai 1.",
+            ],
+        );
     }
 
     #[test]
@@ -669,14 +654,17 @@ mod tests {
                 ("1 million d'euros", "un million d'euros"),
             ],
         );
-        written(&[
-            "1 000 000 habitants",
-            "1 000 000 Habitants",
-            "1 000 000 années",
-            "€5 millions",
-            "$5 millions",
-            "US$5",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "1 000 000 habitants",
+                "1 000 000 Habitants",
+                "1 000 000 années",
+                "€5 millions",
+                "$5 millions",
+                "US$5",
+            ],
+        );
     }
 
     #[test]
@@ -721,16 +709,19 @@ mod tests {
                 ("-200 euros", "moins deux cents euros"),
             ],
         );
-        written(&[
-            "1,5",
-            "1,5 h",
-            "21,5 h",
-            "1,5 min",
-            "-21 personnes",
-            "100km",
-            "5x",
-            "a-5",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "1,5",
+                "1,5 h",
+                "21,5 h",
+                "1,5 min",
+                "-21 personnes",
+                "100km",
+                "5x",
+                "a-5",
+            ],
+        );
     }
 
     #[test]
@@ -760,7 +751,7 @@ mod tests {
                 ("1 000 000,50 €", "un million d'euros cinquante"),
             ],
         );
-        written(&["12,505 €"]);
+        as_written(Language::Fr, &["12,505 €"]);
     }
 
     #[test]
@@ -779,7 +770,10 @@ mod tests {
                 ("2-3", "deux à trois"),
             ],
         );
-        written(&["5-3 jours", "2-2", "1-2 personnes", "20-21 personnes"]);
+        as_written(
+            Language::Fr,
+            &["5-3 jours", "2-2", "1-2 personnes", "20-21 personnes"],
+        );
     }
 
     /// Years take the numbering words; one whose words depend on a gender is said only in a year
@@ -812,13 +806,16 @@ mod tests {
                 ("1999", "mille neuf cent quatre-vingt-dix-neuf"),
             ],
         );
-        written(&[
-            "2001",
-            "2021 personnes",
-            "en 2001 personnes",
-            "en 2101",
-            "entre 2001 et 2021 personnes",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "2001",
+                "2021 personnes",
+                "en 2001 personnes",
+                "en 2101",
+                "entre 2001 et 2021 personnes",
+            ],
+        );
     }
 
     #[test]
@@ -847,18 +844,21 @@ mod tests {
                 ("du 1er au 5 mai", "du premier au cinq mai"),
             ],
         );
-        written(&[
-            "31/04/2026",
-            "08/12/0999",
-            "08-12-2026",
-            "08/13/2026",
-            "8/12",
-            "08/12/26",
-            "1/2",
-            "24/7",
-            "41 mai",
-            "21 de mai",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "31/04/2026",
+                "08/12/0999",
+                "08-12-2026",
+                "08/13/2026",
+                "8/12",
+                "08/12/26",
+                "1/2",
+                "24/7",
+                "41 mai",
+                "21 de mai",
+            ],
+        );
     }
 
     #[test]
@@ -897,26 +897,29 @@ mod tests {
                 ("à 18 h 30 ce soir", "à dix-huit heures trente ce soir"),
             ],
         );
-        written(&[
-            "9:30",
-            "24:00",
-            "18:60",
-            "14:30:00",
-            "le score 21:15",
-            "battu 21:15",
-            "à l'échelle 1:50",
-            "gagné 3:1",
-            "24h",
-            "18h60",
-            "18h5",
-            "123h30",
-            "007h30",
-            "2h30min",
-            "18h30min",
-            "18h30x",
-            "9h-18h",
-            "18h30-19h30",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "9:30",
+                "24:00",
+                "18:60",
+                "14:30:00",
+                "le score 21:15",
+                "battu 21:15",
+                "à l'échelle 1:50",
+                "gagné 3:1",
+                "24h",
+                "18h60",
+                "18h5",
+                "123h30",
+                "007h30",
+                "2h30min",
+                "18h30min",
+                "18h30x",
+                "9h-18h",
+                "18h30-19h30",
+            ],
+        );
         // The hour mark between an hour and its minutes is French data only.
         for text in ["a las 18h30", "21h"] {
             assert_eq!(sentence(text, Language::Es), text);
@@ -939,7 +942,10 @@ mod tests {
                 ("10e", "dixième"),
             ],
         );
-        written(&["1e", "1e fois", "1ème", "11e", "21e", "0e", "01e", "1ère"]);
+        as_written(
+            Language::Fr,
+            &["1e", "1e fois", "1ème", "11e", "21e", "0e", "01e", "1ère"],
+        );
     }
 
     #[test]
@@ -960,15 +966,18 @@ mod tests {
                 ("XXIe Siècle", "vingt-et-unième Siècle"),
             ],
         );
-        written(&[
-            "XXIe",
-            "XXIe et",
-            "XXXIe siècle",
-            "xxie siècle",
-            "XXI siècle",
-            "Louis XIV",
-            "siècle XXI",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "XXIe",
+                "XXIe et",
+                "XXXIe siècle",
+                "xxie siècle",
+                "XXI siècle",
+                "Louis XIV",
+                "siècle XXI",
+            ],
+        );
     }
 
     #[test]
@@ -1004,16 +1013,19 @@ mod tests {
                 ),
             ],
         );
-        written(&[
-            "06 12 34 56 78 personnes",
-            "06 12 34 56 78 €",
-            "06.12.34.56.78",
-            "0612345678",
-            "06 12 34 56",
-            "06 12 34 56 78 90",
-            "16 12 34 56 78",
-            "+33 6 12 34 56 78",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "06 12 34 56 78 personnes",
+                "06 12 34 56 78 €",
+                "06.12.34.56.78",
+                "0612345678",
+                "06 12 34 56",
+                "06 12 34 56 78 90",
+                "16 12 34 56 78",
+                "+33 6 12 34 56 78",
+            ],
+        );
     }
 
     #[test]
@@ -1025,7 +1037,6 @@ mod tests {
                 ("n°5", "numéro cinq"),
                 ("N° 12", "Numéro douze"),
                 ("M. Dupont arrive", "monsieur Dupont arrive"),
-                ("Bonjour M. Dupont", "Bonjour monsieur Dupont"),
                 ("(M. Dupont)", "(monsieur Dupont)"),
                 ("Mme Martin", "madame Martin"),
                 (
@@ -1044,17 +1055,24 @@ mod tests {
                 ("du pain, etc. et plus", "du pain, et cetera et plus"),
             ],
         );
-        written(&[
-            "n° un",
-            "J. M. Dupont",
-            "J.-M. Dupont",
-            "la lettre M.",
-            "M. dupont",
-            "M.Dupont",
-            "M: Dupont",
-            "mme Martin",
-            "Le Dr Leroy",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "n° un",
+                "J. M. Dupont",
+                "J.-M. Dupont",
+                "Pierre M. Dupont",
+                "Je prends la taille M. Merci beaucoup pour votre aide.",
+                "Prenez la ligne M. Ensuite descendez à la gare.",
+                "Cette robe existe en taille S, M. Elle coûte cher.",
+                "la lettre M.",
+                "M. dupont",
+                "M.Dupont",
+                "M: Dupont",
+                "mme Martin",
+                "Le Dr Leroy",
+            ],
+        );
     }
 
     /// The dot of each short form lets the sentence go on, unless it closes a clause.
@@ -1093,7 +1111,8 @@ mod tests {
                 ("24h/24", "24h/vingt-quatre"),
                 ("XVe et XVIe siècles", "XVe et seizième siècles"),
                 ("18 h 30 personnes", "dix-huit heures trente personnes"),
-                ("Pierre M. Dupont", "Pierre monsieur Dupont"),
+                // A capitalised word before "M." may be a first name: "M." is an initial.
+                ("Bonjour M. Dupont", "Bonjour M. Dupont"),
                 ("$ 5", "$ cinq"),
                 ("2er", "deuxième"),
                 (
@@ -1103,12 +1122,15 @@ mod tests {
                 ("vimos 2010 à 2021", "vimos deux mille dix à 2021"),
             ],
         );
-        written(&[
-            "1 000 000 d'euros",
-            "+33 1 23 45 67 89",
-            "1ère",
-            "21e siècle",
-        ]);
+        as_written(
+            Language::Fr,
+            &[
+                "1 000 000 d'euros",
+                "+33 1 23 45 67 89",
+                "1ère",
+                "21e siècle",
+            ],
+        );
     }
 
     /// The sentences of the measurement (as written) and what they say.
@@ -1229,6 +1251,159 @@ mod tests {
                     "J'habite au douze avenue Victor-Hugo.",
                 ),
             ],
+        );
+    }
+
+    /// The hour mark with spaced minutes says what the glued form says, also after a time cue.
+    #[test]
+    fn spaced_minutes_say_what_glued_ones_say() {
+        for (spaced, glued) in [
+            ("à 18 h 05", "à 18h05"),
+            ("à 9 h 01", "à 9h01"),
+            ("à 18 h 21", "à 18h21"),
+            ("à 0 h 00", "à 0h00"),
+            ("à 23 h 59", "à 23h59"),
+            ("vers 9 h 01 du matin", "vers 9h01 du matin"),
+        ] {
+            assert_eq!(
+                sentence(spaced, Language::Fr),
+                sentence(glued, Language::Fr),
+                "{spaced}"
+            );
+        }
+        check(
+            Language::Fr,
+            &[
+                (
+                    "Le train part à 18 h 05.",
+                    "Le train part à dix-huit heures cinq.",
+                ),
+                ("à 9 h 01", "à neuf heures une"),
+                ("à 18 h 5", "à dix-huit heures cinq"),
+            ],
+        );
+        // A unit after the minutes, or an hour above 23: as written whole.
+        as_written(Language::Fr, &["à 18 h 30 min", "à 24 h 30"]);
+    }
+
+    /// Spaced minutes the time rule does not take stay as written up to the end of the whole
+    /// number and its unit, as the glued shape does; the hour noun written out after the hour mark
+    /// stays as written with it.
+    #[test]
+    fn spaced_minutes_and_the_hour_noun_after_the_mark() {
+        as_written(
+            Language::Fr,
+            &[
+                "à 9 h 10:30",
+                "à 9 h 10,5 km",
+                "Ouvert de 18 h 30-19 h",
+                "Ouvert de 18h30-19h",
+                "à 21h heures",
+                "à 21 h heures",
+                "à 21 h heure",
+                "Ouvert 21 h heures",
+                "à 21 h Heures",
+            ],
+        );
+        check(
+            Language::Fr,
+            &[
+                ("Ouvert 18 h 30", "Ouvert dix-huit heures trente"),
+                ("Ouvert 18h30", "Ouvert dix-huit heures trente"),
+                ("à 21h", "à vingt-et-une heures"),
+                ("à 21 h demain", "à vingt-et-une heures demain"),
+                ("à 21 h heureusement", "à vingt-et-une heures heureusement"),
+                ("à 21h horaire", "à vingt-et-une heures horaire"),
+                ("Il dure 2 h 30 min", "Il dure deux heures trente minutes"),
+            ],
+        );
+    }
+
+    /// Only "º" / "°" glued before "C", "F" or a unit's short form is a degree sign, not "er" or
+    /// "e".
+    #[test]
+    fn an_ordinal_mark_before_a_unit_is_no_degree() {
+        check(
+            Language::Fr,
+            &[
+                ("dès le 1er € d'achat", "dès le premier € d'achat"),
+                ("au 5e s.", "au cinquième s."),
+                ("2e C", "deuxième C"),
+            ],
+        );
+    }
+
+    /// A clock time with the hour noun written out after it stays as written whole.
+    #[test]
+    fn a_clock_time_before_the_hour_noun_stays() {
+        as_written(
+            Language::Fr,
+            &[
+                "à 9:00 heures",
+                "à 18:30 heures précises",
+                "à 21:00 heure",
+                "18:30 heures",
+            ],
+        );
+        check(Language::Fr, &[("à 18:30 h", "à dix-huit heures trente")]);
+    }
+
+    /// After "de" or "que", a number said with "un" / "une" first stays as written: French elides
+    /// them ("d'un").
+    #[test]
+    fn one_after_an_eliding_word_stays() {
+        as_written(
+            Language::Fr,
+            &[
+                "augmenté de 1 %",
+                "repoussée de 1 h",
+                "plus de 1 000 000 €",
+                "de 1-2 %",
+                "De 1 %",
+                "plus que 1 €",
+                "QUE 1 heure",
+                "Une baisse de €1",
+                "de $1",
+                "de £1",
+                "Plus que €1",
+                "de €1,50",
+            ],
+        );
+        check(
+            Language::Fr,
+            &[
+                ("de 2 %", "de deux pour cent"),
+                ("de 21 %", "de vingt-et-un pour cent"),
+                ("de 11 %", "de onze pour cent"),
+                ("à 1 %", "à un pour cent"),
+                ("dé 1 %", "dé un pour cent"),
+                ("de €2", "de deux euros"),
+                ("Une baisse de €21", "Une baisse de vingt-et-un euros"),
+                ("€1 de plus", "un euro de plus"),
+                ("à €1", "à un euro"),
+            ],
+        );
+    }
+
+    /// "M." is "monsieur" only before a name: a capitalised word that does not open a sentence.
+    #[test]
+    fn monsieur_only_before_a_name() {
+        check(
+            Language::Fr,
+            &[
+                ("M. Dupont arrive.", "monsieur Dupont arrive."),
+                (
+                    "La station de métro M. Dupont est fermée.",
+                    "La station de métro monsieur Dupont est fermée.",
+                ),
+                // A sentence opener before "M." is no first name.
+                ("Selon M. Martin", "Selon monsieur Martin"),
+                ("Pour M. Martin", "Pour monsieur Martin"),
+            ],
+        );
+        as_written(
+            Language::Fr,
+            &["la taille M. Elle", "la taille M. Le", "Pierre M. Dupont"],
         );
     }
 }
