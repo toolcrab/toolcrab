@@ -2,7 +2,7 @@
 //!
 //! The format is fixed: 16 kHz mono 16-bit PCM with the data chunk last. Readers take the
 //! sample count from the file size, so a file whose header was not fixed before a crash still
-//! reads up to its last write.
+//! reads up to its last write. `decode` reads an in-memory wav of that layout at another rate.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -42,7 +42,7 @@ impl WavSink<File> {
     pub fn append(path: &Path, keep: u32) -> io::Result<Self> {
         let (_, start, count) = open(path)?;
         if start != HEADER {
-            return Err(invalid("the data does not follow the header"));
+            return Err(invalid(SAMPLE_RATE, "the data does not follow the header"));
         }
         let keep = keep.min(count);
         let mut out = File::options().read(true).write(true).open(path)?;
@@ -139,10 +139,10 @@ fn header(samples: u32) -> [u8; 44] {
     h
 }
 
-fn invalid(what: &str) -> io::Error {
+fn invalid(rate: u32, what: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("not a 16 kHz mono 16-bit wav: {what}"),
+        format!("not a {rate} Hz mono 16-bit wav: {what}"),
     )
 }
 
@@ -150,50 +150,68 @@ fn invalid(what: &str) -> io::Error {
 fn open(path: &Path) -> io::Result<(File, u64, u32)> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
+    let (start, count) = locate(&mut file, len, SAMPLE_RATE)?;
+    Ok((file, start, count))
+}
+
+/// The offset of the first sample and the sample count (from `len`) of `wav`, a mono 16-bit PCM
+/// wav at `rate` read from its start; an empty one has none.
+fn locate(wav: &mut (impl Read + Seek), len: u64, rate: u32) -> io::Result<(u64, u32)> {
     if len == 0 {
-        return Ok((file, 0, 0));
+        return Ok((0, 0));
     }
     let mut riff = [0u8; 12];
-    file.read_exact(&mut riff)
-        .map_err(|_| invalid("too short"))?;
+    wav.read_exact(&mut riff)
+        .map_err(|_| invalid(rate, "too short"))?;
     if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
-        return Err(invalid("no RIFF/WAVE"));
+        return Err(invalid(rate, "no RIFF/WAVE"));
     }
     let mut at = 12u64;
     let mut format_ok = false;
     loop {
         let mut chunk = [0u8; 8];
-        file.read_exact(&mut chunk)
-            .map_err(|_| invalid("no data chunk"))?;
+        wav.read_exact(&mut chunk)
+            .map_err(|_| invalid(rate, "no data chunk"))?;
         let size = u64::from(u32::from_le_bytes(chunk[4..8].try_into().unwrap()));
         let body = at + 8;
         match &chunk[0..4] {
             b"fmt " => {
                 let mut fmt = [0u8; 16];
-                file.read_exact(&mut fmt)
-                    .map_err(|_| invalid("short fmt chunk"))?;
+                wav.read_exact(&mut fmt)
+                    .map_err(|_| invalid(rate, "short fmt chunk"))?;
                 let u16_at = |i: usize| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
-                let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
+                let found = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
                 if size < 16
                     || u16_at(0) != 1
                     || u16_at(2) != 1
-                    || rate != SAMPLE_RATE
+                    || found != rate
                     || u16_at(14) != 16
                 {
-                    return Err(invalid("other format"));
+                    return Err(invalid(rate, "other format"));
                 }
                 format_ok = true;
             }
             b"data" if format_ok => {
                 let count = ((len - body) / 2).min(u64::from(u32::MAX)) as u32;
-                return Ok((file, body, count));
+                return Ok((body, count));
             }
-            b"data" => return Err(invalid("data before fmt")),
+            b"data" => return Err(invalid(rate, "data before fmt")),
             _ => {}
         }
         at = body + size + size % 2;
-        file.seek(SeekFrom::Start(at))?;
+        wav.seek(SeekFrom::Start(at))?;
     }
+}
+
+/// All samples of an in-memory wav: mono 16-bit PCM at `rate`, data chunk last.
+pub(crate) fn decode(wav: &[u8], rate: u32) -> io::Result<Vec<i16>> {
+    let (start, _) = locate(&mut io::Cursor::new(wav), wav.len() as u64, rate)?;
+    Ok(wav[start as usize..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&s| i16::from_le_bytes(s))
+        .collect())
 }
 
 /// Samples in the file, from its size; a trailing odd byte is ignored.
@@ -425,6 +443,42 @@ pub(crate) mod tests {
         empty.write(&[0.25; 3]).unwrap();
         empty.finish().unwrap();
         assert_eq!(read_range(&path, 0, 10).unwrap(), [0.25; 3]);
+    }
+
+    #[test]
+    fn decode_reads_bytes_at_the_rate_asked_and_refuses_another() {
+        let mut bytes = header(2).to_vec();
+        bytes.extend_from_slice(&[0, 0x80, 0xff, 0x7f, 9]);
+        assert_eq!(decode(&bytes, SAMPLE_RATE).unwrap(), [i16::MIN, i16::MAX]);
+        assert!(decode(&[], SAMPLE_RATE).unwrap().is_empty());
+        bytes[24..28].copy_from_slice(&24_000u32.to_le_bytes());
+        assert_eq!(decode(&bytes, 24_000).unwrap().len(), 2);
+        let error = decode(&bytes, SAMPLE_RATE).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "not a 16000 Hz mono 16-bit wav: other format"
+        );
+        assert!(decode(&bytes[..20], 24_000).is_err());
+    }
+
+    #[test]
+    fn decode_skips_a_chunk_before_fmt_and_refuses_data_before_fmt() {
+        let h = header(1);
+        let mut bytes = h[..12].to_vec();
+        bytes.extend_from_slice(b"JUNK");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&[7, 0]);
+        bytes.extend_from_slice(&h[12..]);
+        bytes.extend_from_slice(&16384i16.to_le_bytes());
+        assert_eq!(decode(&bytes, SAMPLE_RATE).unwrap(), [16384]);
+        let mut swapped = h[..12].to_vec();
+        swapped.extend_from_slice(&h[36..]);
+        swapped.extend_from_slice(&h[12..36]);
+        let error = decode(&swapped, SAMPLE_RATE).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "not a 16000 Hz mono 16-bit wav: data before fmt"
+        );
     }
 
     #[test]
