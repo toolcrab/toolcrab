@@ -30,7 +30,7 @@ fn threads_of(cores: Option<usize>, gpu: bool) -> usize {
     if gpu {
         cores.unwrap_or(1)
     } else {
-        crate::cpu_threads(cores.unwrap_or(4))
+        toolcrab_engine_kit::cpu_threads(cores.unwrap_or(4))
     }
 }
 

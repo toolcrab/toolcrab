@@ -7457,12 +7457,17 @@ dependencies = [
  "serde",
  "serde_json",
  "toolcrab_core",
+ "toolcrab_engine_kit",
  "toolcrab_llm",
  "toolcrab_platform",
  "toolcrab_speech",
  "toolcrab_ui",
  "windows 0.62.2",
 ]
+
+[[package]]
+name = "toolcrab_engine_kit"
+version = "0.2.2"
 
 [[package]]
 name = "toolcrab_fetch"
@@ -7526,6 +7531,7 @@ version = "0.2.2"
 dependencies = [
  "libc",
  "llama-cpp-2",
+ "toolcrab_engine_kit",
  "toolcrab_speech",
 ]
 
@@ -7617,6 +7623,7 @@ version = "0.2.2"
 dependencies = [
  "cpal",
  "rtrb",
+ "toolcrab_engine_kit",
  "toolcrab_fetch",
  "toolcrab_platform",
  "whisper-rs",
@@ -7647,6 +7654,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "toolcrab_engine_kit",
  "toolcrab_fetch",
  "whatlang",
 ]

@@ -1,19 +1,16 @@
-//! The text model in memory: loaded by the first answer, one answer at a time, unloaded once it
-//! has been idle for its `Keep`. The idle time runs on the service's `Clock`.
+//! The text model in memory: a `toolcrab_engine_kit::Holder` of the chosen model file, loaded by
+//! the first answer, one answer at a time, unloaded once it has been idle for its `Keep`. The idle
+//! time runs on the service's `Clock`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::thread;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
+use toolcrab_engine_kit::{self as kit, Load};
 use toolcrab_llm::{Engine, Error, ModelKind, Options};
 
+use super::Clock;
 use super::text_model::Keep;
-use super::{Clock, lock};
-
-/// The longest the unloading thread waits without looking at the clock (`super::MAX_WAIT`).
-const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// What the holder has in memory now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,189 +49,72 @@ pub trait TextHolder: Send + Sync {
     fn on_change(&self, call: Box<dyn Fn() + Send + Sync>);
 }
 
-struct Loaded<L> {
-    kind: ModelKind,
-    path: PathBuf,
-    model: L,
+/// Loads a model file with `E`; a missing file is `Error::ModelMissing` without a load.
+struct TextLoad<E>(E);
+
+impl<E: Engine + 'static> Load for TextLoad<E> {
+    type Key = (ModelKind, PathBuf);
+    type Loaded = E::Loaded;
+    type Error = Error;
+
+    fn load(&self, key: &Self::Key) -> Result<E::Loaded, Error> {
+        let (kind, path) = key;
+        if !path.is_file() {
+            return Err(Error::ModelMissing(path.clone()));
+        }
+        self.0.load(path, *kind)
+    }
+
+    fn no_choice(&self) -> Error {
+        Error::Engine("no text model is chosen".into())
+    }
+
+    fn cancelled(&self) -> Error {
+        Error::Cancelled
+    }
 }
 
-#[derive(Default)]
-struct Inner {
-    chosen: Option<(ModelKind, PathBuf)>,
-    keep: Keep,
-    /// `Clock::now_ms` at the end of the last answer.
-    used_at: u64,
-    held: Held,
-    stopped: bool,
+/// The service's clock as the holder's.
+struct HoldClock(Arc<dyn Clock>);
+
+impl kit::Clock for HoldClock {
+    fn now_ms(&self) -> u64 {
+        self.0.now_ms()
+    }
+
+    fn on_jump(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        self.0.on_jump(wake);
+    }
 }
 
-/// What the holder and its unloading thread share.
-struct Shared {
-    inner: Mutex<Inner>,
-    wake: Condvar,
-}
-
-type OnChange = Arc<dyn Fn() + Send + Sync>;
-
-/// Owns the loaded model of `E` (see the module doc).
-pub struct Holder<E: Engine> {
-    engine: E,
-    clock: Arc<dyn Clock>,
-    /// Taken for each answer, load and unload, so they happen one at a time.
-    turn: Mutex<Option<Loaded<E::Loaded>>>,
-    shared: Arc<Shared>,
-    on_change: Mutex<Option<OnChange>>,
+/// Owns the loaded text model of `E` (see the module doc).
+pub struct Holder<E: Engine + 'static> {
+    held: Arc<kit::Holder<TextLoad<E>>>,
 }
 
 impl<E: Engine + 'static> Holder<E> {
     /// A holder with nothing loaded, and its unloading thread, which ends with the holder.
     pub fn start(engine: E, clock: Arc<dyn Clock>) -> std::io::Result<Arc<Self>> {
-        let shared = Arc::new(Shared {
-            inner: Mutex::default(),
-            wake: Condvar::new(),
-        });
-        let holder = Arc::new(Self {
-            engine,
-            clock: clock.clone(),
-            turn: Mutex::new(None),
-            shared: shared.clone(),
-            on_change: Mutex::new(None),
-        });
-        let woken = Arc::downgrade(&shared);
-        clock.on_jump(Box::new(move || {
-            if let Some(shared) = woken.upgrade() {
-                let _guard = lock(&shared.inner);
-                shared.wake.notify_all();
-            }
-        }));
-        let weak = Arc::downgrade(&holder);
-        thread::Builder::new()
-            .name("toolcrab-text-model".into())
-            .spawn(move || unloading(&shared, &weak, &*clock))?;
-        Ok(holder)
+        let held = kit::Holder::start(
+            TextLoad(engine),
+            Arc::new(HoldClock(clock)),
+            "toolcrab-text-model",
+        )?;
+        Ok(Arc::new(Self { held }))
     }
-}
 
-/// Unloads the model of `holder` when its idle time is over, until the holder is gone.
-fn unloading<E: Engine + 'static>(shared: &Shared, holder: &Weak<Holder<E>>, clock: &dyn Clock) {
-    let mut inner = lock(&shared.inner);
-    loop {
-        if inner.stopped {
-            return;
-        }
-        let wait = deadline(&inner)
-            .map_or(MAX_WAIT, |at| {
-                Duration::from_millis(at.saturating_sub(clock.now_ms()))
-            })
-            .min(MAX_WAIT);
-        if !wait.is_zero() {
-            inner = shared
-                .wake
-                .wait_timeout(inner, wait)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
-        if deadline(&inner).is_some_and(|at| clock.now_ms() >= at) {
-            drop(inner);
-            let Some(holder) = holder.upgrade() else {
-                return;
-            };
-            holder.expire();
-            drop(holder);
-            inner = lock(&shared.inner);
-        }
-    }
-}
-
-/// When the model in memory is to be unloaded; `None` while none is, one is busy, or it is
-/// kept.
-fn deadline(inner: &Inner) -> Option<u64> {
-    if inner.held.loaded.is_none() || inner.held.busy {
-        return None;
-    }
-    Some(inner.used_at.saturating_add(inner.keep.idle_ms()?))
-}
-
-impl<E: Engine> Holder<E> {
     #[cfg(test)]
     pub(crate) fn engine(&self) -> &E {
-        &self.engine
-    }
-
-    fn set_held(&self, change: impl FnOnce(&mut Held)) {
-        let changed = {
-            let mut inner = lock(&self.shared.inner);
-            let before = inner.held;
-            change(&mut inner.held);
-            self.shared.wake.notify_all();
-            inner.held != before
-        };
-        if changed {
-            let call = lock(&self.on_change).clone();
-            if let Some(call) = call {
-                call();
-            }
-        }
+        &self.held.loader().0
     }
 
     /// Unloads the model when its idle time is over and no answer runs.
     pub fn expire(&self) {
-        let Ok(mut turn) = self.turn.try_lock() else {
-            return;
-        };
-        let due = {
-            let inner = lock(&self.shared.inner);
-            deadline(&inner).is_some_and(|at| self.clock.now_ms() >= at)
-        };
-        if due {
-            *turn = None;
-            self.set_held(|held| held.loaded = None);
-        }
-    }
-
-    fn answer(
-        &self,
-        turn: &mut Option<Loaded<E::Loaded>>,
-        system: &str,
-        user: &str,
-        on_token: &mut dyn FnMut(&str),
-        cancel: &AtomicBool,
-    ) -> Result<String, Error> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        let (kind, path) = lock(&self.shared.inner)
-            .chosen
-            .clone()
-            .ok_or_else(|| Error::Engine("no text model is chosen".into()))?;
-        if turn
-            .as_ref()
-            .is_some_and(|held| held.kind != kind || held.path != path)
-        {
-            *turn = None;
-            self.set_held(|held| held.loaded = None);
-        }
-        if turn.is_none() {
-            if !path.is_file() {
-                return Err(Error::ModelMissing(path));
-            }
-            let model = self.engine.load(&path, kind)?;
-            *turn = Some(Loaded { kind, path, model });
-            self.set_held(|held| held.loaded = Some(kind));
-        }
-        let held = turn.as_ref().expect("loaded above");
-        self.engine.generate(
-            &held.model,
-            system,
-            user,
-            &Options::default(),
-            on_token,
-            cancel,
-        )
+        self.held.expire();
     }
 }
 
-impl<E: Engine> TextHolder for Holder<E> {
+impl<E: Engine + 'static> TextHolder for Holder<E> {
     fn run(
         &self,
         system: &str,
@@ -242,72 +122,42 @@ impl<E: Engine> TextHolder for Holder<E> {
         on_token: &mut dyn FnMut(&str),
         cancel: &AtomicBool,
     ) -> Result<String, Error> {
-        self.set_held(|held| held.busy = true);
-        let mut turn = lock(&self.turn);
-        let answer = self.answer(&mut turn, system, user, on_token, cancel);
-        let at_once = {
-            let mut inner = lock(&self.shared.inner);
-            inner.used_at = self.clock.now_ms();
-            inner.keep == Keep::AtOnce
-        };
-        if at_once && turn.is_some() {
-            *turn = None;
-            self.set_held(|held| held.loaded = None);
-        }
-        drop(turn);
-        self.set_held(|held| held.busy = false);
-        answer
+        let engine = &self.held.loader().0;
+        self.held.run(cancel, |model| {
+            engine.generate(model, system, user, &Options::default(), on_token, cancel)
+        })
     }
 
     fn state(&self) -> Held {
-        lock(&self.shared.inner).held
+        let held = self.held.state();
+        Held {
+            loaded: held.loaded.map(|(kind, _)| kind),
+            busy: held.busy,
+        }
     }
 
     fn configure(&self, kind: ModelKind, path: PathBuf, keep: Keep) {
-        {
-            let mut inner = lock(&self.shared.inner);
-            inner.chosen = Some((kind, path.clone()));
-            inner.keep = keep;
-            self.shared.wake.notify_all();
-        }
-        let Ok(mut turn) = self.turn.try_lock() else {
-            return;
-        };
-        let other = turn
-            .as_ref()
-            .is_some_and(|held| held.kind != kind || held.path != path);
-        if other || (keep == Keep::AtOnce && turn.is_some()) {
-            *turn = None;
-            self.set_held(|held| held.loaded = None);
-        }
+        self.held.configure((kind, path), keep);
     }
 
     fn without(&self, path: &Path, then: &mut dyn FnMut()) {
-        let mut turn = lock(&self.turn);
-        if turn.as_ref().is_some_and(|held| held.path == path) {
-            *turn = None;
-            self.set_held(|held| held.loaded = None);
-        }
-        then();
+        self.held.without(|(_, held)| held == path, then);
     }
 
     fn on_change(&self, call: Box<dyn Fn() + Send + Sync>) {
-        *lock(&self.on_change) = Some(Arc::from(call));
-    }
-}
-
-impl<E: Engine> Drop for Holder<E> {
-    fn drop(&mut self) {
-        lock(&self.shared.inner).stopped = true;
-        self.shared.wake.notify_all();
+        self.held.on_change(call);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::lock;
     use super::*;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
     use toolcrab_llm::fake::{self, FakeEngine, Reply};
 
     const E4B: ModelKind = ModelKind::Gemma4E4b;

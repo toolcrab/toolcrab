@@ -1,0 +1,6 @@
+[package]
+name = "toolcrab_engine_kit"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true

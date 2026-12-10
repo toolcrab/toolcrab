@@ -47,6 +47,7 @@ flowchart TD
     fetch[toolcrab_fetch]
     llm[toolcrab_llm]
     tts_engine[toolcrab_tts]
+    kit[toolcrab_engine_kit]
     ipc[toolcrab_ipc]
     core[toolcrab_core]
     platform[toolcrab_platform]
@@ -72,6 +73,7 @@ flowchart TD
     clipboard --> secret
     dictation --> speech
     dictation --> llm
+    dictation & speech & llm & tts_engine --> kit
     speech --> fetch
     speech --> platform
     update --> fetch
@@ -86,9 +88,10 @@ Rules the diagram encodes:
   `Feature::available`. It knows nothing about UI.
 - `toolcrab_update` uses `toolcrab_fetch` (HTTP), `toolcrab_core` (`VersionedFile`) and
   `toolcrab_platform` (`spawn_detached`, `AppDirs`); the binary starts its worker in `update.rs`.
-- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli`
-  depend on no other Toolcrab crate. `toolcrab_tts` depends only on `toolcrab_fetch`, for its
-  model files.
+- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_engine_kit`, `pulse-native` and
+  `toolcrab_cli` depend on no other Toolcrab crate; `toolcrab_llm` only on
+  `toolcrab_engine_kit`; `toolcrab_tts` only on `toolcrab_engine_kit` and, for its model
+  files, `toolcrab_fetch`.
 - `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
   own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
@@ -119,8 +122,9 @@ Rules the diagram encodes:
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
+| `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's and the speech model's holder) |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
-| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), and `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
+| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`), `tier` (quantisation and steps per machine, or not offered) and `hold` (the model in a `toolcrab_engine_kit::Holder`; unload ends the helper). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
 | `toolcrab_cli` | `toolcrab-cli`, the Windows console entry: runs `toolcrab.exe` with the same arguments |
 | `toolcrab_tts_helper` | `toolcrab-tts`, the text-to-speech helper process over the vendored omnivoice.cpp (`vendor/omnivoice.cpp`): JSON requests on stdin; binary frames on stdout: one `Ready` once the model is loaded, then `Start`, `Audio` (PCM) and `End` per request; the protocol is in its crate docs. macOS only, a stub elsewhere |
 | `toolcrab_secret` | The one "likely password" check of a copied text; pure |
@@ -651,6 +655,20 @@ sample; the pause after the last unit is played before `End`; the module has no 
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
+
+**Models in memory** (`toolcrab_engine_kit`). One `Holder` per model kind: the chosen model loads
+at the first use, uses run one at a time, and a thread of its own unloads it once it has been idle
+for its `Keep` (at once, 5 minutes, while running) on an injected `Clock`; a use that comes during
+the unload waits and loads again. A model the engine reports gone (`Load::alive`: a helper that
+died or was cancelled) is dropped and the next use loads again. The text model's holder
+(`toolcrab_dictation::service::holder`) and the speech model's (`toolcrab_tts::hold`, unload =
+the helper process ends) are this one. The speech worker of dictation keeps its own idle drop
+(`IDLE`) in its job loop. `cpu_threads` is the one CPU thread rule of whisper.cpp and llama.cpp;
+the `toolcrab-tts` helper's own default differs (half of the logical cores rounded down, no cap).
+
+**Speech quality tier** (`toolcrab_tts::tier`). `tier(gpu, memory)`: with a GPU 32 steps, Q8 from
+8 GiB and Q4 below it or with the memory unknown; without a GPU nothing is offered while
+`CPU_OFFERED` is off (the CPU tier, 8 steps, stays in the table).
 
 **Text to speech** (`toolcrab_tts`). `prepare` is pure: input text (plain or markdown) → paragraphs
 and sentences (ru / uk / en abbreviations, decimals and initials do not split; `。！？` end one unless

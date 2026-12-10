@@ -94,44 +94,7 @@ pub fn offered(kind: ModelKind, memory: Option<u64>) -> bool {
 }
 
 /// How long the text model stays in memory after an answer (`text_model_keep`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Keep {
-    /// Unloaded after each answer.
-    AtOnce,
-    /// Unloaded once `IDLE_MS` passed without an answer.
-    #[default]
-    FiveMinutes,
-    /// Kept while the app runs.
-    WhileRunning,
-}
-
-/// The idle time of `Keep::FiveMinutes`.
-pub const IDLE_MS: u64 = 5 * 60 * 1000;
-
-impl Keep {
-    pub const ALL: [Keep; 3] = [Self::AtOnce, Self::FiveMinutes, Self::WhileRunning];
-
-    pub fn as_config(self) -> &'static str {
-        match self {
-            Self::AtOnce => "at_once",
-            Self::FiveMinutes => "five_minutes",
-            Self::WhileRunning => "while_running",
-        }
-    }
-
-    pub fn from_config(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|keep| keep.as_config() == word)
-    }
-
-    /// The idle time after which the model is unloaded; `None` for never.
-    pub fn idle_ms(self) -> Option<u64> {
-        match self {
-            Self::AtOnce => Some(0),
-            Self::FiveMinutes => Some(IDLE_MS),
-            Self::WhileRunning => None,
-        }
-    }
-}
+pub use toolcrab_engine_kit::{IDLE_MS, Keep};
 
 #[cfg(test)]
 mod tests {
@@ -195,18 +158,5 @@ mod tests {
             );
         }
         assert_eq!(text_model(DEFAULT_TEXT_MODEL).memory, E4B_MIN_MEMORY);
-    }
-
-    #[test]
-    fn keep_words_round_trip_and_unknown_words_are_none() {
-        for keep in Keep::ALL {
-            assert_eq!(Keep::from_config(keep.as_config()), Some(keep));
-        }
-        assert_eq!(Keep::from_config(""), None);
-        assert_eq!(Keep::from_config("Five_Minutes"), None);
-        assert_eq!(Keep::default(), Keep::FiveMinutes);
-        assert_eq!(Keep::AtOnce.idle_ms(), Some(0));
-        assert_eq!(Keep::FiveMinutes.idle_ms(), Some(300_000));
-        assert_eq!(Keep::WhileRunning.idle_ms(), None);
     }
 }

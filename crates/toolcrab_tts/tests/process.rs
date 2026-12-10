@@ -1,6 +1,6 @@
 //! `ProcessEngine` against the scripted helper (`testing/fake_helper.rs`): the `Ready` frame,
 //! replies, errors, broken streams, death, Stop, a stderr flood, and the helper reaped after a
-//! death, a Stop and a drop.
+//! death, a Stop and a drop, and the holder ending it on unload.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -8,8 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use toolcrab_engine_kit::Keep;
 use toolcrab_tts::engine::MAX_TEXT_CHARS;
-use toolcrab_tts::{Engine, Error, LoadOptions, ProcessEngine, ProcessLoaded, Unit, Voice};
+use toolcrab_tts::hold::Loads;
+use toolcrab_tts::{
+    Engine, Error, LoadOptions, ModelFiles, ProcessEngine, ProcessLoaded, SpeechHolder, Unit, Voice,
+};
 
 fn engine() -> ProcessEngine {
     ProcessEngine::new(env!("CARGO_BIN_EXE_toolcrab-tts-fake-helper").into())
@@ -324,4 +328,36 @@ fn an_unbounded_load_timeout_works() {
         speak(&engine, &model, &unit("ok", Some(0.5)), &no()).1,
         Ok(12_000)
     );
+}
+
+#[test]
+fn the_holder_ends_the_helper_on_unload_and_starts_a_new_one_for_the_next_unit() {
+    struct Still;
+    impl toolcrab_engine_kit::Clock for Still {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+    let holder =
+        SpeechHolder::<ProcessEngine>::start(Loads(engine()), Arc::new(Still), "test-speech")
+            .unwrap();
+    let files = ModelFiles {
+        model: "ok".into(),
+        codec: "codec.gguf".into(),
+        options: LoadOptions { threads: Some(2) },
+    };
+    holder.configure(files.clone(), Keep::WhileRunning);
+    let pid = || holder.run(&no(), |model| Ok(model.pid())).unwrap();
+    let first = pid();
+    assert_eq!(
+        toolcrab_tts::speak(&holder, &unit("ok", Some(0.5)), &mut |_| {}, &no()),
+        Ok(12_000)
+    );
+    assert_eq!(pid(), first, "kept between units");
+    holder.configure(files, Keep::AtOnce);
+    assert_eq!(holder.state().loaded, None);
+    assert!(gone(first), "the unload ended the helper");
+    let second = pid();
+    assert_ne!(second, first);
+    assert!(gone(second), "at once: ended right after the unit");
 }
