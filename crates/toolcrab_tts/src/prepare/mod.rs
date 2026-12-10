@@ -191,8 +191,8 @@ fn sentences(paragraphs: &[Vec<Ch>], default: Language) -> Vec<(usize, Vec<Ch>, 
             }));
             continue;
         };
-        let german = joined == by && run.iter().all(|((_, text), _)| evident(text, by));
-        out.push((whole, if german { by } else { Language::Other }));
+        let sure = joined == by && run.iter().all(|((_, text), _)| evident(text, by));
+        out.push((whole, if sure { by } else { Language::Other }));
     }
     out.into_iter()
         .map(|((paragraph, range), language)| {

@@ -361,6 +361,7 @@ fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
         }
         Phrase::Time { hour, minute, .. } => time(hour, minute),
         Phrase::Year(n) => year(n),
+        Phrase::YearRange(a, b) => format!("{} to {}", year(a), year(b)),
     })
 }
 
@@ -413,6 +414,7 @@ mod tests {
             &[
                 ("1 km", "one kilometre"),
                 ("5 km", "five kilometres"),
+                ("5 km. Then", "five kilometres. Then"),
                 ("2 kg", "two kilograms"),
                 ("10 min", "ten minutes"),
                 ("12.5%", "twelve and a half percent"),

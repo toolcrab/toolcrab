@@ -30,9 +30,23 @@ fn invisible(c: char) -> bool {
     matches!(c, '\u{FEFF}' | '\u{200B}')
 }
 
-/// `line` without leading whitespace and invisible characters.
+/// Characters skipped around block marks: whitespace and invisible characters.
+fn skippable(c: char) -> bool {
+    c.is_whitespace() || invisible(c)
+}
+
+/// `line` without leading skippable characters.
 fn trim_start(line: &str) -> &str {
-    line.trim_start_matches(|c: char| c.is_whitespace() || invisible(c))
+    line.trim_start_matches(skippable)
+}
+
+/// `line` after its indent and quote marks.
+fn after_quotes(line: &str) -> &str {
+    let mut rest = trim_start(line);
+    while let Some(after) = rest.strip_prefix('>') {
+        rest = trim_start(after);
+    }
+    rest
 }
 
 #[derive(PartialEq)]
@@ -142,10 +156,7 @@ fn flush(current: &mut Vec<Ch>, out: &mut Vec<Vec<Ch>>) {
 /// Bytes of the block marks at the start of `line` (indent, `>`, `#`, a list bullet or number)
 /// and the kind of block it starts; a number with a dot only when `numbered`.
 fn block_prefix(line: &str, numbered: bool) -> (usize, Block) {
-    let mut rest = trim_start(line);
-    while let Some(after) = rest.strip_prefix('>') {
-        rest = trim_start(after);
-    }
+    let mut rest = after_quotes(line);
     let hashes = rest.len() - rest.trim_start_matches('#').len();
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let block = if (1..=6).contains(&hashes) && rest[hashes..].starts_with(' ') {
@@ -184,9 +195,9 @@ fn number(line: &str) -> Option<(usize, usize, usize, bool)> {
     if block != Block::Numbered {
         return None;
     }
-    let head = line[..skip].trim_end();
+    let head = line[..skip].trim_end_matches(skippable);
     let dot = head.ends_with('.');
-    let head = &head[..head.len() - 1];
+    let head = head.strip_suffix(['.', ')'])?;
     let digits = head.trim_start_matches(|c: char| !c.is_ascii_digit());
     Some((
         head.len() - digits.len(),
@@ -198,27 +209,38 @@ fn number(line: &str) -> Option<(usize, usize, usize, bool)> {
 
 /// Which of `lines` start with a list number: "N) " always, "N. " when N is 1 or the nearest
 /// numbered line before or after it at the same level has N − 1 or N + 1. Two numbered lines are
-/// at the same level when their digits start or end at the same byte. Lines in a fence have none.
+/// at the same level when their digits start or end at the same byte offset. A line of text
+/// between them whose text starts at a column no deeper than the item's digits ends the search
+/// (see [`columns`]); blank and deeper lines do not. Fence lines and the lines in a fence have no
+/// number and do not end the search.
 fn list_numbers(lines: &[&str]) -> Vec<bool> {
     let mut fence = false;
-    let numbers: Vec<Option<(usize, usize, usize, bool)>> = lines
-        .iter()
-        .map(|line| {
-            fence ^= fence_line(line);
-            number(line).filter(|_| !fence)
-        })
-        .collect();
+    let mut numbers: Vec<Option<(usize, usize, usize, bool)>> = Vec::with_capacity(lines.len());
+    let mut depths: Vec<Option<usize>> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let marker = fence_line(line);
+        fence ^= marker;
+        let number = number(line).filter(|_| !fence && !marker);
+        numbers.push(number);
+        depths.push(depth(line).filter(|_| !fence && !marker && number.is_none()));
+    }
     let mut near = vec![Vec::new(); numbers.len()];
     for backward in [false, true] {
-        let mut last = HashMap::new();
+        let mut last: HashMap<(bool, usize), (usize, usize)> = HashMap::new();
         let mut indices: Vec<usize> = (0..numbers.len()).collect();
         if backward {
             indices.reverse();
         }
         for i in indices {
             if let Some((start, end, n, _)) = numbers[i] {
-                near[i].extend(last.insert((true, start), n));
-                near[i].extend(last.insert((false, end), n));
+                let column = columns(&lines[i][..start]);
+                for key in [(true, start), (false, end)] {
+                    if let Some((m, _)) = last.insert(key, (n, column)) {
+                        near[i].push(m);
+                    }
+                }
+            } else if let Some(depth) = depths[i] {
+                last.retain(|_, &mut (_, column)| column < depth);
             }
         }
     }
@@ -231,6 +253,22 @@ fn list_numbers(lines: &[&str]) -> Vec<bool> {
             })
         })
         .collect()
+}
+
+/// The columns before the text of `line` (indent and quote marks), or `None` for a blank line.
+fn depth(line: &str) -> Option<usize> {
+    let rest = after_quotes(line);
+    (!rest.is_empty()).then(|| columns(&line[..line.len() - rest.len()]))
+}
+
+/// The columns `prefix` takes: a tab moves to the next multiple of 4, an invisible character takes
+/// none, any other character takes one.
+fn columns(prefix: &str) -> usize {
+    prefix.chars().fold(0, |column, c| match c {
+        '\t' => column / 4 * 4 + 4,
+        c if invisible(c) => column,
+        _ => column + 1,
+    })
 }
 
 /// Whether the raw paragraph so far ends with a sentence end mark, closing marks aside.
@@ -599,6 +637,116 @@ mod tests {
             ("99. a\n100. b", &["a", "b"]),
             (" 99. a\n100. b", &["a", "b"]),
             ("9. a\n 10. b", &["9. a 10. b"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn text_between_items_ends_a_list() {
+        let cases: [(&str, &[&str]); 9] = [
+            (
+                "1. Begrüßung\nWir treffen uns am\n2. Dezember, 10 Uhr.",
+                &["Begrüßung Wir treffen uns am 2. Dezember, 10 Uhr."],
+            ),
+            (
+                "1. Begrüßung.\nDas Treffen ist am\n2. Dezember.",
+                &["Begrüßung.", "Das Treffen ist am 2. Dezember."],
+            ),
+            (
+                "1. Erstens\n   weiter\n2. Zweitens\n   mehr\n3. Drittens",
+                &["Erstens weiter", "Zweitens mehr", "Drittens"],
+            ),
+            ("1. a.\n\n   b.\n\n2. c.", &["a.", "b.", "c."]),
+            ("1. a\n\n\n2. b\n  \n3. c", &["a", "b", "c"]),
+            ("1. a\n   1. b\n   2. c\n2. d", &["a", "b", "c", "d"]),
+            (
+                "1. a\n   1. b.\n   Text.\n   2. c\n2. d",
+                &["a", "b.", "Text.", "2. c", "d"],
+            ),
+            (
+                "1. a\n   1. b.\nText.\n   2. c.\n2. d",
+                &["a", "b.", "Text.", "2. c.", "2. d"],
+            ),
+            ("> 1. a.\n> Text.\n> 2. b", &["a.", "Text.", "2. b"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn invisible_and_no_break_spaces_around_a_list_number() {
+        let cases: [(&str, &[&str]); 9] = [
+            ("1. \u{200B}a", &["a"]),
+            ("1) \u{FEFF}a", &["a"]),
+            ("Hello world.\n1. \u{200B}Step", &["Hello world.", "Step"]),
+            ("1. \u{a0}a", &["a"]),
+            ("1) \u{a0}a", &["a"]),
+            ("Hello world.\n1. \u{a0}Step", &["Hello world.", "Step"]),
+            ("\u{FEFF}1. a", &["a"]),
+            ("\u{200B}1) a", &["a"]),
+            ("Hello world.\n\u{FEFF}1. Step", &["Hello world.", "Step"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_fence_between_items_keeps_the_list() {
+        let cases: [(&str, &[&str]); 4] = [
+            (
+                "1. Install:\n```\nbrew install x\n```\n2. Run it",
+                &["Install:", "Run it"],
+            ),
+            (
+                "1. Install:\n   ```\n   brew install x\n   ```\n2. Run it",
+                &["Install:", "Run it"],
+            ),
+            (
+                "1. Install:\n   ~~~\nbrew install x\n   ~~~\n2. Run it",
+                &["Install:", "Run it"],
+            ),
+            ("```\n1. a\n```\n2. b", &["2. b"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn text_depth_is_counted_in_columns() {
+        let cases: [(&str, &[&str]); 4] = [
+            (
+                "  1. Open the file\n\tthen save it\n  2. Close it",
+                &["Open the file then save it", "Close it"],
+            ),
+            (
+                "\u{a0}\u{a0}1. a\n   more\n\u{a0}\u{a0}2. b",
+                &["a more", "b"],
+            ),
+            ("    1. a.\n\tmore.\n    2. b", &["a.", "more.", "2. b"]),
+            ("\u{FEFF}1. a.\nmore.\n2. b", &["a.", "more.", "2. b"]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn accepted_ceilings_leave_the_number_as_written() {
+        let cases: [(&str, &[&str]); 3] = [
+            (
+                "1. Install the app\nand open it.\n2. Click Start.",
+                &["Install the app and open it.", "2. Click Start."],
+            ),
+            (
+                "1. Step one\n## Details\n2. Step two",
+                &["Step one", "Details", "2. Step two"],
+            ),
+            ("1. a\n---\n2. b", &["a", "2. b"]),
         ];
         for (text, expected) in cases {
             assert_eq!(cleaned(text), expected, "{text:?}");

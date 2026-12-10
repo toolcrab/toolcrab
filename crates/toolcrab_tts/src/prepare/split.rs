@@ -115,11 +115,13 @@ pub(super) struct Joins {
     pub endings: &'static [&'static str],
     /// Words, as written, that are never a noun: a dot before one of them ends the sentence.
     pub starts: &'static [&'static str],
+    /// Whether a dot after 1–3 digits is an ordinal's ("am 8. Dezember").
+    pub ordinal_dot: bool,
 }
 
 /// Whether `before`, a sentence that ends with a lone dot, goes on into `after`, the next one, by
-/// `joins`. A dot after 1–3 digits not after a letter, `:` or `,` goes on before a letter ("am 8.
-/// Dezember").
+/// `joins`. With [`Joins::ordinal_dot`], a dot after 1–3 digits not after a letter, `:` or `,`
+/// goes on before a letter ("am 8. Dezember").
 pub(super) fn goes_on(before: &[Ch], after: &[Ch], joins: &Joins) -> bool {
     let [.., last_but_one, last] = before else {
         return false;
@@ -150,6 +152,9 @@ pub(super) fn goes_on(before: &[Ch], after: &[Ch], joins: &Joins) -> bool {
         .take_while(|ch| ch.c.is_ascii_digit())
         .count();
     if digits > 0 {
+        if !joins.ordinal_dot {
+            return false;
+        }
         // After `:` or `,` it is a time or a decimal, after a letter a code.
         let lead = (before.len() - digits).checked_sub(1).map(|k| before[k].c);
         let free = lead.is_none_or(|c| !c.is_alphanumeric() && !":,".contains(c));
@@ -286,6 +291,7 @@ mod tests {
             closers: &["km/h", "etc"],
             endings: &["str"],
             starts: &["Then"],
+            ordinal_dot: true,
         };
         let goes = |before: &str, after: &str| goes_on(&chars(before), &chars(after), &JOINS);
         for (before, after) in [
@@ -323,6 +329,15 @@ mod tests {
         ] {
             assert!(!goes(before, after), "{before} {after}");
         }
+        let plain = Joins {
+            ordinal_dot: false,
+            ..JOINS
+        };
+        let plain_goes = |before: &str, after: &str| goes_on(&chars(before), &chars(after), &plain);
+        assert!(!plain_goes("am 5.", "Dezember"));
+        assert!(!plain_goes("5.", "Mai"));
+        assert!(plain_goes("ab xy.", "Morgen"));
+        assert!(plain_goes("Goethestr.", "12"));
     }
 
     #[test]

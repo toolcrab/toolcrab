@@ -69,7 +69,8 @@ static SCALES: [Noun; 3] = [
     ),
 ];
 
-/// Weekday short forms ("Fr." is also "Frau") stay as written.
+/// German short forms and their words. Weekday short forms are not here and stay as written
+/// ("Fr." is also "Frau").
 static SHORTS: [Short; 24] = [
     short("z. B.", "zum Beispiel", Lead),
     short("d. h.", "das heißt", Lead),
@@ -224,6 +225,7 @@ pub(super) static JOINS: Joins = Joins {
         "Natürlich",
         "Nein",
     ],
+    ordinal_dot: true,
 };
 
 const MONTHS: [&str; 12] = [
@@ -763,6 +765,10 @@ mod tests {
                 ("(-3,5 °C)", "(minus drei Komma fünf Grad Celsius)"),
                 ("10 Min. Fußweg", "zehn Minuten Fußweg"),
                 ("Es dauert 10 Min.", "Es dauert zehn Minuten."),
+                ("10 Min Fußweg", "zehn Minuten Fußweg"),
+                ("5 Mio Euro", "fünf Millionen Euro"),
+                ("2 Std. Arbeit", "zwei Stunden Arbeit"),
+                ("30 Sek.", "dreißig Sekunden."),
                 ("3 Mio.", "drei Millionen."),
                 ("2,5 Mio. Euro", "zwei Komma fünf Millionen Euro"),
                 ("80 Mrd. Euro", "achtzig Milliarden Euro"),

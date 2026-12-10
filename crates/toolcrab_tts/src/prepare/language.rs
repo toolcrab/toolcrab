@@ -57,7 +57,7 @@ const LATIN_CONFIDENCE: f64 = 0.35;
 /// Lowest confidence of an assumed language other than En against En alone. On the test corpus,
 /// of the English sentences German won this way all but one (0.43) were at most 0.03; German ones
 /// at least 0.26.
-pub(super) const OVER_ENGLISH: f64 = 0.1;
+const OVER_ENGLISH: f64 = 0.1;
 /// The same bar for a sentence or a part of one that carries a number. German won against En on
 /// short non-German parts at up to 0.18 ("Gracias 20 veces.", "My sister is 30." 0.16, "August
 /// has 31 days." 0.15); on German ones from 0.15 ("Es sind 10 Min.") to 1.0.

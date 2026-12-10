@@ -647,26 +647,36 @@ and sentences (ru / uk / en abbreviations, decimals and initials do not split; `
 a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
 pieces. The splitter does not know the sentence's language; a language may give a join table
 (`split::Joins`, German only; the ru / uk / en abbreviation list stays in the splitter) of where its
-sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr."), weekdays, and
-1–3 digits before a letter ("am 8. Dezember"), unless the next word is one that is never a noun
+sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr."), weekdays, and,
+when the table's `ordinal_dot` switch is on (German), 1–3 digits before a letter ("am 8.
+Dezember"), unless the next word is one that is never a noun
 ("Der", "Im", "Dann", "Viele"), so "5 Mio. Im Vorjahr" still ends one; short forms that close a
 clause ("usw.", "etc.", "km/h.") always end one. Each sentence the splitter gives (a part) first
 takes the language it has alone.
 Parts the table goes on between, in one paragraph, are not joined when one of them alone is in a
-language other than German and "other" (a Russian, English or French sentence after "am 8." keeps
+language other than the table's language and "other" (a Russian, English or French sentence after
+"am 8." keeps
 its own piece and language; one such part in a chain keeps the whole chain apart). Else they are
-one sentence: German when the joined text is German and every part that carries a number (an ASCII
-digit or `€ $ £ % ° ² ³`) is Latin text the detector guesses as German and that beats English on
-the part alone by `PART_OVER_ENGLISH` (0.2); a part with no number needs no evidence. A joined
-sentence that is not surely German is "other" and goes as written: a kept join only removes a cut,
-a German number word in a foreign part is the one harm. The same evidence holds for a sentence that
-is not joined: German with a number but not German-evident is "other" too, so German words go only
-into text that carries a number and is German-evident (known ceiling: the detector rates "Turn left
+one sentence: in the table's language L when the joined text is in L and every part that carries a
+number (an ASCII digit or `€ $ £ % ° ² ³`) is L-evident: Latin text the detector guesses as L and
+that beats English on the part alone by `PART_OVER_ENGLISH` (0.2); a part with no number needs no
+evidence. A joined sentence that is not surely in L is "other" and goes as written: a kept join
+only removes a cut, a number word of L in a foreign part is the one harm. The same evidence holds
+for a sentence that is not joined: L with a number but not L-evident is "other" too, so words of a
+joining language go only into text that carries a number and is evident in it (today L is German
+only; known ceiling: the detector rates "Turn left
 after 200 meters." German over English at 0.43). A line "N. " is a list item when N is 1 or
 the nearest numbered line ("N. " or "N) ") before or after it at the same level (digits that
-start or end in the same column, so right-aligned " 9." / "10." count) has N − 1 or N + 1; lines in fences do not count, blank lines between items do not matter. Any other "N. " line
+start or end at the same byte offset, so right-aligned " 9." / "10." count) has N − 1 or N + 1;
+fence lines and the lines in a fence neither count nor end the search, blank lines and lines whose
+text starts at a deeper column than the item's digits (a tab moves to the next multiple of 4) do
+not matter, any other line of text between them ends the search ("1. Begrüßung", prose, "2.
+Dezember, 10 Uhr" keeps the day). Any other "N. " line
 keeps its number as text, so a lone "8. Dezember 2026: …" and "8. марта" after a list keep their
-days; a lone "1. Mai: …" and neighbouring "10. Mai …" / "11. Mai …" lose them (known ceiling). "N) " is always a list item. The language comes from the script first, a wide letter (kana, Han, Hangul) weighing 3
+days; a lone "1. Mai: …" and neighbouring "10. Mai …" / "11. Mai …" lose them (known ceiling).
+Known ceilings too, where the next number stays as written: a line at column 0 between items, be it
+an item's wrapped text ("1. Install the app", "and open it.", "2. Click Start."), a bullet, a heading
+or `---`. "N) " is always a list item. The language comes from the script first, a wide letter (kana, Han, Hangul) weighing 3
 letters of an alphabet: when kana and Han weigh most, the sentence is Japanese if it has kana, or if
 another sentence is Japanese; else "other". Mostly other scripts are "other". Cyrillic is Russian or
 Ukrainian by marker letters, then the neighbours, then marker letters over the whole text, then the

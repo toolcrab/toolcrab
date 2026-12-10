@@ -372,6 +372,6 @@ pub(super) fn say(lang: &Lang, t: &Numbers, phrase: Phrase) -> Option<String> {
                 _ => format!("{hour} {}", cardinal(t, minute, case, Gender::F)),
             })
         }
-        Phrase::Year(_) => None,
+        Phrase::Year(_) | Phrase::YearRange(..) => None,
     }
 }

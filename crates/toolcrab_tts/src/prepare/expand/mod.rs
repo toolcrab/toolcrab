@@ -107,8 +107,9 @@ enum ShortKind {
     Lead,
     /// Only before a number.
     Number,
-    /// Like `Lead`, but only at the start of a sentence or after `(`, `,` or `;`: elsewhere it
-    /// may be a unit ("10х15 см.") and stays as written.
+    /// A form that leads into more, only at the start of a sentence or after `(`, `,` or `;`:
+    /// elsewhere it may be a unit ("10х15 см.") and stays as written. Its dot never ends the
+    /// sentence, not even at the end of the text.
     Aside,
 }
 
@@ -233,6 +234,9 @@ enum Phrase<'a> {
         noun: bool,
     },
     Year(u64),
+    /// From the first year to the second, bare (no year noun); `None` where the language says
+    /// ranges otherwise.
+    YearRange(u64, u64),
 }
 
 fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
@@ -1295,8 +1299,8 @@ fn feminine_accusative(nouns: &[Noun], word: &str) -> bool {
         })
 }
 
-/// A range of two years: bare where the language says a year (English), before a plural year
-/// noun in ru / uk ("1941–1945 годах").
+/// A range of two years: bare in a Latin-script language whose [`Phrase::YearRange`] is not
+/// `None` (English), before a plural year noun in ru / uk ("1941–1945 годах").
 fn year_range(
     lang: &Lang,
     t: &[Token],
@@ -1310,8 +1314,7 @@ fn year_range(
         {
             return None;
         }
-        let (first, last) = (say(lang, Phrase::Year(a))?, say(lang, Phrase::Year(b))?);
-        return Some((format!("{first} to {last}"), end));
+        return Some((say(lang, Phrase::YearRange(a, b))?, end));
     }
     let years = 1000..=2999;
     if !years.contains(&a) || !years.contains(&b) || !is(t.get(end), Kind::Space) {
