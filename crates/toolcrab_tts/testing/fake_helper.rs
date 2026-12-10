@@ -5,14 +5,24 @@
 //! - model `flood`: 8 MB of stderr lines before `Ready` and 1 MB more per request;
 //! - model `ready-twice`: a second `Ready` after the first;
 //! - model `idle-die`: after `Ready`, one stderr line and exit 4 without reading stdin;
-//! - text `error`: an error `End`; `die`: one `Audio` frame, then exit 3; `hang`: `Start`, then
-//!   sleeps forever; `huge`: `Start`, then an `Audio` header of 4 GiB and sleeps forever; any
+//! - model `orphan`: after `Ready`, starts a copy of itself (model `hold-stdout`) that keeps
+//!   stdout open for `HOLD` and exits, then one stderr line naming that copy's pid and exit 7;
+//! - text `error`: an error `End`; `die`: one `Audio` frame, one stderr line, exit 3;
+//!   `die-silent`: one `Audio` frame, exit 6 with no stderr; `hang`: `Start`, then sleeps forever;
+//!   `huge`: `Start`, then an `Audio` header of 4 GiB and sleeps forever; `log`: one stderr line
+//!   and 2 MiB of empty stderr lines (more than a pipe holds, so the line is read before the
+//!   reply), then the usual reply; `quit`: the usual reply, then one stderr line and exit 5; any
 //!   other text: `duration` × 24 kHz samples (else 100) in 1 s frames.
 //!
 //! A request must carry exactly the fields the lib sends (unknown fields are refused, as by the
 //! real helper); the limits are not checked.
 
 use std::io::{self, BufRead, Write};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// How long the `hold-stdout` copy keeps the helper's stdout open; well past the lib's grace.
+const HOLD: Duration = Duration::from_secs(2);
 
 fn frame(out: &mut impl Write, kind: u8, id: u64, payload: &[u8]) -> io::Result<()> {
     out.write_all(&[kind])?;
@@ -49,6 +59,10 @@ fn main() {
         eprintln!("toolcrab-tts: cannot load the model: fake failure");
         std::process::exit(1);
     }
+    if model == "hold-stdout" {
+        std::thread::sleep(HOLD);
+        return;
+    }
     if model == "stall" {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -67,6 +81,16 @@ fn main() {
     if model == "idle-die" {
         eprintln!("toolcrab-tts: fake idle death");
         std::process::exit(4);
+    }
+    if model == "orphan" {
+        let holder = Command::new(std::env::current_exe().unwrap())
+            .arg("hold-stdout")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        eprintln!("toolcrab-tts: fake death, stdout held by {}", holder.id());
+        std::process::exit(7);
     }
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
@@ -98,12 +122,24 @@ fn main() {
         let pcm: Vec<u8> = (0..samples)
             .flat_map(|i| ((i % 2000) as i16).to_le_bytes())
             .collect();
-        match request.text.as_str() {
+        let text = request.text.as_str();
+        if text == "log" {
+            let mut err = io::stderr().lock();
+            writeln!(err, "toolcrab-tts: fake log of a spoken unit").unwrap();
+            err.write_all(&vec![b'\n'; 2 << 20]).unwrap();
+        }
+        match text {
             "error" => frame(&mut out, 3, id, b"\x01fake error").unwrap(),
-            "die" => {
+            "die" | "die-silent" => {
                 frame(&mut out, 2, id, &pcm[..pcm.len().min(48_000)]).unwrap();
                 out.flush().unwrap();
-                std::process::exit(3);
+                let code = if text == "die" {
+                    eprintln!("toolcrab-tts: fake death mid-unit");
+                    3
+                } else {
+                    6
+                };
+                std::process::exit(code);
             }
             "huge" => {
                 out.write_all(&[2]).unwrap();
@@ -125,5 +161,9 @@ fn main() {
             }
         }
         out.flush().unwrap();
+        if text == "quit" {
+            eprintln!("toolcrab-tts: fake death after a unit");
+            std::process::exit(5);
+        }
     }
 }

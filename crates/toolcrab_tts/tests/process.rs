@@ -73,6 +73,15 @@ fn gone(pid: u32) -> bool {
     }
 }
 
+/// Polls `is_alive` until it is false and the helper is reaped; the reap may lag the first false.
+fn await_reaped(engine: &ProcessEngine, model: &ProcessLoaded) {
+    let started = Instant::now();
+    while engine.is_alive(model) || !gone(model.pid()) {
+        assert!(started.elapsed() < Duration::from_secs(5), "still alive");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn no() -> AtomicBool {
     AtomicBool::new(false)
 }
@@ -129,7 +138,10 @@ fn a_helper_that_dies_mid_unit_is_reported_and_reaped() {
     let Err(Error::HelperDied(why)) = result else {
         panic!("{result:?}");
     };
-    assert!(why.contains('3'), "{why}");
+    assert!(
+        why.contains('3') && why.ends_with("): toolcrab-tts: fake death mid-unit"),
+        "{why}"
+    );
     assert!(!engine.is_alive(&model));
     assert!(gone(pid));
     assert_eq!(
@@ -236,25 +248,83 @@ fn a_missing_helper_is_named() {
 fn a_helper_that_dies_while_idle_is_reaped_and_its_end_reported() {
     let engine = engine();
     let model = load(&engine, "idle-die").unwrap();
-    let pid = model.pid();
-    let started = Instant::now();
-    while engine.is_alive(&model) {
-        assert!(started.elapsed() < Duration::from_secs(5), "still alive");
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(gone(pid));
+    await_reaped(&engine, &model);
     let result = speak(&engine, &model, &unit("ok", None), &no()).1;
     let Err(Error::HelperDied(why)) = result else {
         panic!("{result:?}");
     };
     assert!(
-        why.contains('4') && why.contains("fake idle death"),
+        why.contains('4') && why.ends_with("): toolcrab-tts: fake idle death"),
         "{why}"
     );
     assert_eq!(
         speak(&engine, &model, &unit("ok", None), &no()).1,
         Err(Error::NotLoaded)
     );
+}
+
+#[test]
+fn a_helper_that_dies_between_units_reports_its_last_line_at_the_next_unit() {
+    let engine = engine();
+    let model = load(&engine, "ok").unwrap();
+    assert_eq!(
+        speak(&engine, &model, &unit("log", Some(1.0)), &no()).1,
+        Ok(24_000)
+    );
+    assert_eq!(
+        speak(&engine, &model, &unit("quit", Some(0.5)), &no()).1,
+        Ok(12_000)
+    );
+    await_reaped(&engine, &model);
+    let result = speak(&engine, &model, &unit("ok", None), &no()).1;
+    let Err(Error::HelperDied(why)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        why.contains('5') && why.ends_with("): toolcrab-tts: fake death after a unit"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_dead_helper_whose_output_stays_open_is_reported_with_its_last_line() {
+    let engine = engine();
+    let model = load(&engine, "orphan").unwrap();
+    await_reaped(&engine, &model);
+    let result = speak(&engine, &model, &unit("ok", None), &no()).1;
+    let Err(Error::HelperDied(why)) = result else {
+        panic!("{result:?}");
+    };
+    let (head, holder) = why
+        .rsplit_once("): toolcrab-tts: fake death, stdout held by ")
+        .unwrap_or_else(|| panic!("{why}"));
+    assert!(
+        head.starts_with("the helper exited (") && head.contains('7'),
+        "{why}"
+    );
+    let holder: u32 = holder.parse().unwrap();
+    let started = Instant::now();
+    while !gone(holder) {
+        assert!(started.elapsed() < Duration::from_secs(10), "{holder} left");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_silent_death_does_not_report_a_line_of_an_earlier_unit() {
+    let engine = engine();
+    let model = load(&engine, "ok").unwrap();
+    assert_eq!(
+        speak(&engine, &model, &unit("log", Some(2.0)), &no()).1,
+        Ok(48_000)
+    );
+    let (pieces, result) = speak(&engine, &model, &unit("die-silent", Some(1.0)), &no());
+    assert_eq!(pieces, [24_000]);
+    let Err(Error::HelperDied(why)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(why.contains('6') && why.ends_with(')'), "{why}");
+    assert!(!why.contains("fake log"), "{why}");
 }
 
 #[test]

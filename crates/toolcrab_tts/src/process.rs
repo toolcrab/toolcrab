@@ -6,7 +6,8 @@
 //!   stderr line); no `Ready` within the load timeout kills it. A `Ready` later is a broken stream.
 //! - **Threads:** one drains stderr into `log` at debug level and keeps the last line; one reads
 //!   frames from stdout into a channel and marks the helper dead on EOF or a bad frame. `speak`
-//!   waits on the channel in short steps, so a blocked read never delays Stop.
+//!   waits on the channel in short steps, so a blocked read never delays Stop during a request;
+//!   only the end of a helper already seen dead is awaited for up to `GRACE` in one wait.
 //! - **Stop and death:** a set cancel flag kills and reaps the helper; so does any break of the
 //!   stream, a panic in `on_audio` and `Drop`. A helper that died while idle is reaped by
 //!   `is_alive`, and the next `speak` reports its end. After that the `ProcessLoaded` is dead for
@@ -17,7 +18,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -175,7 +176,8 @@ impl ProcessLoaded {
         self.pid
     }
 
-    /// False once the helper is gone (died or stopped); reaps a helper that exited on its own.
+    /// False once the helper is gone or going (its output ended, it exited or it was stopped). Each
+    /// call reaps a helper that exited on its own, so the reap may come a call after the first false.
     pub fn is_alive(&self) -> bool {
         if let Ok(mut child) = self.child.try_lock()
             && let Ok(Some(_)) = child.try_wait()
@@ -268,15 +270,24 @@ impl ProcessLoaded {
         if self.ended.load(Ordering::SeqCst) {
             return Err(Error::NotLoaded);
         }
-        match session.frames.try_recv() {
-            Err(TryRecvError::Empty) => {}
+        // A helper seen dead may not have reached its stdout reader's end yet: wait for it.
+        let wait = if self.is_alive() {
+            Duration::ZERO
+        } else {
+            GRACE
+        };
+        match session.frames.recv_timeout(wait) {
+            Err(RecvTimeoutError::Timeout) if wait.is_zero() => {}
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(Error::HelperDied(self.die("the helper exited")));
+            }
             Ok(Ok(frame)) => {
                 return Err(Error::HelperDied(
                     self.die(&format!("a frame out of turn: {frame:?}")),
                 ));
             }
             Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
-            Err(TryRecvError::Disconnected) => {
+            Err(RecvTimeoutError::Disconnected) => {
                 return Err(Error::HelperDied(self.die("the helper reader stopped")));
             }
         }
