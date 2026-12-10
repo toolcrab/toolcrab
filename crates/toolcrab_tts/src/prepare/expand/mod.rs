@@ -17,6 +17,7 @@ mod en;
 mod es;
 mod fr;
 mod it;
+mod pt;
 mod rbnf;
 mod romance;
 mod ru;
@@ -27,11 +28,12 @@ use super::Language;
 use super::split::Joins;
 
 /// The languages whose sentences go on after some dots, and where.
-pub(super) static JOINS: [(Language, &Joins); 4] = [
+pub(super) static JOINS: [(Language, &Joins); 5] = [
     (Language::De, &de::JOINS),
     (Language::Es, &es::JOINS),
     (Language::Fr, &fr::JOINS),
     (Language::It, &it::JOINS),
+    (Language::Pt, &pt::JOINS),
 ];
 
 /// The case of a cardinal: genitive after a word that takes it, accusative before the accusative
@@ -279,7 +281,8 @@ const fn table(language: Language) -> Option<&'static Lang> {
         Language::Es => Some(&es::LANG),
         Language::Fr => Some(&fr::LANG),
         Language::It => Some(&it::LANG),
-        Language::Pt | Language::Tr | Language::Ja | Language::Other => None,
+        Language::Pt => Some(&pt::LANG),
+        Language::Tr | Language::Ja | Language::Other => None,
     }
 }
 

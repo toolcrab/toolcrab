@@ -2590,4 +2590,129 @@ pub(crate) mod tests {
             ["始め。", "「行こう。」と彼は言った。それで？「はい。」"]
         );
     }
+
+    /// Portuguese words go only into Portuguese-evident sentences: sentences in another language
+    /// with numbers, before and after a Portuguese one, stay as written whatever the default.
+    #[test]
+    fn only_evident_sentences_with_a_number_get_portuguese_words() {
+        use Language::{De, En, Es, Pt, Ru};
+        const PORTUGUESE: &str = "A inflação foi de 2,5 % este ano e os preços não param de subir.";
+        const SAID: &str = "A inflação foi de dois vírgula cinco por cento este ano e os preços não param de subir.";
+        for foreign in [
+            "The price rose 15 % in 2025.",
+            "We have 21 students and 3 teachers.",
+            "Der Zug fährt um 18:30 und kostet 12,50 €.",
+            "El tren sale a las 18:30 y cuesta 12,50 €.",
+            "Tenemos 21 alumnos y 3 profesores.",
+            "Il prezzo è salito del 15 % nel 2025.",
+            "Abbiamo 21 studenti e 3 professori.",
+            "Le prix a augmenté de 15 % en 2025.",
+            "El tren surt a les 18:30 i costa 12,50 €.",
+        ] {
+            // Words of no other language with tables here or planned (not "quinze", "cento").
+            const WORDS: [&str; 8] = [
+                "três",
+                "vírgula",
+                "vinte",
+                "dezoito",
+                "trinta",
+                "doze",
+                "cinquenta",
+                "dois",
+            ];
+            for default in [Pt, Es, En, De, Ru] {
+                for text in [
+                    foreign.to_owned(),
+                    format!("{PORTUGUESE} {foreign}"),
+                    format!("{foreign} {PORTUGUESE}"),
+                ] {
+                    let spoken = spoken(&text, default);
+                    let rest = spoken.replace(SAID, " ");
+                    assert_eq!(
+                        text.contains(PORTUGUESE),
+                        rest != spoken,
+                        "{default:?} {text}"
+                    );
+                    let leaked = rest.split_whitespace().find(|word| WORDS.contains(word));
+                    assert_eq!(leaked, None, "{default:?} {text}");
+                }
+            }
+        }
+    }
+
+    /// A Portuguese sentence goes on after its short forms, also after "Dr.", which it keeps.
+    #[test]
+    fn portuguese_sentences_go_on_after_their_short_forms() {
+        use Language::Pt;
+        for (text, said) in [
+            ("O Sr. Silva chega amanhã.", "O senhor Silva chega amanhã."),
+            (
+                "A Sra. Costa é a minha vizinha.",
+                "A senhora Costa é a minha vizinha.",
+            ),
+            (
+                "O Dr. Pereira trabalha neste hospital.",
+                "O Dr. Pereira trabalha neste hospital.",
+            ),
+            (
+                "Traga fruta, p. ex. maçãs.",
+                "Traga fruta, por exemplo maçãs.",
+            ),
+            (
+                "Comprámos fruta, legumes, pão, etc.",
+                "Comprámos fruta, legumes, pão, etcétera.",
+            ),
+        ] {
+            assert_eq!(sentences_of(text, Pt), [(text.to_owned(), Pt)]);
+            assert_eq!(spoken(text, Pt), said);
+        }
+        assert_eq!(
+            sentences_of("Comprámos pão, etc. Depois fomos para casa.", Pt),
+            [
+                ("Comprámos pão, etc.".to_owned(), Pt),
+                ("Depois fomos para casa.".to_owned(), Pt),
+            ]
+        );
+    }
+
+    /// Measured Portuguese sentences with a number that the detector does not rate Portuguese
+    /// over its rivals by the evidence margin stay as written (known ceiling).
+    #[test]
+    fn short_portuguese_sentences_with_a_number_may_lack_evidence() {
+        use Language::{Other, Pt};
+        for text in [
+            "O livro custa R$ 12,50.",
+            "A loja fecha às 21h.",
+            "No dia 1º de maio a loja está fechada.",
+            "Me liga no (11) 98765-4321 hoje à noite.",
+            "Mora na Av. Paulista, nº 1000.",
+        ] {
+            assert_eq!(sentences_of(text, Pt), [(text.to_owned(), Other)]);
+            assert_eq!(spoken(text, Pt), text);
+        }
+    }
+
+    /// Known ceilings with a Portuguese default: Galician and Catalan next to a Portuguese
+    /// sentence, and Spanish without a number, get Portuguese words.
+    #[test]
+    fn portuguese_default_ceilings() {
+        use Language::Pt;
+        assert_eq!(
+            spoken("Temos 21 alumnos e 3 profesores.", Pt),
+            "Temos 21 alumnos e três profesores."
+        );
+        assert_eq!(
+            spoken(
+                "Tenim 21 alumnes i 3 professors. A inflação foi de 2,5 % este ano e os preços \
+                 não param de subir.",
+                Pt
+            ),
+            "Tenim 21 alumnes i três professors. A inflação foi de dois vírgula cinco por cento \
+             este ano e os preços não param de subir."
+        );
+        assert_eq!(
+            spoken("El Sr. García llega mañana.", Pt),
+            "El senhor García llega mañana."
+        );
+    }
 }
