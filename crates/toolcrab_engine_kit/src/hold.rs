@@ -1,8 +1,9 @@
 //! A loaded model in memory: loaded by the first use, one use at a time, unloaded once it has
 //! been idle for its [`Keep`]. The idle time runs on a [`Clock`]; a thread of the holder unloads.
 
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -83,7 +84,8 @@ pub trait Load: Send + Sync + 'static {
     /// The error of a use while no key is chosen.
     fn no_choice(&self) -> Self::Error;
 
-    /// The error of a use whose cancel flag is set when its turn comes, before any load.
+    /// The error of a use whose cancel flag is set when its turn comes or during its load; the
+    /// work does not run, and a model just loaded stays as its `Keep` says.
     fn cancelled(&self) -> Self::Error;
 }
 
@@ -110,6 +112,11 @@ struct Inner<K> {
     keep: Keep,
     /// `Clock::now_ms` at the end of the last use.
     used_at: u64,
+    /// The uses that run or wait for their turn; `held.busy` while above 0.
+    uses: usize,
+    /// Counts the releases of `Holder::turn`, so the unloading thread that could not take it
+    /// waits for the next one.
+    released: u64,
     held: Held<K>,
     stopped: bool,
 }
@@ -122,6 +129,9 @@ struct Shared<K> {
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
+/// What `Holder::turn` guards: the model in memory and its key.
+type Slot<L> = Option<(<L as Load>::Key, <L as Load>::Loaded)>;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -131,7 +141,7 @@ pub struct Holder<L: Load> {
     loader: L,
     clock: Arc<dyn Clock>,
     /// Taken for each use, load and unload, so they happen one at a time.
-    turn: Mutex<Option<(L::Key, L::Loaded)>>,
+    turn: Mutex<Slot<L>>,
     shared: Arc<Shared<L::Key>>,
     on_change: Mutex<Option<OnChange>>,
 }
@@ -149,6 +159,8 @@ impl<L: Load> Holder<L> {
                 chosen: None,
                 keep: Keep::default(),
                 used_at: 0,
+                uses: 0,
+                released: 0,
                 held: Held::default(),
                 stopped: false,
             }),
@@ -175,60 +187,52 @@ impl<L: Load> Holder<L> {
         Ok(holder)
     }
 
+    /// The loader the holder was started with.
     pub fn loader(&self) -> &L {
         &self.loader
     }
 
     /// Runs `work` on the chosen model, loading it first when it is not in memory; waits for a
     /// use that runs. The load's error, `Load::no_choice` or `Load::cancelled` comes back
-    /// without `work`. The idle time counts from the end of the last use, a failed one too.
+    /// without `work`. The idle time counts from the end of the last use, a failed one too. At
+    /// its end the model is unloaded when it is no longer the chosen one or keep is
+    /// `Keep::AtOnce`. A panic in `load` or `work` goes on to the caller and drops the model, as
+    /// an engine in an unknown state; the holder works on.
     pub fn run<R>(
         &self,
         cancel: &AtomicBool,
         work: impl FnOnce(&L::Loaded) -> Result<R, L::Error>,
     ) -> Result<R, L::Error> {
-        self.set_held(|held| held.busy = true);
-        let mut turn = lock(&self.turn);
+        self.set_uses(|uses| uses + 1);
+        let _counted = Counted(self);
+        let mut turn = self.take_turn(true);
         let result = self.use_loaded(&mut turn, cancel, work);
-        let at_once = {
-            let mut inner = lock(&self.shared.inner);
-            inner.used_at = self.clock.now_ms();
-            inner.keep == Keep::AtOnce
-        };
-        if at_once {
-            self.unload(&mut turn);
-        }
-        drop(turn);
-        self.set_held(|held| held.busy = false);
+        lock(&self.shared.inner).used_at = self.clock.now_ms();
         result
     }
 
+    /// What is in memory now, and whether a use runs or waits.
     pub fn state(&self) -> Held<L::Key> {
         lock(&self.shared.inner).held.clone()
     }
 
     /// The model the next use loads, and how long it stays. A model in memory that is no
-    /// longer the chosen one is unloaded once no use runs.
+    /// longer the chosen one, or any with `Keep::AtOnce` and no use waiting, is unloaded now
+    /// when the turn is free, else when its holder (a use, a removal, an unload) gives it back.
     pub fn configure(&self, key: L::Key, keep: Keep) {
         {
             let mut inner = lock(&self.shared.inner);
-            inner.chosen = Some(key.clone());
+            inner.chosen = Some(key);
             inner.keep = keep;
             self.shared.wake.notify_all();
         }
-        let Ok(mut turn) = self.turn.try_lock() else {
-            return;
-        };
-        let other = turn.as_ref().is_some_and(|(held, _)| *held != key);
-        if other || keep == Keep::AtOnce {
-            self.unload(&mut turn);
-        }
+        drop(self.try_take_turn());
     }
 
     /// Runs `then` with no model whose key `is` true in memory and no use running (waits for
-    /// one that runs): for the removal of its files.
+    /// one that runs): for the removal of its files. A panic in `then` goes on to the caller.
     pub fn without(&self, is: impl Fn(&L::Key) -> bool, then: &mut dyn FnMut()) {
-        let mut turn = lock(&self.turn);
+        let mut turn = self.take_turn(false);
         if turn.as_ref().is_some_and(|(held, _)| is(held)) {
             self.unload(&mut turn);
         }
@@ -242,8 +246,13 @@ impl<L: Load> Holder<L> {
 
     /// Unloads the model when its idle time is over and no use runs.
     pub fn expire(&self) {
-        let Ok(mut turn) = self.turn.try_lock() else {
-            return;
+        self.try_expire();
+    }
+
+    /// `expire`; false when `turn` was taken, so nothing was looked at.
+    fn try_expire(&self) -> bool {
+        let Some(mut turn) = self.try_take_turn() else {
+            return false;
         };
         let due = {
             let inner = lock(&self.shared.inner);
@@ -252,11 +261,64 @@ impl<L: Load> Holder<L> {
         if due {
             self.unload(&mut turn);
         }
+        true
+    }
+
+    /// Waits for `turn`; one a panic left poisoned is taken as it is.
+    fn take_turn(&self, of_use: bool) -> Turn<'_, L> {
+        Turn {
+            holder: self,
+            guard: Some(lock(&self.turn)),
+            of_use,
+        }
+    }
+
+    /// `turn` when it is free now.
+    fn try_take_turn(&self) -> Option<Turn<'_, L>> {
+        let guard = match self.turn.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(Turn {
+            holder: self,
+            guard: Some(guard),
+            of_use: false,
+        })
+    }
+
+    /// Unloads a model that is no longer the chosen one, or one with `Keep::AtOnce` after a use
+    /// (`of_use`) or with no use waiting; then gives `turn` back and wakes the unloading thread
+    /// that may wait for it.
+    fn give_back(&self, mut turn: MutexGuard<'_, Slot<L>>, of_use: bool) {
+        loop {
+            let mut inner = lock(&self.shared.inner);
+            let unload = turn.as_ref().is_some_and(|(held, _)| {
+                inner.chosen.as_ref() != Some(held)
+                    || inner.keep == Keep::AtOnce && (of_use || inner.uses == 0)
+            });
+            if !unload {
+                // Given back under `inner`: a `configure` that found the turn taken is seen above.
+                drop(turn);
+                inner.released = inner.released.wrapping_add(1);
+                self.shared.wake.notify_all();
+                return;
+            }
+            drop(inner);
+            self.unload(&mut turn);
+        }
+    }
+
+    fn set_uses(&self, change: impl FnOnce(usize) -> usize) {
+        self.set_held(|inner| {
+            inner.uses = change(inner.uses);
+            inner.held.busy = inner.uses > 0;
+        });
     }
 
     fn use_loaded<R>(
         &self,
-        turn: &mut Option<(L::Key, L::Loaded)>,
+        turn: &mut Slot<L>,
         cancel: &AtomicBool,
         work: impl FnOnce(&L::Loaded) -> Result<R, L::Error>,
     ) -> Result<R, L::Error> {
@@ -276,7 +338,10 @@ impl<L: Load> Holder<L> {
         if turn.is_none() {
             let loaded = self.loader.load(&key)?;
             *turn = Some((key.clone(), loaded));
-            self.set_held(|held| held.loaded = Some(key));
+            self.set_held(|inner| inner.held.loaded = Some(key));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(self.loader.cancelled());
         }
         let (_, loaded) = turn.as_ref().expect("loaded above");
         let result = work(loaded);
@@ -286,17 +351,17 @@ impl<L: Load> Holder<L> {
         result
     }
 
-    fn unload(&self, turn: &mut Option<(L::Key, L::Loaded)>) {
+    fn unload(&self, turn: &mut Slot<L>) {
         if turn.take().is_some() {
-            self.set_held(|held| held.loaded = None);
+            self.set_held(|inner| inner.held.loaded = None);
         }
     }
 
-    fn set_held(&self, change: impl FnOnce(&mut Held<L::Key>)) {
+    fn set_held(&self, change: impl FnOnce(&mut Inner<L::Key>)) {
         let changed = {
             let mut inner = lock(&self.shared.inner);
             let before = inner.held.clone();
-            change(&mut inner.held);
+            change(&mut inner);
             self.shared.wake.notify_all();
             inner.held != before
         };
@@ -306,6 +371,48 @@ impl<L: Load> Holder<L> {
                 call();
             }
         }
+    }
+}
+
+/// `Holder::turn` taken; given back through `Holder::give_back` when dropped.
+struct Turn<'a, L: Load> {
+    holder: &'a Holder<L>,
+    guard: Option<MutexGuard<'a, Slot<L>>>,
+    /// The turn of a use: a panic during it drops the model.
+    of_use: bool,
+}
+
+impl<L: Load> Deref for Turn<'_, L> {
+    type Target = Slot<L>;
+    fn deref(&self) -> &Slot<L> {
+        self.guard.as_ref().expect("held until dropped")
+    }
+}
+
+impl<L: Load> DerefMut for Turn<'_, L> {
+    fn deref_mut(&mut self) -> &mut Slot<L> {
+        self.guard.as_mut().expect("held until dropped")
+    }
+}
+
+impl<L: Load> Drop for Turn<'_, L> {
+    fn drop(&mut self) {
+        let Some(mut guard) = self.guard.take() else {
+            return;
+        };
+        if self.of_use && thread::panicking() {
+            self.holder.unload(&mut guard);
+        }
+        self.holder.give_back(guard, self.of_use);
+    }
+}
+
+/// A use counted in `Inner::uses` until dropped, an unwind too.
+struct Counted<'a, L: Load>(&'a Holder<L>);
+
+impl<L: Load> Drop for Counted<'_, L> {
+    fn drop(&mut self) {
+        self.0.set_uses(|uses| uses - 1);
     }
 }
 
@@ -329,13 +436,21 @@ fn unloading<L: Load>(shared: &Shared<L::Key>, holder: &Weak<Holder<L>>, clock: 
                 .0;
         }
         if deadline(&inner).is_some_and(|at| clock.now_ms() >= at) {
+            let released = inner.released;
             drop(inner);
             let Some(holder) = holder.upgrade() else {
                 return;
             };
-            holder.expire();
+            let looked = holder.try_expire();
             drop(holder);
             inner = lock(&shared.inner);
+            if !looked && inner.released == released && !inner.stopped {
+                inner = shared
+                    .wake
+                    .wait_timeout(inner, MAX_WAIT)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
         }
     }
 }

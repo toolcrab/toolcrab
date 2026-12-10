@@ -16,7 +16,7 @@ mod protocol;
 pub mod tier;
 
 pub use engine::{Engine, Error, LoadOptions, Result, SAMPLE_RATE, Unit, Voice};
-pub use hold::{ModelFiles, SpeechHolder, speak};
+pub use hold::{Loads, ModelFiles, SpeechHolder, speak};
 pub use prepare::{Language, Piece, PrepareOptions, prepare};
 pub use process::{ProcessEngine, ProcessLoaded};
 pub use tier::{Quant, Tier, tier};

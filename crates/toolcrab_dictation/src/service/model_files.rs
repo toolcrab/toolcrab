@@ -43,8 +43,8 @@ pub fn downloaded(installed: &[&'static Model]) -> Vec<&'static str> {
         .collect()
 }
 
-/// Removes the file of model `id` from `dir`, unless it is `chosen` or `downloading`; `false`
-/// when it was not there.
+/// Removes the file of model `id` and its `.part` from `dir`, unless it is `chosen` or
+/// `downloading`; `false` when the file was not there.
 pub fn delete(
     dir: &Path,
     id: &str,
@@ -198,6 +198,30 @@ mod tests {
             crate::service::ModelState::Ready,
             "the chosen model stays"
         );
+        drop(handle);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_delete_that_fails_on_the_part_still_lists_the_model_as_gone() {
+        let rig = rig("model-delete-part");
+        let dir = temp("service-part");
+        for m in [model(SMALL_Q5), model(TURBO_Q5), &VAD] {
+            put(&dir, m);
+        }
+        let part = dir.join(format!("{}.part", model(TURBO_Q5).file));
+        std::fs::create_dir_all(part.join("inside")).unwrap();
+        let mut deps = rig.deps();
+        deps.models = dir.clone();
+        let handle = DictationHandle::start(deps, settings()).unwrap();
+        wait_for("the load", || handle.snapshot().loaded);
+        assert_eq!(handle.snapshot().downloaded, [TURBO_Q5, SMALL_Q5]);
+        assert!(matches!(
+            handle.model_delete(TURBO_Q5),
+            Err(Error::Failed(reason)) if reason.contains(".part")
+        ));
+        assert!(!dir.join(model(TURBO_Q5).file).exists());
+        assert_eq!(handle.snapshot().downloaded, [SMALL_Q5]);
         drop(handle);
         std::fs::remove_dir_all(&dir).unwrap();
     }

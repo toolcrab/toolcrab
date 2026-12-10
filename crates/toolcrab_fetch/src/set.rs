@@ -65,8 +65,10 @@ pub fn download_set(
     Ok(())
 }
 
-/// Removes every file of `files` and its `.part` from `dir`; `false` when no file of the set was
-/// installed (a lone `.part` is removed all the same). The error names the path it is about.
+/// Removes every file of `files` and its `.part` from `dir`, in order, each file before its
+/// `.part`; `false` when no file of the set was installed (a lone `.part` is removed all the
+/// same). The first removal that fails stops it: the error names that path, and what was
+/// removed before it stays removed.
 pub fn remove(dir: &Path, files: &[File]) -> io::Result<bool> {
     let mut removed = false;
     for file in files {
@@ -726,7 +728,7 @@ mod tests {
     struct Gate {
         release: AtomicBool,
         fail: Mutex<Option<DownloadError>>,
-        fetched: Mutex<Vec<&'static str>>,
+        fetched: Mutex<Vec<String>>,
     }
 
     impl Fetch for Arc<Gate> {
@@ -737,10 +739,7 @@ mod tests {
             cancel: &AtomicBool,
             progress: &dyn Fn(u64, u64),
         ) -> Result<PathBuf, DownloadError> {
-            self.fetched
-                .lock()
-                .unwrap()
-                .push(file.url.to_string().leak());
+            self.fetched.lock().unwrap().push(file.url.to_owned());
             progress(0, file.bytes);
             while !self.release.load(Ordering::SeqCst) {
                 if cancel.load(Ordering::Relaxed) {
@@ -924,6 +923,10 @@ mod tests {
         assert_eq!(of(DownloadError::Corrupt), Some(FailureCause::Corrupt));
         assert_eq!(
             of(DownloadError::Disk(ErrorKind::StorageFull.into())),
+            Some(FailureCause::DiskFull)
+        );
+        assert_eq!(
+            of(DownloadError::Disk(ErrorKind::QuotaExceeded.into())),
             Some(FailureCause::DiskFull)
         );
         assert_eq!(

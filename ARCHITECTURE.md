@@ -74,10 +74,10 @@ flowchart TD
     dictation --> speech
     dictation --> llm
     dictation & speech & llm & tts_engine --> kit
+    tts_engine --> fetch
     speech --> fetch
     speech --> platform
     update --> fetch
-    tts_engine --> fetch
     update --> core
     update --> platform
 ```
@@ -999,6 +999,8 @@ OpenMP elsewhere.
 | `toolcrab-dictation-worker` | Decodes one job at a time; drops the engines after 5 minutes idle |
 | `toolcrab-dictation-rewrite` | One text action at a time; each result is a new version, so Undo steps back one action |
 | `toolcrab-dictation-calls` (`src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |
+| `toolcrab-text-model` (`holder.rs`) | Unloads the text model once it has been idle for its `text_model_keep` (`toolcrab_engine_kit::Holder`) |
+| `toolcrab-model-download` (`toolcrab_fetch::set`) | Downloads one model's set of files at a time, with resume, and reports progress and the end |
 
 Decisions are pure modules tested alone (`dictation.rs`, `deliver.rs`, `review.rs`,
 `replacements.rs`, `voice.rs`, `actions.rs`, `retention.rs`, `recovery.rs`, `filter.rs`, …).

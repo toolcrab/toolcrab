@@ -1,5 +1,6 @@
-//! Downloads a catalog model with resume and checks its sha256, through `toolcrab_fetch`; `set`
-//! keeps the download state of a model's files.
+//! Downloads a catalog model with resume and checks its sha256, through `toolcrab_fetch`. `set`,
+//! re-exported from `toolcrab_fetch`, keeps a model as a set of files: presence, download, state
+//! and removal.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

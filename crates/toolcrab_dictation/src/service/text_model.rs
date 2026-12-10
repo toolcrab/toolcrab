@@ -94,7 +94,7 @@ pub fn offered(kind: ModelKind, memory: Option<u64>) -> bool {
 }
 
 /// How long the text model stays in memory after an answer (`text_model_keep`).
-pub use toolcrab_engine_kit::{IDLE_MS, Keep};
+pub use toolcrab_engine_kit::Keep;
 
 #[cfg(test)]
 mod tests {

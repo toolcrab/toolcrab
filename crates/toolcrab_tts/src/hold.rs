@@ -47,8 +47,9 @@ impl<E: Engine + 'static> Load for Loads<E> {
 pub type SpeechHolder<E> = Holder<Loads<E>>;
 
 /// Speaks `unit` as `Engine::speak` does, on the model of `holder`, loading it first when it is
-/// not in memory. A model gone after the unit (a cancel, a death) is dropped; the next unit loads
-/// again.
+/// not in memory. A cancel set before the turn or during the load is `Error::Cancelled` without
+/// speaking, and a model just loaded stays as its `Keep` says. A model gone after the unit (a cancel while it speaks,
+/// a death) is dropped; the next unit loads again.
 pub fn speak<E: Engine + 'static>(
     holder: &SpeechHolder<E>,
     unit: &Unit,
@@ -167,15 +168,22 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_drops_the_dead_model_and_the_next_unit_loads_again() {
+    fn a_cancel_before_the_turn_skips_the_unit_without_a_load() {
         let (_, holder) = rig();
+        assert_eq!(say(&holder, true), Err(Error::Cancelled));
+        assert_eq!(loads(&holder), 0, "nothing loaded");
+        assert!(holder.loader().0.units().is_empty());
         say(&holder, false).unwrap();
         assert_eq!(say(&holder, true), Err(Error::Cancelled));
-        assert_eq!(
-            loads(&holder),
-            1,
-            "a cancel set before the turn skips the work"
-        );
+        assert_eq!(holder.state().loaded, Some(files()), "the model stays");
+        assert_eq!(holder.loader().0.units().len(), 1, "only the first unit");
+        assert_eq!(loads(&holder), 1);
+    }
+
+    #[test]
+    fn a_helper_that_died_is_dropped_and_the_next_unit_loads_again() {
+        let (_, holder) = rig();
+        say(&holder, false).unwrap();
         holder
             .loader()
             .0
@@ -184,6 +192,53 @@ mod tests {
         assert_eq!(holder.state().loaded, None, "the dead helper is dropped");
         assert_eq!(say(&holder, false), Ok(24_000));
         assert_eq!(loads(&holder), 2);
+    }
+
+    #[test]
+    fn a_cancel_during_a_unit_drops_the_model_and_the_next_unit_loads_again() {
+        let (_, holder) = rig();
+        say(&holder, false).unwrap();
+        holder.loader().0.fail_next_speak(Error::Cancelled);
+        assert_eq!(say(&holder, false), Err(Error::Cancelled));
+        assert_eq!(holder.state().loaded, None, "the killed helper is dropped");
+        assert_eq!(say(&holder, false), Ok(24_000));
+        assert_eq!(loads(&holder), 2);
+    }
+
+    /// An engine clock whose first sleep sets `cancel`.
+    struct CancelOnSleep(Mutex<Option<Arc<AtomicBool>>>);
+
+    impl crate::fake::Clock for CancelOnSleep {
+        fn sleep(&self, _: Duration) {
+            if let Some(cancel) = self.0.lock().unwrap().take() {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancel_during_the_load_speaks_nothing_and_keeps_the_helper_for_the_next_unit() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let engine = FakeEngine::new(Arc::new(CancelOnSleep(Mutex::new(Some(cancel.clone())))))
+            .with_load_delay(Duration::from_millis(1));
+        let holder =
+            Holder::start(Loads(engine), Arc::new(HandClock::default()), "test-speech").unwrap();
+        holder.configure(files(), Keep::FiveMinutes);
+        let unit = Unit::new(
+            "Привіт.",
+            Voice {
+                path: "uk.rvq".into(),
+                text: "Так.".into(),
+            },
+        );
+        assert_eq!(
+            speak(&holder, &unit, &mut |_| {}, &cancel),
+            Err(Error::Cancelled)
+        );
+        assert!(holder.loader().0.units().is_empty(), "nothing spoken");
+        assert_eq!(holder.state().loaded, Some(files()), "the helper stays");
+        assert_eq!(say(&holder, false), Ok(24_000));
+        assert_eq!(loads(&holder), 1, "no second load");
     }
 
     #[test]

@@ -2201,9 +2201,8 @@ impl Controller {
                 let downloading = self.downloads.running();
                 let result =
                     model_files::delete(&self.models, &id, self.settings.model().id, downloading);
-                if result.is_ok() {
-                    self.refresh_model();
-                }
+                // a failed delete may already have removed the file before its .part
+                self.refresh_model();
                 answer(reply, result)
             }
             Call::TextDownload(kind, reply) => {

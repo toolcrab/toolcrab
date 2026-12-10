@@ -158,6 +158,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+    use toolcrab_engine_kit::IDLE_MS;
     use toolcrab_llm::fake::{self, FakeEngine, Reply};
 
     const E4B: ModelKind = ModelKind::Gemma4E4b;
@@ -278,12 +279,10 @@ mod tests {
     }
 
     #[test]
-    fn the_first_answer_loads_once_and_the_next_inside_the_window_reuses_it() {
-        let rig = Rig::new("reuse", engine(), Keep::FiveMinutes);
+    fn an_answer_runs_on_the_chosen_file_and_the_service_clock_unloads_it() {
+        let rig = Rig::new("wiring", engine(), Keep::FiveMinutes);
         assert_eq!(rig.holder.state(), Held::default(), "nothing before a call");
-        assert_eq!(rig.engine().loads(), 0);
         assert_eq!(rig.ask("one"), Ok("one".into()));
-        assert_eq!(rig.engine().loads(), 1);
         assert_eq!(
             rig.holder.state(),
             Held {
@@ -291,77 +290,23 @@ mod tests {
                 busy: false
             }
         );
-        rig.clock.advance(super::super::text_model::IDLE_MS - 1);
+        assert_eq!(rig.engine().calls()[0].kind, E4B);
+        rig.clock.advance(IDLE_MS - 1);
         rig.holder.expire();
         assert_eq!(rig.ask("two"), Ok("two".into()));
         assert_eq!(rig.engine().loads(), 1, "inside the window");
-        assert_eq!(rig.engine().calls().len(), 2);
-    }
-
-    #[test]
-    fn five_minutes_idle_unloads_from_the_last_answer_on() {
-        let rig = Rig::new("idle", engine(), Keep::FiveMinutes);
-        rig.ask("a").unwrap();
-        rig.clock.advance(60_000);
-        rig.ask("b").unwrap();
-        rig.clock.advance(super::super::text_model::IDLE_MS - 1);
-        rig.holder.expire();
-        assert_eq!(rig.loaded(), Some(E4B), "counted from the second answer");
-        rig.clock.advance(1);
+        rig.clock.advance(IDLE_MS);
         wait_for("the unloading thread", || rig.loaded().is_none());
-        assert_eq!(rig.ask("c"), Ok("c".into()));
-        assert_eq!(rig.engine().loads(), 2, "loaded again");
-    }
-
-    #[test]
-    fn at_once_unloads_after_each_answer_also_a_failed_one() {
-        let rig = Rig::new("at-once", engine(), Keep::AtOnce);
-        rig.ask("a").unwrap();
-        assert_eq!(rig.loaded(), None);
-        rig.ask("b").unwrap();
-        assert_eq!(rig.engine().loads(), 2);
-        rig.engine().reply(Reply::Fail(Error::OutOfMemory));
-        let failed = rig
-            .holder
-            .run("s", "u", &mut |_| {}, &AtomicBool::new(false));
-        assert_eq!(failed, Err(Error::OutOfMemory));
-        assert_eq!(rig.loaded(), None);
-    }
-
-    #[test]
-    fn while_running_never_unloads() {
-        let rig = Rig::new("keep", engine(), Keep::WhileRunning);
-        rig.ask("a").unwrap();
-        rig.clock.advance(u64::MAX / 2);
-        rig.holder.expire();
-        assert_eq!(rig.loaded(), Some(E4B));
-        rig.ask("b").unwrap();
-        assert_eq!(rig.engine().loads(), 1);
-    }
-
-    #[test]
-    fn a_shorter_keep_applies_to_the_model_in_memory() {
-        let rig = Rig::new("rekeep", engine(), Keep::WhileRunning);
-        rig.ask("a").unwrap();
-        rig.holder.configure(E4B, rig.path(E4B), Keep::FiveMinutes);
-        rig.clock.advance(super::super::text_model::IDLE_MS);
-        wait_for("the unload", || rig.loaded().is_none());
-        rig.ask("b").unwrap();
-        rig.holder.configure(E4B, rig.path(E4B), Keep::AtOnce);
-        assert_eq!(rig.loaded(), None, "at once: now");
-    }
-
-    #[test]
-    fn another_chosen_model_replaces_the_one_in_memory() {
-        let rig = Rig::new("switch", engine(), Keep::WhileRunning);
-        rig.ask("a").unwrap();
         let e2b = ModelKind::Gemma4E2b;
         rig.put(e2b);
-        rig.holder.configure(e2b, rig.path(e2b), Keep::WhileRunning);
-        assert_eq!(rig.loaded(), None, "unloaded at once while idle");
-        rig.ask("b").unwrap();
+        rig.holder.configure(e2b, rig.path(e2b), Keep::FiveMinutes);
+        assert_eq!(rig.ask("three"), Ok("three".into()));
         assert_eq!(rig.loaded(), Some(e2b));
-        assert_eq!(rig.engine().calls()[1].kind, e2b);
+        assert_eq!(
+            rig.engine().calls()[2].kind,
+            e2b,
+            "the new choice is loaded"
+        );
     }
 
     #[test]
@@ -441,90 +386,6 @@ mod tests {
         });
         let engine = FakeEngine::new(gate).with_load_delay(Duration::from_millis(1));
         (Rig::new(name, engine, keep), starts, pass)
-    }
-
-    #[test]
-    fn a_request_during_a_load_waits_and_uses_the_same_model() {
-        let (rig, starts, pass) = gated("during-load", Keep::FiveMinutes);
-        let rig = Arc::new(rig);
-        rig.engine().reply(Reply::text("first"));
-        rig.engine().reply(Reply::text("second"));
-        let ask = |rig: &Arc<Rig>| {
-            let rig = rig.clone();
-            thread::spawn(move || {
-                rig.holder
-                    .run("s", "u", &mut |_| {}, &AtomicBool::new(false))
-            })
-        };
-        let first = ask(&rig);
-        starts.recv().unwrap();
-        assert_eq!(
-            rig.holder.state(),
-            Held {
-                loaded: None,
-                busy: true
-            },
-            "loading"
-        );
-        let second = ask(&rig);
-        wait_for("the second to wait", || {
-            Arc::strong_count(&rig) == 3 && rig.holder.state().busy
-        });
-        pass.send(()).unwrap();
-        assert_eq!(first.join().unwrap(), Ok("first".into()));
-        assert_eq!(second.join().unwrap(), Ok("second".into()));
-        assert_eq!(rig.engine().loads(), 1, "one load for both");
-        assert_eq!(
-            rig.holder.state(),
-            Held {
-                loaded: Some(E4B),
-                busy: false
-            }
-        );
-    }
-
-    #[test]
-    fn the_idle_time_never_unloads_under_a_running_answer() {
-        let (started, starts) = mpsc::channel();
-        let (pass, passes) = mpsc::channel();
-        let gate = Arc::new(Gate {
-            started: Mutex::new(started),
-            pass: Mutex::new(passes),
-        });
-        let engine = FakeEngine::new(gate).with_token_delay(Duration::from_millis(1));
-        let rig = Arc::new(Rig::new("under-answer", engine, Keep::FiveMinutes));
-        rig.engine().reply(Reply::text("a"));
-        rig.engine().reply(Reply::text("slow"));
-        let first = {
-            let rig = rig.clone();
-            thread::spawn(move || {
-                rig.holder
-                    .run("s", "u", &mut |_| {}, &AtomicBool::new(false))
-            })
-        };
-        starts.recv().unwrap();
-        pass.send(()).unwrap();
-        first.join().unwrap().unwrap();
-        let second = {
-            let rig = rig.clone();
-            thread::spawn(move || {
-                rig.holder
-                    .run("s", "u", &mut |_| {}, &AtomicBool::new(false))
-            })
-        };
-        starts.recv().unwrap();
-        rig.clock.advance(super::super::text_model::IDLE_MS * 2);
-        rig.holder.expire();
-        assert_eq!(rig.loaded(), Some(E4B), "busy: kept");
-        pass.send(()).unwrap();
-        assert_eq!(second.join().unwrap(), Ok("slow".into()));
-        rig.holder.expire();
-        assert_eq!(
-            rig.loaded(),
-            Some(E4B),
-            "the window starts at the end of the answer"
-        );
-        assert_eq!(rig.engine().loads(), 1);
     }
 
     #[test]
