@@ -232,7 +232,7 @@ impl Controller {
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
         let samples = wav::sample_count(&audio)
             .map_err(|error| Error::Failed(format!("the recording cannot be read: {error}")))?;
-        let capture = self.take_mic()?;
+        let (capture, on_air) = self.take_mic()?;
         if !field.trim().is_empty() {
             self.review_edit(id, Some(&field))?;
         }
@@ -241,7 +241,7 @@ impl Controller {
             Some(review) => review.app.clone(),
             None => self.paste_target(id, true).0,
         };
-        self.record(id, &audio, capture, Some(samples), target.is_none())?;
+        self.record(id, &audio, capture, on_air, Some(samples), target.is_none())?;
         if let Err(error) = self.change(id, |d| d.resume(&field, at, samples)) {
             self.end_recording();
             return Err(error);

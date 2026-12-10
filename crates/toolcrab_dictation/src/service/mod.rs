@@ -73,6 +73,7 @@ use toolcrab_core::notice::{
     Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
 };
 use toolcrab_platform::Sounder;
+use toolcrab_speech::arbiter::{Arbiter, Floor, RecordingOn, Refused, Voice};
 use toolcrab_speech::capture::Capture;
 use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
 use toolcrab_speech::download::set::{self, Downloads};
@@ -350,6 +351,8 @@ pub struct Deps {
     pub text: Arc<dyn TextHolder>,
     /// The machine's memory in bytes, for the text model advice; `None` when unknown.
     pub memory: Option<u64>,
+    /// The app's one voice at a time: a recording is on there, the replay takes the floor.
+    pub arbiter: Arbiter,
 }
 
 /// The text models as the service knows them.
@@ -858,6 +861,8 @@ enum Msg {
         seq: u64,
         end: PlayEnd,
     },
+    /// A replay's sound was stopped: by the service, or by the arbiter for another voice.
+    Silenced,
     /// From the thread of text action step `seq`.
     Rewrite {
         seq: u64,
@@ -1017,6 +1022,7 @@ impl DictationHandle {
             memory: deps.memory,
             mic: None,
             playback: None,
+            arbiter: deps.arbiter,
             play_seq: 0,
             speaker_problem: None,
             pending: None,
@@ -1572,6 +1578,8 @@ struct Recording {
     call_mode: bool,
     /// When `CallMode` was last asked, Unix ms.
     call_checked_at: u64,
+    /// The arbiter's recording, ended right after the recorder.
+    on_air: RecordingOn,
 }
 
 struct Paused {
@@ -1634,7 +1642,20 @@ struct Playback {
     /// Tells its `Msg::Played` from that of an earlier playback.
     seq: u64,
     duration_ms: u64,
+    floor: Floor<Replay>,
+}
+
+/// The replay's sound on the arbiter's floor; dropping it stops the player and tells the
+/// service (`Msg::Silenced`), which forgets a playback whose sound is gone.
+struct Replay {
     player: Player,
+    tx: Sender<Msg>,
+}
+
+impl Drop for Replay {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Silenced);
+    }
 }
 
 struct Controller {
@@ -1698,6 +1719,7 @@ struct Controller {
     memory: Option<u64>,
     mic: Option<MicProblem>,
     playback: Option<Playback>,
+    arbiter: Arbiter,
     play_seq: u64,
     speaker_problem: Option<SpeakerProblem>,
     /// The paste under way, from a stop, the paste command or review.
@@ -2001,6 +2023,7 @@ impl Controller {
             Msg::TextHeld => {}
             Msg::CallModeChanged => self.hold_ducking(),
             Msg::Played { seq, end } => self.played(seq, end),
+            Msg::Silenced => self.silenced(),
             Msg::Rewrite { seq, event } => self.rewrite_event(seq, event),
             Msg::Tick => self.dirty = false,
             Msg::KeysAnswered => self.keys_answer_came(),
@@ -2302,7 +2325,7 @@ impl Controller {
                 Err(refusal) => return Err(refusal.into()),
             }
         };
-        let capture = self.take_mic()?;
+        let (capture, on_air) = self.take_mic()?;
         let audio = self
             .store
             .audio_path(&d.id)
@@ -2310,7 +2333,7 @@ impl Controller {
         self.store
             .save(&d)
             .map_err(|error| Error::Failed(format!("{error:#}")))?;
-        if let Err(error) = self.record(&d.id, &audio, capture, None, in_toolcrab) {
+        if let Err(error) = self.record(&d.id, &audio, capture, on_air, None, in_toolcrab) {
             let _ = self.store.delete(&d.id);
             return Err(error);
         }
@@ -2322,12 +2345,13 @@ impl Controller {
         Ok(id)
     }
 
-    /// The microphone for a dictation, which always wins over a probe; a playback stops, as the
-    /// microphone would hear it.
-    fn take_mic(&mut self) -> Result<Box<dyn Capture>, Error> {
+    /// The microphone for a dictation, which always wins over a probe, and the arbiter's
+    /// recording: any voice stops (the replay too), as the microphone would hear it.
+    fn take_mic(&mut self) -> Result<(Box<dyn Capture>, RecordingOn), Error> {
         self.probe_cancel();
-        self.stop_playback();
-        self.open_mic()
+        let on_air = self.arbiter.record();
+        self.silenced();
+        Ok((self.open_mic()?, on_air))
     }
 
     /// Records `capture` into `audio` for dictation `id`: a new file, or after its first
@@ -2337,6 +2361,7 @@ impl Controller {
         id: &str,
         audio: &Path,
         capture: Box<dyn Capture>,
+        on_air: RecordingOn,
         keep: Option<u32>,
         in_toolcrab: bool,
     ) -> Result<(), Error> {
@@ -2374,6 +2399,7 @@ impl Controller {
             input,
             call_mode: false,
             call_checked_at: 0,
+            on_air,
         });
         self.hold_ducking();
         if self.model == ModelState::Ready
@@ -2411,9 +2437,16 @@ impl Controller {
     /// Ends the recording on the recorder's side: the file is closed, the activity, the keep
     /// awake, the ducking and the live numbers go. The id and how many samples the file holds.
     fn end_recording(&mut self) -> Option<(String, u32)> {
-        let Recording { id, recorder, .. } = self.recording.take()?;
+        let Recording {
+            id,
+            recorder,
+            on_air,
+            ..
+        } = self.recording.take()?;
         let flushed = recorder.flushed();
-        let samples = match recorder.stop() {
+        let stopped = recorder.stop();
+        drop(on_air);
+        let samples = match stopped {
             Ok(recorded) => recorded.samples,
             Err(error) => {
                 log::error!("the recording of {id} ended badly: {error}");
@@ -3011,7 +3044,7 @@ impl Controller {
 
     fn play(&mut self, id: &str, from_ms: Option<u64>) -> Result<Playing, Error> {
         let i = self.index(id).ok_or_else(|| Error::Unknown(id.into()))?;
-        if self.recording.is_some() {
+        if self.arbiter.recording() {
             return Err(Refusal::AlreadyRecording.into());
         }
         if self.list[i].audio == Audio::Expired {
@@ -3037,28 +3070,35 @@ impl Controller {
         if from_ms >= duration_ms {
             return Err(Error::PastEnd { duration_ms });
         }
-        self.stop_playback();
-        let output = match self.speaker.open() {
-            Ok(output) => output,
-            Err(OutputError::NoDevice) => return Err(self.speaker_failed(SpeakerProblem::NoDevice)),
-            Err(OutputError::Device(why)) => {
-                return Err(self.speaker_failed(SpeakerProblem::Failed(why)));
-            }
-        };
         self.play_seq += 1;
         let seq = self.play_seq;
-        let tx = self.tx.clone();
         let from = u32::try_from(from_ms * u64::from(SAMPLE_RATE) / 1000).unwrap_or(u32::MAX);
-        let player = Player::start(&path, from, output, move |end| {
-            let _ = tx.send(Msg::Played { seq, end });
-        })
-        .map_err(|error| self.speaker_failed(SpeakerProblem::Failed(error.to_string())))?;
-        *lock(&self.shared.position) = Some(player.position());
+        let (speaker, tx) = (&self.speaker, self.tx.clone());
+        // The playback before stops here, as any other voice does.
+        let taken = self.arbiter.take(Voice::Replay, || {
+            let output = speaker.open().map_err(|error| match error {
+                OutputError::NoDevice => SpeakerProblem::NoDevice,
+                OutputError::Device(why) => SpeakerProblem::Failed(why),
+            })?;
+            let ended = tx.clone();
+            let player = Player::start(&path, from, output, move |end| {
+                let _ = ended.send(Msg::Played { seq, end });
+            })
+            .map_err(|error| SpeakerProblem::Failed(error.to_string()))?;
+            Ok(Replay { player, tx })
+        });
+        self.silenced();
+        let floor = match taken {
+            Ok(floor) => floor,
+            Err(Refused::Recording) => return Err(Refusal::AlreadyRecording.into()),
+            Err(Refused::Failed(problem)) => return Err(self.speaker_failed(problem)),
+        };
+        *lock(&self.shared.position) = floor.with(|r| r.player.position());
         self.playback = Some(Playback {
             id: id.into(),
             seq,
             duration_ms,
-            player,
+            floor,
         });
         self.speaker_problem = None;
         self.dirty = true;
@@ -3076,11 +3116,18 @@ impl Controller {
 
     /// Stops the playback; the id of the dictation that played.
     fn stop_playback(&mut self) -> Option<String> {
-        let Playback { id, player, .. } = self.playback.take()?;
+        let Playback { id, floor, .. } = self.playback.take()?;
         *lock(&self.shared.position) = None;
-        player.stop();
+        floor.stop();
         self.dirty = true;
         Some(id)
+    }
+
+    /// Forgets the playback whose sound the arbiter stopped for another voice or a recording.
+    fn silenced(&mut self) {
+        if self.playback.as_ref().is_some_and(|p| !p.floor.is_on()) {
+            self.stop_playback();
+        }
     }
 
     fn stop_playback_of(&mut self, id: &str) {

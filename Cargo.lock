@@ -7356,6 +7356,7 @@ dependencies = [
  "toolcrab_monitor",
  "toolcrab_platform",
  "toolcrab_processes",
+ "toolcrab_speech",
  "toolcrab_timer",
  "toolcrab_ui",
  "toolcrab_update",

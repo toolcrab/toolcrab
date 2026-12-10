@@ -1138,3 +1138,123 @@ fn a_stretched_unit_plays_its_sound_to_the_end() {
         assert!((got - want).abs() <= want * 0.1, "{speed}: {got} vs {want}");
     }
 }
+
+/// A replay on the floor: its stop (drop) notes whether the speech's output had started yet.
+struct FakeReplay {
+    speech: FakeOutput,
+    stopped: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Drop for FakeReplay {
+    fn drop(&mut self) {
+        self.stopped.lock().unwrap().push(self.speech.running());
+    }
+}
+
+type Reading = (Floor<SpeechPlayer>, mpsc::Receiver<SpeechEvent>);
+
+fn read(arbiter: &Arbiter, output: &FakeOutput) -> std::result::Result<Reading, Refused<String>> {
+    let (tx, rx) = mpsc::channel();
+    let on_event = move |e| {
+        let _ = tx.send(e);
+    };
+    read_aloud(
+        arbiter,
+        Box::new(output.clone()),
+        RATE,
+        1.0,
+        Pauses::default(),
+        on_event,
+    )
+    .map(|floor| (floor, rx))
+    .map_err(|refused| match refused {
+        Refused::Recording => Refused::Recording,
+        Refused::Failed(e) => Refused::Failed(e.to_string()),
+    })
+}
+
+#[test]
+fn read_aloud_stops_the_replay_before_it_starts_and_plays_on_the_floor_to_its_end() {
+    let arbiter = Arbiter::default();
+    let output = FakeOutput::new(RATE);
+    let stopped = Arc::<Mutex<Vec<bool>>>::default();
+    let replay = FakeReplay {
+        speech: output.clone(),
+        stopped: stopped.clone(),
+    };
+    let replay = arbiter.take(Voice::Replay, || Ok::<_, ()>(replay)).unwrap();
+    let (floor, rx) = read(&arbiter, &output).unwrap();
+    assert_eq!(
+        *stopped.lock().unwrap(),
+        [false],
+        "the replay stopped once, before the speech's output started"
+    );
+    assert!(!replay.is_on());
+    assert_eq!(
+        (arbiter.sounding(), floor.voice()),
+        (Some(Voice::ReadAloud), Voice::ReadAloud)
+    );
+    assert!(output.running());
+    let unit = clip(&[framed()], &[], false);
+    let expected = prepared(unit.clone());
+    floor.with(|p| p.push(unit)).unwrap();
+    floor.with(SpeechPlayer::end).unwrap();
+    let (taken, events) = play_to_end(&output, &rx);
+    assert_eq!(taken, FRAMED_LEN + UNIT_PAUSE);
+    assert_eq!(ends(&events), [&PlayEnd::Finished]);
+    assert_eq!(heard(&output)[..FRAMED_LEN], expected[..]);
+    drop(replay);
+    assert_eq!(
+        (arbiter.sounding(), stopped.lock().unwrap().len()),
+        (Some(Voice::ReadAloud), 1),
+        "the old floor frees nothing and stops nothing twice"
+    );
+    drop(floor);
+    assert_eq!(
+        arbiter.sounding(),
+        None,
+        "dropped on End, the floor is free"
+    );
+}
+
+#[test]
+fn a_recording_stops_read_aloud_at_once_and_refuses_it_while_on() {
+    let arbiter = Arbiter::default();
+    let output = FakeOutput::new(RATE);
+    let (floor, rx) = read(&arbiter, &output).unwrap();
+    floor
+        .with(|p| p.push(clip(&[framed()], &[], false)))
+        .unwrap();
+    output.take(1_000);
+    let on = arbiter.record();
+    assert!(!output.running(), "stopped at once");
+    assert!(!floor.is_on());
+    assert_eq!(arbiter.sounding(), None);
+    assert_no_end_after_stop(&rx);
+
+    let later = FakeOutput::new(RATE);
+    assert_eq!(read(&arbiter, &later).err(), Some(Refused::Recording));
+    assert!(!later.running(), "the refused speech never started");
+    assert!(heard(&later).is_empty());
+    drop((on, floor));
+    let (again, _rx) = read(&arbiter, &later).unwrap();
+    assert!(
+        later.running(),
+        "the recording's end lets speech start again"
+    );
+    again.stop();
+    assert!(!later.running());
+    assert_eq!(arbiter.sounding(), None);
+}
+
+#[test]
+fn a_read_aloud_whose_output_does_not_start_leaves_the_floor_free() {
+    let arbiter = Arbiter::default();
+    let output = FakeOutput::new(RATE);
+    output.refuse_start("busy device");
+    assert_eq!(
+        read(&arbiter, &output).err(),
+        Some(Refused::Failed("busy device".into()))
+    );
+    assert_eq!(arbiter.sounding(), None);
+}

@@ -17,6 +17,7 @@ use std::thread::{self, JoinHandle};
 use rtrb::{Producer, RingBuffer};
 use wsola::TimeStretch;
 
+use crate::arbiter::{Arbiter, Floor, Refused, Voice};
 use crate::engine::Result;
 use crate::playback::{
     Output, PlayEnd, PlaySignals, TICK, played_out, push_pending, ring_size, shut_down,
@@ -315,6 +316,22 @@ impl SpeechPlayer {
             feeder.thread().unpark();
         }
     }
+}
+
+/// [`SpeechPlayer::start`] as the read-aloud voice of `arbiter`: the voice that sounds stops
+/// first; refused while a recording is on. Dropping the floor stops the speech; drop it on
+/// `End` too, so the floor is free. `on_event` must not call `Arbiter::take` or `record`.
+pub fn read_aloud(
+    arbiter: &Arbiter,
+    output: Box<dyn Output>,
+    rate: u32,
+    speed: f32,
+    pauses: Pauses,
+    on_event: impl FnMut(SpeechEvent) + Send + 'static,
+) -> std::result::Result<Floor<SpeechPlayer>, Refused<Box<dyn std::error::Error + Send + Sync>>> {
+    arbiter.take(Voice::ReadAloud, || {
+        SpeechPlayer::start(output, rate, speed, pauses, on_event)
+    })
 }
 
 impl Drop for SpeechPlayer {

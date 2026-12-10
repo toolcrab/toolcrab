@@ -7,6 +7,7 @@ use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
 use toolcrab_platform::Capability;
+use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_ui::feature::{HasUi, UiRegistry};
 use toolcrab_ui::host::Host;
 use toolcrab_ui::{Presentation, t};
@@ -63,6 +64,7 @@ impl AppFeatures {
 pub fn all_features() -> AppFeatures {
     let notifier = Notifier::default();
     let ducking = Ducking::default();
+    let arbiter = Arbiter::default();
     let mut app = AppFeatures {
         features: Vec::new(),
         uis: UiRegistry::default(),
@@ -83,7 +85,8 @@ pub fn all_features() -> AppFeatures {
     app.add(
         toolcrab_dictation::DictationFeature::default()
             .with_notifier(notifier.clone())
-            .with_ducking(ducking),
+            .with_ducking(ducking)
+            .with_arbiter(arbiter),
     );
     app.add(crate::agent_hub::AgentHubFeature);
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));

@@ -23,6 +23,7 @@ use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
 use toolcrab_platform::{BackupExclusionError, Capability, Permission};
 use toolcrab_speech::LangCode;
+use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_speech::download::UreqHttp;
 use toolcrab_speech::languages::{self, LANGUAGES};
 use toolcrab_speech::models::{self, Facts, MODELS, Model, SMALL_Q5, Suggestion, TURBO_Q5};
@@ -762,7 +763,7 @@ pub fn fresh_model(memory: Option<u64>) -> Option<&'static str> {
 }
 
 /// The real parts, the folders under the app's data folder.
-fn system_deps(notifier: Notifier, ducking: Ducking) -> Result<Deps> {
+fn system_deps(notifier: Notifier, ducking: Ducking, arbiter: Arbiter) -> Result<Deps> {
     let data = toolcrab_platform::app_dirs()?.data;
     let models = data.join("models");
     keep_out_of_backups(&models);
@@ -787,6 +788,7 @@ fn system_deps(notifier: Notifier, ducking: Ducking) -> Result<Deps> {
         ducking,
         call_mode: service::system_call_mode(),
         sounder: Box::new(toolcrab_platform::SystemSounder(service::HEARD_SOUND)),
+        arbiter,
     })
 }
 
@@ -795,6 +797,8 @@ pub struct DictationFeature {
     notifier: Notifier,
     /// Where a recording lowers other apps.
     ducking: Ducking,
+    /// Where a recording stops other voices and the replay takes its turn.
+    arbiter: Arbiter,
     /// The microphone permission a start needs, and the request of the system's prompt (never
     /// a pane).
     permission: fn() -> Permission,
@@ -802,7 +806,7 @@ pub struct DictationFeature {
     /// The microphone permission that explains a recording that did not open.
     explain: fn() -> Permission,
     /// Builds the service's parts at each start.
-    deps: Box<dyn Fn(Notifier, Ducking) -> Result<Deps>>,
+    deps: Box<dyn Fn(Notifier, Ducking, Arbiter) -> Result<Deps>>,
 }
 
 impl Default for DictationFeature {
@@ -811,6 +815,7 @@ impl Default for DictationFeature {
             shared: Arc::default(),
             notifier: Notifier::default(),
             ducking: Ducking::default(),
+            arbiter: Arbiter::default(),
             permission: toolcrab_platform::microphone_gate,
             request: toolcrab_platform::prompt_microphone,
             explain: toolcrab_platform::microphone,
@@ -828,6 +833,13 @@ impl DictationFeature {
     /// Shares `ducking` with the audio feature, which lowers other apps while it is held.
     pub fn with_ducking(mut self, ducking: Ducking) -> Self {
         self.ducking = ducking;
+        self
+    }
+
+    /// Shares `arbiter` with the other features that sound, so only one voice sounds at a time
+    /// and none while a dictation records.
+    pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
+        self.arbiter = arbiter;
         self
     }
 
@@ -867,7 +879,11 @@ impl Feature for DictationFeature {
     }
 
     fn start(&mut self) -> Result<()> {
-        let deps = (self.deps)(self.notifier.clone(), self.ducking.clone())?;
+        let deps = (self.deps)(
+            self.notifier.clone(),
+            self.ducking.clone(),
+            self.arbiter.clone(),
+        )?;
         let settings = lock(&self.shared.settings).clone();
         let handle = DictationHandle::start(deps, settings)?;
         let calls = match Calls::start() {
@@ -1369,10 +1385,11 @@ mod feature_tests {
             shared: Arc::default(),
             notifier: Notifier::default(),
             ducking: Ducking::default(),
+            arbiter: Arbiter::default(),
             permission,
             request,
             explain: permission,
-            deps: Box::new(move |_, _| Ok(rig.deps())),
+            deps: Box::new(move |_, _, _| Ok(rig.deps())),
         };
         feature.shared.set_settings(settings());
         let mut registry = Registry::default();
@@ -2271,10 +2288,11 @@ mod feature_tests {
             shared: Arc::default(),
             notifier: Notifier::default(),
             ducking: Ducking::default(),
+            arbiter: Arbiter::default(),
             permission: granted,
             request: || false,
             explain: granted,
-            deps: Box::new(move |_, _| Ok(rig2.deps())),
+            deps: Box::new(move |_, _, _| Ok(rig2.deps())),
         };
         let shared = feature.shared();
         let changes = Arc::new(AtomicUsize::new(0));

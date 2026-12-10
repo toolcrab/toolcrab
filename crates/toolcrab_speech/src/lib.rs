@@ -1,7 +1,9 @@
 //! Speech to text for dictation: cutting audio at pauses, language choice, Whisper decoding,
-//! microphone capture into a wav file, its playback and the model catalog; and the player of
-//! synthesized speech. Portable: no UI and no per-OS code.
+//! microphone capture into a wav file, its playback and the model catalog; the player of
+//! synthesized speech and the arbiter that lets one voice sound at a time. Portable: no UI and
+//! no per-OS code.
 
+pub mod arbiter;
 pub mod capture;
 pub mod capture_cpal;
 pub mod cut;

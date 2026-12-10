@@ -62,6 +62,7 @@ flowchart TD
     app --> core
     app --> platform
     app --> ui
+    app --> speech
     ipc --> core
     ui --> core
     ui --> platform
@@ -119,7 +120,7 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
-| `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech |
+| `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
 | `toolcrab_engine_kit` | What the local engines share, std only: `cpu_threads` (half of the logical cores, 1 to 8), and `hold`: `Holder`, one loaded model at a time, loaded by the first use, unloaded after its `Keep` of idle time on an injected `Clock` (the text model's and the speech model's holder) |
@@ -457,6 +458,12 @@ notice without a switch (the agent notice, the password notices) always shows.
 `features.rs` and handed to the dictation (which holds a level while it records) and to the
 audio feature (which lowers other apps while one is held), so neither crate depends on the other.
 
+**One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
+and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A
+voice takes the floor (`Arbiter::take`, `speech_player::read_aloud`): the voice that has it is
+stopped first, then the new one starts. A dictation recording (`Arbiter::record`, new or a
+continuation, not the microphone probe) stops any voice and refuses voices until it ends.
+
 **Attention** (`attention.rs`, model in `toolcrab_ui::attention`). Items the user should act on,
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
 show a file). Each source replaces its own items. Sources: features' `FeatureUi::attention`
@@ -652,6 +659,13 @@ Known limits: it keeps every unit (16-bit, about 173 MB per hour at 24 kHz) so
 and jump cut the old sound with no fade-out; the place in stretched audio is accurate to about
 17 ms; at a device rate other than the speech's rate each pause / resume can shift the place by one source
 sample; the pause after the last unit is played before `End`; the module has no caller yet.
+`arbiter` lets one voice sound at a time: the floor (`Floor<S>`) keeps the voice's sound and drops
+it (stopping it) when another voice takes the floor or a recording starts; each grant has a token,
+so the late end of an older voice frees nothing. The stop of the old voice and the start of the
+new one run in one turn on the caller's thread, outside the state lock: they may ask the arbiter
+and drop floors, but must not call `take` or `record`; a stop that panics is caught. Known
+limit: the turn is one lock, so a slow `start` (opening a device) holds up a recording start
+behind it.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
@@ -995,7 +1009,7 @@ OpenMP elsewhere.
 
 | Thread | Role |
 | --- | --- |
-| `toolcrab-dictation` | Controller: owns the dictations, every store write, the pasteboard outlet and playback; publishes a `Snapshot` after each change |
+| `toolcrab-dictation` | Controller: owns the dictations, every store write, the pasteboard outlet and playback; publishes a `Snapshot` after each change. Holds the arbiter's recording while a dictation records; its replay takes the arbiter's floor, and a replay another voice stopped comes back as `Msg::Silenced` |
 | `toolcrab-dictation-worker` | Decodes one job at a time; drops the engines after 5 minutes idle |
 | `toolcrab-dictation-rewrite` | One text action at a time; each result is a new version, so Undo steps back one action |
 | `toolcrab-dictation-calls` (`src/calls.rs`) | Runs changing commands off the main thread; answers at once with a call number for `dictation.status --call` |

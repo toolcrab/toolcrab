@@ -613,6 +613,7 @@ pub(crate) struct Rig {
     glances: FakeGlances,
     awake: FakeAwake,
     ducking: Ducking,
+    arbiter: Arbiter,
     call_mode: FakeCallMode,
     pub(crate) sounds: FakeSounder,
     randoms: Arc<Mutex<VecDeque<u16>>>,
@@ -640,6 +641,7 @@ pub(crate) fn rig(name: &str) -> Rig {
         glances: FakeGlances::default(),
         awake: FakeAwake::default(),
         ducking: Ducking::default(),
+        arbiter: Arbiter::default(),
         call_mode: FakeCallMode::default(),
         sounds: FakeSounder::default(),
         randoms: Arc::default(),
@@ -715,6 +717,7 @@ impl Rig {
             }),
             text: self.text.clone(),
             memory: Some(16 << 30),
+            arbiter: self.arbiter.clone(),
         }
     }
 
@@ -2704,6 +2707,138 @@ fn playing_and_recording_exclude_each_other() {
         Some(id.clone()),
         "a dictation waiting for the model plays"
     );
+    handle.shutdown();
+}
+
+/// Another feature's voice on the shared arbiter: its stop is counted.
+struct OtherVoice(Arc<AtomicUsize>);
+
+impl Drop for OtherVoice {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn the_replay_holds_the_arbiters_floor_while_it_plays_and_frees_it_at_its_end_or_stop() {
+    let rig = rig("play-floor");
+    let a = saved_done(&rig, 1, &vec![0.25; S / 10]);
+    let handle = rig.start();
+    assert_eq!(rig.arbiter.sounding(), None);
+    handle.play(&a, None).unwrap();
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    rig.speaker.drain(usize::MAX);
+    wait_for("the end", || handle.snapshot().playing.is_none());
+    assert_eq!(rig.arbiter.sounding(), None, "free at its end");
+    handle.play(&a, None).unwrap();
+    assert_eq!(handle.play_stop(), Ok(Some(a.clone())));
+    assert_eq!(rig.arbiter.sounding(), None, "free at its stop");
+    handle.shutdown();
+}
+
+#[test]
+fn another_voice_on_the_arbiter_stops_the_replay_and_the_service_forgets_it() {
+    let rig = rig("play-other-voice");
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    rig.speaker.drain(S / 10);
+    let stops = Arc::new(AtomicUsize::new(0));
+    let voice = OtherVoice(stops.clone());
+    let other = rig
+        .arbiter
+        .take(Voice::ReadAloud, || Ok::<_, ()>(voice))
+        .unwrap();
+    assert!(
+        !rig.speaker.running(),
+        "the replay is silent before the voice starts"
+    );
+    wait_for("the replay forgotten", || {
+        handle.snapshot().playing.is_none()
+    });
+    assert_eq!(handle.play_position(), None);
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::ReadAloud));
+    assert_eq!(handle.play_stop(), Ok(None));
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        0,
+        "the service stops nothing of it"
+    );
+
+    handle.play(&a, None).unwrap();
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "a replay stops the voice once"
+    );
+    assert!(!other.is_on());
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    drop(other);
+    assert_eq!(
+        rig.arbiter.sounding(),
+        Some(Voice::Replay),
+        "the late drop of the voice frees nothing"
+    );
+    handle.shutdown();
+    assert_eq!(rig.arbiter.sounding(), None);
+}
+
+#[test]
+fn a_dictation_stops_another_voice_and_refuses_voices_until_its_recording_ends() {
+    let rig = rig("record-other-voice");
+    let handle = rig.start();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let voice = OtherVoice(stops.clone());
+    let other = rig
+        .arbiter
+        .take(Voice::ReadAloud, || Ok::<_, ()>(voice))
+        .unwrap();
+    let id = handle.start_recording().unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        (rig.arbiter.sounding(), rig.arbiter.recording()),
+        (None, true)
+    );
+    let refused = rig
+        .arbiter
+        .take(Voice::ReadAloud, || Ok::<_, ()>(OtherVoice(stops.clone())));
+    assert_eq!(refused.err(), Some(Refused::Recording));
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "the refused voice never started"
+    );
+    handle.pause().unwrap();
+    assert!(rig.arbiter.recording(), "a pause keeps the recording on");
+    handle.resume().unwrap();
+    rig.mic.push(&one(1));
+    handle.stop().unwrap();
+    assert!(!rig.arbiter.recording(), "on until the recording ends");
+    drop(other);
+    handle.play(&id, None).unwrap();
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    handle.shutdown();
+}
+
+#[test]
+fn a_dictation_whose_microphone_does_not_open_stops_the_replay_and_ends_its_recording() {
+    let rig = rig("record-no-mic");
+    let a = saved_done(&rig, 1, &vec![0.25; S]);
+    let handle = rig.start();
+    handle.play(&a, None).unwrap();
+    rig.mic.no_device.store(true, Ordering::SeqCst);
+    assert_eq!(
+        handle.start_recording(),
+        Err(Error::Mic(MicProblem::NoDevice))
+    );
+    assert_eq!(handle.snapshot().playing, None, "as before a start");
+    assert!(!rig.speaker.running());
+    assert_eq!(
+        (rig.arbiter.sounding(), rig.arbiter.recording()),
+        (None, false)
+    );
+    handle.play(&a, None).unwrap();
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
     handle.shutdown();
 }
 
