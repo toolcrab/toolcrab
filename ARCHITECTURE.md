@@ -114,7 +114,7 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
-| `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog |
+| `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
@@ -637,7 +637,15 @@ where absent.
 readable file) → `pipeline::transcribe_window`: Silero VAD, cut at pauses, Whisper decode,
 `filter` drops hallucinations on silence, `language` picks per chunk. Both engines are
 whisper.cpp; `engine.rs` traits allow fakes. `models` pins each model's size, SHA-256 and a URL
-at a repository commit.
+at a repository commit. `speech_player` plays synthesized speech as it arrives (plain PCM, sentence
+starts and a paragraph flag per unit, so it does not depend on `toolcrab_tts`): per unit a silence
+trim, an 8 ms fade, one loudness, a `wsola` time-stretch to the speed (copied as is at 1x) and an
+exact pause divided by the speed, on the same `Output` and `Resampler` as the dictation player.
+Known limits: it keeps every unit (16-bit, about 173 MB per hour at 24 kHz) so
+`previous_sentence` can go back to the start; a speed change is heard after about 300 ms; pause
+and jump cut the old sound with no fade-out; the place in stretched audio is accurate to about
+17 ms; at a device rate other than the speech's rate each pause / resume can shift the place by one source
+sample; the pause after the last unit is played before `End`; the module has no caller yet.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.

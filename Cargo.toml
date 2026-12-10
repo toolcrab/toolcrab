@@ -37,6 +37,8 @@ anyhow = "1"
 cpal = "=0.18.2"
 # Lock-free ring from the audio callback to the dictation writer thread.
 rtrb = "=0.4.1"
+# Time-stretch for read-aloud speed (WSOLA, pitch kept); a one-person crate, so pinned.
+wsola = "=0.3.0"
 base64 = "0.22"
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui-component = "=0.9.1"

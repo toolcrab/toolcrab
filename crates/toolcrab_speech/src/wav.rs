@@ -10,6 +10,14 @@ use std::path::Path;
 
 use crate::SAMPLE_RATE;
 
+/// A 16-bit sample's value for 1.0: reading divides by it.
+pub(crate) const I16_FULL_SCALE: f32 = 32768.0;
+
+/// A 16-bit sample as a float in -1.0..1.0.
+pub(crate) fn i16_to_f32(v: i16) -> f32 {
+    f32::from(v) / I16_FULL_SCALE
+}
+
 /// Samples written between two header fixes, and so the step in which the recording can be read
 /// while it grows (0.25 s).
 pub const FLUSH_EVERY: u32 = SAMPLE_RATE / 4;
@@ -207,7 +215,7 @@ pub fn read_range(path: &Path, from: u32, to: u32) -> io::Result<Vec<f32>> {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|&s| f32::from(i16::from_le_bytes(s)) / 32768.0)
+        .map(|&s| i16_to_f32(i16::from_le_bytes(s)))
         .collect())
 }
 
