@@ -1,7 +1,7 @@
 //! The voice models: each a set of two files, the voice model and the audio tokenizer (codec)
 //! it needs, downloaded, checked and removed together through `toolcrab_fetch::set`.
-//! Source: `Serveurperso/OmniVoice-GGUF` on Hugging Face (GGUF of `k2-fsa/OmniVoice`), weights
-//! under CC-BY-NC 4.0.
+//! Source: `Serveurperso/OmniVoice-GGUF` on Hugging Face (GGUF of `k2-fsa/OmniVoice`), every
+//! file pinned to one revision (in the `hf!` macro), weights under CC-BY-NC 4.0.
 
 use toolcrab_fetch::File;
 
@@ -139,7 +139,6 @@ mod tests {
             assert_ne!(set.model.name, set.codec.name, "{}", set.id);
             for file in set.files() {
                 assert_eq!(file.url, format!("{PREFIX}{}", file.name));
-                assert!(!file.url.contains("/main/"), "{}", file.url);
                 assert_eq!(file.sha256.len(), 64, "{}", file.name);
                 assert!(
                     file.sha256

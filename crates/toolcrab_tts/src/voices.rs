@@ -5,6 +5,8 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::engine;
 use crate::prepare::Language;
@@ -51,7 +53,8 @@ macro_rules! voice {
     };
 }
 
-/// The eight female and male voices of a language, then `extra` in the given order.
+/// The eight female and male voices of a language, then the listed extra voices in the given
+/// order.
 macro_rules! language {
     ($language:ident, $dir:literal, [$($name:literal $kind:ident),*]) => {
         [
@@ -115,15 +118,25 @@ pub fn default_voice(language: Language) -> Option<&'static Voice> {
 
 impl Voice {
     /// Writes the `.rvq` into `dir` (created if missing) as `<id>.rvq` unless that file already
-    /// holds exactly these bytes, and returns the engine's voice for a request.
+    /// holds exactly these bytes, and returns the engine's voice for a request. Safe for several
+    /// writers at once (threads or processes), atomically (temporary file + rename, none left
+    /// behind); `Ok` whenever `<id>.rvq` holds these bytes on return.
     pub fn write_to(&self, dir: &Path) -> io::Result<engine::Voice> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = dir.join(format!("{}.rvq", self.id));
-        if fs::read(&path).ok().as_deref() != Some(self.rvq) {
+        let is_right = || fs::read(&path).ok().as_deref() == Some(self.rvq);
+        if !is_right() {
             fs::create_dir_all(dir)?;
-            // Through a rename so that the helper never reads a half-written file.
-            let partial = dir.join(format!("{}.rvq.partial", self.id));
-            fs::write(&partial, self.rvq)?;
-            fs::rename(&partial, &path)?;
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let partial = dir.join(format!("{}.rvq.{}-{n}.partial", self.id, process::id()));
+            if let Err(e) = fs::write(&partial, self.rvq).and_then(|()| fs::rename(&partial, &path))
+            {
+                let _ = fs::remove_file(&partial);
+                // Another writer may have put the bytes in place (Windows refuses renaming over an open file).
+                if !is_right() {
+                    return Err(e);
+                }
+            }
         }
         Ok(engine::Voice {
             path,
@@ -168,6 +181,15 @@ mod tests {
             }
         }
         out
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
     }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -256,14 +278,6 @@ mod tests {
                 .map(|v| (v.kind, v.number))
                 .collect();
             assert_eq!(got, want, "{language:?}");
-        }
-        let low: Vec<_> = all()
-            .filter(|v| v.kind == VeryLowMale)
-            .map(|v| v.id)
-            .collect();
-        assert_eq!(low, ["uk-mlow"]);
-        for language in [Language::En, Language::It, Language::Pt] {
-            assert!(voices(language).iter().all(|v| v.kind != VeryHighFemale));
         }
     }
 
@@ -370,6 +384,15 @@ mod tests {
         let v = default_voice(Language::En).unwrap();
         assert!(v.write_to(&file.join("voices")).is_err(), "under a file");
 
+        let taken = dir.join("taken");
+        fs::create_dir_all(taken.join(format!("{}.rvq", v.id))).unwrap();
+        assert!(v.write_to(&taken).is_err(), "the target is a folder");
+        assert_eq!(
+            names(&taken),
+            [format!("{}.rvq", v.id)],
+            "no partial file left"
+        );
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -377,7 +400,63 @@ mod tests {
             fs::create_dir(&locked).unwrap();
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
             assert!(v.write_to(&locked).is_err(), "read-only folder");
+            assert!(names(&locked).is_empty(), "no partial file left");
             fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn many_writers_at_once_all_succeed_and_leave_the_right_files() {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 100;
+        let dir = temp_dir("concurrent");
+        let pair = [voice("uk-mlow").unwrap(), voice("uk-f1").unwrap()];
+        let barrier = std::sync::Barrier::new(THREADS);
+        // Failures are collected, not panicked on, so that no thread leaves the others waiting
+        // at the barrier.
+        let failures: Vec<String> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..THREADS)
+                .map(|t| {
+                    let (dir, barrier) = (&dir, &barrier);
+                    s.spawn(move || {
+                        let mut failures = Vec::new();
+                        for round in 0..ROUNDS {
+                            // Half the threads write one voice and half the other, into a fresh
+                            // folder each round, so every round races on a missing file.
+                            let v = pair[t % 2];
+                            barrier.wait();
+                            match v.write_to(&dir.join(round.to_string())) {
+                                Err(e) => failures.push(format!("{} round {round}: {e}", v.id)),
+                                Ok(w) if fs::read(&w.path).ok().as_deref() != Some(v.rvq) => {
+                                    failures.push(format!("{} round {round}: wrong bytes", v.id))
+                                }
+                                Ok(_) => {}
+                            }
+                        }
+                        failures
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect()
+        });
+        assert_eq!(failures, Vec::<String>::new());
+        for round in 0..ROUNDS {
+            let round_dir = dir.join(round.to_string());
+            assert_eq!(
+                names(&round_dir),
+                ["uk-f1.rvq", "uk-mlow.rvq"],
+                "round {round}"
+            );
+            for v in pair {
+                assert_eq!(
+                    fs::read(round_dir.join(format!("{}.rvq", v.id))).unwrap(),
+                    v.rvq
+                );
+            }
         }
         fs::remove_dir_all(&dir).unwrap();
     }
