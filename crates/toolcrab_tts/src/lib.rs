@@ -1,11 +1,13 @@
 //! Text to speech without UI: the engine interface, the engine that drives the `toolcrab-tts`
 //! helper process (`process`), and a scripted engine for tests (`fake`). One call speaks one unit
 //! of text in a pre-encoded reference voice and streams PCM s16 mono at [`SAMPLE_RATE`]. Text
-//! preparation (`prepare`) turns input text into pieces with their time budgets. No audio output.
-//! Portable: the helper itself runs on macOS only for now.
+//! preparation (`prepare`) turns input text into pieces with their time budgets; `models`
+//! describes a voice model, a set of two files. No audio output. Portable: the helper itself
+//! runs on macOS only for now.
 
 pub mod engine;
 pub mod fake;
+pub mod models;
 pub mod prepare;
 pub mod process;
 mod protocol;

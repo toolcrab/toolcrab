@@ -1,17 +1,16 @@
-//! The downloaded model files on the disk, their downloads, and the removal of one that is not
-//! in use. The speech models and the text models share all of it.
+//! The downloaded model files on the disk and the removal of one that is not in use; their
+//! downloads run in `toolcrab_fetch::set::Downloads`. The speech models and the text models
+//! share all of it.
 
 use std::fmt;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
 use std::sync::mpsc::Sender;
 
-use toolcrab_speech::download::DownloadError;
+use toolcrab_speech::download::file_of;
+use toolcrab_speech::download::set::{self, Report};
 use toolcrab_speech::models::{MODELS, Model};
 
-use super::{DownloadFailure, Error, FailureCause, Fetch, ModelState, Msg};
+use super::{Error, Msg};
 
 /// Why a model file was not deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,23 +61,13 @@ pub fn delete(
     remove(dir, model, downloading)
 }
 
-/// Whether the file of `model` is in `dir` with exactly its size.
-pub fn present(dir: &Path, model: &Model) -> bool {
-    std::fs::metadata(dir.join(model.file)).is_ok_and(|f| f.is_file() && f.len() == model.bytes)
-}
-
-/// Removes the file of `model` from `dir`, unless it is `downloading`; `false` when it was not
-/// there.
+/// Removes the file of `model` and its `.part` from `dir`, unless it is `downloading`; `false`
+/// when the file was not there.
 pub fn remove(dir: &Path, model: &Model, downloading: Option<&str>) -> Result<bool, Error> {
     if downloading == Some(model.id) {
         return Err(Error::Model(ModelRefusal::Downloading));
     }
-    let path = dir.join(model.file);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(Error::Failed(format!("{}: {error}", path.display()))),
-    }
+    set::remove(dir, &[file_of(model)]).map_err(|error| Error::Failed(error.to_string()))
 }
 
 /// Which download a progress or an end is about.
@@ -88,150 +77,13 @@ pub(super) enum Slot {
     Text,
 }
 
-struct Download {
-    id: &'static str,
-    cancel: Arc<AtomicBool>,
-    /// The model to download once the thread reports, after a cancel it may already have taken.
-    again: Option<&'static str>,
-    done: u64,
-    total: u64,
-}
-
-/// The download of one model's files at a time, on its own thread, and the failure of the last
-/// one.
-#[derive(Default)]
-pub(super) struct Downloads {
-    current: Option<Download>,
-    failure: Option<(&'static str, DownloadFailure)>,
-}
-
-impl Downloads {
-    /// The model whose download runs, also while it stops.
-    pub fn running(&self) -> Option<&'static str> {
-        self.current.as_ref().map(|d| d.id)
-    }
-
-    /// Downloads `files` of model `id` into `dir`, reporting to `tx` as `slot`. While another
-    /// model downloads, that one stops and `id` follows; while `id` itself stops, it goes on.
-    pub fn start(
-        &mut self,
-        id: &'static str,
-        files: Vec<Model>,
-        dir: PathBuf,
-        fetch: Arc<dyn Fetch>,
-        tx: Sender<Msg>,
-        slot: Slot,
-    ) {
-        if let Some(download) = &mut self.current {
-            // The running thread may or may not have taken the cancel: if it did, `again`
-            // starts the next download when it reports.
-            if download.id != id {
-                download.cancel.store(true, Ordering::Relaxed);
-                download.again = Some(id);
-            } else if download.cancel.swap(false, Ordering::Relaxed) {
-                download.again = Some(id);
-            }
-            return;
-        }
-        let total: u64 = files.iter().map(|m| m.bytes).sum();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let thread_cancel = cancel.clone();
-        let spawned = std::thread::Builder::new()
-            .name("toolcrab-dictation-download".into())
-            .spawn(move || {
-                let mut before = 0;
-                for model in &files {
-                    let progress = |done: u64, _: u64| {
-                        let _ = tx.send(Msg::Progress {
-                            slot,
-                            done: before + done,
-                            total,
-                        });
-                    };
-                    if let Err(error) = fetch.fetch(model, &dir, &thread_cancel, &progress) {
-                        let _ = tx.send(Msg::Downloaded(slot, Err(error)));
-                        return;
-                    }
-                    before += model.bytes;
-                }
-                let _ = tx.send(Msg::Downloaded(slot, Ok(())));
-            });
-        self.failure = match spawned {
-            Err(error) => {
-                log::error!("model {id}: cannot start the download: {error}");
-                Some((
-                    id,
-                    DownloadFailure {
-                        cause: FailureCause::Unexpected,
-                        detail: format!("cannot start the download: {error}"),
-                    },
-                ))
-            }
-            Ok(_) => {
-                log::info!("model {id}: download started, {total} bytes");
-                self.current = Some(Download {
-                    id,
-                    cancel,
-                    again: None,
-                    done: 0,
-                    total,
-                });
-                None
-            }
-        };
-    }
-
-    /// Stops the download; the part kept on disk lets the next one resume.
-    pub fn cancel(&mut self) {
-        if let Some(download) = &mut self.current {
-            download.cancel.store(true, Ordering::Relaxed);
-            download.again = None;
-        }
-    }
-
-    /// Forgets the last failure.
-    pub fn clear_failure(&mut self) {
-        self.failure = None;
-    }
-
-    pub fn progress(&mut self, done: u64, total: u64) {
-        if let Some(download) = &mut self.current
-            && !download.cancel.load(Ordering::Relaxed)
-        {
-            download.done = done;
-            download.total = total;
-        }
-    }
-
-    /// The end of the download's thread; the model to download next, if any.
-    pub fn finished(&mut self, result: Result<(), DownloadError>) -> Option<&'static str> {
-        let ended = self.current.take()?;
-        match &result {
-            Ok(()) => log::info!("model {}: downloaded, {} bytes", ended.id, ended.total),
-            Err(DownloadError::Cancelled) => log::info!("model {}: download stopped", ended.id),
-            Err(error) => log::warn!("model {}: download failed: {error}", ended.id),
-        }
-        self.failure = result
-            .err()
-            .as_ref()
-            .and_then(DownloadFailure::of)
-            .map(|why| (ended.id, why));
-        ended.again
-    }
-
-    /// The state of model `id`, `ready` when its files are there.
-    pub fn state(&self, id: &str, ready: bool) -> ModelState {
-        match &self.current {
-            _ if ready => ModelState::Ready,
-            Some(d) if d.id == id && !d.cancel.load(Ordering::Relaxed) => ModelState::Downloading {
-                done: d.done,
-                total: d.total,
-            },
-            _ => match &self.failure {
-                Some((failed, why)) if *failed == id => ModelState::Failed(why.clone()),
-                _ => ModelState::Missing,
-            },
-        }
+/// Sends a download's reports to the controller as `slot`.
+pub(super) fn reporter(tx: Sender<Msg>, slot: Slot) -> impl Fn(Report) + Send + 'static {
+    move |report| {
+        let _ = tx.send(match report {
+            Report::Progress { done, total } => Msg::Progress { slot, done, total },
+            Report::Finished(result) => Msg::Downloaded(slot, result),
+        });
     }
 }
 

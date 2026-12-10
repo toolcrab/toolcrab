@@ -436,10 +436,15 @@ struct FakeFetch(Arc<FetchState>);
 
 /// Writes `model`'s file with its catalog size, sparse: it takes no disk space on any OS.
 pub(crate) fn install(dir: &Path, model: &Model) {
+    install_file(dir, model.file, model.bytes);
+}
+
+/// Writes file `name` of `bytes`, sparse.
+fn install_file(dir: &Path, name: &str, bytes: u64) {
     fs::create_dir_all(dir).unwrap();
-    let file = File::create(dir.join(model.file)).unwrap();
+    let file = File::create(dir.join(name)).unwrap();
     sparse(&file);
-    file.set_len(model.bytes).unwrap();
+    file.set_len(bytes).unwrap();
 }
 
 /// Marks `file` sparse: NTFS fills a grown file with zeros on disk otherwise.
@@ -473,13 +478,23 @@ fn sparse(_: &File) {}
 impl Fetch for FakeFetch {
     fn fetch(
         &self,
-        model: &Model,
+        file: &toolcrab_speech::download::File,
         dir: &Path,
         cancel: &AtomicBool,
         progress: &dyn Fn(u64, u64),
     ) -> Result<PathBuf, DownloadError> {
-        lock(&self.0.fetched).push(model.id);
-        progress(0, model.bytes);
+        let id = models::MODELS
+            .iter()
+            .chain([&VAD])
+            .chain(
+                crate::service::text_model::TEXT_MODELS
+                    .iter()
+                    .map(|t| &t.file),
+            )
+            .find(|m| m.file == file.name)
+            .map_or("unknown", |m| m.id);
+        lock(&self.0.fetched).push(id);
+        progress(0, file.bytes);
         while self.0.hold.load(Ordering::SeqCst) {
             if cancel.load(Ordering::Relaxed) {
                 return Err(DownloadError::Cancelled);
@@ -489,9 +504,9 @@ impl Fetch for FakeFetch {
         if let Some(error) = lock(&self.0.fail).take() {
             return Err(error);
         }
-        install(dir, model);
-        progress(model.bytes, model.bytes);
-        Ok(dir.join(model.file))
+        install_file(dir, file.name, file.bytes);
+        progress(file.bytes, file.bytes);
+        Ok(dir.join(file.name))
     }
 }
 

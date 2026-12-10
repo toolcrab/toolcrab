@@ -1,7 +1,9 @@
 //! Downloads over HTTPS: a file with resume, checked against its size and sha256 before it is
-//! installed, and a small text request (`Http::get_text`). Portable: no UI and no per-OS code.
+//! installed, a model made of a set of such files (`set`), and a small text request
+//! (`Http::get_text`). Portable: no UI and no per-OS code.
 
 mod http;
+pub mod set;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -85,7 +87,7 @@ pub fn download(
         fs::remove_file(&target).map_err(DownloadError::Disk)?;
     }
     fs::create_dir_all(dir).map_err(DownloadError::Disk)?;
-    let part_path = dir.join(format!("{}.part", file.name));
+    let part_path = part_path(dir, file.name);
     let mut done = match fs::metadata(&part_path) {
         Ok(m) => m.len(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
@@ -171,6 +173,11 @@ pub fn download(
         )));
     }
     finish(file, &part_path, done, hasher, &target)
+}
+
+/// Where `download` keeps the bytes of file `name` in `dir` until they are checked.
+fn part_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.part"))
 }
 
 /// `path` is a file of exactly `bytes` bytes whose sha256 is `sha256` (lowercase hex); `false`
@@ -286,10 +293,10 @@ mod tests {
     use super::*;
 
     /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("toolcrab-fetch-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
@@ -297,7 +304,7 @@ mod tests {
             Self(dir)
         }
 
-        fn file(&self, name: &str) -> PathBuf {
+        pub(crate) fn file(&self, name: &str) -> PathBuf {
             self.0.join(name)
         }
     }
@@ -311,7 +318,7 @@ mod tests {
     const LEN: usize = 3 * PROGRESS_STEP as usize + 12_345;
     const URL: &str = "https://files.test/m.bin";
 
-    fn data(len: usize) -> Vec<u8> {
+    pub(crate) fn data(len: usize) -> Vec<u8> {
         let mut x: u32 = 0x9e37_79b9;
         (0..len)
             .map(|_| {
@@ -323,7 +330,7 @@ mod tests {
             .collect()
     }
 
-    fn hex(bytes: &[u8]) -> &'static str {
+    pub(crate) fn hex(bytes: &[u8]) -> &'static str {
         Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -372,11 +379,11 @@ mod tests {
     }
 
     /// Hands out at most 8 KiB per read, like a socket.
-    struct Body {
-        data: Vec<u8>,
-        pos: usize,
-        fail_at: Option<usize>,
-        cancel_at: Option<(usize, Arc<AtomicBool>)>,
+    pub(crate) struct Body {
+        pub(crate) data: Vec<u8>,
+        pub(crate) pos: usize,
+        pub(crate) fail_at: Option<usize>,
+        pub(crate) cancel_at: Option<(usize, Arc<AtomicBool>)>,
     }
 
     impl Read for Body {

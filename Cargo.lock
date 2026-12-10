@@ -7468,6 +7468,7 @@ dependencies = [
 name = "toolcrab_fetch"
 version = "0.2.2"
 dependencies = [
+ "log",
  "sha2 0.11.1",
  "ureq",
 ]
@@ -7646,6 +7647,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "toolcrab_fetch",
  "whatlang",
 ]
 

@@ -75,6 +75,7 @@ flowchart TD
     speech --> fetch
     speech --> platform
     update --> fetch
+    tts_engine --> fetch
     update --> core
     update --> platform
 ```
@@ -85,8 +86,9 @@ Rules the diagram encodes:
   `Feature::available`. It knows nothing about UI.
 - `toolcrab_update` uses `toolcrab_fetch` (HTTP), `toolcrab_core` (`VersionedFile`) and
   `toolcrab_platform` (`spawn_detached`, `AppDirs`); the binary starts its worker in `update.rs`.
-- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `toolcrab_tts`, `pulse-native` and
-  `toolcrab_cli` depend on no other Toolcrab crate.
+- `toolcrab_secret`, `toolcrab_fetch`, `toolcrab_llm`, `pulse-native` and `toolcrab_cli`
+  depend on no other Toolcrab crate. `toolcrab_tts` depends only on `toolcrab_fetch`, for its
+  model files.
 - `toolcrab_tts_helper` depends on no Toolcrab crate and no crate depends on it: it links its
   own ggml (omnivoice.cpp), which must never meet the app's in one binary.
 - A feature crate never depends on another feature crate or on the binary. What one feature
@@ -115,10 +117,10 @@ Rules the diagram encodes:
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech |
-| `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests |
+| `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
 | `toolcrab_update` | The in-app update without UI: a pure core (version order, release choice, install kind and plan per system, `SHA256SUMS`, state machine, notes) and `service`, the worker that checks, downloads, verifies and installs (section 9) |
-| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), a scripted `fake` engine, and `prepare` (input text to pieces with time budgets). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
+| `toolcrab_tts` | Text to speech without UI: the `Engine` trait (one unit of text in a reference voice to 24 kHz PCM, streamed, cancellable), `ProcessEngine` over the `toolcrab-tts` helper (its own copy of the frame decoder, Stop = kill), a scripted `fake` engine, `prepare` (input text to pieces with time budgets), and `models` (`ModelSet`: a voice model and its codec, downloaded as one set through `toolcrab_fetch::set`). A test-only scripted helper (`testing/fake_helper.rs`) never ships |
 | `toolcrab_cli` | `toolcrab-cli`, the Windows console entry: runs `toolcrab.exe` with the same arguments |
 | `toolcrab_tts_helper` | `toolcrab-tts`, the text-to-speech helper process over the vendored omnivoice.cpp (`vendor/omnivoice.cpp`): JSON requests on stdin; binary frames on stdout: one `Ready` once the model is loaded, then `Start`, `Audio` (PCM) and `End` per request; the protocol is in its crate docs. macOS only, a stub elsewhere |
 | `toolcrab_secret` | The one "likely password" check of a copied text; pure |
@@ -956,7 +958,14 @@ beside them and, by `packaging/licenses.sh` and the Windows installer script, at
 then pin the words of sample numbers. Ru, uk, en and de keep their own code.
 
 **Downloads** (`toolcrab_fetch`). `download` resumes a `<name>.part` and installs it only when
-size and SHA-256 match. `Http::get_text` is a capped (1 MiB) request with an ETag. Requests
+size and SHA-256 match. `set` treats a model as a set of files (a text model is one; a speech
+model with its detector, or a voice model with its codec, two): `present` when every file has its size; `download_set` fetches them in order with
+progress over the whole set and stops at the first error, keeping the files already installed
+and the `.part` a resume needs; `remove` deletes every file and its `.part`. `Downloads` runs one
+set at a time on a thread, with cancel, the next model queued behind a stopping one, the last
+failure and a `ModelState`; the owner feeds its thread's `Report`s back. Dictation keeps only
+what is its own: the catalog lookup, the refusals (chosen, downloading) and the two slots.
+`Http::get_text` is a capped (1 MiB) request with an ETag. Requests
 carry no header beyond `User-Agent: Toolcrab/<version>`, `Accept` and `Range` / `If-None-Match`.
 
 **Build.** whisper.cpp and llama.cpp build from source (CMake, libclang). `vendor/whisper-rs-sys`

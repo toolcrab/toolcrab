@@ -50,6 +50,9 @@ pub use store::{SavedReplacements, Store};
 pub use tags::{NameError, Tag, TagUse};
 pub use text_model::Keep;
 pub use toolcrab_llm::ModelKind;
+pub use toolcrab_speech::download::set::{
+    DownloadFailure, FailureCause, Fetch, HttpFetch, ModelState,
+};
 pub use voice::{CommandError, Effect, Ending, OwnCommand, PhraseError, StopWith, UserPhrase};
 pub use worker::Failure;
 
@@ -72,7 +75,8 @@ use toolcrab_core::notice::{
 use toolcrab_platform::Sounder;
 use toolcrab_speech::capture::Capture;
 use toolcrab_speech::capture_cpal::{CaptureError, CpalCapture};
-use toolcrab_speech::download::{DownloadError, Http, download};
+use toolcrab_speech::download::set::{self, Downloads};
+use toolcrab_speech::download::{DownloadError, file_of};
 use toolcrab_speech::engine::{Recognizer, Vad};
 use toolcrab_speech::filter::replaces;
 use toolcrab_speech::language::MIN_CONFIDENCE;
@@ -87,7 +91,7 @@ use toolcrab_speech::{LangCode, SAMPLE_RATE, Span, wav};
 
 use crate::DictationSettings;
 use drafts::{COMMAND_SILENCE, Drafts};
-use model_files::{Downloads, Slot};
+use model_files::{Slot, reporter};
 use recovery::Decision;
 use running::{RewriteEvent, Rewriting, Then};
 use store::Remembered;
@@ -252,32 +256,6 @@ impl Engines for WhisperEngines {
     }
 }
 
-/// Puts a catalog model into the models folder (`toolcrab_speech::download::download`).
-pub trait Fetch: Send + Sync {
-    fn fetch(
-        &self,
-        model: &Model,
-        dir: &Path,
-        cancel: &AtomicBool,
-        progress: &dyn Fn(u64, u64),
-    ) -> Result<PathBuf, DownloadError>;
-}
-
-/// `download` over an `Http`.
-pub struct HttpFetch<H>(pub H);
-
-impl<H: Http + Send + Sync> Fetch for HttpFetch<H> {
-    fn fetch(
-        &self,
-        model: &Model,
-        dir: &Path,
-        cancel: &AtomicBool,
-        progress: &dyn Fn(u64, u64),
-    ) -> Result<PathBuf, DownloadError> {
-        download(model, dir, &self.0, cancel, progress)
-    }
-}
-
 /// Where notices and the recording activity go.
 pub trait Glances: Send {
     fn notice(&self, notice: Notice);
@@ -406,71 +384,6 @@ impl Default for TextModels {
 pub struct TextModelState {
     pub kind: ModelKind,
     pub state: ModelState,
-}
-
-/// The chosen model with the VAD file, as far as the service knows.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum ModelState {
-    #[default]
-    Missing,
-    /// Bytes of both files together.
-    Downloading {
-        done: u64,
-        total: u64,
-    },
-    Ready,
-    /// The last download failed; a new one may be started.
-    Failed(DownloadFailure),
-}
-
-/// Why the last download failed: the cause the window translates, and the error as written
-/// (English, for the CLI, MCP and as the window's detail). Shows as `detail`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DownloadFailure {
-    pub cause: FailureCause,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailureCause {
-    /// No connection, or it broke.
-    Network,
-    /// The server answered with this HTTP status.
-    Server(u16),
-    /// The models folder's disk has no room left.
-    DiskFull,
-    /// Reading or writing the models folder failed otherwise.
-    Disk,
-    /// The file had the wrong size or sha256 and was removed.
-    Corrupt,
-    /// Anything else, such as the download thread not starting.
-    Unexpected,
-}
-
-impl DownloadFailure {
-    /// The failure `error` is; `None` for a cancel, which is no failure.
-    pub fn of(error: &DownloadError) -> Option<Self> {
-        let cause = match error {
-            DownloadError::Network(_) => FailureCause::Network,
-            DownloadError::Http(status) => FailureCause::Server(*status),
-            DownloadError::Disk(e) => match e.kind() {
-                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => FailureCause::DiskFull,
-                _ => FailureCause::Disk,
-            },
-            DownloadError::Corrupt => FailureCause::Corrupt,
-            DownloadError::Cancelled => return None,
-        };
-        Some(Self {
-            cause,
-            detail: error.to_string(),
-        })
-    }
-}
-
-impl std::fmt::Display for DownloadFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.detail)
-    }
 }
 
 /// Why the microphone does not give what it should; cleared by the next start.
@@ -4258,17 +4171,17 @@ impl Controller {
         }
         let model = self.settings.model();
         let installed = models::installed(&self.models);
-        let missing: Vec<Model> = [VAD, *model]
-            .into_iter()
+        let missing = [VAD, *model]
+            .iter()
             .filter(|m| !installed.iter().any(|i| i.id == m.id))
+            .map(file_of)
             .collect();
         self.downloads.start(
             model.id,
             missing,
             self.models.clone(),
             self.fetch.clone(),
-            self.tx.clone(),
-            Slot::Speech,
+            reporter(self.tx.clone(), Slot::Speech),
         );
         self.refresh_model();
         self.rewait();
@@ -4298,14 +4211,14 @@ impl Controller {
     /// Downloads the file of text model `kind`; nothing when it is there or coming.
     fn start_text_download(&mut self, kind: ModelKind) {
         let model = text_model::text_model(kind).file;
-        if !model_files::present(&self.text_dir, &model) {
+        let files = vec![file_of(&model)];
+        if !set::present(&self.text_dir, &files) {
             self.text_downloads.start(
                 model.id,
-                vec![model],
+                files,
                 self.text_dir.clone(),
                 self.fetch.clone(),
-                self.tx.clone(),
-                Slot::Text,
+                reporter(self.tx.clone(), Slot::Text),
             );
         }
         self.refresh_text();
@@ -4341,7 +4254,7 @@ impl Controller {
                 kind: model.kind,
                 state: self.text_downloads.state(
                     model.file.id,
-                    model_files::present(&self.text_dir, &model.file),
+                    set::present(&self.text_dir, &[file_of(&model.file)]),
                 ),
             })
             .collect();

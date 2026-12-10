@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use crate::download::{file_of, set::present};
+
 /// A downloadable model file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Model {
@@ -60,9 +62,7 @@ pub fn installed(dir: &Path) -> Vec<&'static Model> {
     MODELS
         .iter()
         .chain([&VAD])
-        .filter(|m| {
-            std::fs::metadata(dir.join(m.file)).is_ok_and(|f| f.is_file() && f.len() == m.bytes)
-        })
+        .filter(|m| present(dir, &[file_of(m)]))
         .collect()
 }
 
