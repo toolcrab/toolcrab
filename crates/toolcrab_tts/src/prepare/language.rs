@@ -5,7 +5,7 @@ use whatlang::{Detector, Lang};
 
 use super::{WIDE_UNITS, wide};
 
-/// A language the text is spoken in. Ru, Uk, En, De and Es are expanded: numbers are written as
+/// A language the text is spoken in. Ru, Uk, En, De, Es and Fr are expanded: numbers are written as
 /// words. Ru, Uk and En are also budgeted: each piece has its own time budget. The others go to the
 /// model as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

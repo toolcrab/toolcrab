@@ -404,7 +404,7 @@ fn time(r: &Romance, hour: u64, minute: u64, hours: Option<&Noun>) -> Option<Str
 fn date(r: &Romance, day: u64, month: &str, year: Option<u64>) -> Option<String> {
     let day = cardinal(r.code, day, None)?;
     let year = match year {
-        Some(n) => romance::year(r.code, n)?,
+        Some(n) => romance::year(r, n)?,
         None => String::new(),
     };
     let of_year = if year.is_empty() { "" } else { r.date_of };
@@ -451,6 +451,7 @@ static ES: Romance = Romance {
         dotted: &["º"],
         feminine: &["ª"],
         before_noun: &["er"],
+        neutral: &[],
     },
     centuries: &["siglo", "siglos"],
     phone: Phone {
@@ -458,6 +459,7 @@ static ES: Romance = Romance {
         digits: 9,
         first: "6789",
         cues: PHONE_CUES,
+        pairs: false,
     },
     time: Time {
         before: TIME_BEFORE,
@@ -466,7 +468,11 @@ static ES: Romance = Romance {
         ratios: RATIOS,
         hour_mark: "h",
         say: time,
+        mark_minutes: false,
     },
+    year_set: "spellout-numbering-year",
+    first_day: None,
+    elision: ("", ""),
 };
 
 fn say(lang: &Lang, phrase: Phrase) -> Option<String> {

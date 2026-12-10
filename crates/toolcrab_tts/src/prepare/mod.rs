@@ -1983,6 +1983,108 @@ pub(crate) mod tests {
         );
     }
 
+    /// French words go only into French-evident sentences: sentences in another language with
+    /// numbers, before and after a French one, stay as written whatever the default.
+    #[test]
+    fn only_evident_sentences_with_a_number_get_french_words() {
+        use Language::{De, En, Es, Fr, Ru};
+        const FRENCH: &str = "Le train part à 18 h 30 et coûte 12,50 €.";
+        const SAID: &str = "Le train part à dix-huit heures trente et coûte douze euros cinquante.";
+        for foreign in [
+            "Turn left after 200 meters.",
+            "We sold 21 cars in 2024 for 12,500 dollars.",
+            "The price is 2 € per kilo.",
+            "Es kostet 25 Euro und dauert 3 Stunden.",
+            "La inflación fue del 2,5 % este año y los precios suben.",
+            "El tren sale a las 18:30 y cuesta 12,50 €.",
+            "Il treno parte alle 18:30 e costa 12,50 €.",
+            "Abbiamo venduto 200 auto nel 2024.",
+            "O comboio parte às 18:30 e custa 12,50 €.",
+            "Temos 21 alunos e 3 professores.",
+        ] {
+            for default in [Fr, En, De, Es, Ru] {
+                let options = PrepareOptions {
+                    default_language: default,
+                    ..RU
+                };
+                for text in [format!("{FRENCH} {foreign}"), format!("{foreign} {FRENCH}")] {
+                    let french: Vec<_> = prepared(&text, &options)
+                        .into_iter()
+                        .filter(|piece| piece.language == Fr)
+                        .map(|piece| piece.text)
+                        .collect();
+                    assert_eq!(french, [SAID], "{text} {default:?}");
+                }
+                let alone = prepared(foreign, &options);
+                assert!(alone.iter().all(|piece| piece.language != Fr), "{foreign}");
+            }
+        }
+    }
+
+    /// A French sentence goes on after its short forms; "etc." closes one.
+    #[test]
+    fn french_sentences_go_on_after_their_short_forms() {
+        use Language::Fr;
+        for (text, said) in [
+            (
+                "Il y avait env. 300 personnes à la fête de l'entreprise hier soir.",
+                "Il y avait environ trois cents personnes à la fête de l'entreprise hier soir.",
+            ),
+            (
+                "La ville fut fondée en 52 av. J.-C. par les Romains.",
+                "La ville fut fondée en cinquante-deux avant Jésus-Christ par les Romains.",
+            ),
+        ] {
+            assert_eq!(sentences_of(text, Fr), [(text.to_owned(), Fr)]);
+            assert_eq!(spoken(text, Fr), said);
+        }
+        assert_eq!(
+            sentences_of(
+                "On achète des fruits, du pain, etc. Puis on rentre à la maison.",
+                Fr
+            ),
+            [
+                ("On achète des fruits, du pain, etc.".to_owned(), Fr),
+                ("Puis on rentre à la maison.".to_owned(), Fr),
+            ]
+        );
+    }
+
+    /// French sentences with a number that the detector does not rate French over a rival by the
+    /// evidence margin stay as written (known ceiling), also when a short part before a short form
+    /// lacks it.
+    #[test]
+    fn short_french_sentences_with_a_number_may_lack_evidence() {
+        use Language::{Fr, Other};
+        for text in [
+            "Ce roman fait 200 pages.",
+            "Le bus met 45 min pour arriver.",
+            "J'habite au 12 av. Victor-Hugo depuis le début de l'année dernière.",
+        ] {
+            assert_eq!(sentences_of(text, Fr), [(text.to_owned(), Other)]);
+            assert_eq!(spoken(text, Fr), text);
+        }
+    }
+
+    /// Known ceilings: an English sentence the detector takes for French, and Catalan after a
+    /// French sentence, get French words.
+    #[test]
+    fn french_ceilings() {
+        use Language::{En, Fr};
+        assert_eq!(
+            spoken("Our sales grew by 12 percent in 2025.", En),
+            "Our sales grew by douze percent in deux mille vingt-cinq."
+        );
+        assert_eq!(
+            spoken(
+                "Le train part à 18 h 30 et coûte 12,50 €. El partit comença a les 20:00.",
+                Fr
+            ),
+            "Le train part à dix-huit heures trente et coûte douze euros cinquante. El partit \
+             comença a les vingt heures."
+        );
+    }
+
     /// German needs to beat English only: German that does not beat Spanish keeps its German
     /// label and words whatever the default.
     #[test]

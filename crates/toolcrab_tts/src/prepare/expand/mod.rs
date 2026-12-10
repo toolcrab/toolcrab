@@ -10,10 +10,12 @@
 //! written out, in any case (`$5 million`, `€ 21 Millionen`, `$5 MILLONES`). Russian and Ukrainian share one grammar
 //! (`slavic`); English and German each have their own code ([`Latin`]); Spanish takes its number
 //! words from CLDR rules (`rbnf`) through the shared rules of `romance`.
+//! French does the same and says a phone's digits in pairs.
 
 mod de;
 mod en;
 mod es;
+mod fr;
 mod rbnf;
 mod romance;
 mod ru;
@@ -24,8 +26,11 @@ use super::Language;
 use super::split::Joins;
 
 /// The languages whose sentences go on after some dots, and where.
-pub(super) static JOINS: [(Language, &Joins); 2] =
-    [(Language::De, &de::JOINS), (Language::Es, &es::JOINS)];
+pub(super) static JOINS: [(Language, &Joins); 3] = [
+    (Language::De, &de::JOINS),
+    (Language::Es, &es::JOINS),
+    (Language::Fr, &fr::JOINS),
+];
 
 /// The case of a cardinal: genitive after a word that takes it, accusative before the accusative
 /// of a feminine noun of the tables ("одну минуту"; it differs from the nominative only there),
@@ -270,12 +275,8 @@ const fn table(language: Language) -> Option<&'static Lang> {
         Language::En => Some(&en::LANG),
         Language::De => Some(&de::LANG),
         Language::Es => Some(&es::LANG),
-        Language::Fr
-        | Language::It
-        | Language::Pt
-        | Language::Tr
-        | Language::Ja
-        | Language::Other => None,
+        Language::Fr => Some(&fr::LANG),
+        Language::It | Language::Pt | Language::Tr | Language::Ja | Language::Other => None,
     }
 }
 
