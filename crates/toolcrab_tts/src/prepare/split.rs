@@ -113,7 +113,7 @@ pub(super) struct Joins {
     pub closers: &'static [&'static str],
     /// Ends of words, lower case, that make a word a short form ("Goethestr.").
     pub endings: &'static [&'static str],
-    /// Words, as written, that are never a noun: a dot before one of them ends the sentence.
+    /// Words, as written, that open a sentence: a dot before one of them ends the sentence.
     pub starts: &'static [&'static str],
     /// Whether a dot after 1–3 digits is an ordinal's ("am 8. Dezember").
     pub ordinal_dot: bool,

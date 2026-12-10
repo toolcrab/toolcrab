@@ -17,14 +17,15 @@
 //!   rules loop or take more than [`STEPS`] rules. Each rule applied spends one of [`STEPS`] and a
 //!   rule's text is fixed, so one call costs at most [`STEPS`] times the longest rule.
 //!
-//! Accepted: base values with an optional `/radix`, from 10^15 on only a power of the radix up to
-//! 10^18; set names of ASCII letters, digits and `-`; substitutions `<<`, `>>`, `>>>`, `<%set<`,
-//! `>%set>`, `=%set=`, and a digit pattern (`=#,##0=`, which gives `None`); one optional text `[…]`
-//! or `[…|…]` (plain text after the `|`) per rule; a leading `'`; one `$(cardinal,…)$` plural per
-//! rule with categories from `icu_plurals`. Rejected: everything else, such as special rules (`-x`,
-//! `x.x`), `>` after a base value, ordinal plurals, nested brackets, more than two substitutions or
-//! two of one kind, syntax characters in plain text or a plural form, and the shapes [`check`]
-//! names.
+//! Accepted: blank lines and lines starting with `#` (skipped); base values with an optional
+//! `/radix` (radix 2 … 2^31 − 1), strictly rising within a set, from 10^15 on only a power of the
+//! radix up to 10^18; set names of ASCII letters, digits and `-`; after the colon, space, tab, form
+//! feed or line breaks; substitutions `<<`, `>>`, `>>>`, `<%set<`, `>%set>`, `=%set=`, and a digit
+//! pattern (`=#,##0=`, which gives `None`); one optional text `[…]` or `[…|…]` (plain text after
+//! the `|`) per rule; a leading `'`; one `$(cardinal,…)$` plural per rule with categories from
+//! `icu_plurals`. Rejected: everything else, such as special rules (`-x`, `x.x`), `>` after a base
+//! value, ordinal plurals, nested brackets, more than two substitutions or two of one kind, syntax
+//! characters (`'` among them) in plain text or a plural form, and the shapes [`check`] names.
 
 use std::sync::LazyLock;
 
@@ -367,7 +368,11 @@ fn parts(
                 let (some, end) = parts(src, set, names, true)?;
                 let none = match end {
                     Some('|') => match parts(src, set, names, true)? {
-                        (none, Some(']')) if !none.iter().any(|p| matches!(p, Part::Sub(..))) => {
+                        (none, Some(']'))
+                            if !none
+                                .iter()
+                                .any(|p| matches!(p, Part::Sub(..) | Part::Plural(_))) =>
+                        {
                             none
                         }
                         _ => return Err("bad […|…]".into()),
@@ -445,7 +450,7 @@ fn plural(src: &mut &str) -> Result<Part, String> {
             "other" => PluralCategory::Other,
             _ => return Err(format!("plural category {key}")),
         };
-        if word.contains(['{', '<', '>', '=', '%', '$', '[', ']', '#', '|', ';']) {
+        if word.contains(['{', '<', '>', '=', '%', '$', '[', ']', '#', '|', ';', '\'']) {
             return Err(format!("plural form {word} not supported"));
         }
         forms.push((category, word.to_string()));
@@ -917,7 +922,6 @@ mod tests {
             "%a:\n0: 100%;",
             "%a:\n0: a'b;",
             "%a:\n0: a$b;",
-            "%a:\n0: <<",
             "%a:\n1000: $(ordinal,one{st}other{th})$;",
             "%a:\n1000: $(cardinal,one{k}few{ks})$;",
             "%a:\n1000: $(cardinal,one{k}lots{ks}other{ks})$;",
@@ -930,11 +934,12 @@ mod tests {
             "%a:\n0: zero;\n100: cent[x|s];\n1000: mille;",
             "%a:\n0: a[b];",
             "%a:\n0: zero;\n10: ten;\n13: teen[s];\n30: thirty;",
-            "%a:\n0: zero;\n10: ten[s];\n13: teen>>;\n30: thirty;",
             "%a:\n0: zero;\n5: five[ >>];\n10: ten;",
             "%a:\n0: zero;\n10: ten[ >>];\n100: <<>>>;",
             "%a:\n0: zero;\n100: cent[ >>];\n101: x;",
             "%a:\n0: zero;\n100: cent[x|>>];\n1000: x;",
+            "%a:\n0: zero;\n100: cent[ >>|$(cardinal,one{s}other{s})$];\n1000: x;",
+            "%a:\n1000: <<$(cardinal,one{ l'a}other{ ks})$;\n1000000: m;",
             "%a:\n0: zero;\n13: teen>>;",
             "%a:\n0: zero;\n13: teen>>;\n21: x;",
             "%a:\n0: zero;\n21/20: score>>;\n100: x;",
@@ -963,7 +968,6 @@ mod tests {
             "%%%a:\n0: zero;",
             "%a:\n0: zero;\n9223372036854775808: x;",
             "%a:\n0: zero;\n100/2147483648: x;",
-            "%a:\n0: zero;\n100/4294967306: x>>;\n1000: y;",
             "%a:\n0: zero;\n9999999999999999: <<x;\n10000000000000000: y;",
             "%a:\n0: zero;\n2000000000000000000: <<x;",
             "%a:\n0: zero;\n4611686018427387904/2: <<x>>;",

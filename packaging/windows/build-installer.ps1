@@ -52,6 +52,11 @@ if ($env:TOOLCRAB_LICENSES) {
     }
     cargo about generate --workspace --locked --fail -c about.toml packaging\about.hbs -o $licenses
     if ($LASTEXITCODE -ne 0) { throw "cargo about failed" }
+    # The same heading is written by packaging/licenses.sh; keep the two in step.
+    $rule = "=" * 80
+    $cldr = Get-Content -Raw -Encoding utf8 crates\toolcrab_tts\data\rbnf\LICENSE-UNICODE.txt
+    $notice = "`n$rule`nUnicode CLDR number spellout rules (crates/toolcrab_tts/data/rbnf)`n`n$cldr"
+    Add-Content -Path $licenses -Value $notice -NoNewline -Encoding utf8
 }
 
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source

@@ -18,6 +18,7 @@ app, the Windows installer, the `.deb` and the AppImage) carries this file, the 
 | llama.cpp and ggml (the text model runtime; whisper.cpp is built against the same ggml) | The source shipped inside the `llama-cpp-sys-2` 0.1.161 crate, used through `llama-cpp-2` 0.1.161; built from source | MIT, Copyright (c) 2023-2026 The ggml authors (`llama.cpp/LICENSE` in that crate); the crates themselves are MIT OR Apache-2.0 |
 | omnivoice.cpp a650381 (text to speech, in the `toolcrab-tts` helper program, not in the app binary) | Vendored in `vendor/omnivoice.cpp/` from <https://github.com/ServeurpersoCom/omnivoice.cpp>, with the changes in `vendor/omnivoice.cpp.patch`; built from source | MIT, Copyright (c) 2023-2026 The omnivoice.cpp authors (`vendor/omnivoice.cpp/LICENSE`) |
 | ggml fork ef4555b (the runtime of omnivoice.cpp, separate from the app's ggml) | Vendored in `vendor/omnivoice.cpp/ggml/` from <https://github.com/ServeurpersoCom/ggml>; built from source | MIT, Copyright (c) 2023-2026 The ggml authors (`vendor/omnivoice.cpp/ggml/LICENSE`) |
+| Unicode CLDR number spellout rules, tag `release-49` (numbers as words for read-aloud) | Vendored as plain text in `crates/toolcrab_tts/data/rbnf/` from <https://github.com/unicode-org/cldr> | Unicode-3.0, Copyright © Unicode, Inc. (`crates/toolcrab_tts/data/rbnf/LICENSE-UNICODE.txt`, also at the end of `THIRD-PARTY-LICENSES.txt`) |
 | `webpki-roots` 1.0.12 (the root certificates `ureq` trusts when it downloads a model) | crates.io | CDLA-Permissive-2.0 |
 
 ## Downloaded at run time, not shipped

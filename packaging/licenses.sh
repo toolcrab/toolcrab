@@ -2,7 +2,7 @@
 # Writes the licences of the Rust crates in the packages (with the vendored C and C++ code they
 # build) to <out>, from the repository root: a copy of $TOOLCRAB_LICENSES when that is set (the
 # release workflow generates the file once for all packages), else generated with cargo-about
-# from about.toml and packaging/about.hbs.
+# from about.toml and packaging/about.hbs, the notice of the vendored CLDR rules after it.
 #
 #   packaging/licenses.sh target/release/THIRD-PARTY-LICENSES.txt
 #
@@ -24,3 +24,10 @@ command -v cargo-about >/dev/null || {
     exit 1
 }
 cargo about generate --workspace --locked --fail -c about.toml packaging/about.hbs -o "$out"
+# The CLDR rules are data in a crate, which cargo-about does not see: their notice goes last.
+# The same heading is written by packaging/windows/build-installer.ps1; keep the two in step.
+{
+    printf '\n================================================================================\n'
+    printf 'Unicode CLDR number spellout rules (crates/toolcrab_tts/data/rbnf)\n\n'
+    cat crates/toolcrab_tts/data/rbnf/LICENSE-UNICODE.txt
+} >>"$out"

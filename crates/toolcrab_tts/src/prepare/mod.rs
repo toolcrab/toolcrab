@@ -100,7 +100,7 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut first = true;
     let paragraphs = clean::paragraphs(text);
-    let mut rest = sentences(&paragraphs, options.default_language)
+    let mut rest = sentences(&paragraphs, options.default_language, &expand::JOINS)
         .into_iter()
         .peekable();
     while let Some((paragraph, _, _)) = rest.peek() {
@@ -125,94 +125,266 @@ pub fn prepare(text: &str, options: &PrepareOptions) -> Vec<Piece> {
 /// A paragraph and a range of it: a part, or a whole joined sentence.
 type Span = (usize, Range<usize>);
 
-/// The sentences of `paragraphs` that say something, with their paragraph and language. Each
-/// sentence [`split::sentences`] gives (a part) takes the language it has alone, or Other (as
-/// written) when it is not [`evident`] in it. Parts that a language's [`split::Joins`] goes on
-/// between, in one paragraph, are one sentence unless one of them alone is in a language other
-/// than that one and Other; the joined sentence is in the joining language when its text is and
-/// each part is [`evident`], else Other.
-fn sentences(paragraphs: &[Vec<Ch>], default: Language) -> Vec<(usize, Vec<Ch>, Language)> {
-    let mut runs: Vec<(usize, Vec<Range<usize>>, Option<Language>)> = Vec::new();
-    for (paragraph, chars) in paragraphs.iter().enumerate() {
-        for range in split::sentences(chars) {
-            if let Some((index, parts, by)) = runs.last_mut()
-                && *index == paragraph
-                && let Some(last) = parts.last().filter(|last| last.end + 1 >= range.start)
-                && let Some(&(language, _)) = expand::JOINS.iter().find(|(language, joins)| {
-                    by.is_none_or(|by| by == *language)
-                        && split::goes_on(&chars[last.clone()], &chars[range.clone()], joins)
-                })
-            {
-                parts.push(range);
-                *by = Some(language);
-            } else if chars[range.clone()].iter().any(|ch| says_something(ch.c)) {
-                runs.push((paragraph, vec![range], None));
+/// The sentences [`split::sentences`] gives in `paragraphs` (the parts), their text and whether
+/// each says something.
+struct Parts<'a> {
+    paragraphs: &'a [Vec<Ch>],
+    spans: Vec<Span>,
+    texts: Vec<String>,
+    speaks: Vec<bool>,
+}
+
+impl<'a> Parts<'a> {
+    fn new(paragraphs: &'a [Vec<Ch>]) -> Self {
+        let spans: Vec<Span> = paragraphs
+            .iter()
+            .enumerate()
+            .flat_map(|(paragraph, chars)| {
+                split::sentences(chars)
+                    .into_iter()
+                    .map(move |range| (paragraph, range))
+            })
+            .collect();
+        let mut parts = Self {
+            paragraphs,
+            spans,
+            texts: Vec::new(),
+            speaks: Vec::new(),
+        };
+        parts.texts = parts
+            .spans
+            .iter()
+            .map(|span| clean::text(parts.chars(span)))
+            .collect();
+        parts.speaks = (parts.spans.iter())
+            .map(|span| parts.chars(span).iter().any(|ch| says_something(ch.c)))
+            .collect();
+        parts
+    }
+
+    fn chars(&self, (paragraph, range): &Span) -> &'a [Ch] {
+        &self.paragraphs[*paragraph][range.clone()]
+    }
+
+    /// The span from the first part of `run` to the end of its last.
+    fn whole(&self, run: &[usize]) -> Span {
+        let (paragraph, first) = &self.spans[run[0]];
+        (
+            *paragraph,
+            first.start..self.spans[run[run.len() - 1]].1.end,
+        )
+    }
+
+    /// One table's runs over the parts not `taken`: a taken part ends the run before it.
+    fn runs_of(&self, joins: &split::Joins, taken: &[bool]) -> Vec<Vec<usize>> {
+        let mut runs: Vec<Vec<usize>> = Vec::new();
+        let mut open = false;
+        for (k, part) in self.spans.iter().enumerate() {
+            if taken[k] {
+                open = false;
+                continue;
+            }
+            let goes_on = open
+                && runs.last().and_then(|run| run.last()).is_some_and(|&last| {
+                    let before = &self.spans[last];
+                    before.0 == part.0
+                        && before.1.end + 1 >= part.1.start
+                        && split::goes_on(self.chars(before), self.chars(part), joins)
+                });
+            if let Some(run) = runs.last_mut().filter(|_| goes_on) {
+                run.push(k);
+            } else if self.speaks[k] {
+                runs.push(vec![k]);
+                open = true;
             }
         }
+        runs
     }
-    let texts = |spans: &[Span]| -> Vec<String> {
-        spans
+}
+
+/// What the tables' passes decided so far, by part: taken into a kept chain, the kept chains with
+/// their language, and the chains no part set apart but not kept.
+struct Choice {
+    taken: Vec<bool>,
+    kept: Vec<(Vec<usize>, Language)>,
+    unsure: Vec<Vec<usize>>,
+}
+
+/// The sentences of `paragraphs` that say something, with their paragraph and language. Each
+/// sentence [`split::sentences`] gives (a part) takes the language it has alone, or Other (as
+/// written) when it is not [`evident`] in it.
+///
+/// Parts that a language's [`split::Joins`] in `tables` goes on between, in one paragraph, are a
+/// chain of that table; each table's chains are judged on their own, in the order of `tables`, over
+/// the parts no earlier table kept. A chain is kept as one sentence in its table's language when no
+/// part alone is in a language other than that one and Other, the joined text is in it and each
+/// part is [`evident`]. A chain that no part alone sets apart but that is not kept is one sentence
+/// as Other, unless a later table keeps one of its parts (the first table's such chain wins). So a
+/// text that only one table's language is in reads as with that table alone.
+fn sentences(
+    paragraphs: &[Vec<Ch>],
+    default: Language,
+    tables: &[(Language, &split::Joins)],
+) -> Vec<(usize, Vec<Ch>, Language)> {
+    let parts = Parts::new(paragraphs);
+    let count = parts.spans.len();
+    let listed: Vec<usize> = (0..count).filter(|&k| parts.speaks[k]).collect();
+    let mut alone = vec![Language::Other; count];
+    let resolved = language::resolve(
+        &listed
             .iter()
-            .map(|(paragraph, range)| clean::text(&paragraphs[*paragraph][range.clone()]))
-            .collect()
+            .map(|&k| parts.texts[k].clone())
+            .collect::<Vec<_>>(),
+        default,
+    );
+    for (&k, language) in listed.iter().zip(resolved) {
+        alone[k] = language;
+    }
+    let mut choice = Choice {
+        taken: vec![false; count],
+        kept: Vec::new(),
+        unsure: Vec::new(),
     };
-    let parts: Vec<Span> = runs
-        .iter()
-        .flat_map(|(paragraph, parts, _)| parts.iter().map(|part| (*paragraph, part.clone())))
-        .collect();
-    let part_texts = texts(&parts);
-    let alone = language::resolve(&part_texts, default);
-    let wholes: Vec<Span> = runs
-        .iter()
-        .map(|(paragraph, parts, _)| (*paragraph, parts[0].start..parts[parts.len() - 1].end))
-        .collect();
-    let joined = if parts.len() == runs.len() {
-        alone.clone()
-    } else {
-        language::resolve(&texts(&wholes), default)
-    };
-    let mut alone = parts.into_iter().zip(part_texts).zip(alone);
-    let mut out: Vec<(Span, Language)> = Vec::new();
-    for (((_, ranges, by), whole), joined) in runs.into_iter().zip(wholes).zip(joined) {
-        let run: Vec<_> = alone.by_ref().take(ranges.len()).collect();
-        let apart = run
-            .iter()
-            .any(|(_, own)| Some(*own) != by && *own != Language::Other);
-        let Some(by) = by.filter(|_| !apart) else {
-            out.extend(run.into_iter().map(|((part, text), own)| {
-                (
-                    part,
-                    if evident(&text, own) {
-                        own
-                    } else {
-                        Language::Other
-                    },
-                )
-            }));
-            continue;
+    for &(language, joins) in tables {
+        table_pass(&parts, (language, joins), default, &alone, &mut choice);
+    }
+    let Choice {
+        mut taken,
+        mut kept,
+        unsure,
+    } = choice;
+    for run in unsure {
+        if run.iter().all(|&k| !taken[k]) {
+            for &k in &run {
+                taken[k] = true;
+            }
+            kept.push((run, Language::Other));
+        }
+    }
+    for k in (0..count).filter(|&k| !taken[k] && parts.speaks[k]) {
+        let own = alone[k];
+        let own = if evident(&parts.texts[k], own) {
+            own
+        } else {
+            Language::Other
         };
-        let sure = joined == by && run.iter().all(|((_, text), _)| evident(text, by));
-        out.push((whole, if sure { by } else { Language::Other }));
+        kept.push((vec![k], own));
     }
-    out.into_iter()
-        .map(|((paragraph, range), language)| {
+    kept.sort_by_key(|(run, _)| run[0]);
+    kept.into_iter()
+        .map(|(run, language)| {
+            let (paragraph, range) = parts.whole(&run);
             (paragraph, paragraphs[paragraph][range].to_vec(), language)
         })
         .collect()
 }
 
+/// One table's pass over the parts not yet taken: a chain with a part `alone` in another language
+/// is left to its parts (each judged alone later); one whose joined text is in the table's
+/// language and whose parts are [`evident`] is kept; any other chain is unsure.
+fn table_pass(
+    parts: &Parts,
+    (language, joins): (Language, &split::Joins),
+    default: Language,
+    alone: &[Language],
+    choice: &mut Choice,
+) {
+    let runs = parts.runs_of(joins, &choice.taken);
+    if runs.iter().all(|run| run.len() == 1) {
+        return;
+    }
+    let mut cut: Vec<&[usize]> = (choice.kept.iter())
+        .map(|(run, _)| run.as_slice())
+        .chain(runs.iter().map(Vec::as_slice))
+        .collect();
+    cut.sort_by_key(|run| run[0]);
+    let cut_texts: Vec<String> = cut
+        .iter()
+        .map(|run| {
+            let (paragraph, range) = parts.whole(run);
+            clean::text(&parts.paragraphs[paragraph][range])
+        })
+        .collect();
+    let joined: Vec<(usize, Language)> = cut
+        .iter()
+        .map(|run| run[0])
+        .zip(language::resolve(&cut_texts, default))
+        .collect();
+    for run in runs.into_iter().filter(|run| run.len() > 1) {
+        if run
+            .iter()
+            .any(|&k| alone[k] != language && alone[k] != Language::Other)
+        {
+            continue;
+        }
+        let joined = joined
+            .iter()
+            .find(|(first, _)| *first == run[0])
+            .map(|&(_, joined)| joined);
+        if joined == Some(language) && run.iter().all(|&k| evident(&parts.texts[k], language)) {
+            for &k in &run {
+                choice.taken[k] = true;
+            }
+            choice.kept.push((run, language));
+        } else {
+            choice.unsure.push(run);
+        }
+    }
+}
+
+/// Words with a letter that the text [`without_names`] must keep for a language whose nouns are
+/// lower-case to be [`evident`].
+const WORDS_LEFT: usize = 2;
+
 /// Whether a sentence or a part of one, `text`, may be expanded in `language`: `language` joins
 /// none in [`expand::JOINS`], or `text` has no ASCII digit and none of `€ $ £ % ° ² ³`, or it is
-/// Latin text the detector guesses as `language`, and that beats En by
-/// [`language::PART_OVER_ENGLISH`].
+/// Latin text that passes the check: the detector guesses it as `language`, and `language` beats
+/// each of its [`expand::rivals`] alone by [`language::PART_OVER_RIVAL`]. For
+/// a language whose nouns are lower-case (not [`expand::capital_nouns`]) `text` must pass, `text`
+/// [`without_names`] must pass too and keep at least [`WORDS_LEFT`] words with a letter, so a
+/// foreign sentence full of names or in Title Case is not evident in it, and `text` must hold no
+/// [`language::foreign_letter`] (a Cyrillic clause joined to it by a short form).
 fn evident(text: &str, language: Language) -> bool {
-    !expand::JOINS.iter().any(|(joins, _)| *joins == language)
+    let passes = |judged: &str| {
+        language::likely(judged) == Some(language)
+            && (expand::rivals(language).iter())
+                .all(|&rival| language::beats(judged, language, rival, language::PART_OVER_RIVAL))
+    };
+    let names_aside = || {
+        let rest = without_names(text);
+        let words = rest
+            .split_whitespace()
+            .filter(|word| word.chars().any(char::is_alphabetic))
+            .count();
+        words >= WORDS_LEFT && !text.chars().any(language::foreign_letter) && passes(&rest)
+    };
+    !expand::JOINS
+        .iter()
+        .any(|(joining, _)| *joining == language)
         || !text
             .chars()
             .any(|c| c.is_ascii_digit() || "€$£%°²³".contains(c))
         || language::latin_script(text)
-            && language::likely(text) == Some(language)
-            && language::over_english(text, language, language::PART_OVER_ENGLISH)
+            && passes(text)
+            && (expand::capital_nouns(language) || names_aside())
+}
+
+/// `text` without its capitalised words: words whose first letter is upper-case and that have a
+/// lower-case letter ("García", "¿Dónde"; not "ONU", "5"). The first word that has a letter is
+/// kept, whatever marks ("¿", "«", "1.") come before it.
+fn without_names(text: &str) -> String {
+    let mut first = true;
+    text.split_whitespace()
+        .filter(|word| {
+            let mut letters = word.chars().filter(|c| c.is_alphabetic());
+            let Some(lead) = letters.next() else {
+                return true;
+            };
+            let kept = std::mem::take(&mut first);
+            kept || !(lead.is_uppercase() && letters.any(char::is_lowercase))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// A letter from U+2E80 up: kana, Han, Hangul and the like.
@@ -997,14 +1169,22 @@ pub(crate) mod tests {
 
     /// The sentences of `text` with `default`, as [`prepare`] cuts them, and their languages.
     fn sentences_of(text: &str, default: Language) -> Vec<(String, Language)> {
-        sentences(&clean::paragraphs(text), default)
+        sentences_by(text, default, &expand::JOINS)
+    }
+
+    fn sentences_by(
+        text: &str,
+        default: Language,
+        tables: &[(Language, &split::Joins)],
+    ) -> Vec<(String, Language)> {
+        sentences(&clean::paragraphs(text), default, tables)
             .into_iter()
             .map(|(_, chars, language)| (clean::text(&chars), language))
             .collect()
     }
 
     #[test]
-    fn sentences_go_on_only_in_german() {
+    fn sentences_go_on_only_where_a_join_table_says() {
         use Language::{De, En, Other, Ru};
         type Case<'a> = (&'a str, Language, &'a [(&'a str, Language)]);
         let cases: [Case; 19] = [
@@ -1517,7 +1697,7 @@ pub(crate) mod tests {
         assert!(language::over_english(
             near,
             Language::De,
-            language::PART_OVER_ENGLISH
+            language::PART_OVER_RIVAL
         ));
         assert!(!language::over_english(near, Language::De, 0.25));
         for (text, language) in [("Es sind 10 Min.", Language::Ru), ("5 €.", Language::En)] {
@@ -1604,6 +1784,543 @@ pub(crate) mod tests {
                 assert_eq!(spoken(text, default), said);
             }
         }
+    }
+
+    /// Spanish words go only into Spanish-evident sentences: sentences in another language with
+    /// numbers, before and after a Spanish one, stay as written whatever the default.
+    #[test]
+    fn only_evident_sentences_with_a_number_get_spanish_words() {
+        use Language::{De, En, Es, Ru};
+        const SPANISH: &str = "La inflación fue del 2,5 % este año y los precios suben.";
+        const SAID: &str =
+            "La inflación fue del dos coma cinco por ciento este año y los precios suben.";
+        for foreign in [
+            "Turn left after 200 meters.",
+            "We sold 21 cars in 2024 for 12,500 dollars.",
+            "The price is 2 € per kilo.",
+            "It costs $20 and takes 45 min.",
+            "Order now and get 10 % off.",
+            "Es kostet 25 Euro und dauert 3 Stunden.",
+            "Le train part à 18 h 30 et coûte 12,50 €.",
+            "Nous avons 21 filles et 80 garçons.",
+            "Il y a 350 places dans le stade.",
+            "Le prix a augmenté de 15 % en 2025.",
+            "Il treno parte alle 18:30 e costa 12,50 €.",
+            "Abbiamo venduto 200 auto nel 2024.",
+            "Il prezzo è salito del 15 % nel 2025.",
+            "O comboio parte às 18:30 e custa 12,50 €.",
+            "Temos 21 alunos e 3 professores.",
+            "O preço subiu 15 % em 2025.",
+        ] {
+            for default in [Es, En, De, Ru] {
+                let options = PrepareOptions {
+                    default_language: default,
+                    ..RU
+                };
+                for text in [
+                    format!("{SPANISH} {foreign}"),
+                    format!("{foreign} {SPANISH}"),
+                ] {
+                    let spanish: Vec<_> = prepared(&text, &options)
+                        .into_iter()
+                        .filter(|piece| piece.language == Es)
+                        .map(|piece| piece.text)
+                        .collect();
+                    assert_eq!(spanish, [SAID], "{text} {default:?}");
+                }
+                let alone = prepared(foreign, &options);
+                assert!(alone.iter().all(|piece| piece.language != Es), "{foreign}");
+            }
+        }
+    }
+
+    /// A Spanish sentence goes on after its short forms, a German one after its own.
+    #[test]
+    fn spanish_sentences_go_on_after_their_short_forms() {
+        use Language::{De, Es};
+        for (text, said) in [
+            (
+                "El Sr. García llega mañana.",
+                "El señor García llega mañana.",
+            ),
+            (
+                "Este verano viajamos a EE. UU. con toda la familia.",
+                "Este verano viajamos a Estados Unidos con toda la familia.",
+            ),
+            (
+                "Vinieron aprox. 20 personas a la fiesta de la empresa.",
+                "Vinieron aproximadamente veinte personas a la fiesta de la empresa.",
+            ),
+            (
+                "Por favor, lea la pág. 12 del libro antes de la clase.",
+                "Por favor, lea la página doce del libro antes de la clase.",
+            ),
+        ] {
+            assert_eq!(sentences_of(text, Es), [(text.to_owned(), Es)]);
+            assert_eq!(spoken(text, Es), said);
+        }
+        assert_eq!(
+            sentences_of("Viajamos a EE. UU. Luego volvimos a casa.", Es),
+            [
+                ("Viajamos a EE. UU.".to_owned(), Es),
+                ("Luego volvimos a casa.".to_owned(), Es),
+            ]
+        );
+        // "tel" is in both tables: the table whose language the joined text is in keeps it.
+        let german = "Sie erreichen unser Büro jederzeit unter der Tel. 030 1234567 am Vormittag.";
+        let spanish = "Llame a nuestra oficina al tel. 912 345 678 por la mañana.";
+        for default in [De, Es] {
+            assert_eq!(sentences_of(german, default), [(german.to_owned(), De)]);
+            assert_eq!(sentences_of(spanish, default), [(spanish.to_owned(), Es)]);
+        }
+        assert_eq!(
+            spoken(spanish, Es),
+            "Llame a nuestra oficina al teléfono nueve uno dos, tres cuatro cinco, seis siete ocho \
+             por la mañana."
+        );
+    }
+
+    /// Short Spanish sentences with a number that the detector does not rate Spanish over English
+    /// by the evidence margin stay as written (known ceiling).
+    #[test]
+    fn short_spanish_sentences_with_a_number_may_lack_evidence() {
+        use Language::{Es, Other};
+        for text in ["Ayer compré 7 libros nuevos.", "Mi maleta pesa solo 5 kg."] {
+            assert_eq!(sentences_of(text, Es), [(text.to_owned(), Other)]);
+            assert_eq!(spoken(text, Es), text);
+        }
+        for text in [
+            "En Barcelona hace 25 °C y en Sevilla 30 °C.",
+            "Plaza Mayor 5, Madrid.",
+            "Real Madrid 3, Barcelona 1.",
+        ] {
+            assert_eq!(sentences_of(text, Es), [(text.to_owned(), Other)]);
+            assert_eq!(spoken(text, Es), text);
+        }
+        let text = "Mañana tendremos 25 °C en Sevilla.";
+        assert_eq!(sentences_of(text, Es), [(text.to_owned(), Es)]);
+        assert_eq!(
+            spoken(text, Es),
+            "Mañana tendremos veinticinco grados en Sevilla."
+        );
+    }
+
+    /// A part that holds a letter of a non-Latin script is never Spanish-evident: a Russian or
+    /// Ukrainian sentence joined to a Spanish one after a short form, or a Spanish sentence with a
+    /// Greek or Cyrillic word, stays as written (the second a known ceiling). Greek "μ" / "Ω" typed
+    /// as units are no such letter, and a Cyrillic + German part gets German words (a known limit).
+    #[test]
+    fn a_non_latin_letter_keeps_a_part_from_spanish() {
+        use Language::{En, Es, Ru};
+        for text in [
+            "Встреча в 2020 г. La reunión fue el 5 de mayo de 2020 en Madrid.",
+            "Купил 3 кг яблок и т. д. Compré 3 kg de manzanas y 2 litros de leche.",
+            "Зарплата 100 тыс. La empresa pagó 3.000 euros a cada empleado.",
+            "Компания заработала $5 млн. La empresa ganó 3 millones de euros en 2024.",
+            "Компанія заробила 5 млн. La empresa ganó 3 millones de euros en 2024.",
+            "El símbolo π vale 3,14.",
+            "La palabra «мир» tiene 3 letras.",
+        ] {
+            for default in [Ru, En, Es] {
+                assert_eq!(spoken(text, default), text, "{default:?}");
+            }
+        }
+        assert_eq!(
+            spoken("La 2.ª edición reunió a 15.000 asistentes.", Es),
+            "La segunda edición reunió a quince mil asistentes."
+        );
+        // Greek "μ" and "Ω" typed for micro and ohm are units, not another script.
+        assert_eq!(
+            spoken(
+                "La dosis diaria recomendada es de 50 μg para los adultos.",
+                Es
+            ),
+            "La dosis diaria recomendada es de cincuenta μg para los adultos."
+        );
+        assert_eq!(
+            spoken(
+                "La resistencia del circuito es de 5 Ω y la corriente es baja.",
+                Es
+            ),
+            "La resistencia del circuito es de cinco Ω y la corriente es baja."
+        );
+        // Known limit: a part that mixes Cyrillic and German gets German words.
+        let text = "Купил 3 кг яблок и т. д. Ich kaufte 3 kg Äpfel und 2 Liter Milch.";
+        for default in [Ru, En, Es] {
+            assert_eq!(
+                spoken(text, default),
+                "Купил drei кг яблок и т. д. Ich kaufte drei Kilogramm Äpfel und zwei Liter Milch.",
+                "{default:?}"
+            );
+        }
+    }
+
+    /// Known ceilings with a Spanish default: a Spanish first word, Spanish names that leave German
+    /// words looking Spanish, Catalan after a Spanish sentence, Galician and Esperanto give the
+    /// sentence Spanish words.
+    #[test]
+    fn spanish_default_ceilings() {
+        use Language::Es;
+        assert_eq!(spoken("Begoña has 3 kids.", Es), "Begoña has tres kids.");
+        assert_eq!(
+            spoken(
+                "Me llamo Carlos y tengo 30 años. La botiga tanca a les 19:30.",
+                Es
+            ),
+            "Me llamo Carlos y tengo treinta años. La botiga tanca a les diecinueve treinta."
+        );
+        assert_eq!(
+            spoken("A tenda pecha ás 19:30.", Es),
+            "A tenda pecha ás diecinueve treinta."
+        );
+        assert_eq!(
+            spoken("La trajno foriras je la 18:30 de la centra stacidomo.", Es),
+            "La trajno foriras je la dieciocho treinta de la centra stacidomo."
+        );
+        assert_eq!(
+            spoken("Die Casa de los Tiros liegt 200 m von der Plaza Nueva.", Es),
+            "Die Casa de los Tiros liegt doscientos metros von der Plaza Nueva."
+        );
+    }
+
+    /// German needs to beat English only: German that does not beat Spanish keeps its German
+    /// label and words whatever the default.
+    #[test]
+    fn german_beats_english_only() {
+        use Language::{De, En, Ru, Uk};
+        for default in [De, En, Ru, Uk] {
+            let text = "Der 3. Oktober ist ein Feiertag.";
+            assert_eq!(sentences_of(text, default), [(text.to_owned(), De)]);
+        }
+        let text = "Das dauert 10 Min.";
+        assert_eq!(sentences_of(text, De), [(text.to_owned(), De)]);
+        assert_eq!(spoken(text, De), "Das dauert zehn Minuten.");
+        assert_eq!(
+            spoken(
+                "Der Umsatz stieg auf 5 Mio. Im Vorjahr waren es 4 Mio. Das ist ein gutes Ergebnis.",
+                De
+            ),
+            "Der Umsatz stieg auf fünf Millionen. Im Vorjahr waren es vier Millionen. Das ist ein \
+             gutes Ergebnis."
+        );
+    }
+
+    /// Names are not evidence for Spanish: a German or English sentence with Spanish names, or in
+    /// Title Case, gets no Spanish words whatever the default, while Spanish sentences with names,
+    /// in capitals or after "¿" still get Spanish words.
+    #[test]
+    fn names_are_not_evidence_for_spanish() {
+        use Language::{De, En, Es, Ru};
+        for (text, english) in [
+            (
+                "Die Plaza de España ist 5 km vom Hotel Reina Victoria entfernt.",
+                None,
+            ),
+            ("Im Restaurante El Rincón de Pepe zahlten wir 85 €.", None),
+            (
+                "The Plaza de España is 5 km from the Hotel Reina Victoria.",
+                Some("The Plaza de España is five kilometres from the Hotel Reina Victoria."),
+            ),
+            (
+                "El Niño brought 30 % more rain to Los Andes in 1998.",
+                Some(
+                    "El Niño brought thirty percent more rain to Los Andes in nineteen \
+                     ninety-eight.",
+                ),
+            ),
+        ] {
+            for default in [Es, De, En, Ru] {
+                let options = PrepareOptions {
+                    default_language: default,
+                    ..RU
+                };
+                assert!(
+                    prepared(text, &options)
+                        .iter()
+                        .all(|piece| piece.language != Es),
+                    "{text} {default:?}"
+                );
+                let said = english
+                    .filter(|_| matches!(default, En | Ru))
+                    .unwrap_or(text);
+                assert_eq!(spoken(text, default), said, "{default:?}");
+            }
+        }
+        // Title Case leaves too few words without its names; alone and after a Spanish sentence.
+        let spanish = [
+            "cuarenta", "mil", "setenta", "nueve", "ochenta", "cinco", "tres", "quince",
+        ];
+        for text in [
+            "Del Mar Racetrack Draws 40.000 Fans.",
+            "La Quinta Inn Rooms From 79 $.",
+            "Los Angeles: Die Stadt Hat 4 Mio. Einwohner.",
+            "La Palma Hat 85.000 Einwohner Und 3 Vulkane.",
+            "El Paso Police Report 15 % Drop In Crime.",
+        ] {
+            for default in [Es, De, En, Ru] {
+                for text in [text.to_owned(), format!("Luego nos fuimos a casa. {text}")] {
+                    let said = spoken(&text, default);
+                    assert!(
+                        !said.split_whitespace().any(|word| spanish.contains(&word)),
+                        "{text} {default:?}: {said}"
+                    );
+                }
+            }
+        }
+        assert_eq!(spoken("Precio: 25 €", Es), "Precio: 25 €");
+        for (text, said) in [
+            (
+                "El Sr. García pagó 85 € en Madrid.",
+                "El señor García pagó ochenta y cinco euros en Madrid.",
+            ),
+            (
+                "José Luis García, 45 años.",
+                "José Luis García, cuarenta y cinco años.",
+            ),
+            (
+                "¿Cuánto cuesta? Cuesta 12,50 € en Zara.",
+                "¿Cuánto cuesta? Cuesta doce euros con cincuenta en Zara.",
+            ),
+            (
+                "EL TREN SALE A LAS 18:30 Y CUESTA 12,50 €.",
+                "EL TREN SALE A LAS dieciocho treinta Y CUESTA doce euros con cincuenta.",
+            ),
+        ] {
+            assert_eq!(spoken(text, Es), said);
+        }
+        assert_eq!(
+            super::without_names("¿Dónde está la Plaza Mayor? ONU 5"),
+            "¿Dónde está la ONU 5"
+        );
+        assert_eq!(super::without_names("« 1. El Sr. García"), "« 1. El");
+    }
+
+    /// A number gets a table's words only where its language beats each of its rivals alone:
+    /// Spanish beats English and German, German beats English only. German words read as Spanish
+    /// with a Spanish default stay as written; German that does not beat Spanish is still German.
+    #[test]
+    fn evidence_beats_each_rival() {
+        use Language::{De, Es, Other};
+        for (text, language, evident) in [
+            (
+                "La inflación fue del 2,5 % este año y los precios suben.",
+                Es,
+                true,
+            ),
+            ("Der Umsatz stieg auf 5 Mio.", De, true),
+            ("für 1 €", Es, false),
+            ("Im Vorjahr waren es 4 Mio.", De, true),
+            ("Das dauert 10 Min.", De, true),
+        ] {
+            assert_eq!(super::evident(text, language), evident, "{text:?}");
+        }
+        assert!(language::over_english(
+            "für 1 €",
+            Es,
+            language::PART_OVER_RIVAL
+        ));
+        assert!(!language::beats(
+            "für 1 €",
+            Es,
+            De,
+            language::PART_OVER_RIVAL
+        ));
+        assert_eq!(sentences_of("für 1 €", Es), [("für 1 €".to_owned(), Other)]);
+        assert_eq!(spoken("für 1 €", Es), "für 1 €");
+    }
+
+    /// Each table's joins are judged on their own: text in one table's language reads as with
+    /// that table alone, and a join is kept in a language only where the joined text is in it.
+    #[test]
+    fn each_table_joins_on_its_own() {
+        use Language::{De, Es, Other};
+        let only = |language: Language| -> Vec<(Language, &split::Joins)> {
+            expand::JOINS
+                .iter()
+                .filter(|(own, _)| *own == language)
+                .copied()
+                .collect()
+        };
+        let german_paragraph = "Unser Büro ist unter Tel. 030 1234567 erreichbar. Herr Dr. Weber \
+                                kommt um 9 Uhr. Es kostet ca. 20 Euro.";
+        let spanish_paragraph = "La oficina abre a las 9:00. El Sr. García atiende al tel. \
+                                 912 345 678 por la mañana. Cuesta aprox. 20 euros.";
+        type Case<'a> = (&'a str, Language, &'a [(&'a str, Language)]);
+        let cases: [Case; 11] = [
+            (
+                "Unter Tel. 030 1234567 erfahren Sie mehr über die 5 Mill. Euro Förderung.",
+                De,
+                &[
+                    (
+                        "Unter Tel. 030 1234567 erfahren Sie mehr über die 5 Mill.",
+                        De,
+                    ),
+                    ("Euro Förderung.", De),
+                ],
+            ),
+            (
+                "Die Stadt wurde 500 n. Chr. gegründet und hat ca. 20 Tsd. Einwohner.",
+                De,
+                &[
+                    ("Die Stadt wurde 500 n.", De),
+                    ("Chr. gegründet und hat ca. 20 Tsd. Einwohner.", Other),
+                ],
+            ),
+            (
+                "Das Projekt kostet 4 Mill. Euro bzw. 5 Mill. Franken.",
+                De,
+                &[
+                    ("Das Projekt kostet 4 Mill.", Other),
+                    ("Euro bzw. 5 Mill.", Other),
+                    ("Franken.", De),
+                ],
+            ),
+            (
+                "Die Kosten betragen 2 Mill. Euro, mehr unter Tel. 030 123456.",
+                De,
+                &[
+                    ("Die Kosten betragen 2 Mill.", De),
+                    ("Euro, mehr unter Tel. 030 123456.", Other),
+                ],
+            ),
+            // German joins at "h.", Spanish at "Sr.": only the Spanish join is kept.
+            (
+                "El viaje dura 12 h. Luego nos recoge el Sr. García en la estación.",
+                Es,
+                &[
+                    ("El viaje dura 12 h.", Es),
+                    ("Luego nos recoge el Sr. García en la estación.", Es),
+                ],
+            ),
+            (
+                "Tardamos 45 min. Después llegó la Sra. López con las maletas.",
+                Es,
+                &[
+                    ("Tardamos 45 min.", Other),
+                    ("Después llegó la Sra. López con las maletas.", Es),
+                ],
+            ),
+            (
+                german_paragraph,
+                De,
+                &[
+                    ("Unser Büro ist unter Tel. 030 1234567 erreichbar.", De),
+                    ("Herr Dr. Weber kommt um 9 Uhr.", De),
+                    ("Es kostet ca. 20 Euro.", Other),
+                ],
+            ),
+            (
+                spanish_paragraph,
+                Es,
+                &[
+                    ("La oficina abre a las 9:00.", Es),
+                    (
+                        "El Sr. García atiende al tel. 912 345 678 por la mañana.",
+                        Es,
+                    ),
+                    ("Cuesta aprox. 20 euros.", Other),
+                ],
+            ),
+            // The detector reads the German start as Spanish, so no German join is kept; the
+            // Spanish join is unsure and reads as one sentence as written.
+            (
+                "Rufen Sie uns unter Tel. 030 1234567 an. Llame al tel. 912 345 678 y pregunte \
+                 por el Sr. García.",
+                De,
+                &[
+                    ("Rufen Sie uns unter Tel. 030 1234567 an.", Other),
+                    (
+                        "Llame al tel. 912 345 678 y pregunte por el Sr. García.",
+                        Es,
+                    ),
+                ],
+            ),
+            // Both tables join at "Tel." and the joined text is neither language: as written.
+            (
+                "Hotline Tel. 030 1234567.",
+                De,
+                &[("Hotline Tel. 030 1234567.", Other)],
+            ),
+            (
+                "Hotline Tel. 030 1234567.",
+                Es,
+                &[("Hotline Tel. 030 1234567.", Other)],
+            ),
+        ];
+        for (text, default, expected) in cases {
+            let expected: Vec<(String, Language)> = expected
+                .iter()
+                .map(|&(sentence, language)| (sentence.to_owned(), language))
+                .collect();
+            assert_eq!(sentences_of(text, default), expected, "{text:?}");
+        }
+        for (text, language) in [
+            (cases[0].0, De),
+            (cases[1].0, De),
+            (cases[2].0, De),
+            (cases[3].0, De),
+            (german_paragraph, De),
+            ("Hotline Tel. 030 1234567.", De),
+            (cases[4].0, Es),
+            (cases[5].0, Es),
+            (spanish_paragraph, Es),
+        ] {
+            assert_eq!(
+                sentences_of(text, language),
+                sentences_by(text, language, &only(language)),
+                "{text:?}"
+            );
+        }
+        for (text, default, said) in [
+            (
+                cases[0].0,
+                De,
+                "Unter Telefon null drei null, eins zwei drei vier fünf sechs sieben erfahren Sie \
+                 mehr über die fünf Mill. Euro Förderung.",
+            ),
+            (
+                cases[0].0,
+                Es,
+                "Unter Telefon null drei null, eins zwei drei vier fünf sechs sieben erfahren Sie \
+                 mehr über die fünf Mill. Euro Förderung.",
+            ),
+            (
+                cases[4].0,
+                Es,
+                "El viaje dura doce horas. Luego nos recoge el señor García en la estación.",
+            ),
+            (
+                cases[5].0,
+                Es,
+                "Tardamos 45 min. Después llegó la señora López con las maletas.",
+            ),
+            (
+                cases[8].0,
+                Es,
+                "Rufen Sie uns unter Tel. 030 1234567 an. Llame al teléfono nueve uno dos, tres \
+                 cuatro cinco, seis siete ocho y pregunte por el señor García.",
+            ),
+        ] {
+            assert_eq!(spoken(text, default), said, "{text:?} {default:?}");
+        }
+        // With a Spanish default the detector calls no part of this German text German: its
+        // Spanish joins are not kept, and the text goes as written.
+        assert_eq!(
+            sentences_of(cases[2].0, Es),
+            [
+                ("Das Projekt kostet 4 Mill. Euro bzw.".to_owned(), Other),
+                ("5 Mill. Franken.".to_owned(), Other),
+            ]
+        );
+        assert_eq!(
+            sentences_of(cases[3].0, Es),
+            [(cases[3].0.to_owned(), Other)]
+        );
+        // With the German table present, the dot after "h." joins Spanish text into one sentence
+        // that goes as written; the Spanish table alone cuts it.
+        let text = "Son 2 h. Vale 5 euros.";
+        assert_eq!(sentences_of(text, Es), [(text.to_owned(), Other)]);
+        assert_eq!(spoken(text, Es), text);
     }
 
     #[test]

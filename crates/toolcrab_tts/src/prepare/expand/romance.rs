@@ -1,0 +1,696 @@
+//! The rules of a language whose number words come from Unicode CLDR rules ([`rbnf`]), over a
+//! table of its words and rules ([`Romance`]); Spanish uses them. Every number word comes from
+//! CLDR, except the ordinals 1–10 of the table ([`Romance::ordinals`]); `None` from the rules
+//! leaves the token as written. Examples below are Spanish. No word of one language is here;
+//! some shapes are Spanish / Portuguese and need data or a hook for French or Italian: a day
+//! needs a linking word before its month ([`Romance::date_of`]), phone groups of 2–3 digits are
+//! read digit by digit, a Roman numeral after a century word is read as a cardinal, and words are
+//! joined by a space, with no elision.
+//!
+//! Gender: a number whose words depend on the gender of the noun it counts ([`Romance::gendered`])
+//! is said only where the token fixes the gender (a unit, a currency, a scale word, a date, a
+//! year, a time, an ordinal mark), and stays as written before any other word or alone; a decimal
+//! whose whole part is gendered stays as written before a feminine noun ("1,5 h"; "2,5 h" is
+//! said), and money with cents takes the currency's gender. A noun of gender N takes the bare
+//! number's words ("veintiuno por ciento"), as does the first end of a range of a masculine noun,
+//! which does not stand right before it ("uno a dos euros"). A feminine noun after a gendered
+//! thousands part takes the feminine words only where [`Romance::feminine_thousands`] says CLDR
+//! inflects them.
+//!
+//! Shapes: a phone number ([`Phone`]) needs its country code, a cue word shortly before it or a
+//! grouping unlike thousands; a unit, a currency or a scale word after its shape makes it an
+//! amount, and with none of these it stays as written. `H:MM` is a time ([`Time`]) only with a cue
+//! or a two-digit hour, never with a ratio word shortly before it; 4
+//! digits after a word of [`Romance::year_after`], or after a link that follows such a year, are a
+//! year unless a noun follows, also after a link to a second number ("de 1200 a 1500 personas");
+//! an ordinal whose form before a noun differs stays as written before a word that may be a noun;
+//! a mark of [`Marks::dotted`] is an ordinal's only after a dot.
+//! Words that end in a scale word ("un millón", "dos millones" for "2 mill.") take
+//! [`Romance::of`] before a unit with a gender after them, written out or a sign ("un millón de
+//! euros", "€1 mill.": "un millón de euros"), none before a noun of gender N ("un millón por
+//! ciento"), and stay as written before another word that may be a noun, also a capitalised one
+//! ("1.000.000 Habitantes", "2 mill. personas"), unless the short form's dot ends the sentence (a
+//! capitalised word after it: "2 mill. Ella": "dos millones. Ella").
+
+use super::{
+    Found, Gender, Kind, Lang, Noun, Phrase, Run, Said, Shape, Token, Value, after_word, date, is,
+    noun_at, one_by_one, phone_end, rbnf, shape, time_at, word_before, written,
+};
+
+/// The words of a language with CLDR number rules that the rules here put around the numbers.
+pub(super) struct Romance {
+    /// The CLDR language code of the rules.
+    pub(super) code: &'static str,
+    /// Whether the words for a number depend on the gender of the noun it counts.
+    pub(super) gendered: fn(u64) -> bool,
+    /// Whether CLDR's feminine words inflect the thousands too; when not, a feminine noun after a
+    /// thousands part that is [`Romance::gendered`] leaves the number as written.
+    pub(super) feminine_thousands: bool,
+    /// Between the whole part and the decimals.
+    pub(super) point: &'static str,
+    /// Before a number with a minus glued to it.
+    pub(super) minus: &'static str,
+    /// For the `+` before a country code.
+    pub(super) plus: &'static str,
+    /// Between the ends of a range.
+    pub(super) to: &'static str,
+    /// Between the whole amount and its cents.
+    pub(super) cents_with: &'static str,
+    /// The word between a scale word of the language's scales that ends the number and a unit with
+    /// a gender that it counts, written out or a sign ("un millón de euros" for "1.000.000 euros"
+    /// and "€1 mill."); none before a noun of gender N ("un millón por ciento").
+    pub(super) of: &'static str,
+    /// Between a day and its month ("5 de mayo"): a day before it and a month is a day.
+    pub(super) date_of: &'static str,
+    /// A date in words from the day, the month's name and a year (1000–2999).
+    pub(super) date: fn(&Romance, u64, &str, Option<u64>) -> Option<String>,
+    /// Between the first and the last day of a range of days ("al").
+    pub(super) day_until: &'static str,
+    /// Words, lower case, after which 4 digits are a year.
+    pub(super) year_after: &'static [&'static str],
+    /// Words, lower case, between two numbers ("de 1200 a 1500"): a year before one is no year when
+    /// a noun follows the second, and 4 digits after one that follows a year are a year too.
+    pub(super) year_links: &'static [&'static str],
+    /// Words, lower case, that are never a noun: one after an ordinal or a year shows that no
+    /// noun follows it.
+    pub(super) not_nouns: &'static [&'static str],
+    /// The ordinals 1–10.
+    pub(super) ordinals: [Ordinal; 10],
+    /// The marks after an ordinal's digits, with or without a dot between.
+    pub(super) marks: Marks,
+    /// Words, lower case, before a Roman numeral that is a century.
+    pub(super) centuries: &'static [&'static str],
+    pub(super) phone: Phone,
+    pub(super) time: Time,
+}
+
+/// When `H:MM` is a time, and its words.
+pub(super) struct Time {
+    /// Words, lower case, right before a time ("las").
+    pub(super) before: &'static [&'static str],
+    /// The words around a range of times ("de 9:00 a 14:00"): both ends are times.
+    pub(super) range: (&'static str, &'static str),
+    /// What may follow a time, as written ("h", "p. m.").
+    pub(super) after: &'static [&'static str],
+    /// Words, lower case, after which `H:MM` is a ratio or a score, not a time: among the three
+    /// words before it.
+    pub(super) ratios: &'static [&'static str],
+    /// The mark after a time or a bare hour that is the short form of the hour noun ("h").
+    pub(super) hour_mark: &'static str,
+    /// The words for a time, also for a bare hour with the [`Time::hour_mark`] after a word of
+    /// `before` ("a la 1 h"): the hour, the minute, and the hour noun when the mark follows.
+    pub(super) say: fn(&Romance, u64, u64, Option<&Noun>) -> Option<String>,
+}
+
+/// An ordinal's words by gender; `before_noun` is the masculine form before a noun.
+pub(super) struct Ordinal {
+    pub(super) masculine: &'static str,
+    pub(super) before_noun: &'static str,
+    pub(super) feminine: &'static str,
+}
+
+pub(super) struct Marks {
+    pub(super) masculine: &'static [&'static str],
+    /// Marks that are an ordinal's only after a dot ("1.º"): glued to the digits or after a space
+    /// they may be a degree sign, and the number stays as written with the mark ("5º", "25 º").
+    pub(super) dotted: &'static [&'static str],
+    pub(super) feminine: &'static [&'static str],
+    /// The mark of the masculine form before a noun; an ordinal whose form before a noun is its
+    /// masculine form takes none.
+    pub(super) before_noun: &'static [&'static str],
+}
+
+/// The shape of a phone number: `digits` in all, in groups of 2–3, the first digit one of
+/// `first`; `country`: the code after `+`. Grouped like thousands (spaces, then groups of 3), or
+/// with a word that may be a noun after it, it is a phone only after the country code or with one
+/// of `cues` (lower case) among the three words before it.
+pub(super) struct Phone {
+    pub(super) country: &'static str,
+    pub(super) digits: usize,
+    pub(super) first: &'static str,
+    pub(super) cues: &'static [&'static str],
+}
+
+/// The CLDR words for `n` in language `code`: before a noun of gender M or F, or as a bare number
+/// (`None` or N; also a day or a digit). `None` when the rules give none.
+pub(super) fn cardinal(code: &str, n: u64, gender: Option<Gender>) -> Option<String> {
+    let set = match gender {
+        None | Some(Gender::N) => "spellout-numbering",
+        Some(Gender::F) => "spellout-cardinal-feminine",
+        Some(Gender::M) => "spellout-cardinal-masculine",
+    };
+    rbnf::spell(code, set, n)
+}
+
+/// The CLDR words for the year `n` in language `code` (`spellout-numbering-year`).
+pub(super) fn year(code: &str, n: u64) -> Option<String> {
+    rbnf::spell(code, "spellout-numbering-year", n)
+}
+
+/// `n` before a noun of `gender`, or with no gender when its words do not depend on one.
+fn whole(r: &Romance, n: u64, gender: Option<Gender>) -> Option<String> {
+    match gender {
+        Some(Gender::F) if !r.feminine_thousands && (r.gendered)(n - n % 1000) => None,
+        Some(_) => cardinal(r.code, n, gender),
+        None if !(r.gendered)(n) => cardinal(r.code, n, None),
+        None => None,
+    }
+}
+
+/// The ASCII digits of `text` one by one, a comma between groups.
+fn digit_words(r: &Romance, text: &str) -> Option<String> {
+    let ones: Vec<String> = (0..10)
+        .map(|d| cardinal(r.code, d, None))
+        .collect::<Option<_>>()?;
+    let ones: Vec<&str> = ones.iter().map(String::as_str).collect();
+    Some(one_by_one(text, &ones))
+}
+
+/// The digits after the decimal mark: 1–2 digits with no leading zero as a number, else one by one.
+fn fraction(r: &Romance, digits: &str) -> Option<String> {
+    if (1..=2).contains(&digits.len()) && !digits.starts_with('0') {
+        cardinal(r.code, digits.parse().ok()?, None)
+    } else {
+        digit_words(r, digits)
+    }
+}
+
+/// `parts` joined by spaces; empty parts drop out.
+pub(super) fn phrase(parts: &[&str]) -> String {
+    let parts: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join(" ")
+}
+
+/// Whether the last word of `words` is a scale word ("un millón").
+fn ends_with_scale(lang: &Lang, words: &str) -> bool {
+    let last = words.rsplit(' ').next().unwrap_or("");
+    (lang.scales().iter()).any(|scale| scale.forms.contains(&last))
+}
+
+/// `words` with the noun `unit` after them (its form for one when `one`), and the `of` word
+/// between when the words end with a scale word and `unit` is a counted noun, one with a gender
+/// ("un millón de euros"; "un millón por ciento").
+fn with_unit(r: &Romance, lang: &Lang, words: String, unit: &Noun, one: bool) -> String {
+    let of = if unit.gender != Gender::N && ends_with_scale(lang, &words) {
+        format!(" {}", r.of)
+    } else {
+        String::new()
+    };
+    format!("{words}{of} {}", unit.counted(one))
+}
+
+/// `value` in words, of a noun of `gender` when the token fixes it, then `scale` and `unit`.
+fn amount(
+    r: &Romance,
+    lang: &Lang,
+    value: Value,
+    gender: Option<Gender>,
+    scale: Option<&Noun>,
+    unit: Option<&Noun>,
+) -> Option<String> {
+    let counted = |words: String, one: bool| {
+        let words = match scale {
+            Some(scale) => format!("{words} {}", scale.counted(one)),
+            None => words,
+        };
+        match unit {
+            Some(unit) => with_unit(r, lang, words, unit, one && scale.is_none()),
+            None => words,
+        }
+    };
+    match value {
+        Value::Int(n) => Some(counted(whole(r, n, gender)?, n == 1)),
+        Value::Range(a, b) if a < b => {
+            let first = gender.map(|gender| match gender {
+                Gender::M => Gender::N,
+                other => other,
+            });
+            let words = phrase(&[&whole(r, a, first)?, r.to, &whole(r, b, gender)?]);
+            Some(counted(words, false))
+        }
+        Value::Range(..) => None,
+        Value::Decimal(n, digits)
+            if digits.len() <= 2
+                && scale.is_none()
+                && let Some(unit) = unit
+                && let Some(cents) = unit.cents =>
+        {
+            let main = with_unit(r, lang, whole(r, n, Some(unit.gender))?, unit, n == 1);
+            super::with_cents(
+                n,
+                &digits,
+                main,
+                |part| {
+                    let words = whole(r, part, Some(cents.gender))?;
+                    Some(phrase(&[&words, cents.counted(part == 1)]))
+                },
+                |part| Some(phrase(&[r.cents_with, &cardinal(r.code, part, None)?])),
+            )
+        }
+        // Money with more than two decimals may be a group mark of another country ("12,505 €").
+        Value::Decimal(_, digits)
+            if unit.is_some_and(|unit| unit.cents.is_some()) && digits.len() > 2 =>
+        {
+            None
+        }
+        // A masculine noun takes the bare number's words ("uno coma cinco metros").
+        Value::Decimal(n, digits)
+            if !(r.gendered)(n) || matches!(gender, Some(Gender::M | Gender::N)) =>
+        {
+            let words = phrase(&[&cardinal(r.code, n, None)?, r.point, &fraction(r, &digits)?]);
+            Some(counted(words, false))
+        }
+        Value::Decimal(..) => None,
+    }
+}
+
+/// Amounts only (a currency sign before a number comes here): the rest is said by [`number`].
+pub(super) fn say(r: &Romance, lang: &Lang, phrase: Phrase) -> Option<String> {
+    let Phrase::Amount {
+        value, scale, unit, ..
+    } = phrase
+    else {
+        return None;
+    };
+    let gender = scale.or(unit).map(|noun| noun.gender);
+    amount(r, lang, value, gender, scale, unit)
+}
+
+/// Whether a space and a word that may be a noun come at `j`: lower case (or any case when
+/// `capital`), not one of `not_nouns`.
+fn noun_follows(r: &Romance, t: &[Token], j: usize, capital: bool) -> bool {
+    is(t.get(j), Kind::Space)
+        && t.get(j + 1).is_some_and(|token| {
+            token.kind == Kind::Word
+                && (capital || token.text.chars().next().is_some_and(char::is_lowercase))
+                && !r.not_nouns.contains(&token.text.to_lowercase().as_str())
+        })
+}
+
+/// Whether a unit, a scale word or a word that may be a noun follows the number that ends at `j`.
+fn counted_at(r: &Romance, lang: &Lang, t: &[Token], j: usize) -> bool {
+    noun_at(lang, lang.units, t, j).is_some()
+        || noun_at(lang, lang.scales(), t, j).is_some()
+        || noun_follows(r, t, j, false)
+}
+
+/// Whether `word` names a month (as listed or capitalised).
+fn month(lang: &Lang, word: &str) -> Option<usize> {
+    lang.months
+        .iter()
+        .position(|name| *name == word || super::capitalised(name) == word)
+}
+
+/// Whether `date_of` and a month come at `j` ("de mayo").
+fn month_after(r: &Romance, lang: &Lang, t: &[Token], j: usize) -> bool {
+    after_word(t, j, r.date_of)
+        .and_then(|k| t.get(k))
+        .is_some_and(|token| month(lang, token.text).is_some())
+}
+
+/// Whether the number before `j` is a day: a month follows it, or `day_until`, a day and a month
+/// ("5 al 10 de mayo").
+fn day_follows(r: &Romance, lang: &Lang, t: &[Token], j: usize) -> bool {
+    month_after(r, lang, t, j)
+        || after_word(t, j, r.day_until)
+            .and_then(|k| super::day_at(t, k))
+            .is_some_and(|(_, k)| month_after(r, lang, t, k))
+}
+
+/// A date in words by the language's [`Romance::date`]; `None` for a year outside 1000–2999.
+fn date_words(
+    r: &Romance,
+    lang: &Lang,
+    day: u64,
+    month: usize,
+    year: Option<u64>,
+) -> Option<String> {
+    if year.is_some_and(|year| !(1000..=2999).contains(&year)) {
+        return None;
+    }
+    (r.date)(r, day, lang.months.get(month.checked_sub(1)?)?, year)
+}
+
+/// The rules at a number at `i` with its run, not after `+` or a letter. Always the number's
+/// words or the number as written: a phone number, an ordinal with its mark, a bare hour, a date, a
+/// time, a year, a day before its month, and an amount with what counts it.
+pub(super) fn number(r: &Romance, lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
+    let end = run.end;
+    if let Some(said) = phone(r, lang, t, i, false) {
+        return Some(said);
+    }
+    if i >= 2 && t[i - 1].text == "-" && t[i - 2].kind == Kind::Word {
+        return Some(written(t, i, end));
+    }
+    if run.parts.len() == 1
+        && let Some(said) = ordinal(r, lang, t, i, end).or_else(|| hour(r, lang, t, i, end))
+    {
+        return Some(said);
+    }
+    let said = match run.marks.as_str() {
+        "//" => slash_date(r, lang, run).map(|words| (words, end)),
+        _ => match shape(lang, run, false) {
+            None => None,
+            Some(Shape::Date(day, month, year)) => {
+                date_words(r, lang, day, month, year).map(|words| (words, end))
+            }
+            Some(Shape::Time(hour, minute)) => time(r, lang, t, i, run, (hour, minute)),
+            Some(Shape::Amount(_)) if is(t.get(end), Kind::Word) => None,
+            Some(Shape::Amount(value)) => amount_at(r, lang, t, i, run, value),
+        },
+    };
+    Some(said.unwrap_or_else(|| written(t, i, end)))
+}
+
+/// `d/m/yyyy` with 1–2 digits for the day and the month, a valid date.
+fn slash_date(r: &Romance, lang: &Lang, run: &Run) -> Option<String> {
+    let [day, month, year] = run.parts.as_slice() else {
+        return None;
+    };
+    let short = |part: &Token| (1..=2).contains(&part.text.len());
+    if !short(day) || !short(month) || year.text.len() != 4 {
+        return None;
+    }
+    let Some(Shape::Date(day, month, year)) = date(
+        day.text.parse().ok()?,
+        month.text.parse().ok()?,
+        year.text.parse().ok(),
+    ) else {
+        return None;
+    };
+    date_words(r, lang, day, month, year)
+}
+
+/// Whether one of `words` (lower case) is among the three words before `at`.
+fn among_three_before(t: &[Token], at: usize, words: &[&str]) -> bool {
+    t[..at]
+        .iter()
+        .rev()
+        .filter(|token| token.kind == Kind::Word)
+        .take(3)
+        .any(|token| words.contains(&token.text.to_lowercase().as_str()))
+}
+
+/// Whether one of `cues` (as written) starts at `j`, not glued to a letter after it.
+fn starts_with_cue(t: &[Token], j: usize, cues: &[&str]) -> bool {
+    let ahead: String = t.iter().skip(j).take(6).map(|token| token.text).collect();
+    cues.iter().any(|cue| {
+        ahead
+            .strip_prefix(cue)
+            .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
+    })
+}
+
+/// `H:MM` at `i` as a time, by [`Time`]: a two-digit hour, or a cue before or after it; never with
+/// a ratio word among the three words before it. The [`Time::hour_mark`] after it is taken and
+/// gives the hour noun.
+fn time(
+    r: &Romance,
+    lang: &Lang,
+    t: &[Token],
+    i: usize,
+    run: &Run,
+    at: (u64, u64),
+) -> Option<Said> {
+    let (end, time) = (run.end, &r.time);
+    let before = word_before(t, i).to_lowercase();
+    if among_three_before(t, i, time.ratios) {
+        return None;
+    }
+    let k = end + usize::from(is(t.get(end), Kind::Space));
+    // "de H:MM a " before `i`: the hour of the first end is 6 tokens back.
+    let range_end = before == time.range.1
+        && i >= 6
+        && is(t.get(i - 3), Kind::Space)
+        && time_at(lang, t, i - 6)
+        && word_before(t, i - 6).to_lowercase() == time.range.0;
+    let range_start = before == time.range.0
+        && after_word(t, end, time.range.1).is_some_and(|j| time_at(lang, t, j));
+    let cue = run.parts[0].text.len() == 2
+        || time.before.contains(&before.as_str())
+        || range_start
+        || range_end
+        || starts_with_cue(t, k, time.after);
+    if !cue {
+        return None;
+    }
+    let hours = hours_at(r, lang, t, k);
+    let words = (time.say)(r, at.0, at.1, hours)?;
+    if hours.is_some() {
+        return Some((words, k + 1));
+    }
+    (!is(t.get(end), Kind::Word)).then_some((words, end))
+}
+
+/// A number at `i..end` with a mark of [`Marks::dotted`] after it, glued or after a space: as
+/// written with the mark, or `None` when the mark starts a unit ("º C"). Else a number of 1–2
+/// digits with an ordinal mark after it, glued or after a dot ("1.º", "3ª", "1.er"): 1–10 in
+/// words. The masculine mark before a word that may be a noun (any case) stays as written when
+/// the form before a noun differs ("1.º premio"), else gives the masculine; the mark of the form
+/// before a noun gives that form ("1.er premio"). A number with a dot and a word glued after it
+/// that has no words stays as written with them ("11.º", "1.os", "5.abc"). `None` when no word is
+/// glued after the number or its dot, or a word glued to the number with no dot is no mark.
+fn ordinal(r: &Romance, lang: &Lang, t: &[Token], i: usize, end: usize) -> Option<Said> {
+    let k = end + usize::from(is(t.get(end), Kind::Space));
+    if t.get(k)
+        .is_some_and(|token| r.marks.dotted.contains(&token.text))
+    {
+        return noun_at(lang, lang.units, t, end)
+            .is_none()
+            .then(|| written(t, i, k + 1));
+    }
+    let dot = t.get(end).is_some_and(|token| token.text == ".");
+    let at = end + usize::from(dot);
+    let mark = t.get(at).filter(|token| token.kind == Kind::Word)?.text;
+    let marks = &r.marks;
+    let known = [marks.masculine, marks.feminine, marks.before_noun]
+        .iter()
+        .any(|list| list.contains(&mark));
+    if !dot && !known {
+        return None;
+    }
+    let text = t[i].text;
+    let row = text
+        .parse::<usize>()
+        .ok()
+        .filter(|_| !text.starts_with('0'))
+        .and_then(|n| r.ordinals.get(n.checked_sub(1)?));
+    let words = row.and_then(|row| {
+        if marks.feminine.contains(&mark) {
+            Some(row.feminine)
+        } else if marks.before_noun.contains(&mark) {
+            (row.before_noun != row.masculine).then_some(row.before_noun)
+        } else if marks.masculine.contains(&mark) {
+            let noun = noun_follows(r, t, at + 1, true);
+            (!noun || row.before_noun == row.masculine).then_some(row.masculine)
+        } else {
+            None
+        }
+    });
+    Some(words.map_or_else(|| written(t, i, at + 1), |words| (words.to_owned(), at + 1)))
+}
+
+/// A bare hour of 1–2 digits up to 24 after a word of [`Time::before`], with the
+/// [`Time::hour_mark`] after it ("a la 1 h"): said by [`Time::say`] with the mark taken.
+fn hour(r: &Romance, lang: &Lang, t: &[Token], i: usize, end: usize) -> Option<Said> {
+    let hour: u64 = t[i].text.parse().ok().filter(|&n| n <= 24)?;
+    let k = end + 1;
+    let hours = hours_at(r, lang, t, k).filter(|_| is(t.get(end), Kind::Space))?;
+    let before = word_before(t, i).to_lowercase();
+    if t[i].text.len() > 2 || !r.time.before.contains(&before.as_str()) {
+        return None;
+    }
+    Some(((r.time.say)(r, hour, 0, Some(hours))?, k + 1))
+}
+
+/// The unit noun whose short form is the [`Time::hour_mark`], when that mark is at `k`.
+fn hours_at(r: &Romance, lang: &Lang, t: &[Token], k: usize) -> Option<&'static Noun> {
+    let mark = r.time.hour_mark;
+    t.get(k).filter(|token| token.text == mark)?;
+    lang.units.iter().find(|noun| noun.short.contains(&mark))
+}
+
+/// Whether 4 digits at `i` can be a year (1000–2099) by their value and the word before them: one
+/// of `year_after`, or a link of `year_links` after another such year ("de 2010 a 2021").
+fn year_shape(r: &Romance, t: &[Token], i: usize, paired: bool) -> bool {
+    let text = t[i].text;
+    let before = word_before(t, i).to_lowercase();
+    let after_year = paired
+        && r.year_links.contains(&before.as_str())
+        && i >= 4
+        && is(t.get(i - 1), Kind::Space)
+        && is(t.get(i - 3), Kind::Space)
+        && t[i - 4].kind == Kind::Num
+        && year_shape(r, t, i - 4, false);
+    text.len() == 4
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && text.parse().is_ok_and(|n: u64| (1000..=2099).contains(&n))
+        && (r.year_after.contains(&before.as_str()) || after_year)
+}
+
+/// An amount at `i` with its run: a year ([`year_shape`]) with nothing counted after it, nor after
+/// a link and a second number; a day before its month; else the amount with the scale and the
+/// unit after it. A unit or scale word written out fixes the gender and stays.
+fn amount_at(
+    r: &Romance,
+    lang: &Lang,
+    t: &[Token],
+    i: usize,
+    run: &Run,
+    value: Value,
+) -> Option<Said> {
+    let end = run.end;
+    let units = noun_at(lang, lang.units, t, end);
+    let scales = noun_at(lang, lang.scales(), t, end);
+    if let Value::Int(n) = value
+        && run.parts.len() == 1
+    {
+        let linked = r
+            .year_links
+            .iter()
+            .find_map(|link| after_word(t, end, link))
+            .filter(|&k| is(t.get(k), Kind::Num))
+            .is_some_and(|k| counted_at(r, lang, t, super::run(t, k).end));
+        let year = year_shape(r, t, i, true)
+            && units.is_none()
+            && scales.is_none()
+            && !noun_follows(r, t, end, false)
+            && !linked;
+        if year {
+            return Some((self::year(r.code, n)?, end));
+        }
+        if t[i].text.len() <= 2 && date(n, 1, None).is_some() && day_follows(r, lang, t, end) {
+            return Some((cardinal(r.code, n, None)?, end));
+        }
+    }
+    let written_noun = |found: &Option<Found>| match found {
+        Some(Found::Written(noun)) => Some(noun.gender),
+        _ => None,
+    };
+    let written = written_noun(&scales).or_else(|| written_noun(&units));
+    let (scale, mut next, mut dot) = match scales {
+        Some(Found::Short(noun, after, ends)) => (Some(noun), after, ends),
+        _ => (None, end, false),
+    };
+    let after_scale = if scale.is_some() {
+        noun_at(lang, lang.units, t, next)
+    } else {
+        units
+    };
+    let unit = match after_scale {
+        Some(Found::Short(noun, after, ends)) => {
+            (next, dot) = (after, ends);
+            Some(noun)
+        }
+        _ => None,
+    };
+    let gender = scale.or(unit).map(|noun| noun.gender).or(written);
+    let mut words = amount(r, lang, value, gender, scale, unit)?;
+    if unit.is_none() && !dot && ends_with_scale(lang, &words) {
+        match noun_at(lang, lang.units, t, next) {
+            Some(Found::Written(noun)) => {
+                words = with_unit(r, lang, words, noun, false);
+                next += usize::from(is(t.get(next), Kind::Space)) + 1;
+            }
+            _ if noun_follows(r, t, next, true) => return None,
+            _ => {}
+        }
+    }
+    Some((format!("{words}{}", if dot { "." } else { "" }), next))
+}
+
+/// The digits of a phone number at `at` ([`Phone`]; `coded`: after the country code), one by one,
+/// a comma between groups. With a phone's shape: `None` when a unit, a currency or a scale word
+/// follows (an amount); as written when neither the country code nor a cue is there and it is
+/// grouped like thousands or a word that may be a noun follows. As written when two numbers or
+/// more with only spaces between have no phone's shape. `None` when no number is at `at`.
+fn phone(r: &Romance, lang: &Lang, t: &[Token], at: usize, coded: bool) -> Option<Said> {
+    if !is(t.get(at), Kind::Num) {
+        return None;
+    }
+    let end = phone_end(t, at);
+    let mut groups = Vec::new();
+    for token in &t[at..end] {
+        match token.kind {
+            Kind::Num => groups.extend(
+                token
+                    .text
+                    .split(|c: char| !c.is_ascii_digit())
+                    .filter(|group| !group.is_empty()),
+            ),
+            Kind::Space => {}
+            _ if token.text == "-" => {}
+            _ => return None,
+        }
+    }
+    let count: usize = groups.iter().map(|group| group.len()).sum();
+    let spaced = t[at..end].iter().all(|token| token.text != "-");
+    let valid = groups.len() >= 2
+        && count == r.phone.digits
+        && groups.iter().all(|group| (2..=3).contains(&group.len()))
+        && groups[0].starts_with(|c| r.phone.first.contains(c));
+    if valid
+        && (noun_at(lang, lang.units, t, end).is_some()
+            || noun_at(lang, lang.scales(), t, end).is_some())
+    {
+        return None;
+    }
+    let thousands = spaced && groups.iter().skip(1).all(|group| group.len() == 3);
+    let sure = coded || among_three_before(t, at, r.phone.cues);
+    if valid && !sure && (thousands || noun_follows(r, t, end, false)) {
+        return Some(written(t, at, end));
+    }
+    if !valid {
+        // Numbers with only spaces between are a phone of another shape or a list.
+        let numbers = t[at..end]
+            .iter()
+            .filter(|token| token.kind == Kind::Num)
+            .count();
+        return (numbers >= 2 && spaced).then(|| written(t, at, end));
+    }
+    let words: Vec<String> = groups
+        .iter()
+        .map(|group| digit_words(r, group))
+        .collect::<Option<_>>()?;
+    Some((words.join(", "), end))
+}
+
+/// Before the shared rules at any token: a minus glued to a number ("-3 °C"), a country code
+/// before a phone number ("+34 912 345 678"), a Roman numeral after a century word ("siglo XXI").
+pub(super) fn token(r: &Romance, lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
+    super::minus(lang, t, i, r.minus, false)
+        .or_else(|| country(r, lang, t, i))
+        .or_else(|| century(r, t, i))
+}
+
+/// `+`, the country code and a space before a phone number: all of it in words.
+fn country(r: &Romance, lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
+    let code = t.get(i + 1)?;
+    if t[i].text != "+" || code.text != r.phone.country || !is(t.get(i + 2), Kind::Space) {
+        return None;
+    }
+    let (words, next) = phone(r, lang, t, i + 3, true)?;
+    if words == written(t, i + 3, next).0 {
+        return None;
+    }
+    let code = digit_words(r, code.text)?;
+    Some((format!("{} {code}, {words}", r.plus), next))
+}
+
+/// A Roman numeral 1–30 after a word of `centuries` and a space, as the number's words.
+fn century(r: &Romance, t: &[Token], i: usize) -> Option<Said> {
+    const TENS: [&str; 4] = ["", "X", "XX", "XXX"];
+    const ONES: [&str; 10] = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
+    let after = i >= 2
+        && t[i - 1].kind == Kind::Space
+        && r.centuries.contains(&t[i - 2].text.to_lowercase().as_str());
+    if !after || t[i].kind != Kind::Word {
+        return None;
+    }
+    let n = (1..=30).find(|&n| format!("{}{}", TENS[n / 10], ONES[n % 10]) == t[i].text)?;
+    Some((cardinal(r.code, n as u64, None)?, i + 1))
+}

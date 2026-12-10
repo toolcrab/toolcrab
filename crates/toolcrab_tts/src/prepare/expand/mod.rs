@@ -2,16 +2,20 @@
 //! sentence's language. When a shape is not clearly known the token stays as written: a cardinal
 //! glued to letters other than an ordinal suffix (`1st`; in ru / uk after a hyphen, `5-й`), a
 //! suffix not known (`5-летний`), a leading zero, more than 12 digits, versions, IPs, phones
-//! (German says one of a phone's shape digit by digit), `1/2`, a score (`счёт 1:10`), a short form that may be a unit (`10х15 см.`). Russian and
-//! Ukrainian share one grammar (`slavic`); English and German each have their own code ([`Latin`]).
+//! (German and Spanish say one of a phone's shape digit by digit), `1/2`, a score (`счёт 1:10`),
+//! a short form that may be a unit (`10х15 см.`), a unit sign written before a number after a
+//! letter (`US$5`, `Rabatt%20`), a
+//! currency sign's (in German also a code's) amount (the sign glued; in German also after a
+//! space) before a scale word
+//! written out, in any case (`$5 million`, `€ 21 Millionen`, `$5 MILLONES`). Russian and Ukrainian share one grammar
+//! (`slavic`); English and German each have their own code ([`Latin`]); Spanish takes its number
+//! words from CLDR rules (`rbnf`) through the shared rules of `romance`.
 
 mod de;
 mod en;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no language speaks through CLDR rules yet")
-)]
+mod es;
 mod rbnf;
+mod romance;
 mod ru;
 mod slavic;
 mod uk;
@@ -20,7 +24,8 @@ use super::Language;
 use super::split::Joins;
 
 /// The languages whose sentences go on after some dots, and where.
-pub(super) static JOINS: [(Language, &Joins); 1] = [(Language::De, &de::JOINS)];
+pub(super) static JOINS: [(Language, &Joins); 2] =
+    [(Language::De, &de::JOINS), (Language::Es, &es::JOINS)];
 
 /// The case of a cardinal: genitive after a word that takes it, accusative before the accusative
 /// of a feminine noun of the tables ("одну минуту"; it differs from the nominative only there),
@@ -65,8 +70,8 @@ struct Noun {
     /// in a dot is a short form written with one, matched with or without it.
     short: &'static [&'static str],
     /// Nominative singular, after 2–4 (ru genitive singular, uk nominative plural), genitive
-    /// singular, genitive plural; a Latin language uses the first and the last. Written out after a number,
-    /// they stay as written and give the number its gender.
+    /// singular, genitive plural; a Latin language uses the first and the last. Written out after
+    /// a number, they stay as written and give the number its gender.
     forms: [&'static str; 4],
     gender: Gender,
     /// The hundredth part, for money.
@@ -172,8 +177,14 @@ struct Latin {
     decimal_comma: bool,
     /// Nouns start with a capital, so a capital after a dot inside a sentence does not end it.
     capital_nouns: bool,
+    /// The languages that a part with a number must each beat alone for the part to be evident
+    /// in this language ("rivals" in `prepare::evident`).
+    rivals: &'static [Language],
     /// Scale words after a number ("Mio."), like units.
     scales: &'static [Noun],
+    /// Scale words, lower case, beyond the forms of `scales`; never said, only known by
+    /// [`written_scale`] ("mil", "million").
+    scales_written: &'static [&'static str],
     /// The language's rules at any token, tried after short forms and before numbers.
     token: fn(&Lang, &[Token], usize) -> Option<Said>,
     /// The language's rules at a number with no sign before it, not after `+` or a letter: the
@@ -251,21 +262,43 @@ fn say(lang: &Lang, phrase: Phrase) -> Option<String> {
     }
 }
 
-/// `sentence` with numbers, dates, time, money and short forms written as words in `language`;
-/// as written in a language without tables.
-pub(super) fn sentence(sentence: &str, language: Language) -> String {
-    let lang = match language {
-        Language::Ru => &ru::LANG,
-        Language::Uk => &uk::LANG,
-        Language::En => &en::LANG,
-        Language::De => &de::LANG,
-        Language::Es
-        | Language::Fr
+/// The tables of `language`, when it has them.
+const fn table(language: Language) -> Option<&'static Lang> {
+    match language {
+        Language::Ru => Some(&ru::LANG),
+        Language::Uk => Some(&uk::LANG),
+        Language::En => Some(&en::LANG),
+        Language::De => Some(&de::LANG),
+        Language::Es => Some(&es::LANG),
+        Language::Fr
         | Language::It
         | Language::Pt
         | Language::Tr
         | Language::Ja
-        | Language::Other => return sentence.to_owned(),
+        | Language::Other => None,
+    }
+}
+
+/// The languages that a part with a number must each beat alone for the part to be evident in
+/// `language`; none for a language without Latin tables.
+pub(super) fn rivals(language: Language) -> &'static [Language] {
+    table(language)
+        .and_then(Lang::latin)
+        .map_or(&[], |latin| latin.rivals)
+}
+
+/// Whether `language` has tables and starts its nouns with a capital.
+pub(super) fn capital_nouns(language: Language) -> bool {
+    table(language)
+        .and_then(Lang::latin)
+        .is_some_and(|latin| latin.capital_nouns)
+}
+
+/// `sentence` with numbers, dates, time, money and short forms written as words in `language`;
+/// as written in a language without tables.
+pub(super) fn sentence(sentence: &str, language: Language) -> String {
+    let Some(lang) = table(language) else {
+        return sentence.to_owned();
     };
     let tokens = tokens(sentence);
     let mut out = String::with_capacity(sentence.len() * 2);
@@ -677,10 +710,10 @@ enum Found {
     Written(&'static Noun),
 }
 
-/// The noun of `nouns` at `j`, after at most one space: by a short form of up to three tokens with
-/// no space between ("km/h", "°C", "m²"), or by a written form. A short form ending in a letter
-/// takes a dot after it, unless nouns have capitals and its key has no dot ("°C", "kg"): there
-/// the dot stays in the text.
+/// The noun of `nouns` at `j`, after at most one space: by a short form of up to three tokens
+/// ("km/h", "°C", "m²"; a space only where the key has one, "º C"), or by a written form. A
+/// short form ending in a letter takes a dot after it, unless nouns have capitals and its key has
+/// no dot ("°C", "kg"): there the dot stays in the text.
 fn noun_at(lang: &Lang, nouns: &'static [Noun], t: &[Token], j: usize) -> Option<Found> {
     let k = j + usize::from(is(t.get(j), Kind::Space));
     let token = t
@@ -690,9 +723,6 @@ fn noun_at(lang: &Lang, nouns: &'static [Noun], t: &[Token], j: usize) -> Option
         let Some(parts) = t.get(k..k + len) else {
             continue;
         };
-        if parts.iter().any(|part| part.kind == Kind::Space) {
-            continue;
-        }
         let text: String = parts.iter().map(|part| part.text).collect();
         if let Some((noun, key)) = nouns.iter().find_map(|noun| {
             let key = noun
@@ -772,6 +802,40 @@ const SCORES: &[&str] = &[
     "score",
 ];
 
+/// "-5", "−5" at the start or after a space or a bracket: `word` and the number's words; also
+/// before a number that stays as written only when `before_written`, else `None` there.
+fn minus(lang: &Lang, t: &[Token], i: usize, word: &str, before_written: bool) -> Option<Said> {
+    let free = i
+        .checked_sub(1)
+        .is_none_or(|k| t[k].kind == Kind::Space || t[k].text == "(");
+    if !["-", "−"].contains(&t[i].text) || !is(t.get(i + 1), Kind::Num) || !free {
+        return None;
+    }
+    let (words, next) = number(lang, t, i + 1)?;
+    if !before_written && words == written(t, i + 1, next).0 {
+        return None;
+    }
+    Some((format!("{word} {words}"), next))
+}
+
+/// Money written with 1–2 decimals (one decimal counts tens of cents: "12,5" is 50): `main` (the
+/// whole amount with its noun) when the cents are 0, `alone` of the cents when the whole is 0,
+/// else `main` and `after` of the cents.
+fn with_cents(
+    whole: u64,
+    digits: &str,
+    main: String,
+    alone: impl FnOnce(u64) -> Option<String>,
+    after: impl FnOnce(u64) -> Option<String>,
+) -> Option<String> {
+    let part = digits.parse::<u64>().ok()? * if digits.len() == 1 { 10 } else { 1 };
+    match (whole, part) {
+        (_, 0) => Some(main),
+        (0, _) => alone(part),
+        _ => Some(format!("{main} {}", after(part)?)),
+    }
+}
+
 /// `t[i..end]` as written and `end`.
 fn written(t: &[Token], i: usize, end: usize) -> (String, usize) {
     (t[i..end].iter().map(|token| token.text).collect(), end)
@@ -795,8 +859,13 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
     }
     let run = run(t, at);
     let end = run.end;
-    if prefix.is_none() && before.is_some_and(|token| token.kind == Kind::Word) {
+    if before.is_some_and(|token| token.kind == Kind::Word) {
         return as_written(end);
+    }
+    if prefix.is_some()
+        && let Some(after) = written_scale(lang, t, end)
+    {
+        return as_written(after);
     }
     if prefix.is_none()
         && let Some(said) = lang
@@ -960,6 +1029,21 @@ fn number(lang: &Lang, t: &[Token], i: usize) -> Option<(String, usize)> {
         return as_written(end);
     };
     Some((format!("{words}{}", if dot { "." } else { "" }), next))
+}
+
+/// The index after a scale word written out at `j`, after at most one space, in any case: a form
+/// of the language's scales or a word of [`Latin::scales_written`] ("millones", "MILLONES",
+/// "mil").
+fn written_scale(lang: &Lang, t: &[Token], j: usize) -> Option<usize> {
+    let k = j + usize::from(is(t.get(j), Kind::Space));
+    let word = t.get(k).filter(|token| token.kind == Kind::Word)?;
+    let word = word.text.to_lowercase();
+    let more = lang.latin().map_or(&[][..], |latin| latin.scales_written);
+    (lang.scales().iter())
+        .flat_map(|noun| noun.forms)
+        .chain(more.iter().copied())
+        .any(|form| form.to_lowercase() == word)
+        .then_some(k + 1)
 }
 
 /// `n` at `i..end` with an ordinal suffix: glued in a Latin language (`1st`), after a hyphen in

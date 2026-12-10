@@ -112,7 +112,9 @@ static LATIN: Latin = Latin {
     say,
     decimal_comma: false,
     capital_nouns: false,
+    rivals: &[],
     scales: &[],
+    scales_written: &["thousand", "million", "billion", "trillion"],
     token: month_first,
     number: day_first,
 };
@@ -428,6 +430,13 @@ mod tests {
                 ("£2.50", "two pounds fifty pence"),
                 ("100 EUR", "one hundred euros"),
                 ("2–3 days", "two to three days"),
+                ("21 million dollars", "twenty-one million dollars"),
+                ("$5 a month", "five dollars a month"),
+                (
+                    "Tickets cost 20 $ 3 thousand fans came.",
+                    "Tickets cost twenty dollars three thousand fans came.",
+                ),
+                ("$ 5 million", "$ five million"),
             ],
         );
     }
@@ -533,6 +542,19 @@ mod tests {
             "0xFF",
             "1,25",
             "2:30pm",
+            "US$5 million",
+            "US$5",
+            "$21 million",
+            "$1 million",
+            "$1.5 million",
+            "$1.50 million",
+            "$5 thousand",
+            "$5 MILLION",
+            "$5 Million",
+            "$21 million dollars",
+            "$2 billion in dollar bonds",
+            "$5 million-dollar deal",
+            "-$5 million",
         ] {
             assert_eq!(sentence(text, Language::En), text);
         }

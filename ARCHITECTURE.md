@@ -646,26 +646,53 @@ at a repository commit.
 and sentences (ru / uk / en abbreviations, decimals and initials do not split; `。！？` end one unless
 a closing quote after them runs straight on into the sentence) → language per sentence → expansion →
 pieces. The splitter does not know the sentence's language; a language may give a join table
-(`split::Joins`, German only; the ru / uk / en abbreviation list stays in the splitter) of where its
-sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr."), weekdays, and,
+(`split::Joins`, German and Spanish; the ru / uk / en abbreviation list stays in the splitter) of
+where its sentence goes on after a lone dot: its short forms ("z. B.", "Mio.", "Goethestr.", "Sr.",
+"EE. UU.", "pág."), German weekdays, and,
 when the table's `ordinal_dot` switch is on (German), 1–3 digits before a letter ("am 8.
 Dezember"), unless the next word is one that is never a noun
 ("Der", "Im", "Dann", "Viele"), so "5 Mio. Im Vorjahr" still ends one; short forms that close a
-clause ("usw.", "etc.", "km/h.") always end one. Each sentence the splitter gives (a part) first
-takes the language it has alone.
-Parts the table goes on between, in one paragraph, are not joined when one of them alone is in a
-language other than the table's language and "other" (a Russian, English or French sentence after
-"am 8." keeps
-its own piece and language; one such part in a chain keeps the whole chain apart). Else they are
-one sentence: in the table's language L when the joined text is in L and every part that carries a
-number (an ASCII digit or `€ $ £ % ° ² ³`) is L-evident: Latin text the detector guesses as L and
-that beats English on the part alone by `PART_OVER_ENGLISH` (0.2); a part with no number needs no
-evidence. A joined sentence that is not surely in L is "other" and goes as written: a kept join
-only removes a cut, a number word of L in a foreign part is the one harm. The same evidence holds
+clause ("usw.", "etc.", "km/h.") always end one. Spanish nouns have no capital, so its `starts`
+are the capitalised sentence openers ("El", "Luego", "Mi"); a capital after its short form is a
+name ("Sr. García"). Each sentence the splitter gives (a part) first takes the language it has
+alone. Invariant J1: each table's joins are judged on their own. The tables go in turn (German,
+then Spanish) over the parts no earlier table kept; a table's chain is the parts it goes on
+between, in one paragraph. A chain is not joined when one of its parts alone is in a language
+other than the table's language and "other" (a Russian, English or French sentence after "am 8."
+keeps its own piece and language; one such part keeps the whole chain apart). It is kept as one
+sentence in the table's language L when the joined text is in L and every part that carries a
+number (an ASCII digit or `€ $ £ % ° ² ³`) is L-evident (E1 below); a part with no number needs no
+evidence. A chain neither apart nor kept is one sentence as "other" (as written) unless a later
+table keeps one of its parts; the first table's such chain wins. So a German join cannot be
+broken by a Spanish one ("Unter Tel. 030 1234567 … 5 Mill. Euro") nor the other way ("12 h. Luego
+… el Sr. García"), and text in one table's language reads with the same words as with that table
+alone (tested against a single table; where its pieces are cut may differ). A kept join only removes a cut; a number word of L in a foreign part is
+the one harm. Invariant E1 (evidence): a part is L-evident when it is Latin text that passes the check for
+L: the detector guesses it as L, and L beats each of its rivals alone (`expand::rivals`, data of
+the language: German against English, Spanish against English and German) by `PART_OVER_RIVAL`
+(0.2).
+Names are not evidence: for an L whose nouns are lower-case (`capital_nouns` false: Spanish) the
+part passes the check whole, passes it again without its capitalised words (a capital then a
+lower-case letter; ALL-CAPS words stay; the first word with a letter stays, whatever "¿", quote or
+list mark comes before it), and keeps at least `WORDS_LEFT` (2) words with a letter without them.
+So "Die Plaza de España ist 5 km vom Hotel Reina Victoria entfernt.", "El Niño brought 30 % more
+rain …", Title Case ("Del Mar Racetrack Draws 40.000 Fans.") and a part of nothing but names and
+numbers ("Plaza Mayor 5, Madrid.") are not Spanish-evident and go as written, as do short parts
+("Precio: 25 €"; "300 personas." after "Vinieron aprox.", since each part of a chain is judged
+alone). German keeps the check on the whole part only (its nouns are capitalised). Measured: 85 / 50
+/ 50 of 379 German lines get German number words (defaults De / Ru / En), and 32 of the 73 rows of
+the Spanish set get Spanish words; 3 words left would cost Spanish sentences such as "José Luis
+García, 45 años.". German needs to beat English only, so its labels and words are those it has
+without the Spanish table. Known ceilings: German text whose leftover words still look Spanish
+("Die Casa de los Tiros liegt 200 m …"), Catalan next to a Spanish sentence, a Spanish name or
+accented loanword as the first word of English or German text with a Spanish default ("Begoña has 3
+kids." says "tres kids"; the first word always stays), and Esperanto with a Spanish default. The
+same evidence holds
 for a sentence that is not joined: L with a number but not L-evident is "other" too, so words of a
-joining language go only into text that carries a number and is evident in it (today L is German
-only; known ceiling: the detector rates "Turn left
-after 200 meters." German over English at 0.43). A line "N. " is a list item when N is 1 or
+joining language go only into text that carries a number and is evident in it (L is German or
+Spanish; known ceilings: the detector rates "Turn left after 200 meters." German over English at
+0.43, and short Spanish sentences such as "Ayer compré 7 libros nuevos." are not Spanish-evident and
+stay as written). A line "N. " is a list item when N is 1 or
 the nearest numbered line ("N. " or "N) ") before or after it at the same level (digits that
 start or end at the same byte offset, so right-aligned " 9." / "10." count) has N − 1 or N + 1;
 fence lines and the lines in a fence neither count nor end the search, blank lines and lines whose
@@ -691,7 +718,7 @@ An unsure sentence takes the assumed language (the default when it is Latin, els
 is under 8 words without a digit, or when `whatlang` without the six other Latin languages ranks the
 assumed one first and, when it is not English, `whatlang` with English and it alone gives it at least
 0.1; else "other" (looser rules also took Dutch, Spanish or German sentences for English, and
-English for German). Ru, uk, en and de are expanded: expansion writes numbers in the sentence's
+English for German). Ru, uk, en, de and es are expanded: expansion writes numbers in the sentence's
 language as words:
 cardinals with digit groups, decimals, percent, units and scale words, money with its noun in the
 right form, ranges, dates, years, time and ordinal suffixes, with the genitive after a closed list
@@ -700,14 +727,91 @@ the case a closed list of prepositions asks for ("на десятое мая", "
 before a feminine table noun in the accusative; a bare day range as "с … по …"; the hour noun once
 in a time range; plus a table of short forms per language. Numbers of an unknown shape (versions,
 IPs, phones, `1/2`, glued to letters except ordinal suffixes) stay as written. Ru and uk share one
-grammar over tables (`slavic`); en and de each have their own code behind `Latin` in `expand/mod.rs`
-(the words, the decimal mark, capitalised nouns, scale words, and hooks for shapes only that language
-writes). German writes as words only what needs no case or gender: cardinals, decimals, money,
+grammar over tables (`slavic`); en, de and es each have their own code behind `Latin` in
+`expand/mod.rs` (the words, the decimal mark, capitalised nouns, the rival languages of the evidence
+rule, the scale words said and those only known, and hooks for shapes only that language writes). German writes as words only what needs no case or gender: cardinals, decimals, money,
 percent, units, scales, short forms, dash ranges ("bis"), a minus, "100,– €", phone numbers digit by
 digit (an area code of 3–6 digits with a leading zero, 6 digits or more, no "Uhr" after; so
 "08-18 Uhr", "06-10 Jahre", "Zimmer 01-05" stay as written), and the one sure case, the dative days of "vom 5. bis 10. Mai"; ordinals with a dot, dates, times,
 years and a 1 before a word stay as written, which the model reads right itself (measured by
-Whisper). Every other language goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
+Whisper). Spanish (`expand/es.rs`, its tables over the shared rules of `expand/romance.rs`) holds
+three invariants: (I1) its words go only into Spanish-evident text (its join table puts it under
+the evidence rule E1 above): a sentence without a number needs no evidence, so its short forms are
+said; a sentence with a number that is not Spanish-evident goes as written whole; (I2) a number whose
+words depend on the gender of the noun after it (a units or thousands group ending in 1 but not
+11, "un / una"; a hundreds digit 2–9 below the millions, "doscientos / -as": 1, 21, 101, 1001,
+21 000, 250, 4500, 3.400.000) stays as written before an ordinary word and alone, and is said only
+where the token fixes the gender: a currency, a unit or scale of the table (each with its gender;
+"h" feminine), "%", a written unit noun ("21 euros"), a year, a day before its month, a time
+(feminine), an ordinal mark; a gender-free number is said everywhere ("siete libros", "mil cien");
+"%" (gender N in the table) and the first end of a masculine range take the bare number, since no
+noun follows them directly ("veintiuno por ciento", "uno a dos euros", but "una a dos horas");
+(I3) every number word comes from CLDR, except the ordinals 1–10 of the table (`rbnf::spell`:
+`spellout-numbering` for a bare number, a day, a minute, a digit, the decimals and "por
+ciento"; `spellout-numbering-year` for a year, the same words in Spanish;
+`spellout-cardinal-masculine` / `-feminine` before a noun), and `None` leaves the token as
+written. CLDR's Spanish feminine words agree only below a thousand ("doscientos mil" in both
+sets), so a feminine noun takes them only when the thousands need no gender (`feminine_thousands`
+in the table; Portuguese data inflects them). Spanish says: thousands with dots or spaces, decimals
+("tres coma cinco"; 1–2 decimals with no leading zero as a number, else digit by digit), a glued
+minus ("menos"), money ("doce euros con cincuenta", "un millón de euros", "€15", "$20"), percent,
+units ("°C", also "ºC" / "º C" typed with the ordinal mark), dash ranges when the first is smaller
+("tres a cinco días"), years of 4 digits 1000–2099 after "en", "de", "del", "desde", "hasta", "año", "entre"
+with no possible noun after, nor after "a / al / hasta / o / y" and a second number ("de 1200 a 1500
+personas" stays), and 4 digits after such a link that follows a year are a year too, unless a
+possible noun follows ("de 2010 a 2021", "del 2000 al 2021", "entre 2001 y 2005"), dates "08/12/2026" (valid only; 29/02 is not
+checked against leap years, as in every language), a day before "de <month>" or before "al <day>
+de <month>" ("uno de mayo"), times only with a cue ("la" or "las" before, "de … a …", "h", "horas",
+"a. m.", "p. m.") or a two-digit hour and never with a ratio or score word among the three words
+before ("escala 1:50", "el resultado fue 12:10", "venció por 21:15" stay; "por la tarde 16:30 h" is
+a time; "a las dieciocho treinta horas", "de nueve a
+catorce"), a bare hour with "h" after "la(s)" (no hour noun after one o'clock: "a la 1 h" and "a
+la 1:00 h" say "a la una"), ordinals 1–10 with "º" after a dot and "ª / er" after a dot or glued
+("1.º" / "3.º" before a word that may be a noun stay as written, since "primer premio" and "primero
+también" cannot be told apart; "1.er" says "primer"; "º" glued or after a space may be a degree
+sign, so "5º", "-3º" and "25 º" stay as written), a Roman century 1–30 after
+"siglo(s)", phones of 9 digits in groups of 2–3 starting 6–9 digit by digit (grouped like
+thousands, "912 345 678", or with a word that may be a noun after them, only after "+34" or a cue
+word among the three words before, such as "tel.", "móvil", "llame": "llame al 600 000 000 hoy"),
+an amount when a unit, a currency or a scale word follows a phone's shape ("712 500 000 €"), else
+the phone's shape stays as written whole ("912 345 678", "600 100 100 personas"), and short forms
+(n.º, Sr., Sra., Dr., EE. UU., p. ej., Ud., pág., aprox., tel., etc.). The shared part (`romance`)
+holds no word of one language: it says a number in a gender (`romance::cardinal`) and applies each
+rule through the language's data (`Romance`: gender test, linking words, cue lists, the time and
+date wording as functions of the language); some rules have a Spanish / Portuguese shape and need
+data or a hook for French or Italian (listed in the header of `romance.rs`); `minus` and the money cents are shared
+with German (`expand::minus`, `expand::with_cents`). Known ceilings: Galician text passes as
+Spanish when the default is Spanish (the detector has no Galician); with the German table present,
+Spanish-only text may be joined after "min." / "h." into one sentence where the Spanish table
+alone cuts it ("Son 2 h. Vale 5 euros.": one sentence as written, not two; the same words);
+"1,01 €" says "un euro con uno"; "1 millón de €" keeps the sign; a unit sign after a slash stays a
+sign ("60 l/m²" says "sesenta litros/m²"; German alike: "sechzig Liter/m²"), as does the second
+end of a Roman range ("siglo IX-X" says "siglo nueve-X"). In every language a currency sign's (in
+German also a code's) amount (the sign glued; in German also after a space) before a scale word written out, in any case and also before a hyphen, stays as
+written whole: sign, number and scale word ("€21 millones", "$5 MILLONES", "$21 million",
+"€ 21 Millionen", "$5 миллионов", "$5 million-dollar deal"); a number right before the sign takes
+it as its unit instead ("5 € 2 Millionen": "fünf Euro zwei Millionen"). An amount with a unit
+sign written before it ("$", "€", "%") right after a letter stays as written ("US$5 millones",
+"Rabatt%20"). A short scale after it is said ("€21 mill.": "veintiún millones
+de euros"). Known limits: such an amount with a written scale word is not written as words; a
+short scale with the currency named again says the currency twice ("$5 mill. de dólares": "cinco
+millones de dólares de dólares"; ru / de alike), as does a sign-first round million ("€1.000.000 de
+euros": "un millón de euros de euros"); "-$5 million" keeps the "-"; outside German a sign followed by a space is not
+glued, so its amount is said ("$ 5": "$ cinco", "$ 5 millones": "$ cinco millones", "EUR 21 millones": "EUR
+veintiún millones"; en "$ five million", ru "$ пять миллионов"); an amount stays as written after
+a letter only with its sign glued: in German a sign after a letter and a space is still said ("US$ 5
+kostet es.": "USfünf Dollar kostet es."). Round millions take "de" before a
+counted unit ("1.000.000 euros": "un millón de euros"), none before "%" ("un millón por ciento"),
+and stay as written before another word that may be a noun (not one of `not_nouns`), also a
+capitalised one ("1.000.000 personas", "1.000.000 PERSONAS", "3.000.000 EUROS"; "1.000.000 y más"
+says "un millón y más"). A score written with a colon after a verb that is no ratio or score word
+reads as a time ("España se impuso a Francia por 21:18": "por veintiuna dieciocho", "terminó
+21:19": "terminó veintiuna diecinueve"; Spanish usually writes "21-18"). A part that mixes
+Cyrillic and German gets German words ("Купил 3 кг яблок и т. д. Ich kaufte 3 kg …": "Купил drei
+кг …"); a Spanish part with a number that holds a letter of a non-Latin script stays as written
+("El símbolo π vale 3,14.", "La palabra «мир» tiene 3 letras."; also a Russian sentence joined
+to a Spanish one after "г." or "млн."), but the Greek "μ" and "Ω" typed for micro and ohm are no
+such letter ("50 μg": "cincuenta μg"); styled Latin letters ("𝐦", "Ⓜ") count as one. Every other language goes to the model as written. Expansion is on by default; `PrepareOptions::expand` off sends the
 text to the model as written, the rest of `prepare` unchanged. Markdown marks, fenced code and file
 paths are removed, runs of end marks are shortened, a URL becomes the word for "link". The first
 sentence is a piece alone, so speech starts fast; then two sentences per piece (three when one would
@@ -720,21 +824,23 @@ none (the engine estimates it; German too, as nobody has calibrated it by ear) a
 length units (a digit or East Asian character counts 3) of the expanded text, so that estimate stays
 well under 30 s. Each piece carries the input bytes it covers.
 
-**Numbers from CLDR rules** (`expand/rbnf.rs`, not used by any language yet). A small interpreter
+**Numbers from CLDR rules** (`expand/rbnf.rs`, used by Spanish). A small interpreter
 of Unicode CLDR spellout rules (RBNF) writes whole numbers as words for es, fr, it, pt, tr and ja
 by a rule set named as in CLDR (`spellout-numbering`, `spellout-numbering-year`,
 `spellout-cardinal[-masculine|-feminine]`). Contract: for the shipped rule text the words equal
 ICU's (compared on about two million numbers, every base value × k ± 1 among them; pinned by the
 per-language tables in the tests). The loader accepts only a small closed grammar, the constructs
 the shipped data uses, and rejects a language whole on anything else, so new syntax in a data
-update fails the "all shipped rules load" test instead of reaching a user; rule text outside the
+update fails the test `every_shipped_rule_parses_with_no_unsupported_construct` instead of
+reaching a user; rule text outside the
 shipped data is not claimed to match ICU. For any input, `spell(language, set, n)` gives the words
 for the whole number or `None`, never part of them and never a panic, with the work bounded by a
 fixed number of steps; `None` for an unknown language or set, a number below the set's first base
 value or one the rules hand to digits (10^18 and up), or rules that loop or take more steps.
 Plural words ("million" / "millions") take the category from `icu_plurals`. The rules are vendored
 as plain text in `crates/toolcrab_tts/data/rbnf/` from CLDR tag `release-49` (Unicode-3.0, notice
-beside them); `convert.py` there regenerates them from a newer tag (see its README), and the tests
+beside them and, by `packaging/licenses.sh` and the Windows installer script, at the end of
+`THIRD-PARTY-LICENSES.txt`); `convert.py` there regenerates them from a newer tag (see its README), and the tests
 then pin the words of sample numbers. Ru, uk, en and de keep their own code.
 
 **Downloads** (`toolcrab_fetch`). `download` resumes a `<name>.part` and installs it only when

@@ -7,7 +7,7 @@ use super::super::split::Joins;
 use super::Gender::{F, M, N};
 use super::ShortKind::{Lead, Number, Plain};
 use super::{
-    Found, Kind, Lang, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value, Words,
+    Found, Kind, Lang, Language, Latin, Noun, Phrase, Run, Said, Shape, Short, Token, Value, Words,
     after_word, date, digits, dot_after, followed_by, is, money, noun, noun_at, one_by_one,
     phone_end, shape, short, word_before, written,
 };
@@ -262,7 +262,9 @@ static LATIN: Latin = Latin {
     say,
     decimal_comma: true,
     capital_nouns: true,
+    rivals: &[Language::En],
     scales: &SCALES,
+    scales_written: &[],
     token,
     number: rules,
 };
@@ -576,11 +578,12 @@ fn rules(lang: &Lang, t: &[Token], i: usize, run: &Run) -> Option<Said> {
 /// "CHF 25,50"), a minus glued to a number ("-5 °C"), a street ("Goethestr.").
 fn token(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     sign_first(lang, t, i)
-        .or_else(|| minus(lang, t, i))
+        .or_else(|| super::minus(lang, t, i, "minus", true))
         .or_else(|| street(lang, t, i))
 }
 
-/// A currency sign or code, a space and an amount ("€ 25", "€ 100,–"): the amount in words.
+/// A currency sign or code, a space and an amount ("€ 25", "€ 100,–"): the amount in words; as
+/// written whole before a scale word written out ("€ 21 Millionen").
 fn sign_first(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     let unit = UNITS
         .iter()
@@ -602,23 +605,14 @@ fn sign_first(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
     if is(t.get(end), Kind::Word) {
         return None;
     }
+    if let Some(after) = super::written_scale(lang, t, end) {
+        return Some(written(t, i, after));
+    }
     let (scale, next, dot) = match noun_at(lang, &SCALES, t, end) {
         Some(Found::Short(scale, next, dot)) => (Some(scale), next, dot),
         _ => (None, end, false),
     };
     amount(lang, value, unit, scale, (next, dot))
-}
-
-/// "-5", "−5" at the start or after a space or a bracket: "minus" and the number.
-fn minus(lang: &Lang, t: &[Token], i: usize) -> Option<Said> {
-    let free = i
-        .checked_sub(1)
-        .is_none_or(|k| t[k].kind == Kind::Space || t[k].text == "(");
-    if !["-", "−"].contains(&t[i].text) || !is(t.get(i + 1), Kind::Num) || !free {
-        return None;
-    }
-    let (words, next) = super::number(lang, t, i + 1)?;
-    Some((format!("minus {words}"), next))
 }
 
 /// A word ending in "str." ("Goethestr.") with "straße" for it.
@@ -667,13 +661,14 @@ fn say(_: &Lang, phrase: Phrase) -> Option<String> {
                 && let Some(unit) = unit
                 && let Some(cents) = unit.cents =>
         {
-            let part: u64 = digits.parse::<u64>().ok()? * if digits.len() == 1 { 10 } else { 1 };
             let whole_words = format!("{} {}", first(whole), unit.counted(whole == 1));
-            return Some(match (whole, part) {
-                (_, 0) => whole_words,
-                (0, _) => format!("{} {}", first(part), cents.counted(part == 1)),
-                _ => format!("{whole_words} {}", cardinal(part)),
-            });
+            return super::with_cents(
+                whole,
+                &digits,
+                whole_words,
+                |part| Some(format!("{} {}", first(part), cents.counted(part == 1))),
+                |part| Some(cardinal(part)),
+            );
         }
         Value::Decimal(whole, digits) => (
             format!("{} Komma {}", cardinal(whole), one_by_one(&digits, &ONES)),
@@ -757,6 +752,7 @@ mod tests {
                 ("250 ml", "zweihundertfünfzig Milliliter"),
                 ("50 km/h", "fünfzig Kilometer pro Stunde"),
                 ("20 m²", "zwanzig Quadratmeter"),
+                ("60 l/m²", "sechzig Liter/m²"),
                 ("357 km²", "dreihundertsiebenundfünfzig Quadratkilometer"),
                 ("3 m³", "drei Kubikmeter"),
                 ("20 °C", "zwanzig Grad Celsius"),
@@ -842,6 +838,38 @@ mod tests {
                 ("100,– Liter", "100,– Liter"),
                 ("Preis 100,— €", "Preis hundert Euro"),
                 ("€ 100,—", "hundert Euro"),
+                ("€1,5 Millionen", "€1,5 Millionen"),
+                ("€21 Millionen", "€21 Millionen"),
+                ("€ 21 Millionen", "€ 21 Millionen"),
+                ("€ 21 MILLIONEN", "€ 21 MILLIONEN"),
+                ("CHF 2 Milliarden", "CHF 2 Milliarden"),
+                ("€21 Millionen Euro", "€21 Millionen Euro"),
+                ("€2 Milliarden jährlich", "€2 Milliarden jährlich"),
+                (
+                    "$2 Milliarden in Dollar-Anleihen",
+                    "$2 Milliarden in Dollar-Anleihen",
+                ),
+                ("US$5 Millionen", "US$5 Millionen"),
+                // Known limit: a sign after a letter and a space is still said, glued to the letters.
+                ("US$ 5 kostet es.", "USfünf Dollar kostet es."),
+                ("€5 Mio.", "fünf Millionen Euro."),
+                // Known limit: the currency named again after a short scale is said twice.
+                ("€21 Mio. Euro", "einundzwanzig Millionen Euro Euro"),
+                (
+                    "Preis: 5 €\n2 Millionen Besucher kamen.",
+                    "Preis: fünf Euro\nzwei Millionen Besucher kamen.",
+                ),
+                (
+                    "Kosten 5€ 3 Millionen Nutzer.",
+                    "Kosten fünf Euro drei Millionen Nutzer.",
+                ),
+                (
+                    "Er zahlte 50 € 2 Millionen Mal",
+                    "Er zahlte fünfzig Euro zwei Millionen Mal",
+                ),
+                ("5 € 2 Millionen", "fünf Euro zwei Millionen"),
+                ("1/2 € 3 Millionen", "1/2 € 3 Millionen"),
+                ("€ 5 € 2 Millionen", "fünf Euro € 2 Millionen"),
             ],
         );
     }
@@ -859,6 +887,7 @@ mod tests {
                 ("1 €", "1 Euro"),
                 ("1 km", "1 Kilometer"),
                 ("1 Mio. Euro", "1 Million Euro"),
+                ("€1 Million", "€1 Million"),
                 ("1,01 €", "1 Euro eins"),
                 ("1,50 €", "1 Euro fünfzig"),
                 ("0,01 €", "1 Cent"),

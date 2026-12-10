@@ -5,9 +5,9 @@ use whatlang::{Detector, Lang};
 
 use super::{WIDE_UNITS, wide};
 
-/// A language the text is spoken in. Ru, Uk, En and De are expanded: numbers are written as words.
-/// Ru, Uk and En are also budgeted: each piece has its own time budget. The others go to the model
-/// as written.
+/// A language the text is spoken in. Ru, Uk, En, De and Es are expanded: numbers are written as
+/// words. Ru, Uk and En are also budgeted: each piece has its own time budget. The others go to the
+/// model as written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Ru,
@@ -58,10 +58,11 @@ const LATIN_CONFIDENCE: f64 = 0.35;
 /// of the English sentences German won this way all but one (0.43) were at most 0.03; German ones
 /// at least 0.26.
 const OVER_ENGLISH: f64 = 0.1;
-/// The same bar for a sentence or a part of one that carries a number. German won against En on
-/// short non-German parts at up to 0.18 ("Gracias 20 veces.", "My sister is 30." 0.16, "August
-/// has 31 days." 0.15); on German ones from 0.15 ("Es sind 10 Min.") to 1.0.
-pub(super) const PART_OVER_ENGLISH: f64 = 0.2;
+/// The same bar, against each rival alone, for a sentence or a part of one that carries a number.
+/// Measured with German against English only: German won on short non-German parts at up to 0.18
+/// ("Gracias 20 veces.", "My sister is 30." 0.16, "August has 31 days." 0.15); on German ones from
+/// 0.15 ("Es sind 10 Min.") to 1.0. Spanish against German and English takes the same bar.
+pub(super) const PART_OVER_RIVAL: f64 = 0.2;
 /// The same bar for an unsure sentence that takes the language of all Latin sentences: the
 /// sentence alone must pick that language over En at all; 0.1 lost a German sentence.
 const WHOLE_OVER_ENGLISH: f64 = 0.0;
@@ -195,11 +196,23 @@ fn unsure_latin(text: &str, default: Language) -> Language {
 /// Whether `language` is En, or a Latin language that wins against En alone on `text` with a
 /// confidence of at least `bar`; false for a language outside the seven.
 pub(super) fn over_english(text: &str, language: Language, bar: f64) -> bool {
-    let Some(&(_, own)) = LATIN.iter().find(|(other, _)| *other == language) else {
+    beats(text, language, Language::En, bar)
+}
+
+/// Whether `language` is `rival`, or wins against `rival` alone on `text` with a confidence of at
+/// least `bar`; false when either is outside the seven Latin languages.
+pub(super) fn beats(text: &str, language: Language, rival: Language, bar: f64) -> bool {
+    let code = |language: Language| {
+        LATIN
+            .iter()
+            .find(|(other, _)| *other == language)
+            .map(|&(_, lang)| lang)
+    };
+    let (Some(own), Some(other)) = (code(language), code(rival)) else {
         return false;
     };
-    language == Language::En
-        || Detector::with_allowlist(vec![Lang::Eng, own])
+    own == other
+        || Detector::with_allowlist(vec![other, own])
             .detect(text)
             .is_some_and(|info| info.lang() == own && info.confidence() >= bar)
 }
@@ -249,6 +262,27 @@ fn han(c: char) -> bool {
 
 fn latin_letter(c: char) -> bool {
     matches!(c, 'a'..='z' | 'A'..='Z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
+}
+
+/// A letter of a script other than Latin ("я", "π", "ש"); Latin letters, their modifier and
+/// phonetic forms, ligatures ("ﬁ"), full-width forms, "ª", "º", "µ", letter-like symbols and the
+/// Greek "μ" and "Ω" (typed for micro and ohm: "50 μg", "5 Ω") are not. Styled Latin letters
+/// (mathematical, circled: "𝐦", "Ⓜ") count as foreign.
+pub(super) fn foreign_letter(c: char) -> bool {
+    c.is_alphabetic()
+        && !matches!(
+            c,
+            '\0'..='\u{02FF}'
+                | '\u{1D00}'..='\u{1EFF}'
+                | '\u{2070}'..='\u{218F}'
+                | '\u{2C60}'..='\u{2C7F}'
+                | '\u{A720}'..='\u{A7FF}'
+                | '\u{AB30}'..='\u{AB6F}'
+                | '\u{FB00}'..='\u{FB06}'
+                | '\u{FF21}'..='\u{FF5A}'
+                | 'μ'
+                | 'Ω'
+        )
 }
 
 fn guess(text: &str) -> Guess {
@@ -701,5 +735,18 @@ mod tests {
         assert_eq!(langs(&[en, pl], En), [En, Other]);
         // German and English paragraphs keep their own languages.
         assert_eq!(langs(&[PARAGRAPHS[1].1, en], En), [De, En]);
+    }
+
+    /// Only letters of another script are foreign; Latin look-alikes and unit letters are not.
+    #[test]
+    fn foreign_letter_boundaries() {
+        for c in [
+            'ﬁ', 'Ｍ', 'ｍ', '\u{00B5}', '\u{03BC}', '\u{03A9}', '\u{2126}', 'Ⅻ', 'ñ', 'ß',
+        ] {
+            assert!(!foreign_letter(c), "{c:?}");
+        }
+        for c in ['π', 'ω', 'я', 'ש', '中', '𝐦', 'Ⓜ'] {
+            assert!(foreign_letter(c), "{c:?}");
+        }
     }
 }
