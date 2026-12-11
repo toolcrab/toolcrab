@@ -74,7 +74,7 @@ features:
     description: "ポートで待ち受けているもの、CPUやメモリを使っているものを表示し、安全に停止できます。"
   read_aloud:
     name: "読み上げ"
-    description: "このコンピュータ上の音声でテキストを読み上げます。現時点では読み上げモデルとその設定のみです。"
+    description: "このコンピュータ上の音声でテキストを読み上げます。"
   timer:
     name: "タイマー"
     description: "アイランド上のカウントダウンタイマー。終了時に通知とサウンドでお知らせします。"
@@ -263,7 +263,7 @@ settings:
         label: "ほかのアプリの音量"
     read_aloud:
       keep:
-        label: "読み上げモデルをメモリに保持"
+        label: "音声モデルをメモリに保持"
       speed_percent:
         label: "読み上げの速さ"
       default_language:
@@ -522,14 +522,16 @@ settings:
     keep_five_minutes: "5 分"
     keep_while_running: "アプリの実行中"
   read_aloud:
-    model_group: "読み上げモデル"
+    model_group: "音声モデル"
     model_state: "モデルファイル"
     model_missing: "未ダウンロード"
     licence: "非営利目的の利用のみ (CC BY-NC 4.0)"
-    model_remove: "ファイルを削除してディスク容量を空けます。もう一度ダウンロードできます"
+    model_delete: "ファイルを削除してディスク容量を空けます。もう一度ダウンロードできます"
+    delete_failed: "ファイルを削除できませんでした"
     helper: "音声ヘルパー"
     helper_missing: "見つかりません。アプリを再インストールしてください"
-    keep_description: "読み上げた後、読み上げモデルをメモリに置いておく時間です。読み込み直すには約 1 秒かかります。別のモデルがメモリを必要とするときは、使われていないモデルが早めに解放されます。"
+    helper_failed: "起動できません。アプリを開き直してください"
+    keep_description: "読み上げた後、音声モデルをメモリに置いておく時間です。読み込み直すには約 1 秒かかります。別のモデルがメモリを必要とするときは、使われていないモデルが早めに解放されます。"
     reading_group: "読み上げ"
     language_auto: "アプリと同じ"
     default_language_description: "言語を判別できないテキストに使います。"
@@ -631,7 +633,7 @@ settings:
     text_model_small_row: "小型 — 高速、基本的な整え"
     text_model_standard_row: "標準 — ほとんどのコンピュータにおすすめ"
     text_model_large_row: "大型 — 最高の品質、より多くのメモリが必要"
-    text_model_keep_description: "テキストを書き直した後、モデルをメモリに置いておく時間です。読み込み直すには 1〜2 秒かかります。 別のモデルがメモリを必要とするときは、使われていないモデルが早めに解放されます。"
+    text_model_keep_description: "テキストを書き直した後、モデルをメモリに置いておく時間です。読み込み直すには 1〜2 秒かかります。別のモデルがメモリを必要とするときは、使われていないモデルが早めに解放されます。"
     text_actions_group: "テキスト操作"
     text_actions_absent: "テキストモデルはまだダウンロードされていません。上の「テキストモデル」でダウンロードしてください。操作はここで先に準備できます。"
     auto_actions_description: "オンにした操作は、停止後にこの順番で自動的に実行され、そのあとテキストがペーストまたは表示されます。"

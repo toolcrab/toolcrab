@@ -23,7 +23,7 @@ use toolcrab_ui::{Lucide, host, key, t};
 
 use crate::service::{Reason, State, Status};
 use crate::{
-    AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DOWNLOAD, MODEL_REMOVE, ReadAloudFeature,
+    AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, ReadAloudFeature,
     ReadAloudSettings, Shared,
 };
 
@@ -153,8 +153,8 @@ fn page_groups(settings: &Settings, status: Option<&Status>) -> Vec<Group> {
     vec![model_group(status), reading_group(&current)]
 }
 
-/// The voice model's state row with its size and licence, a line when the helper is missing,
-/// and how long the model stays in memory.
+/// The voice model's state row with its size and licence, a line when the helper is missing or
+/// did not start, and how long the model stays in memory.
 fn model_group(status: Option<&Status>) -> Group {
     let (view, runs) = voice_model_view(status);
     let licence = t!("settings.read_aloud.licence");
@@ -173,12 +173,7 @@ fn model_group(status: Option<&Status>) -> Group {
             )
             .description(Text::Plain(line)),
         );
-    if let Some(Status {
-        state: State::Unready(Reason::HelperMissing(path)),
-        ..
-    }) = status
-    {
-        let view = helper_view(&path.display().to_string());
+    if let Some(view) = status.and_then(helper_view) {
         group = group.row(Row::new(
             Text::Key(key!("settings.read_aloud.helper")),
             Control::custom("read_aloud_helper", move |_, _, cx| {
@@ -209,7 +204,7 @@ fn model_group(status: Option<&Status>) -> Group {
 
 /// What the voice model row shows for `status` and whether its buttons work: only while the
 /// service runs and has looked at the files. The size is in the row's description, so a missing
-/// model just says so.
+/// model just says so; a failed deletion says so with its error in the tooltip.
 fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     let runs = status.is_some_and(|status| status.state != State::Unready(Reason::Starting));
     let state = status
@@ -220,29 +215,45 @@ fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     if state == ModelState::Missing {
         view.text = t!("settings.read_aloud.model_missing");
     }
+    if let Some(State::Unready(Reason::DeleteFailed(why))) = status.map(|status| &status.state) {
+        view.text = t!("settings.read_aloud.delete_failed");
+        view.alert = Some(Tone::Error);
+        view.shortens = true;
+        view.detail = Some(why.detail.clone());
+    }
     (view, runs)
 }
 
-/// The line of a helper missing at `path`, shown as a failed download is: the path in the
-/// tooltip.
-fn helper_view(path: &str) -> ModelView {
-    ModelView {
-        text: t!("settings.read_aloud.helper_missing"),
+/// The helper's line, shown as a failed download is, when it is missing (its path in the
+/// tooltip) or did not start (the error in the tooltip); `None` for another state.
+fn helper_view(status: &Status) -> Option<ModelView> {
+    let (text, detail) = match &status.state {
+        State::Unready(Reason::HelperMissing(path)) => (
+            t!("settings.read_aloud.helper_missing"),
+            path.display().to_string(),
+        ),
+        State::Unready(Reason::EngineFailed(why)) => {
+            (t!("settings.read_aloud.helper_failed"), why.clone())
+        }
+        _ => return None,
+    };
+    Some(ModelView {
+        text,
         fraction: None,
         button: None,
         alert: Some(Tone::Error),
         shortens: true,
-        detail: Some(path.to_string()),
-    }
+        detail: Some(detail),
+    })
 }
 
 /// Fills a row with `view`: its buttons dispatch the feature's commands while the service `runs`,
-/// the trash button removes the downloaded files.
+/// the trash button deletes the downloaded files.
 fn model_state_row(view: ModelView, runs: bool, cx: &App) -> Div {
     let remove = model_block::Remove {
-        tooltip: t!("settings.read_aloud.model_remove"),
+        tooltip: t!("settings.read_aloud.model_delete"),
         on_click: Rc::new(|cx| {
-            host::dispatch(Command::new(MODEL_REMOVE, json!({})), cx);
+            host::dispatch(Command::new(MODEL_DELETE, json!({})), cx);
         }),
     };
     model_block::state_row(
@@ -331,6 +342,8 @@ mod tests {
     use toolcrab_fetch::set::{DownloadFailure, FailureCause};
     use toolcrab_tts::models::Q8;
 
+    use crate::service::DeleteFailure;
+
     use super::*;
 
     fn status(state: State, model: ModelState) -> Status {
@@ -349,6 +362,13 @@ mod tests {
         DownloadFailure {
             cause: FailureCause::Network,
             detail: "connection reset".into(),
+        }
+    }
+
+    fn delete_failure() -> DeleteFailure {
+        DeleteFailure {
+            kind: std::io::ErrorKind::PermissionDenied,
+            detail: "/m/voice/codec.gguf: permission denied".into(),
         }
     }
 
@@ -489,6 +509,42 @@ mod tests {
                 true,
             ),
             (
+                Some(unready(
+                    Reason::HelperMissing(PathBuf::from("/a/toolcrab-tts")),
+                    ModelState::Downloading { done: 5, total: 10 },
+                )),
+                "50% · 5 B of 10 B",
+                Some(("Cancel", MODEL_CANCEL)),
+                true,
+            ),
+            (
+                Some(unready(
+                    Reason::EngineFailed("no threads".into()),
+                    ModelState::Failed(failure()),
+                )),
+                "Download failed: no internet connection, or it broke",
+                Some(("Try again", MODEL_DOWNLOAD)),
+                true,
+            ),
+            (
+                Some(unready(
+                    Reason::DeleteFailed(delete_failure()),
+                    ModelState::Missing,
+                )),
+                "Could not delete the files",
+                Some(("Download", MODEL_DOWNLOAD)),
+                true,
+            ),
+            (
+                Some(unready(
+                    Reason::DeleteFailed(delete_failure()),
+                    ModelState::Ready,
+                )),
+                "Could not delete the files",
+                None,
+                true,
+            ),
+            (
                 Some(status(State::Ready, ModelState::Ready)),
                 "Downloaded",
                 None,
@@ -506,30 +562,61 @@ mod tests {
             ModelState::Failed(failure()),
         )));
         assert_eq!(failed.detail.as_deref(), Some("connection reset"));
+        let (undeleted, _) = voice_model_view(Some(&unready(
+            Reason::DeleteFailed(delete_failure()),
+            ModelState::Missing,
+        )));
+        assert_eq!(
+            (undeleted.alert, undeleted.detail.as_deref()),
+            (
+                Some(Tone::Error),
+                Some("/m/voice/codec.gguf: permission denied")
+            ),
+            "the error with its path only in the tooltip"
+        );
+        let (missing, _) = voice_model_view(Some(&unready(Reason::NoModel, ModelState::Missing)));
+        assert_eq!((missing.alert, missing.detail), (Some(Tone::Warning), None));
     }
 
     #[test]
-    fn only_a_missing_helper_adds_its_line_with_the_path_apart() {
+    fn only_a_missing_or_failed_helper_adds_its_line_with_the_path_or_error_apart() {
         let path = PathBuf::from("/Applications/Toolcrab.app/Contents/MacOS/toolcrab-tts");
         let missing = unready(Reason::HelperMissing(path.clone()), ModelState::Ready);
-        let group = model_group_of(Some(&missing));
-        assert_eq!(
-            rows(&group),
-            [
-                "read_aloud_model_state",
-                "read_aloud_helper",
-                "read_aloud.keep"
-            ]
+        let failed = unready(
+            Reason::EngineFailed("the voice model's holder did not start: no threads".into()),
+            ModelState::Missing,
         );
-        assert_eq!(group.rows[1].label.text(), "Speech helper");
-        let view = helper_view(&path.display().to_string());
-        assert_eq!(view.text, "Not found: install the app again");
-        assert_eq!(view.alert, Some(Tone::Error));
-        assert_eq!(view.detail, Some(path.display().to_string()));
-        assert!(
-            !view.text.contains("toolcrab-tts"),
-            "the path only in the tooltip"
-        );
+        for (status, text, detail) in [
+            (
+                &missing,
+                "Not found: install the app again",
+                path.display().to_string(),
+            ),
+            (
+                &failed,
+                "Could not start: open the app again",
+                "the voice model's holder did not start: no threads".to_string(),
+            ),
+        ] {
+            let group = model_group_of(Some(status));
+            assert_eq!(
+                rows(&group),
+                [
+                    "read_aloud_model_state",
+                    "read_aloud_helper",
+                    "read_aloud.keep"
+                ]
+            );
+            assert_eq!(group.rows[1].label.text(), "Speech helper");
+            let view = helper_view(status).unwrap();
+            assert_eq!(view.text, text);
+            assert_eq!(view.alert, Some(Tone::Error));
+            assert_eq!(view.detail, Some(detail.clone()));
+            assert!(
+                !view.text.contains(&detail),
+                "the detail only in the tooltip"
+            );
+        }
         for other in [
             None,
             Some(unready(Reason::Starting, ModelState::Missing)),
@@ -537,6 +624,10 @@ mod tests {
             Some(unready(
                 Reason::DownloadFailed(failure()),
                 ModelState::Failed(failure()),
+            )),
+            Some(unready(
+                Reason::DeleteFailed(delete_failure()),
+                ModelState::Missing,
             )),
             Some(status(State::Ready, ModelState::Ready)),
         ] {
@@ -664,9 +755,11 @@ mod tests {
             "settings.read_aloud.model_group",
             "settings.read_aloud.model_state",
             "settings.read_aloud.model_missing",
-            "settings.read_aloud.model_remove",
+            "settings.read_aloud.model_delete",
+            "settings.read_aloud.delete_failed",
             "settings.read_aloud.helper",
             "settings.read_aloud.helper_missing",
+            "settings.read_aloud.helper_failed",
             "settings.read_aloud.keep_description",
             "settings.read_aloud.reading_group",
             "settings.read_aloud.language_auto",

@@ -86,7 +86,7 @@ features:
     description: What listens on a port and what uses CPU or memory, with a safe Stop.
   read_aloud:
     name: "Read aloud"
-    description: "Reads text aloud in a voice on this computer; for now its voice model and settings."
+    description: "Reads text aloud in a voice on this computer."
   timer:
     name: Timer
     description: Countdown timers on the island, with a notice and a sound at the end.
@@ -542,9 +542,11 @@ settings:
     model_state: "Model files"
     model_missing: "Not downloaded"
     licence: "Non-commercial use only (CC BY-NC 4.0)"
-    model_remove: "Delete the files to free disk space. They can be downloaded again"
+    model_delete: "Delete the files to free disk space. They can be downloaded again"
+    delete_failed: "Could not delete the files"
     helper: "Speech helper"
     helper_missing: "Not found: install the app again"
+    helper_failed: "Could not start: open the app again"
     keep_description: "How long the voice model stays in memory after it reads. Loading it again takes about a second. An idle model is unloaded sooner when another model needs the memory."
     reading_group: "Reading"
     language_auto: "Same as the app"

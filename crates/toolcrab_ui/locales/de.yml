@@ -80,7 +80,7 @@ features:
     description: "Was auf einem Port lauscht und was CPU oder Speicher nutzt, mit sicherem Beenden."
   read_aloud:
     name: "Vorlesen"
-    description: "Liest Text mit einer Stimme auf diesem Computer vor; vorerst das Stimmmodell und seine Einstellungen."
+    description: "Liest Text mit einer Stimme auf diesem Computer vor."
   timer:
     name: "Timer"
     description: "Countdown-Timer auf der Island, mit Hinweis und Ton am Ende."
@@ -533,9 +533,11 @@ settings:
     model_state: "Modelldateien"
     model_missing: "Nicht geladen"
     licence: "Nur für nichtkommerzielle Nutzung (CC BY-NC 4.0)"
-    model_remove: "Dateien löschen, um Speicherplatz freizugeben. Sie können erneut heruntergeladen werden"
+    model_delete: "Dateien löschen, um Speicherplatz freizugeben. Sie können erneut heruntergeladen werden"
+    delete_failed: "Die Dateien konnten nicht gelöscht werden"
     helper: "Sprachhelfer"
     helper_missing: "Nicht gefunden: App neu installieren"
+    helper_failed: "Konnte nicht starten: App erneut öffnen"
     keep_description: "Wie lange das Stimmmodell nach dem Vorlesen im Speicher bleibt. Erneutes Laden dauert etwa eine Sekunde. Ein ungenutztes Modell wird früher entladen, wenn ein anderes Modell den Speicher braucht."
     reading_group: "Lesen"
     language_auto: "Wie die App"

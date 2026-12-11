@@ -86,7 +86,7 @@ features:
     description: "O que escuta em uma porta e o que usa CPU ou memória, com encerramento seguro."
   read_aloud:
     name: "Ler em voz alta"
-    description: "Lê o texto em voz alta neste computador; por enquanto, seu modelo de leitura e seus ajustes."
+    description: "Lê o texto em voz alta neste computador."
   timer:
     name: "Timer"
     description: "Timers regressivos na ilha, com um aviso e um som no final."
@@ -275,7 +275,7 @@ settings:
         label: "Nível dos outros apps"
     read_aloud:
       keep:
-        label: "Manter o modelo de leitura na memória"
+        label: "Manter o modelo de voz na memória"
       speed_percent:
         label: "Velocidade de leitura"
       default_language:
@@ -536,14 +536,16 @@ settings:
     keep_five_minutes: "5 minutos"
     keep_while_running: "Enquanto o app estiver aberto"
   read_aloud:
-    model_group: "Modelo de leitura"
+    model_group: "Modelo de voz"
     model_state: "Arquivos do modelo"
     model_missing: "Não baixado"
     licence: "Somente para uso não comercial (CC BY-NC 4.0)"
-    model_remove: "Apague os arquivos para liberar espaço em disco. Eles podem ser baixados de novo"
+    model_delete: "Apague os arquivos para liberar espaço em disco. Eles podem ser baixados de novo"
+    delete_failed: "Não foi possível apagar os arquivos"
     helper: "Assistente de voz"
     helper_missing: "Não encontrado: reinstale o app"
-    keep_description: "Quanto tempo o modelo de leitura fica na memória depois de ler. Carregá-lo de novo leva cerca de um segundo. Um modelo sem uso é liberado antes se outro modelo precisar da memória."
+    helper_failed: "Não foi possível iniciar: abra o app de novo"
+    keep_description: "Quanto tempo o modelo de voz fica na memória depois de ler. Carregá-lo de novo leva cerca de um segundo. Um modelo sem uso é liberado antes se outro modelo precisar da memória."
     reading_group: "Leitura"
     language_auto: "O mesmo do app"
     default_language_description: "Para texto cujo idioma não dá para identificar."

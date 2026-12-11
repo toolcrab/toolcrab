@@ -86,7 +86,7 @@ features:
     description: "Qué escucha en un puerto y qué usa CPU o memoria, con una opción Detener segura."
   read_aloud:
     name: "Leer en voz alta"
-    description: "Lee texto en voz alta en este ordenador; por ahora, su modelo de lectura y sus ajustes."
+    description: "Lee texto en voz alta en este ordenador."
   timer:
     name: "Temporizador"
     description: "Temporizadores de cuenta atrás en la isla, con un aviso y un sonido al terminar."
@@ -275,7 +275,7 @@ settings:
         label: "Nivel de otras apps"
     read_aloud:
       keep:
-        label: "Mantener el modelo de lectura en memoria"
+        label: "Mantener el modelo de voz en memoria"
       speed_percent:
         label: "Velocidad de lectura"
       default_language:
@@ -536,14 +536,16 @@ settings:
     keep_five_minutes: "5 minutos"
     keep_while_running: "Mientras la app esté abierta"
   read_aloud:
-    model_group: "Modelo de lectura"
+    model_group: "Modelo de voz"
     model_state: "Archivos del modelo"
     model_missing: "No descargado"
     licence: "Solo para uso no comercial (CC BY-NC 4.0)"
-    model_remove: "Elimina los archivos para liberar espacio en disco. Se pueden volver a descargar"
+    model_delete: "Elimina los archivos para liberar espacio en disco. Se pueden volver a descargar"
+    delete_failed: "No se pudieron eliminar los archivos"
     helper: "Asistente de voz"
     helper_missing: "No se encontró: reinstala la app"
-    keep_description: "Cuánto tiempo queda el modelo de lectura en memoria después de leer. Volver a cargarlo tarda alrededor de un segundo. Un modelo sin uso se quita de memoria antes si otro modelo necesita la memoria."
+    helper_failed: "No se pudo iniciar: vuelve a abrir la app"
+    keep_description: "Cuánto tiempo queda el modelo de voz en memoria después de leer. Volver a cargarlo tarda alrededor de un segundo. Un modelo sin uso se quita de memoria antes si otro modelo necesita la memoria."
     reading_group: "Lectura"
     language_auto: "El mismo que la app"
     default_language_description: "Para el texto cuyo idioma no se puede saber."

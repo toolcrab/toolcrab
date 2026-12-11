@@ -80,7 +80,7 @@ features:
     description: "Bir portu neyin dinlediği, CPU'yu veya belleği neyin kullandığı; güvenli bir Durdur ile."
   read_aloud:
     name: "Sesli okuma"
-    description: "Metni bu bilgisayarda bir sesle okur; şimdilik okuma modeli ve ayarları."
+    description: "Metni bu bilgisayarda bir sesle okur."
   timer:
     name: "Zamanlayıcı"
     description: "Adada geri sayım zamanlayıcıları; sonunda bir bildirim ve bir ses ile."
@@ -269,7 +269,7 @@ settings:
         label: "Diğer uygulamaların ses seviyesi"
     read_aloud:
       keep:
-        label: "Okuma modelini bellekte tut"
+        label: "Ses modelini bellekte tut"
       speed_percent:
         label: "Okuma hızı"
       default_language:
@@ -529,14 +529,16 @@ settings:
     keep_five_minutes: "5 dakika"
     keep_while_running: "Uygulama çalıştığı sürece"
   read_aloud:
-    model_group: "Okuma modeli"
+    model_group: "Ses modeli"
     model_state: "Model dosyaları"
     model_missing: "İndirilmedi"
     licence: "Yalnızca ticari olmayan kullanım için (CC BY-NC 4.0)"
-    model_remove: "Disk alanı açmak için dosyaları silin. Yeniden indirilebilirler"
+    model_delete: "Disk alanı açmak için dosyaları silin. Yeniden indirilebilirler"
+    delete_failed: "Dosyalar silinemedi"
     helper: "Konuşma yardımcısı"
     helper_missing: "Bulunamadı: uygulamayı yeniden yükleyin"
-    keep_description: "Okuma modeli okuduktan sonra bellekte ne kadar kalır. Yeniden yüklemek yaklaşık bir saniye sürer. Başka bir modelin belleğe ihtiyacı olursa boştaki model daha erken boşaltılır."
+    helper_failed: "Başlatılamadı: uygulamayı yeniden açın"
+    keep_description: "Ses modeli okuduktan sonra bellekte ne kadar kalır. Yeniden yüklemek yaklaşık bir saniye sürer. Başka bir modelin belleğe ihtiyacı olursa boştaki model daha erken boşaltılır."
     reading_group: "Okuma"
     language_auto: "Uygulamayla aynı"
     default_language_description: "Dili anlaşılamayan metinler için."

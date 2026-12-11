@@ -16,7 +16,7 @@ pre-release.
   it gives the size and that the voice model is for non-commercial use only (CC BY-NC 4.0). The
   page also sets how long the model stays in memory, the reading speed (0.5× to 2×) and the
   language of text whose own cannot be told. Agents and the CLI use `read_aloud.status`,
-  `read_aloud.model_download`, `read_aloud.model_cancel` and `read_aloud.model_remove`.
+  `read_aloud.model_download`, `read_aloud.model_cancel` and `read_aloud.model_delete`.
 
 ## [0.2.2] - 2026-12-06
 

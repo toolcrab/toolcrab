@@ -1,12 +1,16 @@
 use std::time::{Duration, Instant};
 
+use std::path::PathBuf;
+
 use toolcrab_core::setting::validate;
+use toolcrab_fetch::set::{DownloadFailure, FailureCause};
 use toolcrab_platform::{Capabilities, Support};
 use toolcrab_tts::models::{Q4, Q8};
 use toolcrab_tts::{Quant, tier};
 
 use super::*;
-use crate::service::tests::{FakeFetch, deps, folder, install};
+use crate::service::DeleteFailure;
+use crate::service::tests::{FakeFetch, SET, deps, folder, install};
 
 const GIB: u64 = 1 << 30;
 
@@ -239,9 +243,11 @@ fn the_commands_need_a_running_feature_and_the_status_names_the_model() {
             "reason": "no_model",
             "model": "test-voice",
             "bytes": 5,
+            "files": "missing",
             "keep": "five_minutes",
-            "speed": 1.0,
-            "default_language": "en",
+            "speed_percent": 100,
+            "default_language": "auto",
+            "default_language_in_use": "en",
         })
     );
     run(&mut feature, MODEL_DOWNLOAD).unwrap();
@@ -249,8 +255,8 @@ fn the_commands_need_a_running_feature_and_the_status_names_the_model() {
     assert!(ready.get("reason").is_none(), "{ready}");
     assert_eq!(feature.shared().status().unwrap().state, State::Ready);
     assert_eq!(
-        run(&mut feature, MODEL_REMOVE).unwrap(),
-        json!({ "removing": "test-voice" })
+        run(&mut feature, MODEL_DELETE).unwrap(),
+        json!({ "id": "test-voice", "deleting": true })
     );
     wait_for_state(&mut feature, "no_model");
     run(&mut feature, MODEL_CANCEL).unwrap();
@@ -292,19 +298,22 @@ fn the_budget_reaches_the_holder_and_a_stop_and_start_leave_no_holder_behind() {
         holders.push(Arc::downgrade(&holder));
         drop(holder);
         feature.stop();
-        assert_eq!(
-            budget.in_use(),
-            0,
-            "round {round}: nothing left in the budget"
-        );
-        assert!(holders.iter().all(|holder| holder.upgrade().is_none()));
+        assert!(feature.shared().status().is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while budget.in_use() != 0 || holders.iter().any(|holder| holder.upgrade().is_some()) {
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the holder left the budget"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn settings_given_before_the_start_show_in_the_status() {
-    let dir = folder("live-keep");
+    let dir = folder("settings-before-start");
     let budget = Arc::new(Budget::new(1_000));
     let (mut feature, _) = feature(&dir, &budget);
     feature.shared().set_settings(ReadAloudSettings {
@@ -315,9 +324,243 @@ fn settings_given_before_the_start_show_in_the_status() {
     feature.start().unwrap();
     let status = wait_for_state(&mut feature, "no_model");
     assert_eq!(
-        (status["speed"].clone(), status["default_language"].clone()),
-        (json!(1.5), json!("uk"))
+        (
+            status["speed_percent"].clone(),
+            status["default_language"].clone(),
+            status["default_language_in_use"].clone()
+        ),
+        (json!(150), json!("uk"), json!("uk"))
     );
     feature.stop();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_keep_changed_after_the_start_reaches_the_holder() {
+    let dir = folder("keep-after-start");
+    install(&dir);
+    let budget = Arc::new(Budget::new(1_000));
+    let (mut feature, started) = feature(&dir, &budget);
+    feature.start().unwrap();
+    wait_for_state(&mut feature, "ready");
+    let holder = lock(&started).take().unwrap().holder().unwrap();
+    let unit = toolcrab_tts::Unit::new(
+        "Hallo.",
+        toolcrab_tts::Voice {
+            path: "de.rvq".into(),
+            text: "Ja.".into(),
+        },
+    );
+    let speak = || {
+        toolcrab_tts::speak(
+            &holder,
+            &unit,
+            &mut |_| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    speak();
+    assert!(holder.state().loaded.is_some(), "five minutes: it stays");
+    feature.shared().set_settings(ReadAloudSettings {
+        keep: "at_once".into(),
+        ..ReadAloudSettings::default()
+    });
+    assert_eq!(holder.state().loaded, None, "an idle model goes at once");
+    speak();
+    assert_eq!(holder.state().loaded, None, "and after each use");
+    drop(holder);
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_failed_start_leaves_no_status_behind() {
+    let mut feature = ReadAloudFeature {
+        start_model: Box::new(|_, _, publish| {
+            publish(Status {
+                state: State::Unready(Reason::Starting),
+                set: &SET,
+                model: ModelState::Missing,
+            });
+            Err(anyhow!("no thread for the start"))
+        }),
+        ..ReadAloudFeature::default()
+    };
+    assert_eq!(
+        feature.start().unwrap_err().to_string(),
+        "no thread for the start"
+    );
+    assert!(feature.shared().status().is_none());
+    assert_eq!(
+        run(&mut feature, STATUS).unwrap_err().to_string(),
+        "Read aloud is not running"
+    );
+}
+
+#[test]
+fn the_status_answers_every_reason_and_names_no_path() {
+    let failure = DownloadFailure {
+        cause: FailureCause::Network,
+        detail: "connection reset".into(),
+    };
+    let undeleted = DeleteFailure {
+        kind: std::io::ErrorKind::PermissionDenied,
+        detail: "/Users/someone/models/voice/codec.gguf: permission denied".into(),
+    };
+    let helper = PathBuf::from("/Users/someone/Toolcrab.app/Contents/MacOS/toolcrab-tts");
+    let downloading = |done, total| ModelState::Downloading { done, total };
+    let cases = [
+        (
+            State::Unready(Reason::Starting),
+            ModelState::Missing,
+            json!({ "reason": "starting", "files": "missing" }),
+        ),
+        (
+            State::Unready(Reason::HelperMissing(helper.clone())),
+            ModelState::Ready,
+            json!({
+                "reason": "helper_missing",
+                "detail": "the speech helper is not beside the app; install the app again",
+                "files": "downloaded",
+            }),
+        ),
+        (
+            State::Unready(Reason::HelperMissing(helper)),
+            downloading(7, 5),
+            json!({
+                "reason": "helper_missing",
+                "detail": "the speech helper is not beside the app; install the app again",
+                "files": "downloading",
+                "downloaded": 5,
+            }),
+        ),
+        (
+            State::Unready(Reason::EngineFailed("speech engine I/O: no threads".into())),
+            ModelState::Failed(failure.clone()),
+            json!({
+                "reason": "engine_failed",
+                "detail": "speech engine I/O: no threads",
+                "files": "failed",
+                "download_error": "connection reset",
+            }),
+        ),
+        (
+            State::Unready(Reason::NoModel),
+            ModelState::Missing,
+            json!({ "reason": "no_model", "files": "missing" }),
+        ),
+        (
+            State::Unready(Reason::Downloading { done: 0, total: 5 }),
+            downloading(0, 5),
+            json!({ "reason": "downloading", "files": "downloading", "downloaded": 0 }),
+        ),
+        (
+            State::Unready(Reason::Downloading { done: 3, total: 5 }),
+            downloading(3, 5),
+            json!({ "reason": "downloading", "files": "downloading", "downloaded": 3 }),
+        ),
+        (
+            State::Unready(Reason::Downloading { done: 5, total: 5 }),
+            downloading(5, 5),
+            json!({ "reason": "downloading", "files": "downloading", "downloaded": 5 }),
+        ),
+        (
+            State::Unready(Reason::Downloading { done: 9, total: 5 }),
+            downloading(9, 5),
+            json!({ "reason": "downloading", "files": "downloading", "downloaded": 5 }),
+        ),
+        (
+            State::Unready(Reason::DownloadFailed(failure.clone())),
+            ModelState::Failed(failure),
+            json!({
+                "reason": "download_failed",
+                "detail": "connection reset",
+                "files": "failed",
+                "download_error": "connection reset",
+            }),
+        ),
+        (
+            State::Unready(Reason::DeleteFailed(undeleted.clone())),
+            ModelState::Missing,
+            json!({
+                "reason": "delete_failed",
+                "detail": "a file could not be deleted: permission denied",
+                "files": "missing",
+            }),
+        ),
+        (
+            State::Unready(Reason::DeleteFailed(undeleted)),
+            ModelState::Ready,
+            json!({
+                "reason": "delete_failed",
+                "detail": "a file could not be deleted: permission denied",
+                "files": "downloaded",
+            }),
+        ),
+        (
+            State::Ready,
+            ModelState::Ready,
+            json!({ "files": "downloaded" }),
+        ),
+    ];
+    let settings = ReadAloudSettings {
+        keep: "while_running".into(),
+        speed_percent: 50,
+        default_language: AUTO.into(),
+    };
+    for (state, model, extra) in cases {
+        let ready = state == State::Ready;
+        let status = Status {
+            state,
+            set: &SET,
+            model,
+        };
+        let mut expected = json!({
+            "state": if ready { "ready" } else { "unready" },
+            "model": "test-voice",
+            "bytes": 5,
+            "keep": "while_running",
+            "speed_percent": 50,
+            "default_language": "auto",
+            "default_language_in_use": "de",
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            expected[key] = value.clone();
+        }
+        let answer = status_json(&status, &settings, "de");
+        assert_eq!(answer, expected, "{status:?}");
+        assert!(!answer.to_string().contains("/Users"), "{answer}");
+    }
+}
+
+#[test]
+fn the_status_gives_the_stored_speed_and_language_and_the_language_in_use() {
+    let status = Status {
+        state: State::Ready,
+        set: &SET,
+        model: ModelState::Ready,
+    };
+    for (speed, language, ui, in_use) in [
+        (50, "auto", "ja", "en"),
+        (200, "auto", "pt-BR", "pt"),
+        (125, "fr", "uk", "fr"),
+        (999, "xx", "ru", "ru"),
+    ] {
+        let settings = ReadAloudSettings {
+            speed_percent: speed,
+            default_language: language.into(),
+            ..ReadAloudSettings::default()
+        };
+        let answer = status_json(&status, &settings, ui);
+        assert_eq!(
+            (
+                answer["speed_percent"].clone(),
+                answer["default_language"].clone(),
+                answer["default_language_in_use"].clone()
+            ),
+            (json!(speed), json!(language), json!(in_use)),
+            "{speed} {language} in {ui}"
+        );
+    }
 }

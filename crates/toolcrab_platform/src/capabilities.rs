@@ -86,8 +86,8 @@ pub struct Capabilities {
     /// Noticing a finished text selection in another app and reading its text
     /// (`system_selection`): copy on select.
     pub selection_copy: Support,
-    /// A GPU the app's local models run on (Metal on Apple silicon): reading aloud needs it,
-    /// as the voice model is not faster than speech on the CPU alone.
+    /// A GPU the app's local models run on (Metal on Apple silicon): a fact of the build, never
+    /// probed.
     pub model_gpu: Support,
 }
 

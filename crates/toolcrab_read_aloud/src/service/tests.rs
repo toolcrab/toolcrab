@@ -1,9 +1,6 @@
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use toolcrab_fetch::DownloadError;
 use toolcrab_fetch::set::FailureCause;
 use toolcrab_tts::Unit;
 use toolcrab_tts::fake::{FakeEngine, RealClock};
@@ -34,6 +31,9 @@ pub(crate) enum Step {
     Fail(DownloadError),
     /// Reports half the file, then waits for a `Step` on this channel; a cancel ends it.
     Wait(Receiver<Step>),
+    /// Reports half the file, then waits for this channel as a stalled read does, deaf to a
+    /// cancel; then ends as cancelled.
+    Stall(Receiver<()>),
 }
 
 /// Puts each file as its next `Step` says; `Install` once none is left.
@@ -60,6 +60,11 @@ impl Fetch for FakeFetch {
                     return Ok(path);
                 }
                 Step::Fail(error) => return Err(error),
+                Step::Stall(ref free) => {
+                    progress(file.bytes / 2, file.bytes);
+                    let _ = free.recv();
+                    return Err(DownloadError::Cancelled);
+                }
                 Step::Wait(ref next) => {
                     progress(file.bytes / 2, file.bytes);
                     loop {
@@ -116,7 +121,7 @@ pub(crate) fn deps(
             if helper {
                 Ok(FakeEngine::new(Arc::new(RealClock)))
             } else {
-                Err(PathBuf::from("/app/toolcrab-tts"))
+                Err(Error::HelperMissing("/app/toolcrab-tts".into()))
             }
         }),
         clock: Arc::new(Still),
@@ -138,6 +143,11 @@ impl Rig {
         if files {
             install(&dir);
         }
+        Self::in_dir(dir, helper)
+    }
+
+    /// A rig over `dir` as it is, which it removes when dropped.
+    fn in_dir(dir: PathBuf, helper: bool) -> Self {
         let fetch = Arc::new(FakeFetch::default());
         let budget = Arc::new(Budget::new(1_000));
         let published = Arc::new(Mutex::new(Vec::new()));
@@ -175,6 +185,19 @@ impl Rig {
 
     fn last_published(&self) -> State {
         lock(&self.published).last().unwrap().state.clone()
+    }
+
+    fn published_count(&self) -> usize {
+        lock(&self.published).len()
+    }
+
+    /// Waits until more than `count` statuses were published.
+    fn wait_for_publish_after(&self, count: usize, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.published_count() <= count {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// A pause in the download: the sender of its next step.
@@ -321,34 +344,34 @@ fn a_cancelled_download_leaves_no_model_and_no_failure() {
         matches!(state, State::Unready(Reason::Downloading { .. }))
     });
     rig.model.cancel();
+    let cancelled = rig.published_count();
     assert_eq!(rig.state(), State::Unready(Reason::NoModel), "at once");
-    rig.wait_for("the thread's end", |_| {
-        rig.model.status().model == ModelState::Missing
-    });
-    std::thread::sleep(Duration::from_millis(20));
-    assert_eq!(rig.state(), State::Unready(Reason::NoModel));
+    rig.wait_for_publish_after(cancelled, "the thread's end");
+    assert_eq!(
+        rig.state(),
+        State::Unready(Reason::NoModel),
+        "after its end too"
+    );
+    assert_eq!(rig.model.status().model, ModelState::Missing, "no failure");
 }
 
 #[test]
-fn removal_is_refused_while_the_model_downloads() {
-    let rig = Rig::new("remove-downloading", false, true);
+fn deletion_is_refused_while_the_model_downloads() {
+    let rig = Rig::new("delete-downloading", false, true);
     let next = rig.pause();
     rig.model.download().unwrap();
     rig.wait_for("the progress", |state| {
         matches!(state, State::Unready(Reason::Downloading { .. }))
     });
-    assert_eq!(
-        rig.model.remove(),
-        Err("the voice model is downloading; cancel the download first".into())
-    );
+    assert_eq!(rig.model.delete(), Err(DOWNLOADING.into()));
     next.send(Step::Install).unwrap();
     rig.wait_for("the end", |state| *state == State::Ready);
     assert!(set::present(&rig.dir, &SET.files()), "nothing removed");
 }
 
 #[test]
-fn removal_takes_the_model_out_of_memory_before_its_files_go() {
-    let rig = Rig::new("remove", true, true);
+fn deletion_takes_the_model_out_of_memory_before_its_files_go() {
+    let rig = Rig::new("delete", true, true);
     rig.speak();
     let holder = rig.model.holder().unwrap();
     let model_file = rig.dir.join(SET.model.name);
@@ -362,8 +385,8 @@ fn removal_takes_the_model_out_of_memory_before_its_files_go() {
             *lock(&seen) = Some(model_file.exists());
         }
     }));
-    rig.model.remove().unwrap();
-    rig.wait_for("the removal", |state| {
+    rig.model.delete().unwrap();
+    rig.wait_for("the deletion", |state| {
         *state == State::Unready(Reason::NoModel)
     });
     assert_eq!(*lock(&file_there_at_unload), Some(true), "unloaded first");
@@ -372,15 +395,207 @@ fn removal_takes_the_model_out_of_memory_before_its_files_go() {
     for file in SET.files() {
         assert!(!rig.dir.join(file.name).exists(), "{}", file.name);
     }
-    assert_eq!(rig.model.remove(), Ok(()), "nothing left: no failure");
-    rig.wait_for("the second removal", |state| {
+    let count = rig.published_count();
+    assert_eq!(rig.model.delete(), Ok(()), "nothing left: no failure");
+    rig.wait_for_publish_after(count + 1, "the second deletion");
+    assert_eq!(rig.state(), State::Unready(Reason::NoModel));
+}
+
+#[test]
+fn a_download_and_another_deletion_wait_for_a_running_deletion() {
+    let rig = Rig::new("delete-running", true, true);
+    let blocker = Claim::take(&rig.dir, &AtomicBool::new(false)).unwrap();
+    assert_eq!(rig.model.delete(), Ok(()));
+    assert_eq!(rig.model.download(), Err(DELETING.into()));
+    assert_eq!(rig.model.delete(), Ok(()), "the running one goes on");
+    assert!(
+        set::present(&rig.dir, &SET.files()),
+        "it waits for the folder"
+    );
+    drop(blocker);
+    rig.wait_for("the deletion", |state| {
+        *state == State::Unready(Reason::NoModel)
+    });
+    for file in SET.files() {
+        assert!(!rig.dir.join(file.name).exists(), "{}", file.name);
+    }
+    rig.model.download().unwrap();
+    rig.wait_for("the download after it", |state| *state == State::Ready);
+}
+
+#[test]
+fn a_failed_deletion_says_so_without_its_path_until_the_next_download() {
+    let rig = Rig::new("delete-failed", true, true);
+    // A folder in the codec's place: its file cannot be deleted, the model's before it can.
+    let codec = rig.dir.join(SET.codec.name);
+    std::fs::remove_file(&codec).unwrap();
+    std::fs::create_dir(&codec).unwrap();
+    rig.model.delete().unwrap();
+    rig.wait_for("the failure", |state| {
+        matches!(state, State::Unready(Reason::DeleteFailed(_)))
+    });
+    let State::Unready(Reason::DeleteFailed(why)) = rig.state() else {
+        unreachable!()
+    };
+    assert_ne!(why.kind, ErrorKind::NotFound);
+    assert!(why.detail.contains(SET.codec.name), "{}", why.detail);
+    assert!(
+        !rig.dir.join(SET.model.name).exists(),
+        "the model's file went"
+    );
+    assert!(codec.exists(), "the codec stayed");
+    assert_eq!(rig.model.status().model, ModelState::Missing);
+    assert_eq!(rig.last_published(), rig.state());
+    std::fs::remove_dir(&codec).unwrap();
+    let next = rig.pause();
+    rig.model.download().unwrap();
+    rig.wait_for("the download", |state| {
+        matches!(state, State::Unready(Reason::Downloading { .. }))
+    });
+    next.send(Step::Install).unwrap();
+    rig.wait_for("the end", |state| *state == State::Ready);
+}
+
+#[test]
+fn a_deletion_that_works_again_clears_its_failure() {
+    let rig = Rig::new("delete-again", true, true);
+    let codec = rig.dir.join(SET.codec.name);
+    std::fs::remove_file(&codec).unwrap();
+    std::fs::create_dir(&codec).unwrap();
+    rig.model.delete().unwrap();
+    rig.wait_for("the failure", |state| {
+        matches!(state, State::Unready(Reason::DeleteFailed(_)))
+    });
+    std::fs::remove_dir(&codec).unwrap();
+    rig.model.delete().unwrap();
+    rig.wait_for("the deletion", |state| {
         *state == State::Unready(Reason::NoModel)
     });
 }
 
 #[test]
-fn a_download_waits_until_the_start_has_looked() {
+fn a_file_deleted_by_hand_is_downloaded_again_after_a_look() {
+    let rig = Rig::new("by-hand", true, true);
+    std::fs::remove_file(rig.dir.join(SET.codec.name)).unwrap();
+    assert_eq!(rig.state(), State::Ready, "the cache has not looked yet");
+    let next = rig.pause();
+    rig.model.download().unwrap();
+    rig.wait_for("the download", |state| {
+        matches!(state, State::Unready(Reason::Downloading { .. }))
+    });
+    next.send(Step::Install).unwrap();
+    rig.wait_for("the end", |state| *state == State::Ready);
+    assert!(set::present(&rig.dir, &SET.files()));
+}
+
+#[test]
+fn a_download_of_files_still_there_fetches_nothing() {
+    let rig = Rig::new("still-there", true, true);
+    lock(&rig.fetch.0).push(Step::Fail(DownloadError::Http(500)));
+    let count = rig.published_count();
+    rig.model.download().unwrap();
+    rig.wait_for_publish_after(count, "the look");
+    assert_eq!(rig.state(), State::Ready);
+    assert_eq!(lock(&rig.fetch.0).len(), 1, "no fetch");
+}
+
+#[test]
+fn a_download_shows_its_progress_while_the_helper_is_missing() {
+    let rig = Rig::new("no-helper-download", false, false);
+    let missing = State::Unready(Reason::HelperMissing("/app/toolcrab-tts".into()));
+    let next = rig.pause();
+    rig.model.download().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rig.model.status().model != (ModelState::Downloading { done: 1, total: 5 }) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the progress"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(rig.state(), missing, "the helper still comes first");
+    next.send(Step::Install).unwrap();
+    while rig.model.status().model != ModelState::Ready {
+        assert!(Instant::now() < deadline, "timed out waiting for the end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(rig.state(), missing);
+    assert!(set::present(&rig.dir, &SET.files()));
+}
+
+#[test]
+fn an_engine_that_fails_otherwise_is_its_own_reason_and_starts_no_holder() {
+    let dir = folder("engine-failed");
+    let model = start(
+        Deps {
+            engine: Box::new(|| Err(Error::Io("no threads left".into()))),
+            ..deps(&dir, true, Arc::default(), None)
+        },
+        Keep::FiveMinutes,
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while model.status().state == State::Unready(Reason::Starting) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        model.status().state,
+        State::Unready(Reason::EngineFailed(
+            "speech engine I/O: no threads left".into()
+        ))
+    );
+    assert!(model.holder().is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_new_service_waits_for_the_stalled_download_of_a_stopped_one() {
+    let dir = folder("two-writers");
+    let old = Rig::in_dir(dir.clone(), true);
+    let (free, stall) = channel();
+    lock(&old.fetch.0).push(Step::Stall(stall));
+    old.model.download().unwrap();
+    old.wait_for("the old progress", |state| {
+        *state == State::Unready(Reason::Downloading { done: 1, total: 5 })
+    });
+    old.model.stop();
+    let new = Rig::in_dir(dir, true);
+    let next = new.pause();
+    new.model.download().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        new.state(),
+        State::Unready(Reason::Downloading { done: 0, total: 5 }),
+        "the new download has not written yet"
+    );
+    assert_eq!(lock(&new.fetch.0).len(), 1, "nor fetched");
+    free.send(()).unwrap();
+    new.wait_for("the new progress", |state| {
+        *state == State::Unready(Reason::Downloading { done: 1, total: 5 })
+    });
+    next.send(Step::Install).unwrap();
+    new.wait_for("the end", |state| *state == State::Ready);
+}
+
+#[test]
+fn a_cancel_frees_a_download_that_waits_for_the_folder() {
+    let rig = Rig::new("cancel-waiting", false, true);
+    let blocker = Claim::take(&rig.dir, &AtomicBool::new(false)).unwrap();
+    rig.model.download().unwrap();
+    let count = rig.published_count();
+    rig.model.cancel();
+    rig.wait_for_publish_after(count + 1, "the thread's end");
+    assert_eq!(rig.state(), State::Unready(Reason::NoModel));
+    drop(blocker);
+    assert!(!set::present(&rig.dir, &SET.files()), "nothing written");
+}
+
+#[test]
+fn a_download_and_a_deletion_wait_until_the_start_has_looked() {
     let dir = folder("early");
+    install(&dir);
     let (go, wait) = channel::<()>();
     let model = start(
         Deps {
@@ -395,11 +610,15 @@ fn a_download_waits_until_the_start_has_looked() {
     )
     .unwrap();
     assert_eq!(model.status().state, State::Unready(Reason::Starting));
-    assert_eq!(
-        model.download(),
-        Err("Read aloud is starting; try again in a moment".into())
-    );
+    assert_eq!(model.download(), Err(STARTING.into()));
+    assert_eq!(model.delete(), Err(STARTING.into()));
     go.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while model.status().state == State::Unready(Reason::Starting) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(model.status().state, State::Ready, "the files stayed");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -422,7 +641,15 @@ fn a_stop_drops_the_holder_out_of_the_budget_and_publishes_nothing_more() {
     let holder = Arc::downgrade(&rig.model.holder().unwrap());
     let count = lock(&rig.published).len();
     rig.model.stop();
-    assert!(holder.upgrade().is_none(), "the holder is gone");
+    assert!(rig.model.holder().is_none(), "taken at once");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while holder.upgrade().is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "the holder is dropped on its thread"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(rig.budget.in_use(), 0);
     rig.model.cancel();
     assert_eq!(lock(&rig.published).len(), count);

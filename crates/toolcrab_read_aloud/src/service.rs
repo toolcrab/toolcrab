@@ -1,21 +1,31 @@
 //! The voice model of Read aloud, without UI: the set of files this machine's tier gets, its
-//! download, cancel and removal (`toolcrab_fetch::set`), and the holder that keeps it in memory
-//! (`toolcrab_tts::SpeechHolder`, in the app's shared memory budget). Every slow step (the look
-//! at the disk, the search for the helper, a download, a removal) runs on a thread of its own;
-//! the calls of the feature only read and change the cached state. Each change is published as a
-//! `Status`.
+//! download, cancel and deletion (`toolcrab_fetch::set`), and the holder that keeps it in memory
+//! (`toolcrab_tts::SpeechHolder`, in the app's shared memory budget). Every slow step (a look at
+//! the disk, the search for the helper, a download, a deletion, the drop of the holder) runs on
+//! a thread of its own; the calls of the feature only read and change the cached state. Each
+//! change is published as a `Status`.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
 use toolcrab_engine_kit::{Budget, Clock, Holder, Keep, NoRoom};
-use toolcrab_fetch::File;
 use toolcrab_fetch::set::{self, DownloadFailure, Downloads, Fetch, ModelState, Report};
+use toolcrab_fetch::{DownloadError, File};
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 
 /// The name of the holder's unloading thread.
 const THREAD: &str = "toolcrab-voice-model";
+
+/// The refusal while the service has not looked for the helper and at the files yet.
+pub const STARTING: &str = "Read aloud is starting; try again in a moment";
+/// The refusal of a download while the files are being deleted.
+pub const DELETING: &str = "the voice model is being deleted; try again in a moment";
+/// The refusal of a deletion while the files download.
+pub const DOWNLOADING: &str = "the voice model is downloading; cancel the download first";
 
 /// Whether the voice model can be used now, and why not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +41,8 @@ pub enum Reason {
     Starting,
     /// The `toolcrab-tts` helper program is not at this path: the app is installed incompletely.
     HelperMissing(PathBuf),
+    /// The engine or its holder did not start for another reason: the error as written.
+    EngineFailed(String),
     NoModel,
     /// Bytes of the whole set.
     Downloading {
@@ -38,6 +50,17 @@ pub enum Reason {
         total: u64,
     },
     DownloadFailed(DownloadFailure),
+    /// The last deletion stopped at a file it could not delete; the files after it stay.
+    DeleteFailed(DeleteFailure),
+}
+
+/// Why the last deletion failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteFailure {
+    /// The kind of the error, which names no path.
+    pub kind: ErrorKind,
+    /// The error as written, with the file's path: for the log and the page's tooltip.
+    pub detail: String,
 }
 
 /// What the page and `read_aloud.status` show, as the service last found it.
@@ -46,7 +69,7 @@ pub struct Status {
     pub state: State,
     /// The set of files this machine's tier gets.
     pub set: &'static ModelSet,
-    /// The download state of the set, for the model block.
+    /// The download state of the set, for the model block; also while the helper is missing.
     pub model: ModelState,
 }
 
@@ -56,9 +79,10 @@ pub struct Deps<E> {
     pub dir: PathBuf,
     pub set: &'static ModelSet,
     pub fetch: Arc<dyn Fetch>,
-    /// Prepares the folders and finds the helper, giving the engine over it or the path where
-    /// the helper is missing; looks at the disk, so it runs on the start thread.
-    pub engine: Box<dyn FnOnce() -> Result<E, PathBuf> + Send>,
+    /// Prepares the folders and finds the helper, giving the engine over it, or why not
+    /// (`Error::HelperMissing` with the path where it is missing); looks at the disk, so it runs
+    /// on the start thread.
+    pub engine: Box<dyn FnOnce() -> Result<E, Error> + Send>,
     pub clock: Arc<dyn Clock>,
     /// The memory limit the app's models share; none: the model is counted nowhere.
     pub budget: Option<Arc<Budget>>,
@@ -72,16 +96,17 @@ pub trait Model: Send + Sync {
     fn status(&self) -> Status;
     /// How long the model stays in memory after a use.
     fn set_keep(&self, keep: Keep);
-    /// Downloads the set; nothing when it is there or coming. Refused while the service starts
-    /// or removes the files.
+    /// Downloads the set; nothing when it is there or coming. When the files were there at the
+    /// last look, a look on a thread downloads them after all if one is gone. Refused while the
+    /// service starts or deletes the files.
     fn download(&self) -> Result<(), String>;
     /// Stops the download; the part kept on disk lets the next one resume.
     fn cancel(&self);
-    /// Takes the model out of memory and removes its files, on a thread; refused while it
-    /// downloads.
-    fn remove(&self) -> Result<(), String>;
-    /// Stops the download and drops the holder, which leaves the budget once no removal holds
-    /// it; nothing is published after this.
+    /// Takes the model out of memory and deletes its files, on a thread; refused while the
+    /// service starts or the model downloads.
+    fn delete(&self) -> Result<(), String>;
+    /// Stops the download and hands the holder to a thread that drops it (which stops the
+    /// helper); it leaves the budget once no deletion holds it. Nothing is published after this.
     fn stop(&self);
 }
 
@@ -98,13 +123,15 @@ pub struct VoiceModel<E: Engine + 'static> {
 struct Inner<E: Engine + 'static> {
     stopped: bool,
     keep: Keep,
-    /// `None` until the start thread looked; then the holder over the helper, or where the
-    /// helper is missing.
-    helper: Option<Result<Arc<SpeechHolder<E>>, PathBuf>>,
-    /// Every file of the set is on disk with its size.
+    /// `None` until the start thread looked; then the holder over the helper, or why there is
+    /// none (`Reason::HelperMissing` or `Reason::EngineFailed`).
+    helper: Option<Result<Arc<SpeechHolder<E>>, Reason>>,
+    /// Every file of the set was on disk with its size at the last look.
     present: bool,
     downloads: Downloads,
-    removing: bool,
+    deleting: bool,
+    /// Kept until the next download or deletion starts.
+    delete_failure: Option<DeleteFailure>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -114,6 +141,75 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the budget's refusal of a load becomes.
 fn no_room(why: NoRoom) -> Error {
     Error::LoadFailed(why.to_string())
+}
+
+/// The folders whose files a download or a deletion changes now, of every service. A service
+/// started again after a stop can meet the download thread of the stopped one, which ends only
+/// at its next read (a stalled network takes up to a minute): the new one waits for it.
+static BUSY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static FREED: Condvar = Condvar::new();
+
+/// A folder claimed in `BUSY`, given back when dropped.
+struct Claim(PathBuf);
+
+impl Claim {
+    /// Waits until no one else claims `dir`; `None` once `cancel` is set while it waits.
+    fn take(dir: &Path, cancel: &AtomicBool) -> Option<Self> {
+        let mut busy = lock(&BUSY);
+        while busy.iter().any(|claimed| claimed == dir) {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            busy = FREED
+                .wait_timeout(busy, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        busy.push(dir.to_path_buf());
+        Some(Self(dir.to_path_buf()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        lock(&BUSY).retain(|claimed| *claimed != self.0);
+        FREED.notify_all();
+    }
+}
+
+/// A `Fetch` that claims the folder for each file, so a `.part` never has two writers.
+struct OneWriter(Arc<dyn Fetch>);
+
+impl Fetch for OneWriter {
+    fn fetch(
+        &self,
+        file: &File,
+        dir: &Path,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(u64, u64),
+    ) -> Result<PathBuf, DownloadError> {
+        let Some(_claim) = Claim::take(dir, cancel) else {
+            return Err(DownloadError::Cancelled);
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DownloadError::Cancelled);
+        }
+        self.0.fetch(file, dir, cancel, progress)
+    }
+}
+
+/// The reason an engine that did not start gives, logged.
+fn engine_failed(error: Error) -> Reason {
+    match error {
+        Error::HelperMissing(path) => {
+            log::warn!("read aloud: no speech helper at {}", path.display());
+            Reason::HelperMissing(path)
+        }
+        other => {
+            log::error!("read aloud: the speech engine did not start: {other}");
+            Reason::EngineFailed(other.to_string())
+        }
+    }
 }
 
 /// Starts the service: publishes `Reason::Starting` at once, then looks for the helper and the
@@ -134,7 +230,7 @@ pub fn start<E: Engine + 'static>(
     let model = Arc::new_cyclic(|me| VoiceModel {
         dir,
         set,
-        fetch,
+        fetch: Arc::new(OneWriter(fetch)),
         publish,
         me: me.clone(),
         inner: Mutex::new(Inner {
@@ -143,7 +239,8 @@ pub fn start<E: Engine + 'static>(
             helper: None,
             present: false,
             downloads: Downloads::default(),
-            removing: false,
+            deleting: false,
+            delete_failure: None,
         }),
     });
     model.changed(&lock(&model.inner));
@@ -152,7 +249,7 @@ pub fn start<E: Engine + 'static>(
         .name("toolcrab-read-aloud-start".into())
         .spawn(move || {
             let Some(model) = me.upgrade() else { return };
-            let found = engine().and_then(|engine| {
+            let found = engine().map_err(engine_failed).and_then(|engine| {
                 let loads = Loads(engine);
                 let holder = match &budget {
                     Some(budget) => Holder::start_sharing(loads, clock, THREAD, budget, no_room),
@@ -160,7 +257,7 @@ pub fn start<E: Engine + 'static>(
                 };
                 holder.map_err(|error| {
                     log::error!("read aloud: the voice model's holder did not start: {error}");
-                    PathBuf::new()
+                    Reason::EngineFailed(format!("the voice model's holder did not start: {error}"))
                 })
             });
             let present = model.on_disk();
@@ -168,9 +265,6 @@ pub fn start<E: Engine + 'static>(
                 let mut inner = lock(&model.inner);
                 if inner.stopped {
                     return;
-                }
-                if let Err(path) = &found {
-                    log::warn!("read aloud: no speech helper at {}", path.display());
                 }
                 inner.helper = Some(found);
                 inner.present = present;
@@ -201,18 +295,21 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     fn status_of(&self, inner: &Inner<E>) -> Status {
         let model = inner.downloads.state(self.set.id, inner.present);
-        let state = match (&inner.helper, &model) {
-            (None, _) => State::Unready(Reason::Starting),
-            (Some(Err(path)), _) => State::Unready(Reason::HelperMissing(path.clone())),
-            (Some(Ok(_)), ModelState::Ready) => State::Ready,
-            (Some(Ok(_)), ModelState::Missing) => State::Unready(Reason::NoModel),
-            (Some(Ok(_)), ModelState::Downloading { done, total }) => {
+        let state = match (&inner.helper, &model, &inner.delete_failure) {
+            (None, _, _) => State::Unready(Reason::Starting),
+            (Some(Err(reason)), _, _) => State::Unready(reason.clone()),
+            (Some(Ok(_)), ModelState::Downloading { done, total }, _) => {
                 State::Unready(Reason::Downloading {
                     done: *done,
                     total: *total,
                 })
             }
-            (Some(Ok(_)), ModelState::Failed(why)) => {
+            (Some(Ok(_)), _, Some(failure)) => {
+                State::Unready(Reason::DeleteFailed(failure.clone()))
+            }
+            (Some(Ok(_)), ModelState::Ready, None) => State::Ready,
+            (Some(Ok(_)), ModelState::Missing, None) => State::Unready(Reason::NoModel),
+            (Some(Ok(_)), ModelState::Failed(why), None) => {
                 State::Unready(Reason::DownloadFailed(why.clone()))
             }
         };
@@ -250,6 +347,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     fn start_download(&self, inner: &mut Inner<E>) {
+        inner.downloads.clear_failure();
+        inner.delete_failure = None;
         let me = self.me.clone();
         inner.downloads.start(
             self.set.id,
@@ -288,8 +387,31 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
     }
 
-    /// Takes the model out of memory, then removes the files; on the removal's thread.
-    fn removed(&self, holder: Option<Arc<SpeechHolder<E>>>) {
+    /// Downloads the set after all when a look at the disk finds a file gone since the last
+    /// look (deleted by hand); on a thread of its own. Publishes once it has looked.
+    fn look_again(&self) {
+        let Some(me) = self.me.upgrade() else { return };
+        let spawned = std::thread::Builder::new()
+            .name("toolcrab-voice-model-look".into())
+            .spawn(move || {
+                let present = me.on_disk();
+                let mut inner = lock(&me.inner);
+                // Only a gone file corrects the cache: a deletion since the look knows better.
+                if !present && inner.present && !inner.deleting && inner.helper.is_some() {
+                    log::info!("read aloud: a voice model file is gone; downloading it again");
+                    inner.present = false;
+                    me.start_download(&mut inner);
+                }
+                me.changed(&inner);
+            });
+        if let Err(error) = spawned {
+            log::warn!("read aloud: cannot look at the voice model's files: {error}");
+        }
+    }
+
+    /// Takes the model out of memory, then deletes the files; on the deletion's thread.
+    fn deleted(&self, holder: Option<Arc<SpeechHolder<E>>>) {
+        let _claim = Claim::take(&self.dir, &AtomicBool::new(false));
         let files = self.files();
         let mut result = Ok(false);
         let mut remove = || result = set::remove(&self.dir, &files);
@@ -300,14 +422,24 @@ impl<E: Engine + 'static> VoiceModel<E> {
             }
             None => remove(),
         }
-        match &result {
-            Ok(removed) => log::info!("read aloud: voice model removed ({removed})"),
-            Err(error) => log::warn!("read aloud: the voice model was not removed: {error}"),
-        }
+        let failure = match result {
+            Ok(removed) => {
+                log::info!("read aloud: voice model deleted ({removed})");
+                None
+            }
+            Err(error) => {
+                log::warn!("read aloud: the voice model was not deleted: {error}");
+                Some(DeleteFailure {
+                    kind: error.kind(),
+                    detail: error.to_string(),
+                })
+            }
+        };
         let present = self.on_disk();
         let mut inner = lock(&self.inner);
-        inner.removing = false;
+        inner.deleting = false;
         inner.present = present;
+        inner.delete_failure = failure;
         self.changed(&inner);
     }
 }
@@ -329,16 +461,17 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
 
     fn download(&self) -> Result<(), String> {
         let mut inner = lock(&self.inner);
-        if inner.removing {
-            return Err("the voice model is being removed; try again in a moment".into());
+        if inner.deleting {
+            return Err(DELETING.into());
         }
         if inner.helper.is_none() {
-            return Err("Read aloud is starting; try again in a moment".into());
+            return Err(STARTING.into());
         }
         if inner.present {
+            drop(inner);
+            self.look_again();
             return Ok(());
         }
-        inner.downloads.clear_failure();
         self.start_download(&mut inner);
         self.changed(&inner);
         Ok(())
@@ -350,12 +483,16 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         self.changed(&inner);
     }
 
-    fn remove(&self) -> Result<(), String> {
+    fn delete(&self) -> Result<(), String> {
         let mut inner = lock(&self.inner);
-        if inner.downloads.running().is_some() {
-            return Err("the voice model is downloading; cancel the download first".into());
+        // The start thread's look at the disk would overwrite what the deletion finds.
+        if inner.helper.is_none() {
+            return Err(STARTING.into());
         }
-        if inner.removing {
+        if inner.downloads.running().is_some() {
+            return Err(DOWNLOADING.into());
+        }
+        if inner.deleting {
             return Ok(());
         }
         let Some(me) = self.me.upgrade() else {
@@ -363,23 +500,36 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         };
         let holder = inner.helper.clone().and_then(Result::ok);
         let spawned = std::thread::Builder::new()
-            .name("toolcrab-voice-model-remove".into())
-            .spawn(move || me.removed(holder));
+            .name("toolcrab-voice-model-delete".into())
+            .spawn(move || me.deleted(holder));
         match spawned {
             Ok(_) => {
-                inner.removing = true;
+                inner.deleting = true;
                 inner.downloads.clear_failure();
+                inner.delete_failure = None;
+                self.changed(&inner);
                 Ok(())
             }
-            Err(error) => Err(format!("cannot start the removal: {error}")),
+            Err(error) => Err(format!("cannot start the deletion: {error}")),
         }
     }
 
     fn stop(&self) {
-        let mut inner = lock(&self.inner);
-        inner.stopped = true;
-        inner.downloads.cancel();
-        inner.helper = None;
+        let helper = {
+            let mut inner = lock(&self.inner);
+            inner.stopped = true;
+            inner.downloads.cancel();
+            inner.helper.take()
+        };
+        // The last holder's drop stops the helper process and waits for it to exit.
+        if let Some(Ok(holder)) = helper {
+            let dropped = std::thread::Builder::new()
+                .name("toolcrab-voice-model-drop".into())
+                .spawn(move || drop(holder));
+            if let Err(error) = dropped {
+                log::warn!("read aloud: the voice model's holder dropped in place: {error}");
+            }
+        }
     }
 }
 

@@ -124,7 +124,7 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
-| `toolcrab_read_aloud` | Read aloud, so far its voice model: the set this machine's tier gets (`toolcrab_tts::tier`), its download, cancel and removal, the holder in the shared memory `Budget`, the `[read_aloud]` settings, `read_aloud.status` and the Settings page; offered only where a tier exists |
+| `toolcrab_read_aloud` | Read aloud, so far its voice model: the set this machine's tier gets (`toolcrab_tts::tier`), its download, cancel and deletion, the holder in the shared memory `Budget`, the `[read_aloud]` settings, `read_aloud.status` and the Settings page; offered only where a tier exists, and registered in a real build only once `toolcrab_read_aloud::OFFERED` is on (it is off until reading is built; the tests register it always) |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
@@ -1221,8 +1221,10 @@ Invariants:
 Say the feature is "snippets".
 
 1. Make `crates/toolcrab_snippets`, add it to the root `[workspace.dependencies]` and to
-   `crates/toolcrab/Cargo.toml`. It may depend on `toolcrab_core`, `toolcrab_ui` and
-   `toolcrab_platform`, never on another feature crate or the binary.
+   `crates/toolcrab/Cargo.toml`. It may depend on `toolcrab_core`, `toolcrab_ui`,
+   `toolcrab_platform` and the shared engine crates (`toolcrab_engine_kit`, `toolcrab_fetch`,
+   `toolcrab_tts`, `toolcrab_speech`, `toolcrab_llm`), never on another feature crate or the
+   binary.
 2. In `src/lib.rs`: `pub const ID`, the `Feature` (`commands` with their `effect` and `Rules`,
    `handle`), the settings struct and `pub fn settings() -> Vec<SettingSpec>`, and a service
    thread if it does slow work.
@@ -1237,7 +1239,8 @@ Say the feature is "snippets".
 The tests check the rest: a feature without a `FeatureUi` (unless in `features::HEADLESS`), a
 setting without a row (unless in `NO_SETTINGS_CONTROL`), a quick item without commands, a
 logged command without `LogArgs`, or a setting without a live apply all fail. Nothing else in
-the binary names the feature.
+the binary's code names the feature; the binary's tests list it in their tables (command lists,
+MCP tools, the agent log, settings pages).
 
 ## 14. Conventions
 

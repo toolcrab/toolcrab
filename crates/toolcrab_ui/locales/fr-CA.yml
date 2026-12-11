@@ -86,7 +86,7 @@ features:
     description: "Ce qui écoute sur un port et ce qui utilise le processeur ou la mémoire, avec un arrêt sans risque."
   read_aloud:
     name: "Lecture à voix haute"
-    description: "Lit le texte à voix haute sur cet ordinateur; pour l’instant, son modèle de lecture et ses réglages."
+    description: "Lit le texte à voix haute sur cet ordinateur."
   timer:
     name: "Minuterie"
     description: "Minuteries sur l’îlot, avec une alerte et un son à la fin."
@@ -275,7 +275,7 @@ settings:
         label: "Niveau des autres apps"
     read_aloud:
       keep:
-        label: "Garder le modèle de lecture en mémoire"
+        label: "Garder le modèle vocal en mémoire"
       speed_percent:
         label: "Vitesse de lecture"
       default_language:
@@ -536,14 +536,16 @@ settings:
     keep_five_minutes: "5 minutes"
     keep_while_running: "Tant que l’app est ouverte"
   read_aloud:
-    model_group: "Modèle de lecture"
+    model_group: "Modèle vocal"
     model_state: "Fichiers du modèle"
     model_missing: "Non téléchargé"
     licence: "Usage non commercial uniquement (CC BY-NC 4.0)"
-    model_remove: "Supprimer les fichiers pour libérer de l’espace disque. Ils peuvent être téléchargés à nouveau"
+    model_delete: "Supprimer les fichiers pour libérer de l’espace disque. Ils peuvent être téléchargés à nouveau"
+    delete_failed: "Impossible de supprimer les fichiers"
     helper: "Assistant vocal"
     helper_missing: "Introuvable : réinstaller l’app"
-    keep_description: "Combien de temps le modèle de lecture reste en mémoire après avoir lu. Le recharger prend environ une seconde. Un modèle inutilisé est libéré plus tôt si un autre modèle a besoin de la mémoire."
+    helper_failed: "Démarrage impossible : rouvrir l’app"
+    keep_description: "Combien de temps le modèle vocal reste en mémoire après avoir lu. Le recharger prend environ une seconde. Un modèle inutilisé est libéré plus tôt si un autre modèle a besoin de la mémoire."
     reading_group: "Lecture"
     language_auto: "Celle de l’app"
     default_language_description: "Pour un texte dont la langue ne peut pas être reconnue."

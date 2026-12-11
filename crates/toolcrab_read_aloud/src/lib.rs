@@ -1,13 +1,13 @@
 //! Read aloud: text read in a voice of the voice model on this machine. So far its voice model:
-//! the set of files this machine's quality tier gets, its download and removal, the holder that
+//! the set of files this machine's quality tier gets, its download and deletion, the holder that
 //! keeps it in memory within the app's memory budget, its `[read_aloud]` settings and
-//! `read_aloud.status`. Offered only where `toolcrab_tts::tier` gives a tier. `service` holds the
-//! logic and must not import gpui; `ui` holds the Settings page.
+//! `read_aloud.status`. Offered only where `toolcrab_tts::tier` gives a tier, and in a real build
+//! only once `OFFERED` is on. `service` holds the logic and must not import gpui; `ui` holds the
+//! Settings page.
 
 pub mod service;
 pub mod ui;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,25 +18,29 @@ use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 use toolcrab_engine_kit::{Budget, Clock, Keep};
 use toolcrab_fetch::UreqHttp;
-use toolcrab_fetch::set::HttpFetch;
+use toolcrab_fetch::set::{HttpFetch, ModelState};
 use toolcrab_platform::Capability;
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{Language, ProcessEngine, Tier};
 
 use service::{Deps, Model, Publish, Reason, State, Status};
 
+/// Whether the app registers Read aloud (its row in Modules, its page, its commands). Off until
+/// it reads text; its own tests and the app's run it all the same.
+pub const OFFERED: bool = false;
+
 pub const ID: &str = "read_aloud";
 pub const STATUS: &str = "read_aloud.status";
 pub const MODEL_DOWNLOAD: &str = "read_aloud.model_download";
 pub const MODEL_CANCEL: &str = "read_aloud.model_cancel";
-pub const MODEL_REMOVE: &str = "read_aloud.model_remove";
+pub const MODEL_DELETE: &str = "read_aloud.model_delete";
 /// The folder of the voice model's files in the app's `models` folder.
-pub const VOICE_DIR: &str = "voice";
+const VOICE_DIR: &str = "voice";
 /// The `default_language` word for the app's language when the voices speak it, else English.
 pub const AUTO: &str = "auto";
 /// The reading speed's range, in percent of the voice's own pace (the player's 0.5x to 2x).
-pub const MIN_SPEED_PERCENT: i64 = 50;
-pub const MAX_SPEED_PERCENT: i64 = 200;
+const MIN_SPEED_PERCENT: i64 = 50;
+const MAX_SPEED_PERCENT: i64 = 200;
 
 /// The languages read, by the code `default_language` stores: those with voices
 /// (`toolcrab_tts::voices`).
@@ -159,7 +163,7 @@ pub fn settings() -> Vec<SettingSpec> {
 
 /// The quality tier of this computer: its GPU for the models and its memory; `None`: not
 /// offered here.
-pub fn this_tier() -> Option<Tier> {
+fn this_tier() -> Option<Tier> {
     let gpu = toolcrab_platform::capabilities().offers(Some(Capability::ModelGpu));
     toolcrab_tts::tier(gpu, toolcrab_platform::machine_facts().memory)
 }
@@ -203,12 +207,7 @@ fn start_system(
         fetch: Arc::new(HttpFetch(UreqHttp::new())),
         engine: Box::new(move || {
             keep_out_of_backups(&models);
-            toolcrab_tts::helper_path()
-                .map(ProcessEngine::new)
-                .map_err(|error| match error {
-                    toolcrab_tts::Error::HelperMissing(path) => path,
-                    _ => PathBuf::new(),
-                })
+            toolcrab_tts::helper_path().map(ProcessEngine::new)
         }),
         clock: Arc::new(WallClock),
         budget,
@@ -294,28 +293,41 @@ impl ReadAloudFeature {
 }
 
 /// `read_aloud.status`'s answer for `status` with `settings`, in an app shown in `ui_locale`.
+/// It names no path: the helper's is on the page and in the log.
 fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -> Value {
     let (reason, detail) = match &status.state {
         State::Ready => (None, None),
         State::Unready(reason) => match reason {
             Reason::Starting => (Some("starting"), None),
-            Reason::HelperMissing(path) => (
+            Reason::HelperMissing(_) => (
                 Some("helper_missing"),
-                Some(format!("no speech helper at {}", path.display())),
+                Some("the speech helper is not beside the app; install the app again".into()),
             ),
+            Reason::EngineFailed(why) => (Some("engine_failed"), Some(why.clone())),
             Reason::NoModel => (Some("no_model"), None),
             Reason::Downloading { .. } => (Some("downloading"), None),
             Reason::DownloadFailed(why) => (Some("download_failed"), Some(why.detail.clone())),
+            Reason::DeleteFailed(why) => (
+                Some("delete_failed"),
+                Some(format!("a file could not be deleted: {}", why.kind)),
+            ),
         },
     };
-    let bytes: u64 = status.set.files().iter().map(|file| file.bytes).sum();
+    let files = match &status.model {
+        ModelState::Missing => "missing",
+        ModelState::Downloading { .. } => "downloading",
+        ModelState::Ready => "downloaded",
+        ModelState::Failed(_) => "failed",
+    };
     let mut answer = json!({
         "state": if reason.is_none() { "ready" } else { "unready" },
         "model": status.set.id,
-        "bytes": bytes,
+        "bytes": status.set.bytes(),
+        "files": files,
         "keep": settings.keep().as_config(),
-        "speed": settings.speed(),
-        "default_language": settings.language(ui_locale),
+        "speed_percent": settings.speed_percent,
+        "default_language": settings.default_language,
+        "default_language_in_use": settings.language(ui_locale),
     });
     if let Some(reason) = reason {
         answer["reason"] = json!(reason);
@@ -323,8 +335,10 @@ fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -
     if let Some(detail) = detail {
         answer["detail"] = json!(detail);
     }
-    if let State::Unready(Reason::Downloading { done, total }) = status.state {
-        answer["downloaded"] = json!(done.min(total));
+    match &status.model {
+        ModelState::Downloading { done, total } => answer["downloaded"] = json!(done.min(total)),
+        ModelState::Failed(why) => answer["download_error"] = json!(why.detail),
+        ModelState::Missing | ModelState::Ready => {}
     }
     answer
 }
@@ -339,7 +353,7 @@ impl Feature for ReadAloudFeature {
     }
 
     fn description(&self) -> &'static str {
-        "Reads text aloud in a voice on this computer; for now its voice model and settings."
+        "Reads text aloud in a voice on this computer."
     }
 
     fn needs(&self) -> Option<Capability> {
@@ -348,7 +362,7 @@ impl Feature for ReadAloudFeature {
 
     /// Its own tests run it on any machine, with fakes.
     fn available(&self) -> bool {
-        cfg!(test) || this_tier().is_some()
+        cfg!(test) || (self.offers(self.needs()) && this_tier().is_some())
     }
 
     fn start(&mut self) -> Result<()> {
@@ -359,9 +373,17 @@ impl Feature for ReadAloudFeature {
                 shared.publish(Some(status));
             }
         });
-        let model = (self.start_model)(self.budget.clone(), keep, publish)?;
-        *lock(&self.shared.model) = Some(model);
-        Ok(())
+        match (self.start_model)(self.budget.clone(), keep, publish) {
+            Ok(model) => {
+                *lock(&self.shared.model) = Some(model);
+                Ok(())
+            }
+            Err(error) => {
+                // The service may have published its start before the error.
+                self.shared.publish(None);
+                Err(error)
+            }
+        }
     }
 
     fn stop(&mut self) {
@@ -377,16 +399,19 @@ impl Feature for ReadAloudFeature {
             CommandSpec::without_params(
                 STATUS,
                 "Show whether Read aloud can read now, and why not. `state` is ready or unready \
-                 with a `reason` (starting, helper_missing, no_model, downloading, \
-                 download_failed; `detail` says more); `model` and `bytes` name the voice \
-                 model this computer gets and its download size, `downloaded` the bytes so far; \
-                 then the reading settings in effect.",
+                 with a `reason` (starting, helper_missing, engine_failed, no_model, downloading, \
+                 download_failed, delete_failed; `detail` says more). `model` and `bytes` name \
+                 the voice model this computer gets and its download size; `files` is missing, \
+                 downloading, downloaded or failed, with `downloaded` the bytes so far and \
+                 `download_error` why the last download failed. Then the settings as stored: \
+                 `keep`, `speed_percent`, `default_language` (auto or a code), and \
+                 `default_language_in_use`, the code that auto stands for now.",
                 Effect::ReadOnly,
             ),
             CommandSpec::without_params(
                 MODEL_DOWNLOAD,
                 "Download the voice model (about 0.7 to 1 GB, once). It resumes a stopped one; \
-                 nothing when it is there.",
+                 nothing when it is there, unless a file of it was deleted by hand.",
                 Effect::Changes,
             )
             .reaching_out()
@@ -398,10 +423,10 @@ impl Feature for ReadAloudFeature {
             )
             .logs(LogArgs::All),
             CommandSpec::without_params(
-                MODEL_REMOVE,
+                MODEL_DELETE,
                 "Delete the downloaded voice model's files. It is taken out of memory first and \
-                 can be downloaded again; refused while it downloads. read_aloud.status shows \
-                 when it is gone.",
+                 can be downloaded again; refused while it downloads. It answers at once; \
+                 read_aloud.status shows when the files are gone, or delete_failed.",
                 Effect::Destructive,
             )
             .logs(LogArgs::All),
@@ -426,9 +451,9 @@ impl Feature for ReadAloudFeature {
                 model.cancel();
                 Ok(answer(&*model))
             }
-            MODEL_REMOVE => {
-                model.remove().map_err(|why| anyhow!(why))?;
-                Ok(json!({ "removing": model.status().set.id }))
+            MODEL_DELETE => {
+                model.delete().map_err(|why| anyhow!(why))?;
+                Ok(json!({ "id": model.status().set.id, "deleting": true }))
             }
             other => bail!("unknown command `{other}`"),
         }

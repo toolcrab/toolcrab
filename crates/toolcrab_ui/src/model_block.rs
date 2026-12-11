@@ -126,7 +126,8 @@ pub fn keep_options(
         .collect()
 }
 
-/// Runs a click of the row: the command a button names, or the removal.
+/// Runs a click of the row's button with the command it names (the removal goes through
+/// `OnRemove`).
 pub type OnButton = Rc<dyn Fn(&'static str, &mut App)>;
 /// The removal of a model's files.
 pub type OnRemove = Rc<dyn Fn(&mut App)>;

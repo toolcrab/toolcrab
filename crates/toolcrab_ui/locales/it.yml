@@ -86,7 +86,7 @@ features:
     description: Chi è in ascolto su una porta e chi usa CPU o memoria, con un Arresta sicuro.
   read_aloud:
     name: "Lettura ad alta voce"
-    description: "Legge il testo ad alta voce su questo computer; per ora, il suo modello di lettura e le sue impostazioni."
+    description: "Legge il testo ad alta voce su questo computer."
   timer:
     name: Timer
     description: Timer con conto alla rovescia sull'isola, con un avviso e un suono alla fine.
@@ -275,7 +275,7 @@ settings:
         label: "Livello delle altre app"
     read_aloud:
       keep:
-        label: "Tieni il modello di lettura in memoria"
+        label: "Tieni il modello vocale in memoria"
       speed_percent:
         label: "Velocità di lettura"
       default_language:
@@ -536,14 +536,16 @@ settings:
     keep_five_minutes: "5 minuti"
     keep_while_running: "Finché l’app è aperta"
   read_aloud:
-    model_group: "Modello di lettura"
+    model_group: "Modello vocale"
     model_state: "File del modello"
     model_missing: "Non scaricato"
     licence: "Solo per uso non commerciale (CC BY-NC 4.0)"
-    model_remove: "Elimina i file per liberare spazio su disco. Si possono scaricare di nuovo"
+    model_delete: "Elimina i file per liberare spazio su disco. Si possono scaricare di nuovo"
+    delete_failed: "Impossibile eliminare i file"
     helper: "Assistente vocale"
     helper_missing: "Non trovato: reinstalla l’app"
-    keep_description: "Per quanto tempo il modello di lettura resta in memoria dopo aver letto. Ricaricarlo richiede circa un secondo. Un modello inattivo viene scaricato prima se un altro modello ha bisogno della memoria."
+    helper_failed: "Avvio non riuscito: riapri l’app"
+    keep_description: "Per quanto tempo il modello vocale resta in memoria dopo aver letto. Ricaricarlo richiede circa un secondo. Un modello inattivo viene scaricato prima se un altro modello ha bisogno della memoria."
     reading_group: "Lettura"
     language_auto: "Come l’app"
     default_language_description: "Per un testo di cui non si riconosce la lingua."
