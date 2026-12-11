@@ -533,6 +533,7 @@ fn summary(
         }
         LogArgs::Safe => false,
         LogArgs::All => true,
+        LogArgs::Nothing => return name.to_string(),
     };
     let listed = |key: &str, word: &str| {
         spec.and_then(|spec| spec.params["properties"][key]["enum"].as_array())
@@ -1873,6 +1874,8 @@ read_aloud.previous: changed | read_aloud.previous
 read_aloud.previous odd: read_aloud.previous x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 read_aloud.repeat: changed | read_aloud.repeat
 read_aloud.repeat odd: read_aloud.repeat x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.seek: changed | read_aloud.seek
+read_aloud.seek odd: read_aloud.seek
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1
@@ -2062,6 +2065,7 @@ refused: blocked"#;
                 "dictation.action_run Safe",
                 "dictation.action_add Safe",
                 "dictation.action_update Safe",
+                "read_aloud.seek Nothing",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",
                 "report.open Safe",

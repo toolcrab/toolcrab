@@ -298,6 +298,39 @@ impl SpeechPlayer {
         self.wake();
     }
 
+    /// Jumps to the start of unit `unit` and reports it, even when it plays already, never the
+    /// units passed; nothing happens when it has not arrived. Paused stays paused; a failed
+    /// output as [`SpeechPlayer::previous_sentence`].
+    pub fn jump_to_unit(&self, unit: usize) {
+        let mut inner = lock(&self.inner);
+        if inner.done || unit >= inner.units.len() {
+            return;
+        }
+        inner.halt();
+        inner.reported = None;
+        let target = inner.start_of(Sentence { unit, sentence: 0 });
+        inner.jump(target);
+        drop(inner);
+        self.wake();
+    }
+
+    /// Drops every unit, played or waiting, and the `end`: silence until the next unit pushed,
+    /// which becomes unit 0 and plays from its start. Paused stays paused; a failed output as
+    /// [`SpeechPlayer::previous_sentence`].
+    pub fn clear(&self) {
+        let mut inner = lock(&self.inner);
+        if inner.done {
+            return;
+        }
+        inner.halt();
+        inner.units.clear();
+        inner.ended = false;
+        inner.reported = None;
+        inner.jump(Pos::START);
+        drop(inner);
+        self.wake();
+    }
+
     /// Jumps to the start of the next sentence; `false` (and nothing changes) when it has not
     /// arrived yet or the playback ended. Also `false` when the output cannot start again: the
     /// playback then ends with `End(PlayEnd::Failed)`.

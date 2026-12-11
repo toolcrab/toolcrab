@@ -615,6 +615,7 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         RESUME,
         PREVIOUS,
         REPEAT,
+        SEEK,
     ] {
         assert!(!offered(name), "{name} is never offered to agents");
     }
@@ -641,6 +642,7 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         RESUME,
         PREVIOUS,
         REPEAT,
+        SEEK,
     ] {
         assert_eq!(needs(name), None, "{name}");
     }
@@ -699,6 +701,7 @@ impl Model for ReadsSeven {
             Control::Resume => self
                 .paused
                 .store(false, std::sync::atomic::Ordering::SeqCst),
+            Control::Seek(unit) if unit >= 5 => return Err(ControlError::NoSuchUnit),
             _ => {}
         }
         lock(&self.controls).push(control);
@@ -820,11 +823,36 @@ fn the_controls_reach_the_reading_and_answer_the_pause_asked_for() {
             Control::Resume
         ]
     );
+    let seek =
+        |feature: &mut ReadAloudFeature, args: Value| feature.handle(Command::new(SEEK, args));
+    for unit in [0, 4] {
+        assert_eq!(
+            seek(&mut feature, json!({ "unit": unit })).unwrap(),
+            json!({ "paused": false }),
+            "{unit}"
+        );
+    }
+    for args in [
+        json!({ "unit": 5 }),
+        json!({ "unit": u64::MAX }),
+        json!({ "unit": -1 }),
+        json!({ "unit": "1" }),
+        json!({}),
+    ] {
+        assert!(seek(&mut feature, args.clone()).is_err(), "{args}");
+    }
+    assert_eq!(
+        lock(&model.controls)[4..],
+        [Control::Seek(0), Control::Seek(4)],
+        "a refused seek reaches nothing; an unknown unit is the model's refusal"
+    );
     run(&mut feature, STOP).unwrap();
     for name in [PAUSE, RESUME, PREVIOUS, REPEAT] {
         let error = run(&mut feature, name).unwrap_err();
         assert_eq!(error.to_string(), "Nothing is being read aloud.", "{name}");
     }
+    let error = seek(&mut feature, json!({ "unit": 0 })).unwrap_err();
+    assert_eq!(error.to_string(), "Nothing is being read aloud.");
     assert!(
         feature
             .commands()
@@ -881,6 +909,11 @@ fn an_agent_never_sees_the_pause_and_no_answer_carries_the_place() {
     for name in [STATUS, PAUSE, RESUME, PREVIOUS, REPEAT, READ_CLIPBOARD] {
         answers.push(run(&mut feature, name).unwrap());
     }
+    answers.push(
+        feature
+            .handle(Command::new(SEEK, json!({ "unit": 3 })))
+            .unwrap(),
+    );
     answers.push(as_agent(&mut feature, STOP));
     for answer in answers {
         let text = answer.to_string();

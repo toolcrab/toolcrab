@@ -711,6 +711,83 @@ fn restart_sentence_goes_to_the_current_mark_with_no_grace() {
 }
 
 #[test]
+fn a_jump_to_a_unit_goes_to_its_start_and_tells_only_it() {
+    let output = FakeOutput::new(RATE);
+    let (player, rx) = start(&output, 1.0);
+    player.jump_to_unit(0);
+    assert_eq!(player.place(), None, "nothing to jump to before a unit");
+    for _ in 0..4 {
+        player.push(two_sentences());
+    }
+    output.take(100);
+    let start_of = |unit| {
+        Some(Place {
+            sentence: Sentence { unit, sentence: 0 },
+            sample: 0,
+        })
+    };
+    player.jump_to_unit(3);
+    assert_eq!(player.place(), start_of(3), "on, past two units");
+    player.jump_to_unit(4);
+    assert_eq!(
+        player.place(),
+        start_of(3),
+        "a unit not arrived changes nothing"
+    );
+    player.pause();
+    player.jump_to_unit(1);
+    assert!(player.is_paused(), "a jump keeps a pause");
+    assert_eq!(player.place(), start_of(1), "back");
+    player.resume().unwrap();
+    player.end();
+    let (_, events) = play_to_end(&output, &rx);
+    let told = sentences(&events);
+    let back = told.iter().position(|&s| s == (1, 0)).unwrap();
+    assert!(
+        told[..back].iter().all(|&(unit, _)| unit == 0 || unit == 3),
+        "the units passed are never told: {told:?}"
+    );
+    assert_eq!(
+        told[back..],
+        [(1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1)]
+    );
+    assert_eq!(ends(&events), [&PlayEnd::Finished]);
+}
+
+#[test]
+fn a_clear_drops_every_unit_and_the_end_and_the_next_unit_plays_as_the_first() {
+    let output = FakeOutput::new(RATE);
+    let (player, rx) = start(&output, 1.0);
+    player.push(two_sentences());
+    player.push(two_sentences());
+    player.end();
+    output.take(100);
+    player.pause();
+    player.clear();
+    assert!(player.is_paused(), "a clear keeps a pause");
+    assert_eq!(player.place(), None, "no unit left");
+    player.resume().unwrap();
+    assert_waiting(&player, &output, &rx);
+    player.push(two_sentences());
+    let first = Sentence {
+        unit: 0,
+        sentence: 0,
+    };
+    assert_eq!(
+        player.place(),
+        Some(Place {
+            sentence: first,
+            sample: 0
+        })
+    );
+    player.end();
+    let (_, events) = play_to_end(&output, &rx);
+    let told = sentences(&events);
+    assert_eq!(told[told.len() - 2..], [(0, 0), (0, 1)], "{told:?}");
+    assert_eq!(ends(&events), [&PlayEnd::Finished]);
+}
+
+#[test]
 fn a_speed_change_mid_stream_is_heard_soon_and_has_no_jump() {
     let output = FakeOutput::new(RATE);
     let (player, rx) = start(&output, 1.0);
@@ -1137,7 +1214,7 @@ fn the_player_may_be_dropped_or_stopped_inside_its_end_event() {
 
 #[test]
 fn an_output_that_cannot_start_again_after_a_jump_ends_the_playback_once() {
-    for jump in ["next", "previous", "restart"] {
+    for jump in ["next", "previous", "restart", "unit", "clear"] {
         let output = FakeOutput::new(RATE);
         let (player, rx) = start(&output, 1.0);
         player.push(two_sentences());
@@ -1147,6 +1224,8 @@ fn an_output_that_cannot_start_again_after_a_jump_ends_the_playback_once() {
         match jump {
             "next" => assert!(!player.next_sentence()),
             "previous" => player.previous_sentence(),
+            "unit" => player.jump_to_unit(1),
+            "clear" => player.clear(),
             _ => player.restart_sentence(),
         }
         let (taken, events) = play_to_end(&output, &rx);

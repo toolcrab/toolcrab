@@ -53,6 +53,7 @@ pub const PAUSE: &str = "read_aloud.pause";
 pub const RESUME: &str = "read_aloud.resume";
 pub const PREVIOUS: &str = "read_aloud.previous";
 pub const REPEAT: &str = "read_aloud.repeat";
+pub const SEEK: &str = "read_aloud.seek";
 /// How long a clipboard read may wait for the app that holds it (X11).
 const CLIPBOARD_WAIT: Duration = Duration::from_secs(2);
 /// The folder of the voice model's files in the app's `models` folder.
@@ -771,6 +772,31 @@ impl Feature for ReadAloudFeature {
                 REPEAT,
                 "Read the part being read again from its start. A paused reading stays paused.",
             ),
+            CommandSpec {
+                name: SEEK.into(),
+                description: "Go to the start of part `unit` of the reading, from 0. A paused \
+                              reading stays paused. Refused when no reading runs or its text \
+                              has no such part. It answers `paused`: whether the reading is \
+                              paused now."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "unit": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "The part's number, from 0.",
+                        },
+                    },
+                    "required": ["unit"],
+                    "x-positional": ["unit"],
+                }),
+                effect: Effect::Changes,
+                rules: Default::default(),
+            }
+            // The place in the user's text stays out of the log.
+            .logs(LogArgs::Nothing)
+            .user_only(),
         ]
     }
 
@@ -839,22 +865,27 @@ impl Feature for ReadAloudFeature {
                 let stopped = model.stop_reading().filter(|_| !agent);
                 Ok(json!({ "stopped": stopped }))
             }
-            PAUSE | RESUME | PREVIOUS | REPEAT => {
+            PAUSE | RESUME | PREVIOUS | REPEAT | SEEK => {
                 let control = match command.name.as_str() {
                     PAUSE => Control::Pause,
                     RESUME => Control::Resume,
                     PREVIOUS => Control::Previous,
-                    _ => Control::Repeat,
+                    REPEAT => Control::Repeat,
+                    _ => {
+                        let Some(unit) = command.args["unit"].as_u64() else {
+                            bail!("`unit` must be a part's number, from 0");
+                        };
+                        Control::Seek(usize::try_from(unit).unwrap_or(usize::MAX))
+                    }
                 };
-                model
-                    .control(control)
-                    .map_err(|ControlError::NothingRead| {
-                        anyhow!(toolcrab_ui::i18n::text_in(
-                            "en",
-                            key!("read_aloud.quick.not_reading"),
-                            &[]
-                        ))
-                    })?;
+                model.control(control).map_err(|error| match error {
+                    ControlError::NothingRead => anyhow!(toolcrab_ui::i18n::text_in(
+                        "en",
+                        key!("read_aloud.quick.not_reading"),
+                        &[]
+                    )),
+                    ControlError::NoSuchUnit => anyhow!("the text has no such part"),
+                })?;
                 Ok(json!({ "paused": model.status().paused }))
             }
             other => bail!("unknown command `{other}`"),

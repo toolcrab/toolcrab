@@ -10,7 +10,7 @@ use super::*;
 const LIMIT: Duration = Duration::from_millis(1_000);
 
 /// Three units, each long enough to play more than a second at 1x.
-const LONG: &str = "Alpha runs on through the first part of this text, far longer than one second \
+pub(super) const LONG: &str = "Alpha runs on through the first part of this text, far longer than one second \
                     of speech.\n\nBeta runs on through the second part of this text, far longer \
                     than one second of speech.\n\nGamma ends it.";
 
@@ -22,8 +22,8 @@ const PAIRS: &str = "Alpha opens the text, far longer than one second of speech.
 
 /// A clock moved by hand that counts the reading thread's reads.
 #[derive(Default)]
-struct Hand {
-    ms: AtomicU64,
+pub(super) struct Hand {
+    pub(super) ms: AtomicU64,
     looks: AtomicUsize,
 }
 
@@ -50,7 +50,7 @@ impl Hand {
 
 /// Counts the moves of the place and holds the output at the one asked for.
 #[derive(Default)]
-struct Moves {
+pub(super) struct Moves {
     count: AtomicUsize,
     hold_at: AtomicUsize,
     hold: OnceLock<Arc<AtomicBool>>,
@@ -78,7 +78,7 @@ impl Moves {
 
 /// A ready rig reading up to `max` characters, its model unloaded at once after use, pausing on
 /// `Hand`'s time up to `LIMIT`.
-fn controlled(name: &str, max: usize) -> (Rig, Arc<Hand>, Arc<Moves>) {
+pub(super) fn controlled(name: &str, max: usize) -> (Rig, Arc<Hand>, Arc<Moves>) {
     let (hand, moves) = (Arc::new(Hand::default()), Arc::new(Moves::default()));
     let (clock, seen) = (hand.clone(), moves.clone());
     let rig = Rig::with(name, true, |deps| {
@@ -93,21 +93,21 @@ fn controlled(name: &str, max: usize) -> (Rig, Arc<Hand>, Arc<Moves>) {
     (rig, hand, moves)
 }
 
-fn control(rig: &Rig, control: Control) -> Result<(), ControlError> {
+pub(super) fn control(rig: &Rig, control: Control) -> Result<(), ControlError> {
     Model::control(&*rig.model, control)
 }
 
-fn paused(rig: &Rig) -> bool {
+pub(super) fn paused(rig: &Rig) -> bool {
     rig.model.status().paused
 }
 
 /// The unit playing, from the place.
-fn unit(rig: &Rig) -> Option<usize> {
+pub(super) fn unit(rig: &Rig) -> Option<usize> {
     Model::place(&*rig.model).map(|place| place.unit)
 }
 
 /// Where the player is: its unit and the sample in it.
-fn at(rig: &Rig) -> Option<(usize, u32)> {
+pub(super) fn at(rig: &Rig) -> Option<(usize, u32)> {
     let job = lock(&rig.model.inner).job.clone()?;
     let floor = lock(&job.floor);
     let place = floor.as_ref()?.with(SpeechPlayer::place)??;
@@ -115,7 +115,7 @@ fn at(rig: &Rig) -> Option<(usize, u32)> {
 }
 
 /// Lets the output take `ms` more of the sound, then holds it.
-fn play(rig: &Rig, ms: u64) {
+pub(super) fn play(rig: &Rig, ms: u64) {
     let n = u64::from(toolcrab_tts::SAMPLE_RATE) * ms / 1_000;
     let heard = rig.sounds.heard.load(Ordering::SeqCst);
     *lock(&rig.sounds.budget) = Some(n);
@@ -132,7 +132,7 @@ fn hold_by_budget(rig: &Rig) {
 }
 
 /// Reads `text` up to its second unit, its output held there by its budget.
-fn at_second_unit(rig: &Rig, moves: &Moves, text: &str) -> u64 {
+pub(super) fn at_second_unit(rig: &Rig, moves: &Moves, text: &str) -> u64 {
     moves.hold_after(2);
     let id = rig.read_text(text);
     until("unit 1", || unit(rig) == Some(1));
@@ -149,7 +149,7 @@ fn back_at_second_unit(rig: &Rig, moves: &Moves) {
 }
 
 /// Every control asked for was done on the player; whether the player is paused.
-fn player_paused(rig: &Rig) -> bool {
+pub(super) fn player_paused(rig: &Rig) -> bool {
     let job = lock(&rig.model.inner).job.clone().unwrap();
     until("the controls done", || {
         let controls = lock(&job.controls);

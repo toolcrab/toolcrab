@@ -201,6 +201,9 @@ pub enum Control {
     /// The player's speed, 1.0 at the voice's own pace; clamped to `MIN_SPEED..=MAX_SPEED`, a
     /// non-finite one is ignored.
     Speed(f32),
+    /// To the start of unit `n` (from 0); units skipped ahead are never voiced. Refused at or
+    /// past the units' count.
+    Seek(usize),
 }
 
 /// Why a `Control` was refused.
@@ -208,6 +211,8 @@ pub enum Control {
 pub enum ControlError {
     /// No reading runs.
     NothingRead,
+    /// The text has no such unit.
+    NoSuchUnit,
 }
 
 /// Where the reading that runs is, for the user's own player only: never in a command's answer,
@@ -237,6 +242,20 @@ struct Played {
     paused_since: Option<u64>,
     /// The player's speed, also for a player started later.
     speed: f32,
+    /// The unit of the player's first clip; the player holds units `base..next`.
+    base: usize,
+    /// The next unit to voice.
+    next: usize,
+    /// The unit a seek went to, until the player tells it plays: the units it tells before
+    /// are of the old place.
+    target: Option<usize>,
+    /// The unit of the latest seek, until `play_control` jumps the player there.
+    jump: Option<usize>,
+    /// The player still holds the units of the place before a seek out of `base..next`.
+    stale: bool,
+    /// Each unit the player told it plays, in order.
+    #[cfg(test)]
+    heard: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -252,8 +271,15 @@ impl Progress {
             let mut played = lock(&self.played);
             match event {
                 SpeechEvent::Sentence(sentence) => {
-                    let moved = played.playing != sentence.unit;
-                    played.playing = sentence.unit;
+                    let unit = played.base + sentence.unit;
+                    if played.stale || played.target.is_some_and(|target| target != unit) {
+                        return false;
+                    }
+                    played.target = None;
+                    #[cfg(test)]
+                    played.heard.push(unit);
+                    let moved = played.playing != unit;
+                    played.playing = unit;
                     moved
                 }
                 SpeechEvent::End(end) => {
@@ -268,7 +294,8 @@ impl Progress {
 }
 
 /// One reading. Its locks nest only as `floor`, then the player's or `progress.played`;
-/// `texts` and `controls` are taken alone.
+/// `texts` and `controls` are taken alone. A push, an end and a seek's jump decide under
+/// `floor`, so the player's units stay `base..next`.
 pub(super) struct Job {
     pub(super) id: u64,
     /// The arbiter's era when the reading was asked for.
@@ -331,7 +358,19 @@ impl Job {
                 Control::Speed(speed) if speed.is_finite() => {
                     played.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
                 }
-                Control::Speed(_) | Control::Previous | Control::Repeat => {}
+                Control::Seek(unit) => {
+                    played.playing = unit;
+                    played.target = Some(unit);
+                    played.jump = Some(unit);
+                    if !(played.base..played.next).contains(&unit) {
+                        played.base = unit;
+                        played.next = unit;
+                        played.stale = true;
+                    }
+                }
+                // They go by the unit the player plays, which it tells.
+                Control::Previous | Control::Repeat => played.target = None,
+                Control::Speed(_) => {}
             }
         }
         // A wait looks at the pause again.
@@ -374,6 +413,12 @@ impl Job {
     fn play_control(&self, control: Control) {
         let failed = {
             let floor = lock(&self.floor);
+            // Only the latest seek moves the player; `Some(None)` drops its units.
+            let seek = matches!(control, Control::Seek(_)).then(|| {
+                let mut played = lock(&self.progress.played);
+                let unit = played.jump.take()?;
+                Some((!std::mem::take(&mut played.stale)).then(|| unit - played.base))
+            });
             let Some(floor) = floor.as_ref() else { return };
             let done = floor.with(|player| {
                 match control {
@@ -382,6 +427,11 @@ impl Job {
                     Control::Previous => player.previous_sentence(),
                     Control::Repeat => player.restart_sentence(),
                     Control::Speed(speed) => player.set_speed(speed),
+                    Control::Seek(_) => match seek.flatten() {
+                        Some(Some(clip)) => player.jump_to_unit(clip),
+                        Some(None) => player.clear(),
+                        None => {}
+                    },
                 }
                 Ok(())
             });
@@ -437,16 +487,38 @@ impl Job {
         true
     }
 
-    /// Hands `clip` to the player; false once its sound is gone.
-    fn push(&self, clip: Clip) -> bool {
-        lock(&self.floor)
-            .as_ref()
-            .and_then(|floor| floor.with(|player| player.push(clip)))
+    /// Hands unit `n`'s `clip` to the player, unless a seek moved the next unit meanwhile;
+    /// false once its sound is gone.
+    fn push(&self, n: usize, clip: Clip) -> bool {
+        let floor = lock(&self.floor);
+        let Some(floor) = floor.as_ref() else {
+            return false;
+        };
+        let stale = {
+            let mut played = lock(&self.progress.played);
+            if played.next != n {
+                return true;
+            }
+            played.next += 1;
+            std::mem::take(&mut played.stale)
+        };
+        floor
+            .with(|player| {
+                if stale {
+                    player.clear();
+                }
+                player.push(clip);
+            })
             .is_some()
     }
 
-    fn end(&self) {
-        if let Some(floor) = lock(&self.floor).as_ref() {
+    /// Ends the player's stream unless a seek left units of the `units` to voice.
+    fn end(&self, units: usize) {
+        let floor = lock(&self.floor);
+        if lock(&self.progress.played).next < units {
+            return;
+        }
+        if let Some(floor) = floor.as_ref() {
             floor.with(SpeechPlayer::end);
         }
     }
@@ -597,12 +669,22 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .job
             .clone()
             .ok_or(ControlError::NothingRead)?;
-        job.control(control);
-        let inner = lock(&self.inner);
-        if job.cancelled() {
-            return Err(ControlError::NothingRead);
+        if let Control::Seek(unit) = control
+            && unit >= lock(&job.texts).len()
+        {
+            return Err(ControlError::NoSuchUnit);
         }
-        self.changed(&inner);
+        job.control(control);
+        {
+            let inner = lock(&self.inner);
+            if job.cancelled() {
+                return Err(ControlError::NothingRead);
+            }
+            self.changed(&inner);
+        }
+        if matches!(control, Control::Seek(_)) {
+            (self.moved)();
+        }
         Ok(())
     }
 
@@ -710,14 +792,43 @@ impl<E: Engine + 'static> VoiceModel<E> {
             return Ok(Ended::Stopped);
         }
         self.sounds.cue(Cue::Accepted);
-        let hold = holder.hold();
+        let units = pieces.len();
+        let mut hold = Some(holder.hold());
         let mut voices = HashMap::new();
-        for (n, piece) in pieces.into_iter().enumerate() {
-            if n > 0 && !job.wait(|played| n <= played.playing + AHEAD)? {
+        let mut started = false;
+        loop {
+            let ahead = |played: &Played| {
+                played.end.is_some()
+                    || played.next >= units
+                    || played.next <= played.playing + AHEAD
+            };
+            if started && !job.wait(ahead)? {
                 return Ok(Ended::Stopped);
             }
+            let n = {
+                let played = lock(&job.progress.played);
+                match &played.end {
+                    Some(PlayEnd::Finished) => return Ok(Ended::Finished),
+                    Some(PlayEnd::Failed(why)) => return Err(ReadError::Failed(why.clone())),
+                    None => played.next,
+                }
+            };
+            if n >= units {
+                // The player keeps every unit voiced: the model is free for others while the
+                // rest plays. A seek out of the units it holds takes it again.
+                drop(hold.take());
+                job.end(units);
+                if !job.wait(|played| played.end.is_some() || played.next < units)? {
+                    return Ok(Ended::Stopped);
+                }
+                continue;
+            }
+            if hold.is_none() {
+                hold = Some(holder.hold());
+            }
+            let piece = &pieces[n];
             let unit = Unit {
-                text: piece.text,
+                text: piece.text.clone(),
                 voice: self.voice(piece.language, reading.language, &mut voices)?,
                 duration: piece.duration,
                 steps: self.steps,
@@ -739,25 +850,21 @@ impl<E: Engine + 'static> VoiceModel<E> {
             if job.cancelled() {
                 return Ok(Ended::Stopped);
             }
-            if n == 0 && !self.take_floor(job, *cut)? {
-                return Ok(Ended::Stopped);
+            if !started {
+                if !self.take_floor(job, *cut)? {
+                    return Ok(Ended::Stopped);
+                }
+                started = true;
             }
             let clip = Clip {
                 samples,
                 sentences: Vec::new(),
                 paragraph_end: piece.paragraph_end,
             };
-            if !job.push(clip) {
+            if !job.push(n, clip) {
                 return Ok(Ended::Stopped);
             }
         }
-        // The player keeps every piece: the model is free for others while the rest plays.
-        drop(hold);
-        job.end();
-        Ok(match job.wait(|played| played.end.is_some())? {
-            true => Ended::Finished,
-            false => Ended::Stopped,
-        })
     }
 
     /// Starts the player on the arbiter's floor; false when the reading was stopped or
