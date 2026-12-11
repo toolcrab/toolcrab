@@ -11,8 +11,8 @@ pre-release.
 
 - Read aloud (Mac with Apple silicon): reads the selected text or the clipboard aloud in a voice
   on this computer. The module is on after the update: the quick strip of the tray popover and
-  the island has Read selection and Read clipboard, and Stop reading shows there by itself while
-  a reading runs; nothing is downloaded until you ask, and Settings → Modules turns it off.
+  the island has Read selection and Read clipboard, and Pause reading (Resume reading while
+  paused) and Stop reading show there by themselves while a reading runs; nothing is downloaded until you ask, and Settings → Modules turns it off.
   Until the voice model can read, the two buttons are greyed out and their tooltip says why. A
   sound says that a reading starts, that there is nothing to read or it failed, and that the
   text was cut (after 20,000 characters); a refused or failed reading also shows a system
@@ -24,6 +24,33 @@ pre-release.
   Italian, Portuguese, Russian and Ukrainian. Agents can use `read_aloud.status`,
   `read_aloud.model_download`, `read_aloud.model_cancel`, `read_aloud.model_delete` and
   `read_aloud.stop`; they can never start a reading or see the text.
+- Read aloud: a player bar shows at the bottom centre while a reading runs, from "Preparing…" to
+  its end, where the app can show floating windows. It shows the language, the part being read
+  (up to two lines) and a place line with a counter such as "3 / 12"; a click on the line goes
+  to that part. Its buttons are Previous, Repeat, Speed (a menu of the speeds of Settings),
+  Pause / Resume and Stop. It never takes the keyboard focus. A reading paused for 5 minutes
+  ends by itself. The CLI has `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
+  `read_aloud.repeat`, `read_aloud.seek` (a part, from 0) and `read_aloud.play_sample`; like the
+  read commands they are the user's only, and an agent never learns whether a reading runs.
+- Read aloud: other apps play quieter while a reading sounds and come back on a pause and at the
+  end (Settings → Read aloud → Lower other apps while reading aloud and Level of other apps, 20%
+  by default; needs Per-app audio).
+- Read aloud: Settings → Read aloud → Voices chooses one voice per language, Automatic or a
+  built-in voice, with Play sample to hear it first. A new voice applies from the next reading.
+
+### Changed
+
+- Dictation: the dictation panel and the read-aloud player bar share one place on the screen.
+  The player bar takes the place of a dictation's review, and the review comes back with its
+  text when the reading ends. A new recording ends the reading and takes the place. While the
+  review is hidden, the dictation hotkey stops the reading and brings the review back, with
+  nothing pasted; a paste-and-send review that was hidden does not send by itself, so you send
+  it yourself; and switching apps does not close it.
+- Quick strip: Pause reading and Stop reading are no longer in the Settings lists of the quick
+  strip; they show by themselves while a reading runs. A "Stop reading" ticked in an earlier
+  build is dropped at the next change of the list.
+- The dictation panel and the player bar now follow Hide from screen capture
+  (`[general] hide_from_capture`), like the other windows.
 
 ## [0.2.2] - 2026-12-06
 

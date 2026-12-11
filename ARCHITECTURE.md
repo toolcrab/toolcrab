@@ -113,7 +113,7 @@ Rules the diagram encodes:
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
-| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre (`panel`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`) |
+| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`, also the native names of the speech languages), the floating panel window a feature opens by the caret or at the bottom centre, and the one place the panels share (`panel`: `claim` with `Firmness` `Yields` / `Holds` / `Takes`, `holds`, `on_turn`, `on_ask_back` / `ask_back`), the click line to a place in a recording or a reading (`seek::SeekTrack`), the `[general] hide_from_capture` flag of a window (`capture::Flag`), the state row of a model downloaded through `toolcrab_fetch::set` on a Settings page and the choices of its `toolcrab_engine_kit::Keep` (`model_block`), a model that follows a service's changes at most once per `UPDATE_GAP` (`follow`) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |
@@ -125,7 +125,7 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
-| `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection or the clipboard with its cues, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons and the Settings page; offered only where a tier exists |
+| `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection or the clipboard with its cues, its controls (pause, resume, previous, repeat, seek to a unit, a pause that ends after `PAUSE_LIMIT`), the holder that lowers other apps while it sounds (`toolcrab_core::duck`), a voice per language and its sample, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons, the player bar in the one panel place (`ui/player`) and the Settings page; offered only where a tier exists |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
@@ -313,7 +313,8 @@ a client whose file an update replaced) counts as an unnamed agent.
    return no history content.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
    and review commands, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
-   `read_aloud.read_result`, `agents.permit`) is never offered to agents and always refused, with
+   `read_aloud.read_result`, `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
+   `read_aloud.repeat`, `read_aloud.seek`, `read_aloud.play_sample`, `agents.permit`) is never offered to agents and always refused, with
    no Allow once. An agent never starts a recording or a reading.
 4. **Guard** (`settings_commands::check_agent_command`). It reads the spec's declared gates and
    knows no command by name. A table-editing command (`clipboard.app_rule`) passes
@@ -704,7 +705,16 @@ command, where a dictation's calls are asked again through `dictation.status`. T
 Read selection first closes the panels and waits until the focus left Toolcrab, so the selection
 asked for is the one of the app the user was in; when Toolcrab keeps the focus past
 `FOCUS_WAIT`, it is refused as a paste is skipped, and stops the reading that runs as a refused
-read command does.
+read command does. `read_aloud.pause`, `resume`, `previous`, `repeat` and `seek` (a unit, from
+0) act on the reading that runs and are user only, as their answer tells whether one runs; a
+reading paused for `PAUSE_LIMIT` (5 minutes) ends by itself. While a reading sounds it holds a
+`toolcrab_core::duck` lowering of other apps (`duck_others`, `duck_percent`), given back on a
+pause and at the end. Each language reads in its `voice_<language>` voice (`auto`:
+`toolcrab_tts::recommended_voice`), read at the start of a reading; `read_aloud.play_sample`
+(user only) plays the sample sentence in one. The player bar (`ui/player`, only where overlay
+windows are usable) claims the one panel place (`toolcrab_ui::panel`) over a dictation review
+and under a dictation at work; the dictation hotkey on a hidden review asks the place back
+(`panel::ask_back`), which the player answers with Stop. Its text stays in the UI.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.

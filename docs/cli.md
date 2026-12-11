@@ -53,6 +53,7 @@ toolcrab dictation toggle                          # start or stop a dictation
 toolcrab dictation list --query invoice            # the dictations that mention "invoice"
 toolcrab read_aloud read-clipboard                 # read the clipboard's text aloud
 toolcrab read_aloud stop                           # stop the reading
+toolcrab read_aloud pause                          # pause the reading (resume goes on)
 toolcrab processes ports 3000                      # what listens on ports matching 3000
 toolcrab homebrew outdated                         # outdated packages (checks first if needed)
 toolcrab homebrew refresh                          # read the Homebrew lists again, then list them
@@ -250,7 +251,8 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 | Stop a process (`processes.stop`); the app checks the switch again on each call | `[processes] agent_stop` |
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
-action; those commands are the user's only. An agent may stop a recording, but not with
+action; those commands are the user's only. The same goes for starting, pausing, resuming or
+moving a reading aloud and for its voice samples; an agent may only stop a reading. An agent may stop a recording, but not with
 `ending` `paste_and_send`, which would press Enter in the app in front. An agent's stop never
 presses Enter in any other way either: a stop with no `ending` that `dictation.after_stop`
 (`paste_and_send`) would send, and an agent's `dictation.retry` of a dictation stopped to be
