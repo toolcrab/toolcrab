@@ -12,12 +12,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use toolcrab_core::duck::DuckHold;
 use toolcrab_engine_kit::{Clock, NoRoom};
-use toolcrab_speech::arbiter::{Era, Floor, Refused, Voice};
+use toolcrab_speech::arbiter::{Arbiter, Era, Floor, Refused, Voice};
 use toolcrab_speech::cue::Cue;
 use toolcrab_speech::playback::{Output, PlayEnd};
 use toolcrab_speech::speech_player::{
@@ -308,7 +308,8 @@ enum Turn {
     /// Voice the next unit.
     Voice,
     /// The player finished before a seek reached it: voice from the seek's unit on a fresh
-    /// player; the old one's floor is for `silence`.
+    /// player; the old one's floor is dropped first, while the arbiter still has it as this
+    /// reading's (`OnTaken`).
     Reopen(Option<Floor<SpeechPlayer>>),
     End(PlayEnd),
 }
@@ -323,6 +324,8 @@ enum PlayerSeek {
 
 /// One reading. Its locks nest only as `floor`, then the player's or `progress.played`, then
 /// `duck` (set only under `played`, by `hold_duck`); `texts` and `controls` are taken alone.
+/// `taken` runs on the player's feeder thread while the arbiter's caller waits in its turn: it
+/// takes only `played`, then `duck`.
 /// A seek moves `base` and `next` in `Job::control` under `played` alone; a push, an end, a
 /// seek's move of the player and the feeder's `turn` decide under `floor`.
 pub(super) struct Job {
@@ -522,6 +525,18 @@ impl Job {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    /// The arbiter took the floor away: the unit in work is cancelled and the apps are given
+    /// back at once, not at the next push or wait. The reading ends as stopped.
+    fn taken(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        {
+            let mut played = lock(&self.progress.played);
+            played.stopped = true;
+            self.hold_duck(&played);
+        }
+        self.progress.moved.notify_all();
+    }
+
     /// Stops the reading: a speech, a load or a wait under way ends; the floor it held is handed
     /// back for the caller to drop outside its locks (`silence`).
     pub(super) fn halt(&self) -> Option<Floor<SpeechPlayer>> {
@@ -661,6 +676,25 @@ impl Job {
                     .wait_timeout(played, LOOK)
                     .unwrap_or_else(|e| e.into_inner()),
             );
+        }
+    }
+}
+
+/// Tells `job` the arbiter took its floor away: moved into the player's event handler, it drops
+/// with the player. While the arbiter still has the floor as a reading's, the reading itself
+/// dropped its player.
+struct OnTaken {
+    arbiter: Arbiter,
+    job: Weak<Job>,
+}
+
+impl Drop for OnTaken {
+    fn drop(&mut self) {
+        if self.arbiter.sounding() == Some(Voice::ReadAloud) {
+            return;
+        }
+        if let Some(job) = self.job.upgrade() {
+            job.taken();
         }
     }
 }
@@ -869,7 +903,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     fn read_out(
         &self,
-        job: &Job,
+        job: &Arc<Job>,
         holder: &SpeechHolder<E>,
         reading: Reading,
         cut: &mut bool,
@@ -920,7 +954,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             match job.turn() {
                 Turn::Voice => {}
                 Turn::Reopen(old) => {
-                    silence(old);
+                    drop(old);
                     started = false;
                 }
                 Turn::End(PlayEnd::Finished) => return Ok(Ended::Finished),
@@ -984,9 +1018,13 @@ impl<E: Engine + 'static> VoiceModel<E> {
     /// Starts the player on the arbiter's floor; false when the reading was stopped or
     /// overtaken meanwhile. Whether it was stopped is asked inside the arbiter's turn: a newer
     /// reading stops this one before it takes the floor, so this one never silences it.
-    fn take_floor(&self, job: &Job, cut: bool) -> Result<bool, ReadError> {
+    fn take_floor(&self, job: &Arc<Job>, cut: bool) -> Result<bool, ReadError> {
         let output = self.sounds.output().map_err(ReadError::Failed)?;
         let (progress, moved) = (job.progress.clone(), self.moved.clone());
+        let on_taken = OnTaken {
+            arbiter: self.arbiter.clone(),
+            job: Arc::downgrade(job),
+        };
         let speed = lock(&job.progress.played).speed;
         let floor = read_aloud(
             &self.arbiter,
@@ -997,6 +1035,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             speed,
             Pauses::default(),
             move |event| {
+                let _on_taken = &on_taken;
                 if progress.heard(event) {
                     moved();
                 }

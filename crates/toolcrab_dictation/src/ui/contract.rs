@@ -943,9 +943,6 @@ fn pause_group(current: &DictationSettings) -> Group {
 /// Other apps played quieter while a dictation records: offered where apps' volumes can be
 /// set and the Per-app audio module, which lowers them, is on.
 fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group> {
-    if !settings.feature_enabled(AUDIO) {
-        return None;
-    }
     let description = if toolcrab_ui::i18n::words().headset_call_mode {
         key!("settings.dictation.duck_others_headset_description")
     } else {
@@ -959,7 +956,7 @@ fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group>
         |cx| dictation_settings(cx).duck_others,
         Text::Key(description),
     );
-    Some(rows.into_iter().fold(Group::new(), Group::row))
+    (!rows.is_empty()).then(|| rows.into_iter().fold(Group::new(), Group::row))
 }
 
 /// The label of a `pause_reminder_minutes` choice.
@@ -999,9 +996,6 @@ fn days_label(days: AudioDays) -> String {
 /// service has it, `None` while unknown (also for the golden file); `rewriter`: whether the text
 /// model can run, `Absent` for the golden file. The text model follows the speech model, the
 /// text actions the delivery.
-/// The Per-app audio module's id.
-const AUDIO: &str = "audio";
-
 fn page_groups(
     settings: &Settings,
     capabilities: &Capabilities,
@@ -1964,7 +1958,9 @@ mod tests {
             "hidden, not a dead switch"
         );
         let mut audio_off = Settings::default();
-        audio_off.features.insert(AUDIO.into(), false);
+        audio_off
+            .features
+            .insert(toolcrab_ui::settings_page::AUDIO_MODULE.into(), false);
         assert!(
             offered(&audio_off, &Capabilities::ALL).is_empty(),
             "nothing would lower them"

@@ -516,7 +516,9 @@ mod tests {
             "hidden, not a dead switch"
         );
         let mut audio_off = Settings::default();
-        audio_off.features.insert("audio".into(), false);
+        audio_off
+            .features
+            .insert(toolcrab_ui::settings_page::AUDIO_MODULE.into(), false);
         assert!(offered(&audio_off, &Capabilities::ALL).is_empty());
         let mut switch_off = Settings::default();
         switch_off.set_key(ID, "duck_others", false);

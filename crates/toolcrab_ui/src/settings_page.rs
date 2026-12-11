@@ -127,6 +127,9 @@ pub fn setting_restart(name: &str) -> String {
     t!(&format!("settings.specs.{name}.restart"))
 }
 
+/// The Per-app audio module's id: the module that lowers other apps.
+pub const AUDIO_MODULE: &str = "audio";
+
 /// A feature's rows that lower other apps: its `switch` setting (`duck_others`, read with
 /// `read`) and, while it holds a `level`, its `percent` setting (`duck_percent`). None while
 /// the Per-app audio module, which lowers them, is off; each row needs
@@ -139,7 +142,7 @@ pub fn duck_rows(
     read: impl Fn(&App) -> bool + 'static,
     description: Text,
 ) -> Vec<Row> {
-    if !settings.feature_enabled("audio") {
+    if !settings.feature_enabled(AUDIO_MODULE) {
         return Vec::new();
     }
     let mut rows = vec![

@@ -219,6 +219,11 @@ speed_percent = 100            # 50 (half as fast) to 200 (twice as fast); the p
 default_language = "auto"      # for text whose language cannot be told: "auto" (the app's
                                # language when the voices speak it, else "en") or one of
                                # "en", "de", "es", "fr", "it", "pt", "ru", "uk"
+duck_others = true             # other apps play quieter while a reading sounds; a pause
+                               # gives them back (needs per-app audio; music production apps
+                               # are not changed, call apps only with [audio] allow_call_apps)
+duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
+                               # 0 = silent
 
 [color]
 history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;

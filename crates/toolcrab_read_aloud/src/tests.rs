@@ -126,6 +126,21 @@ fn the_speed_takes_50_to_200_percent_and_reads_as_the_players_factor() {
 }
 
 #[test]
+fn the_duck_takes_whole_percents_0_to_100_and_a_switch() {
+    let percent = spec("duck_percent");
+    for (value, ok) in [(-1, false), (0, true), (100, true), (101, false)] {
+        assert_eq!(validate(&percent, &json!(value)).is_ok(), ok, "{value}");
+    }
+    assert!(
+        validate(&percent, &json!(1.5)).is_err(),
+        "whole percents only"
+    );
+    let others = spec("duck_others");
+    assert!(validate(&others, &json!(false)).is_ok());
+    assert!(validate(&others, &json!("off")).is_err(), "a switch");
+}
+
+#[test]
 fn the_keep_and_the_language_take_their_words_only() {
     let keep = spec("keep");
     for word in ["at_once", "five_minutes", "while_running"] {

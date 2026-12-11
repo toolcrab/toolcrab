@@ -1,7 +1,7 @@
-//! Ducking: while a feature needs it (a dictation records), other apps' sound is lowered. Each
-//! feature holds its level through its own `DuckHold`; the strongest duck held (the lowest
-//! level) is the one applied. The audio service connects to the `Ducking` and does the
-//! lowering. Thread-safe: holders and sink live on different threads.
+//! Ducking: while a feature needs it (a dictation records, a reading sounds), other apps' sound
+//! is lowered. Each feature holds its level through its own `DuckHold`; the strongest duck held
+//! (the lowest level) is the one applied. The audio service connects to the `Ducking` and does
+//! the lowering. Thread-safe: holders and sink live on different threads.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 

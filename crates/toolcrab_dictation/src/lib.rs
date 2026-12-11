@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
-use toolcrab_core::duck::Ducking;
+use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT};
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
@@ -328,9 +328,8 @@ impl DictationSettings {
         minutes * 60 * 1000
     }
 
-    /// The level other apps play at while a dictation records, as a fraction of their own
-    /// volume (`toolcrab_core::duck::DuckHold::set`); `None`: they are not lowered. The default
-    /// for a `duck_percent` outside `0..=100`.
+    /// The level other apps play at while a dictation records (`toolcrab_core::duck::duck_level`);
+    /// `None`: they are not lowered.
     pub fn duck_level(&self) -> Option<f32> {
         toolcrab_core::duck::duck_level(self.duck_others, self.duck_percent)
     }
@@ -347,8 +346,6 @@ pub const SAVED_NOTE_CHOICES: [i64; 5] = [0, 2, 4, 6, 10];
 pub const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
 pub const MAX_PAUSE_REMINDER_MINUTES: i64 = 15;
 pub const PAUSE_REMINDER_CHOICES: [i64; 5] = [0, 2, 5, 10, 15];
-
-pub use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, DUCK_PERCENT_CHOICES, MAX_DUCK_PERCENT};
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -2436,6 +2433,7 @@ mod feature_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use toolcrab_core::duck::DUCK_PERCENT_CHOICES;
     use toolcrab_core::setting::{find, validate};
 
     fn codes(settings: &DictationSettings) -> Vec<String> {
