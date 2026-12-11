@@ -1155,7 +1155,7 @@ impl DictationSection {
             let id = id.to_string();
             Button::new(element("retry"))
                 .xsmall()
-                .label(t!("settings.dictation.model_retry"))
+                .label(t!("settings.model.retry"))
                 .on_click(move |_, _, cx| dispatch_on(from, RETRY, &id, cx))
         });
         let menu_id = id.to_string();

@@ -1,7 +1,8 @@
 //! UI pieces shared by the app and the feature crates: design tokens (sizes only; colours come
 //! from gpui-component's theme), an icon button with a tooltip, the app's extra icons, and the
 //! description of a popover section, reorder by drag (`sortable`), pasting what a choice copied
-//! (`paste`), a feature's floating panel window (`panel`), days for lists grouped by day
+//! (`paste`), a feature's floating panel window (`panel`), the state row of a downloaded model
+//! (`model_block`), days for lists grouped by day
 //! (`calendar`), and the UI texts in the user's language (`i18n`, with the `t!` and `tn!`
 //! macros).
 
@@ -33,6 +34,7 @@ pub mod host;
 pub mod hotkeys;
 pub mod i18n;
 pub mod layout;
+pub mod model_block;
 pub mod panel;
 pub mod paste;
 pub mod permission;

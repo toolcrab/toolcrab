@@ -1,0 +1,427 @@
+//! The model block of a Settings page: the state row of a model downloaded as a set of files
+//! (`toolcrab_fetch::set`), with the progress of a download, a mark, the text and the button
+//! that fits (Download, Cancel, Try again), or a button that removes the files once they are
+//! there. It knows no feature: the caller gives the state, the size, the commands' names and
+//! what a click does.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{App, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement};
+use gpui::{Styled, div};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::progress::Progress;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{Disableable, Icon, Sizable};
+use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
+
+use crate::attention::{self, Tone};
+use crate::i18n::{bytes, percent};
+use crate::{Lucide, icon_button, key, t};
+
+/// What the state row of a model shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelView {
+    pub text: String,
+    /// The share downloaded, `0.0..=1.0`; only while downloading.
+    pub fraction: Option<f32>,
+    /// The button's text and the command it dispatches.
+    pub button: Option<(String, &'static str)>,
+    /// Set while the model cannot be used: the row is marked and its button made primary.
+    pub alert: Option<Tone>,
+    /// The text may be cut short with an ellipsis (a failure's reason has no length limit);
+    /// else it keeps its whole width on one line and the row's label gives way.
+    pub shortens: bool,
+    /// A failure's error as written (English, technical), shown in the text's tooltip.
+    pub detail: Option<String>,
+}
+
+/// The row of a model of `size` bytes in `state`, whose buttons dispatch `download` (also to try
+/// again) and `cancel`. Progress past the total counts as the total; of a total of 0, as none.
+pub fn model_view(
+    state: &ModelState,
+    size: u64,
+    download: &'static str,
+    cancel: &'static str,
+) -> ModelView {
+    let button = |key: &str, command| Some((t!(key), command));
+    match state {
+        ModelState::Missing => ModelView {
+            text: t!("settings.model.missing", size = bytes(size)),
+            fraction: None,
+            button: button(key!("settings.model.download"), download),
+            alert: Some(Tone::Warning),
+            shortens: false,
+            detail: None,
+        },
+        ModelState::Downloading { done, total } => {
+            let done = (*done).min(*total);
+            let fraction = if *total == 0 {
+                0.0
+            } else {
+                done as f64 / *total as f64
+            };
+            let progress = t!(
+                "settings.model.progress",
+                done = bytes(done),
+                total = bytes(*total)
+            );
+            ModelView {
+                text: format!("{} · {progress}", percent((fraction * 100.0).floor())),
+                fraction: Some(fraction as f32),
+                button: button(key!("settings.model.cancel"), cancel),
+                alert: None,
+                shortens: false,
+                detail: None,
+            }
+        }
+        ModelState::Ready => ModelView {
+            text: t!("settings.model.ready"),
+            fraction: None,
+            button: None,
+            alert: None,
+            shortens: false,
+            detail: None,
+        },
+        ModelState::Failed(why) => ModelView {
+            text: t!("settings.model.failed", reason = failure_reason(why)),
+            fraction: None,
+            button: button(key!("settings.model.retry"), download),
+            alert: Some(Tone::Error),
+            shortens: true,
+            detail: Some(why.detail.clone()),
+        },
+    }
+}
+
+/// Why a model download failed, in the user's language, for the `%{reason}` of
+/// `settings.model.failed`; `failure.detail` is the raw text to show beside it.
+pub fn failure_reason(failure: &DownloadFailure) -> String {
+    match failure.cause {
+        FailureCause::Network => t!("settings.model.failure.network"),
+        FailureCause::Server(status) => t!("settings.model.failure.server", status = status),
+        FailureCause::DiskFull => t!("settings.model.failure.disk_full"),
+        FailureCause::Disk => t!("settings.model.failure.disk"),
+        FailureCause::Corrupt => t!("settings.model.failure.corrupt"),
+        FailureCause::Unexpected => t!("settings.model.failure.unexpected"),
+    }
+}
+
+/// Runs a click of the row: the command a button names, or the removal.
+pub type OnButton = Rc<dyn Fn(&'static str, &mut App)>;
+/// The removal of a model's files.
+pub type OnRemove = Rc<dyn Fn(&mut App)>;
+
+/// The button that removes the files of a model that is there: its tooltip and its click.
+pub struct Remove {
+    pub tooltip: String,
+    pub on_click: OnRemove,
+}
+
+/// Fills `row` with `view`: the progress, a mark, the text and the button, which calls
+/// `on_button` with its command and is disabled unless the service `runs`. With no button for
+/// the state (the model is there), `remove` gives the trash button in its place. The element ids
+/// start with `id` and end with `slot`, which keeps several rows apart.
+pub fn state_row(
+    row: Div,
+    view: ModelView,
+    runs: bool,
+    (id, slot): (&'static str, usize),
+    on_button: OnButton,
+    remove: Option<Remove>,
+    cx: &App,
+) -> Div {
+    let part = |name: &str| (SharedString::from(format!("{id}-{name}")), slot);
+    let mut row = row.min_h_6().gap_2().items_center();
+    if let Some(fraction) = view.fraction {
+        row = row.child(
+            Progress::new(part("progress"))
+                .w_20()
+                .value(fraction * 100.0),
+        );
+    }
+    let alert = view
+        .alert
+        .map(|tone| (attention::icon(tone), attention::colour(tone, cx)));
+    let mut text = div().text_xs().whitespace_nowrap();
+    text = if view.shortens {
+        text.min_w_0().truncate()
+    } else {
+        text.flex_none()
+    };
+    let detail = view.detail.filter(|detail| !detail.trim().is_empty());
+    let mut text = text
+        .id(part("text"))
+        .when(view.shortens || detail.is_some(), |text| {
+            let full = match &detail {
+                Some(detail) => format!("{}\n{detail}", view.text),
+                None => view.text.clone(),
+            };
+            text.tooltip(move |window, cx| {
+                Tooltip::new(crate::tooltip::text(&full)).build(window, cx)
+            })
+        })
+        .child(view.text);
+    let alerted = alert.is_some();
+    if let Some((icon, color)) = alert {
+        row = row.child(Icon::new(icon).small().flex_none().text_color(color));
+        text = text.text_color(color);
+    } else if view.button.is_none() {
+        row = row.child(Icon::from(Lucide::Check).small());
+    }
+    row = row.child(text);
+    if let Some((label, command)) = view.button {
+        let button = Button::new(part("action"))
+            .label(label)
+            .small()
+            .flex_none()
+            .disabled(!runs);
+        let button = if alerted { button.primary() } else { button };
+        row = row.child(button.on_click(move |_, _, cx| on_button(command, cx)));
+    } else if let Some(remove) = remove {
+        let on_click = remove.on_click;
+        row = row.child(
+            icon_button(part("remove"), Lucide::Trash, remove.tooltip)
+                .flex_none()
+                .disabled(!runs)
+                .on_click(move |_, _, cx| on_click(cx)),
+        );
+    }
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+    const DOWNLOAD: &str = "test.model_download";
+    const CANCEL: &str = "test.model_cancel";
+
+    fn view(state: &ModelState, size: u64) -> ModelView {
+        model_view(state, size, DOWNLOAD, CANCEL)
+    }
+
+    fn downloading(done: u64, total: u64) -> ModelView {
+        view(&ModelState::Downloading { done, total }, 574 * MB)
+    }
+
+    fn button(text: &str, command: &'static str) -> Option<(String, &'static str)> {
+        Some((text.to_string(), command))
+    }
+
+    #[test]
+    fn a_missing_ready_or_failed_model_says_so_and_offers_what_fits() {
+        assert_eq!(
+            view(&ModelState::Missing, 574 * MB),
+            ModelView {
+                text: "Not downloaded · 574 MB".into(),
+                fraction: None,
+                button: button("Download", DOWNLOAD),
+                alert: Some(Tone::Warning),
+                shortens: false,
+                detail: None,
+            }
+        );
+        assert_eq!(view(&ModelState::Missing, 0).text, "Not downloaded · 0 B");
+        assert_eq!(
+            view(&ModelState::Ready, 574 * MB),
+            ModelView {
+                text: "Downloaded".into(),
+                fraction: None,
+                button: None,
+                alert: None,
+                shortens: false,
+                detail: None,
+            }
+        );
+        let failed = |cause, detail: &str| {
+            view(
+                &ModelState::Failed(DownloadFailure {
+                    cause,
+                    detail: detail.into(),
+                }),
+                MB,
+            )
+        };
+        assert_eq!(
+            failed(FailureCause::Server(404), "HTTP status 404"),
+            ModelView {
+                text: "Download failed: the server answered with error 404".into(),
+                fraction: None,
+                button: button("Try again", DOWNLOAD),
+                alert: Some(Tone::Error),
+                shortens: true,
+                detail: Some("HTTP status 404".into()),
+            }
+        );
+        let full = failed(
+            FailureCause::DiskFull,
+            "disk error: No space left (os error 28)",
+        );
+        assert_eq!(full.text, "Download failed: the disk is full");
+        assert_eq!(
+            full.detail.as_deref(),
+            Some("disk error: No space left (os error 28)"),
+            "the raw text apart, for the tooltip"
+        );
+        assert_eq!(
+            failed(FailureCause::Unexpected, "").detail.as_deref(),
+            Some(""),
+            "an empty detail stays empty"
+        );
+    }
+
+    #[test]
+    fn a_download_shows_its_share_floored_and_can_be_cancelled() {
+        assert_eq!(
+            downloading(241 * MB, 574 * MB),
+            ModelView {
+                text: "41% · 241 MB of 574 MB".into(),
+                fraction: Some(241.0 / 574.0),
+                button: button("Cancel", CANCEL),
+                alert: None,
+                shortens: false,
+                detail: None,
+            }
+        );
+        let start = downloading(0, 574 * MB);
+        assert_eq!(
+            (start.text.as_str(), start.fraction),
+            ("0% · 0 B of 574 MB", Some(0.0))
+        );
+        let first = downloading(1, 574 * MB);
+        assert!(first.text.starts_with("0% · "), "{}", first.text);
+        let almost = downloading(574 * MB - 1, 574 * MB);
+        assert!(almost.text.starts_with("99% · "), "{}", almost.text);
+        let end = downloading(574 * MB, 574 * MB);
+        assert_eq!(
+            (end.text.as_str(), end.fraction),
+            ("100% · 574 MB of 574 MB", Some(1.0))
+        );
+    }
+
+    #[test]
+    fn progress_past_the_total_or_of_an_unknown_total_stays_in_range() {
+        let past = downloading(600 * MB, 574 * MB);
+        assert_eq!(
+            (past.text.as_str(), past.fraction),
+            ("100% · 574 MB of 574 MB", Some(1.0))
+        );
+        let empty = downloading(0, 0);
+        assert_eq!(
+            (empty.text.as_str(), empty.fraction),
+            ("0% · 0 B of 0 B", Some(0.0))
+        );
+        let nothing_expected = downloading(5, 0);
+        assert_eq!(nothing_expected.fraction, Some(0.0));
+        assert_eq!(nothing_expected.button, button("Cancel", CANCEL));
+        assert_eq!(
+            nothing_expected.alert, None,
+            "a download under way is no alert"
+        );
+        let largest = downloading(u64::MAX, u64::MAX);
+        assert_eq!(
+            largest.fraction,
+            Some(1.0),
+            "no overflow at the largest size"
+        );
+        assert!(largest.text.starts_with("100% · "), "{}", largest.text);
+    }
+
+    #[test]
+    fn the_buttons_name_the_callers_commands() {
+        let command = |state: ModelState| view(&state, 10).button.map(|(_, command)| command);
+        assert_eq!(command(ModelState::Missing), Some(DOWNLOAD));
+        assert_eq!(
+            command(ModelState::Downloading { done: 1, total: 10 }),
+            Some(CANCEL)
+        );
+        assert_eq!(
+            command(ModelState::Failed(DownloadFailure {
+                cause: FailureCause::Network,
+                detail: String::new(),
+            })),
+            Some(DOWNLOAD),
+            "Try again downloads"
+        );
+        assert_eq!(
+            command(ModelState::Ready),
+            None,
+            "the removal takes its place"
+        );
+    }
+
+    #[test]
+    fn a_failed_download_says_its_cause_in_words_and_keeps_the_raw_text_apart() {
+        let reason = |cause| {
+            failure_reason(&DownloadFailure {
+                cause,
+                detail: "raw: os error 28".into(),
+            })
+        };
+        assert_eq!(
+            reason(FailureCause::Network),
+            "no internet connection, or it broke"
+        );
+        for status in [404, 500, 503] {
+            assert_eq!(
+                reason(FailureCause::Server(status)),
+                format!("the server answered with error {status}")
+            );
+        }
+        assert_eq!(reason(FailureCause::DiskFull), "the disk is full");
+        assert_eq!(
+            reason(FailureCause::Disk),
+            "the models folder cannot be read or written"
+        );
+        assert_eq!(
+            reason(FailureCause::Corrupt),
+            "the downloaded file was damaged and was removed"
+        );
+        assert_eq!(
+            reason(FailureCause::Unexpected),
+            "something unexpected went wrong"
+        );
+        let causes = [
+            FailureCause::Network,
+            FailureCause::Server(404),
+            FailureCause::DiskFull,
+            FailureCause::Disk,
+            FailureCause::Corrupt,
+            FailureCause::Unexpected,
+        ];
+        let texts: Vec<String> = causes.into_iter().map(reason).collect();
+        for (n, text) in texts.iter().enumerate() {
+            assert!(!text.contains("raw"), "the detail is not in {text}");
+            assert!(!texts[..n].contains(text), "{text} twice");
+        }
+        for key in [
+            "network",
+            "server",
+            "disk_full",
+            "disk",
+            "corrupt",
+            "unexpected",
+        ] {
+            let key = format!("settings.model.failure.{key}");
+            let english = crate::i18n::text_in("en", &key, &[("status", &404)]);
+            for language in crate::i18n::LANGUAGES {
+                let text = crate::i18n::text_in(language.code, &key, &[("status", &404)]);
+                assert!(
+                    !text.is_empty() && text != key,
+                    "{key} in {}",
+                    language.code
+                );
+                assert!(
+                    language.code == "en" || text != english,
+                    "{key} untranslated in {}",
+                    language.code
+                );
+                if key.ends_with("server") {
+                    assert!(text.contains("404"), "{key} in {}", language.code);
+                }
+            }
+        }
+    }
+}

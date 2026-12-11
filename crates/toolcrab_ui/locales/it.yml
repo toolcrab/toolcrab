@@ -506,6 +506,21 @@ settings:
     models_description:
       macos: Chiede ai runner su questo Mac (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato.
       others: "Chiede ai runner su questo %{computer} (127.0.0.1) quali modelli sono caricati, solo mentre il monitoraggio è sullo schermo. Nulla viene caricato o scaricato."
+  model:
+    missing: "Non scaricato · %{size}"
+    progress: "%{done} di %{total}"
+    ready: "Scaricato"
+    failed: "Download non riuscito: %{reason}"
+    failure:
+      network: "nessuna connessione a Internet, oppure si è interrotta"
+      server: "il server ha risposto con l'errore %{status}"
+      disk_full: "il disco è pieno"
+      disk: "impossibile leggere o scrivere la cartella dei modelli"
+      corrupt: "il file scaricato era danneggiato ed è stato rimosso"
+      unexpected: "si è verificato un errore imprevisto"
+    download: "Scarica"
+    cancel: "Annulla"
+    retry: "Riprova"
   dictation:
     weaker_languages: "Lingue più deboli"
     weaker_warning: "Il modello conosce peggio le lingue contrassegnate: il testo risulta nettamente peggiore che nelle altre."
@@ -551,20 +566,6 @@ settings:
     model_turbo: "Turbo, completo"
     model_small: "Small, per dispositivi senza una GPU veloce"
     model_state: "File del modello"
-    model_missing: "Non scaricato · %{size}"
-    model_progress: "%{done} di %{total}"
-    model_ready: "Scaricato"
-    model_failed: "Download non riuscito: %{reason}"
-    download_failure:
-      network: "nessuna connessione a Internet, oppure si è interrotta"
-      server: "il server ha risposto con l'errore %{status}"
-      disk_full: "il disco è pieno"
-      disk: "impossibile leggere o scrivere la cartella dei modelli"
-      corrupt: "il file scaricato era danneggiato ed è stato rimosso"
-      unexpected: "si è verificato un errore imprevisto"
-    model_download: "Scarica"
-    model_cancel: "Annulla"
-    model_retry: "Riprova"
     model_advice_fits: "Consigliato per questo computer"
     model_advice_fits_light: "Consigliato per questo computer: meno preciso dei modelli più grandi, ma qui funziona bene"
     model_advice_switch: "Consigliato per questo computer: %{model}"

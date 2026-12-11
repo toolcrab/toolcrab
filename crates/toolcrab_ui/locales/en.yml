@@ -508,6 +508,21 @@ settings:
     models_description:
       macos: Asks the runners on this Mac (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded.
       others: "Asks the runners on this %{computer} (127.0.0.1) which models are loaded, only while the monitor is on screen. Nothing is loaded or unloaded."
+  model:
+    missing: "Not downloaded · %{size}"
+    progress: "%{done} of %{total}"
+    ready: "Downloaded"
+    failed: "Download failed: %{reason}"
+    failure:
+      network: "no internet connection, or it broke"
+      server: "the server answered with error %{status}"
+      disk_full: "the disk is full"
+      disk: "the models folder cannot be read or written"
+      corrupt: "the downloaded file was damaged and was removed"
+      unexpected: "something unexpected went wrong"
+    download: "Download"
+    cancel: "Cancel"
+    retry: "Try again"
   dictation:
     weaker_languages: "Weaker languages"
     weaker_warning: "The speech model knows the marked languages less well: the text comes out noticeably worse than in the others."
@@ -553,20 +568,6 @@ settings:
     model_turbo: "Turbo, full size"
     model_small: "Small, for machines without a fast GPU"
     model_state: "Model file"
-    model_missing: "Not downloaded · %{size}"
-    model_progress: "%{done} of %{total}"
-    model_ready: "Downloaded"
-    model_failed: "Download failed: %{reason}"
-    download_failure:
-      network: "no internet connection, or it broke"
-      server: "the server answered with error %{status}"
-      disk_full: "the disk is full"
-      disk: "the models folder cannot be read or written"
-      corrupt: "the downloaded file was damaged and was removed"
-      unexpected: "something unexpected went wrong"
-    model_download: "Download"
-    model_cancel: "Cancel"
-    model_retry: "Try again"
     model_advice_fits: "Recommended for this computer"
     model_advice_fits_light: "Recommended for this computer: less accurate than the larger models, but it runs well here"
     model_advice_switch: "Recommended for this computer: %{model}"

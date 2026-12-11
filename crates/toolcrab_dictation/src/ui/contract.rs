@@ -9,24 +9,24 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Div, Entity, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    Window, div,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::progress::Progress;
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_component::button::Button;
+use gpui_component::{Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_platform::{Capabilities, Capability, TrayMark};
 use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
-use toolcrab_ui::attention::{self, Action, Item, Target, Tone};
+use toolcrab_ui::attention::{Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::panel::PanelPlace;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
-use toolcrab_ui::{Lucide, QuickItem, Section, ShowSection, host, icon_button, key, t, tn};
+use toolcrab_ui::{
+    Lucide, QuickItem, Section, ShowSection, host, icon_button, key, model_block, t, tn,
+};
 
 use super::language_picker::{self, applied_codes};
 use super::logic::{Advice, LanguageHint, advice, removable};
@@ -34,14 +34,14 @@ use super::quick::{QUICK_ID, quick_item};
 use super::replacements;
 use super::text_actions;
 use super::voice_phrases;
-use super::{DictationModel, ModelView, language_name, model_view, model_view_with};
+use super::{DictationModel, language_name, model_view};
 use crate::commands::{
     MODEL_DELETE, TEXT_MODEL_CANCEL, TEXT_MODEL_DELETE, TEXT_MODEL_DOWNLOAD, TOGGLE,
 };
 use crate::service::text_model::{self, TEXT_MODELS, TextModel, text_model};
 use crate::service::{
-    AfterStop, AudioDays, DownloadFailure, Failure, FailureCause, Keep, ModelKind, ModelState,
-    ReviewHotkey, RewriterState, Trouble, Why,
+    AfterStop, AudioDays, Failure, Keep, ModelKind, ModelState, ReviewHotkey, RewriterState,
+    Trouble, Why,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
@@ -230,24 +230,6 @@ fn trouble_item(
         action,
         dismissible: true,
         version: Some(latest.to_string()),
-    }
-}
-
-/// Why a model download failed, in the user's language, for the `%{reason}` of
-/// `settings.dictation.model_failed`; `failure.detail` is the raw text to show beside it.
-pub fn failure_reason(failure: &DownloadFailure) -> String {
-    match failure.cause {
-        FailureCause::Network => t!("settings.dictation.download_failure.network"),
-        FailureCause::Server(status) => {
-            t!(
-                "settings.dictation.download_failure.server",
-                status = status
-            )
-        }
-        FailureCause::DiskFull => t!("settings.dictation.download_failure.disk_full"),
-        FailureCause::Disk => t!("settings.dictation.download_failure.disk"),
-        FailureCause::Corrupt => t!("settings.dictation.download_failure.corrupt"),
-        FailureCause::Unexpected => t!("settings.dictation.download_failure.unexpected"),
     }
 }
 
@@ -576,7 +558,17 @@ pub(super) fn model_state(row: Div, cx: &App) -> Div {
         .and_then(|ui| ui.0.read(cx).model.clone());
     let model = dictation_settings(cx).model();
     let view = model_view(&state.clone().unwrap_or_default(), model.bytes);
-    state_row(row, view, state.is_some(), 0, None, cx)
+    model_block::state_row(
+        row,
+        view,
+        state.is_some(),
+        ("dictation-model", 0),
+        Rc::new(|command, cx| {
+            host::dispatch(model_button_command(command, None), cx);
+        }),
+        None,
+        cx,
+    )
 }
 
 /// The row of text model `kind`: as the speech model's, with a button that deletes its file once
@@ -591,7 +583,7 @@ fn text_model_state(kind: ModelKind, slot: usize, cx: &App) -> Div {
             .find(|model| model.kind == kind)
             .map(|model| model.state.clone())
     });
-    let mut view = model_view_with(
+    let mut view = model_block::model_view(
         &state.clone().unwrap_or_default(),
         text_model(kind).file.bytes,
         TEXT_MODEL_DOWNLOAD,
@@ -603,8 +595,24 @@ fn text_model_state(kind: ModelKind, slot: usize, cx: &App) -> Div {
         // The row's description gives the size already.
         view.text = t!("settings.dictation.text_model_missing");
     }
-    let row = h_flex().justify_end();
-    state_row(row, view, state.is_some(), slot, Some(kind.id()), cx)
+    let id = kind.id();
+    let remove = model_block::Remove {
+        tooltip: t!("settings.dictation.text_model_delete"),
+        on_click: Rc::new(move |cx| {
+            host::dispatch(text_model_delete_command(id), cx);
+        }),
+    };
+    model_block::state_row(
+        h_flex().justify_end(),
+        view,
+        state.is_some(),
+        ("dictation-model", slot),
+        Rc::new(move |command, cx| {
+            host::dispatch(model_button_command(command, Some(id)), cx);
+        }),
+        Some(remove),
+        cx,
+    )
 }
 
 /// The command the button of a model row dispatches as `command`. `text` is the text model the
@@ -620,83 +628,6 @@ fn model_button_command(command: &'static str, text: Option<&str>) -> Command {
 /// The command the delete button of text model `id`'s row dispatches.
 fn text_model_delete_command(id: &str) -> Command {
     Command::new(TEXT_MODEL_DELETE, json!({ "id": id }))
-}
-
-/// Fills `row` with `view`: the progress, a mark, the text and the button, which dispatches
-/// `model_button_command` and is disabled unless the service `runs`. A row of text model
-/// `text_model` whose file is there gets a button that deletes it. `slot` keeps the element ids of several
-/// rows apart.
-fn state_row(
-    row: Div,
-    view: ModelView,
-    runs: bool,
-    slot: usize,
-    text_model: Option<&'static str>,
-    cx: &App,
-) -> Div {
-    let mut row = row.min_h_6().gap_2().items_center();
-    if let Some(fraction) = view.fraction {
-        row = row.child(
-            Progress::new(("dictation-model-progress", slot))
-                .w_20()
-                .value(fraction * 100.0),
-        );
-    }
-    let alert = view
-        .alert
-        .map(|tone| (attention::icon(tone), attention::colour(tone, cx)));
-    let mut text = div().text_xs().whitespace_nowrap();
-    text = if view.shortens {
-        text.min_w_0().truncate()
-    } else {
-        text.flex_none()
-    };
-    let detail = view.detail.filter(|detail| !detail.trim().is_empty());
-    let mut text = text
-        .id(("dictation-model-text", slot))
-        .when(view.shortens || detail.is_some(), |text| {
-            let full = match &detail {
-                Some(detail) => format!("{}\n{detail}", view.text),
-                None => view.text.clone(),
-            };
-            text.tooltip(move |window, cx| {
-                Tooltip::new(toolcrab_ui::tooltip::text(&full)).build(window, cx)
-            })
-        })
-        .child(view.text);
-    let alerted = alert.is_some();
-    if let Some((icon, color)) = alert {
-        row = row.child(Icon::new(icon).small().flex_none().text_color(color));
-        text = text.text_color(color);
-    } else if view.button.is_none() {
-        row = row.child(Icon::from(Lucide::Check).small());
-    }
-    row = row.child(text);
-    if let Some((label, command)) = view.button {
-        let button = Button::new(("dictation-model-action", slot))
-            .label(label)
-            .small()
-            .flex_none()
-            .disabled(!runs);
-        let button = if alerted { button.primary() } else { button };
-        row = row.child(button.on_click(move |_, _, cx| {
-            host::dispatch(model_button_command(command, text_model), cx);
-        }));
-    } else if let Some(id) = text_model {
-        row = row.child(
-            icon_button(
-                ("dictation-text-model-delete", slot),
-                Lucide::Trash,
-                t!("settings.dictation.text_model_delete"),
-            )
-            .flex_none()
-            .disabled(!runs)
-            .on_click(move |_, _, cx| {
-                host::dispatch(text_model_delete_command(id), cx);
-            }),
-        );
-    }
-    row
 }
 
 /// The plain name of text model `kind`, as the choice and the advice name it.
@@ -1366,7 +1297,7 @@ fn page_groups(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service;
+    use crate::service::{self, DownloadFailure, FailureCause};
     use toolcrab_platform::Capabilities;
 
     #[test]
@@ -1454,79 +1385,6 @@ mod tests {
             model_attention(Some(&failure(FailureCause::Unexpected, ""))).len(),
             1
         );
-    }
-
-    #[test]
-    fn a_failed_download_says_its_cause_in_words_and_keeps_the_raw_text_apart() {
-        let reason = |cause| {
-            failure_reason(&DownloadFailure {
-                cause,
-                detail: "raw: os error 28".into(),
-            })
-        };
-        assert_eq!(
-            reason(FailureCause::Network),
-            "no internet connection, or it broke"
-        );
-        for status in [404, 500, 503] {
-            assert_eq!(
-                reason(FailureCause::Server(status)),
-                format!("the server answered with error {status}")
-            );
-        }
-        assert_eq!(reason(FailureCause::DiskFull), "the disk is full");
-        assert_eq!(
-            reason(FailureCause::Disk),
-            "the models folder cannot be read or written"
-        );
-        assert_eq!(
-            reason(FailureCause::Corrupt),
-            "the downloaded file was damaged and was removed"
-        );
-        assert_eq!(
-            reason(FailureCause::Unexpected),
-            "something unexpected went wrong"
-        );
-        let causes = [
-            FailureCause::Network,
-            FailureCause::Server(404),
-            FailureCause::DiskFull,
-            FailureCause::Disk,
-            FailureCause::Corrupt,
-            FailureCause::Unexpected,
-        ];
-        let texts: Vec<String> = causes.into_iter().map(reason).collect();
-        for (n, text) in texts.iter().enumerate() {
-            assert!(!text.contains("raw"), "the detail is not in {text}");
-            assert!(!texts[..n].contains(text), "{text} twice");
-        }
-        for key in [
-            "network",
-            "server",
-            "disk_full",
-            "disk",
-            "corrupt",
-            "unexpected",
-        ] {
-            let key = format!("settings.dictation.download_failure.{key}");
-            let english = toolcrab_ui::i18n::text_in("en", &key, &[("status", &404)]);
-            for language in toolcrab_ui::i18n::LANGUAGES {
-                let text = toolcrab_ui::i18n::text_in(language.code, &key, &[("status", &404)]);
-                assert!(
-                    !text.is_empty() && text != key,
-                    "{key} in {}",
-                    language.code
-                );
-                assert!(
-                    language.code == "en" || text != english,
-                    "{key} untranslated in {}",
-                    language.code
-                );
-                if key.ends_with("server") {
-                    assert!(text.contains("404"), "{key} in {}", language.code);
-                }
-            }
-        }
     }
 
     #[test]
@@ -1887,8 +1745,9 @@ mod tests {
                 assert_eq!(crate::commands::accepts(&sent), Ok(()), "speech, {state:?}");
             }
             for kind in ModelKind::ALL {
-                let view = model_view_with(state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL);
-                // As `state_row`: the state's button, else the delete button.
+                let view =
+                    model_block::model_view(state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL);
+                // As `model_block::state_row`: the state's button, else the delete button.
                 let sent = match view.button {
                     Some((_, command)) => model_button_command(command, Some(kind.id())),
                     None => text_model_delete_command(kind.id()),
@@ -1969,7 +1828,7 @@ mod tests {
     #[test]
     fn a_text_model_row_uses_the_text_model_commands() {
         let view = |state| {
-            model_view_with(&state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL)
+            model_block::model_view(&state, 10, TEXT_MODEL_DOWNLOAD, TEXT_MODEL_CANCEL)
                 .button
                 .map(|(_, command)| command)
         };

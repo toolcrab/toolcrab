@@ -30,6 +30,15 @@ impl<E: Engine + 'static> Load for Loads<E> {
         self.0.load(&files.model, &files.codec, &files.options)
     }
 
+    /// The sizes of the model file and the codec file: the memory they take once loaded, near
+    /// enough; a file that cannot be read counts 0, so the load goes on and reports it itself.
+    fn bytes(&self, files: &ModelFiles) -> u64 {
+        [&files.model, &files.codec]
+            .into_iter()
+            .map(|path| std::fs::metadata(path).map_or(0, |meta| meta.len()))
+            .sum()
+    }
+
     fn alive(&self, loaded: &E::Loaded) -> bool {
         self.0.is_alive(loaded)
     }
@@ -256,6 +265,45 @@ mod tests {
         assert!(holder.loader().0.units().is_empty());
         assert_eq!(say(&holder, false), Ok(24_000));
         assert_eq!(loads(&holder), 1);
+    }
+
+    #[test]
+    fn the_bytes_are_both_files_on_disk_and_a_missing_one_counts_nothing() {
+        let dir = std::env::temp_dir().join(format!("toolcrab-tts-bytes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (model, codec) = (dir.join("model.gguf"), dir.join("codec.gguf"));
+        std::fs::write(&model, [0; 7]).unwrap();
+        std::fs::File::create(&codec)
+            .unwrap()
+            .set_len(5_000_000_001)
+            .unwrap();
+        let load = Loads(FakeEngine::new(Arc::new(RealClock)));
+        let bytes = |model: &std::path::Path, codec: &std::path::Path| {
+            load.bytes(&ModelFiles {
+                model: model.into(),
+                codec: codec.into(),
+                options: LoadOptions::default(),
+            })
+        };
+        assert_eq!(bytes(&model, &codec), 5_000_000_008, "both, past 4 GB");
+        let absent = dir.join("absent.gguf");
+        assert_eq!(bytes(&model, &absent), 7, "no codec: the model alone");
+        assert_eq!(
+            bytes(&absent, &codec),
+            5_000_000_001,
+            "no model: the codec alone"
+        );
+        assert_eq!(bytes(&absent, &absent), 0, "neither, no failure");
+        assert_eq!(bytes("".as_ref(), "".as_ref()), 0, "no paths at all");
+        std::fs::write(&model, b"").unwrap();
+        assert_eq!(bytes(&model, &model), 0, "empty files");
+        let holder = rig().1;
+        assert_eq!(
+            holder.loader().bytes(&files()),
+            0,
+            "the rig's names are no files"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
