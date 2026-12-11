@@ -280,6 +280,10 @@ settings:
         label: "Velocità di lettura"
       default_language:
         label: "Lingua predefinita"
+      duck_others:
+        label: "Abbassa le altre app durante la lettura"
+      duck_percent:
+        label: "Livello delle altre app"
     timer:
       sound:
         label: "Suono alla fine"
@@ -315,6 +319,7 @@ settings:
       reveal_passwords:
         label: "Gli agenti possono leggere le password"
         description: "Consenti agli agenti MCP di leggere per intero le probabili password nella cronologia appunti. Una copia conservata con “Mantieni” è una voce normale, che gli agenti possono sempre leggere."
+  duck_silent: "Muto"
   hotkey_taken: "un'altra app usa già questa combinazione."
   hotkey_duplicate: "un'altra scorciatoia di Toolcrab usa già questa combinazione."
   hotkeys:
@@ -550,6 +555,7 @@ settings:
     reading_group: "Lettura"
     language_auto: "Come l’app"
     default_language_description: "Per un testo di cui non si riconosce la lingua."
+    duck_others_description: "Le altre app suonano più piano durante la lettura ad alta voce e tornano al loro volume quando finisce o va in pausa. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio."
   dictation:
     weaker_languages: "Lingue più deboli"
     weaker_warning: "Il modello conosce peggio le lingue contrassegnate: il testo risulta nettamente peggiore che nelle altre."
@@ -671,7 +677,6 @@ settings:
     pause_sound_description: "Un breve suono quando parli mentre la registrazione è in pausa, al massimo una volta ogni 30 secondi."
     duck_others_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio."
     duck_others_headset_description: "Le altre app suonano più piano mentre detti e tornano al loro volume quando finisci. Le app di produzione musicale non cambiano. Le app per chiamate si abbassano solo se il controllo del loro volume è consentito in Impostazioni → Audio. Non mentre delle cuffie Bluetooth riproducono e registrano con il proprio microfono: il sistema le rende già più basse."
-    duck_silent: "Muto"
   timer:
     sound_description:
       macos: "Riproduce una volta il suono di sistema “Vetro”, al volume di sistema."

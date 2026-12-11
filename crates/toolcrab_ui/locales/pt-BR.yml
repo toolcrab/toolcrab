@@ -280,6 +280,10 @@ settings:
         label: "Velocidade de leitura"
       default_language:
         label: "Idioma padrão"
+      duck_others:
+        label: "Abaixar outros apps ao ler em voz alta"
+      duck_percent:
+        label: "Nível dos outros apps"
     timer:
       sound:
         label: "Som no final"
@@ -315,6 +319,7 @@ settings:
       reveal_passwords:
         label: "Agentes podem ler senhas"
         description: "Permitir que agentes MCP leiam por completo as prováveis senhas no histórico da Área de Transferência. Uma cópia mantida com “Manter” é um item normal, e os agentes sempre podem lê-la."
+  duck_silent: "Mudo"
   hotkey_taken: "outro app já usa esta combinação."
   hotkey_duplicate: "outro atalho do Toolcrab já usa esta combinação."
   hotkeys:
@@ -550,6 +555,7 @@ settings:
     reading_group: "Leitura"
     language_auto: "O mesmo do app"
     default_language_description: "Para texto cujo idioma não dá para identificar."
+    duck_others_description: "Os outros apps tocam mais baixo durante a leitura em voz alta e voltam ao volume de antes quando ela termina ou é pausada. Apps de produção musical não mudam. Apps de chamadas só ficam mais baixos se o controle de volume deles estiver permitido em Ajustes → Áudio."
   dictation:
     weaker_languages: "Idiomas mais fracos"
     weaker_warning: "O modelo conhece pior os idiomas marcados: o texto sai visivelmente pior do que nos outros."
@@ -671,7 +677,6 @@ settings:
     pause_sound_description: "Um som curto quando você fala com a gravação pausada, no máximo uma vez a cada 30 segundos."
     duck_others_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Apps de produção musical não mudam. Apps de chamadas só ficam mais baixos se o controle de volume deles estiver permitido em Ajustes → Áudio."
     duck_others_headset_description: "Os outros apps tocam mais baixo enquanto você dita e voltam ao volume de antes quando você termina. Apps de produção musical não mudam. Apps de chamadas só ficam mais baixos se o controle de volume deles estiver permitido em Ajustes → Áudio. Não enquanto fones de ouvido Bluetooth tocam e gravam com o próprio microfone: o sistema já os deixa mais baixos."
-    duck_silent: "Mudo"
   timer:
     sound_description:
       macos: "Toca uma vez o som do sistema “Vidro”, no volume do sistema."

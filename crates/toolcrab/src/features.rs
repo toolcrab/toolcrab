@@ -100,14 +100,15 @@ pub fn all_features() -> AppFeatures {
     app.add(
         toolcrab_dictation::DictationFeature::default()
             .with_notifier(notifier.clone())
-            .with_ducking(ducking)
+            .with_ducking(ducking.clone())
             .with_arbiter(arbiter.clone())
             .with_budget(budget.clone()),
     );
     app.add(
         toolcrab_read_aloud::ReadAloudFeature::default()
             .with_budget(budget)
-            .with_arbiter(arbiter),
+            .with_arbiter(arbiter)
+            .with_ducking(ducking),
     );
     app.add(crate::agent_hub::AgentHubFeature);
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));

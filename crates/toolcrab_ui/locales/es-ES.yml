@@ -280,6 +280,10 @@ settings:
         label: "Velocidad de lectura"
       default_language:
         label: "Idioma predeterminado"
+      duck_others:
+        label: "Bajar otras apps al leer en voz alta"
+      duck_percent:
+        label: "Nivel de otras apps"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -315,6 +319,7 @@ settings:
       reveal_passwords:
         label: "Los agentes pueden leer contraseñas"
         description: "Permitir que los agentes MCP lean completas las posibles contraseñas del historial del portapapeles. Una copia conservada con “Conservar” es una entrada normal que los agentes siempre pueden leer."
+  duck_silent: "Silencio"
   hotkey_taken: "otra aplicación ya usa esta combinación."
   hotkey_duplicate: "otro atajo de Toolcrab ya usa esta combinación."
   hotkeys:
@@ -550,6 +555,7 @@ settings:
     reading_group: "Lectura"
     language_auto: "El mismo que la app"
     default_language_description: "Para el texto cuyo idioma no se puede saber."
+    duck_others_description: "Las otras apps suenan más bajo mientras se lee en voz alta y recuperan su volumen al terminar o pausar la lectura. Las apps de producción musical no cambian. Las apps de llamadas solo bajan si el control de su volumen está permitido en Ajustes → Audio."
   dictation:
     weaker_languages: "Idiomas más débiles"
     weaker_warning: "El modelo conoce peor los idiomas marcados: el texto sale notablemente peor que en los demás."
@@ -671,7 +677,6 @@ settings:
     pause_sound_description: "Un sonido breve cuando hablas mientras la grabación está en pausa, como máximo una vez cada 30 segundos."
     duck_others_description: "Las otras apps suenan más bajo mientras dictas y recuperan su volumen al terminar. Las apps de producción musical no cambian. Las apps de llamadas solo bajan si el control de su volumen está permitido en Ajustes → Audio."
     duck_others_headset_description: "Las otras apps suenan más bajo mientras dictas y recuperan su volumen al terminar. Las apps de producción musical no cambian. Las apps de llamadas solo bajan si el control de su volumen está permitido en Ajustes → Audio. No mientras unos auriculares Bluetooth reproducen y graban con su propio micrófono: el sistema ya los hace sonar más bajo."
-    duck_silent: "Silencio"
   timer:
     sound_description:
       macos: "Reproduce una vez el sonido del sistema “Vidrio”, al volumen del sistema."

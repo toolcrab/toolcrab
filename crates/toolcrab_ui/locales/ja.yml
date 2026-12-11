@@ -268,6 +268,10 @@ settings:
         label: "読み上げの速さ"
       default_language:
         label: "既定の言語"
+      duck_others:
+        label: "読み上げ中はほかのアプリの音量を下げる"
+      duck_percent:
+        label: "ほかのアプリの音量"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -303,6 +307,7 @@ settings:
       reveal_passwords:
         label: "エージェントによるパスワードの読み取りを許可"
         description: "MCPエージェントに、クリップボード履歴内のパスワードと思われる項目を全文読み取ることを許可します。「残す」で残したコピーは通常の項目となり、エージェントはいつでも読み取れます。"
+  duck_silent: "無音"
   hotkey_taken: "別のアプリがこの組み合わせを使っています。"
   hotkey_duplicate: "Toolcrab の別のショートカットがこの組み合わせを使っています。"
   hotkeys:
@@ -536,6 +541,7 @@ settings:
     reading_group: "読み上げ"
     language_auto: "アプリと同じ"
     default_language_description: "言語を判別できないテキストに使います。"
+    duck_others_description: "読み上げ中はほかのアプリの音が小さくなり、終わるか一時停止すると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。"
   dictation:
     weaker_languages: "認識が弱い言語"
     weaker_warning: "印の付いた言語は音声モデルがあまり得意としません。ほかの言語より結果が明らかに悪くなります。"
@@ -657,7 +663,6 @@ settings:
     pause_sound_description: "録音の一時停止中に話すと短い音が鳴ります（30 秒に 1 回まで）。"
     duck_others_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。"
     duck_others_headset_description: "音声入力中はほかのアプリの音が小さくなり、終わると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。Bluetooth ヘッドフォンが再生しながら自身のマイクで録音しているときは別です。そのときはシステムがすでに音を小さくしています。"
-    duck_silent: "無音"
   timer:
     sound_description:
       macos: "システムサウンド「Glass」を、システムの音量で1回再生します。"

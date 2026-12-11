@@ -18,6 +18,22 @@ pub fn fraction(level: f32) -> f32 {
     }
 }
 
+/// A feature's `duck_percent` setting: its default, its largest value and the choices the
+/// Settings page offers (0 is silent).
+pub const DEFAULT_DUCK_PERCENT: i64 = 20;
+pub const MAX_DUCK_PERCENT: i64 = 100;
+pub const DUCK_PERCENT_CHOICES: [i64; 3] = [0, 20, 50];
+
+/// The level a feature holds for its `duck_others` switch and `duck_percent` setting, as
+/// `DuckHold::set` takes it; `None` with the switch off. `DEFAULT_DUCK_PERCENT` for a percent
+/// outside `0..=MAX_DUCK_PERCENT`.
+pub fn duck_level(duck_others: bool, duck_percent: i64) -> Option<f32> {
+    let percent = Some(duck_percent)
+        .filter(|p| (0..=MAX_DUCK_PERCENT).contains(p))
+        .unwrap_or(DEFAULT_DUCK_PERCENT);
+    duck_others.then(|| percent as f32 / 100.0)
+}
+
 #[derive(Default)]
 struct Inner {
     sink: Option<Sink>,
@@ -172,6 +188,27 @@ mod tests {
             levels.try_iter().collect::<Vec<_>>(),
             [Some(0.2), Some(0.5), None]
         );
+    }
+
+    #[test]
+    fn the_level_is_the_set_percent_and_a_percent_out_of_range_is_the_default() {
+        assert_eq!(duck_level(true, DEFAULT_DUCK_PERCENT), Some(0.2));
+        assert_eq!(duck_level(true, 0), Some(0.0), "silent");
+        assert_eq!(duck_level(true, 1), Some(0.01));
+        assert_eq!(
+            duck_level(true, 35),
+            Some(0.35),
+            "between the offered choices"
+        );
+        assert_eq!(duck_level(true, MAX_DUCK_PERCENT), Some(1.0));
+        for broken in [-1, 101, i64::MIN, i64::MAX] {
+            assert_eq!(duck_level(true, broken), Some(0.2), "{broken}");
+        }
+        for percent in [0, 20, 100, -1] {
+            assert_eq!(duck_level(false, percent), None, "off: {percent}");
+        }
+        assert!(DUCK_PERCENT_CHOICES.contains(&DEFAULT_DUCK_PERCENT));
+        assert!(DUCK_PERCENT_CHOICES.is_sorted());
     }
 
     #[test]

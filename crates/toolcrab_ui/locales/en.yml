@@ -282,6 +282,10 @@ settings:
         label: "Reading speed"
       default_language:
         label: "Default language"
+      duck_others:
+        label: "Lower other apps while reading aloud"
+      duck_percent:
+        label: "Level of other apps"
     timer:
       sound:
         label: "Sound at the end"
@@ -317,6 +321,7 @@ settings:
       reveal_passwords:
         label: "Agents may read passwords"
         description: "Let MCP agents read likely passwords in the clipboard history in full. A copy you keep with “Keep” is a normal entry, and agents can always read it."
+  duck_silent: "Silent"
   hotkey_taken: "another app already uses this combination."
   hotkey_duplicate: "another Toolcrab hotkey already uses this combination."
   hotkeys:
@@ -552,6 +557,7 @@ settings:
     reading_group: "Reading"
     language_auto: "Same as the app"
     default_language_description: "For text whose language cannot be told."
+    duck_others_description: "Other apps play quieter while a reading sounds and come back when it ends or pauses. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio."
   dictation:
     weaker_languages: "Weaker languages"
     weaker_warning: "The speech model knows the marked languages less well: the text comes out noticeably worse than in the others."
@@ -673,7 +679,6 @@ settings:
     pause_sound_description: "A short sound when you speak while the recording is paused, at most once in 30 seconds."
     duck_others_description: "Other apps play quieter while you dictate and come back when you stop. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio."
     duck_others_headset_description: "Other apps play quieter while you dictate and come back when you stop. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio. Nothing is lowered while Bluetooth headphones play and record with their own microphone: the system already makes them quieter then."
-    duck_silent: "Silent"
   timer:
     sound_description:
       macos: "Plays the system sound “Glass” once, at the system volume."

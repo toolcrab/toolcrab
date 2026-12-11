@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use toolcrab_core::duck::Ducking;
 use toolcrab_engine_kit::{Budget, Holder, Keep};
 use toolcrab_fetch::DownloadError;
 use toolcrab_speech::arbiter::{Arbiter, Voice};
@@ -82,6 +83,7 @@ struct Rig {
     sounds: Arc<FakeSounds>,
     sources: Arc<FakeSources>,
     gates: Arc<Gates>,
+    ducking: Ducking,
     model: Arc<VoiceModel<FakeEngine>>,
 }
 
@@ -113,6 +115,7 @@ impl Rig {
         let budget = Arc::new(Budget::new(1_000));
         let (arbiter, sounds, sources) = (Arbiter::default(), Arc::default(), Arc::default());
         let gates = Arc::new(Gates::default());
+        let ducking = Ducking::default();
         let clock = gates.clone();
         let deps = Deps {
             engine: Box::new(move || {
@@ -122,6 +125,7 @@ impl Rig {
             }),
             max_chars: MAX,
             arbiter: Arbiter::clone(&arbiter),
+            ducking: ducking.clone(),
             sounds: Arc::clone(&sounds) as Arc<dyn Sounds>,
             sources: Arc::clone(&sources) as Arc<dyn Sources>,
             ..deps(&dir, true, fetch.clone(), Some(budget.clone()))
@@ -138,6 +142,7 @@ impl Rig {
             sounds,
             sources,
             gates,
+            ducking,
             model,
         }
     }
@@ -1157,4 +1162,5 @@ fn a_refusal_outside_read_stops_the_reading_that_runs_then_tells() {
 }
 
 mod controls;
+mod ducking;
 mod seek;

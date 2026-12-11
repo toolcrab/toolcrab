@@ -274,6 +274,10 @@ settings:
         label: "Lesetempo"
       default_language:
         label: "Standardsprache"
+      duck_others:
+        label: "Andere Apps beim Vorlesen leiser"
+      duck_percent:
+        label: "Lautstärke anderer Apps"
     timer:
       sound:
         label: "Ton am Ende"
@@ -309,6 +313,7 @@ settings:
       reveal_passwords:
         label: "Agenten dürfen Passwörter lesen"
         description: "MCP-Agenten dürfen wahrscheinliche Passwörter im Zwischenablage-Verlauf vollständig lesen. Eine mit „Behalten“ behaltene Kopie ist ein normaler Eintrag, den Agenten immer lesen können."
+  duck_silent: "Stumm"
   hotkey_taken: "eine andere App verwendet diese Kombination bereits."
   hotkey_duplicate: "ein anderer Toolcrab-Hotkey verwendet diese Kombination bereits."
   hotkeys:
@@ -543,6 +548,7 @@ settings:
     reading_group: "Lesen"
     language_auto: "Wie die App"
     default_language_description: "Für Text, dessen Sprache sich nicht erkennen lässt."
+    duck_others_description: "Andere Apps spielen leiser, während vorgelesen wird, und werden wieder lauter, wenn das Vorlesen endet oder pausiert. Apps zur Musikproduktion bleiben unverändert. Anruf-Apps werden nur leiser, solange ihre Lautstärkeregelung in Einstellungen → Audio erlaubt ist."
   dictation:
     weaker_languages: "Schwächere Sprachen"
     weaker_warning: "Die markierten Sprachen kennt das Sprachmodell schlechter: Der Text wird spürbar schlechter als in den anderen."
@@ -664,7 +670,6 @@ settings:
     pause_sound_description: "Ein kurzer Ton, wenn du sprichst, während die Aufnahme pausiert ist – höchstens einmal in 30 Sekunden."
     duck_others_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Apps zur Musikproduktion bleiben unverändert. Anruf-Apps werden nur leiser, solange ihre Lautstärkeregelung in Einstellungen → Audio erlaubt ist."
     duck_others_headset_description: "Andere Apps spielen leiser, während du diktierst, und werden danach wieder lauter. Apps zur Musikproduktion bleiben unverändert. Anruf-Apps werden nur leiser, solange ihre Lautstärkeregelung in Einstellungen → Audio erlaubt ist. Nicht, während Bluetooth-Kopfhörer abspielen und mit ihrem eigenen Mikrofon aufnehmen: Das System macht sie dann schon leiser."
-    duck_silent: "Stumm"
   timer:
     sound_description:
       macos: "Spielt den Systemton „Glas“ einmal in Systemlautstärke ab."

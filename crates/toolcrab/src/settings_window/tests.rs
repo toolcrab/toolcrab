@@ -303,7 +303,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("monitor", 1),
             ("timer", 4),
             ("dictation", 30),
-            ("read_aloud", 4),
+            ("read_aloud", 6),
             ("processes", 1),
             ("homebrew", 2),
             ("about", 8),
@@ -1710,6 +1710,8 @@ fn settings_of_absent_options_are_hidden_and_the_rest_stay() {
             "dictation.duck_percent",
             "features.audio",
             "island.notify_volume",
+            "read_aloud.duck_others",
+            "read_aloud.duck_percent",
         ]
         .map(String::from)
         .into(),

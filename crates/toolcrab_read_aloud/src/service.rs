@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use toolcrab_core::duck::Ducking;
 use toolcrab_engine_kit::{Budget, Clock, Holder, Keep, NoRoom};
 use toolcrab_fetch::set::{self, DownloadFailure, Downloads, Fetch, ModelState, Report};
 use toolcrab_fetch::{DownloadError, File};
@@ -118,6 +119,8 @@ pub(crate) struct Deps<E> {
     pub pause_limit: Duration,
     /// Told when the reading's place moves (`Model::place`).
     pub moved: Moved,
+    /// Where each reading holds other apps lower while it sounds (`Model::set_duck`).
+    pub ducking: Ducking,
 }
 
 /// Gets each new `Status`, on the thread that made the change.
@@ -128,6 +131,10 @@ pub trait Model: Send + Sync {
     fn status(&self) -> Status;
     /// How long the model stays in memory after a reading.
     fn set_keep(&self, keep: Keep);
+    /// The level other apps play at while a reading sounds and is not paused
+    /// (`toolcrab_core::duck::DuckHold::set`); `None`: they are not lowered. Reaches the
+    /// reading that runs at once.
+    fn set_duck(&self, level: Option<f32>);
     /// Downloads the set; nothing when it is there or coming. When the files were there at the
     /// last look, a look on a thread downloads them after all if one is gone. Refused while the
     /// service starts or deletes the files.
@@ -176,6 +183,7 @@ pub struct VoiceModel<E: Engine + 'static> {
     clock: Arc<dyn Clock>,
     pause_limit: Duration,
     moved: Moved,
+    ducking: Ducking,
     me: Weak<Self>,
     /// Set by `stop` under `inner`; also the cancel of the claims the service waits for.
     stopped: AtomicBool,
@@ -184,6 +192,8 @@ pub struct VoiceModel<E: Engine + 'static> {
 
 struct Inner<E: Engine + 'static> {
     keep: Keep,
+    /// `Model::set_duck`'s level, for each reading begun.
+    duck: Option<f32>,
     /// `None` until the start thread looked; then the holder over the helper, or why there is
     /// none (`Reason::HelperMissing` or `Reason::EngineFailed`).
     helper: Option<Result<Arc<SpeechHolder<E>>, Reason>>,
@@ -369,6 +379,7 @@ pub(crate) fn start<E: Engine + 'static>(
         sources,
         pause_limit,
         moved,
+        ducking,
     } = deps;
     let model = Arc::new_cyclic(|me| VoiceModel {
         dir,
@@ -383,10 +394,12 @@ pub(crate) fn start<E: Engine + 'static>(
         clock: clock.clone(),
         pause_limit,
         moved,
+        ducking,
         me: me.clone(),
         stopped: AtomicBool::new(false),
         inner: Mutex::new(Inner {
             keep,
+            duck: None,
             helper: None,
             present: false,
             downloads: Downloads::default(),
@@ -629,6 +642,14 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         };
         if changed {
             self.configure();
+        }
+    }
+
+    fn set_duck(&self, level: Option<f32>) {
+        let mut inner = lock(&self.inner);
+        inner.duck = level;
+        if let Some(job) = &inner.job {
+            job.set_duck(level);
         }
     }
 

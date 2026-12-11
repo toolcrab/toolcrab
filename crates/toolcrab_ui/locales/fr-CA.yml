@@ -280,6 +280,10 @@ settings:
         label: "Vitesse de lecture"
       default_language:
         label: "Langue par défaut"
+      duck_others:
+        label: "Baisser les autres apps pendant la lecture"
+      duck_percent:
+        label: "Niveau des autres apps"
     timer:
       sound:
         label: "Son à la fin"
@@ -315,6 +319,7 @@ settings:
       reveal_passwords:
         label: "Les agents peuvent lire les mots de passe"
         description: "Permettre aux agents MCP de lire en entier les mots de passe probables de l’historique du presse-papiers. Une copie conservée avec « Conserver » est une entrée normale, que les agents peuvent toujours lire."
+  duck_silent: "Muet"
   hotkey_taken: "une autre app utilise déjà cette combinaison."
   hotkey_duplicate: "un autre raccourci de Toolcrab utilise déjà cette combinaison."
   hotkeys:
@@ -550,6 +555,7 @@ settings:
     reading_group: "Lecture"
     language_auto: "Celle de l’app"
     default_language_description: "Pour un texte dont la langue ne peut pas être reconnue."
+    duck_others_description: "Les autres apps jouent moins fort pendant la lecture à voix haute et retrouvent leur volume quand elle se termine ou est en pause. Les apps de production musicale ne changent pas. Les apps d’appels ne baissent que si le réglage de leur volume est autorisé dans Réglages → Audio."
   dictation:
     weaker_languages: "Langues moins bien reconnues"
     weaker_warning: "Le modèle connaît moins bien les langues marquées : le texte obtenu est nettement moins bon que dans les autres."
@@ -671,7 +677,6 @@ settings:
     pause_sound_description: "Un son bref quand vous parlez pendant que l’enregistrement est en pause, au plus une fois toutes les 30 secondes."
     duck_others_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les apps de production musicale ne changent pas. Les apps d’appels ne baissent que si le réglage de leur volume est autorisé dans Réglages → Audio."
     duck_others_headset_description: "Les autres apps jouent moins fort pendant que vous dictez et retrouvent leur volume ensuite. Les apps de production musicale ne changent pas. Les apps d’appels ne baissent que si le réglage de leur volume est autorisé dans Réglages → Audio. Pas pendant que des écouteurs Bluetooth jouent et enregistrent avec leur propre micro : le système les rend déjà moins forts."
-    duck_silent: "Muet"
   timer:
     sound_description:
       macos: "Joue une fois le son système « Verre », au volume du système."

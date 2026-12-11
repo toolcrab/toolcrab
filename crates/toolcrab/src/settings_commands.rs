@@ -2382,12 +2382,13 @@ pub(crate) mod tests {
                 .collect()
         };
         let everything = names(list(&specs, None, &settings, &lacks, &session).unwrap());
-        assert_eq!(everything.len(), specs.len() - 13, "{everything:?}");
+        assert_eq!(everything.len(), specs.len() - 15, "{everything:?}");
         assert!(!everything.iter().any(|name| name.starts_with("audio.")));
         assert!(
             !everything
                 .iter()
-                .any(|name| name.starts_with("dictation.duck"))
+                .any(|name| name.starts_with("dictation.duck")
+                    || name.starts_with("read_aloud.duck"))
         );
         assert!(!everything.contains(&"clipboard.paste_on_select".to_string()));
         assert!(!everything.contains(&"dictation.auto_paste".to_string()));

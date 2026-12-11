@@ -152,6 +152,8 @@ fn the_settings_round_trip_and_fill_what_is_missing() {
         keep: "while_running".into(),
         speed_percent: 175,
         default_language: "uk".into(),
+        duck_others: false,
+        duck_percent: 50,
     };
     let value = serde_json::to_value(&settings).unwrap();
     assert_eq!(
@@ -190,10 +192,11 @@ fn feature(dir: &std::path::Path, budget: &Arc<Budget>) -> (ReadAloudFeature, St
     let started = Started::default();
     let slot = started.clone();
     let feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, keep, publish, _, _| {
+        start_model: Box::new(move |budget, arbiter, ducking, keep, publish, _, _| {
             let model = service::start(
                 Deps {
                     arbiter,
+                    ducking,
                     ..deps(&dir, true, Arc::new(FakeFetch::default()), budget)
                 },
                 keep,
@@ -387,7 +390,7 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
 #[test]
 fn a_failed_start_leaves_no_status_behind() {
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(|_, _, _, publish, _, _| {
+        start_model: Box::new(|_, _, _, _, publish, _, _| {
             publish(Status {
                 state: State::Unready(Reason::Starting),
                 set: &SET,
@@ -523,6 +526,7 @@ fn the_status_answers_every_reason_and_names_no_path() {
         keep: "while_running".into(),
         speed_percent: 50,
         default_language: AUTO.into(),
+        ..ReadAloudSettings::default()
     };
     let all = cases
         .into_iter()
@@ -656,6 +660,7 @@ pub(crate) struct ReadsSeven {
     pub(crate) refused: Mutex<Vec<ReadError>>,
     controls: Mutex<Vec<Control>>,
     paused: std::sync::atomic::AtomicBool,
+    ducks: Mutex<Vec<Option<f32>>>,
 }
 
 impl Model for ReadsSeven {
@@ -671,6 +676,9 @@ impl Model for ReadsSeven {
         }
     }
     fn set_keep(&self, _: Keep) {}
+    fn set_duck(&self, level: Option<f32>) {
+        lock(&self.ducks).push(level);
+    }
     fn download(&self) -> std::result::Result<(), String> {
         Ok(())
     }
@@ -724,7 +732,7 @@ fn reading_seven(tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
 /// `reading_seven` over `model`.
 fn seven_over(model: Arc<ReadsSeven>, tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(move |_, _, _, _, given, _| {
+        start_model: Box::new(move |_, _, _, _, _, given, _| {
             *lock(&tell) = Some(given);
             Ok(model.clone() as Arc<dyn Model>)
         }),
@@ -863,6 +871,41 @@ fn the_controls_reach_the_reading_and_answer_the_pause_asked_for() {
 }
 
 #[test]
+fn the_duck_level_reaches_the_model_at_start_and_with_each_setting() {
+    let model = Arc::new(ReadsSeven::default());
+    let feature = seven_over(model.clone(), Arc::default());
+    let shared = feature.shared();
+    let duck = |duck_others, duck_percent| ReadAloudSettings {
+        duck_others,
+        duck_percent,
+        ..ReadAloudSettings::default()
+    };
+    for (on, percent) in [
+        (false, 20),
+        (true, 0),
+        (true, 100),
+        (true, 50),
+        (true, 101),
+        (true, -1),
+    ] {
+        shared.set_settings(duck(on, percent));
+    }
+    assert_eq!(
+        *lock(&model.ducks),
+        [
+            Some(0.2),
+            None,
+            Some(0.0),
+            Some(1.0),
+            Some(0.5),
+            Some(0.2),
+            Some(0.2)
+        ],
+        "the default at start, then each setting; out of range is the default"
+    );
+}
+
+#[test]
 fn a_new_speed_setting_reaches_the_reading_that_runs_and_only_a_change_does() {
     let model = Arc::new(ReadsSeven::default());
     let feature = seven_over(model.clone(), Arc::default());
@@ -959,9 +1002,10 @@ fn reading_feature(
     }
     let at = dir.clone();
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, keep, publish, _, _| {
+        start_model: Box::new(move |budget, arbiter, ducking, keep, publish, _, _| {
             let deps = Deps {
                 arbiter,
+                ducking,
                 sources: sources.clone(),
                 ..deps(&at, true, Arc::new(FakeFetch::default()), budget)
             };

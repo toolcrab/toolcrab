@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, Ducking, MAX_DUCK_PERCENT, duck_level};
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 use toolcrab_engine_kit::{Budget, Clock, Keep};
@@ -87,6 +88,10 @@ pub struct ReadAloudSettings {
     pub speed_percent: i64,
     /// `AUTO` or a code of `LANGUAGES`: the language of text whose language is unclear.
     pub default_language: String,
+    /// Other apps play quieter while a reading sounds (`duck_level`).
+    pub duck_others: bool,
+    /// Percent of each other app's own volume it plays at while ducked; 0: silent.
+    pub duck_percent: i64,
 }
 
 impl Default for ReadAloudSettings {
@@ -95,6 +100,8 @@ impl Default for ReadAloudSettings {
             keep: Keep::default().as_config().into(),
             speed_percent: 100,
             default_language: AUTO.into(),
+            duck_others: true,
+            duck_percent: DEFAULT_DUCK_PERCENT,
         }
     }
 }
@@ -128,6 +135,12 @@ impl ReadAloudSettings {
     /// an unknown code.
     pub fn chosen_language(&self) -> Option<&'static str> {
         read_code(&self.default_language)
+    }
+
+    /// The level other apps play at while a reading sounds (`toolcrab_core::duck::duck_level`);
+    /// `None`: they are not lowered.
+    pub fn duck_level(&self) -> Option<f32> {
+        duck_level(self.duck_others, self.duck_percent)
     }
 }
 
@@ -187,6 +200,26 @@ pub fn settings() -> Vec<SettingSpec> {
             json!(defaults.default_language),
             "The language text is read in when its own cannot be told: auto (the app's language \
              when the voices speak it, else en) or one of en, de, es, fr, it, pt, ru, uk.",
+        ),
+        spec(
+            "duck_others",
+            "Lower other apps while reading aloud",
+            Kind::Bool,
+            json!(defaults.duck_others),
+            "Other apps play quieter while a reading sounds, at duck_percent of their own \
+             volume, and come back when it ends or pauses. Needs Per-app audio. Music \
+             production apps are not changed; call apps only with audio.allow_call_apps.",
+        ),
+        spec(
+            "duck_percent",
+            "Level of other apps",
+            Kind::Integer {
+                min: 0,
+                max: MAX_DUCK_PERCENT,
+            },
+            json!(defaults.duck_percent),
+            "Percent of its own volume each other app plays at while a reading sounds, with \
+             duck_others on; 0: silent.",
         ),
     ]
 }
@@ -301,6 +334,7 @@ impl Sources for SystemSources {
 fn start_system(
     budget: Option<Arc<Budget>>,
     arbiter: Arbiter,
+    ducking: Ducking,
     keep: Keep,
     publish: Publish,
     tell: Tell,
@@ -325,13 +359,21 @@ fn start_system(
         sources: Arc::new(SystemSources::default()),
         pause_limit: PAUSE_LIMIT,
         moved,
+        ducking,
     };
     Ok(service::start(deps, keep, publish)?)
 }
 
 /// Starts the service with what the app shares (`ReadAloudFeature::start_model`).
-type StartModel =
-    dyn Fn(Option<Arc<Budget>>, Arbiter, Keep, Publish, Tell, Moved) -> Result<Arc<dyn Model>>;
+type StartModel = dyn Fn(
+    Option<Arc<Budget>>,
+    Arbiter,
+    Ducking,
+    Keep,
+    Publish,
+    Tell,
+    Moved,
+) -> Result<Arc<dyn Model>>;
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
@@ -377,10 +419,10 @@ impl Shared {
         }
     }
 
-    /// The saved settings, given at start and after every change; a new speed also reaches the
-    /// reading that runs.
+    /// The saved settings, given at start and after every change; a new speed and duck level
+    /// also reach the reading that runs.
     pub fn set_settings(&self, settings: ReadAloudSettings) {
-        let (keep, speed) = (settings.keep(), settings.speed());
+        let (keep, speed, duck) = (settings.keep(), settings.speed(), settings.duck_level());
         let speed_changed = {
             let mut saved = lock(&self.settings);
             let changed = saved.speed_percent != settings.speed_percent;
@@ -390,6 +432,7 @@ impl Shared {
         let model = lock(&self.model).clone();
         if let Some(model) = model {
             model.set_keep(keep);
+            model.set_duck(duck);
             if speed_changed {
                 // No reading runs: the next one starts at the setting.
                 let _ = model.control(Control::Speed(speed));
@@ -430,6 +473,8 @@ pub struct ReadAloudFeature {
     budget: Option<Arc<Budget>>,
     /// The app's one arbiter: the speech never sounds over a recording or another voice.
     arbiter: Arbiter,
+    /// Lowers other apps while a reading sounds.
+    ducking: Ducking,
     start_model: Box<StartModel>,
 }
 
@@ -439,6 +484,7 @@ impl Default for ReadAloudFeature {
             shared: Arc::default(),
             budget: None,
             arbiter: Arbiter::default(),
+            ducking: Ducking::default(),
             start_model: Box::new(start_system),
         }
     }
@@ -455,6 +501,12 @@ impl ReadAloudFeature {
     /// and none over a recording.
     pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
         self.arbiter = arbiter;
+        self
+    }
+
+    /// Shares `ducking` with the audio feature, which lowers other apps while it is held.
+    pub fn with_ducking(mut self, ducking: Ducking) -> Self {
+        self.ducking = ducking;
         self
     }
 
@@ -645,6 +697,7 @@ impl Feature for ReadAloudFeature {
         let started = (self.start_model)(
             self.budget.clone(),
             self.arbiter.clone(),
+            self.ducking.clone(),
             keep,
             publish,
             tell,
@@ -652,6 +705,9 @@ impl Feature for ReadAloudFeature {
         );
         match started {
             Ok(model) => {
+                // Under `settings`, so a change made meanwhile reaches the model after this.
+                let settings = lock(&self.shared.settings);
+                model.set_duck(settings.duck_level());
                 *lock(&self.shared.model) = Some(model);
                 Ok(())
             }

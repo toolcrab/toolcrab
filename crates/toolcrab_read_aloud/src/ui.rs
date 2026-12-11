@@ -22,7 +22,7 @@ use toolcrab_ui::follow;
 use toolcrab_ui::i18n::{bytes, speech_language_name};
 use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::permission::{AskNotifications, post_when_answered};
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, duck_rows};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
 use crate::service::{ReadError, Reason, State, Status};
@@ -181,7 +181,9 @@ impl FeatureUi for ReadAloudUi {
 
     fn live(&self, key: &str) -> Option<fn(&mut App)> {
         match key {
-            "keep" | "speed_percent" | "default_language" => Some(apply),
+            "keep" | "speed_percent" | "default_language" | "duck_others" | "duck_percent" => {
+                Some(apply)
+            }
             _ => None,
         }
     }
@@ -190,7 +192,7 @@ impl FeatureUi for ReadAloudUi {
 /// The page with `settings` while the service last said `status` (`None`: it does not run).
 fn page_groups(settings: &Settings, status: Option<&Status>) -> Vec<Group> {
     let current = host::read_section::<ReadAloudSettings>(settings, ID).0;
-    vec![model_group(status), reading_group(&current)]
+    vec![model_group(status), reading_group(settings, &current)]
 }
 
 /// The voice model's state row with its size and licence, a line when the helper is missing or
@@ -311,8 +313,9 @@ fn model_state_row(view: ModelView, runs: bool, cx: &App) -> Div {
     )
 }
 
-/// How fast and, when unclear, in which language the voice reads.
-fn reading_group(current: &ReadAloudSettings) -> Group {
+/// How fast and, when unclear, in which language the voice reads, and whether other apps play
+/// quieter meanwhile (`duck_rows`).
+fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
     let speed = Control::integers(
         "read_aloud.speed_percent",
         SPEEDS,
@@ -333,7 +336,15 @@ fn reading_group(current: &ReadAloudSettings) -> Group {
     let language = Control::words("read_aloud.default_language", languages, |cx| {
         SharedString::from(shown_language(&read_aloud_settings(cx)))
     });
-    Group::new()
+    let duck = duck_rows(
+        settings,
+        "read_aloud.duck_others",
+        "read_aloud.duck_percent",
+        current.duck_level(),
+        |cx| read_aloud_settings(cx).duck_others,
+        Text::Key(key!("settings.read_aloud.duck_others_description")),
+    );
+    let group = Group::new()
         .title(Text::Key(key!("settings.read_aloud.reading_group")))
         .row(Row::new(
             Text::SettingLabel("read_aloud.speed_percent"),
@@ -343,7 +354,8 @@ fn reading_group(current: &ReadAloudSettings) -> Group {
             Row::new(Text::SettingLabel("read_aloud.default_language"), language).description(
                 Text::Key(key!("settings.read_aloud.default_language_description")),
             ),
-        )
+        );
+    duck.into_iter().fold(group, Group::row)
 }
 
 /// The speed the dropdown shows: the one in use, 100 for a stored value out of range.
@@ -457,7 +469,12 @@ mod tests {
         );
         assert_eq!(
             rows(&groups[1]),
-            ["read_aloud.speed_percent", "read_aloud.default_language"]
+            [
+                "read_aloud.speed_percent",
+                "read_aloud.default_language",
+                "read_aloud.duck_others",
+                "read_aloud.duck_percent"
+            ]
         );
         let titles: Vec<String> = groups
             .iter()
@@ -470,6 +487,63 @@ mod tests {
         let page = ui.settings_page().unwrap();
         assert_eq!((page.id, page.label().as_str()), (ID, "Read aloud"));
         assert!(page.rank > 85, "after Dictation's");
+    }
+
+    #[test]
+    fn lowering_other_apps_is_offered_only_with_per_app_volume_and_the_audio_module_on() {
+        use toolcrab_platform::{Capabilities, Capability, Support};
+        let page = ReadAloudUi {
+            shared: Arc::default(),
+        }
+        .settings_page()
+        .unwrap();
+        let offered = |settings: &Settings, capabilities: &Capabilities| -> Vec<String> {
+            page.offered(settings, capabilities)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .filter_map(|row| row.setting().map(String::from))
+                .filter(|setting| setting.starts_with("read_aloud.duck"))
+                .collect()
+        };
+        let on = Settings::default();
+        assert_eq!(
+            offered(&on, &Capabilities::ALL),
+            ["read_aloud.duck_others", "read_aloud.duck_percent"]
+        );
+        let no_volume = Capabilities::ALL.with(Capability::PerAppVolume, Support::Absent);
+        assert!(
+            offered(&on, &no_volume).is_empty(),
+            "hidden, not a dead switch"
+        );
+        let mut audio_off = Settings::default();
+        audio_off.features.insert("audio".into(), false);
+        assert!(offered(&audio_off, &Capabilities::ALL).is_empty());
+        let mut switch_off = Settings::default();
+        switch_off.set_key(ID, "duck_others", false);
+        assert_eq!(
+            offered(&switch_off, &Capabilities::ALL),
+            ["read_aloud.duck_others"],
+            "no level while off"
+        );
+        let level = |percent: i64| {
+            let mut settings = Settings::default();
+            settings.set_key(ID, "duck_percent", percent);
+            page.offered(&settings, &Capabilities::ALL)
+                .into_iter()
+                .flat_map(|group| group.rows)
+                .find_map(|row| match row.control {
+                    Control::Dropdown {
+                        setting: "read_aloud.duck_percent",
+                        options,
+                        ..
+                    } => Some(options.iter().map(|(value, _)| value.to_string()).collect()),
+                    _ => None,
+                })
+                .unwrap_or_else(Vec::new)
+        };
+        assert_eq!(level(0), ["0", "20", "50"], "silent is a choice");
+        assert_eq!(level(100), ["0", "20", "50", "100"]);
+        assert_eq!(level(101), ["0", "20", "50"], "out of range: the default");
     }
 
     #[test]
@@ -713,7 +787,9 @@ mod tests {
             speed_percent: percent,
             ..ReadAloudSettings::default()
         };
-        let Control::Dropdown { options, .. } = &reading_group(&current).rows[0].control else {
+        let Control::Dropdown { options, .. } =
+            &reading_group(&Settings::default(), &current).rows[0].control
+        else {
             panic!("a dropdown");
         };
         options
@@ -755,7 +831,7 @@ mod tests {
     #[test]
     fn the_default_language_offers_the_apps_first_then_the_languages_by_their_own_names() {
         let Control::Dropdown { options, .. } =
-            &reading_group(&ReadAloudSettings::default()).rows[1].control
+            &reading_group(&Settings::default(), &ReadAloudSettings::default()).rows[1].control
         else {
             panic!("a dropdown");
         };

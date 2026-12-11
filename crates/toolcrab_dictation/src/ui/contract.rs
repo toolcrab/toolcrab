@@ -24,7 +24,7 @@ use toolcrab_ui::attention::{Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
 use toolcrab_ui::i18n::speech_language_name;
 use toolcrab_ui::panel::PanelPlace;
-use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
+use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text, duck_rows};
 use toolcrab_ui::{
     Lucide, QuickItem, Section, ShowSection, host, icon_button, key, model_block, t, tn,
 };
@@ -951,41 +951,15 @@ fn duck_group(settings: &Settings, current: &DictationSettings) -> Option<Group>
     } else {
         key!("settings.dictation.duck_others_description")
     };
-    let group = Group::new().row(
-        Row::new(
-            Text::SettingLabel("dictation.duck_others"),
-            Control::switch("dictation.duck_others", |cx| {
-                dictation_settings(cx).duck_others
-            }),
-        )
-        .description(Text::Key(description))
-        .needs(Some(Capability::PerAppVolume)),
-    );
-    if !current.duck_others {
-        return Some(group);
-    }
-    let level = current.duck_level().unwrap_or_default();
-    let level = Control::integers(
+    let rows = duck_rows(
+        settings,
+        "dictation.duck_others",
         "dictation.duck_percent",
-        crate::DUCK_PERCENT_CHOICES,
-        (level * 100.0).round() as i64,
-        duck_label,
+        current.duck_level(),
+        |cx| dictation_settings(cx).duck_others,
+        Text::Key(description),
     );
-    Some(
-        group.row(
-            Row::new(Text::SettingLabel("dictation.duck_percent"), level)
-                .needs(Some(Capability::PerAppVolume)),
-        ),
-    )
-}
-
-/// The label of a `duck_percent` choice.
-fn duck_label(percent: i64) -> String {
-    if percent == 0 {
-        t!("settings.dictation.duck_silent")
-    } else {
-        t!("format.percent", value = percent)
-    }
+    Some(rows.into_iter().fold(Group::new(), Group::row))
 }
 
 /// The label of a `pause_reminder_minutes` choice.

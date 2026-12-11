@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use toolcrab_core::duck::DuckHold;
 use toolcrab_engine_kit::{Clock, NoRoom};
 use toolcrab_speech::arbiter::{Era, Floor, Refused, Voice};
 use toolcrab_speech::cue::Cue;
@@ -257,6 +258,11 @@ struct Played {
     stale: bool,
     /// A seek found the player's playback ended: its finish is not the reading's.
     spent: bool,
+    /// A player started: the speech sounds from then until the reading ends.
+    sounded: bool,
+    /// The level other apps play at while the speech sounds (`DuckHold::set`); `None`: as
+    /// they are.
+    duck_level: Option<f32>,
     /// Each unit the player told it plays, in order.
     #[cfg(test)]
     told: Vec<usize>,
@@ -315,10 +321,10 @@ enum PlayerSeek {
     Clear,
 }
 
-/// One reading. Its locks nest only as `floor`, then the player's or `progress.played`;
-/// `texts` and `controls` are taken alone. A seek moves `base` and `next` in `Job::control`
-/// under `played` alone; a push, an end, a seek's move of the player and the feeder's `turn`
-/// decide under `floor`.
+/// One reading. Its locks nest only as `floor`, then the player's or `progress.played`, then
+/// `duck` (set only under `played`, by `hold_duck`); `texts` and `controls` are taken alone.
+/// A seek moves `base` and `next` in `Job::control` under `played` alone; a push, an end, a
+/// seek's move of the player and the feeder's `turn` decide under `floor`.
 pub(super) struct Job {
     pub(super) id: u64,
     /// The arbiter's era when the reading was asked for.
@@ -332,12 +338,25 @@ pub(super) struct Job {
     pause_limit_ms: u64,
     /// The controls still to do on the player, in order, and whether a thread does them.
     controls: Mutex<(VecDeque<Control>, bool)>,
+    /// Lowers other apps while the speech sounds and not paused; released at the end.
+    duck: DuckHold,
 }
 
 impl Job {
-    pub(super) fn new(era: Era, speed: f32, clock: Arc<dyn Clock>, pause_limit: Duration) -> Self {
+    pub(super) fn new(
+        era: Era,
+        speed: f32,
+        clock: Arc<dyn Clock>,
+        pause_limit: Duration,
+        duck: DuckHold,
+        duck_level: Option<f32>,
+    ) -> Self {
         let progress = Progress::default();
-        lock(&progress.played).speed = speed;
+        {
+            let mut played = lock(&progress.played);
+            played.speed = speed;
+            played.duck_level = duck_level;
+        }
         Self {
             id: READINGS.fetch_add(1, Ordering::Relaxed) + 1,
             era,
@@ -348,7 +367,22 @@ impl Job {
             clock,
             pause_limit_ms: u64::try_from(pause_limit.as_millis()).unwrap_or(u64::MAX),
             controls: Mutex::default(),
+            duck,
         }
+    }
+
+    /// Holds the duck level while the speech sounds, none while paused or once the reading
+    /// ended. Called under `played` after each change it looks at, so the last state wins.
+    fn hold_duck(&self, played: &Played) {
+        let sounds = played.sounded && !played.stopped && played.paused_since.is_none();
+        self.duck.set(played.duck_level.filter(|_| sounds));
+    }
+
+    /// A new duck level from the settings, held at once while the speech sounds.
+    pub(super) fn set_duck(&self, level: Option<f32>) {
+        let mut played = lock(&self.progress.played);
+        played.duck_level = level;
+        self.hold_duck(&played);
     }
 
     pub(super) fn paused(&self) -> bool {
@@ -395,6 +429,7 @@ impl Job {
                 Control::Previous | Control::Repeat => played.target = None,
                 Control::Speed(_) => {}
             }
+            self.hold_duck(&played);
         }
         // A wait looks at the pause again.
         self.progress.moved.notify_all();
@@ -491,7 +526,11 @@ impl Job {
     /// back for the caller to drop outside its locks (`silence`).
     pub(super) fn halt(&self) -> Option<Floor<SpeechPlayer>> {
         self.cancel.store(true, Ordering::SeqCst);
-        lock(&self.progress.played).stopped = true;
+        {
+            let mut played = lock(&self.progress.played);
+            played.stopped = true;
+            self.hold_duck(&played);
+        }
         self.progress.moved.notify_all();
         drop(std::mem::take(&mut *lock(&self.texts)));
         lock(&self.floor).take()
@@ -512,7 +551,9 @@ impl Job {
             return false;
         }
         let (speed, paused) = {
-            let played = lock(&self.progress.played);
+            let mut played = lock(&self.progress.played);
+            played.sounded = true;
+            self.hold_duck(&played);
             (played.speed, played.paused_since.is_some())
         };
         floor.with(|player| {
@@ -693,6 +734,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     reading.speed,
                     self.clock.clone(),
                     self.pause_limit,
+                    self.ducking.holder(),
+                    inner.duck,
                 ));
                 let run = job.clone();
                 std::thread::Builder::new()

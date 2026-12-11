@@ -274,6 +274,10 @@ settings:
         label: "Okuma hızı"
       default_language:
         label: "Varsayılan dil"
+      duck_others:
+        label: "Sesli okurken diğer uygulamaların sesini kıs"
+      duck_percent:
+        label: "Diğer uygulamaların ses seviyesi"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -309,6 +313,7 @@ settings:
       reveal_passwords:
         label: "Ajanlar parolaları okuyabilir"
         description: "MCP ajanları pano geçmişindeki olası parolaları tam olarak okuyabilir. “Tut” ile tutulan bir kopya normal bir kayıttır ve ajanlar onu her zaman okuyabilir."
+  duck_silent: "Sessiz"
   hotkey_taken: "bu kombinasyonu başka bir uygulama kullanıyor."
   hotkey_duplicate: "bu kombinasyonu başka bir Toolcrab kısayolu kullanıyor."
   hotkeys:
@@ -543,6 +548,7 @@ settings:
     reading_group: "Okuma"
     language_auto: "Uygulamayla aynı"
     default_language_description: "Dili anlaşılamayan metinler için."
+    duck_others_description: "Sesli okuma sürerken diğer uygulamaların sesi kısılır, okuma bitince veya duraklatılınca eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır."
   dictation:
     weaker_languages: "Daha zayıf diller"
     weaker_warning: "Konuşma modeli işaretli dilleri daha az iyi bilir: metin diğer dillere göre belirgin biçimde daha kötü çıkar."
@@ -664,7 +670,6 @@ settings:
     pause_sound_description: "Kayıt duraklatılmışken konuştuğunuzda kısa bir ses çalar, en fazla 30 saniyede bir."
     duck_others_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır."
     duck_others_headset_description: "Dikte ettiğiniz sürece diğer uygulamaların sesi kısılır, bitirdiğinizde eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır. Bluetooth kulaklık hem çalıp hem kendi mikrofonuyla kayıt yaparken değil: sistem o sırada sesini zaten kısar."
-    duck_silent: "Sessiz"
   timer:
     sound_description:
       macos: "“Glass” sistem sesini bir kez, sistem ses düzeyinde çalar."

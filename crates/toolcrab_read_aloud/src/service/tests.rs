@@ -147,6 +147,7 @@ pub(crate) fn deps(
         sources: Arc::new(FakeSources::default()),
         pause_limit: PAUSE_LIMIT,
         moved: Arc::new(|| {}),
+        ducking: Ducking::default(),
     }
 }
 
@@ -1076,6 +1077,7 @@ fn a_stop_returns_while_the_helper_exits_and_the_quit_waits_for_it() {
             sources: Arc::new(FakeSources::default()),
             pause_limit: PAUSE_LIMIT,
             moved: Arc::new(|| {}),
+            ducking: Ducking::default(),
         },
         Keep::FiveMinutes,
         Arc::new(|_| {}),

@@ -332,10 +332,7 @@ impl DictationSettings {
     /// volume (`toolcrab_core::duck::DuckHold::set`); `None`: they are not lowered. The default
     /// for a `duck_percent` outside `0..=100`.
     pub fn duck_level(&self) -> Option<f32> {
-        let percent = Some(self.duck_percent)
-            .filter(|p| (0..=MAX_DUCK_PERCENT).contains(p))
-            .unwrap_or(DEFAULT_DUCK_PERCENT);
-        self.duck_others.then(|| percent as f32 / 100.0)
+        toolcrab_core::duck::duck_level(self.duck_others, self.duck_percent)
     }
 }
 
@@ -351,11 +348,7 @@ pub const DEFAULT_PAUSE_REMINDER_MINUTES: i64 = 5;
 pub const MAX_PAUSE_REMINDER_MINUTES: i64 = 15;
 pub const PAUSE_REMINDER_CHOICES: [i64; 5] = [0, 2, 5, 10, 15];
 
-/// `duck_percent`: its default, its largest value and the choices the Settings page offers
-/// (0 is silent).
-pub const DEFAULT_DUCK_PERCENT: i64 = 20;
-pub const MAX_DUCK_PERCENT: i64 = 100;
-pub const DUCK_PERCENT_CHOICES: [i64; 3] = [0, 20, 50];
+pub use toolcrab_core::duck::{DEFAULT_DUCK_PERCENT, DUCK_PERCENT_CHOICES, MAX_DUCK_PERCENT};
 
 /// The `[dictation]` settings for the settings registry.
 pub fn settings() -> Vec<SettingSpec> {
@@ -2578,28 +2571,8 @@ mod tests {
     }
 
     #[test]
-    fn other_apps_are_lowered_to_the_set_percent_and_a_value_out_of_range_is_the_default() {
-        let level = |on: bool, percent: i64| {
-            DictationSettings {
-                duck_others: on,
-                duck_percent: percent,
-                ..DictationSettings::default()
-            }
-            .duck_level()
-        };
+    fn other_apps_are_lowered_to_the_set_percent() {
         assert_eq!(DictationSettings::default().duck_level(), Some(0.2));
-        assert_eq!(level(true, 0), Some(0.0), "silent");
-        assert_eq!(level(true, 1), Some(0.01));
-        assert_eq!(level(true, 35), Some(0.35), "between the offered choices");
-        assert_eq!(level(true, 100), Some(1.0));
-        for broken in [-1, 101, i64::MIN, i64::MAX] {
-            assert_eq!(level(true, broken), Some(0.2), "{broken}");
-        }
-        for percent in [0, 20, 100, -1] {
-            assert_eq!(level(false, percent), None, "off: {percent}");
-        }
-        assert!(DUCK_PERCENT_CHOICES.contains(&DEFAULT_DUCK_PERCENT));
-        assert!(DUCK_PERCENT_CHOICES.is_sorted());
         let mut settings = toolcrab_core::Settings::default();
         settings.set_key(ID, "duck_percent", 50);
         let section = settings.section::<DictationSettings>(ID).unwrap();
