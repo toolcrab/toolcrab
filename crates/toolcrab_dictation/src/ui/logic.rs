@@ -14,7 +14,6 @@ use toolcrab_platform::Permission;
 use toolcrab_ui::calendar::{self, Day};
 use toolcrab_ui::{key, t, tokens};
 
-use super::language_name;
 use super::language_picker::static_code;
 use super::panel::{Phase, elapsed_text};
 use super::panel_actions::{self, ActionLine, FieldShows, Left, ReviewActions};
@@ -31,6 +30,7 @@ use crate::service::{
     State,
 };
 use toolcrab_speech::models::Suggestion;
+use toolcrab_ui::i18n::speech_language_name;
 
 /// The list shows at most this many dictations, the newest.
 pub const MAX_ROWS: usize = 200;
@@ -284,12 +284,12 @@ pub fn language_hint(heard: Option<&str>, chosen: &[String]) -> Option<LanguageH
     if chosen.iter().any(|known| known == code) {
         return None;
     }
-    let language = language_name(code);
+    let language = speech_language_name(code);
     let text = match chosen {
         [only] => t!(
             "dictation.language_hint.only",
             language = language,
-            chosen = language_name(only)
+            chosen = speech_language_name(only)
         ),
         _ => t!("dictation.language_hint.several", language = language),
     };
@@ -2073,7 +2073,7 @@ mod tests {
 
     #[test]
     fn every_offered_language_can_be_suggested() {
-        for (code, name) in super::super::LANGUAGE_NAMES {
+        for (code, name) in toolcrab_ui::i18n::SPEECH_LANGUAGE_NAMES {
             let others = if code == "en" { ["de"] } else { ["en"] };
             let hint = language_hint(Some(code), &chosen(&others)).unwrap();
             assert_eq!(hint.code, code);

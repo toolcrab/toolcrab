@@ -13,6 +13,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::progress::Progress;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, Icon, Sizable};
+use toolcrab_engine_kit::Keep;
 use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
 
 use crate::attention::{self, Tone};
@@ -107,21 +108,21 @@ pub fn failure_reason(failure: &DownloadFailure) -> String {
     }
 }
 
-/// The choices of a "keep the model in memory" dropdown: each `Keep` word (`Keep::as_config`,
-/// `at_once`, `five_minutes`, `while_running`) with its label; an unknown word is its own label.
-pub fn keep_options(
-    words: impl IntoIterator<Item = &'static str>,
-) -> Vec<(SharedString, SharedString)> {
-    words
+/// The choices of a "keep the model in memory" dropdown: each `Keep`'s word
+/// (`Keep::as_config`) with its label, in `Keep::ALL` order.
+pub fn keep_options() -> Vec<(SharedString, SharedString)> {
+    Keep::ALL
         .into_iter()
-        .map(|word| {
-            let label = match word {
-                "at_once" => t!("settings.model.keep_at_once"),
-                "five_minutes" => t!("settings.model.keep_five_minutes"),
-                "while_running" => t!("settings.model.keep_while_running"),
-                other => other.to_string(),
+        .map(|keep| {
+            let label = match keep {
+                Keep::AtOnce => t!("settings.model.keep_at_once"),
+                Keep::FiveMinutes => t!("settings.model.keep_five_minutes"),
+                Keep::WhileRunning => t!("settings.model.keep_while_running"),
             };
-            (SharedString::from(word), SharedString::from(label))
+            (
+                SharedString::from(keep.as_config()),
+                SharedString::from(label),
+            )
         })
         .collect()
 }
@@ -144,7 +145,7 @@ pub struct Remove {
 /// start with `id` and end with `slot`, which keeps several rows apart.
 pub fn state_row(
     row: Div,
-    view: ModelView,
+    mut view: ModelView,
     runs: bool,
     (id, slot): (&'static str, usize),
     on_button: OnButton,
@@ -160,37 +161,10 @@ pub fn state_row(
                 .value(fraction * 100.0),
         );
     }
-    let alert = view
-        .alert
-        .map(|tone| (attention::icon(tone), attention::colour(tone, cx)));
-    let mut text = div().text_xs().whitespace_nowrap();
-    text = if view.shortens {
-        text.min_w_0().truncate()
-    } else {
-        text.flex_none()
-    };
-    let detail = view.detail.filter(|detail| !detail.trim().is_empty());
-    let mut text = text
-        .id(part("text"))
-        .when(view.shortens || detail.is_some(), |text| {
-            let full = match &detail {
-                Some(detail) => format!("{}\n{detail}", view.text),
-                None => view.text.clone(),
-            };
-            text.tooltip(move |window, cx| {
-                Tooltip::new(crate::tooltip::text(&full)).build(window, cx)
-            })
-        })
-        .child(view.text);
-    let alerted = alert.is_some();
-    if let Some((icon, color)) = alert {
-        row = row.child(Icon::new(icon).small().flex_none().text_color(color));
-        text = text.text_color(color);
-    } else if view.button.is_none() {
-        row = row.child(Icon::from(Lucide::Check).small());
-    }
-    row = row.child(text);
-    if let Some((label, command)) = view.button {
+    let alerted = view.alert.is_some();
+    let button = view.button.take();
+    row = mark_and_text(row, view, button.is_none(), &part, cx);
+    if let Some((label, command)) = button {
         let button = Button::new(part("action"))
             .label(label)
             .small()
@@ -208,6 +182,60 @@ pub fn state_row(
         );
     }
     row
+}
+
+/// Fills `row` with a line that has no button: the mark of `view.alert` (else the check mark)
+/// and `view.text`, with `view.detail` in its tooltip; its button and progress are not shown.
+/// The text's id is `id`-text with `slot`.
+pub fn status_line(row: Div, view: ModelView, (id, slot): (&'static str, usize), cx: &App) -> Div {
+    let part = |name: &str| (SharedString::from(format!("{id}-{name}")), slot);
+    let row = row.min_h_6().gap_2().items_center();
+    mark_and_text(row, view, true, &part, cx)
+}
+
+/// Adds to `row` the mark of `view.alert` (the check mark instead when `ready`) and
+/// `view.text`, cut short when it `shortens`, with the whole text and the detail in its tooltip.
+fn mark_and_text(
+    mut row: Div,
+    view: ModelView,
+    ready: bool,
+    part: &dyn Fn(&str) -> (SharedString, usize),
+    cx: &App,
+) -> Div {
+    let ModelView {
+        text,
+        alert,
+        shortens,
+        detail,
+        ..
+    } = view;
+    let alert = alert.map(|tone| (attention::icon(tone), attention::colour(tone, cx)));
+    let mut line = div().text_xs().whitespace_nowrap();
+    line = if shortens {
+        line.min_w_0().truncate()
+    } else {
+        line.flex_none()
+    };
+    let detail = detail.filter(|detail| !detail.trim().is_empty());
+    let mut line = line
+        .id(part("text"))
+        .when(shortens || detail.is_some(), |line| {
+            let full = match &detail {
+                Some(detail) => format!("{text}\n{detail}"),
+                None => text.clone(),
+            };
+            line.tooltip(move |window, cx| {
+                Tooltip::new(crate::tooltip::text(&full)).build(window, cx)
+            })
+        })
+        .child(text);
+    if let Some((icon, color)) = alert {
+        row = row.child(Icon::new(icon).small().flex_none().text_color(color));
+        line = line.text_color(color);
+    } else if ready {
+        row = row.child(Icon::from(Lucide::Check).small());
+    }
+    row.child(line)
 }
 
 #[cfg(test)]
@@ -370,6 +398,26 @@ mod tests {
             None,
             "the removal takes its place"
         );
+    }
+
+    #[test]
+    fn keep_offers_each_choice_by_its_stored_word_in_order() {
+        let options: Vec<(String, String)> = keep_options()
+            .into_iter()
+            .map(|(word, label)| (word.to_string(), label.to_string()))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("at_once", "Unload at once"),
+                ("five_minutes", "5 minutes"),
+                ("while_running", "While the app runs"),
+            ]
+            .map(|(word, label)| (word.to_string(), label.to_string()))
+        );
+        for (word, _) in &options {
+            assert!(Keep::from_config(word).is_some(), "{word} reads back");
+        }
     }
 
     #[test]

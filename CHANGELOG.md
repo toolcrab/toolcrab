@@ -7,17 +7,6 @@ pre-release.
 
 ## [Unreleased]
 
-### Added
-
-- Read aloud, a new module on Macs with a GPU for its voice model: so far it brings the voice
-  model and its settings; reading text aloud comes in a later version. Settings → Read aloud
-  downloads the voice model once (about 630 to 900 MB, by what the Mac can run), shows its
-  progress, can cancel or try again, and deletes it again with the trash button. The line beside
-  it gives the size and that the voice model is for non-commercial use only (CC BY-NC 4.0). The
-  page also sets how long the model stays in memory, the reading speed (0.5× to 2×) and the
-  language of text whose own cannot be told. Agents and the CLI use `read_aloud.status`,
-  `read_aloud.model_download`, `read_aloud.model_cancel` and `read_aloud.model_delete`.
-
 ## [0.2.2] - 2026-12-06
 
 ### Added

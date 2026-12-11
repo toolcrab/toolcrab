@@ -541,6 +541,7 @@ settings:
     model_group: "Voice model"
     model_state: "Model files"
     model_missing: "Not downloaded"
+    model_checking: "Checking…"
     licence: "Non-commercial use only (CC BY-NC 4.0)"
     model_delete: "Delete the files to free disk space. They can be downloaded again"
     delete_failed: "Could not delete the files"

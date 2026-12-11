@@ -22,6 +22,7 @@ use toolcrab_speech::languages::LANGUAGES;
 use toolcrab_speech::models::{self, MODELS, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_ui::attention::{Action, Item, Target, Tone};
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange, QuickSpec, SectionContext, SectionSpec};
+use toolcrab_ui::i18n::speech_language_name;
 use toolcrab_ui::panel::PanelPlace;
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, PermissionNeed, Row, Text};
 use toolcrab_ui::{
@@ -34,14 +35,13 @@ use super::quick::{QUICK_ID, quick_item};
 use super::replacements;
 use super::text_actions;
 use super::voice_phrases;
-use super::{DictationModel, language_name, model_view};
+use super::{DictationModel, model_view};
 use crate::commands::{
     MODEL_DELETE, TEXT_MODEL_CANCEL, TEXT_MODEL_DELETE, TEXT_MODEL_DOWNLOAD, TOGGLE,
 };
 use crate::service::text_model::{self, TEXT_MODELS, TextModel, text_model};
 use crate::service::{
-    AfterStop, AudioDays, Failure, Keep, ModelKind, ModelState, ReviewHotkey, RewriterState,
-    Trouble, Why,
+    AfterStop, AudioDays, Failure, ModelKind, ModelState, ReviewHotkey, RewriterState, Trouble, Why,
 };
 use crate::{AUTO, DictationFeature, DictationSettings, ID, Shared};
 
@@ -132,7 +132,7 @@ pub fn hint_attention(hint: Option<&LanguageHint>) -> Vec<Item> {
         tone: Tone::Warning,
         text: t!(
             "attention.dictation.language_hint",
-            language = language_name(hint.code)
+            language = speech_language_name(hint.code)
         ),
         target: Target::Tool(ID),
         activity: None,
@@ -693,7 +693,7 @@ fn text_model_group(current: &DictationSettings, memory: Option<u64>) -> Group {
     let choice = Control::words("dictation.text_model", options, |cx| {
         SharedString::from(dictation_settings(cx).text_model().id())
     });
-    let keep_options = model_block::keep_options(Keep::ALL.map(Keep::as_config));
+    let keep_options = model_block::keep_options();
     let keep = Control::words("dictation.text_model_keep", keep_options, |cx| {
         SharedString::from(dictation_settings(cx).text_model_keep().as_config())
     });
@@ -759,7 +759,7 @@ fn text_actions_group(current: &DictationSettings, rewriter: RewriterState) -> G
         SharedString::from(t!("settings.dictation.translate_auto")),
     ))
     .chain(LANGUAGES.iter().map(|language| {
-        let name = SharedString::from(language_name(language.code).to_string());
+        let name = SharedString::from(speech_language_name(language.code).to_string());
         (SharedString::from(language.code), name)
     }))
     .collect();
@@ -1044,7 +1044,7 @@ fn page_groups(
         SharedString::from(t!("settings.dictation.fallback_auto")),
     ))
     .chain(current.languages().into_iter().map(|code| {
-        let name = SharedString::from(language_name(&code.0).to_string());
+        let name = SharedString::from(speech_language_name(&code.0).to_string());
         (SharedString::from(code.0), name)
     }))
     .collect();

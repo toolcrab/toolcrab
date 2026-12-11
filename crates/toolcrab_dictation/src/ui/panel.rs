@@ -40,6 +40,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability};
 use toolcrab_speech::recorder::BANDS;
+use toolcrab_ui::i18n::speech_language_name;
 use toolcrab_ui::panel::{Anchor, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, languages_icon, t};
 
@@ -1577,7 +1578,7 @@ fn language_items(
     codes.iter().fold(menu, |menu, code| {
         let (to, on_click) = (code.clone(), on_click.clone());
         menu.item(
-            PopupMenuItem::new(super::language_name(code).to_string())
+            PopupMenuItem::new(speech_language_name(code).to_string())
                 .checked(target == Some(code))
                 .on_click(move |_, window, cx| {
                     on_click(GroupClick::TranslateTo(to.clone()), window, cx)
@@ -1643,7 +1644,7 @@ fn translate_button(
                         .label(translate_label(code))
                         .tooltip(toolcrab_ui::tooltip::text(t!(
                             panel_actions::TRANSLATE_TOOLTIP,
-                            language = super::language_name(code)
+                            language = speech_language_name(code)
                         )))
                         .on_click(move |_, window, cx| {
                             on_click(GroupClick::Translate(to.clone()), window, cx)

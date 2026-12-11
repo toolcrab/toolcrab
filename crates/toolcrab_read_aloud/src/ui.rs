@@ -4,19 +4,17 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
-use futures::StreamExt;
 use gpui::{App, AppContext, Div, Entity, Global, IntoElement, SharedString, Styled, Subscription};
 use gpui_component::h_flex;
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
-use toolcrab_engine_kit::Keep;
 use toolcrab_fetch::set::ModelState;
 use toolcrab_ui::attention::Tone;
 use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange};
-use toolcrab_ui::i18n::bytes;
+use toolcrab_ui::follow;
+use toolcrab_ui::i18n::{bytes, speech_language_name};
 use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, host, key, t};
@@ -26,9 +24,6 @@ use crate::{
     AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, ReadAloudFeature,
     ReadAloudSettings, Shared,
 };
-
-/// The shortest time between two redraws for the service's changes (a download reports often).
-const UPDATE_GAP: Duration = Duration::from_millis(100);
 
 /// The reading speeds offered, in percent.
 const SPEEDS: [i64; 7] = [50, 75, 100, 125, 150, 175, 200];
@@ -45,41 +40,33 @@ impl HasUi for ReadAloudFeature {
     }
 }
 
-/// The service's status as the main thread last heard; `None` while it does not run.
+/// Follows the service's changes for the observers of the settings page.
 pub struct ReadAloudModel {
-    pub status: Option<Status>,
+    /// The service's status as the main thread last heard (`None`: it does not run); kept only
+    /// to notify when it changed, the page reads `Shared::status` itself.
+    status: Option<Status>,
 }
 
 impl ReadAloudModel {
     /// Creates the model and follows the service's changes; it notifies only when the status
-    /// changes, at most once per `UPDATE_GAP`, and always with the latest one. Create it once per
-    /// app.
+    /// changes, at most once per `follow::UPDATE_GAP`, and always with the latest one. Create it
+    /// once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
-        let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
-        shared.set_on_change(Arc::new(move || {
-            let _ = sender.unbounded_send(());
-        }));
+        let (on_change, changes) = follow::changes();
+        shared.set_on_change(on_change);
         let model = cx.new(|_| Self {
             status: shared.status(),
         });
-        let weak = model.downgrade();
-        cx.spawn(async move |cx| {
-            while changes.next().await.is_some() {
-                while changes.try_recv().is_ok() {}
-                let alive = weak.update(cx, |model, cx| {
-                    let status = shared.status();
-                    if model.status != status {
-                        model.status = status;
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(UPDATE_GAP).await;
-            }
-        })
-        .detach();
+        changes.follow(
+            &model,
+            move |model| {
+                let status = shared.status();
+                let changed = model.status != status;
+                model.status = status;
+                changed
+            },
+            cx,
+        );
         model
     }
 }
@@ -177,25 +164,19 @@ fn model_group(status: Option<&Status>) -> Group {
         group = group.row(Row::new(
             Text::Key(key!("settings.read_aloud.helper")),
             Control::custom("read_aloud_helper", move |_, _, cx| {
-                let row = h_flex().justify_end();
-                model_block::state_row(
-                    row,
+                model_block::status_line(
+                    h_flex().justify_end(),
                     view.clone(),
-                    true,
                     ("read-aloud-helper", 0),
-                    Rc::new(|_, _| {}),
-                    None,
                     cx,
                 )
                 .into_any_element()
             }),
         ));
     }
-    let keep = Control::words(
-        "read_aloud.keep",
-        model_block::keep_options(Keep::ALL.map(Keep::as_config)),
-        |cx| SharedString::from(read_aloud_settings(cx).keep().as_config()),
-    );
+    let keep = Control::words("read_aloud.keep", model_block::keep_options(), |cx| {
+        SharedString::from(read_aloud_settings(cx).keep().as_config())
+    });
     group.row(
         Row::new(Text::SettingLabel("read_aloud.keep"), keep)
             .description(Text::Key(key!("settings.read_aloud.keep_description"))),
@@ -203,8 +184,9 @@ fn model_group(status: Option<&Status>) -> Group {
 }
 
 /// What the voice model row shows for `status` and whether its buttons work: only while the
-/// service runs and has looked at the files. The size is in the row's description, so a missing
-/// model just says so; a failed deletion says so with its error in the tooltip.
+/// service runs and has looked at the files; until then the row says it is checking, with no
+/// mark. The size is in the row's description, so a missing model just says so; a failed
+/// deletion says so with its error in the tooltip.
 fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     let runs = status.is_some_and(|status| status.state != State::Unready(Reason::Starting));
     let state = status
@@ -212,6 +194,13 @@ fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
         .unwrap_or_default();
     let size = status.map_or(0, |status| status.set.bytes());
     let mut view = model_block::model_view(&state, size, MODEL_DOWNLOAD, MODEL_CANCEL);
+    if !runs {
+        // The files may well be there: nothing has looked yet.
+        view.text = t!("settings.read_aloud.model_checking");
+        view.alert = None;
+        view.fraction = None;
+        return (view, runs);
+    }
     if state == ModelState::Missing {
         view.text = t!("settings.read_aloud.model_missing");
     }
@@ -284,7 +273,7 @@ fn reading_group(current: &ReadAloudSettings) -> Group {
     .chain(LANGUAGES.iter().map(|(code, _)| {
         (
             SharedString::from(*code),
-            SharedString::from(language_name(code)),
+            SharedString::from(speech_language_name(code)),
         )
     }))
     .collect();
@@ -317,22 +306,6 @@ fn speed_label(percent: i64) -> String {
 /// The language the dropdown shows: the chosen one, `AUTO` also for an unknown code.
 fn shown_language(current: &ReadAloudSettings) -> &'static str {
     current.chosen_language().unwrap_or(AUTO)
-}
-
-/// The native name of a code of `LANGUAGES`; the code itself for another.
-fn language_name(code: &str) -> String {
-    match code {
-        "en" => "English",
-        "de" => "Deutsch",
-        "es" => "Español",
-        "fr" => "Français",
-        "it" => "Italiano",
-        "pt" => "Português",
-        "ru" => "Русский",
-        "uk" => "Українська",
-        other => other,
-    }
-    .to_string()
 }
 
 #[cfg(test)]
@@ -463,15 +436,10 @@ mod tests {
     #[test]
     fn each_state_shows_its_text_and_button_and_the_buttons_work_once_the_service_looked() {
         let cases = [
-            (
-                None,
-                "Not downloaded",
-                Some(("Download", MODEL_DOWNLOAD)),
-                false,
-            ),
+            (None, "Checking…", Some(("Download", MODEL_DOWNLOAD)), false),
             (
                 Some(unready(Reason::Starting, ModelState::Missing)),
-                "Not downloaded",
+                "Checking…",
                 Some(("Download", MODEL_DOWNLOAD)),
                 false,
             ),
@@ -576,6 +544,15 @@ mod tests {
         );
         let (missing, _) = voice_model_view(Some(&unready(Reason::NoModel, ModelState::Missing)));
         assert_eq!((missing.alert, missing.detail), (Some(Tone::Warning), None));
+        for unlooked in [None, Some(unready(Reason::Starting, ModelState::Missing))] {
+            let (checking, runs) = voice_model_view(unlooked.as_ref());
+            assert!(!runs, "{unlooked:?}: its button is disabled");
+            assert_eq!(
+                (checking.alert, checking.fraction, checking.detail),
+                (None, None, None),
+                "{unlooked:?}: no warning before anything looked"
+            );
+        }
     }
 
     #[test]
@@ -755,6 +732,7 @@ mod tests {
             "settings.read_aloud.model_group",
             "settings.read_aloud.model_state",
             "settings.read_aloud.model_missing",
+            "settings.read_aloud.model_checking",
             "settings.read_aloud.model_delete",
             "settings.read_aloud.delete_failed",
             "settings.read_aloud.helper",

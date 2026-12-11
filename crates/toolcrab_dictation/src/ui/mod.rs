@@ -16,12 +16,11 @@ mod voice_phrases;
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
-use futures::StreamExt;
 use gpui::{App, AppContext, Entity, SharedString};
 use toolcrab_platform::TrayMark;
 use toolcrab_speech::LangCode;
+use toolcrab_ui::follow;
 use toolcrab_ui::model_block::{self, ModelView};
 
 use crate::Shared;
@@ -30,65 +29,6 @@ use crate::service::{
     Action, Dictation, MicProblem, ModelState, OwnCommandRow, Playing, Probe, Replacement,
     RewriterState, SpeakerProblem, TagUse, TextModels, Trouble, UserPhrase,
 };
-
-/// The least time between two updates of the model: a download reports every megabyte.
-const UPDATE_GAP: Duration = Duration::from_millis(100);
-
-/// The native name of each offered language, for the settings page.
-pub const LANGUAGE_NAMES: [(&str, &str); 44] = [
-    ("es", "Español"),
-    ("it", "Italiano"),
-    ("en", "English"),
-    ("pt", "Português"),
-    ("de", "Deutsch"),
-    ("ja", "日本語"),
-    ("ru", "Русский"),
-    ("pl", "Polski"),
-    ("fr", "Français"),
-    ("ca", "Català"),
-    ("nl", "Nederlands"),
-    ("id", "Bahasa Indonesia"),
-    ("tr", "Türkçe"),
-    ("ms", "Bahasa Melayu"),
-    ("uk", "Українська"),
-    ("sv", "Svenska"),
-    ("vi", "Tiếng Việt"),
-    ("no", "Norsk"),
-    ("fi", "Suomi"),
-    ("th", "ไทย"),
-    ("ko", "한국어"),
-    ("ro", "Română"),
-    ("sk", "Slovenčina"),
-    ("tl", "Tagalog"),
-    ("hr", "Hrvatski"),
-    ("da", "Dansk"),
-    ("cs", "Čeština"),
-    ("ar", "العربية"),
-    ("bg", "Български"),
-    ("el", "Ελληνικά"),
-    ("gl", "Galego"),
-    ("zh", "中文"),
-    ("mk", "Македонски"),
-    ("ta", "தமிழ்"),
-    ("bs", "Bosanski"),
-    ("hu", "Magyar"),
-    ("ur", "اردو"),
-    ("et", "Eesti"),
-    ("hi", "हिन्दी"),
-    ("sl", "Slovenščina"),
-    ("lv", "Latviešu"),
-    ("az", "Azərbaycanca"),
-    ("sr", "Српски"),
-    ("he", "עברית"),
-];
-
-/// The native name of language `code`; the code itself for one not offered.
-pub fn language_name(code: &str) -> &str {
-    LANGUAGE_NAMES
-        .iter()
-        .find(|(known, _)| *known == code)
-        .map_or(code, |(_, name)| name)
-}
 
 /// The tray mark for a service that `recording`.
 pub fn tray_mark(recording: bool) -> Option<TrayMark> {
@@ -162,13 +102,11 @@ pub struct DictationModel {
 
 impl DictationModel {
     /// Creates the model and follows the service's changes; it notifies only when something it
-    /// holds changes, at most once per `UPDATE_GAP`, and always with the latest state. Create it
+    /// holds changes, at most once per `follow::UPDATE_GAP`, and always with the latest state. Create it
     /// once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
-        let (sender, mut changes) = futures::channel::mpsc::unbounded::<()>();
-        shared.set_on_change(Arc::new(move || {
-            let _ = sender.unbounded_send(());
-        }));
+        let (on_change, changes) = follow::changes();
+        shared.set_on_change(on_change);
         let model = cx.new(|_| {
             let mut model = Self {
                 recording: false,
@@ -203,22 +141,7 @@ impl DictationModel {
             model.follow(&shared);
             model
         });
-        let weak = model.downgrade();
-        cx.spawn(async move |cx| {
-            while changes.next().await.is_some() {
-                while changes.try_recv().is_ok() {}
-                let alive = weak.update(cx, |model, cx| {
-                    if model.follow(&shared) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(UPDATE_GAP).await;
-            }
-        })
-        .detach();
+        changes.follow(&model, move |model| model.follow(&shared), cx);
         model
     }
 
@@ -360,14 +283,16 @@ impl DictationModel {
 mod tests {
     use super::*;
     use toolcrab_speech::languages::LANGUAGES;
+    use toolcrab_ui::i18n::SPEECH_LANGUAGE_NAMES;
 
     #[test]
     fn every_offered_language_has_its_name_in_the_catalogs_order() {
         let codes: Vec<&str> = LANGUAGES.iter().map(|language| language.code).collect();
-        let named: Vec<&str> = LANGUAGE_NAMES.iter().map(|(code, _)| *code).collect();
+        let named: Vec<&str> = SPEECH_LANGUAGE_NAMES
+            .iter()
+            .map(|(code, _)| *code)
+            .collect();
         assert_eq!(named, codes);
-        assert_eq!(language_name("uk"), "Українська");
-        assert_eq!(language_name("cy"), "cy", "not offered: the code");
     }
 
     #[test]

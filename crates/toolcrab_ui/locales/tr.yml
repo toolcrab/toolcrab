@@ -532,6 +532,7 @@ settings:
     model_group: "Ses modeli"
     model_state: "Model dosyaları"
     model_missing: "İndirilmedi"
+    model_checking: "Kontrol ediliyor…"
     licence: "Yalnızca ticari olmayan kullanım için (CC BY-NC 4.0)"
     model_delete: "Disk alanı açmak için dosyaları silin. Yeniden indirilebilirler"
     delete_failed: "Dosyalar silinemedi"

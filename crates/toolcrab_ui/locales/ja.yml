@@ -525,6 +525,7 @@ settings:
     model_group: "音声モデル"
     model_state: "モデルファイル"
     model_missing: "未ダウンロード"
+    model_checking: "確認中…"
     licence: "非営利目的の利用のみ (CC BY-NC 4.0)"
     model_delete: "ファイルを削除してディスク容量を空けます。もう一度ダウンロードできます"
     delete_failed: "ファイルを削除できませんでした"

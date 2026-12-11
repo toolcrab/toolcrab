@@ -7706,6 +7706,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toolcrab_core",
+ "toolcrab_engine_kit",
  "toolcrab_fetch",
  "toolcrab_platform",
 ]

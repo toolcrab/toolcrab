@@ -30,6 +30,7 @@ pub mod attention;
 pub mod calendar;
 pub mod capture;
 pub mod feature;
+pub mod follow;
 pub mod host;
 pub mod hotkeys;
 pub mod i18n;
