@@ -292,6 +292,7 @@ impl FeatureUi for DictationFeatureUi {
             default: true,
             actions: &[TOGGLE],
             needs: None,
+            automatic_only: false,
         }]
     }
 

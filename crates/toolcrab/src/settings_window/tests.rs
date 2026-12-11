@@ -293,12 +293,12 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
     assert_eq!(
         counts,
         [
-            ("general", 23),
+            ("general", 21),
             ("modules", 13),
             ("agents", 3),
             ("clipboard", 10),
             ("audio", 6),
-            ("island", 37),
+            ("island", 35),
             ("color", 12),
             ("monitor", 1),
             ("timer", 4),
@@ -2556,4 +2556,16 @@ fn a_path_of_max_path_or_longer_keeps_its_prefix() {
     assert_eq!(without_verbatim_prefix(&fits), format!(r"\{}", &fits[7..]));
     let long = share(&"a".repeat(232));
     assert_eq!(without_verbatim_prefix(&long), long);
+}
+
+#[test]
+fn a_stop_reading_ticked_before_it_became_automatic_only_goes_with_the_next_tick() {
+    assert_eq!(
+        known_words(
+            "popover.quick",
+            vec!["read_aloud.stop".into(), "audio.output_mute".into()]
+        ),
+        ["audio.output_mute"],
+        "the registry would refuse the whole list with it"
+    );
 }

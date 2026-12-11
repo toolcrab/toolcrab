@@ -1788,6 +1788,8 @@ read_aloud:
     preparing: "Preparing…"
     paused: "Paused"
   quick:
+    pause: "Pause reading"
+    resume: "Resume reading"
     read_selection: "Read selection"
     read_clipboard: "Read clipboard"
     stop: "Stop reading"

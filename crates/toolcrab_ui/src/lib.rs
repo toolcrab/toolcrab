@@ -42,6 +42,7 @@ pub mod permission;
 pub mod playback;
 pub mod rows;
 pub mod scroll;
+pub mod seek;
 pub mod settings_page;
 pub mod sortable;
 pub mod tooltip;

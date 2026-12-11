@@ -1718,6 +1718,8 @@ read_aloud:
     preparing: "準備中…"
     paused: "一時停止中"
   quick:
+    pause: "読み上げを一時停止"
+    resume: "読み上げを再開"
     read_selection: "選択範囲を読み上げ"
     read_clipboard: "クリップボードを読み上げ"
     stop: "読み上げを停止"

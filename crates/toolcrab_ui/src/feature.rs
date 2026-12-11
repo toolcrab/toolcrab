@@ -46,6 +46,9 @@ pub struct QuickSpec {
     pub actions: &'static [&'static str],
     /// A capability it needs besides its feature's (`None`: only that one).
     pub needs: Option<toolcrab_platform::Capability>,
+    /// Only shows by itself (`FeatureUi::automatic_quick`): never offered for choosing, and a
+    /// saved list that names it is ignored.
+    pub automatic_only: bool,
 }
 
 /// A quick item that shows by itself now, unless the island's widget panel shows `widget`.
@@ -272,7 +275,7 @@ impl UiRegistry {
             .collect()
     }
 
-    /// Every choosable quick item, by rank.
+    /// Every quick item, the automatic-only ones too, by rank.
     pub fn quick_items(&self) -> Vec<QuickSpec> {
         let mut items: Vec<QuickSpec> = self.0.iter().flat_map(|ui| ui.quick_items()).collect();
         items.sort_by_key(|item| item.rank);

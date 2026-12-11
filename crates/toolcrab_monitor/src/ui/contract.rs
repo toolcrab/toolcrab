@@ -121,6 +121,7 @@ impl FeatureUi for MonitorFeatureUi {
                 default: false,
                 actions: &["monitor.status"],
                 needs: Some(toolcrab_platform::Capability::GpuSample),
+                automatic_only: false,
             },
             QuickSpec {
                 id: MEMORY_QUICK_ID,
@@ -129,6 +130,7 @@ impl FeatureUi for MonitorFeatureUi {
                 default: false,
                 actions: &["monitor.status"],
                 needs: None,
+                automatic_only: false,
             },
         ]
     }

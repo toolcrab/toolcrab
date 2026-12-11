@@ -1850,6 +1850,8 @@ read_aloud:
     preparing: "Подготовка…"
     paused: "На паузе"
   quick:
+    pause: "Приостановить чтение"
+    resume: "Продолжить чтение"
     read_selection: "Прочитать выделенное"
     read_clipboard: "Прочитать буфер обмена"
     stop: "Остановить чтение"

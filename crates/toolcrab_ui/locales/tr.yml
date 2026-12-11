@@ -1762,6 +1762,8 @@ read_aloud:
     preparing: "Hazırlanıyor…"
     paused: "Duraklatıldı"
   quick:
+    pause: "Okumayı duraklat"
+    resume: "Okumaya devam et"
     read_selection: "Seçimi oku"
     read_clipboard: "Panoyu oku"
     stop: "Okumayı durdur"

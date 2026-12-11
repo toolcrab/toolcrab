@@ -1,8 +1,8 @@
 //! The quick strip above the tabs, in the popover and the island: the items the user chose
 //! (`[popover] quick`, `[island] quick`) among the features' quick items
 //! (`FeatureUi::quick_items`), built from the running features, plus those that show by
-//! themselves (`FeatureUi::automatic_quick`: the timer while a timer exists, Stop reading while
-//! a reading runs, the media controls while something plays or always where nothing hears what
+//! themselves (`FeatureUi::automatic_quick`: the timer while a timer exists, Pause and Stop
+//! reading while a reading runs, the media controls while something plays or always where nothing hears what
 //! plays; in the island, not while its widget panel shows them), and in the island the attention indicator while something needs
 //! attention (the popover has its own row).
 
@@ -19,9 +19,12 @@ use toolcrab_ui::{QuickItem, QuickShape, ShowSection};
 
 use crate::{Features, settings};
 
-/// Every quick item, in the order Settings lists them (the features' ranks).
+/// Every quick item one can choose, in the order Settings lists them (the features' ranks);
+/// the automatic-only ones are left out.
 pub fn items() -> Vec<QuickSpec> {
-    crate::features::uis().quick_items()
+    let mut items = crate::features::uis().quick_items();
+    items.retain(|item| !item.automatic_only);
+    items
 }
 
 /// Shown when the config does not say, in this order. A saved list gets an item made a default
@@ -73,8 +76,8 @@ pub fn setting(place: Place) -> SettingSpec {
             members: Some(items().into_iter().map(|item| item.id).collect()),
         },
         json!(defaults()),
-        "The quick-strip buttons, in order (the timer, the media controls and Stop reading also \
-         show by themselves).",
+        "The quick-strip buttons, in order (the timer and the media controls also show by \
+         themselves; Pause and Stop reading show only by themselves while a reading runs).",
     )
     .page(page)
 }
@@ -119,9 +122,10 @@ fn configured(place: Place, settings: &Settings) -> Option<Vec<String>> {
     )
 }
 
-/// The ids shown: the chosen ones that are `available`, in their order (`defaults` when none
-/// are saved), then the `automatic` ones (in order) that are available and not chosen, and
-/// last the attention indicator when `attention`, which belongs to no feature.
+/// The ids shown: the chosen ones that are `available` and choosable (`items`), in their order
+/// (`defaults` when none are saved), then the `automatic` ones (in order) that are available
+/// and not chosen, and last the attention indicator when `attention`, which belongs to no
+/// feature.
 pub fn decide(
     configured: Option<&[String]>,
     defaults: &[&'static str],
@@ -129,7 +133,13 @@ pub fn decide(
     automatic: &[&'static str],
     attention: bool,
 ) -> Vec<&'static str> {
-    let mut ids = chosen(configured, defaults, available);
+    let choosable: Vec<&'static str> = items().into_iter().map(|item| item.id).collect();
+    let offered: Vec<&'static str> = available
+        .iter()
+        .copied()
+        .filter(|id| choosable.contains(id))
+        .collect();
+    let mut ids = chosen(configured, defaults, &offered);
     for id in automatic {
         if available.contains(id) && !ids.contains(id) {
             ids.push(id);
@@ -514,6 +524,44 @@ mod tests {
     }
 
     #[test]
+    fn pause_and_stop_reading_show_only_by_themselves_side_by_side_whatever_was_saved() {
+        const PAUSE: &str = "read_aloud.pause";
+        const STOP: &str = "read_aloud.stop";
+        let every: Vec<&str> = crate::features::uis()
+            .quick_items()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert!(every.contains(&PAUSE) && every.contains(&STOP));
+        assert!(
+            !all().contains(&PAUSE) && !all().contains(&STOP),
+            "never offered for choosing"
+        );
+        let reading = || {
+            [STOP, PAUSE]
+                .map(|id| Automatic { id, widget: None })
+                .to_vec()
+        };
+        let automatic = outside_panel(reading(), &[], &crate::features::uis().quick_items());
+        assert_eq!(automatic, [PAUSE, STOP], "by rank: Stop last");
+        let saved = list(&[STOP, MUTE]);
+        assert_eq!(
+            decided(Some(&saved), &every, &automatic),
+            [MUTE, PAUSE, STOP],
+            "a Stop ticked before is ignored: Pause and Stop stay together at the end"
+        );
+        assert_eq!(
+            decided(Some(&saved), &every, &[]),
+            [MUTE],
+            "no reading: neither shows"
+        );
+        assert_eq!(
+            decided(Some(&list(&[PAUSE])), &every, &[]),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
     fn an_automatic_item_the_widget_panel_shows_stays_out_of_the_strip() {
         let both = || {
             vec![
@@ -665,9 +713,10 @@ mod tests {
     #[allow(clippy::single_range_in_vec_init)]
     fn every_item_at_once_takes_three_rows_in_either_popover() {
         use toolcrab_ui::quick_layout;
-        let shapes: Vec<QuickShape> = all()
+        let shapes: Vec<QuickShape> = crate::features::uis()
+            .quick_items()
             .iter()
-            .map(|id| match *id {
+            .map(|item| match item.id {
                 TIMER => toolcrab_timer::ui::logic::quick_item_shape(1),
                 id => shape(id),
             })
@@ -693,7 +742,8 @@ mod tests {
     }
 
     fn item_label(id: &str) -> Option<String> {
-        items()
+        crate::features::uis()
+            .quick_items()
             .into_iter()
             .find(|item| item.id == id)
             .map(|item| toolcrab_ui::t!(item.title_key))
@@ -701,7 +751,11 @@ mod tests {
 
     #[test]
     fn each_item_is_labelled_in_the_current_language() {
-        let labels: Vec<String> = all().iter().map(|id| item_label(id).unwrap()).collect();
+        let labels: Vec<String> = crate::features::uis()
+            .quick_items()
+            .iter()
+            .map(|item| item_label(item.id).unwrap())
+            .collect();
         assert_eq!(
             labels,
             [
@@ -712,7 +766,7 @@ mod tests {
                 "Dictation",
                 "Read selection",
                 "Read clipboard",
-                "Pause",
+                "Pause reading",
                 "Stop reading",
                 "Pick a colour",
                 "GPU load",

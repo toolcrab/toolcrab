@@ -243,6 +243,7 @@ impl FeatureUi for AudioFeatureUi {
                 default: true,
                 actions: &["audio.mute_all", "audio.status"],
                 needs: None,
+                automatic_only: false,
             },
             QuickSpec {
                 id: MIC_MUTE_ID,
@@ -251,6 +252,7 @@ impl FeatureUi for AudioFeatureUi {
                 default: true,
                 actions: &["audio.mic_mute", "audio.status"],
                 needs: None,
+                automatic_only: false,
             },
             QuickSpec {
                 id: OUTPUT_ID,
@@ -259,6 +261,7 @@ impl FeatureUi for AudioFeatureUi {
                 default: false,
                 actions: &["audio.outputs", "audio.set_output"],
                 needs: Some(toolcrab_platform::Capability::OutputChoice),
+                automatic_only: false,
             },
         ]
     }

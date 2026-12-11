@@ -381,9 +381,8 @@ pub struct DictationSection {
     offer: Option<Offer>,
     /// The open row as last drawn, while the search and chips keep it (`logic::stops_playback`).
     shown_open: Option<String>,
-    /// The left edge and width of the open row's progress bar, measured at paint, in window
-    /// pixels: a click on the bar seeks by them.
-    bar: Rc<Cell<(f32, f32)>>,
+    /// The open row's progress bar, a click on which seeks.
+    bar: toolcrab_ui::seek::SeekTrack,
     /// The width of the open row's line of text actions, measured at paint, in window pixels:
     /// the buttons that fit it are fitted by it on the next draw.
     actions_width: Rc<Cell<f32>>,
@@ -419,7 +418,7 @@ impl DictationSection {
             editor: None,
             offer: None,
             shown_open: None,
-            bar: Rc::default(),
+            bar: toolcrab_ui::seek::SeekTrack::default(),
             actions_width: Rc::default(),
             _model: observed,
         }
@@ -1289,47 +1288,21 @@ impl DictationSection {
                         .disabled(!can_play)
                         .on_click(move |_, _, cx| dispatch_on(from, PLAY, &id, cx))
                 };
-                let measured = self.bar.clone();
-                let measure = canvas(
-                    move |bounds, _, _| {
-                        measured.set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full();
-                let bar = self.bar.clone();
-                let track = div()
-                    .id(element("seek"))
-                    .relative()
+                let track = self
+                    .bar
+                    .element(element("seek"), can_play, move |x, width, _, cx| {
+                        if let Some(from_ms) = logic::seek_ms(x, width, duration_ms) {
+                            dispatch_with(from, PLAY, json!({ "id": id, "from_ms": from_ms }), cx);
+                        }
+                    })
                     .flex_1()
                     .min_w(px(SEEK_MIN_WIDTH))
                     .h(px(logic::OPEN_CONTROLS_HEIGHT))
-                    .flex()
-                    .items_center()
                     .child(
                         Progress::new(element("progress"))
                             .xsmall()
                             .value(logic::progress(at_ms, duration_ms) * 100.0),
-                    )
-                    .child(measure)
-                    .when(can_play, |track| {
-                        track.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            move |event, _, cx| {
-                                let (left, width) = bar.get();
-                                let x = f32::from(event.position.x) - left;
-                                if let Some(from_ms) = logic::seek_ms(x, width, duration_ms) {
-                                    dispatch_with(
-                                        from,
-                                        PLAY,
-                                        json!({ "id": id, "from_ms": from_ms }),
-                                        cx,
-                                    );
-                                }
-                            },
-                        )
-                    });
+                    );
                 let time = div()
                     .flex_none()
                     .whitespace_nowrap()

@@ -319,6 +319,7 @@ impl FeatureUi for ClipboardFeatureUi {
             default: true,
             actions: &["clipboard.privacy"],
             needs: None,
+            automatic_only: false,
         }]
     }
 

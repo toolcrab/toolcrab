@@ -170,6 +170,7 @@ impl FeatureUi for TimerFeatureUi {
                 "timer.dismiss",
             ],
             needs: None,
+            automatic_only: false,
         }]
     }
 

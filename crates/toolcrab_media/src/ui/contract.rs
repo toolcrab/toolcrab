@@ -61,6 +61,7 @@ impl FeatureUi for MediaUi {
             default: false,
             actions: &["media.play_pause", "media.next", "media.previous"],
             needs: None,
+            automatic_only: false,
         }]
     }
 
@@ -215,6 +216,7 @@ mod tests {
                 default: false,
                 actions: &["media.play_pause", "media.next", "media.previous"],
                 needs: None,
+                automatic_only: false,
             }]
         );
         assert_eq!(

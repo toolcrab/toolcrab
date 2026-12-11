@@ -1762,6 +1762,8 @@ read_aloud:
     preparing: "Wird vorbereitet…"
     paused: "Pausiert"
   quick:
+    pause: "Vorlesen pausieren"
+    resume: "Vorlesen fortsetzen"
     read_selection: "Auswahl vorlesen"
     read_clipboard: "Zwischenablage vorlesen"
     stop: "Vorlesen beenden"
