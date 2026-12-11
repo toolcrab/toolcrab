@@ -226,6 +226,8 @@ pub struct ReadPlace {
     pub units: usize,
     /// The unit's text, as prepared.
     pub text: String,
+    /// The code (`LANGUAGES`) of the language the unit is read in.
+    pub language: &'static str,
 }
 
 /// Called when the unit playing changes or the units are known, on the player's thread too: it
@@ -337,8 +339,9 @@ pub(super) struct Job {
     cancel: AtomicBool,
     floor: Mutex<Option<Floor<SpeechPlayer>>>,
     progress: Arc<Progress>,
-    /// Each unit's text, from the preparation to the end.
-    texts: Mutex<Vec<String>>,
+    /// Each unit's text and the code of the language it is read in, from the preparation to
+    /// the end.
+    texts: Mutex<Vec<(String, &'static str)>>,
     clock: Arc<dyn Clock>,
     pause_limit_ms: u64,
     /// The controls still to do on the player, in order, and whether a thread does them.
@@ -397,10 +400,11 @@ impl Job {
     fn place(&self) -> Option<ReadPlace> {
         let unit = lock(&self.progress.played).playing;
         let texts = lock(&self.texts);
-        texts.get(unit).map(|text| ReadPlace {
+        texts.get(unit).map(|(text, language)| ReadPlace {
             unit,
             units: texts.len(),
             text: text.clone(),
+            language,
         })
     }
 
@@ -954,7 +958,15 @@ impl<E: Engine + 'static> VoiceModel<E> {
         if pieces.is_empty() {
             return Err(nothing);
         }
-        *lock(&job.texts) = pieces.iter().map(|piece| piece.text.clone()).collect();
+        *lock(&job.texts) = pieces
+            .iter()
+            .map(|piece| {
+                let code = crate::code_of(piece.language)
+                    .or_else(|| crate::code_of(reading.language))
+                    .unwrap_or("en");
+                (piece.text.clone(), code)
+            })
+            .collect();
         (self.moved)();
         if self.arbiter.overtaken(Voice::ReadAloud, job.era) {
             return Ok(Ended::Stopped);

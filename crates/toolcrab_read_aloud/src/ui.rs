@@ -1,7 +1,9 @@
-//! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), its Settings page (the voice
+//! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), the player bar while a reading
+//! runs (`player`, where overlay windows can show), its Settings page (the voice
 //! model's state, how long it stays in memory, how it reads) and its `[read_aloud]` settings,
 //! given to the feature at start and after every change.
 
+mod player;
 mod quick;
 
 use std::rc::Rc;
@@ -25,7 +27,7 @@ use toolcrab_ui::permission::{AskNotifications, post_when_answered};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, duck_rows};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
-use crate::service::{ReadError, Reason, State, Status};
+use crate::service::{ReadError, ReadPlace, Reason, State, Status};
 use crate::{
     AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, ReadAloudFeature,
     ReadAloudSettings, Shared, read_error_text,
@@ -46,29 +48,32 @@ impl HasUi for ReadAloudFeature {
     }
 }
 
-/// Follows the service's changes for the observers of the settings page.
+/// Follows the service's changes for the observers of the settings page and the player.
 pub struct ReadAloudModel {
     /// The service's status as the main thread last heard (`None`: it does not run); kept only
     /// to notify when it changed, the page reads `Shared::status` itself.
     status: Option<Status>,
+    /// Where the reading that runs is, for the player only (`Shared::place`).
+    place: Option<ReadPlace>,
 }
 
 impl ReadAloudModel {
-    /// Creates the model and follows the service's changes; it notifies only when the status
-    /// changes, at most once per `follow::UPDATE_GAP`, and always with the latest one. Create it
-    /// once per app.
+    /// Creates the model and follows the service's changes; it notifies only when the status or
+    /// the place changes, at most once per `follow::UPDATE_GAP`, and always with the latest
+    /// ones. Create it once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (on_change, changes) = follow::changes();
         shared.set_on_change(on_change);
         let model = cx.new(|_| Self {
             status: shared.status(),
+            place: shared.place(),
         });
         changes.follow(
             &model,
             move |model| {
-                let status = shared.status();
-                let changed = model.status != status;
-                model.status = status;
+                let (status, place) = (shared.status(), shared.place());
+                let changed = model.status != status || model.place != place;
+                (model.status, model.place) = (status, place);
                 changed
             },
             cx,
@@ -130,6 +135,9 @@ impl FeatureUi for ReadAloudUi {
 
     fn install(&self, cx: &mut App) {
         let model = ReadAloudModel::new(self.shared.clone(), cx);
+        if toolcrab_platform::capabilities().overlay_windows.usable() {
+            player::install(model.clone(), cx);
+        }
         cx.set_global(ReadAloudGlobal(model));
         cx.set_global(SharedGlobal(self.shared.clone()));
         connect_notices(&self.shared, toolcrab_platform::request_notifications, cx);

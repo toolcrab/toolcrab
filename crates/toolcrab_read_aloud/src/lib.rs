@@ -152,6 +152,14 @@ fn language_of(code: &str) -> Language {
         .map_or(Language::En, |(_, language)| *language)
 }
 
+/// The code of `language` in `LANGUAGES`, when it has a voice.
+pub(crate) fn code_of(language: Language) -> Option<&'static str> {
+    LANGUAGES
+        .iter()
+        .find(|(_, known)| *known == language)
+        .map(|(code, _)| *code)
+}
+
 /// `code` as a code of `LANGUAGES`, when it is one.
 fn read_code(code: &str) -> Option<&'static str> {
     LANGUAGES

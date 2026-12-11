@@ -1796,6 +1796,14 @@ processes:
     survived_force: "Ele continua em execução após forçar o encerramento."
 
 read_aloud:
+  player:
+    pause: "Pausar"
+    resume: "Continuar"
+    previous: "Anterior"
+    repeat: "Repetir"
+    speed: "Velocidade %{speed}"
+    preparing: "Preparando…"
+    paused: "Pausado"
   quick:
     read_selection: "Ler seleção"
     read_clipboard: "Ler área de transferência"

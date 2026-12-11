@@ -1752,6 +1752,14 @@ processes:
     survived_force: "Er läuft nach dem sofortigen Beenden noch."
 
 read_aloud:
+  player:
+    pause: "Pause"
+    resume: "Fortsetzen"
+    previous: "Zurück"
+    repeat: "Wiederholen"
+    speed: "Tempo %{speed}"
+    preparing: "Wird vorbereitet…"
+    paused: "Pausiert"
   quick:
     read_selection: "Auswahl vorlesen"
     read_clipboard: "Zwischenablage vorlesen"

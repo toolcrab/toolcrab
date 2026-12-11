@@ -1708,6 +1708,14 @@ processes:
     survived_force: "強制停止後もまだ実行中です。"
 
 read_aloud:
+  player:
+    pause: "一時停止"
+    resume: "再開"
+    previous: "前へ"
+    repeat: "繰り返す"
+    speed: "速度 %{speed}"
+    preparing: "準備中…"
+    paused: "一時停止中"
   quick:
     read_selection: "選択範囲を読み上げ"
     read_clipboard: "クリップボードを読み上げ"

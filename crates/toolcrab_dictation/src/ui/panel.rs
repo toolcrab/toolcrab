@@ -41,7 +41,7 @@ use toolcrab_core::Command;
 use toolcrab_platform::{AppId, Capability};
 use toolcrab_speech::recorder::BANDS;
 use toolcrab_ui::i18n::speech_language_name;
-use toolcrab_ui::panel::{Anchor, PanelWindow, Wanted, reads_caret};
+use toolcrab_ui::panel::{Anchor, Firmness, Occupant, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, languages_icon, t};
 
 use super::DictationModel;
@@ -1100,9 +1100,20 @@ pub fn install(model: Entity<DictationModel>, shared: Arc<Shared>, cx: &mut App)
         }
     })
     .detach();
+    let turned = model.clone();
+    toolcrab_ui::panel::on_turn(Occupant::Dictation, move |cx| place(&turned, cx), cx);
     sync(&model, &shared, cx);
     cx.observe(&model, move |model, cx| sync(&model, &shared, cx))
         .detach();
+}
+
+/// How firmly the panel claims the one panel place in `phase`: a review gives it to the
+/// player and gets it back, a dictation at work takes it.
+pub fn firmness(phase: Phase) -> Firmness {
+    match phase {
+        Phase::Review { .. } => Firmness::Yields,
+        _ => Firmness::Takes,
+    }
 }
 
 /// Whether closing the panel dismisses the language suggestion: only one its view drew
@@ -1114,7 +1125,9 @@ fn dismisses_hint(view_shown_hint: Option<bool>, hint: bool) -> bool {
 fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
     let phase = model.read(cx).phase;
     let usable = toolcrab_platform::capabilities().overlay_windows.usable();
-    if !shown(phase, usable, true) {
+    let up = shown(phase, usable, true);
+    toolcrab_ui::panel::claim(Occupant::Dictation, up.then(|| firmness(phase)), cx);
+    if !up {
         let mut panel = std::mem::take(cx.global_mut::<Panel>());
         let drawn = panel.view.as_ref().map(|view| view.read(cx).hint_shown);
         if dismisses_hint(drawn, language_hint(cx).is_some()) {
@@ -1265,7 +1278,7 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
         panel.origin.as_ref(),
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
-    );
+    ) && toolcrab_ui::panel::holds(Occupant::Dictation, cx);
     let wanted = Wanted {
         visible,
         shape: sized,
@@ -2951,6 +2964,33 @@ mod tests {
             assert!(!shown(phase, true, false), "no display known");
             assert!(!shown(phase, false, false));
         }
+    }
+
+    #[test]
+    fn a_review_yields_the_panel_place_and_a_dictation_at_work_takes_it() {
+        for decoding in [false, true] {
+            assert_eq!(firmness(Phase::Review { decoding }), Firmness::Yields);
+            let note = Phase::Note {
+                state: NoteState::Saving,
+                decoding,
+            };
+            assert_eq!(firmness(note), Firmness::Takes);
+        }
+        assert_eq!(firmness(Phase::Recording), Firmness::Takes);
+        assert_eq!(firmness(Phase::Transcribing), Firmness::Takes);
+        let mut claims = toolcrab_ui::panel::Claims::default();
+        claims.set(
+            Occupant::Dictation,
+            Some(firmness(Phase::Review { decoding: false })),
+        );
+        claims.set(Occupant::Player, Some(Firmness::Holds));
+        assert_eq!(claims.holder(), Some(Occupant::Player), "the reading shows");
+        claims.set(Occupant::Dictation, Some(firmness(Phase::Recording)));
+        assert_eq!(
+            claims.holder(),
+            Some(Occupant::Dictation),
+            "a recording shows"
+        );
     }
 
     #[test]

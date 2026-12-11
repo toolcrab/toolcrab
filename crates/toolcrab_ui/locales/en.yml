@@ -1778,6 +1778,14 @@ processes:
     survived_force: It is still running after a force stop.
 
 read_aloud:
+  player:
+    pause: "Pause"
+    resume: "Resume"
+    previous: "Previous"
+    repeat: "Repeat"
+    speed: "Speed %{speed}"
+    preparing: "Preparing…"
+    paused: "Paused"
   quick:
     read_selection: "Read selection"
     read_clipboard: "Read clipboard"

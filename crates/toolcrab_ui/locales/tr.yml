@@ -1752,6 +1752,14 @@ processes:
     survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
 
 read_aloud:
+  player:
+    pause: "Duraklat"
+    resume: "Devam et"
+    previous: "Önceki"
+    repeat: "Tekrarla"
+    speed: "Hız %{speed}"
+    preparing: "Hazırlanıyor…"
+    paused: "Duraklatıldı"
   quick:
     read_selection: "Seçimi oku"
     read_clipboard: "Panoyu oku"

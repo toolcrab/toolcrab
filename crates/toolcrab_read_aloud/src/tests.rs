@@ -735,6 +735,7 @@ impl Model for ReadsSeven {
             unit: 2,
             units: 5,
             text: "Secret words here.".into(),
+            language: "en",
         })
     }
 }

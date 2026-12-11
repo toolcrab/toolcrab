@@ -1840,6 +1840,14 @@ processes:
     survived_force: "Он всё ещё работает после принудительной остановки."
 
 read_aloud:
+  player:
+    pause: "Пауза"
+    resume: "Продолжить"
+    previous: "Назад"
+    repeat: "Повторить"
+    speed: "Скорость %{speed}"
+    preparing: "Подготовка…"
+    paused: "На паузе"
   quick:
     read_selection: "Прочитать выделенное"
     read_clipboard: "Прочитать буфер обмена"

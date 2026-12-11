@@ -2,13 +2,15 @@
 //! bottom centre of the primary display or by the text caret (`PanelPlace`). The feature says
 //! each time what it wants (`Wanted`: up or not, the shape it is sized for, the caret anchor);
 //! `place` opens, resizes or closes the window to match (`window_step`). Helpers read the app in
-//! front (`watch_front`) and the caret (`read_caret`) off the main thread.
+//! front (`watch_front`) and the caret (`read_caret`) off the main thread. The panels share one
+//! place: each says how firmly it claims it (`claim`) and shows only while it `holds` it.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, AppContext, Bounds, Styled, Task, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, point, px, size,
+    AnyView, App, AppContext, Bounds, Global, Styled, Task, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 use toolcrab_platform::{AppId, Caret, CaretSide, Display, ScreenRect};
@@ -101,6 +103,97 @@ pub fn frame(anchor: Anchor, size: (f64, f64)) -> ScreenRect {
             side,
         } => toolcrab_platform::near_caret(caret, visible, size, CARET_GAP, side),
     }
+}
+
+/// A feature whose panel shows in the one panel place; one shows at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Occupant {
+    Dictation,
+    Player,
+}
+
+/// How firmly an occupant claims the place: the firmest claim shows, the newest of equals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Firmness {
+    /// Gives the place to any other claim and gets it back when that one ends.
+    Yields,
+    Holds,
+    /// Takes the place from every other claim.
+    Takes,
+}
+
+/// The claims on the one panel place, oldest first.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Claims(Vec<(Occupant, Firmness)>);
+
+impl Claims {
+    /// Sets `who`'s claim (`None`: none); a new or changed claim counts as the newest.
+    pub fn set(&mut self, who: Occupant, claim: Option<Firmness>) {
+        if let Some(firmness) = claim
+            && self.0.contains(&(who, firmness))
+        {
+            return;
+        }
+        self.0.retain(|(held, _)| *held != who);
+        if let Some(firmness) = claim {
+            self.0.push((who, firmness));
+        }
+    }
+
+    /// The occupant shown in the place; `None` while nobody claims it.
+    pub fn holder(&self) -> Option<Occupant> {
+        self.0
+            .iter()
+            .enumerate()
+            .max_by_key(|(at, (_, firmness))| (*firmness, *at))
+            .map(|(_, (who, _))| *who)
+    }
+}
+
+/// Places an occupant's panel again.
+type Replace = Rc<dyn Fn(&mut App)>;
+
+/// The one panel place: its claims and how each occupant's window is placed again.
+#[derive(Default)]
+struct Seat {
+    claims: Claims,
+    replace: Vec<(Occupant, Replace)>,
+}
+
+impl Global for Seat {}
+
+/// Sets how `who`'s panel is placed again when it gets or loses the place. Call once per
+/// occupant.
+pub fn on_turn(who: Occupant, replace: impl Fn(&mut App) + 'static, cx: &mut App) {
+    cx.default_global::<Seat>()
+        .replace
+        .push((who, Rc::new(replace)));
+}
+
+/// Sets `who`'s claim on the place (`None`: it shows nothing); every other occupant that got or
+/// lost the place by it is placed again, after the caller's turn.
+pub fn claim(who: Occupant, claim: Option<Firmness>, cx: &mut App) {
+    let seat = cx.default_global::<Seat>();
+    let before = seat.claims.holder();
+    seat.claims.set(who, claim);
+    let after = seat.claims.holder();
+    if before == after {
+        return;
+    }
+    let turned: Vec<_> = seat
+        .replace
+        .iter()
+        .filter(|(occupant, _)| *occupant != who && [before, after].contains(&Some(*occupant)))
+        .map(|(_, replace)| replace.clone())
+        .collect();
+    cx.defer(move |cx| turned.iter().for_each(|replace| replace(cx)));
+}
+
+/// Whether `who` may show its panel now: it holds the place, or nobody claims it.
+pub fn holds(who: Occupant, cx: &App) -> bool {
+    cx.try_global::<Seat>()
+        .and_then(|seat| seat.claims.holder())
+        .is_none_or(|holder| holder == who)
 }
 
 /// What `place` does to the panel's window.
@@ -561,6 +654,77 @@ mod tests {
             800.0,
             "pushed back up from the bottom edge"
         );
+    }
+
+    #[test]
+    fn the_firmest_claim_holds_the_place_the_newest_of_equals() {
+        use Firmness::*;
+        use Occupant::*;
+        let mut claims = Claims::default();
+        assert_eq!(claims.holder(), None, "nobody claims it");
+        claims.set(Dictation, Some(Yields));
+        assert_eq!(claims.holder(), Some(Dictation), "alone, even yielding");
+        claims.set(Player, Some(Holds));
+        assert_eq!(
+            claims.holder(),
+            Some(Player),
+            "a review yields to the player"
+        );
+        claims.set(Dictation, Some(Takes));
+        assert_eq!(claims.holder(), Some(Dictation), "a recording takes it");
+        claims.set(Dictation, None);
+        assert_eq!(claims.holder(), Some(Player), "back to the one left");
+        claims.set(Player, None);
+        assert_eq!(claims.holder(), None);
+        claims.set(Player, None);
+        assert_eq!(claims, Claims::default(), "ending no claim changes nothing");
+    }
+
+    #[test]
+    fn among_equal_claims_a_changed_one_counts_as_newest_and_a_repeated_one_does_not() {
+        use Firmness::*;
+        use Occupant::*;
+        let mut claims = Claims::default();
+        claims.set(Dictation, Some(Holds));
+        claims.set(Player, Some(Holds));
+        assert_eq!(claims.holder(), Some(Player), "the newest of equals");
+        claims.set(Dictation, Some(Holds));
+        assert_eq!(claims.holder(), Some(Player), "said again, still older");
+        claims.set(Dictation, Some(Yields));
+        claims.set(Dictation, Some(Holds));
+        assert_eq!(claims.holder(), Some(Dictation), "changed, so newer");
+    }
+
+    #[gpui::test]
+    fn a_change_of_holder_places_the_other_occupant_again(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        let placed: Rc<RefCell<Vec<(Occupant, bool)>>> = Rc::default();
+        cx.update(|cx| {
+            assert!(holds(Occupant::Player, cx), "no place yet: anyone may show");
+            for who in [Occupant::Dictation, Occupant::Player] {
+                let placed = placed.clone();
+                on_turn(
+                    who,
+                    move |cx| placed.borrow_mut().push((who, holds(who, cx))),
+                    cx,
+                );
+            }
+            claim(Occupant::Dictation, Some(Firmness::Yields), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*placed.borrow(), [], "the claimer places itself");
+        cx.update(|cx| claim(Occupant::Player, Some(Firmness::Holds), cx));
+        cx.run_until_parked();
+        assert_eq!(*placed.borrow(), [(Occupant::Dictation, false)], "hidden");
+        cx.update(|cx| {
+            assert!(holds(Occupant::Player, cx));
+            claim(Occupant::Player, Some(Firmness::Holds), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(placed.borrow().len(), 1, "no change, no placing");
+        cx.update(|cx| claim(Occupant::Player, None, cx));
+        cx.run_until_parked();
+        assert_eq!(placed.borrow()[1], (Occupant::Dictation, true), "back");
     }
 
     #[test]
