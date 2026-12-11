@@ -118,12 +118,21 @@ pub(super) fn at(rig: &Rig) -> Option<(usize, u32)> {
 /// Lets the output take `ms` more of the sound, then holds it.
 pub(super) fn play(rig: &Rig, ms: u64) {
     let n = u64::from(toolcrab_tts::SAMPLE_RATE) * ms / 1_000;
-    let heard = rig.sounds.heard.load(Ordering::SeqCst);
-    *lock(&rig.sounds.budget) = Some(n);
+    let heard = {
+        let mut budget = lock(&rig.sounds.budget);
+        *budget = Some(n);
+        rig.sounds.heard.load(Ordering::SeqCst)
+    };
     rig.sounds.hold.store(false, Ordering::SeqCst);
     until("the sound", || {
         rig.sounds.heard.load(Ordering::SeqCst) == heard + n
     });
+}
+
+/// The move's hold is set: the place changes before `moved` runs, so a hold the test lifts
+/// before then comes back.
+fn held(rig: &Rig) -> bool {
+    rig.sounds.hold.load(Ordering::SeqCst)
 }
 
 /// Holds the output by its budget from now on.
@@ -136,7 +145,7 @@ fn hold_by_budget(rig: &Rig) {
 pub(super) fn at_second_unit(rig: &Rig, moves: &Moves, text: &str) -> u64 {
     moves.hold_after(2);
     let id = rig.read_text(text);
-    until("unit 1", || unit(rig) == Some(1));
+    until("unit 1, held", || unit(rig) == Some(1) && held(rig));
     hold_by_budget(rig);
     id
 }
@@ -145,7 +154,7 @@ pub(super) fn at_second_unit(rig: &Rig, moves: &Moves, text: &str) -> u64 {
 fn back_at_second_unit(rig: &Rig, moves: &Moves) {
     moves.hold_after(1);
     *lock(&rig.sounds.budget) = None;
-    until("unit 1 again", || unit(rig) == Some(1));
+    until("unit 1 again, held", || unit(rig) == Some(1) && held(rig));
     hold_by_budget(rig);
 }
 

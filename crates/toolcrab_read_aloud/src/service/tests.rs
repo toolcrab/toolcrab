@@ -255,7 +255,9 @@ impl Output for Drain {
                 } else {
                     ring.slots()
                 };
-                if let Some(left) = lock(&budget).as_mut() {
+                // Held until `heard` counts the take, so a new budget starts from a settled count.
+                let mut limit = lock(&budget);
+                if let Some(left) = limit.as_mut() {
                     n = n.min(*left as usize);
                     *left -= n as u64;
                 }
@@ -264,6 +266,7 @@ impl Output for Drain {
                 }
                 signals.played.fetch_add(n as u64, Ordering::SeqCst);
                 heard.fetch_add(n as u64, Ordering::SeqCst);
+                drop(limit);
                 std::thread::park_timeout(Duration::from_millis(1));
             }
         });
