@@ -43,7 +43,7 @@ toolcrab clipboard list --limit 5                  # the five newest entries
 toolcrab clipboard app-rule com.apple.Notes never  # stop saving what is copied in Notes
 toolcrab clipboard get <id> --reveal               # show a likely password (masked in list and get)
 
-# Audio, timer, keep awake, dictation, processes, Homebrew
+# Audio, timer, keep awake, dictation, read aloud, processes, Homebrew
 toolcrab audio set Music 50                        # play Music at half its volume
 toolcrab audio device-balance -20                  # move the output device's balance a little left
 toolcrab timer start 10m Tea                       # a ten-minute timer named "Tea"
@@ -51,6 +51,8 @@ toolcrab timer pin 1                               # keep timer 1 in the list on
 toolcrab awake on                                  # keep the computer awake
 toolcrab dictation toggle                          # start or stop a dictation
 toolcrab dictation list --query invoice            # the dictations that mention "invoice"
+toolcrab read_aloud read-clipboard                 # read the clipboard's text aloud
+toolcrab read_aloud stop                           # stop the reading
 toolcrab processes ports 3000                      # what listens on ports matching 3000
 toolcrab homebrew outdated                         # outdated packages (checks first if needed)
 toolcrab homebrew refresh                          # read the Homebrew lists again, then list them

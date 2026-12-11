@@ -209,8 +209,7 @@ duck_others = true             # other apps play quieter while a dictation recor
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
 
-[read_aloud]                   # not offered yet; then only where the voice model is (a GPU
-                               # for it)
+[read_aloud]                   # only where the voice model runs (a Mac with Apple silicon)
 keep = "five_minutes"          # how long the voice model stays in memory after it reads:
                                # "at_once", "five_minutes" (without a reading) or
                                # "while_running" (while the app runs); an idle model goes

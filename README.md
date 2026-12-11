@@ -42,6 +42,7 @@ disconnects the agents itself.
 | Timers | Several countdowns at once, kept on wall-clock time across sleep and restarts, with a notice and a sound. |
 | Media controls | Play / pause, next and previous, like the keyboard's media keys. |
 | Dictation | Speak, and the speech becomes text on this computer (whisper.cpp). See below. |
+| Read aloud (Mac with Apple silicon) | Reads the selected text or the clipboard aloud in a voice on this computer. See below. |
 | Processes and ports | What listens on a port and what uses CPU or memory, with a safe Stop (then Force stop). |
 | Homebrew (macOS, Linux) | The packages you installed and which are outdated, with Upgrade and Update Homebrew after a confirmation. It checks on open, on Refresh and every few hours, with `brew outdated` / `brew info`, after `brew update` when the package index is older than the check interval (6 hours unless you change it). It never installs or upgrades by itself. |
 
@@ -63,6 +64,19 @@ Replacements ("heard → written", with built-in spellings of product names) fix
 commands such as "new line" or "stop recording" work in every dictation language out of the
 box; add your own phrases and your own commands. The models are downloaded once from Hugging
 Face, when you ask for them; after that nothing leaves the computer.
+
+**Read aloud.** Turn it on in Settings → Modules, then download the voice model in Settings →
+Read aloud (about 630 to 900 MB, once; for non-commercial use only, CC BY-NC 4.0). The quick
+strip of the tray popover and the island then has Read selection and Read clipboard; Stop
+reading shows there by itself while a reading runs. Until the voice model can read (not
+downloaded, still downloading, starting) the two buttons are greyed out and their tooltip says
+why. A short sound says that the reading starts, and another one says when there is nothing to
+read or it failed. Read selection reads the text selected in the app you were in; an app that
+gives its text only through Copy needs Copy first, then Read clipboard. Settings → Read aloud
+also sets how long the voice model stays in memory, the reading speed (0.5× to 2×) and the
+language of text whose own cannot be told (English, German, Spanish, French, Italian,
+Portuguese, Russian, Ukrainian). Agents can see whether it can read and manage the voice model,
+and stop a reading, but never start one or see the text.
 
 **Where it shows:**
 
@@ -103,6 +117,7 @@ what this system offers.
 | Island | yes | yes | X11 session, or GNOME on Wayland (through XWayland) |
 | Hide windows from screen capture | yes | yes | no |
 | Dictation panel at the text caret | yes | yes | no |
+| Read aloud | Apple silicon | no | no |
 | Hotkeys, pasting | yes | yes | through the desktop portal, where it offers them |
 | Keep awake | yes | yes | through the desktop portal, else the session's screensaver interface (KDE, Xfce) |
 
@@ -174,7 +189,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 
 | OS | Permission | Needed for | Without it |
 | --- | --- | --- | --- |
-| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret | choosing an entry only copies it; the media buttons say what they need |
+| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret; Read selection | choosing an entry only copies it; the media buttons say what they need; Read selection sounds its error cue |
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |

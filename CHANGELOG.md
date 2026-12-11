@@ -7,6 +7,21 @@ pre-release.
 
 ## [Unreleased]
 
+### Added
+
+- Read aloud (Mac with Apple silicon): reads the selected text or the clipboard aloud in a voice
+  on this computer. Turn it on in Settings → Modules; the quick strip of the tray popover and the
+  island then has Read selection and Read clipboard, and Stop reading shows there by itself while
+  a reading runs. Until the voice model can read, the two buttons are greyed out and their
+  tooltip says why. Settings → Read aloud downloads the voice model once (about 630 to 900 MB, by
+  what the Mac can run), shows its progress, can cancel or try again, and deletes it with the
+  trash button; the voice model is for non-commercial use only (CC BY-NC 4.0). The page also sets
+  how long the voice model stays in memory, the reading speed (0.5× to 2×) and the default
+  language for text whose own cannot be told. It reads English, German, Spanish, French,
+  Italian, Portuguese, Russian and Ukrainian. Agents can use `read_aloud.status`,
+  `read_aloud.model_download`, `read_aloud.model_cancel`, `read_aloud.model_delete` and
+  `read_aloud.stop`; they can never start a reading or see the text.
+
 ## [0.2.2] - 2026-12-06
 
 ### Added

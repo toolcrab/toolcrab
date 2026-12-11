@@ -125,7 +125,7 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
-| `toolcrab_read_aloud` | Read aloud, so far its voice model: the set this machine's tier gets (`toolcrab_tts::tier`), its download, cancel and deletion, the holder in the shared memory `Budget`, the `[read_aloud]` settings, `read_aloud.status` and the Settings page; offered only where a tier exists, and registered in a real build only once `toolcrab_read_aloud::OFFERED` is on (it is off until reading is built; the tests register it always) |
+| `toolcrab_read_aloud` | Read aloud: its voice model (the set this machine's tier gets, `toolcrab_tts::tier`; its download, cancel and deletion; the holder in the shared memory `Budget`), the reading of the selection or the clipboard with its cues, the `[read_aloud]` settings, `read_aloud.status`, the quick-strip buttons and the Settings page; offered only where a tier exists |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
@@ -312,8 +312,9 @@ a client whose file an update replaced) counts as an unnamed agent.
    refused while the record's `clipboard_reads` is off. `clipboard.copy` and `clipboard.apps`
    return no history content.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
-   and review commands, `agents.permit`) is never offered to agents and always refused, with no
-   Allow once. An agent never starts a recording.
+   and review commands, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
+   `read_aloud.read_result`, `agents.permit`) is never offered to agents and always refused, with
+   no Allow once. An agent never starts a recording or a reading.
 4. **Guard** (`settings_commands::check_agent_command`). It reads the spec's declared gates and
    knows no command by name. A table-editing command (`clipboard.app_rule`) passes
    `check_write`. `clipboard.get --reveal` and `clipboard.copy` of an entry still marked as a
@@ -667,7 +668,7 @@ Known limits: it keeps every unit (16-bit, about 173 MB per hour at 24 kHz) so
 `previous_sentence` can go back to the start; a speed change is heard after about 300 ms; pause
 and jump cut the old sound with no fade-out; the place in stretched audio is accurate to about
 17 ms; at a device rate other than the speech's rate each pause / resume can shift the place by one source
-sample; the pause after the last unit is played before `End`; the module has no caller yet.
+sample; the pause after the last unit is played before `End`; Read aloud is its caller.
 `arbiter` lets one voice sound at a time: the floor (`Floor<S>`) keeps the voice's sound and drops
 it (stopping it) when another voice takes the floor or a recording starts; each grant has a token,
 so the late end of an older voice frees nothing. The stop of the old voice and the start of the
@@ -676,7 +677,18 @@ and drop floors, but must not call `take`, `record` or `hush`; a stop that panic
 limit: the turn is one lock, so a slow `start` (opening a device) holds up a recording start
 behind it.
 `cue`: four embedded 24 kHz cues, decoded once by `wav::decode` and played by `play_cue` on their
-own `Output`; a cue never takes the floor and is refused or stopped by a recording; no caller yet.
+own `Output`; a cue never takes the floor and is refused or stopped by a recording; Read aloud
+plays them.
+
+**Read aloud** (`toolcrab_read_aloud`). `read_aloud.read_selection` and
+`read_aloud.read_clipboard` (user only: the quick strip, the CLI) start a reading on a thread of
+its own: the text (the selection through `SelectionSource::read`, never through a Copy; or the
+clipboard's text), cut to `MAX_READ_CHARS`, is cut into pieces by `toolcrab_tts::prepare`, spoken
+on the voice model's holder and played by `speech_player::read_aloud` on the app's `Arbiter`; a
+new reading or `read_aloud.stop` ends the one before. A cue says that there was text, and each end
+not otherwise heard (nothing to read, an error, a cut text). No answer, log line or status carries
+the text. The quick strip's Read selection first closes the panels and waits until the focus left
+Toolcrab, so the selection asked for is the one of the app the user was in.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
