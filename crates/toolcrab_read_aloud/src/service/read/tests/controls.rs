@@ -4,7 +4,6 @@
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 
-use super::seek::job_of;
 use super::*;
 
 /// The pause limit of these tests, whose clock moves by hand.
@@ -129,8 +128,7 @@ pub(super) fn play(rig: &Rig, ms: u64) {
     });
 }
 
-/// The move's hold is set: the place changes before `moved` runs, so a hold the test lifts
-/// before then comes back.
+/// The output is held.
 fn held(rig: &Rig) -> bool {
     rig.sounds.hold.load(Ordering::SeqCst)
 }
@@ -145,6 +143,7 @@ fn hold_by_budget(rig: &Rig) {
 pub(super) fn at_second_unit(rig: &Rig, moves: &Moves, text: &str) -> u64 {
     moves.hold_after(2);
     let id = rig.read_text(text);
+    // `moved` sets the hold after the place changes, so a wait on the unit alone lifts it too early.
     until("unit 1, held", || unit(rig) == Some(1) && held(rig));
     hold_by_budget(rig);
     id
@@ -227,8 +226,8 @@ fn a_pause_at_the_last_unit_never_takes_the_model_again() {
     let (rig, _, moves) = controlled("pause-last", SIX.len());
     moves.hold_after(6);
     let id = rig.read_text(SIX);
-    until("the last unit, the model free", || {
-        unit(&rig) == Some(5) && rig.spoken().len() == 6 && !rig.loaded()
+    until("the last unit, the model free, held", || {
+        unit(&rig) == Some(5) && rig.spoken().len() == 6 && !rig.loaded() && held(&rig)
     });
     assert_eq!(control(&rig, Control::Pause), Ok(()));
     assert!(paused(&rig));

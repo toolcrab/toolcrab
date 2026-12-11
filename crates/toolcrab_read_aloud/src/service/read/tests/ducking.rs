@@ -2,7 +2,6 @@
 //! paused, at the level the settings give at that moment.
 
 use super::controls::{control, controlled, player_paused};
-use super::seek::job_of;
 use super::*;
 
 const LEVEL: Option<f32> = Some(0.2);

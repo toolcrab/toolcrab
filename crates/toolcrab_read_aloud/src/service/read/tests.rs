@@ -598,6 +598,16 @@ fn a_stop_during_the_speech_silences_it_at_once_and_no_unit_is_spoken_after_it()
     assert_eq!(rig.cues(), [Cue::Accepted]);
 }
 
+/// The reading that runs.
+fn job_of(rig: &Rig) -> Arc<Job> {
+    lock(&rig.model.inner).job.clone().unwrap()
+}
+
+/// Each unit the player told it plays, in order.
+fn told(progress: &Progress) -> Vec<usize> {
+    lock(&progress.played).told.clone()
+}
+
 /// Reads `SIX` with its playback held in the first unit, and waits while the engine waits for
 /// it, between two units: no use of the model runs. The player told unit 0 by then; a report
 /// that comes after a seek is of the old place and dropped.
@@ -606,10 +616,10 @@ fn waiting(rig: &Rig) -> u64 {
     let before = rig.spoken().len();
     let id = rig.read_text(SIX);
     let told_first = || {
-        lock(&rig.model.inner)
-            .job
-            .clone()
-            .is_some_and(|job| job.id == id && lock(&job.progress.played).told == [0])
+        lock(&rig.model.inner).job.is_some() && {
+            let job = job_of(rig);
+            job.id == id && told(&job.progress) == [0]
+        }
     };
     until("the window, unit 0 told", || {
         rig.spoken().len() == before + 1 + AHEAD

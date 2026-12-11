@@ -6,19 +6,9 @@ use super::controls::{
 };
 use super::*;
 
-/// The reading that runs.
-pub(super) fn job_of(rig: &Rig) -> Arc<Job> {
-    lock(&rig.model.inner).job.clone().unwrap()
-}
-
 /// The reading's progress, kept past its end.
 fn progress(rig: &Rig) -> Arc<Progress> {
     job_of(rig).progress.clone()
-}
-
-/// Each unit the player told it plays, in order.
-fn told(progress: &Progress) -> Vec<usize> {
-    lock(&progress.played).told.clone()
 }
 
 fn spoken_is(rig: &Rig, texts: &[&str]) -> bool {
