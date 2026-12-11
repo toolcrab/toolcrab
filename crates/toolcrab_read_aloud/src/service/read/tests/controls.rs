@@ -14,7 +14,13 @@ const LONG: &str = "Alpha runs on through the first part of this text, far longe
                     of speech.\n\nBeta runs on through the second part of this text, far longer \
                     than one second of speech.\n\nGamma ends it.";
 
-/// A clock moved by hand that counts its reads.
+/// Three units, the first one sentence (as prepare makes it), the others two; each plays more
+/// than a second at 1x.
+const PAIRS: &str = "Alpha opens the text, far longer than one second of speech.\n\nBeta opens \
+                     the second part here. Beta closes it.\n\nGamma opens the last one. Gamma \
+                     ends it.";
+
+/// A clock moved by hand that counts the reading thread's reads.
 #[derive(Default)]
 struct Hand {
     ms: AtomicU64,
@@ -23,7 +29,10 @@ struct Hand {
 
 impl Clock for Hand {
     fn now_ms(&self) -> u64 {
-        self.looks.fetch_add(1, Ordering::SeqCst);
+        // The model holder reads the same clock; only the reading's wait is counted.
+        if std::thread::current().name() == Some("toolcrab-read-aloud") {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+        }
         self.ms.load(Ordering::SeqCst)
     }
 }
@@ -95,6 +104,63 @@ fn paused(rig: &Rig) -> bool {
 /// The unit playing, from the place.
 fn unit(rig: &Rig) -> Option<usize> {
     Model::place(&*rig.model).map(|place| place.unit)
+}
+
+/// Where the player is: its unit and the sample in it.
+fn at(rig: &Rig) -> Option<(usize, u32)> {
+    let job = lock(&rig.model.inner).job.clone()?;
+    let floor = lock(&job.floor);
+    let place = floor.as_ref()?.with(SpeechPlayer::place)??;
+    Some((place.sentence.unit, place.sample))
+}
+
+/// Lets the output take `ms` more of the sound, then holds it.
+fn play(rig: &Rig, ms: u64) {
+    let n = u64::from(toolcrab_tts::SAMPLE_RATE) * ms / 1_000;
+    let heard = rig.sounds.heard.load(Ordering::SeqCst);
+    *lock(&rig.sounds.budget) = Some(n);
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    until("the sound", || {
+        rig.sounds.heard.load(Ordering::SeqCst) == heard + n
+    });
+}
+
+/// Holds the output by its budget from now on.
+fn hold_by_budget(rig: &Rig) {
+    *lock(&rig.sounds.budget) = Some(0);
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+}
+
+/// Reads `text` up to its second unit, its output held there by its budget.
+fn at_second_unit(rig: &Rig, moves: &Moves, text: &str) -> u64 {
+    moves.hold_after(2);
+    let id = rig.read_text(text);
+    until("unit 1", || unit(rig) == Some(1));
+    hold_by_budget(rig);
+    id
+}
+
+/// Plays on with no limit until the unit after the first is reached again, held there.
+fn back_at_second_unit(rig: &Rig, moves: &Moves) {
+    moves.hold_after(1);
+    *lock(&rig.sounds.budget) = None;
+    until("unit 1 again", || unit(rig) == Some(1));
+    hold_by_budget(rig);
+}
+
+/// Every control asked for was done on the player; whether the player is paused.
+fn player_paused(rig: &Rig) -> bool {
+    let job = lock(&rig.model.inner).job.clone().unwrap();
+    until("the controls done", || {
+        let controls = lock(&job.controls);
+        controls.0.is_empty() && !controls.1
+    });
+    let floor = lock(&job.floor);
+    floor
+        .as_ref()
+        .unwrap()
+        .with(SpeechPlayer::is_paused)
+        .unwrap()
 }
 
 /// The speed the reading that runs keeps for its player.
@@ -208,42 +274,135 @@ fn a_resume_before_the_limit_starts_the_stretch_again() {
 }
 
 #[test]
+fn a_clock_set_back_restarts_the_stretch_and_never_stretches_the_limit_further() {
+    let (rig, hand, _) = controlled("pause-clock-back", SIX.len());
+    let id = waiting(&rig);
+    hand.ms.store(1_000, Ordering::SeqCst);
+    assert_eq!(control(&rig, Control::Pause), Ok(()));
+    hand.set(500);
+    hand.set(1_499);
+    assert!(
+        rig.reading() && paused(&rig),
+        "a full limit from the step back"
+    );
+    hand.ms.store(1_500, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Stopped);
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+}
+
+#[test]
+fn a_pause_while_the_model_loads_keeps_the_first_unit_silent_until_the_resume() {
+    let (rig, _, _) = controlled("pause-load", SIX.len());
+    rig.gates.load.set(Some(0));
+    let id = rig.read_text(SIX);
+    until("the load", || rig.gates.load.waits());
+    assert_eq!(control(&rig, Control::Pause), Ok(()));
+    assert!(paused(&rig));
+    rig.gates.load.set(None);
+    until("the window, paused", || {
+        rig.spoken().len() == 1 + AHEAD
+            && !rig.engine().state().busy
+            && rig.outcome(id) == Outcome::Speaking { cut: false }
+    });
+    assert!(player_paused(&rig));
+    assert_eq!(rig.sounds.heard.load(Ordering::SeqCst), 0, "nothing heard");
+    assert_eq!(control(&rig, Control::Resume), Ok(()));
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken().len(), 6);
+    assert!(rig.sounds.heard.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn quick_controls_reach_the_player_in_their_order() {
+    let (rig, _, _) = controlled("in-order", SIX.len());
+    let id = waiting(&rig);
+    for c in [Control::Pause, Control::Resume, Control::Pause] {
+        assert_eq!(control(&rig, c), Ok(()));
+    }
+    assert!(paused(&rig) && player_paused(&rig));
+    for c in [Control::Resume, Control::Pause, Control::Resume] {
+        assert_eq!(control(&rig, c), Ok(()));
+    }
+    assert!(!paused(&rig) && !player_paused(&rig));
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+}
+
+#[test]
+fn a_resume_whose_output_cannot_start_ends_the_reading_as_failed_and_tells() {
+    let (rig, _, _) = controlled("resume-fails", SIX.len());
+    let id = waiting(&rig);
+    assert_eq!(control(&rig, Control::Pause), Ok(()));
+    assert!(player_paused(&rig));
+    rig.sounds.fail_start.store(true, Ordering::SeqCst);
+    assert_eq!(control(&rig, Control::Resume), Ok(()));
+    assert!(!paused(&rig), "the answer is the state asked for");
+    let failed = ReadError::Failed("the device is gone".into());
+    assert_eq!(rig.ended(id), Outcome::Failed(failed.clone()));
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+    assert_eq!(rig.sounds.notices(), [failed]);
+    until("the unload", || !rig.loaded());
+}
+
+#[test]
 fn previous_and_repeat_go_by_units_and_previous_keeps_a_grace() {
     let (rig, _, moves) = controlled("previous", LONG.len());
-    let start = moves.count();
-    moves.hold_after(2);
-    let id = rig.read_text(LONG);
-    until("unit 1, just begun", || unit(&rig) == Some(1));
+    let id = at_second_unit(&rig, &moves, LONG);
+    play(&rig, 300);
+    assert!(matches!(at(&rig), Some((1, sample)) if sample > 0));
     assert_eq!(control(&rig, Control::Repeat), Ok(()));
-    assert_eq!(unit(&rig), Some(1), "a repeat has no grace");
+    until("unit 1's start", || at(&rig) == Some((1, 0)));
+    play(&rig, 300);
     assert_eq!(control(&rig, Control::Previous), Ok(()));
-    until("unit 0", || unit(&rig) == Some(0));
+    until("unit 0's start, inside the grace", || {
+        at(&rig) == Some((0, 0)) && unit(&rig) == Some(0)
+    });
+    play(&rig, 300);
     assert_eq!(control(&rig, Control::Previous), Ok(()));
-    assert_eq!(unit(&rig), Some(0), "nothing before the first unit");
-    until("the move back", || moves.count() == start + 3);
+    until("unit 0's start: none before it", || {
+        at(&rig) == Some((0, 0))
+    });
 
-    moves.hold_after(1);
-    rig.sounds.hold.store(false, Ordering::SeqCst);
-    until("unit 1 again", || unit(&rig) == Some(1));
+    back_at_second_unit(&rig, &moves);
     assert_eq!(control(&rig, Control::Pause), Ok(()));
     assert_eq!(control(&rig, Control::Previous), Ok(()));
-    until("unit 0, inside the grace, paused too", || {
-        unit(&rig) == Some(0)
+    until("unit 0's start, paused too", || {
+        at(&rig) == Some((0, 0)) && unit(&rig) == Some(0)
     });
-    assert!(paused(&rig), "a jump keeps the pause");
-    until("the move back", || moves.count() == start + 5);
-    moves.hold_after(1);
-    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert!(
+        paused(&rig) && player_paused(&rig),
+        "a jump keeps the pause"
+    );
     assert_eq!(control(&rig, Control::Resume), Ok(()));
-    until("unit 1 a third time", || unit(&rig) == Some(1));
-    let heard = rig.sounds.heard.load(Ordering::SeqCst);
-    *lock(&rig.sounds.budget) = Some(toolcrab_tts::SAMPLE_RATE.into());
-    rig.sounds.hold.store(false, Ordering::SeqCst);
-    until("a second more of unit 1", || {
-        rig.sounds.heard.load(Ordering::SeqCst) == heard + u64::from(toolcrab_tts::SAMPLE_RATE)
+    *lock(&rig.sounds.budget) = None;
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+}
+
+#[test]
+fn the_players_sentence_is_a_unit_of_two_sentences() {
+    let (rig, _, moves) = controlled("pairs", PAIRS.len());
+    let id = at_second_unit(&rig, &moves, PAIRS);
+    let place = Model::place(&*rig.model).unwrap();
+    assert_eq!(
+        (place.units, place.text.as_str()),
+        (3, "Beta opens the second part here. Beta closes it.")
+    );
+    play(&rig, 2_000);
+    assert_eq!(control(&rig, Control::Repeat), Ok(()));
+    until("unit 1's start, its second sentence passed", || {
+        at(&rig) == Some((1, 0))
     });
+    play(&rig, 300);
     assert_eq!(control(&rig, Control::Previous), Ok(()));
-    assert_eq!(unit(&rig), Some(1), "past the grace: its own start");
+    until("unit 0's start, inside the grace", || {
+        at(&rig) == Some((0, 0))
+    });
+    back_at_second_unit(&rig, &moves);
+    play(&rig, 2_000);
+    assert_eq!(control(&rig, Control::Previous), Ok(()));
+    until("unit 1's start, past the grace", || {
+        at(&rig) == Some((1, 0))
+    });
     *lock(&rig.sounds.budget) = None;
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
 }

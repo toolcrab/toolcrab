@@ -25,7 +25,7 @@ use toolcrab_ui::permission::{AskNotifications, post_when_answered};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
-use crate::service::{ReadError, ReadPlace, Reason, State, Status};
+use crate::service::{ReadError, Reason, State, Status};
 use crate::{
     AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, ReadAloudFeature,
     ReadAloudSettings, Shared, read_error_text,
@@ -51,42 +51,29 @@ pub struct ReadAloudModel {
     /// The service's status as the main thread last heard (`None`: it does not run); kept only
     /// to notify when it changed, the page reads `Shared::status` itself.
     status: Option<Status>,
-    /// The reading's place as last heard, for the user's player only.
-    place: Option<ReadPlace>,
-    /// A speed set during a reading, not stored as the setting yet.
-    speed_to_save: Option<i64>,
 }
 
 impl ReadAloudModel {
-    /// Creates the model and follows the service's changes; it notifies only when the status or
-    /// the reading's place changes or a speed is to be stored, at most once per
-    /// `follow::UPDATE_GAP`, and always with the latest. Create it once per app.
+    /// Creates the model and follows the service's changes; it notifies only when the status
+    /// changes, at most once per `follow::UPDATE_GAP`, and always with the latest one. Create it
+    /// once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
         let (on_change, changes) = follow::changes();
         shared.set_on_change(on_change);
         let model = cx.new(|_| Self {
             status: shared.status(),
-            place: shared.place(),
-            speed_to_save: None,
         });
         changes.follow(
             &model,
             move |model| {
-                let (status, place) = (shared.status(), shared.place());
-                let changed = model.status != status || model.place != place;
+                let status = shared.status();
+                let changed = model.status != status;
                 model.status = status;
-                model.place = place;
-                model.speed_to_save = shared.take_speed_to_save().or(model.speed_to_save);
-                changed || model.speed_to_save.is_some()
+                changed
             },
             cx,
         );
         model
-    }
-
-    /// Where the reading that runs is, as last heard; for the user's player only.
-    pub fn place(&self) -> Option<&ReadPlace> {
-        self.place.as_ref()
     }
 }
 
@@ -143,12 +130,6 @@ impl FeatureUi for ReadAloudUi {
 
     fn install(&self, cx: &mut App) {
         let model = ReadAloudModel::new(self.shared.clone(), cx);
-        cx.observe(&model, |model, cx| {
-            if let Some(percent) = model.update(cx, |model, _| model.speed_to_save.take()) {
-                host::store("read_aloud.speed_percent", json!(percent), cx);
-            }
-        })
-        .detach();
         cx.set_global(ReadAloudGlobal(model));
         cx.set_global(SharedGlobal(self.shared.clone()));
         connect_notices(&self.shared, toolcrab_platform::request_notifications, cx);

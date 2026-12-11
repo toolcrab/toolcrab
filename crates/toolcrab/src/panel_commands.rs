@@ -150,7 +150,6 @@ mod tests {
         "read_aloud.read_result",
         "read_aloud.repeat",
         "read_aloud.resume",
-        "read_aloud.set_speed",
         "read_aloud.status",
         "read_aloud.stop",
         "report.open",

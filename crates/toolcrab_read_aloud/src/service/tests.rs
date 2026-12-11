@@ -178,6 +178,8 @@ pub(crate) struct FakeSounds {
     pub(crate) hold: Arc<AtomicBool>,
     /// The most samples the outputs take from now on; `None`: no limit.
     pub(crate) budget: Arc<Mutex<Option<u64>>>,
+    /// The outputs fail to start from now on.
+    pub(crate) fail_start: Arc<AtomicBool>,
 }
 
 impl FakeSounds {
@@ -202,6 +204,7 @@ impl Sounds for FakeSounds {
             heard: self.heard.clone(),
             hold: self.hold.clone(),
             budget: self.budget.clone(),
+            fail_start: self.fail_start.clone(),
             thread: None,
         }))
     }
@@ -221,6 +224,7 @@ struct Drain {
     heard: Arc<AtomicU64>,
     hold: Arc<AtomicBool>,
     budget: Arc<Mutex<Option<u64>>>,
+    fail_start: Arc<AtomicBool>,
     thread: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
 }
 
@@ -237,6 +241,9 @@ impl Output for Drain {
         mut ring: rtrb::Consumer<f32>,
         signals: Arc<PlaySignals>,
     ) -> toolcrab_speech::engine::Result<()> {
+        if self.fail_start.load(Ordering::SeqCst) {
+            return Err("the device is gone".into());
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, heard, hold) = (stop.clone(), self.heard.clone(), self.hold.clone());
         let budget = self.budget.clone();

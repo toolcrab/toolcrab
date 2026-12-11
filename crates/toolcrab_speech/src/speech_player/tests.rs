@@ -1137,27 +1137,33 @@ fn the_player_may_be_dropped_or_stopped_inside_its_end_event() {
 
 #[test]
 fn an_output_that_cannot_start_again_after_a_jump_ends_the_playback_once() {
-    for next in [true, false] {
+    for jump in ["next", "previous", "restart"] {
         let output = FakeOutput::new(RATE);
         let (player, rx) = start(&output, 1.0);
         player.push(two_sentences());
         player.push(two_sentences());
         output.take(1_000);
         output.refuse_start("device gone");
-        if next {
-            assert!(!player.next_sentence());
-        } else {
-            player.previous_sentence();
+        match jump {
+            "next" => assert!(!player.next_sentence()),
+            "previous" => player.previous_sentence(),
+            _ => player.restart_sentence(),
         }
         let (taken, events) = play_to_end(&output, &rx);
-        assert_eq!(taken, 0, "next {next}");
+        assert_eq!(taken, 0, "{jump}");
         assert_eq!(
             ends(&events),
             vec![&PlayEnd::Failed("device gone".into())],
-            "next {next}"
+            "{jump}"
         );
         assert!(!output.running());
         assert!(!player.next_sentence(), "ended");
+        let place = player.place();
+        player.restart_sentence();
+        player.previous_sentence();
+        assert_eq!(player.place(), place, "{jump}: no jump once ended");
+        assert!(!output.running(), "{jump}: no start once ended");
+        assert!(rx.try_recv().is_err(), "{jump}: nothing after the end");
         player.stop();
     }
 }

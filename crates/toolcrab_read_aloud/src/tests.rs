@@ -615,7 +615,6 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         RESUME,
         PREVIOUS,
         REPEAT,
-        SET_SPEED,
     ] {
         assert!(!offered(name), "{name} is never offered to agents");
     }
@@ -633,7 +632,16 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         Some(Capability::SelectionCopy),
         "hidden where the system gives no selection"
     );
-    for name in [STATUS, READ_CLIPBOARD, READ_RESULT, STOP, PAUSE, SET_SPEED] {
+    for name in [
+        STATUS,
+        READ_CLIPBOARD,
+        READ_RESULT,
+        STOP,
+        PAUSE,
+        RESUME,
+        PREVIOUS,
+        REPEAT,
+    ] {
         assert_eq!(needs(name), None, "{name}");
     }
 }
@@ -779,12 +787,16 @@ fn an_agent_is_never_told_whether_a_reading_runs_and_the_user_is() {
     );
 }
 
-fn set_speed(feature: &mut ReadAloudFeature, percent: Value) -> Result<Value> {
-    feature.handle(Command::new(SET_SPEED, json!({ "percent": percent })))
+/// The saved settings with the speed `percent`.
+fn at_speed(feature: &ReadAloudFeature, percent: i64) -> ReadAloudSettings {
+    ReadAloudSettings {
+        speed_percent: percent,
+        ..lock(&feature.shared.settings).clone()
+    }
 }
 
 #[test]
-fn the_controls_reach_the_reading_and_a_speed_set_is_kept_as_the_setting() {
+fn the_controls_reach_the_reading_and_answer_the_pause_asked_for() {
     let model = Arc::new(ReadsSeven::default());
     let mut feature = seven_over(model.clone(), Arc::default());
     for (name, paused) in [
@@ -799,54 +811,58 @@ fn the_controls_reach_the_reading_and_a_speed_set_is_kept_as_the_setting() {
             "{name}"
         );
     }
-    for percent in [MIN_SPEED_PERCENT, MAX_SPEED_PERCENT, 125] {
-        assert_eq!(
-            set_speed(&mut feature, json!(percent)).unwrap(),
-            json!({ "speed_percent": percent })
-        );
-        assert_eq!(feature.shared().take_speed_to_save(), Some(percent));
-        assert_eq!(lock(&feature.shared.settings).speed_percent, percent);
-    }
-    for wrong in [json!(49), json!(201), json!(-1), json!("100"), json!(1.5)] {
-        let error = set_speed(&mut feature, wrong.clone()).unwrap_err();
-        assert_eq!(error.to_string(), "`percent` must be 50 to 200", "{wrong}");
-    }
-    assert_eq!(feature.shared().take_speed_to_save(), None, "nothing new");
-    assert_eq!(lock(&feature.shared.settings).speed_percent, 125);
     assert_eq!(
         *lock(&model.controls),
         [
             Control::Pause,
             Control::Previous,
             Control::Repeat,
-            Control::Resume,
-            Control::Speed(0.5),
-            Control::Speed(2.0),
-            Control::Speed(1.25),
+            Control::Resume
         ]
     );
-
     run(&mut feature, STOP).unwrap();
     for name in [PAUSE, RESUME, PREVIOUS, REPEAT] {
         let error = run(&mut feature, name).unwrap_err();
         assert_eq!(error.to_string(), "Nothing is being read aloud.", "{name}");
     }
-    let error = set_speed(&mut feature, json!(100)).unwrap_err();
-    assert_eq!(error.to_string(), "Nothing is being read aloud.");
-    assert_eq!(feature.shared().take_speed_to_save(), None, "not stored");
-    assert_eq!(lock(&feature.shared.settings).speed_percent, 125);
-
-    let spec = feature
-        .commands()
-        .into_iter()
-        .find(|spec| spec.name == SET_SPEED)
-        .unwrap();
-    let percent = &spec.params["properties"]["percent"];
-    assert_eq!(
-        (&percent["minimum"], &percent["maximum"]),
-        (&json!(MIN_SPEED_PERCENT), &json!(MAX_SPEED_PERCENT)),
-        "the setting's range"
+    assert!(
+        feature
+            .commands()
+            .iter()
+            .all(|spec| spec.name != "read_aloud.set_speed"),
+        "the speed is a setting only"
     );
+}
+
+#[test]
+fn a_new_speed_setting_reaches_the_reading_that_runs_and_only_a_change_does() {
+    let model = Arc::new(ReadsSeven::default());
+    let feature = seven_over(model.clone(), Arc::default());
+    let shared = feature.shared();
+    for percent in [MIN_SPEED_PERCENT, MAX_SPEED_PERCENT, 125] {
+        shared.set_settings(at_speed(&feature, percent));
+    }
+    shared.set_settings(at_speed(&feature, 125));
+    assert_eq!(
+        *lock(&model.controls),
+        [
+            Control::Speed(0.5),
+            Control::Speed(2.0),
+            Control::Speed(1.25)
+        ],
+        "the same speed again sends nothing"
+    );
+
+    model
+        .stopped
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    shared.set_settings(at_speed(&feature, 75));
+    assert_eq!(
+        lock(&feature.shared.settings).speed_percent,
+        75,
+        "with no reading only the setting changes"
+    );
+    assert_eq!(lock(&model.controls).len(), 3);
 }
 
 #[test]
@@ -865,7 +881,6 @@ fn an_agent_never_sees_the_pause_and_no_answer_carries_the_place() {
     for name in [STATUS, PAUSE, RESUME, PREVIOUS, REPEAT, READ_CLIPBOARD] {
         answers.push(run(&mut feature, name).unwrap());
     }
-    answers.push(set_speed(&mut feature, json!(150)).unwrap());
     answers.push(as_agent(&mut feature, STOP));
     for answer in answers {
         let text = answer.to_string();
