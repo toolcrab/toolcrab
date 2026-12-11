@@ -51,6 +51,8 @@ pub enum RewriteError {
     Cancelled,
     /// The model answered nothing but whitespace.
     Empty,
+    /// The shared memory budget had no room for the model.
+    NoRoom(toolcrab_engine_kit::NoRoom),
     /// The engine failed; its reason.
     Failed(String),
 }
@@ -62,6 +64,7 @@ impl fmt::Display for RewriteError {
             Self::TooLong => f.write_str("the text is too long for the text model"),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Empty => f.write_str("the text model gave no text"),
+            Self::NoRoom(refused) => write!(f, "the text model did not load: {refused}"),
             Self::Failed(why) => write!(f, "the text model failed: {why}"),
         }
     }
@@ -138,6 +141,7 @@ pub fn rewrite_error(error: toolcrab_llm::Error) -> RewriteError {
         E::ModelMissing(_) | E::ModelUnreadable { .. } => RewriteError::NoModel,
         E::TooLong { .. } => RewriteError::TooLong,
         E::Cancelled => RewriteError::Cancelled,
+        E::NoRoom(refused) => RewriteError::NoRoom(refused),
         error @ (E::Unfinished { .. } | E::OutOfMemory | E::Engine(_)) => {
             RewriteError::Failed(error.to_string())
         }
@@ -483,6 +487,10 @@ mod tests {
     fn every_engine_error_becomes_its_rewrite_error() {
         let path = PathBuf::from("/m/model.gguf");
         let failed = |error: LlmError| RewriteError::Failed(error.to_string());
+        let refused = toolcrab_engine_kit::NoRoom {
+            needs: 3_000_000_001,
+            busy: 5_000_000_000,
+        };
         let cases = [
             (LlmError::ModelMissing(path.clone()), RewriteError::NoModel),
             (
@@ -500,6 +508,7 @@ mod tests {
                 RewriteError::TooLong,
             ),
             (LlmError::Cancelled, RewriteError::Cancelled),
+            (LlmError::NoRoom(refused), RewriteError::NoRoom(refused)),
             (
                 LlmError::Unfinished {
                     partial: "half".into(),
@@ -525,6 +534,12 @@ mod tests {
             rewrite_error(LlmError::Engine("decode -1".into()))
                 .to_string()
                 .contains("decode -1")
+        );
+        assert_eq!(
+            RewriteError::NoRoom(refused).to_string(),
+            "the text model did not load: not enough memory: needs 3001 MB, 5000 MB in use by \
+             busy models",
+            "the reason keeps both sizes"
         );
     }
 

@@ -65,6 +65,12 @@ impl<E: Engine + 'static> Load for TextLoad<E> {
         self.0.load(path, *kind)
     }
 
+    /// The size of the model file: the memory it takes once loaded, near enough; 0 when it
+    /// cannot be read, so the load goes on and reports the file itself.
+    fn bytes(&self, (_, path): &Self::Key) -> u64 {
+        std::fs::metadata(path).map_or(0, |meta| meta.len())
+    }
+
     fn no_choice(&self) -> Error {
         Error::Engine("no text model is chosen".into())
     }
@@ -87,6 +93,8 @@ impl kit::Clock for HoldClock {
     }
 }
 
+const THREAD: &str = "toolcrab-text-model";
+
 /// Owns the loaded text model of `E` (see the module doc).
 pub struct Holder<E: Engine + 'static> {
     held: Arc<kit::Holder<TextLoad<E>>>,
@@ -95,10 +103,23 @@ pub struct Holder<E: Engine + 'static> {
 impl<E: Engine + 'static> Holder<E> {
     /// A holder with nothing loaded, and its unloading thread, which ends with the holder.
     pub fn start(engine: E, clock: Arc<dyn Clock>) -> std::io::Result<Arc<Self>> {
-        let held = kit::Holder::start(
+        let held = kit::Holder::start(TextLoad(engine), Arc::new(HoldClock(clock)), THREAD)?;
+        Ok(Arc::new(Self { held }))
+    }
+
+    /// `start`, with the model counted in `budget` by the size of its file; a load it refuses
+    /// is `Error::NoRoom`.
+    pub fn start_sharing(
+        engine: E,
+        clock: Arc<dyn Clock>,
+        budget: &Arc<kit::Budget>,
+    ) -> std::io::Result<Arc<Self>> {
+        let held = kit::Holder::start_sharing(
             TextLoad(engine),
             Arc::new(HoldClock(clock)),
-            "toolcrab-text-model",
+            THREAD,
+            budget,
+            Error::NoRoom,
         )?;
         Ok(Arc::new(Self { held }))
     }
@@ -222,12 +243,26 @@ mod tests {
 
     impl Rig {
         fn new(name: &str, engine: FakeEngine, keep: Keep) -> Self {
+            Self::sharing(name, engine, keep, None)
+        }
+
+        /// `new`, in `budget` when there is one.
+        fn sharing(
+            name: &str,
+            engine: FakeEngine,
+            keep: Keep,
+            budget: Option<&Arc<kit::Budget>>,
+        ) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("toolcrab-holder-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let clock = Arc::new(HandClock::default());
-            let holder = Holder::start(engine, clock.clone()).unwrap();
+            let holder = match budget {
+                Some(budget) => Holder::start_sharing(engine, clock.clone(), budget),
+                None => Holder::start(engine, clock.clone()),
+            }
+            .unwrap();
             let rig = Self { clock, holder, dir };
             rig.put(E4B);
             rig.holder.configure(E4B, rig.path(E4B), keep);
@@ -378,6 +413,15 @@ mod tests {
 
     /// A holder whose engine's load and each token wait at a gate.
     fn gated(name: &str, keep: Keep) -> (Rig, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        gated_in(name, keep, None)
+    }
+
+    /// `gated`, in `budget` when there is one.
+    fn gated_in(
+        name: &str,
+        keep: Keep,
+        budget: Option<&Arc<kit::Budget>>,
+    ) -> (Rig, mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (started, starts) = mpsc::channel();
         let (pass, passes) = mpsc::channel();
         let gate = Arc::new(Gate {
@@ -385,7 +429,7 @@ mod tests {
             pass: Mutex::new(passes),
         });
         let engine = FakeEngine::new(gate).with_load_delay(Duration::from_millis(1));
-        (Rig::new(name, engine, keep), starts, pass)
+        (Rig::sharing(name, engine, keep, budget), starts, pass)
     }
 
     #[test]
@@ -446,5 +490,105 @@ mod tests {
         );
         rig.holder.configure(E4B, rig.path(E4B), Keep::AtOnce);
         assert_eq!(count.load(Ordering::SeqCst), 4, "nothing changed");
+    }
+
+    #[test]
+    fn a_model_takes_the_size_of_its_file_and_none_without_one() {
+        let rig = Rig::new("bytes", engine(), Keep::FiveMinutes);
+        let load = rig.holder.held.loader();
+        let bytes = |path: PathBuf| load.bytes(&(E4B, path));
+        assert_eq!(bytes(rig.path(E4B)), 4, "the file written by `put`");
+        let large = rig.dir.join("large.gguf");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(5_000_000_001)
+            .unwrap();
+        assert_eq!(bytes(large), 5_000_000_001);
+        let empty = rig.dir.join("empty.gguf");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(bytes(empty), 0);
+        assert_eq!(bytes(rig.dir.join("absent.gguf")), 0, "no file, no failure");
+        assert_eq!(bytes(PathBuf::new()), 0, "no path at all");
+        std::fs::remove_file(rig.path(E4B)).unwrap();
+        assert_eq!(rig.ask("x"), Err(Error::ModelMissing(rig.path(E4B))));
+    }
+
+    #[test]
+    fn a_shared_budget_refuses_a_load_beside_a_busy_model_and_takes_an_idle_one() {
+        // Two files of 4 bytes and a limit of 6: one fits, two do not.
+        let budget = Arc::new(kit::Budget::new(6));
+        let (busy, starts, pass) = gated_in("budget-busy", Keep::WhileRunning, Some(&budget));
+        let busy = Arc::new(busy);
+        let other = Rig::sharing("budget-other", engine(), Keep::WhileRunning, Some(&budget));
+        busy.engine().reply(Reply::text("a"));
+        let answer = {
+            let busy = busy.clone();
+            thread::spawn(move || {
+                busy.holder
+                    .run("s", "u", &mut |_| {}, &AtomicBool::new(false))
+            })
+        };
+        starts.recv().unwrap();
+        let refused = Error::NoRoom(kit::NoRoom { needs: 4, busy: 4 });
+        assert_eq!(
+            other
+                .holder
+                .run("s", "u", &mut |_| {}, &AtomicBool::new(false)),
+            Err(refused),
+            "no room beside the model in use"
+        );
+        std::fs::remove_file(other.path(E4B)).unwrap();
+        assert_eq!(
+            other
+                .holder
+                .run("s", "u", &mut |_| {}, &AtomicBool::new(false)),
+            Err(Error::ModelMissing(other.path(E4B))),
+            "a missing file takes no room, so it is reported as missing"
+        );
+        other.put(E4B);
+        assert_eq!(other.engine().loads(), 0);
+        pass.send(()).unwrap();
+        assert_eq!(answer.join().unwrap(), Ok("a".into()));
+        assert_eq!(busy.loaded(), Some(E4B), "kept while it runs");
+        assert_eq!(other.ask("b"), Ok("b".into()), "the idle one makes room");
+        assert_eq!(busy.loaded(), None, "while_running yields when idle");
+        assert_eq!(other.loaded(), Some(E4B));
+        assert_eq!(budget.in_use(), 4);
+    }
+
+    #[test]
+    fn two_models_that_fill_the_limit_exactly_both_stay() {
+        let budget = Arc::new(kit::Budget::new(8));
+        let one = Rig::sharing(
+            "budget-exact-one",
+            engine(),
+            Keep::WhileRunning,
+            Some(&budget),
+        );
+        let two = Rig::sharing(
+            "budget-exact-two",
+            engine(),
+            Keep::WhileRunning,
+            Some(&budget),
+        );
+        assert_eq!(one.ask("a"), Ok("a".into()));
+        assert_eq!(two.ask("b"), Ok("b".into()));
+        assert_eq!(one.loaded(), Some(E4B), "4 + 4 is the limit, not over it");
+        assert_eq!(two.loaded(), Some(E4B));
+        assert_eq!(budget.in_use(), 8);
+        assert_eq!(one.ask("c"), Ok("c".into()));
+        assert_eq!(one.engine().loads(), 1, "no reload in between");
+    }
+
+    #[test]
+    fn a_holder_alone_in_a_budget_loads_any_size() {
+        let budget = Arc::new(kit::Budget::new(1));
+        let rig = Rig::sharing("budget-alone", engine(), Keep::FiveMinutes, Some(&budget));
+        assert_eq!(
+            rig.ask("a"),
+            Ok("a".into()),
+            "larger than the limit, but alone"
+        );
+        assert_eq!(budget.in_use(), 4);
     }
 }

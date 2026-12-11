@@ -1503,6 +1503,7 @@ dictation:
     too_long: "Le texte est trop long pour le modèle de texte."
     empty_result: "Le modèle de texte n’a donné aucun texte."
     failed: "L’action de texte a échoué : %{reason}"
+    no_room: "Mémoire insuffisante : le modèle de texte a besoin de %{needs} Mo, et d’autres modèles en cours d’utilisation occupent %{busy} Mo. Réessayez quand ils auront fini."
   notice:
     copied: "Dictée copiée"
     saved: "Dictée enregistrée"

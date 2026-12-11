@@ -21,6 +21,7 @@ use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::setting::{Kind, SettingSpec};
 use toolcrab_core::{Command, CommandSpec, Feature};
+use toolcrab_engine_kit::Budget;
 use toolcrab_platform::{BackupExclusionError, Capability, Permission};
 use toolcrab_speech::LangCode;
 use toolcrab_speech::arbiter::Arbiter;
@@ -762,14 +763,22 @@ pub fn fresh_model(memory: Option<u64>) -> Option<&'static str> {
     memory.map(|memory| model_for(&this_machine(memory)))
 }
 
-/// The real parts, the folders under the app's data folder.
-fn system_deps(notifier: Notifier, ducking: Ducking, arbiter: Arbiter) -> Result<Deps> {
+/// The real parts, the folders under the app's data folder; the text model counted in `budget`
+/// when there is one.
+fn system_deps(
+    notifier: Notifier,
+    ducking: Ducking,
+    arbiter: Arbiter,
+    budget: Option<Arc<Budget>>,
+) -> Result<Deps> {
     let data = toolcrab_platform::app_dirs()?.data;
     let models = data.join("models");
     keep_out_of_backups(&models);
     let clock: Arc<dyn service::Clock> = Arc::new(SystemClock);
-    let text: Arc<dyn service::TextHolder> =
-        Holder::start(toolcrab_llm::llama::Llama, clock.clone())?;
+    let text: Arc<dyn service::TextHolder> = match &budget {
+        Some(budget) => Holder::start_sharing(toolcrab_llm::llama::Llama, clock.clone(), budget)?,
+        None => Holder::start(toolcrab_llm::llama::Llama, clock.clone())?,
+    };
     Ok(Deps {
         rewriter: Arc::new(service::ModelRewriter::new(text.clone())),
         text,
@@ -792,6 +801,9 @@ fn system_deps(notifier: Notifier, ducking: Ducking, arbiter: Arbiter) -> Result
     })
 }
 
+/// Builds the service's parts from what the app shares (`DictationFeature::deps`).
+type MakeDeps = dyn Fn(Notifier, Ducking, Arbiter, Option<Arc<Budget>>) -> Result<Deps>;
+
 pub struct DictationFeature {
     shared: Arc<Shared>,
     notifier: Notifier,
@@ -799,6 +811,8 @@ pub struct DictationFeature {
     ducking: Ducking,
     /// Where a recording stops other voices and the replay takes its turn.
     arbiter: Arbiter,
+    /// The memory limit the text model shares with the other models; none: no limit.
+    budget: Option<Arc<Budget>>,
     /// The microphone permission a start needs, and the request of the system's prompt (never
     /// a pane).
     permission: fn() -> Permission,
@@ -806,7 +820,7 @@ pub struct DictationFeature {
     /// The microphone permission that explains a recording that did not open.
     explain: fn() -> Permission,
     /// Builds the service's parts at each start.
-    deps: Box<dyn Fn(Notifier, Ducking, Arbiter) -> Result<Deps>>,
+    deps: Box<MakeDeps>,
 }
 
 impl Default for DictationFeature {
@@ -816,6 +830,7 @@ impl Default for DictationFeature {
             notifier: Notifier::default(),
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
+            budget: None,
             permission: toolcrab_platform::microphone_gate,
             request: toolcrab_platform::prompt_microphone,
             explain: toolcrab_platform::microphone,
@@ -840,6 +855,12 @@ impl DictationFeature {
     /// and none while a dictation records.
     pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
         self.arbiter = arbiter;
+        self
+    }
+
+    /// Counts the text model in `budget`, the memory limit the app's models share.
+    pub fn with_budget(mut self, budget: Arc<Budget>) -> Self {
+        self.budget = Some(budget);
         self
     }
 
@@ -883,6 +904,7 @@ impl Feature for DictationFeature {
             self.notifier.clone(),
             self.ducking.clone(),
             self.arbiter.clone(),
+            self.budget.clone(),
         )?;
         let settings = lock(&self.shared.settings).clone();
         let handle = DictationHandle::start(deps, settings)?;
@@ -1386,10 +1408,11 @@ mod feature_tests {
             notifier: Notifier::default(),
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
+            budget: None,
             permission,
             request,
             explain: permission,
-            deps: Box::new(move |_, _, _| Ok(rig.deps())),
+            deps: Box::new(move |_, _, _, _| Ok(rig.deps())),
         };
         feature.shared.set_settings(settings());
         let mut registry = Registry::default();
@@ -2281,6 +2304,39 @@ mod feature_tests {
     }
 
     #[test]
+    fn the_budget_of_the_builder_reaches_the_parts_and_none_without_it() {
+        let budget = Arc::new(Budget::new(1_000));
+        for given in [Some(budget.clone()), None] {
+            let rig = Rc::new(rig("feature-budget"));
+            let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (rig2, seen2) = (rig.clone(), seen.clone());
+            let mut feature = DictationFeature {
+                permission: granted,
+                request: || false,
+                explain: granted,
+                deps: Box::new(move |_, _, _, budget| {
+                    seen2.borrow_mut().push(budget);
+                    Ok(rig2.deps())
+                }),
+                ..DictationFeature::default()
+            };
+            if let Some(budget) = &given {
+                feature = feature.with_budget(budget.clone());
+            }
+            let mut registry = Registry::default();
+            registry.register(Box::new(feature));
+            assert!(registry.sync(&|_| true).is_empty());
+            registry.sync(&|_| false);
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1, "one start");
+            assert_eq!(seen[0].is_some(), given.is_some());
+            if let (Some(given), Some(passed)) = (&given, &seen[0]) {
+                assert!(Arc::ptr_eq(given, passed), "the same budget, not a copy");
+            }
+        }
+    }
+
+    #[test]
     fn the_shared_state_tells_the_ui_when_recording_starts_and_ends() {
         let rig = Rc::new(rig("feature-mark"));
         let rig2 = rig.clone();
@@ -2289,10 +2345,11 @@ mod feature_tests {
             notifier: Notifier::default(),
             ducking: Ducking::default(),
             arbiter: Arbiter::default(),
+            budget: None,
             permission: granted,
             request: || false,
             explain: granted,
-            deps: Box::new(move |_, _, _| Ok(rig2.deps())),
+            deps: Box::new(move |_, _, _, _| Ok(rig2.deps())),
         };
         let shared = feature.shared();
         let changes = Arc::new(AtomicUsize::new(0));

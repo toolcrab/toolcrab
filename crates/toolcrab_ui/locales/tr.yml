@@ -1462,6 +1462,7 @@ dictation:
     too_long: "Metin, metin modeli için çok uzun."
     empty_result: "Metin modeli metin vermedi."
     failed: "Metin eylemi başarısız oldu: %{reason}"
+    no_room: "Yeterli bellek yok: metin modeli %{needs} MB gerektiriyor, kullanımdaki diğer modeller %{busy} MB tutuyor. Bitirdiklerinde yeniden deneyin."
   notice:
     copied: "Dikte kopyalandı"
     saved: "Dikte kaydedildi"

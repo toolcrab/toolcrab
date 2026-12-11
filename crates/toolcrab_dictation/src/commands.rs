@@ -109,6 +109,7 @@ pub const ACTION_NOTHING_TO_UNDO: &str = key!("dictation.action.nothing_to_undo"
 pub const ACTION_TOO_LONG: &str = key!("dictation.action.too_long");
 pub const ACTION_EMPTY_RESULT: &str = key!("dictation.action.empty_result");
 pub const ACTION_FAILED: &str = key!("dictation.action.failed");
+pub const ACTION_NO_ROOM: &str = key!("dictation.action.no_room");
 
 /// The UI texts of a refused tag name (`NameError`).
 pub const TAG_EMPTY: &str = key!("dictation.tag.empty");
@@ -1335,6 +1336,13 @@ pub fn action_failure_text(locale: &str, error: &RewriteError) -> Option<String>
         RewriteError::NoModel => text(ACTION_NO_MODEL, &[]),
         RewriteError::TooLong => text(ACTION_TOO_LONG, &[]),
         RewriteError::Empty => text(ACTION_EMPTY_RESULT, &[]),
+        RewriteError::NoRoom(refused) => text(
+            ACTION_NO_ROOM,
+            &[
+                ("needs", &refused.needs.div_ceil(1_000_000)),
+                ("busy", &refused.busy.div_ceil(1_000_000)),
+            ],
+        ),
         RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
     })
 }
@@ -1983,6 +1991,39 @@ mod tests {
         assert_eq!(
             action_failure_text("en", &RewriteError::Failed("boom".into())).as_deref(),
             Some("The text action failed: boom")
+        );
+        let refused =
+            |needs, busy| RewriteError::NoRoom(toolcrab_engine_kit::NoRoom { needs, busy });
+        for (needs, busy, want) in [
+            (
+                4_200_000_000,
+                9_000_000_000,
+                "Not enough memory: the text model needs 4200 MB, and other models in use take \
+                 9000 MB. Try again once they are done.",
+            ),
+            (
+                1,
+                1_000_001,
+                "Not enough memory: the text model needs 1 MB, and other models in use take 2 MB. \
+                 Try again once they are done.",
+            ),
+            (
+                0,
+                0,
+                "Not enough memory: the text model needs 0 MB, and other models in use take 0 MB. \
+                 Try again once they are done.",
+            ),
+        ] {
+            assert_eq!(
+                action_failure_text("en", &refused(needs, busy)).as_deref(),
+                Some(want),
+                "{needs} / {busy}"
+            );
+        }
+        let russian = action_failure_text("ru", &refused(4_200_000_000, 9_000_000_000)).unwrap();
+        assert!(
+            russian.contains("4200") && russian.contains("9000") && !russian.contains("Not enough"),
+            "translated, with both sizes: {russian}"
         );
     }
 

@@ -2,10 +2,13 @@
 //! (`toolcrab_ui::feature::FeatureUi`), then started, synced with `[features]` and given the
 //! app's side (`toolcrab_ui::host::Host`).
 
+use std::sync::Arc;
+
 use gpui::{App, Global};
 use toolcrab_core::duck::Ducking;
 use toolcrab_core::notice::Notifier;
 use toolcrab_core::{Command, Feature, FeatureInfo, Registry};
+use toolcrab_engine_kit::Budget;
 use toolcrab_platform::Capability;
 use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_ui::feature::{HasUi, UiRegistry};
@@ -61,10 +64,22 @@ impl AppFeatures {
     }
 }
 
+/// The bytes the app's models may take together on a machine with `memory` bytes: half of it,
+/// leaving the rest to the system and the other apps; no limit while the memory is unknown (or
+/// reported as 0).
+fn memory_budget(memory: Option<u64>) -> u64 {
+    memory
+        .filter(|bytes| *bytes > 0)
+        .map_or(u64::MAX, |bytes| bytes / 2)
+}
+
 pub fn all_features() -> AppFeatures {
     let notifier = Notifier::default();
     let ducking = Ducking::default();
     let arbiter = Arbiter::default();
+    let budget = Arc::new(Budget::new(memory_budget(
+        toolcrab_platform::machine_facts().memory,
+    )));
     let mut app = AppFeatures {
         features: Vec::new(),
         uis: UiRegistry::default(),
@@ -86,7 +101,8 @@ pub fn all_features() -> AppFeatures {
         toolcrab_dictation::DictationFeature::default()
             .with_notifier(notifier.clone())
             .with_ducking(ducking)
-            .with_arbiter(arbiter),
+            .with_arbiter(arbiter)
+            .with_budget(budget),
     );
     app.add(crate::agent_hub::AgentHubFeature);
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));
@@ -355,6 +371,23 @@ pub fn toggle_feature(id: &'static str, enabled: bool, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_models_get_half_the_memory_and_no_limit_when_it_is_unknown() {
+        for (memory, want) in [
+            (None, u64::MAX),
+            (Some(0), u64::MAX),
+            (Some(1), 0),
+            (Some(2), 1),
+            (Some(7), 3),
+            (Some(8 << 30), 4 << 30),
+            (Some((16 << 30) + 1), 8 << 30),
+            (Some(u64::MAX - 1), u64::MAX / 2),
+            (Some(u64::MAX), u64::MAX / 2),
+        ] {
+            assert_eq!(memory_budget(memory), want, "{memory:?}");
+        }
+    }
 
     #[test]
     fn a_fresh_install_starts_with_this_machines_model_and_keeps_every_other_key() {

@@ -1462,6 +1462,7 @@ dictation:
     too_long: "Der Text ist zu lang für das Textmodell."
     empty_result: "Das Textmodell hat keinen Text geliefert."
     failed: "Die Textaktion ist fehlgeschlagen: %{reason}"
+    no_room: "Nicht genug Arbeitsspeicher: Das Textmodell braucht %{needs} MB, andere Modelle in Gebrauch belegen %{busy} MB. Versuche es erneut, wenn sie fertig sind."
   notice:
     copied: "Diktat kopiert"
     saved: "Diktat gesichert"

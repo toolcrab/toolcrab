@@ -63,6 +63,7 @@ flowchart TD
     app --> platform
     app --> ui
     app --> speech
+    app --> kit
     ipc --> core
     ui --> core
     ui --> platform
@@ -103,7 +104,7 @@ Rules the diagram encodes:
 
 | Crate | Responsibility |
 | --- | --- |
-| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
+| `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
 | `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
@@ -685,6 +686,8 @@ the `toolcrab-tts` helper's own default differs (half of the logical cores round
 Holders started with `Holder::start_sharing` share one `Budget` (a byte limit from the caller):
 before a load, idle models of the other holders unload, least recently used first, never a busy
 one; a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom`.
+The app gives one `Budget` of half the installed memory (none known: no limit) to its holders;
+the text model counts as its file size, and a refusal shows `dictation.action.no_room`.
 
 **Speech quality tier** (`toolcrab_tts::tier`). `tier(gpu, memory)`: with a GPU 32 steps, Q8 from
 8 GiB and Q4 below it or with the memory unknown; without a GPU nothing is offered while

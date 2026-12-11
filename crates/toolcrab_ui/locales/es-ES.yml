@@ -1503,6 +1503,7 @@ dictation:
     too_long: "El texto es demasiado largo para el modelo de texto."
     empty_result: "El modelo de texto no ha devuelto texto."
     failed: "La acción de texto ha fallado: %{reason}"
+    no_room: "No hay memoria suficiente: el modelo de texto necesita %{needs} MB y otros modelos en uso ocupan %{busy} MB. Vuelve a intentarlo cuando terminen."
   notice:
     copied: "Dictado copiado"
     saved: "Dictado guardado"

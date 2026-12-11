@@ -1488,6 +1488,7 @@ dictation:
     too_long: "The text is too long for the text model."
     empty_result: "The text model gave no text."
     failed: "The text action failed: %{reason}"
+    no_room: "Not enough memory: the text model needs %{needs} MB, and other models in use take %{busy} MB. Try again once they are done."
   notice:
     copied: "Dictation copied"
     saved: "Dictation saved"

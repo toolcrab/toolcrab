@@ -56,6 +56,7 @@ toolcrab_clipboard.workspace = true
 toolcrab_color.workspace = true
 toolcrab_core.workspace = true
 toolcrab_dictation.workspace = true
+toolcrab_engine_kit.workspace = true
 toolcrab_homebrew.workspace = true
 toolcrab_ipc.workspace = true
 toolcrab_monitor.workspace = true
