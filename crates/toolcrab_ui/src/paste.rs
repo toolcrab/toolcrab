@@ -1,6 +1,6 @@
 //! Pasting what a feature just put on the pasteboard into the app the user works in: whether a
-//! choice pastes at all, the pure rules of when to send the paste keys (`paste_step`) and the
-//! task that follows them after a surface closed (`paste_after_close`).
+//! choice pastes at all, the wait for the focus to leave Toolcrab after a surface closed
+//! (`focus_step`, `after_focus_left`) and the paste that follows it (`paste_after_close`).
 
 use std::time::Duration;
 
@@ -42,43 +42,59 @@ pub const FOCUS_POLL: Duration = Duration::from_millis(20);
 /// it back late); still with Toolcrab then, the content is only copied.
 pub const FOCUS_WAIT: Duration = Duration::from_millis(400);
 
-/// What to do after waiting `waited` beyond `PASTE_DELAY`.
+/// What to do after waiting `waited` beyond `PASTE_DELAY` for the focus to leave Toolcrab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasteStep {
-    Paste,
+pub enum FocusStep {
+    Left,
     /// Check again after `FOCUS_POLL`.
     Wait,
-    /// Leave it copied.
-    Skip,
+    Stayed,
 }
 
-/// The next step: paste once the pasteboard changed since before the copy (it holds the copied
-/// content) and Toolcrab is not the active app (the paste would land in its own window). Only a
-/// surface that `closed` hands the focus back, so only then is it waited for, up to
-/// `FOCUS_WAIT`; a surface that stays open is checked once, as the user may switch to another
-/// app meanwhile.
-pub fn paste_step(
-    count_before_copy: i64,
-    count_now: i64,
-    toolcrab_active: bool,
-    closed: bool,
-    waited: Duration,
-) -> PasteStep {
-    if count_now == count_before_copy {
-        PasteStep::Skip
-    } else if !toolcrab_active {
-        PasteStep::Paste
+/// The next step while Toolcrab is the active app (`toolcrab_active`) or not. Only a surface
+/// that `closed` hands the focus back, so only then is it waited for, up to `FOCUS_WAIT`; a
+/// surface that stays open is checked once, as the user may switch to another app meanwhile.
+pub fn focus_step(toolcrab_active: bool, closed: bool, waited: Duration) -> FocusStep {
+    if !toolcrab_active {
+        FocusStep::Left
     } else if !closed || waited >= FOCUS_WAIT {
-        PasteStep::Skip
+        FocusStep::Stayed
     } else {
-        PasteStep::Wait
+        FocusStep::Wait
     }
 }
 
-/// Starts a task that, `PASTE_DELAY` after the caller's surface was closed (or left open), sends
-/// the paste keys as `paste_step` decides: `count_before` is `pasteboard`'s change count before
-/// the copy, `closes` whether the surface really closed and so hands the focus back. A failed
-/// paste is reported in one line; `failed` then gets its error, so the caller can tell the user.
+/// Starts a task that, `PASTE_DELAY` after the caller's surface was closed (`closed`) or left
+/// open, waits as `focus_step` decides and then calls `then` with whether the focus left
+/// Toolcrab (`is_active`: whether Toolcrab is the active app, `this_app_is_active` outside tests).
+pub fn after_focus_left(
+    closed: bool,
+    is_active: fn() -> bool,
+    cx: &mut App,
+    then: impl FnOnce(bool, &mut App) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(PASTE_DELAY).await;
+        let mut waited = Duration::ZERO;
+        let left = loop {
+            match focus_step(is_active(), closed, waited) {
+                FocusStep::Left => break true,
+                FocusStep::Stayed => break false,
+                FocusStep::Wait => {
+                    cx.background_executor().timer(FOCUS_POLL).await;
+                    waited += FOCUS_POLL;
+                }
+            }
+        };
+        cx.update(|cx| then(left, cx));
+    })
+    .detach();
+}
+
+/// Sends the paste keys once the focus left Toolcrab (`after_focus_left`), and only when
+/// `pasteboard` changed since `count_before`, its change count before the copy (else the copy
+/// failed); `closes` whether the surface really closed. A failed paste is reported in one line;
+/// `failed` then gets its error, so the caller can tell the user.
 pub fn paste_after_close(
     pasteboard: Box<dyn Pasteboard>,
     count_before: i64,
@@ -86,34 +102,20 @@ pub fn paste_after_close(
     failed: impl FnOnce(&anyhow::Error) + 'static,
     cx: &mut App,
 ) {
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(PASTE_DELAY).await;
-        let mut waited = Duration::ZERO;
-        loop {
-            let step = paste_step(
-                count_before,
-                pasteboard.change_count(),
-                toolcrab_platform::this_app_is_active(),
-                closes,
-                waited,
-            );
-            match step {
-                PasteStep::Paste => {
-                    if let Err(error) = toolcrab_platform::paste_into_frontmost() {
-                        log::error!("cannot paste: {error:#}");
-                        failed(&error);
-                    }
-                    return;
-                }
-                PasteStep::Skip => return,
-                PasteStep::Wait => {
-                    cx.background_executor().timer(FOCUS_POLL).await;
-                    waited += FOCUS_POLL;
-                }
+    after_focus_left(
+        closes,
+        toolcrab_platform::this_app_is_active,
+        cx,
+        move |left, _| {
+            if !left || pasteboard.change_count() == count_before {
+                return;
             }
-        }
-    })
-    .detach();
+            if let Err(error) = toolcrab_platform::paste_into_frontmost() {
+                log::error!("cannot paste: {error:#}");
+                failed(&error);
+            }
+        },
+    );
 }
 
 #[cfg(test)]
@@ -146,78 +148,126 @@ mod tests {
         assert!(!effective_paste(false, false));
     }
 
-    #[test]
-    fn pastes_only_after_the_pasteboard_changed() {
-        for closed in [true, false] {
-            assert_eq!(
-                paste_step(41, 42, false, closed, Duration::ZERO),
-                PasteStep::Paste
-            );
-            assert_eq!(
-                paste_step(42, 42, false, closed, Duration::ZERO),
-                PasteStep::Skip,
-                "the copy did not reach the pasteboard"
-            );
-            assert_eq!(
-                paste_step(42, 42, true, closed, Duration::ZERO),
-                PasteStep::Skip,
-                "no waiting for a copy that failed"
-            );
-            assert_eq!(
-                paste_step(42, 3, false, closed, Duration::ZERO),
-                PasteStep::Paste,
-                "a counter that went down also changed"
-            );
-        }
-    }
-
     const JUST_BELOW: Duration = FOCUS_WAIT.saturating_sub(Duration::from_millis(1));
 
     #[test]
-    fn pastes_as_soon_as_the_focus_left_toolcrab() {
+    fn the_focus_counts_as_left_as_soon_as_toolcrab_lost_it() {
         for closed in [true, false] {
-            assert_eq!(
-                paste_step(41, 42, false, closed, Duration::ZERO),
-                PasteStep::Paste,
-                "at once when the focus is already elsewhere (macOS)"
-            );
-            assert_eq!(
-                paste_step(41, 42, false, closed, JUST_BELOW),
-                PasteStep::Paste
-            );
-            assert_eq!(
-                paste_step(41, 42, false, closed, FOCUS_WAIT),
-                PasteStep::Paste
-            );
-            assert_eq!(
-                paste_step(41, 42, false, closed, FOCUS_WAIT * 2),
-                PasteStep::Paste,
-                "the focus is checked before the time is"
-            );
+            for waited in [Duration::ZERO, JUST_BELOW, FOCUS_WAIT, FOCUS_WAIT * 2] {
+                assert_eq!(
+                    focus_step(false, closed, waited),
+                    FocusStep::Left,
+                    "the focus is checked before the time is ({closed}, {waited:?})"
+                );
+            }
         }
     }
 
     #[test]
-    fn a_closed_popover_waits_a_while_for_the_focus_and_never_pastes_into_toolcrab() {
-        let step = |waited| paste_step(41, 42, true, true, waited);
-        assert_eq!(step(Duration::ZERO), PasteStep::Wait);
-        assert_eq!(step(FOCUS_POLL), PasteStep::Wait);
-        assert_eq!(step(JUST_BELOW), PasteStep::Wait);
-        assert_eq!(step(FOCUS_WAIT), PasteStep::Skip, "at the limit");
-        assert_eq!(step(FOCUS_WAIT + FOCUS_POLL), PasteStep::Skip);
+    fn a_closed_surface_waits_a_while_for_the_focus() {
+        let step = |waited| focus_step(true, true, waited);
+        assert_eq!(step(Duration::ZERO), FocusStep::Wait);
+        assert_eq!(step(FOCUS_POLL), FocusStep::Wait);
+        assert_eq!(step(JUST_BELOW), FocusStep::Wait);
+        assert_eq!(step(FOCUS_WAIT), FocusStep::Stayed, "at the limit");
+        assert_eq!(step(FOCUS_WAIT + FOCUS_POLL), FocusStep::Stayed);
     }
 
     #[test]
-    fn an_open_window_is_checked_once_and_never_waited_for() {
-        let step = |waited| paste_step(41, 42, true, false, waited);
+    fn an_open_surface_is_checked_once_and_never_waited_for() {
+        let step = |waited| focus_step(true, false, waited);
         assert_eq!(
             step(Duration::ZERO),
-            PasteStep::Skip,
+            FocusStep::Stayed,
             "the user may switch to another app while the window stays"
         );
-        assert_eq!(step(JUST_BELOW), PasteStep::Skip);
-        assert_eq!(step(FOCUS_WAIT), PasteStep::Skip);
-        assert_eq!(step(FOCUS_WAIT + FOCUS_POLL), PasteStep::Skip);
+        assert_eq!(step(JUST_BELOW), FocusStep::Stayed);
+        assert_eq!(step(FOCUS_WAIT), FocusStep::Stayed);
+        assert_eq!(step(FOCUS_WAIT + FOCUS_POLL), FocusStep::Stayed);
+    }
+
+    mod waiting {
+        use std::cell::Cell;
+
+        use gpui::TestAppContext;
+
+        use super::*;
+
+        thread_local! {
+            static CHECKS: Cell<u32> = const { Cell::new(0) };
+            static ACTIVE_FOR: Cell<u32> = const { Cell::new(0) };
+            static LEFT: Cell<Option<bool>> = const { Cell::new(None) };
+        }
+
+        /// Toolcrab keeps the focus for its first `ACTIVE_FOR` checks.
+        fn active() -> bool {
+            let checks = CHECKS.with(|checks| {
+                checks.set(checks.get() + 1);
+                checks.get()
+            });
+            checks <= ACTIVE_FOR.with(Cell::get)
+        }
+
+        fn checks() -> u32 {
+            CHECKS.with(Cell::get)
+        }
+
+        fn wait(closed: bool, active_for: u32, cx: &mut TestAppContext) {
+            CHECKS.with(|checks| checks.set(0));
+            ACTIVE_FOR.with(|limit| limit.set(active_for));
+            LEFT.with(|left| left.set(None));
+            cx.update(|cx| {
+                after_focus_left(closed, active, cx, |left, _| {
+                    LEFT.with(|cell| {
+                        assert_eq!(cell.get(), None, "told once");
+                        cell.set(Some(left));
+                    })
+                })
+            });
+        }
+
+        fn after(elapsed: Duration, cx: &mut TestAppContext) -> Option<bool> {
+            cx.executor().advance_clock(elapsed);
+            cx.run_until_parked();
+            LEFT.with(Cell::get)
+        }
+
+        #[gpui::test]
+        fn nothing_is_checked_before_the_delay(cx: &mut TestAppContext) {
+            wait(true, 0, cx);
+            assert_eq!(after(PASTE_DELAY - Duration::from_millis(1), cx), None);
+            assert_eq!(checks(), 0);
+            assert_eq!(after(Duration::from_millis(1), cx), Some(true), "at once");
+            assert_eq!(checks(), 1);
+        }
+
+        #[gpui::test]
+        fn a_closed_surface_is_waited_for_poll_by_poll(cx: &mut TestAppContext) {
+            wait(true, 2, cx);
+            assert_eq!(after(PASTE_DELAY + FOCUS_POLL, cx), None, "still active");
+            assert_eq!(after(FOCUS_POLL, cx), Some(true));
+            assert_eq!(checks(), 3);
+        }
+
+        #[gpui::test]
+        fn a_closed_surface_is_given_up_at_the_limit(cx: &mut TestAppContext) {
+            wait(true, u32::MAX, cx);
+            assert_eq!(after(PASTE_DELAY + FOCUS_WAIT - FOCUS_POLL, cx), None);
+            assert_eq!(after(FOCUS_POLL, cx), Some(false));
+            let given_up = checks();
+            assert_eq!(after(FOCUS_WAIT, cx), Some(false));
+            assert_eq!(checks(), given_up, "no check after giving up");
+        }
+
+        #[gpui::test]
+        fn an_open_surface_is_checked_once(cx: &mut TestAppContext) {
+            wait(false, u32::MAX, cx);
+            assert_eq!(after(PASTE_DELAY, cx), Some(false));
+            assert_eq!(after(FOCUS_WAIT, cx), Some(false));
+            assert_eq!(checks(), 1);
+            wait(false, 0, cx);
+            assert_eq!(after(PASTE_DELAY, cx), Some(true), "the user switched");
+        }
     }
 
     #[test]

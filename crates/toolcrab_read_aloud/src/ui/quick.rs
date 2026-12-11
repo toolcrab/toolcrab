@@ -1,8 +1,7 @@
 //! The quick-strip buttons of Read aloud, in the panel the tray icon opens and in the island:
-//! Read selection and Read clipboard, disabled with the reason while the voice cannot read, and
-//! Stop reading, which shows by itself while a reading runs.
-
-use std::time::Duration;
+//! Read selection and Read clipboard, which open the setup while the voice model is missing,
+//! disabled with the reason while the voice model cannot read otherwise, and Stop reading,
+//! which shows by itself while a reading runs.
 
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Subscription, Window};
@@ -11,12 +10,12 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
 use toolcrab_ui::feature::{Automatic, QuickSpec};
-use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
+use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::{Lucide, QuickItem, QuickShape, host, key};
 
 use super::{ReadAloudGlobal, ReadAloudModel, SharedGlobal};
 use crate::service::{ReadError, Reason, State, Status};
-use crate::{READ_CLIPBOARD, READ_SELECTION, STOP, read_error_text};
+use crate::{ID, READ_CLIPBOARD, READ_SELECTION, STOP, read_error_text};
 
 /// What a button does; its quick id is its command's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,10 +26,9 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Action; 3] =
-        [Action::ReadSelection, Action::ReadClipboard, Action::Stop];
+    const ALL: [Action; 3] = [Action::ReadSelection, Action::ReadClipboard, Action::Stop];
 
-    pub(crate) fn command(self) -> &'static str {
+    fn command(self) -> &'static str {
         match self {
             Action::ReadSelection => READ_SELECTION,
             Action::ReadClipboard => READ_CLIPBOARD,
@@ -44,7 +42,7 @@ impl Action {
             .find(|action| action.command() == id)
     }
 
-    pub(crate) fn title_key(self) -> &'static str {
+    fn title_key(self) -> &'static str {
         match self {
             Action::ReadSelection => key!("read_aloud.quick.read_selection"),
             Action::ReadClipboard => key!("read_aloud.quick.read_clipboard"),
@@ -99,10 +97,13 @@ pub(crate) fn automatic(status: Option<&Status>) -> Vec<Automatic> {
 pub(crate) struct Shown {
     pub enabled: bool,
     pub tooltip: String,
+    /// A click opens Settings → Read aloud instead of running the action.
+    pub sets_up: bool,
 }
 
 /// `action`'s button while the service last said `status` (`None`: no status yet, it starts),
-/// its texts in `locale`. A read stays possible while one runs: it replaces it.
+/// its texts in `locale`. A read stays possible while one runs: it replaces it. Without the
+/// voice model it opens the setup, as dictation's button does.
 pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Shown {
     let title = toolcrab_ui::i18n::text_in(locale, action.title_key(), &[]);
     let because = |reason: String| Shown {
@@ -112,10 +113,17 @@ pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Sh
             key!("read_aloud.quick.unready"),
             &[("action", &title), ("reason", &reason)],
         ),
+        sets_up: false,
     };
     let ready = Shown {
         enabled: true,
         tooltip: title.clone(),
+        sets_up: false,
+    };
+    let setup = || Shown {
+        enabled: true,
+        tooltip: toolcrab_ui::i18n::text_in(locale, key!("read_aloud.quick.setup"), &[]),
+        sets_up: true,
     };
     match (action, status) {
         (Action::Stop, Some(status)) if status.reading => ready,
@@ -130,6 +138,7 @@ pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Sh
         )),
         (_, Some(status)) => match &status.state {
             State::Ready => ready,
+            State::Unready(Reason::NoModel | Reason::DownloadFailed(_)) => setup(),
             State::Unready(reason) => {
                 because(read_error_text(locale, &ReadError::Unready(reason.clone())))
             }
@@ -159,37 +168,32 @@ pub(crate) fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
         .collect()
 }
 
+/// A click on `action`'s button as it is `shown`: opens the setup, or runs it (`run`).
+fn click(action: Action, shown: &Shown, is_active: fn() -> bool, cx: &mut App) {
+    if shown.sets_up {
+        host::show_settings(ID, cx);
+    } else {
+        run(action, is_active, cx);
+    }
+}
+
 /// Runs `action` as the user from a quick strip. The selection is read once the panels closed
-/// and the focus left Toolcrab (`is_active`), so it is the app the user was in that is asked;
-/// when Toolcrab keeps the focus past `FOCUS_WAIT` it is refused as `ReadError::FocusStayed`.
-pub(crate) fn run(action: Action, is_active: fn() -> bool, cx: &mut App) {
+/// and the focus left Toolcrab (`is_active`, `after_focus_left`), so it is the app the user was
+/// in that is asked; when Toolcrab keeps the focus it is refused as `ReadError::FocusStayed`.
+fn run(action: Action, is_active: fn() -> bool, cx: &mut App) {
     let command = Command::new(action.command(), json!({}));
     if action != Action::ReadSelection {
         host::dispatch_from_quick(command, cx);
         return;
     }
     let closes = host::close_before(host::QUICK_STRIP, READ_SELECTION, cx);
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(toolcrab_platform::PASTE_DELAY)
-            .await;
-        let mut waited = Duration::ZERO;
-        while closes && is_active() && waited < FOCUS_WAIT {
-            cx.background_executor().timer(FOCUS_POLL).await;
-            waited += FOCUS_POLL;
+    after_focus_left(closes, is_active, cx, move |left, cx| {
+        if left {
+            host::dispatch(command, cx);
+        } else if let Some(shared) = cx.try_global::<SharedGlobal>() {
+            shared.0.refuse(ReadError::FocusStayed);
         }
-        let stayed = is_active();
-        cx.update(|cx| {
-            if stayed {
-                if let Some(shared) = cx.try_global::<SharedGlobal>() {
-                    shared.0.refuse(ReadError::FocusStayed);
-                }
-            } else {
-                host::dispatch(command, cx);
-            }
-        });
-    })
-    .detach();
+    });
 }
 
 struct QuickRead {
@@ -218,10 +222,10 @@ impl Render for QuickRead {
             action.icon(),
             false,
             false,
-            shown.tooltip,
+            shown.tooltip.clone(),
         )
         .disabled(!shown.enabled)
-        .on_click(move |_, _, cx| run(action, toolcrab_platform::this_app_is_active, cx))
+        .on_click(move |_, _, cx| click(action, &shown, toolcrab_platform::this_app_is_active, cx))
     }
 }
 
@@ -229,11 +233,13 @@ impl Render for QuickRead {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use toolcrab_core::Settings;
     use toolcrab_fetch::set::{DownloadFailure, FailureCause, ModelState};
     use toolcrab_tts::models::Q8;
     use toolcrab_ui::i18n::{LANGUAGES, text_in};
+    use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
 
     use super::*;
 
@@ -310,17 +316,11 @@ mod tests {
             let ready = status(State::Ready, reading);
             assert_eq!(
                 shown(Action::ReadSelection, Some(&ready), "en"),
-                Shown {
-                    enabled: true,
-                    tooltip: "Read selection".into()
-                }
+                plain(true, "Read selection")
             );
             assert_eq!(
                 shown(Action::ReadClipboard, Some(&ready), "en"),
-                Shown {
-                    enabled: true,
-                    tooltip: "Read clipboard".into()
-                }
+                plain(true, "Read clipboard")
             );
         }
         let no_room = Status {
@@ -336,9 +336,52 @@ mod tests {
         );
     }
 
+    fn plain(enabled: bool, tooltip: &str) -> Shown {
+        Shown {
+            enabled,
+            tooltip: tooltip.into(),
+            sets_up: false,
+        }
+    }
+
+    fn sets_up(reason: &Reason) -> bool {
+        matches!(reason, Reason::NoModel | Reason::DownloadFailed(_))
+    }
+
     #[test]
-    fn every_unready_state_disables_the_read_buttons_with_its_reason() {
-        for reason in reasons() {
+    fn a_missing_voice_model_turns_the_read_buttons_into_its_setup() {
+        let missing: Vec<Reason> = reasons().into_iter().filter(sets_up).collect();
+        assert_eq!(missing.len(), 2, "no model, a failed download");
+        for reason in missing {
+            for reading in [false, true] {
+                let unready = status(State::Unready(reason.clone()), reading);
+                for action in [Action::ReadSelection, Action::ReadClipboard] {
+                    assert_eq!(
+                        shown(action, Some(&unready), "en"),
+                        Shown {
+                            enabled: true,
+                            tooltip: "Set up Read aloud".into(),
+                            sets_up: true,
+                        },
+                        "{reason:?}, {action:?}"
+                    );
+                }
+                assert!(
+                    !shown(Action::Stop, Some(&unready), "en").sets_up,
+                    "Stop only stops"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_other_unready_state_disables_the_read_buttons_with_its_reason() {
+        let others: Vec<Reason> = reasons()
+            .into_iter()
+            .filter(|reason| !sets_up(reason))
+            .collect();
+        assert_eq!(others.len(), 4, "starting, helper, engine, downloading");
+        for reason in others {
             let unready = status(State::Unready(reason.clone()), false);
             let said = read_error_text("en", &ReadError::Unready(reason.clone()));
             for (action, title) in [
@@ -347,10 +390,7 @@ mod tests {
             ] {
                 assert_eq!(
                     shown(action, Some(&unready), "en"),
-                    Shown {
-                        enabled: false,
-                        tooltip: format!("{title}: {said}")
-                    },
+                    plain(false, &format!("{title}: {said}")),
                     "{reason:?}"
                 );
             }
@@ -358,10 +398,7 @@ mod tests {
         let starting = read_error_text("en", &ReadError::Unready(Reason::Starting));
         assert_eq!(
             shown(Action::ReadClipboard, None, "en"),
-            Shown {
-                enabled: false,
-                tooltip: format!("Read clipboard: {starting}")
-            },
+            plain(false, &format!("Read clipboard: {starting}")),
             "no status yet: it starts"
         );
     }
@@ -369,31 +406,40 @@ mod tests {
     #[test]
     fn stop_works_only_while_a_reading_runs_whatever_the_model() {
         let idle = "Stop reading: Nothing is being read aloud.";
-        assert_eq!(
-            shown(Action::Stop, None, "en"),
-            Shown {
-                enabled: false,
-                tooltip: idle.into()
-            }
-        );
+        assert_eq!(shown(Action::Stop, None, "en"), plain(false, idle));
         for state in [State::Ready, State::Unready(Reason::NoModel)] {
             assert!(!shown(Action::Stop, Some(&status(state.clone(), false)), "en").enabled);
             assert_eq!(
                 shown(Action::Stop, Some(&status(state, true)), "en"),
-                Shown {
-                    enabled: true,
-                    tooltip: "Stop reading".into()
-                }
+                plain(true, "Stop reading")
+            );
+        }
+    }
+
+    #[test]
+    fn the_refusals_name_the_buttons_as_they_are_labelled() {
+        for language in LANGUAGES {
+            let code = language.code;
+            let label = |action: Action| text_in(code, action.title_key(), &[]);
+            let copy_first = text_in(code, key!("read_aloud.read.copy_first"), &[]);
+            assert!(
+                copy_first.contains(&label(Action::ReadClipboard)),
+                "{code}: {copy_first}"
+            );
+            let stayed = read_error_text(code, &ReadError::FocusStayed);
+            assert!(
+                stayed.contains(&label(Action::ReadSelection)),
+                "{code}: {stayed}"
             );
         }
     }
 
     #[test]
     fn the_button_texts_are_translated_in_every_language() {
-        let keys = Action::ALL
-            .map(Action::title_key)
-            .into_iter()
-            .chain([key!("read_aloud.quick.not_reading")]);
+        let keys = Action::ALL.map(Action::title_key).into_iter().chain([
+            key!("read_aloud.quick.not_reading"),
+            key!("read_aloud.quick.setup"),
+        ]);
         for key in keys {
             let english = text_in("en", key, &[]);
             for language in LANGUAGES {
@@ -453,7 +499,7 @@ mod tests {
             leaves_panels: |name| name == READ_SELECTION,
             is_running: |_, _| true,
             show_tool: |_, _| {},
-            show_settings: |_, _| {},
+            show_settings: |page, _| note(format!("settings {page}")),
             close_panels: |_| note("close".into()),
             config_path: |_| None,
             loaded_at_start: |_| true,
@@ -554,5 +600,78 @@ mod tests {
         cx.executor().advance_clock(FOCUS_WAIT);
         cx.run_until_parked();
         assert_eq!(model.refused.lock().unwrap().len(), 1, "told once");
+    }
+
+    /// A `Shared` over a `ReadsSeven`, set as the global; the model keeps the refusals.
+    fn shared(cx: &mut gpui::TestAppContext) -> std::sync::Arc<crate::tests::ReadsSeven> {
+        let model = std::sync::Arc::new(crate::tests::ReadsSeven::default());
+        let shared = crate::Shared {
+            model: std::sync::Mutex::new(Some(model.clone())),
+            ..Default::default()
+        };
+        cx.update(|cx| cx.set_global(SharedGlobal(std::sync::Arc::new(shared))));
+        model
+    }
+
+    #[gpui::test]
+    fn without_the_voice_model_a_click_opens_the_setup_and_reads_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for reason in reasons().into_iter().filter(sets_up) {
+            for action in [Action::ReadSelection, Action::ReadClipboard] {
+                start(cx);
+                let model = shared(cx);
+                let shown = shown(
+                    action,
+                    Some(&status(State::Unready(reason.clone()), false)),
+                    "en",
+                );
+                cx.update(|cx| click(action, &shown, never_active, cx));
+                cx.executor()
+                    .advance_clock(toolcrab_platform::PASTE_DELAY + FOCUS_WAIT);
+                cx.run_until_parked();
+                assert_eq!(
+                    logged(),
+                    [format!("settings {ID}")],
+                    "{reason:?}, {action:?}"
+                );
+                assert!(model.refused.lock().unwrap().is_empty(), "no error cue");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_ready_click_runs_the_action(cx: &mut gpui::TestAppContext) {
+        start(cx);
+        let ready = shown(
+            Action::ReadClipboard,
+            Some(&status(State::Ready, false)),
+            "en",
+        );
+        cx.update(|cx| click(Action::ReadClipboard, &ready, never_active, cx));
+        assert_eq!(logged(), [READ_CLIPBOARD]);
+    }
+
+    fn staying_host() -> host::Host {
+        host::Host {
+            leaves_panels: |_| false,
+            ..test_host()
+        }
+    }
+
+    #[gpui::test]
+    fn panels_that_stay_open_are_checked_once_without_waiting(cx: &mut gpui::TestAppContext) {
+        start(cx);
+        cx.update(|cx| cx.set_global(staying_host()));
+        let model = shared(cx);
+        cx.update(|cx| run(Action::ReadSelection, always_active, cx));
+        assert!(logged().is_empty(), "nothing closes");
+        cx.executor().advance_clock(toolcrab_platform::PASTE_DELAY);
+        cx.run_until_parked();
+        assert_eq!(*model.refused.lock().unwrap(), [ReadError::FocusStayed]);
+        cx.update(|cx| run(Action::ReadSelection, never_active, cx));
+        cx.executor().advance_clock(toolcrab_platform::PASTE_DELAY);
+        cx.run_until_parked();
+        assert_eq!(logged(), [READ_SELECTION], "the user is in another app");
     }
 }

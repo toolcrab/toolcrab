@@ -6,7 +6,10 @@
 //! plays; in the island, not while its widget panel shows them), and in the island the attention indicator while something needs
 //! attention (the popover has its own row).
 
-use gpui::App;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{App, Subscription};
 use serde_json::json;
 use toolcrab_core::Settings;
 use toolcrab_core::choice::{chosen, toggled};
@@ -278,6 +281,40 @@ pub fn build(ids: &[&str], show_section: ShowSection, cx: &mut App) -> Vec<Quick
         }
     }
     ordered
+}
+
+/// What a quick strip was last built from: its ids and their shapes.
+pub type Built = Rc<RefCell<(Vec<&'static str>, Vec<QuickShape>)>>;
+
+/// Notes in `built` that a strip is built from `ids` now.
+pub fn record(built: &Built, ids: &[&'static str], cx: &App) {
+    *built.borrow_mut() = (ids.to_vec(), shapes(ids, cx));
+}
+
+/// Calls `stale` when a feature's change may alter a strip's items (its automatic items or
+/// their shapes, its attention items) and the strip's ids `now` or their shapes differ from
+/// what it was `built` from; other changes cost a comparison.
+pub fn follow(
+    now: fn(&App) -> Vec<&'static str>,
+    built: Built,
+    stale: Rc<dyn Fn(&mut App)>,
+    cx: &mut App,
+) -> Vec<Subscription> {
+    let check = Rc::new(move |cx: &mut App| {
+        let ids = now(cx);
+        let shapes = shapes(&ids, cx);
+        if *built.borrow() != (ids, shapes) {
+            stale(cx);
+        }
+    });
+    let uis = cx.global::<UiRegistry>().clone();
+    let mut follow = Vec::new();
+    for ui in uis.iter() {
+        let (on_quick, on_attention) = (check.clone(), check.clone());
+        follow.extend(ui.observe_quick(Rc::new(move |cx| on_quick(cx)), cx));
+        follow.extend(ui.observe_attention(Rc::new(move |cx| on_attention(cx)), cx));
+    }
+    follow
 }
 
 #[cfg(test)]
@@ -691,5 +728,105 @@ mod tests {
             "the attention indicator is never chosen"
         );
         assert_eq!(item_label("audio"), None, "a feature id is no item");
+    }
+
+    mod following {
+        use std::cell::Cell;
+
+        use gpui::{AppContext as _, Entity, Global, TestAppContext};
+        use toolcrab_ui::feature::{FeatureUi, OnChange};
+
+        use super::*;
+
+        const SELECTION: &str = "read_aloud.read_selection";
+        const STOP: &str = "read_aloud.stop";
+
+        /// Whether a reading runs.
+        struct Reading(bool);
+
+        struct Model(Entity<Reading>);
+
+        impl Global for Model {}
+
+        /// A feature that says its quick and attention items may have changed on every
+        /// notification of its model, as Read aloud does on each status.
+        struct Reader(Entity<Reading>);
+
+        impl FeatureUi for Reader {
+            fn id(&self) -> &'static str {
+                "read_aloud"
+            }
+
+            fn observe_quick(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+                Some(cx.observe(&self.0, move |_, cx| on_change(cx)))
+            }
+
+            fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+                Some(cx.observe(&self.0, move |_, cx| on_change(cx)))
+            }
+        }
+
+        /// The strip now: Stop reading shows by itself while a reading runs.
+        fn now(cx: &App) -> Vec<&'static str> {
+            if cx.global::<Model>().0.read(cx).0 {
+                vec![SELECTION, STOP]
+            } else {
+                vec![SELECTION]
+            }
+        }
+
+        /// A strip built from `now` that rebuilds as `follow` says; the count of rebuilds.
+        fn open(cx: &mut TestAppContext) -> (Built, Rc<Cell<u32>>, Vec<Subscription>) {
+            let built: Built = Rc::default();
+            let rebuilds = Rc::new(Cell::new(0));
+            let follow = cx.update(|cx| {
+                let model = cx.new(|_| Reading(false));
+                cx.set_global(Model(model.clone()));
+                cx.set_global(UiRegistry(vec![Rc::new(Reader(model))]));
+                record(&built, &now(cx), cx);
+                let (again, count) = (built.clone(), rebuilds.clone());
+                let rebuild = Rc::new(move |cx: &mut App| {
+                    count.set(count.get() + 1);
+                    record(&again, &now(cx), cx);
+                });
+                follow(now, built.clone(), rebuild, cx)
+            });
+            (built, rebuilds, follow)
+        }
+
+        fn set_reading(reading: bool, cx: &mut TestAppContext) {
+            cx.update(|cx| {
+                let model = cx.global::<Model>().0.clone();
+                model.update(cx, |model, cx| {
+                    model.0 = reading;
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+        }
+
+        #[gpui::test]
+        fn stop_reading_comes_and_goes_with_a_reading_in_an_open_strip(cx: &mut TestAppContext) {
+            let (built, rebuilds, _follow) = open(cx);
+            set_reading(false, cx);
+            assert_eq!(rebuilds.get(), 0, "nothing changed: no rebuild");
+            set_reading(true, cx);
+            assert_eq!(rebuilds.get(), 1, "once, though both signals fired");
+            assert_eq!(built.borrow().0, [SELECTION, STOP]);
+            set_reading(true, cx);
+            assert_eq!(rebuilds.get(), 1, "a status while it reads changes nothing");
+            set_reading(false, cx);
+            assert_eq!(rebuilds.get(), 2);
+            assert_eq!(built.borrow().0, [SELECTION]);
+        }
+
+        #[gpui::test]
+        fn a_closed_strip_follows_nothing(cx: &mut TestAppContext) {
+            let (_, rebuilds, follow) = open(cx);
+            assert_eq!(follow.len(), 2, "its quick and its attention items");
+            drop(follow);
+            set_reading(true, cx);
+            assert_eq!(rebuilds.get(), 0);
+        }
     }
 }

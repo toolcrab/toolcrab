@@ -1753,6 +1753,7 @@ read_aloud:
     stop: "Vorlesen beenden"
     unready: "%{action}: %{reason}"
     not_reading: "Gerade wird nichts vorgelesen."
+    setup: "Vorlesen einrichten"
   read:
     starting: "Vorlesen startet gerade; versuche es gleich noch einmal."
     helper_missing: "Das Sprachhilfsprogramm fehlt; installiere Toolcrab erneut."

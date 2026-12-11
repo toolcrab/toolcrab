@@ -1753,6 +1753,7 @@ read_aloud:
     stop: "Okumayı durdur"
     unready: "%{action}: %{reason}"
     not_reading: "Şu anda sesli okunan bir şey yok."
+    setup: "Sesli okumayı ayarla"
   read:
     starting: "Sesli okuma başlatılıyor; birazdan yeniden deneyin."
     helper_missing: "Konuşma yardımcısı bulunamadı; Toolcrab’ı yeniden yükleyin."

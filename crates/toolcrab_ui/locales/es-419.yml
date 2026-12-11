@@ -1797,6 +1797,7 @@ read_aloud:
     stop: "Detener la lectura"
     unready: "%{action}: %{reason}"
     not_reading: "No se está leyendo nada en voz alta."
+    setup: "Configurar Leer en voz alta"
   read:
     starting: "Leer en voz alta se está iniciando; vuelve a intentarlo en un momento."
     helper_missing: "Falta el programa auxiliar de voz; vuelve a instalar Toolcrab."

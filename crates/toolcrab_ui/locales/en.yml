@@ -1779,6 +1779,7 @@ read_aloud:
     stop: "Stop reading"
     unready: "%{action}: %{reason}"
     not_reading: "Nothing is being read aloud."
+    setup: "Set up Read aloud"
   read:
     starting: "Read aloud is starting; try again in a moment."
     helper_missing: "The speech helper is missing; install Toolcrab again."

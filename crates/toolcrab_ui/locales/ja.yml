@@ -1709,6 +1709,7 @@ read_aloud:
     stop: "読み上げを停止"
     unready: "%{action}：%{reason}"
     not_reading: "いまは何も読み上げていません。"
+    setup: "読み上げを設定"
   read:
     starting: "読み上げを起動しています。少し待ってからもう一度お試しください。"
     helper_missing: "音声ヘルパーが見つかりません。Toolcrab をインストールし直してください。"

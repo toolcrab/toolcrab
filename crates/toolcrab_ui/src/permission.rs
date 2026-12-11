@@ -3,10 +3,42 @@
 //! nothing. A request that leaves Accessibility missing on macOS adds a hint to its rows
 //! (`accessibility_hint`).
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{App, Global, Task};
+use futures::StreamExt;
+use gpui::{App, Global, SystemNotification, Task};
 use toolcrab_platform::Permission;
+
+/// Asks for the permission to post notifications and answers whether they are allowed
+/// (`toolcrab_platform::request_notifications`).
+pub type AskNotifications = fn(toolcrab_platform::NotificationAnswer);
+
+/// A poster of system notifications, callable on any thread: each item it gets asks for the
+/// permission through `ask` and is shown as `notification` makes it from the item, whether it
+/// is allowed and the system's error, once the system answered (one posted while the system's
+/// first prompt is up is lost). Shown on a refusal too: a dev-signed bundle is refused at once
+/// and still shows it, and the system drops it where notifications are off.
+pub fn post_when_answered<T: Send + 'static>(
+    ask: AskNotifications,
+    notification: impl Fn(T, bool, Option<String>) -> SystemNotification + 'static,
+    cx: &mut App,
+) -> Arc<dyn Fn(T) + Send + Sync> {
+    let (sender, mut answers) = futures::channel::mpsc::unbounded::<(T, bool, Option<String>)>();
+    cx.spawn(async move |cx| {
+        while let Some((item, allowed, error)) = answers.next().await {
+            let shown = notification(item, allowed, error);
+            cx.update(|cx| cx.show_system_notification(shown));
+        }
+    })
+    .detach();
+    Arc::new(move |item| {
+        let sender = sender.clone();
+        ask(Box::new(move |allowed, error| {
+            let _ = sender.unbounded_send((item, allowed, error));
+        }));
+    })
+}
 
 /// How often the permission is read again after a request.
 pub const POLL: Duration = Duration::from_millis(500);

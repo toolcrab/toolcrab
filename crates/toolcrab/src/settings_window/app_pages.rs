@@ -23,16 +23,10 @@ use crate::settings;
 /// The capability quick item `id` needs in a session that offers `capabilities`: the first of
 /// its feature's and its own that the session lacks, else its own, else its feature's.
 fn quick_needs(id: &str, capabilities: &Capabilities) -> Option<Capability> {
-    let own = crate::features::item_needs(id);
-    let feature = crate::features::uis()
-        .owner_of_quick(id)
-        .and_then(|ui| crate::features::needs(ui.id()));
-    [feature, own]
-        .into_iter()
-        .flatten()
-        .find(|need| !capabilities.offers(Some(*need)))
-        .or(own)
-        .or(feature)
+    let feature = crate::features::uis().owner_of_quick(id).map(|ui| ui.id());
+    crate::features::lacking_need(feature, id, capabilities)
+        .or_else(|| crate::features::item_needs(id))
+        .or_else(|| feature.and_then(crate::features::needs))
 }
 
 /// The checkboxes of the quick items for the strip at `place`, each shown where it can show;

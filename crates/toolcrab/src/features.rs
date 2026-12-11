@@ -139,6 +139,19 @@ pub fn needs(id: &str) -> Option<Capability> {
     })
 }
 
+/// The first capability that quick item, widget or tab `id` of `feature` needs (its feature's,
+/// then its own: `item_needs`) and `capabilities` lacks; `None` when the session offers both.
+pub fn lacking_need(
+    feature: Option<&str>,
+    id: &str,
+    capabilities: &toolcrab_platform::Capabilities,
+) -> Option<Capability> {
+    [feature.and_then(needs), item_needs(id)]
+        .into_iter()
+        .flatten()
+        .find(|need| !capabilities.offers(Some(*need)))
+}
+
 /// The capability quick item or widget `id` needs besides its feature's (`QuickSpec::needs`,
 /// `WidgetSpec::needs`); `None` for any other id.
 pub fn item_needs(id: &str) -> Option<Capability> {

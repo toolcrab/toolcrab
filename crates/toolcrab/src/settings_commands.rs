@@ -768,11 +768,7 @@ fn word_lacks(
     word: &str,
     capabilities: &toolcrab_platform::Capabilities,
 ) -> Option<Capability> {
-    let feature = crate::features::needs(word_feature(name, word)?);
-    [feature, crate::features::item_needs(word)]
-        .into_iter()
-        .flatten()
-        .find(|capability| !capabilities.offers(Some(*capability)))
+    crate::features::lacking_need(Some(word_feature(name, word)?), word, capabilities)
 }
 
 /// `list` without the words of list setting `name` this system lacks.
@@ -4233,6 +4229,131 @@ pub(crate) mod tests {
             stored(&settings, "popover", "quick").unwrap(),
             words(&["x.unknown", "audio.output_mute"]),
             "an unknown id has no rank: the end"
+        );
+    }
+
+    const READ_SELECTION: &str = "read_aloud.read_selection";
+    const READ_CLIPBOARD: &str = "read_aloud.read_clipboard";
+
+    /// A `[popover]` as 0.2.2 saved it: a chosen list and the record of every default it had,
+    /// dictation's button among them, before Read aloud's buttons existed.
+    fn saved_by_0_2_2() -> Settings {
+        let mut settings = Settings::default();
+        settings.set_key(
+            "popover",
+            "quick",
+            words(&[
+                "awake.keep",
+                "audio.output_mute",
+                "dictation.dictate",
+                "monitor.gpu",
+                "clipboard.privacy",
+            ]),
+        );
+        let recorded: Vec<String> = crate::quick::defaults()
+            .into_iter()
+            .filter(|id| ![READ_SELECTION, READ_CLIPBOARD].contains(id))
+            .map(String::from)
+            .collect();
+        assert!(recorded.iter().any(|id| id == "dictation.dictate"));
+        settings.set_key("popover", "quick_offered", recorded);
+        settings
+    }
+
+    #[test]
+    fn a_0_2_2_list_gets_both_read_buttons_once_and_a_removal_stays() {
+        let all = toolcrab_platform::Capabilities::ALL;
+        let mut settings = saved_by_0_2_2();
+        assert!(offer_new_defaults(&mut settings, &all));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&[
+                "awake.keep",
+                "audio.output_mute",
+                "dictation.dictate",
+                READ_SELECTION,
+                READ_CLIPBOARD,
+                "monitor.gpu",
+                "clipboard.privacy",
+            ]),
+            "after dictation, before the first saved item ranked after them"
+        );
+        let record = stored(&settings, "popover", "quick_offered").unwrap();
+        assert!(record.iter().any(|id| id == READ_SELECTION));
+        assert!(record.iter().any(|id| id == READ_CLIPBOARD));
+        let once = settings.clone();
+        assert!(!offer_new_defaults(&mut settings, &all), "the next load");
+        assert_eq!(settings, once);
+        settings.set_key(
+            "popover",
+            "quick",
+            words(&["awake.keep", "dictation.dictate", READ_CLIPBOARD]),
+        );
+        let removed = settings.clone();
+        for restart in 0..3 {
+            assert!(!offer_new_defaults(&mut settings, &all), "{restart}");
+            assert_eq!(settings, removed, "removed by the user stays removed");
+        }
+    }
+
+    #[test]
+    fn without_the_model_gpu_the_read_buttons_are_neither_added_nor_recorded() {
+        use toolcrab_platform::{Capabilities, Support};
+        let without = Capabilities::ALL.with(Capability::ModelGpu, Support::Absent);
+        let mut settings = saved_by_0_2_2();
+        let before = settings.clone();
+        offer_new_defaults(&mut settings, &without);
+        assert_eq!(
+            stored(&settings, "popover", "quick"),
+            stored(&before, "popover", "quick")
+        );
+        let record = stored(&settings, "popover", "quick_offered").unwrap();
+        for id in [READ_SELECTION, READ_CLIPBOARD] {
+            assert!(!record.iter().any(|known| known == id), "{id}");
+        }
+        assert!(
+            offer_new_defaults(&mut settings, &Capabilities::ALL),
+            "once it has it"
+        );
+        let list = stored(&settings, "popover", "quick").unwrap();
+        assert!(list.iter().any(|id| id == READ_SELECTION));
+        assert!(list.iter().any(|id| id == READ_CLIPBOARD));
+    }
+
+    #[test]
+    fn without_selection_copy_only_read_clipboard_is_added_and_selection_waits_for_it() {
+        use toolcrab_platform::{Capabilities, Support};
+        let without = Capabilities::ALL.with(Capability::SelectionCopy, Support::Absent);
+        let mut settings = saved_by_0_2_2();
+        assert!(offer_new_defaults(&mut settings, &without));
+        let list = stored(&settings, "popover", "quick").unwrap();
+        assert!(list.iter().any(|id| id == READ_CLIPBOARD));
+        assert!(!list.iter().any(|id| id == READ_SELECTION));
+        let record = stored(&settings, "popover", "quick_offered").unwrap();
+        assert!(record.iter().any(|id| id == READ_CLIPBOARD), "offered");
+        assert!(
+            !record.iter().any(|id| id == READ_SELECTION),
+            "only what was offered is recorded, so it is not lost for good"
+        );
+        let once = settings.clone();
+        assert!(
+            !offer_new_defaults(&mut settings, &without),
+            "the next load"
+        );
+        assert_eq!(settings, once);
+        assert!(offer_new_defaults(&mut settings, &Capabilities::ALL));
+        assert_eq!(
+            stored(&settings, "popover", "quick").unwrap(),
+            words(&[
+                "awake.keep",
+                "audio.output_mute",
+                "dictation.dictate",
+                READ_SELECTION,
+                READ_CLIPBOARD,
+                "monitor.gpu",
+                "clipboard.privacy",
+            ]),
+            "offered once the session can copy a selection, at its place"
         );
     }
 

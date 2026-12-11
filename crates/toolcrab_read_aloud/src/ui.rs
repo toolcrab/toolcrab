@@ -7,7 +7,6 @@ mod quick;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use futures::StreamExt;
 use gpui::{
     App, AppContext, Div, Entity, Global, IntoElement, SharedString, Styled, Subscription,
     SystemNotification,
@@ -22,6 +21,7 @@ use toolcrab_ui::feature::{Automatic, FeatureUi, HasUi, OnChange, QuickSpec};
 use toolcrab_ui::follow;
 use toolcrab_ui::i18n::{bytes, speech_language_name};
 use toolcrab_ui::model_block::{self, ModelView};
+use toolcrab_ui::permission::{AskNotifications, post_when_answered};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
@@ -90,28 +90,14 @@ impl Global for SharedGlobal {}
 /// system can.
 const REFUSED_TAG: &str = "read_aloud.refused";
 
-/// Asks for the permission to post notifications and answers whether they are allowed
-/// (`toolcrab_platform::request_notifications`).
-type AskPermission = fn(toolcrab_platform::NotificationAnswer);
-
 /// Shows each refusal or failure `shared` is told of as a system notification in the app's
-/// language, once `ask` answered: one posted while the system's first prompt is up is lost.
-/// Posted on a refusal of the permission too, as the timer's: the system drops it there.
-fn connect_notices(shared: &Shared, ask: AskPermission, cx: &mut App) {
-    let (sender, mut answered) = futures::channel::mpsc::unbounded::<ReadError>();
-    shared.set_on_refused(Arc::new(move |error| {
-        let sender = sender.clone();
-        ask(Box::new(move |_, _| {
-            let _ = sender.unbounded_send(error);
-        }));
-    }));
-    cx.spawn(async move |cx| {
-        while let Some(error) = answered.next().await {
-            let locale = toolcrab_ui::i18n::locale();
-            cx.update(|cx| cx.show_system_notification(refusal_notification(&locale, &error)));
-        }
-    })
-    .detach();
+/// language, once `ask` answered (`permission::post_when_answered`).
+fn connect_notices(shared: &Shared, ask: AskNotifications, cx: &mut App) {
+    shared.set_on_refused(post_when_answered(
+        ask,
+        |error: ReadError, _, _| refusal_notification(&toolcrab_ui::i18n::locale(), &error),
+        cx,
+    ));
 }
 
 /// The notification of `error` in `locale`: the module's name as the title, the reason as the

@@ -30,7 +30,7 @@ use serde_json::json;
 use toolcrab_core::Command;
 use toolcrab_platform::Capability;
 use toolcrab_ui::calendar;
-use toolcrab_ui::paste::{FOCUS_POLL, FOCUS_WAIT};
+use toolcrab_ui::paste::after_focus_left;
 use toolcrab_ui::rows::Rows;
 use toolcrab_ui::scroll::ChainScroll as _;
 use toolcrab_ui::{Lucide, Presentation, Section, host, icon_button, permission, t, tokens};
@@ -276,18 +276,12 @@ pub(super) fn toggle_from(from: Presentation, model: Entity<DictationModel>, cx:
         toggle(&model, cx);
         return;
     }
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(toolcrab_platform::PASTE_DELAY)
-            .await;
-        let mut waited = Duration::ZERO;
-        while toolcrab_platform::this_app_is_active() && waited < FOCUS_WAIT {
-            cx.background_executor().timer(FOCUS_POLL).await;
-            waited += FOCUS_POLL;
-        }
-        cx.update(|cx| toggle(&model, cx));
-    })
-    .detach();
+    after_focus_left(
+        true,
+        toolcrab_platform::this_app_is_active,
+        cx,
+        move |_, cx| toggle(&model, cx),
+    );
 }
 
 fn dispatch_on(from: Presentation, name: &'static str, id: &str, cx: &mut App) {

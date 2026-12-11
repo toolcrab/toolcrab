@@ -208,7 +208,7 @@ mod tests {
         );
         assert!(
             !leaves_panels("read_aloud.read_clipboard"),
-            "Stop reading shows there"
+            "the panels stay open so Stop reading can show there"
         );
         assert!(!leaves_panels("audio.volume"));
         assert!(!leaves_panels("timer.start"));
