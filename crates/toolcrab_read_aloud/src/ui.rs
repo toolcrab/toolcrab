@@ -204,7 +204,7 @@ fn voice_model_view(status: Option<&Status>) -> (ModelView, bool) {
     if state == ModelState::Missing {
         view.text = t!("settings.read_aloud.model_missing");
     }
-    if let Some(State::Unready(Reason::DeleteFailed(why))) = status.map(|status| &status.state) {
+    if let Some(why) = status.and_then(|status| status.delete_failure.as_ref()) {
         view.text = t!("settings.read_aloud.delete_failed");
         view.alert = Some(Tone::Error);
         view.shortens = true;
@@ -324,11 +324,20 @@ mod tests {
             state,
             set: &Q8,
             model,
+            delete_failure: None,
         }
     }
 
     fn unready(reason: Reason, model: ModelState) -> Status {
         status(State::Unready(reason), model)
+    }
+
+    /// `status` after a deletion that failed.
+    fn undeleted(state: State, model: ModelState) -> Status {
+        Status {
+            delete_failure: Some(delete_failure()),
+            ..status(state, model)
+        }
     }
 
     fn failure() -> DownloadFailure {
@@ -495,8 +504,8 @@ mod tests {
                 true,
             ),
             (
-                Some(unready(
-                    Reason::DeleteFailed(delete_failure()),
+                Some(undeleted(
+                    State::Unready(Reason::NoModel),
                     ModelState::Missing,
                 )),
                 "Could not delete the files",
@@ -504,10 +513,7 @@ mod tests {
                 true,
             ),
             (
-                Some(unready(
-                    Reason::DeleteFailed(delete_failure()),
-                    ModelState::Ready,
-                )),
+                Some(undeleted(State::Ready, ModelState::Ready)),
                 "Could not delete the files",
                 None,
                 true,
@@ -530,18 +536,20 @@ mod tests {
             ModelState::Failed(failure()),
         )));
         assert_eq!(failed.detail.as_deref(), Some("connection reset"));
-        let (undeleted, _) = voice_model_view(Some(&unready(
-            Reason::DeleteFailed(delete_failure()),
-            ModelState::Missing,
-        )));
-        assert_eq!(
-            (undeleted.alert, undeleted.detail.as_deref()),
-            (
-                Some(Tone::Error),
-                Some("/m/voice/codec.gguf: permission denied")
-            ),
-            "the error with its path only in the tooltip"
-        );
+        for (state, model) in [
+            (State::Unready(Reason::NoModel), ModelState::Missing),
+            (State::Ready, ModelState::Ready),
+        ] {
+            let (view, _) = voice_model_view(Some(&undeleted(state, model)));
+            assert_eq!(
+                (view.alert, view.detail.as_deref()),
+                (
+                    Some(Tone::Error),
+                    Some("/m/voice/codec.gguf: permission denied")
+                ),
+                "the error with its path only in the tooltip"
+            );
+        }
         let (missing, _) = voice_model_view(Some(&unready(Reason::NoModel, ModelState::Missing)));
         assert_eq!((missing.alert, missing.detail), (Some(Tone::Warning), None));
         for unlooked in [None, Some(unready(Reason::Starting, ModelState::Missing))] {
@@ -602,10 +610,11 @@ mod tests {
                 Reason::DownloadFailed(failure()),
                 ModelState::Failed(failure()),
             )),
-            Some(unready(
-                Reason::DeleteFailed(delete_failure()),
+            Some(undeleted(
+                State::Unready(Reason::NoModel),
                 ModelState::Missing,
             )),
+            Some(undeleted(State::Ready, ModelState::Ready)),
             Some(status(State::Ready, ModelState::Ready)),
         ] {
             let shown = rows(&model_group_of(other.as_ref()));

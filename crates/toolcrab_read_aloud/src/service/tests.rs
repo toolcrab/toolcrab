@@ -91,6 +91,15 @@ impl Clock for Still {
     }
 }
 
+/// Waits up to five seconds for `done`.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// A fresh folder for one test.
 pub(crate) fn folder(name: &str) -> PathBuf {
     let dir =
@@ -148,6 +157,15 @@ impl Rig {
 
     /// A rig over `dir` as it is, which it removes when dropped.
     fn in_dir(dir: PathBuf, helper: bool) -> Self {
+        let rig = Self::starting(dir, helper);
+        rig.wait_for("the start", |state| {
+            *state != State::Unready(Reason::Starting)
+        });
+        rig
+    }
+
+    /// `in_dir`, without waiting for the start's look.
+    fn starting(dir: PathBuf, helper: bool) -> Self {
         let fetch = Arc::new(FakeFetch::default());
         let budget = Arc::new(Budget::new(1_000));
         let published = Arc::new(Mutex::new(Vec::new()));
@@ -158,17 +176,13 @@ impl Rig {
             Arc::new(move |status| lock(&seen).push(status)),
         )
         .unwrap();
-        let rig = Self {
+        Self {
             dir,
             fetch,
             budget,
             model,
             published,
-        };
-        rig.wait_for("the start", |state| {
-            *state != State::Unready(Reason::Starting)
-        });
-        rig
+        }
     }
 
     fn state(&self) -> State {
@@ -176,15 +190,19 @@ impl Rig {
     }
 
     fn wait_for(&self, what: &str, done: impl Fn(&State) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !done(&self.state()) {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        until(what, || done(&self.state()));
     }
 
     fn last_published(&self) -> State {
-        lock(&self.published).last().unwrap().state.clone()
+        self.last_status().state
+    }
+
+    fn last_status(&self) -> Status {
+        lock(&self.published).last().unwrap().clone()
+    }
+
+    fn delete_failure(&self) -> Option<DeleteFailure> {
+        self.model.status().delete_failure
     }
 
     fn published_count(&self) -> usize {
@@ -193,11 +211,7 @@ impl Rig {
 
     /// Waits until more than `count` statuses were published.
     fn wait_for_publish_after(&self, count: usize, what: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while self.published_count() <= count {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        until(what, || self.published_count() > count);
     }
 
     /// A pause in the download: the sender of its next step.
@@ -406,11 +420,15 @@ fn a_download_and_another_deletion_wait_for_a_running_deletion() {
     let rig = Rig::new("delete-running", true, true);
     let blocker = Claim::take(&rig.dir, &AtomicBool::new(false)).unwrap();
     assert_eq!(rig.model.delete(), Ok(()));
+    until("the deletion waits for the folder", || {
+        waiting_for(&rig.dir) == 1
+    });
     assert_eq!(rig.model.download(), Err(DELETING.into()));
     assert_eq!(rig.model.delete(), Ok(()), "the running one goes on");
+    assert_eq!(waiting_for(&rig.dir), 1, "and no second one");
     assert!(
         set::present(&rig.dir, &SET.files()),
-        "it waits for the folder"
+        "nothing goes while it waits"
     );
     drop(blocker);
     rig.wait_for("the deletion", |state| {
@@ -423,20 +441,22 @@ fn a_download_and_another_deletion_wait_for_a_running_deletion() {
     rig.wait_for("the download after it", |state| *state == State::Ready);
 }
 
-#[test]
-fn a_failed_deletion_says_so_without_its_path_until_the_next_download() {
-    let rig = Rig::new("delete-failed", true, true);
-    // A folder in the codec's place: its file cannot be deleted, the model's before it can.
+/// Deletes the model of `rig` with a folder in the codec's place: its file cannot be deleted,
+/// the model's before it can. Returns the codec's path once the failure is seen.
+fn fail_a_deletion_halfway(rig: &Rig) -> PathBuf {
     let codec = rig.dir.join(SET.codec.name);
     std::fs::remove_file(&codec).unwrap();
     std::fs::create_dir(&codec).unwrap();
     rig.model.delete().unwrap();
-    rig.wait_for("the failure", |state| {
-        matches!(state, State::Unready(Reason::DeleteFailed(_)))
-    });
-    let State::Unready(Reason::DeleteFailed(why)) = rig.state() else {
-        unreachable!()
-    };
+    until("the failure", || rig.delete_failure().is_some());
+    codec
+}
+
+#[test]
+fn a_deletion_that_failed_halfway_says_so_without_its_path_until_the_next_download() {
+    let rig = Rig::new("delete-failed", true, true);
+    let codec = fail_a_deletion_halfway(&rig);
+    let why = rig.delete_failure().unwrap();
     assert_ne!(why.kind, ErrorKind::NotFound);
     assert!(why.detail.contains(SET.codec.name), "{}", why.detail);
     assert!(
@@ -444,33 +464,85 @@ fn a_failed_deletion_says_so_without_its_path_until_the_next_download() {
         "the model's file went"
     );
     assert!(codec.exists(), "the codec stayed");
+    assert_eq!(
+        rig.state(),
+        State::Unready(Reason::NoModel),
+        "half a set is no model"
+    );
     assert_eq!(rig.model.status().model, ModelState::Missing);
-    assert_eq!(rig.last_published(), rig.state());
+    assert_eq!(rig.last_status(), rig.model.status(), "published");
     std::fs::remove_dir(&codec).unwrap();
     let next = rig.pause();
     rig.model.download().unwrap();
+    assert_eq!(rig.delete_failure(), None, "the download clears it");
     rig.wait_for("the download", |state| {
         matches!(state, State::Unready(Reason::Downloading { .. }))
     });
     next.send(Step::Install).unwrap();
     rig.wait_for("the end", |state| *state == State::Ready);
+    assert_eq!(rig.delete_failure(), None);
+}
+
+/// Unix only: there a folder without write permission keeps its files; root ignores it.
+#[cfg(unix)]
+#[test]
+fn a_deletion_that_removed_nothing_says_so_and_leaves_the_model_usable() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new("delete-nothing", true, true);
+    rig.speak();
+    let mode = |mode| {
+        std::fs::set_permissions(&rig.dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o555);
+    if std::fs::write(rig.dir.join("probe"), []).is_ok() {
+        mode(0o755);
+        return;
+    }
+    rig.model.delete().unwrap();
+    until("the failure", || rig.delete_failure().is_some());
+    mode(0o755);
+    let status = rig.model.status();
+    assert!(set::present(&rig.dir, &SET.files()), "nothing removed");
+    assert_eq!(status.state, State::Ready, "the whole set stays usable");
+    assert_eq!(status.model, ModelState::Ready);
+    let why = status.delete_failure.clone().unwrap();
+    assert_eq!(why.kind, ErrorKind::PermissionDenied);
+    assert!(why.detail.contains(SET.model.name), "{}", why.detail);
+    assert_eq!(rig.last_status(), status, "published");
+    let holder = rig.model.holder().unwrap();
+    assert_eq!(holder.state().loaded, None, "unloaded before the attempt");
+    rig.speak();
+    assert_eq!(holder.loader().0.loads(), 2, "and it loads again");
+    let count = rig.published_count();
+    rig.model.download().unwrap();
+    rig.wait_for_publish_after(count, "the look");
+    assert_eq!(
+        rig.delete_failure(),
+        Some(why),
+        "a look that finds the files keeps it"
+    );
 }
 
 #[test]
-fn a_deletion_that_works_again_clears_its_failure() {
+fn a_deletion_that_works_again_clears_its_failure_when_it_starts() {
     let rig = Rig::new("delete-again", true, true);
-    let codec = rig.dir.join(SET.codec.name);
-    std::fs::remove_file(&codec).unwrap();
-    std::fs::create_dir(&codec).unwrap();
-    rig.model.delete().unwrap();
-    rig.wait_for("the failure", |state| {
-        matches!(state, State::Unready(Reason::DeleteFailed(_)))
-    });
+    let codec = fail_a_deletion_halfway(&rig);
     std::fs::remove_dir(&codec).unwrap();
+    let blocker = Claim::take(&rig.dir, &AtomicBool::new(false)).unwrap();
     rig.model.delete().unwrap();
-    rig.wait_for("the deletion", |state| {
-        *state == State::Unready(Reason::NoModel)
+    until("the deletion waits for the folder", || {
+        waiting_for(&rig.dir) == 1
     });
+    let during = rig.model.status();
+    assert_eq!(during.delete_failure, None, "cleared at its start");
+    assert_eq!(during.state, State::Unready(Reason::NoModel));
+    assert_eq!(rig.last_status(), during, "published");
+    let count = rig.published_count();
+    drop(blocker);
+    rig.wait_for_publish_after(count, "the deletion's end");
+    assert_eq!(rig.state(), State::Unready(Reason::NoModel));
+    assert_eq!(rig.delete_failure(), None);
+    assert!(!rig.dir.join(SET.codec.name).exists());
 }
 
 #[test]
@@ -561,22 +633,111 @@ fn a_new_service_waits_for_the_stalled_download_of_a_stopped_one() {
         *state == State::Unready(Reason::Downloading { done: 1, total: 5 })
     });
     old.model.stop();
-    let new = Rig::in_dir(dir, true);
+    let new = Rig::starting(dir.clone(), true);
+    until("the new look to wait for the folder", || {
+        waiting_for(&dir) == 1
+    });
+    assert_eq!(new.state(), State::Unready(Reason::Starting), "not looked");
+    assert_eq!(new.model.download(), Err(STARTING.into()), "nor fetched");
+    free.send(()).unwrap();
+    new.wait_for("the look", |state| {
+        *state == State::Unready(Reason::NoModel)
+    });
     let next = new.pause();
     new.model.download().unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(
-        new.state(),
-        State::Unready(Reason::Downloading { done: 0, total: 5 }),
-        "the new download has not written yet"
-    );
-    assert_eq!(lock(&new.fetch.0).len(), 1, "nor fetched");
-    free.send(()).unwrap();
     new.wait_for("the new progress", |state| {
         *state == State::Unready(Reason::Downloading { done: 1, total: 5 })
     });
     next.send(Step::Install).unwrap();
     new.wait_for("the end", |state| *state == State::Ready);
+}
+
+#[test]
+fn a_stop_ends_a_start_that_waits_for_the_folder() {
+    let dir = folder("stop-waiting-start");
+    install(&dir);
+    let blocker = Claim::take(&dir, &AtomicBool::new(false)).unwrap();
+    let rig = Rig::starting(dir.clone(), true);
+    until("the look to wait", || waiting_for(&dir) == 1);
+    let count = rig.published_count();
+    rig.model.stop();
+    until("the stop to end the wait", || waiting_for(&dir) == 0);
+    drop(blocker);
+    assert!(rig.model.holder().is_none(), "no holder kept");
+    assert_eq!(rig.published_count(), count, "nothing published");
+    assert_eq!(rig.state(), State::Unready(Reason::Starting));
+}
+
+/// Calls `then` once, at the first change of `holder`'s state: the deletion's unload when the
+/// model is loaded and idle.
+fn at_first_change(holder: &SpeechHolder<FakeEngine>, then: impl FnOnce() + Send + 'static) {
+    let then = Mutex::new(Some(then));
+    holder.on_change(Box::new(move || {
+        if let Some(then) = lock(&then).take() {
+            then();
+        }
+    }));
+}
+
+#[test]
+fn a_new_service_looks_only_after_the_running_deletion_of_a_stopped_one() {
+    let dir = folder("delete-then-start");
+    install(&dir);
+    let old = Rig::in_dir(dir.clone(), true);
+    old.speak();
+    let (unloading, unloaded) = channel();
+    let (go, wait) = channel::<()>();
+    at_first_change(&old.model.holder().unwrap(), move || {
+        unloading.send(()).unwrap();
+        wait.recv().unwrap();
+    });
+    old.model.delete().unwrap();
+    unloaded
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the deletion has the folder and unloads");
+    old.model.stop();
+    let new = Rig::starting(dir.clone(), true);
+    until("the new look to wait for the folder", || {
+        waiting_for(&dir) == 1
+    });
+    assert_eq!(new.state(), State::Unready(Reason::Starting));
+    assert!(set::present(&dir, &SET.files()), "not deleted yet");
+    go.send(()).unwrap();
+    new.wait_for("the look", |state| {
+        *state != State::Unready(Reason::Starting)
+    });
+    assert_eq!(new.state(), State::Unready(Reason::NoModel), "after it");
+    assert!(!set::present(&dir, &SET.files()));
+}
+
+#[test]
+fn a_stop_ends_a_deletion_that_waits_and_the_next_download_keeps_every_file() {
+    let dir = folder("stop-waiting-deletion");
+    let old = Rig::in_dir(dir.clone(), true);
+    let blocker = Claim::take(&dir, &AtomicBool::new(false)).unwrap();
+    old.model.delete().unwrap();
+    until("the old deletion to wait", || waiting_for(&dir) == 1);
+    old.model.stop();
+    until("the stop to end it", || waiting_for(&dir) == 0);
+    let new = Rig::starting(dir.clone(), true);
+    until("the new look to wait", || waiting_for(&dir) == 1);
+    drop(blocker);
+    new.wait_for("the look", |state| {
+        *state == State::Unready(Reason::NoModel)
+    });
+    let (next, second) = channel();
+    lock(&new.fetch.0).extend([Step::Wait(second), Step::Install]);
+    new.model.download().unwrap();
+    new.wait_for("the second file", |state| {
+        *state == State::Unready(Reason::Downloading { done: 4, total: 5 })
+    });
+    assert!(
+        dir.join(SET.model.name).exists(),
+        "the first file stays between the files"
+    );
+    next.send(Step::Install).unwrap();
+    new.wait_for("the end", |state| *state == State::Ready);
+    assert!(set::present(&dir, &SET.files()));
 }
 
 #[test]
@@ -629,7 +790,10 @@ fn a_shorter_keep_reaches_the_holder() {
     let holder = rig.model.holder().unwrap();
     assert!(holder.state().loaded.is_some());
     rig.model.set_keep(Keep::AtOnce);
-    assert_eq!(holder.state().loaded, None, "an idle model goes at once");
+    // The unloading thread may hold the turn and unload, so the change can land just after.
+    until("an idle model to go at once", || {
+        holder.state().loaded.is_none()
+    });
     rig.speak();
     assert_eq!(holder.state().loaded, None, "and after each use");
 }
@@ -653,4 +817,110 @@ fn a_stop_drops_the_holder_out_of_the_budget_and_publishes_nothing_more() {
     assert_eq!(rig.budget.in_use(), 0);
     rig.model.cancel();
     assert_eq!(lock(&rig.published).len(), count);
+}
+
+/// A `FakeEngine` whose loaded model, as a helper slow to exit, says when its drop begins and
+/// then waits for `exit`.
+struct SlowExit {
+    engine: FakeEngine,
+    dropping: Sender<()>,
+    exit: Arc<Mutex<Receiver<()>>>,
+}
+
+struct SlowLoaded {
+    model: toolcrab_tts::fake::FakeLoaded,
+    dropping: Sender<()>,
+    exit: Arc<Mutex<Receiver<()>>>,
+}
+
+impl Drop for SlowLoaded {
+    fn drop(&mut self) {
+        let _ = self.dropping.send(());
+        let _ = lock(&self.exit).recv();
+    }
+}
+
+impl Engine for SlowExit {
+    type Loaded = SlowLoaded;
+
+    fn load(&self, model: &Path, codec: &Path, options: &LoadOptions) -> Result<SlowLoaded, Error> {
+        Ok(SlowLoaded {
+            model: self.engine.load(model, codec, options)?,
+            dropping: self.dropping.clone(),
+            exit: self.exit.clone(),
+        })
+    }
+
+    fn speak(
+        &self,
+        model: &SlowLoaded,
+        unit: &Unit,
+        on_audio: &mut dyn FnMut(&[i16]),
+        cancel: &AtomicBool,
+    ) -> Result<usize, Error> {
+        self.engine.speak(&model.model, unit, on_audio, cancel)
+    }
+
+    fn is_alive(&self, model: &SlowLoaded) -> bool {
+        self.engine.is_alive(&model.model)
+    }
+}
+
+#[test]
+fn a_stop_returns_while_the_helper_exits_and_the_quit_waits_for_it() {
+    let dir = folder("slow-exit");
+    install(&dir);
+    let (dropping, drop_begun) = channel();
+    let (exit, exit_wait) = channel();
+    let budget = Arc::new(Budget::new(1_000));
+    let model = start(
+        Deps {
+            dir: dir.clone(),
+            set: &SET,
+            fetch: Arc::new(FakeFetch::default()),
+            engine: Box::new(move || {
+                Ok(SlowExit {
+                    engine: FakeEngine::new(Arc::new(RealClock)),
+                    dropping,
+                    exit: Arc::new(Mutex::new(exit_wait)),
+                })
+            }),
+            clock: Arc::new(Still),
+            budget: Some(budget.clone()),
+        },
+        Keep::FiveMinutes,
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    until("the start", || model.status().state == State::Ready);
+    let holder = model.holder().unwrap();
+    let unit = Unit::new(
+        "Hallo.",
+        toolcrab_tts::Voice {
+            path: "de.rvq".into(),
+            text: "Ja.".into(),
+        },
+    );
+    toolcrab_tts::speak(&holder, &unit, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+    let held = Arc::downgrade(&holder);
+    drop(holder);
+    let (stopped, stop_returned) = channel();
+    let stopping = model.clone();
+    std::thread::spawn(move || {
+        stopping.stop();
+        let _ = stopped.send(());
+    });
+    drop_begun
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the drop begins");
+    stop_returned
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the stop returns while the helper exits");
+    assert!(!finish_stops(Duration::ZERO), "a quit would wait");
+    assert!(held.upgrade().is_some(), "still being dropped");
+    exit.send(()).unwrap();
+    assert!(finish_stops(Duration::from_secs(5)), "the quit's wait ends");
+    assert!(held.upgrade().is_none(), "dropped before the wait ended");
+    assert_eq!(budget.in_use(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

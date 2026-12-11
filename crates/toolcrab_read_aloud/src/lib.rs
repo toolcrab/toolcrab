@@ -307,10 +307,6 @@ fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -
             Reason::NoModel => (Some("no_model"), None),
             Reason::Downloading { .. } => (Some("downloading"), None),
             Reason::DownloadFailed(why) => (Some("download_failed"), Some(why.detail.clone())),
-            Reason::DeleteFailed(why) => (
-                Some("delete_failed"),
-                Some(format!("a file could not be deleted: {}", why.kind)),
-            ),
         },
     };
     let files = match &status.model {
@@ -339,6 +335,9 @@ fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -
         ModelState::Downloading { done, total } => answer["downloaded"] = json!(done.min(total)),
         ModelState::Failed(why) => answer["download_error"] = json!(why.detail),
         ModelState::Missing | ModelState::Ready => {}
+    }
+    if let Some(why) = &status.delete_failure {
+        answer["delete_error"] = json!(format!("a file could not be deleted: {}", why.kind));
     }
     answer
 }
@@ -400,10 +399,11 @@ impl Feature for ReadAloudFeature {
                 STATUS,
                 "Show whether Read aloud can read now, and why not. `state` is ready or unready \
                  with a `reason` (starting, helper_missing, engine_failed, no_model, downloading, \
-                 download_failed, delete_failed; `detail` says more). `model` and `bytes` name \
-                 the voice model this computer gets and its download size; `files` is missing, \
-                 downloading, downloaded or failed, with `downloaded` the bytes so far and \
-                 `download_error` why the last download failed. Then the settings as stored: \
+                 download_failed; `detail` says more). `model` and `bytes` name the voice model \
+                 this computer gets and its download size; `files` is missing, downloading, \
+                 downloaded or failed, with `downloaded` the bytes so far and `download_error` \
+                 why the last download failed. `delete_error` says the last deletion failed; the \
+                 files it left are used as they are. Then the settings as stored: \
                  `keep`, `speed_percent`, `default_language` (auto or a code), and \
                  `default_language_in_use`, the code that auto stands for now.",
                 Effect::ReadOnly,
@@ -426,7 +426,7 @@ impl Feature for ReadAloudFeature {
                 MODEL_DELETE,
                 "Delete the downloaded voice model's files. It is taken out of memory first and \
                  can be downloaded again; refused while it downloads. It answers at once; \
-                 read_aloud.status shows when the files are gone, or delete_failed.",
+                 read_aloud.status shows when the files are gone, or delete_error.",
                 Effect::Destructive,
             )
             .logs(LogArgs::All),

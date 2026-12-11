@@ -237,6 +237,9 @@ pub fn start_features(cx: &mut App) {
     cx.on_app_quit(|cx| {
         cx.global_mut::<Features>().0.sync(&|_| false);
         toolcrab_platform::finish_selection_work(std::time::Duration::from_secs(1));
+        if !toolcrab_read_aloud::service::finish_stops(std::time::Duration::from_secs(2)) {
+            log::warn!("read aloud: the speech helper may outlive the app");
+        }
         // After the clipboard history stopped, so it does not record the release as a copy.
         if let Ok(pasteboard) = toolcrab_platform::system_pasteboard()
             && let Err(error) = pasteboard.release_put_back()

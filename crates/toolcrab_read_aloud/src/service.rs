@@ -3,13 +3,13 @@
 //! (`toolcrab_tts::SpeechHolder`, in the app's shared memory budget). Every slow step (a look at
 //! the disk, the search for the helper, a download, a deletion, the drop of the holder) runs on
 //! a thread of its own; the calls of the feature only read and change the cached state. Each
-//! change is published as a `Status`.
+//! change is published as a `Status`. At quit, `finish_stops` waits for the holders a stop drops.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use toolcrab_engine_kit::{Budget, Clock, Holder, Keep, NoRoom};
 use toolcrab_fetch::set::{self, DownloadFailure, Downloads, Fetch, ModelState, Report};
@@ -50,11 +50,10 @@ pub enum Reason {
         total: u64,
     },
     DownloadFailed(DownloadFailure),
-    /// The last deletion stopped at a file it could not delete; the files after it stay.
-    DeleteFailed(DeleteFailure),
 }
 
-/// Why the last deletion failed.
+/// Why the last deletion failed: it stopped at a file it could not delete, and the files after
+/// it stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteFailure {
     /// The kind of the error, which names no path.
@@ -71,6 +70,9 @@ pub struct Status {
     pub set: &'static ModelSet,
     /// The download state of the set, for the model block; also while the helper is missing.
     pub model: ModelState,
+    /// The last deletion failed, beside `state`: what it left is used as it is, a whole set too.
+    /// Kept until the next download or deletion starts.
+    pub delete_failure: Option<DeleteFailure>,
 }
 
 /// The service's parts that differ in tests.
@@ -105,8 +107,9 @@ pub trait Model: Send + Sync {
     /// Takes the model out of memory and deletes its files, on a thread; refused while the
     /// service starts or the model downloads.
     fn delete(&self) -> Result<(), String>;
-    /// Stops the download and hands the holder to a thread that drops it (which stops the
-    /// helper); it leaves the budget once no deletion holds it. Nothing is published after this.
+    /// Stops the download and a deletion that waits for the folder, and hands the holder to a
+    /// thread that unloads and drops it (which stops the helper; `finish_stops` waits for it); it
+    /// leaves the budget once no deletion holds it. Nothing is published after this.
     fn stop(&self);
 }
 
@@ -117,11 +120,12 @@ pub struct VoiceModel<E: Engine + 'static> {
     fetch: Arc<dyn Fetch>,
     publish: Publish,
     me: Weak<Self>,
+    /// Set by `stop` under `inner`; also the cancel of the claims the service waits for.
+    stopped: AtomicBool,
     inner: Mutex<Inner<E>>,
 }
 
 struct Inner<E: Engine + 'static> {
-    stopped: bool,
     keep: Keep,
     /// `None` until the start thread looked; then the holder over the helper, or why there is
     /// none (`Reason::HelperMissing` or `Reason::EngineFailed`).
@@ -130,7 +134,6 @@ struct Inner<E: Engine + 'static> {
     present: bool,
     downloads: Downloads,
     deleting: bool,
-    /// Kept until the next download or deletion starts.
     delete_failure: Option<DeleteFailure>,
 }
 
@@ -143,38 +146,115 @@ fn no_room(why: NoRoom) -> Error {
     Error::LoadFailed(why.to_string())
 }
 
-/// The folders whose files a download or a deletion changes now, of every service. A service
-/// started again after a stop can meet the download thread of the stopped one, which ends only
-/// at its next read (a stalled network takes up to a minute): the new one waits for it.
-static BUSY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// The folders whose files a look, a download or a deletion reads or changes now, of every
+/// service. A service started again after a stop can meet the download thread of the stopped
+/// one, which ends only at its next read (a stalled network takes up to a minute), or its
+/// deletion: the new one waits for it.
+static BUSY: Mutex<Busy> = Mutex::new(Busy {
+    claimed: Vec::new(),
+    waiting: Vec::new(),
+});
 static FREED: Condvar = Condvar::new();
+
+struct Busy {
+    claimed: Vec<PathBuf>,
+    /// A folder once for each claim that waits for it, so the tests see a wait begin.
+    waiting: Vec<PathBuf>,
+}
 
 /// A folder claimed in `BUSY`, given back when dropped.
 struct Claim(PathBuf);
 
 impl Claim {
-    /// Waits until no one else claims `dir`; `None` once `cancel` is set while it waits.
+    /// Waits until no one else claims `dir`; `None` once `cancel` is set, before or while it
+    /// waits.
     fn take(dir: &Path, cancel: &AtomicBool) -> Option<Self> {
         let mut busy = lock(&BUSY);
-        while busy.iter().any(|claimed| claimed == dir) {
+        let mut waits = false;
+        let free = loop {
             if cancel.load(Ordering::Relaxed) {
-                return None;
+                break false;
+            }
+            if !busy.claimed.iter().any(|claimed| claimed == dir) {
+                break true;
+            }
+            if !waits {
+                busy.waiting.push(dir.to_path_buf());
+                waits = true;
             }
             busy = FREED
                 .wait_timeout(busy, Duration::from_millis(50))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
+        };
+        if waits && let Some(at) = busy.waiting.iter().position(|waiting| waiting == dir) {
+            busy.waiting.remove(at);
         }
-        busy.push(dir.to_path_buf());
+        if !free {
+            return None;
+        }
+        busy.claimed.push(dir.to_path_buf());
         Some(Self(dir.to_path_buf()))
     }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        lock(&BUSY).retain(|claimed| *claimed != self.0);
+        lock(&BUSY).claimed.retain(|claimed| *claimed != self.0);
         FREED.notify_all();
     }
+}
+
+/// The claims that wait for `dir` now.
+#[cfg(test)]
+pub(crate) fn waiting_for(dir: &Path) -> usize {
+    lock(&BUSY)
+        .waiting
+        .iter()
+        .filter(|waiting| *waiting == dir)
+        .count()
+}
+
+/// The holders `stop` handed to their drop threads, not dropped yet, of every service.
+static DROPPING: Mutex<usize> = Mutex::new(0);
+static DROPPED: Condvar = Condvar::new();
+
+/// A holder counted in `DROPPING` until this is dropped, an unwind too.
+struct Dropping;
+
+impl Dropping {
+    fn count() -> Self {
+        *lock(&DROPPING) += 1;
+        Self
+    }
+}
+
+impl Drop for Dropping {
+    fn drop(&mut self) {
+        *lock(&DROPPING) -= 1;
+        DROPPED.notify_all();
+    }
+}
+
+/// At quit, after the service stopped: waits up to `within` until the holders its stops handed
+/// to threads are unloaded and dropped, so their helper processes end before the app does;
+/// false when one is not yet.
+pub fn finish_stops(within: Duration) -> bool {
+    let deadline = Instant::now().checked_add(within);
+    let mut dropping = lock(&DROPPING);
+    while *dropping > 0 {
+        let left = deadline.map_or(Duration::MAX, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
+        if left.is_zero() {
+            return false;
+        }
+        dropping = DROPPED
+            .wait_timeout(dropping, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    true
 }
 
 /// A `Fetch` that claims the folder for each file, so a `.part` never has two writers.
@@ -191,9 +271,6 @@ impl Fetch for OneWriter {
         let Some(_claim) = Claim::take(dir, cancel) else {
             return Err(DownloadError::Cancelled);
         };
-        if cancel.load(Ordering::Relaxed) {
-            return Err(DownloadError::Cancelled);
-        }
         self.0.fetch(file, dir, cancel, progress)
     }
 }
@@ -233,8 +310,8 @@ pub fn start<E: Engine + 'static>(
         fetch: Arc::new(OneWriter(fetch)),
         publish,
         me: me.clone(),
+        stopped: AtomicBool::new(false),
         inner: Mutex::new(Inner {
-            stopped: false,
             keep,
             helper: None,
             present: false,
@@ -260,10 +337,15 @@ pub fn start<E: Engine + 'static>(
                     Reason::EngineFailed(format!("the voice model's holder did not start: {error}"))
                 })
             });
+            // A deletion or a download of a stopped service may still change the files.
+            let Some(claim) = Claim::take(&model.dir, &model.stopped) else {
+                return;
+            };
             let present = model.on_disk();
+            drop(claim);
             {
                 let mut inner = lock(&model.inner);
-                if inner.stopped {
+                if model.is_stopped() {
                     return;
                 }
                 inner.helper = Some(found);
@@ -276,6 +358,10 @@ pub fn start<E: Engine + 'static>(
 }
 
 impl<E: Engine + 'static> VoiceModel<E> {
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
     fn files(&self) -> [File<'static>; 2] {
         self.set.files()
     }
@@ -295,21 +381,18 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     fn status_of(&self, inner: &Inner<E>) -> Status {
         let model = inner.downloads.state(self.set.id, inner.present);
-        let state = match (&inner.helper, &model, &inner.delete_failure) {
-            (None, _, _) => State::Unready(Reason::Starting),
-            (Some(Err(reason)), _, _) => State::Unready(reason.clone()),
-            (Some(Ok(_)), ModelState::Downloading { done, total }, _) => {
+        let state = match (&inner.helper, &model) {
+            (None, _) => State::Unready(Reason::Starting),
+            (Some(Err(reason)), _) => State::Unready(reason.clone()),
+            (Some(Ok(_)), ModelState::Downloading { done, total }) => {
                 State::Unready(Reason::Downloading {
                     done: *done,
                     total: *total,
                 })
             }
-            (Some(Ok(_)), _, Some(failure)) => {
-                State::Unready(Reason::DeleteFailed(failure.clone()))
-            }
-            (Some(Ok(_)), ModelState::Ready, None) => State::Ready,
-            (Some(Ok(_)), ModelState::Missing, None) => State::Unready(Reason::NoModel),
-            (Some(Ok(_)), ModelState::Failed(why), None) => {
+            (Some(Ok(_)), ModelState::Ready) => State::Ready,
+            (Some(Ok(_)), ModelState::Missing) => State::Unready(Reason::NoModel),
+            (Some(Ok(_)), ModelState::Failed(why)) => {
                 State::Unready(Reason::DownloadFailed(why.clone()))
             }
         };
@@ -317,12 +400,13 @@ impl<E: Engine + 'static> VoiceModel<E> {
             state,
             set: self.set,
             model,
+            delete_failure: inner.delete_failure.clone(),
         }
     }
 
     /// Publishes the status of `inner`, unless the service stopped.
     fn changed(&self, inner: &Inner<E>) {
-        if !inner.stopped {
+        if !self.is_stopped() {
             (self.publish)(self.status_of(inner));
         }
     }
@@ -333,7 +417,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let (holder, keep) = {
             let inner = lock(&self.inner);
             match &inner.helper {
-                Some(Ok(holder)) if inner.present && !inner.stopped => (holder.clone(), inner.keep),
+                Some(Ok(holder)) if inner.present && !self.is_stopped() => {
+                    (holder.clone(), inner.keep)
+                }
                 _ => return,
             }
         };
@@ -377,7 +463,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     let mut inner = lock(&self.inner);
                     let again = inner.downloads.finished(result);
                     inner.present = present;
-                    if again.is_some() && !present && !inner.stopped {
+                    if again.is_some() && !present && !self.is_stopped() {
                         self.start_download(&mut inner);
                     }
                     self.changed(&inner);
@@ -409,9 +495,13 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
     }
 
-    /// Takes the model out of memory, then deletes the files; on the deletion's thread.
+    /// Takes the model out of memory, then deletes the files; on the deletion's thread. A stop
+    /// before it has the folder ends it: the next service may look at the files meanwhile.
     fn deleted(&self, holder: Option<Arc<SpeechHolder<E>>>) {
-        let _claim = Claim::take(&self.dir, &AtomicBool::new(false));
+        let Some(_claim) = Claim::take(&self.dir, &self.stopped) else {
+            log::info!("read aloud: the service stopped before the voice model was deleted");
+            return;
+        };
         let files = self.files();
         let mut result = Ok(false);
         let mut remove = || result = set::remove(&self.dir, &files);
@@ -517,15 +607,21 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
     fn stop(&self) {
         let helper = {
             let mut inner = lock(&self.inner);
-            inner.stopped = true;
+            self.stopped.store(true, Ordering::Relaxed);
             inner.downloads.cancel();
             inner.helper.take()
         };
-        // The last holder's drop stops the helper process and waits for it to exit.
+        // The unload stops the helper process and waits for it to exit. A deletion may hold the
+        // holder too, so the unload is here and not left to the last drop.
         if let Some(Ok(holder)) = helper {
+            let counted = Dropping::count();
             let dropped = std::thread::Builder::new()
                 .name("toolcrab-voice-model-drop".into())
-                .spawn(move || drop(holder));
+                .spawn(move || {
+                    let _counted = counted;
+                    holder.without(|_| true, &mut || {});
+                    drop(holder);
+                });
             if let Err(error) = dropped {
                 log::warn!("read aloud: the voice model's holder dropped in place: {error}");
             }

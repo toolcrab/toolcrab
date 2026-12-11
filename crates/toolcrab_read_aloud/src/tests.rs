@@ -366,7 +366,12 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
         keep: "at_once".into(),
         ..ReadAloudSettings::default()
     });
-    assert_eq!(holder.state().loaded, None, "an idle model goes at once");
+    // The unloading thread may hold the turn and unload, so the change can land just after.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while holder.state().loaded.is_some() {
+        assert!(Instant::now() < deadline, "an idle model goes at once");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     speak();
     assert_eq!(holder.state().loaded, None, "and after each use");
     drop(holder);
@@ -382,6 +387,7 @@ fn a_failed_start_leaves_no_status_behind() {
                 state: State::Unready(Reason::Starting),
                 set: &SET,
                 model: ModelState::Missing,
+                delete_failure: None,
             });
             Err(anyhow!("no thread for the start"))
         }),
@@ -481,27 +487,28 @@ fn the_status_answers_every_reason_and_names_no_path() {
             }),
         ),
         (
-            State::Unready(Reason::DeleteFailed(undeleted.clone())),
+            State::Ready,
+            ModelState::Ready,
+            json!({ "files": "downloaded" }),
+        ),
+    ];
+    let undeleted_cases = [
+        (
+            State::Unready(Reason::NoModel),
             ModelState::Missing,
             json!({
-                "reason": "delete_failed",
-                "detail": "a file could not be deleted: permission denied",
+                "reason": "no_model",
                 "files": "missing",
-            }),
-        ),
-        (
-            State::Unready(Reason::DeleteFailed(undeleted)),
-            ModelState::Ready,
-            json!({
-                "reason": "delete_failed",
-                "detail": "a file could not be deleted: permission denied",
-                "files": "downloaded",
+                "delete_error": "a file could not be deleted: permission denied",
             }),
         ),
         (
             State::Ready,
             ModelState::Ready,
-            json!({ "files": "downloaded" }),
+            json!({
+                "files": "downloaded",
+                "delete_error": "a file could not be deleted: permission denied",
+            }),
         ),
     ];
     let settings = ReadAloudSettings {
@@ -509,12 +516,21 @@ fn the_status_answers_every_reason_and_names_no_path() {
         speed_percent: 50,
         default_language: AUTO.into(),
     };
-    for (state, model, extra) in cases {
+    let all = cases
+        .into_iter()
+        .map(|(state, model, extra)| (state, model, None, extra))
+        .chain(
+            undeleted_cases
+                .into_iter()
+                .map(|(state, model, extra)| (state, model, Some(undeleted.clone()), extra)),
+        );
+    for (state, model, delete_failure, extra) in all {
         let ready = state == State::Ready;
         let status = Status {
             state,
             set: &SET,
             model,
+            delete_failure,
         };
         let mut expected = json!({
             "state": if ready { "ready" } else { "unready" },
@@ -540,6 +556,7 @@ fn the_status_gives_the_stored_speed_and_language_and_the_language_in_use() {
         state: State::Ready,
         set: &SET,
         model: ModelState::Ready,
+        delete_failure: None,
     };
     for (speed, language, ui, in_use) in [
         (50, "auto", "ja", "en"),
