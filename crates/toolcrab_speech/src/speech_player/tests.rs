@@ -1224,8 +1224,8 @@ fn an_output_that_cannot_start_again_after_a_jump_ends_the_playback_once() {
         match jump {
             "next" => assert!(!player.next_sentence()),
             "previous" => player.previous_sentence(),
-            "unit" => player.jump_to_unit(1),
-            "clear" => player.clear(),
+            "unit" => assert!(player.jump_to_unit(1)),
+            "clear" => assert!(player.clear()),
             _ => player.restart_sentence(),
         }
         let (taken, events) = play_to_end(&output, &rx);

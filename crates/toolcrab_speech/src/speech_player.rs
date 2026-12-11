@@ -270,65 +270,52 @@ impl SpeechPlayer {
     /// one started less than [`PREVIOUS_GRACE_MS`] ago (as heard). Paused stays paused. When
     /// the output cannot start again, the playback ends with `End(PlayEnd::Failed)`.
     pub fn previous_sentence(&self) {
-        let mut inner = lock(&self.inner);
-        if inner.done {
-            return;
-        }
-        let here = inner.halt();
-        let target = inner.previous_of(here);
-        inner.jump(target);
-        drop(inner);
-        self.wake();
+        self.move_to(|inner| {
+            let here = inner.halt();
+            Some(inner.previous_of(here))
+        });
     }
 
     /// Jumps to the start of the current sentence, however long it has played; in the pause
     /// after a unit, to its last sentence. Paused stays paused; a failed output as
     /// [`SpeechPlayer::previous_sentence`].
     pub fn restart_sentence(&self) {
-        let mut inner = lock(&self.inner);
-        if inner.done {
-            return;
-        }
-        let here = inner.halt();
-        let target = inner
-            .place_of(here)
-            .map_or(Pos::START, |place| inner.start_of(place.sentence));
-        inner.jump(target);
-        drop(inner);
-        self.wake();
+        self.move_to(|inner| {
+            let here = inner.halt();
+            Some(
+                inner
+                    .place_of(here)
+                    .map_or(Pos::START, |place| inner.start_of(place.sentence)),
+            )
+        });
     }
 
     /// Jumps to the start of unit `unit` and reports it, even when it plays already, never the
     /// units passed; nothing happens when it has not arrived. Paused stays paused; a failed
-    /// output as [`SpeechPlayer::previous_sentence`].
-    pub fn jump_to_unit(&self, unit: usize) {
-        let mut inner = lock(&self.inner);
-        if inner.done || unit >= inner.units.len() {
-            return;
-        }
-        inner.halt();
-        inner.reported = None;
-        let target = inner.start_of(Sentence { unit, sentence: 0 });
-        inner.jump(target);
-        drop(inner);
-        self.wake();
+    /// output as [`SpeechPlayer::previous_sentence`]. `false` when nothing happened: the unit
+    /// has not arrived or the playback ended.
+    pub fn jump_to_unit(&self, unit: usize) -> bool {
+        self.move_to(|inner| {
+            if unit >= inner.units.len() {
+                return None;
+            }
+            inner.halt();
+            inner.reported = None;
+            Some(inner.start_of(Sentence { unit, sentence: 0 }))
+        })
     }
 
     /// Drops every unit, played or waiting, and the `end`: silence until the next unit pushed,
     /// which becomes unit 0 and plays from its start. Paused stays paused; a failed output as
-    /// [`SpeechPlayer::previous_sentence`].
-    pub fn clear(&self) {
-        let mut inner = lock(&self.inner);
-        if inner.done {
-            return;
-        }
-        inner.halt();
-        inner.units.clear();
-        inner.ended = false;
-        inner.reported = None;
-        inner.jump(Pos::START);
-        drop(inner);
-        self.wake();
+    /// [`SpeechPlayer::previous_sentence`]. `false` when the playback ended: nothing changed.
+    pub fn clear(&self) -> bool {
+        self.move_to(|inner| {
+            inner.halt();
+            inner.units.clear();
+            inner.ended = false;
+            inner.reported = None;
+            Some(Pos::START)
+        })
     }
 
     /// Jumps to the start of the next sentence; `false` (and nothing changes) when it has not
@@ -359,6 +346,22 @@ impl SpeechPlayer {
     /// Stops the output and the feeder; no event runs after it returns.
     pub fn stop(self) {
         drop(self);
+    }
+
+    /// Plays on from the place `halt_and_pick` halts the output at and picks, unless the
+    /// playback ended or it picks none; whether it moved.
+    fn move_to(&self, halt_and_pick: impl FnOnce(&mut Inner) -> Option<Pos>) -> bool {
+        let mut inner = lock(&self.inner);
+        if inner.done {
+            return false;
+        }
+        let Some(target) = halt_and_pick(&mut inner) else {
+            return false;
+        };
+        inner.jump(target);
+        drop(inner);
+        self.wake();
+        true
     }
 
     fn wake(&self) {

@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 
+use super::seek::job_of;
 use super::*;
 
 /// The pause limit of these tests, whose clock moves by hand.
@@ -39,7 +40,7 @@ impl Clock for Hand {
 
 impl Hand {
     /// Sets the time, then waits until the paused reading's wait looked at it and went on.
-    fn set(&self, ms: u64) {
+    pub(super) fn set(&self, ms: u64) {
         self.ms.store(ms, Ordering::SeqCst);
         let seen = self.looks.load(Ordering::SeqCst);
         until("two looks at the time", || {
@@ -150,7 +151,7 @@ fn back_at_second_unit(rig: &Rig, moves: &Moves) {
 
 /// Every control asked for was done on the player; whether the player is paused.
 pub(super) fn player_paused(rig: &Rig) -> bool {
-    let job = lock(&rig.model.inner).job.clone().unwrap();
+    let job = job_of(rig);
     until("the controls done", || {
         let controls = lock(&job.controls);
         controls.0.is_empty() && !controls.1
@@ -165,8 +166,7 @@ pub(super) fn player_paused(rig: &Rig) -> bool {
 
 /// The speed the reading that runs keeps for its player.
 fn speed(rig: &Rig) -> f32 {
-    let job = lock(&rig.model.inner).job.clone().unwrap();
-    lock(&job.progress.played).speed
+    lock(&job_of(rig).progress.played).speed
 }
 
 #[test]
@@ -353,9 +353,10 @@ fn previous_and_repeat_go_by_units_and_previous_keeps_a_grace() {
     assert_eq!(control(&rig, Control::Repeat), Ok(()));
     until("unit 1's start", || at(&rig) == Some((1, 0)));
     play(&rig, 300);
+    let moved = moves.count();
     assert_eq!(control(&rig, Control::Previous), Ok(()));
     until("unit 0's start, inside the grace", || {
-        at(&rig) == Some((0, 0)) && unit(&rig) == Some(0)
+        at(&rig) == Some((0, 0)) && unit(&rig) == Some(0) && moves.count() == moved + 1
     });
     play(&rig, 300);
     assert_eq!(control(&rig, Control::Previous), Ok(()));
@@ -393,9 +394,11 @@ fn the_players_sentence_is_a_unit_of_two_sentences() {
         at(&rig) == Some((1, 0))
     });
     play(&rig, 300);
+    let moved = moves.count();
     assert_eq!(control(&rig, Control::Previous), Ok(()));
+    // `back_at_second_unit` holds from the count after the move to unit 0.
     until("unit 0's start, inside the grace", || {
-        at(&rig) == Some((0, 0))
+        at(&rig) == Some((0, 0)) && unit(&rig) == Some(0) && moves.count() == moved + 1
     });
     back_at_second_unit(&rig, &moves);
     play(&rig, 2_000);

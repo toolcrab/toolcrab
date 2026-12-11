@@ -202,7 +202,7 @@ pub enum Control {
     /// non-finite one is ignored.
     Speed(f32),
     /// To the start of unit `n` (from 0); units skipped ahead are never voiced. Refused at or
-    /// past the units' count.
+    /// past the units' count, and as nothing read before the text is prepared.
     Seek(usize),
 }
 
@@ -242,20 +242,24 @@ struct Played {
     paused_since: Option<u64>,
     /// The player's speed, also for a player started later.
     speed: f32,
-    /// The unit of the player's first clip; the player holds units `base..next`.
+    /// The unit of the player's first clip: the player holds units `base..next` unless
+    /// `stale`.
     base: usize,
     /// The next unit to voice.
     next: usize,
     /// The unit a seek went to, until the player tells it plays: the units it tells before
     /// are of the old place.
     target: Option<usize>,
-    /// The unit of the latest seek, until `play_control` jumps the player there.
+    /// The unit of the latest seek, until `play_control` takes it as a jump, or as a clear when
+    /// `stale`; a push that clears the player drops it.
     jump: Option<usize>,
     /// The player still holds the units of the place before a seek out of `base..next`.
     stale: bool,
+    /// A seek found the player's playback ended: its finish is not the reading's.
+    spent: bool,
     /// Each unit the player told it plays, in order.
     #[cfg(test)]
-    heard: Vec<usize>,
+    told: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -277,7 +281,7 @@ impl Progress {
                     }
                     played.target = None;
                     #[cfg(test)]
-                    played.heard.push(unit);
+                    played.told.push(unit);
                     let moved = played.playing != unit;
                     played.playing = unit;
                     moved
@@ -293,9 +297,28 @@ impl Progress {
     }
 }
 
+/// What the feeder does next, by the player's end.
+enum Turn {
+    /// Voice the next unit.
+    Voice,
+    /// The player finished before a seek reached it: voice from the seek's unit on a fresh
+    /// player; the old one's floor is for `silence`.
+    Reopen(Option<Floor<SpeechPlayer>>),
+    End(PlayEnd),
+}
+
+/// How the latest seek moves the player.
+enum PlayerSeek {
+    /// To the start of its clip `n`.
+    Jump(usize),
+    /// Drops the units of the old place.
+    Clear,
+}
+
 /// One reading. Its locks nest only as `floor`, then the player's or `progress.played`;
-/// `texts` and `controls` are taken alone. A push, an end and a seek's jump decide under
-/// `floor`, so the player's units stay `base..next`.
+/// `texts` and `controls` are taken alone. A seek moves `base` and `next` in `Job::control`
+/// under `played` alone; a push, an end, a seek's move of the player and the feeder's `turn`
+/// decide under `floor`.
 pub(super) struct Job {
     pub(super) id: u64,
     /// The arbiter's era when the reading was asked for.
@@ -342,10 +365,10 @@ impl Job {
         })
     }
 
-    /// Sets the pause and the speed `control` asks for at once, then does `control` on the
-    /// player on a thread of its own, after the ones before it: the player may open or close
-    /// the output, and the caller may be the main thread. A player started later gets the
-    /// pause and the speed in `keep`.
+    /// Sets the pause, the speed and a seek's place `control` asks for at once, then does
+    /// `control` on the player on a thread of its own, after the ones before it: the player may
+    /// open or close the output, and the caller may be the main thread. A player started later
+    /// gets the pause and the speed in `keep`.
     fn control(self: &Arc<Self>, control: Control) {
         let now = matches!(control, Control::Pause).then(|| self.clock.now_ms());
         {
@@ -413,29 +436,44 @@ impl Job {
     fn play_control(&self, control: Control) {
         let failed = {
             let floor = lock(&self.floor);
-            // Only the latest seek moves the player; `Some(None)` drops its units.
-            let seek = matches!(control, Control::Seek(_)).then(|| {
-                let mut played = lock(&self.progress.played);
-                let unit = played.jump.take()?;
-                Some((!std::mem::take(&mut played.stale)).then(|| unit - played.base))
-            });
             let Some(floor) = floor.as_ref() else { return };
+            // Only the latest seek moves the player.
+            let seek = match control {
+                Control::Seek(_) => {
+                    let mut played = lock(&self.progress.played);
+                    match played.jump.take() {
+                        Some(_) if std::mem::take(&mut played.stale) => Some(PlayerSeek::Clear),
+                        Some(unit) => Some(PlayerSeek::Jump(unit - played.base)),
+                        None => None,
+                    }
+                }
+                _ => None,
+            };
             let done = floor.with(|player| {
                 match control {
-                    Control::Resume => return player.resume(),
+                    Control::Resume => return player.resume().map(|()| true),
                     Control::Pause => player.pause(),
                     Control::Previous => player.previous_sentence(),
                     Control::Repeat => player.restart_sentence(),
                     Control::Speed(speed) => player.set_speed(speed),
-                    Control::Seek(_) => match seek.flatten() {
-                        Some(Some(clip)) => player.jump_to_unit(clip),
-                        Some(None) => player.clear(),
-                        None => {}
-                    },
+                    Control::Seek(_) => {
+                        return Ok(match seek {
+                            Some(PlayerSeek::Jump(clip)) => player.jump_to_unit(clip),
+                            Some(PlayerSeek::Clear) => player.clear(),
+                            None => true,
+                        });
+                    }
                 }
-                Ok(())
+                Ok(true)
             });
-            done.and_then(Result::err)
+            match done {
+                Some(Err(error)) => Some(error),
+                Some(Ok(false)) => {
+                    lock(&self.progress.played).spent = true;
+                    None
+                }
+                _ => None,
+            }
         };
         if let Some(error) = failed {
             let mut played = lock(&self.progress.played);
@@ -500,16 +538,43 @@ impl Job {
                 return true;
             }
             played.next += 1;
-            std::mem::take(&mut played.stale)
+            let stale = std::mem::take(&mut played.stale);
+            if stale {
+                // The clear below is the seek's move: `play_control` must not jump again.
+                played.jump = None;
+            }
+            stale
         };
-        floor
-            .with(|player| {
-                if stale {
-                    player.clear();
-                }
-                player.push(clip);
-            })
-            .is_some()
+        let cleared = floor.with(|player| {
+            let cleared = !stale || player.clear();
+            player.push(clip);
+            cleared
+        });
+        if cleared == Some(false) {
+            lock(&self.progress.played).spent = true;
+        }
+        cleared.is_some()
+    }
+
+    /// The feeder's turn by the player's end. Under `floor`, so a seek `play_control` moves
+    /// the player with has reached it or marked it `spent`.
+    fn turn(&self) -> Turn {
+        let mut floor = lock(&self.floor);
+        let mut played = lock(&self.progress.played);
+        let Some(end) = played.end.clone() else {
+            return Turn::Voice;
+        };
+        if end != PlayEnd::Finished || !(played.stale || played.jump.is_some() || played.spent) {
+            return Turn::End(end);
+        }
+        played.end = None;
+        played.base = played.playing;
+        played.next = played.playing;
+        played.stale = false;
+        played.jump = None;
+        played.spent = false;
+        drop(played);
+        Turn::Reopen(floor.take())
     }
 
     /// Ends the player's stream unless a seek left units of the `units` to voice.
@@ -663,16 +728,20 @@ impl<E: Engine + 'static> VoiceModel<E> {
         stopped
     }
 
-    /// Does `control` on the reading that runs, and publishes its pause.
+    /// Does `control` on the reading that runs, and publishes its pause; a seek also calls
+    /// `moved`. A seek before the text is prepared or after it is gone is refused as nothing
+    /// read, one at or past the units' count as no such unit.
     pub(super) fn control_reading(&self, control: Control) -> Result<(), ControlError> {
         let job = lock(&self.inner)
             .job
             .clone()
             .ok_or(ControlError::NothingRead)?;
-        if let Control::Seek(unit) = control
-            && unit >= lock(&job.texts).len()
-        {
-            return Err(ControlError::NoSuchUnit);
+        if let Control::Seek(unit) = control {
+            match lock(&job.texts).len() {
+                0 => return Err(ControlError::NothingRead),
+                units if unit >= units => return Err(ControlError::NoSuchUnit),
+                _ => {}
+            }
         }
         job.control(control);
         {
@@ -805,14 +874,16 @@ impl<E: Engine + 'static> VoiceModel<E> {
             if started && !job.wait(ahead)? {
                 return Ok(Ended::Stopped);
             }
-            let n = {
-                let played = lock(&job.progress.played);
-                match &played.end {
-                    Some(PlayEnd::Finished) => return Ok(Ended::Finished),
-                    Some(PlayEnd::Failed(why)) => return Err(ReadError::Failed(why.clone())),
-                    None => played.next,
+            match job.turn() {
+                Turn::Voice => {}
+                Turn::Reopen(old) => {
+                    silence(old);
+                    started = false;
                 }
-            };
+                Turn::End(PlayEnd::Finished) => return Ok(Ended::Finished),
+                Turn::End(PlayEnd::Failed(why)) => return Err(ReadError::Failed(why)),
+            }
+            let n = lock(&job.progress.played).next;
             if n >= units {
                 // The player keeps every unit voiced: the model is free for others while the
                 // rest plays. A seek out of the units it holds takes it again.

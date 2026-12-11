@@ -6,14 +6,19 @@ use super::controls::{
 };
 use super::*;
 
+/// The reading that runs.
+pub(super) fn job_of(rig: &Rig) -> Arc<Job> {
+    lock(&rig.model.inner).job.clone().unwrap()
+}
+
 /// The reading's progress, kept past its end.
 fn progress(rig: &Rig) -> Arc<Progress> {
-    lock(&rig.model.inner).job.clone().unwrap().progress.clone()
+    job_of(rig).progress.clone()
 }
 
 /// Each unit the player told it plays, in order.
-fn heard(progress: &Progress) -> Vec<usize> {
-    lock(&progress.played).heard.clone()
+fn told(progress: &Progress) -> Vec<usize> {
+    lock(&progress.played).told.clone()
 }
 
 fn spoken_is(rig: &Rig, texts: &[&str]) -> bool {
@@ -51,7 +56,7 @@ fn a_seek_back_or_to_the_unit_playing_jumps_at_once_and_never_takes_the_model_ag
     until("unit 1's start again", || at(&rig) == Some((1, 0)));
     *lock(&rig.sounds.budget) = None;
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [0, 1, 0, 1, 1, 2]);
+    assert_eq!(told(&trail), [0, 1, 0, 1, 1, 2]);
     assert_eq!(rig.spoken().len(), 3, "nothing voiced again");
     assert_eq!(
         rig.engine().loader().0.loads(),
@@ -73,7 +78,7 @@ fn a_seek_on_inside_the_window_jumps_and_the_window_follows() {
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     assert_eq!(
-        heard(&trail),
+        told(&trail),
         [0, 2, 3, 4, 5],
         "nothing of unit 1 after the jump"
     );
@@ -98,7 +103,7 @@ fn a_seek_past_the_window_drops_its_sound_and_never_voices_the_units_between() {
     assert_eq!(unit(&rig), Some(4), "never back to the old place");
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [0, 4, 5]);
+    assert_eq!(told(&trail), [0, 4, 5]);
     assert_eq!(rig.spoken().len(), 5, "unit 3 never voiced");
     assert_eq!(rig.engine().loader().0.loads(), 1);
 }
@@ -114,7 +119,7 @@ fn a_seek_to_the_last_unit_plays_it_and_ends() {
     });
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [0, 5]);
+    assert_eq!(told(&trail), [0, 5]);
 }
 
 #[test]
@@ -133,15 +138,11 @@ fn a_seek_at_or_past_the_units_count_is_refused_and_changes_nothing() {
     assert!(lock(&job_of(&rig).controls).0.is_empty(), "nothing queued");
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(told(&trail), [0, 1, 2, 3, 4, 5]);
     assert_eq!(
         control(&rig, Control::Seek(0)),
         Err(ControlError::NothingRead)
     );
-}
-
-fn job_of(rig: &Rig) -> Arc<Job> {
-    lock(&rig.model.inner).job.clone().unwrap()
 }
 
 #[test]
@@ -155,7 +156,7 @@ fn a_seek_while_paused_stays_paused_and_the_resume_plays_from_its_unit() {
         spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."])
     });
     assert!(paused(&rig) && player_paused(&rig));
-    until("unit 4 told", || heard(&trail) == [0, 4]);
+    until("unit 4 told", || told(&trail) == [0, 4]);
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(
         rig.sounds.heard.load(Ordering::SeqCst),
@@ -164,7 +165,7 @@ fn a_seek_while_paused_stays_paused_and_the_resume_plays_from_its_unit() {
     );
     assert_eq!(control(&rig, Control::Resume), Ok(()));
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [0, 4, 5]);
+    assert_eq!(told(&trail), [0, 4, 5]);
 }
 
 #[test]
@@ -178,7 +179,7 @@ fn a_seek_while_the_model_loads_voices_from_its_unit_only() {
     assert_eq!(unit(&rig), Some(3));
     rig.gates.load.set(None);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [3, 4, 5], "nothing of unit 0 heard");
+    assert_eq!(told(&trail), [3, 4, 5], "nothing of unit 0 heard");
     assert_eq!(
         rig.spoken(),
         ["One.", "Four.", "Five.", "Six."],
@@ -187,7 +188,7 @@ fn a_seek_while_the_model_loads_voices_from_its_unit_only() {
 }
 
 #[test]
-fn quick_seeks_reach_the_player_in_order_and_the_last_wins() {
+fn of_quick_seeks_the_last_wins() {
     let (rig, _, _) = controlled("seek-quick", SIX.len());
     let id = waiting(&rig);
     let trail = progress(&rig);
@@ -207,7 +208,7 @@ fn quick_seeks_reach_the_player_in_order_and_the_last_wins() {
     );
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [0, 5], "unit 4 never heard");
+    assert_eq!(told(&trail), [0, 5], "unit 4 never heard");
 
     let id = waiting(&rig);
     let again = progress(&rig);
@@ -219,7 +220,7 @@ fn quick_seeks_reach_the_player_in_order_and_the_last_wins() {
     });
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&again), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(told(&again), [0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -268,25 +269,116 @@ fn a_seek_back_past_the_sound_kept_after_the_model_was_freed_takes_it_again() {
     assert_eq!(rig.engine().loader().0.loads(), 2, "loaded again for them");
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    assert_eq!(heard(&trail), [0, 4, 1, 2, 3, 4, 5]);
+    assert_eq!(told(&trail), [0, 4, 1, 2, 3, 4, 5]);
     until("the unload", || !rig.loaded());
 }
 
 #[test]
 fn seeks_racing_the_end_of_the_reading_end_it_clean() {
     let (rig, _, _) = controlled("seek-race", SIX.len());
+    rig.sounds.hold.store(true, Ordering::SeqCst);
     let id = rig.read_text(SIX);
-    for n in 0..200 {
-        match control(&rig, Control::Seek(5 - n % 2)) {
-            Ok(()) | Err(ControlError::NoSuchUnit) => {}
-            Err(ControlError::NothingRead) => break,
+    until("the place", || unit(&rig).is_some());
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    let (mut sought, mut n) = (0, 0_u64);
+    let refused = loop {
+        n += 1;
+        // Back to the last unit ever further apart, so the reading ends; past the count between.
+        let unit = if n.is_power_of_two() { 5 } else { 6 };
+        match control(&rig, Control::Seek(unit)) {
+            Ok(()) => sought += 1,
+            Err(ControlError::NoSuchUnit) => {}
+            Err(refused) => break refused,
         }
-    }
-    assert!(matches!(
-        rig.ended(id),
-        Outcome::Finished { cut: false } | Outcome::Stopped
-    ));
+    };
+    assert_eq!(refused, ControlError::NothingRead);
+    assert!(sought > 0, "some seeks were done");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     rig.silent();
     until("the unload", || !rig.loaded());
     assert!(Model::place(&*rig.model).is_none());
+}
+
+#[test]
+fn a_push_that_drops_the_old_place_leaves_no_jump_for_the_controls_after_it() {
+    let (rig, _, _) = controlled("seek-push-first", SIX.len());
+    let id = waiting(&rig);
+    let job = job_of(&rig);
+    let trail = job.progress.clone();
+    // As if a control were under way: the seek waits in the queue until done here.
+    lock(&job.controls).1 = true;
+    assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
+    until("unit 4 pushed, the old place dropped", || {
+        !lock(&trail.played).stale && told(&trail) == [0, 4]
+    });
+    job.do_controls();
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(told(&trail), [0, 4, 5], "unit 4 never started again");
+}
+
+#[test]
+fn a_seek_back_out_of_the_units_kept_while_the_last_one_ends_reads_on_from_it() {
+    let (rig, hand, _) = controlled("seek-at-end", SIX.len());
+    let id = waiting(&rig);
+    let job = job_of(&rig);
+    let trail = job.progress.clone();
+    assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
+    until("every unit voiced, the model free", || {
+        spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."]) && !rig.loaded()
+    });
+    // A paused reading's wait looks at the clock: two looks are past the player's `end`.
+    assert_eq!(control(&rig, Control::Pause), Ok(()));
+    hand.set(1);
+    assert_eq!(control(&rig, Control::Resume), Ok(()));
+    assert!(!player_paused(&rig));
+    {
+        // Neither the feeder nor the controls reach the player until it finished.
+        let _floor = lock(&job.floor);
+        assert_eq!(control(&rig, Control::Seek(1)), Ok(()));
+        rig.sounds.hold.store(false, Ordering::SeqCst);
+        until("the old player's finish", || {
+            lock(&trail.played).end == Some(PlayEnd::Finished)
+        });
+    }
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(told(&trail), [0, 4, 1, 2, 3, 4, 5]);
+    assert_eq!(
+        rig.spoken()[5..],
+        ["Two.", "Three.", "Four.", "Five.", "Six."]
+    );
+    assert_eq!(rig.engine().loader().0.loads(), 2, "loaded again for them");
+}
+
+#[test]
+fn a_seek_before_the_text_is_prepared_or_after_it_is_gone_is_refused_as_nothing_read() {
+    let (rig, _, _) = controlled("seek-unprepared", SIX.len());
+    let (reached, read_reached) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    *lock(&rig.sources.on_read) = Some(Box::new(move || {
+        reached.send(()).unwrap();
+        gone.recv().unwrap();
+    }));
+    rig.sounds.hold.store(true, Ordering::SeqCst);
+    let id = rig.read_text(SIX);
+    read_reached.recv().unwrap();
+    assert_eq!(
+        control(&rig, Control::Seek(0)),
+        Err(ControlError::NothingRead)
+    );
+    go.send(()).unwrap();
+    until("the text", || unit(&rig) == Some(0));
+    assert_eq!(
+        control(&rig, Control::Seek(6)),
+        Err(ControlError::NoSuchUnit)
+    );
+    // The texts go before the reading lets go of the job.
+    silence(job_of(&rig).halt());
+    assert_eq!(
+        control(&rig, Control::Seek(0)),
+        Err(ControlError::NothingRead)
+    );
+    assert_eq!(rig.ended(id), Outcome::Stopped);
+    rig.silent();
+    until("the unload", || !rig.loaded());
 }
