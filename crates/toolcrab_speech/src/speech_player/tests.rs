@@ -661,6 +661,56 @@ fn previous_sentence_goes_to_the_mark_or_to_the_one_before_near_its_start() {
 }
 
 #[test]
+fn restart_sentence_goes_to_the_current_mark_with_no_grace() {
+    let place = |sentence: (usize, usize), sample: u32| Place {
+        sentence: Sentence {
+            unit: sentence.0,
+            sentence: sentence.1,
+        },
+        sample,
+    };
+    let output = FakeOutput::new(RATE);
+    let (player, _rx) = start(&output, 1.0);
+    player.restart_sentence();
+    assert_eq!(player.place(), None, "nothing to restart before a unit");
+    player.push(two_sentences());
+    player.push(two_sentences());
+    let unit_len = Unit::new(two_sentences(), RATE).len();
+    output.take(29_520 + 100);
+    player.restart_sentence();
+    assert_eq!(
+        player.place(),
+        Some(place((0, 1), 29_520)),
+        "a moment into a sentence: its own start, not the one before"
+    );
+    output.take(29_520 + 100);
+    player.restart_sentence();
+    assert_eq!(
+        player.place(),
+        Some(place((0, 1), 29_520)),
+        "far into it: the same"
+    );
+    assert!(player.next_sentence());
+    player.restart_sentence();
+    assert_eq!(player.place(), Some(place((1, 0), 0)), "at a unit's start");
+    player.pause();
+    assert!(player.next_sentence());
+    player.restart_sentence();
+    assert!(player.is_paused(), "a restart keeps a pause");
+    assert_eq!(player.place(), Some(place((1, 1), 29_520)));
+    player.resume().unwrap();
+    output.take(unit_len as usize - 29_520 + UNIT_PAUSE / 2);
+    assert_eq!(
+        player.place(),
+        Some(place((1, 1), unit_len)),
+        "in the pause"
+    );
+    player.restart_sentence();
+    assert_eq!(player.place(), Some(place((1, 1), 29_520)));
+    player.stop();
+}
+
+#[test]
 fn a_speed_change_mid_stream_is_heard_soon_and_has_no_jump() {
     let output = FakeOutput::new(RATE);
     let (player, rx) = start(&output, 1.0);

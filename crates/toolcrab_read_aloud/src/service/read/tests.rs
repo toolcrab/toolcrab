@@ -1155,3 +1155,5 @@ fn a_refusal_outside_read_stops_the_reading_that_runs_then_tells() {
         "the stop itself is silent"
     );
 }
+
+mod controls;

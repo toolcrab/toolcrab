@@ -21,9 +21,12 @@ use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 
 mod read;
 
+pub use read::{
+    Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError, ReadPlace,
+    Reading, Source,
+};
 pub(crate) use read::{Found, Sounds, Sources};
 use read::{Job, silence};
-pub use read::{MAX_READ_CHARS, Outcome, ReadError, Reading, Source};
 
 /// The name of the holder's unloading thread.
 const THREAD: &str = "toolcrab-voice-model";
@@ -83,6 +86,8 @@ pub struct Status {
     pub delete_failure: Option<DeleteFailure>,
     /// A reading runs: from its command until its speech ends or it is stopped.
     pub reading: bool,
+    /// The reading that runs is paused.
+    pub paused: bool,
     /// The last reading found no room for the model in the memory budget; kept until the next
     /// reading is asked for.
     pub no_room: Option<NoRoom>,
@@ -109,6 +114,10 @@ pub(crate) struct Deps<E> {
     pub arbiter: Arbiter,
     pub sounds: Arc<dyn Sounds>,
     pub sources: Arc<dyn Sources>,
+    /// How long a reading may stay paused in one stretch: `PAUSE_LIMIT`.
+    pub pause_limit: Duration,
+    /// Told when the reading's place moves (`Model::place`).
+    pub moved: Moved,
 }
 
 /// Gets each new `Status`, on the thread that made the change.
@@ -144,6 +153,11 @@ pub trait Model: Send + Sync {
     /// A read the app refused before asking for it, for `error`, as a refused `read`: the
     /// reading that runs stops, then the user is told.
     fn refuse(&self, error: ReadError);
+    /// Does `control` on the reading that runs; refused when none runs.
+    fn control(&self, control: Control) -> Result<(), ControlError>;
+    /// Where the reading that runs is, for the user's player only; `None` until its text is
+    /// prepared and once it ended.
+    fn place(&self) -> Option<ReadPlace>;
 }
 
 /// The running service of the voice model of engine `E`.
@@ -157,6 +171,9 @@ pub struct VoiceModel<E: Engine + 'static> {
     arbiter: Arbiter,
     sounds: Arc<dyn Sounds>,
     sources: Arc<dyn Sources>,
+    clock: Arc<dyn Clock>,
+    pause_limit: Duration,
+    moved: Moved,
     me: Weak<Self>,
     /// Set by `stop` under `inner`; also the cancel of the claims the service waits for.
     stopped: AtomicBool,
@@ -348,6 +365,8 @@ pub(crate) fn start<E: Engine + 'static>(
         arbiter,
         sounds,
         sources,
+        pause_limit,
+        moved,
     } = deps;
     let model = Arc::new_cyclic(|me| VoiceModel {
         dir,
@@ -359,6 +378,9 @@ pub(crate) fn start<E: Engine + 'static>(
         arbiter,
         sounds,
         sources,
+        clock: clock.clone(),
+        pause_limit,
+        moved,
         me: me.clone(),
         stopped: AtomicBool::new(false),
         inner: Mutex::new(Inner {
@@ -458,6 +480,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             model,
             delete_failure: inner.delete_failure.clone(),
             reading: inner.job.is_some(),
+            paused: inner.job.as_ref().is_some_and(|job| job.paused()),
             no_room: inner.no_room,
         }
     }
@@ -705,6 +728,14 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
     fn refuse(&self, error: ReadError) {
         self.end_reading();
         self.tell(&error);
+    }
+
+    fn control(&self, control: Control) -> Result<(), ControlError> {
+        self.control_reading(control)
+    }
+
+    fn place(&self) -> Option<ReadPlace> {
+        self.place_of_reading()
     }
 }
 

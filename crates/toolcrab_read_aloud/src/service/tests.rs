@@ -145,6 +145,8 @@ pub(crate) fn deps(
         arbiter: Arbiter::default(),
         sounds: Arc::new(FakeSounds::default()),
         sources: Arc::new(FakeSources::default()),
+        pause_limit: PAUSE_LIMIT,
+        moved: Arc::new(|| {}),
     }
 }
 
@@ -174,6 +176,8 @@ pub(crate) struct FakeSounds {
     pub(crate) heard: Arc<AtomicU64>,
     pub(crate) no_device: AtomicBool,
     pub(crate) hold: Arc<AtomicBool>,
+    /// The most samples the outputs take from now on; `None`: no limit.
+    pub(crate) budget: Arc<Mutex<Option<u64>>>,
 }
 
 impl FakeSounds {
@@ -197,6 +201,7 @@ impl Sounds for FakeSounds {
             running: self.running.clone(),
             heard: self.heard.clone(),
             hold: self.hold.clone(),
+            budget: self.budget.clone(),
             thread: None,
         }))
     }
@@ -215,6 +220,7 @@ struct Drain {
     running: Arc<AtomicUsize>,
     heard: Arc<AtomicU64>,
     hold: Arc<AtomicBool>,
+    budget: Arc<Mutex<Option<u64>>>,
     thread: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
 }
 
@@ -233,13 +239,18 @@ impl Output for Drain {
     ) -> toolcrab_speech::engine::Result<()> {
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, heard, hold) = (stop.clone(), self.heard.clone(), self.hold.clone());
+        let budget = self.budget.clone();
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
-                let n = if hold.load(Ordering::SeqCst) {
+                let mut n = if hold.load(Ordering::SeqCst) {
                     0
                 } else {
                     ring.slots()
                 };
+                if let Some(left) = lock(&budget).as_mut() {
+                    n = n.min(*left as usize);
+                    *left -= n as u64;
+                }
                 if let Ok(chunk) = ring.read_chunk(n) {
                     chunk.commit_all();
                 }
@@ -1056,6 +1067,8 @@ fn a_stop_returns_while_the_helper_exits_and_the_quit_waits_for_it() {
             arbiter: Arbiter::default(),
             sounds: Arc::new(FakeSounds::default()),
             sources: Arc::new(FakeSources::default()),
+            pause_limit: PAUSE_LIMIT,
+            moved: Arc::new(|| {}),
         },
         Keep::FiveMinutes,
         Arc::new(|_| {}),

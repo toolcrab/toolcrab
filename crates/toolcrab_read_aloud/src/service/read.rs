@@ -6,18 +6,22 @@
 //! model stays in memory until the last piece is spoken (a `Hold`), unloaded then by
 //! `Keep::AtOnce` while the player plays the rest. A reading that a recording, the other voice or
 //! a newer reading overtakes before it sounds is dropped: it would sound after them or silence a
-//! newer one.
+//! newer one. The user may pause, go back, repeat and change the speed of the reading that runs
+//! (`Control`); a pause longer than the limit ends it as a stop. Each unit's text is kept for the
+//! user's player (`ReadPlace`) until the reading ends; it reaches no answer, log or notice.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use toolcrab_engine_kit::NoRoom;
+use toolcrab_engine_kit::{Clock, NoRoom};
 use toolcrab_speech::arbiter::{Era, Floor, Refused, Voice};
 use toolcrab_speech::cue::Cue;
 use toolcrab_speech::playback::{Output, PlayEnd};
-use toolcrab_speech::speech_player::{Clip, Pauses, SpeechEvent, SpeechPlayer, read_aloud};
+use toolcrab_speech::speech_player::{
+    Clip, MAX_SPEED, MIN_SPEED, Pauses, SpeechEvent, SpeechPlayer, read_aloud,
+};
 use toolcrab_tts::engine::DEFAULT_SEED;
 use toolcrab_tts::voices::default_voice;
 use toolcrab_tts::{Engine, Error, Language, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit};
@@ -36,6 +40,8 @@ const VOICES_DIR: &str = "voices";
 const NOT_RUNNING: &str = "Read aloud is not running";
 /// The failure of a reading whose thread panicked.
 const BROKE: &str = "the reading broke off";
+/// How long a reading may stay paused in one stretch before it ends by itself.
+pub const PAUSE_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// The failure of a unit the engine refused: its own reason would tell the text's length.
 const REFUSED: &str = "the speech engine refused a part of the text";
 
@@ -181,13 +187,58 @@ enum Ended {
     Stopped,
 }
 
-/// The player's place and end, as its events tell.
+/// What the user asks of the reading that runs (`Model::control`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Control {
+    /// Stops the sound and keeps the place; the model stays held while units are still spoken.
+    Pause,
+    Resume,
+    /// To the start of the unit before when this one started less than a second ago (as heard),
+    /// else to the start of this one.
+    Previous,
+    /// To the start of the unit playing, however long it has played.
+    Repeat,
+    /// The player's speed, 1.0 at the voice's own pace; clamped to `MIN_SPEED..=MAX_SPEED`, a
+    /// non-finite one is ignored.
+    Speed(f32),
+}
+
+/// Why a `Control` was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlError {
+    /// No reading runs.
+    NothingRead,
+    /// The output did not start again; the reading stays paused.
+    Failed(String),
+}
+
+/// Where the reading that runs is, for the user's own player only: never in a command's answer,
+/// the status, a log or a notice, as it is the user's text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReadPlace {
+    /// The unit playing (one or two sentences), from 0.
+    pub unit: usize,
+    /// The units of the text.
+    pub units: usize,
+    /// The unit's text, as prepared.
+    pub text: String,
+}
+
+/// Called when the unit playing changes or the units are known, on the player's thread too: it
+/// must return at once and never call the service.
+pub type Moved = Arc<dyn Fn() + Send + Sync>;
+
+/// The player's place and end, as its events tell, and what the user set.
 #[derive(Default)]
 struct Played {
     /// The unit playing now.
     playing: usize,
     end: Option<PlayEnd>,
     stopped: bool,
+    /// `Clock::now_ms` when the pause began; `None` while not paused.
+    paused_since: Option<u64>,
+    /// The player's speed, also for a player started later.
+    speed: f32,
 }
 
 #[derive(Default)]
@@ -197,19 +248,29 @@ struct Progress {
 }
 
 impl Progress {
-    fn heard(&self, event: SpeechEvent) {
-        {
+    /// Whether the unit playing changed.
+    fn heard(&self, event: SpeechEvent) -> bool {
+        let moved = {
             let mut played = lock(&self.played);
             match event {
-                SpeechEvent::Sentence(sentence) => played.playing = sentence.unit,
-                SpeechEvent::End(end) => played.end = Some(end),
+                SpeechEvent::Sentence(sentence) => {
+                    let moved = played.playing != sentence.unit;
+                    played.playing = sentence.unit;
+                    moved
+                }
+                SpeechEvent::End(end) => {
+                    played.end = Some(end);
+                    false
+                }
             }
-        }
+        };
         self.moved.notify_all();
+        moved
     }
 }
 
-/// One reading.
+/// One reading. Its locks nest only as `floor`, then the player's or `progress.played`;
+/// `texts` is taken alone.
 pub(super) struct Job {
     pub(super) id: u64,
     /// The arbiter's era when the reading was asked for.
@@ -217,17 +278,76 @@ pub(super) struct Job {
     cancel: AtomicBool,
     floor: Mutex<Option<Floor<SpeechPlayer>>>,
     progress: Arc<Progress>,
+    /// Each unit's text, from the preparation to the end.
+    texts: Mutex<Vec<String>>,
+    clock: Arc<dyn Clock>,
+    pause_limit_ms: u64,
 }
 
 impl Job {
-    pub(super) fn new(era: Era) -> Self {
+    pub(super) fn new(era: Era, speed: f32, clock: Arc<dyn Clock>, pause_limit: Duration) -> Self {
+        let progress = Progress::default();
+        lock(&progress.played).speed = speed;
         Self {
             id: READINGS.fetch_add(1, Ordering::Relaxed) + 1,
             era,
             cancel: AtomicBool::new(false),
             floor: Mutex::new(None),
-            progress: Arc::default(),
+            progress: Arc::new(progress),
+            texts: Mutex::default(),
+            clock,
+            pause_limit_ms: u64::try_from(pause_limit.as_millis()).unwrap_or(u64::MAX),
         }
+    }
+
+    pub(super) fn paused(&self) -> bool {
+        lock(&self.progress.played).paused_since.is_some()
+    }
+
+    fn place(&self) -> Option<ReadPlace> {
+        let unit = lock(&self.progress.played).playing;
+        let texts = lock(&self.texts);
+        texts.get(unit).map(|text| ReadPlace {
+            unit,
+            units: texts.len(),
+            text: text.clone(),
+        })
+    }
+
+    /// Does `control` on the player, or on the one the reading starts later (`keep`).
+    fn control(&self, control: Control) -> Result<(), ControlError> {
+        let floor = lock(&self.floor);
+        let player = |act: &dyn Fn(&SpeechPlayer)| {
+            if let Some(floor) = floor.as_ref() {
+                floor.with(act);
+            }
+        };
+        match control {
+            Control::Pause => {
+                let now = self.clock.now_ms();
+                lock(&self.progress.played).paused_since.get_or_insert(now);
+                player(&SpeechPlayer::pause);
+            }
+            Control::Resume => {
+                if let Some(Err(error)) = floor.as_ref().and_then(|f| f.with(SpeechPlayer::resume))
+                {
+                    return Err(ControlError::Failed(error.to_string()));
+                }
+                lock(&self.progress.played).paused_since = None;
+            }
+            Control::Previous => player(&SpeechPlayer::previous_sentence),
+            Control::Repeat => player(&SpeechPlayer::restart_sentence),
+            Control::Speed(speed) if speed.is_finite() => {
+                let speed = speed.clamp(MIN_SPEED, MAX_SPEED);
+                lock(&self.progress.played).speed = speed;
+                player(&|p: &SpeechPlayer| p.set_speed(speed));
+            }
+            Control::Speed(_) => {}
+        }
+        drop(floor);
+        // A wait looks at the pause again.
+        self.progress.moved.notify_all();
+        Ok(())
     }
 
     fn cancelled(&self) -> bool {
@@ -240,6 +360,7 @@ impl Job {
         self.cancel.store(true, Ordering::SeqCst);
         lock(&self.progress.played).stopped = true;
         self.progress.moved.notify_all();
+        drop(std::mem::take(&mut *lock(&self.texts)));
         lock(&self.floor).take()
     }
 
@@ -248,7 +369,8 @@ impl Job {
         lock(&self.floor).as_ref().is_some_and(Floor::is_on)
     }
 
-    /// Keeps `floor` unless the reading was stopped meanwhile; whether it was kept.
+    /// Keeps `floor` unless the reading was stopped meanwhile, with the speed and the pause the
+    /// user set; whether it was kept.
     fn keep(&self, floor: Floor<SpeechPlayer>) -> bool {
         let mut slot = lock(&self.floor);
         if self.cancelled() {
@@ -256,6 +378,16 @@ impl Job {
             drop(floor);
             return false;
         }
+        let (speed, paused) = {
+            let played = lock(&self.progress.played);
+            (played.speed, played.paused_since.is_some())
+        };
+        floor.with(|player| {
+            player.set_speed(speed);
+            if paused {
+                player.pause();
+            }
+        });
         *slot = Some(floor);
         true
     }
@@ -274,8 +406,8 @@ impl Job {
         }
     }
 
-    /// Waits until `done` holds of what the player told (true), or the reading stopped or lost
-    /// its sound (false); the output's failure is an error.
+    /// Waits until `done` holds of what the player told (true), or the reading stopped, lost
+    /// its sound or stayed paused for the limit (false); the output's failure is an error.
     fn wait(&self, done: impl Fn(&Played) -> bool) -> Result<bool, ReadError> {
         loop {
             let sounding = self.sounding();
@@ -285,6 +417,12 @@ impl Job {
             }
             if let Some(PlayEnd::Failed(why)) = &played.end {
                 return Err(ReadError::Failed(why.clone()));
+            }
+            let paused_for = played
+                .paused_since
+                .map(|since| self.clock.now_ms().saturating_sub(since));
+            if paused_for.is_some_and(|ms| ms >= self.pause_limit_ms) {
+                return Ok(false);
             }
             if done(&played) {
                 return Ok(true);
@@ -366,7 +504,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let started = match (refusal, holder, self.me.upgrade()) {
             (Some(refusal), _, _) => Err(refusal),
             (None, Some(holder), Some(me)) => {
-                let job = Arc::new(Job::new(era));
+                let job = Arc::new(Job::new(
+                    era,
+                    reading.speed,
+                    self.clock.clone(),
+                    self.pause_limit,
+                ));
                 let run = job.clone();
                 std::thread::Builder::new()
                     .name("toolcrab-read-aloud".into())
@@ -399,6 +542,27 @@ impl<E: Engine + 'static> VoiceModel<E> {
         };
         silence(floor);
         stopped
+    }
+
+    /// Does `control` on the reading that runs, and publishes its pause.
+    pub(super) fn control_reading(&self, control: Control) -> Result<(), ControlError> {
+        let job = lock(&self.inner)
+            .job
+            .clone()
+            .ok_or(ControlError::NothingRead)?;
+        job.control(control)?;
+        let inner = lock(&self.inner);
+        if job.cancelled() {
+            return Err(ControlError::NothingRead);
+        }
+        self.changed(&inner);
+        Ok(())
+    }
+
+    /// Where the reading that runs is, once its text is prepared.
+    pub(super) fn place_of_reading(&self) -> Option<ReadPlace> {
+        let job = lock(&self.inner).job.clone()?;
+        job.place()
     }
 
     /// Where reading `id` is; `None` for a number not given yet, and for 0.
@@ -493,6 +657,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
         if pieces.is_empty() {
             return Err(nothing);
         }
+        *lock(&job.texts) = pieces.iter().map(|piece| piece.text.clone()).collect();
+        (self.moved)();
         if self.arbiter.overtaken(Voice::ReadAloud, job.era) {
             return Ok(Ended::Stopped);
         }
@@ -526,7 +692,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             if job.cancelled() {
                 return Ok(Ended::Stopped);
             }
-            if n == 0 && !self.take_floor(job, reading.speed, *cut)? {
+            if n == 0 && !self.take_floor(job, *cut)? {
                 return Ok(Ended::Stopped);
             }
             let clip = Clip {
@@ -550,9 +716,10 @@ impl<E: Engine + 'static> VoiceModel<E> {
     /// Starts the player on the arbiter's floor; false when the reading was stopped or
     /// overtaken meanwhile. Whether it was stopped is asked inside the arbiter's turn: a newer
     /// reading stops this one before it takes the floor, so this one never silences it.
-    fn take_floor(&self, job: &Job, speed: f32, cut: bool) -> Result<bool, ReadError> {
+    fn take_floor(&self, job: &Job, cut: bool) -> Result<bool, ReadError> {
         let output = self.sounds.output().map_err(ReadError::Failed)?;
-        let progress = job.progress.clone();
+        let (progress, moved) = (job.progress.clone(), self.moved.clone());
+        let speed = lock(&job.progress.played).speed;
         let floor = read_aloud(
             &self.arbiter,
             job.era,
@@ -561,7 +728,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
             SAMPLE_RATE,
             speed,
             Pauses::default(),
-            move |event| progress.heard(event),
+            move |event| {
+                if progress.heard(event) {
+                    moved();
+                }
+            },
         )
         .map_err(|refused| match refused {
             Refused::Recording => ReadError::Recording,

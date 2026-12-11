@@ -35,8 +35,8 @@ use toolcrab_tts::{Language, ProcessEngine, Tier};
 use toolcrab_ui::key;
 
 use service::{
-    Deps, Found, MAX_READ_CHARS, Model, Outcome, Publish, ReadError, Reading, Reason, Sounds,
-    Source, Sources, State, Status,
+    Control, ControlError, Deps, Found, MAX_READ_CHARS, Model, Moved, Outcome, PAUSE_LIMIT,
+    Publish, ReadError, ReadPlace, Reading, Reason, Sounds, Source, Sources, State, Status,
 };
 
 pub const ID: &str = "read_aloud";
@@ -49,6 +49,11 @@ pub const READ_SELECTION: &str = "read_aloud.read_selection";
 /// Where a reading is: what the CLI asks after a read command until it hears speech or an end.
 pub const READ_RESULT: &str = "read_aloud.read_result";
 pub const STOP: &str = "read_aloud.stop";
+pub const PAUSE: &str = "read_aloud.pause";
+pub const RESUME: &str = "read_aloud.resume";
+pub const PREVIOUS: &str = "read_aloud.previous";
+pub const REPEAT: &str = "read_aloud.repeat";
+pub const SET_SPEED: &str = "read_aloud.set_speed";
 /// How long a clipboard read may wait for the app that holds it (X11).
 const CLIPBOARD_WAIT: Duration = Duration::from_secs(2);
 /// The folder of the voice model's files in the app's `models` folder.
@@ -299,6 +304,7 @@ fn start_system(
     keep: Keep,
     publish: Publish,
     tell: Tell,
+    moved: Moved,
 ) -> Result<Arc<dyn Model>> {
     let tier = this_tier().ok_or_else(|| anyhow!("Read aloud is not offered on this computer"))?;
     let models = toolcrab_platform::app_dirs()?.data.join("models");
@@ -317,13 +323,15 @@ fn start_system(
         sounds: Arc::new(SystemSounds(arbiter.clone(), tell)),
         arbiter,
         sources: Arc::new(SystemSources::default()),
+        pause_limit: PAUSE_LIMIT,
+        moved,
     };
     Ok(service::start(deps, keep, publish)?)
 }
 
 /// Starts the service with what the app shares (`ReadAloudFeature::start_model`).
 type StartModel =
-    dyn Fn(Option<Arc<Budget>>, Arbiter, Keep, Publish, Tell) -> Result<Arc<dyn Model>>;
+    dyn Fn(Option<Arc<Budget>>, Arbiter, Keep, Publish, Tell, Moved) -> Result<Arc<dyn Model>>;
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
@@ -338,6 +346,8 @@ pub struct Shared {
     status: Mutex<Option<Status>>,
     on_change: Mutex<Option<OnChange>>,
     on_refused: Mutex<Option<Tell>>,
+    /// A speed the user set during a reading, for the UI to store as the setting.
+    speed_to_save: Mutex<Option<i64>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -350,9 +360,35 @@ impl Shared {
         lock(&self.status).clone()
     }
 
-    /// Called after each new status, from the thread that made it.
+    /// Called after each new status, each move of the reading's place and each speed to
+    /// save, from the thread that made it.
     pub fn set_on_change(&self, on_change: OnChange) {
         *lock(&self.on_change) = Some(on_change);
+    }
+
+    /// Where the reading that runs is, for the user's player only; `None` while none runs.
+    pub fn place(&self) -> Option<ReadPlace> {
+        let model = lock(&self.model).clone();
+        model?.place()
+    }
+
+    /// The speed in percent set with `SET_SPEED` since the last call, to store as
+    /// `read_aloud.speed_percent`.
+    pub fn take_speed_to_save(&self) -> Option<i64> {
+        lock(&self.speed_to_save).take()
+    }
+
+    fn save_speed(&self, percent: i64) {
+        lock(&self.settings).speed_percent = percent;
+        *lock(&self.speed_to_save) = Some(percent);
+        self.notify();
+    }
+
+    fn notify(&self) {
+        let on_change = lock(&self.on_change).clone();
+        if let Some(on_change) = on_change {
+            on_change();
+        }
     }
 
     /// The saved settings, given at start and after every change.
@@ -388,10 +424,7 @@ impl Shared {
 
     fn publish(&self, status: Option<Status>) {
         *lock(&self.status) = status;
-        let on_change = lock(&self.on_change).clone();
-        if let Some(on_change) = on_change {
-            on_change();
-        }
+        self.notify();
     }
 }
 
@@ -465,6 +498,16 @@ pub fn read_error_text(locale: &str, error: &ReadError) -> String {
     }
 }
 
+/// The text of `error` in `locale`, as `read_error_text`.
+fn control_error_text(locale: &str, error: &ControlError) -> String {
+    match error {
+        ControlError::NothingRead => {
+            toolcrab_ui::i18n::text_in(locale, key!("read_aloud.quick.not_reading"), &[])
+        }
+        ControlError::Failed(why) => read_error_text(locale, &ReadError::Failed(why.clone())),
+    }
+}
+
 /// The answer of a read command or of `READ_RESULT` for reading `id` at `outcome`: a `poll` of
 /// `READ_RESULT` until the speech is heard or the reading ended.
 fn outcome_json(id: u64, outcome: Outcome) -> Result<Value> {
@@ -533,6 +576,7 @@ fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -
         answer["detail"] = json!(read_error_text("en", &ReadError::NoRoom(refused)));
     }
     answer["reading"] = json!(status.reading);
+    answer["paused"] = json!(status.paused);
     if let Some(why) = &status.delete_failure {
         answer["delete_error"] = json!(format!("a file could not be deleted: {}", why.kind));
     }
@@ -549,6 +593,20 @@ fn read_spec(name: &str, what: &str) -> CommandSpec {
              {MAX_READ_CHARS} characters (the text was cut cue). An error also shows a system \
              notification with its reason. It answers `reading` (its number) and `state` as \
              read_aloud.read_result does; never the text."
+        ),
+        Effect::Changes,
+    )
+    .logs(LogArgs::All)
+    .user_only()
+}
+
+/// A command on the reading that runs: the user's only, as its answer tells whether one runs.
+fn control_spec(name: &str, what: &str) -> CommandSpec {
+    CommandSpec::without_params(
+        name,
+        &format!(
+            "{what} Refused when no reading runs. It answers `paused`: whether the reading is \
+             paused now."
         ),
         Effect::Changes,
     )
@@ -592,12 +650,19 @@ impl Feature for ReadAloudFeature {
                 shared.refused(error);
             }
         });
+        let shared = Arc::downgrade(&self.shared);
+        let moved: Moved = Arc::new(move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.notify();
+            }
+        });
         let started = (self.start_model)(
             self.budget.clone(),
             self.arbiter.clone(),
             keep,
             publish,
             tell,
+            moved,
         );
         match started {
             Ok(model) => {
@@ -633,10 +698,10 @@ impl Feature for ReadAloudFeature {
                  files it left are used as they are. Then the settings as stored: \
                  `keep`, `speed_percent`, `default_language` (auto or a code), and \
                  `default_language_in_use`, the code that auto stands for now. For the user \
-                 only: `reading` is true while a reading runs, and after a reading found no room \
-                 in memory for the voice model, `reason` is no_room until the next one. An \
-                 agent's answer leaves both out, as they follow when the user reads and how long \
-                 the text is.",
+                 only: `reading` is true while a reading runs, `paused` while it is paused, and \
+                 after a reading found no room in memory for the voice model, `reason` is no_room \
+                 until the next one. An agent's answer leaves them out, as they follow when the \
+                 user reads and how long the text is.",
                 Effect::ReadOnly,
             ),
             CommandSpec::without_params(
@@ -706,6 +771,45 @@ impl Feature for ReadAloudFeature {
                 Effect::Idempotent,
             )
             .logs(LogArgs::All),
+            control_spec(
+                PAUSE,
+                "Pause the reading aloud. The voice model stays loaded while the text is still \
+                 being spoken. A reading paused for five minutes in a row stops by itself.",
+            ),
+            control_spec(RESUME, "Go on with a paused reading from where it stopped."),
+            control_spec(
+                PREVIOUS,
+                "Go back to the start of the part being read. Within its first second, go to \
+                 the part before instead. A paused reading stays paused.",
+            ),
+            control_spec(
+                REPEAT,
+                "Read the part being read again from its start. A paused reading stays paused.",
+            ),
+            CommandSpec {
+                name: SET_SPEED.into(),
+                description: "Change the speed of the reading that runs, at once. It is kept \
+                              as the reading speed setting (speed_percent). Refused when no \
+                              reading runs. It answers `speed_percent`."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "percent": {
+                            "type": "integer",
+                            "minimum": MIN_SPEED_PERCENT,
+                            "maximum": MAX_SPEED_PERCENT,
+                            "description": "The speed in percent of the voice's own pace.",
+                        },
+                    },
+                    "required": ["percent"],
+                    "x-positional": ["percent"],
+                }),
+                effect: Effect::Changes,
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All)
+            .user_only(),
         ]
     }
 
@@ -725,6 +829,7 @@ impl Feature for ReadAloudFeature {
             let mut answer = status_json(&status, &settings, &toolcrab_ui::i18n::locale());
             if agent && let Some(fields) = answer.as_object_mut() {
                 fields.remove("reading");
+                fields.remove("paused");
             }
             answer
         };
@@ -772,6 +877,31 @@ impl Feature for ReadAloudFeature {
             STOP => {
                 let stopped = model.stop_reading().filter(|_| !agent);
                 Ok(json!({ "stopped": stopped }))
+            }
+            PAUSE | RESUME | PREVIOUS | REPEAT => {
+                let control = match command.name.as_str() {
+                    PAUSE => Control::Pause,
+                    RESUME => Control::Resume,
+                    PREVIOUS => Control::Previous,
+                    _ => Control::Repeat,
+                };
+                model
+                    .control(control)
+                    .map_err(|error| anyhow!(control_error_text("en", &error)))?;
+                Ok(json!({ "paused": model.status().paused }))
+            }
+            SET_SPEED => {
+                let Some(percent) = command.args["percent"]
+                    .as_i64()
+                    .filter(|percent| (MIN_SPEED_PERCENT..=MAX_SPEED_PERCENT).contains(percent))
+                else {
+                    bail!("`percent` must be {MIN_SPEED_PERCENT} to {MAX_SPEED_PERCENT}");
+                };
+                model
+                    .control(Control::Speed(percent as f32 / 100.0))
+                    .map_err(|error| anyhow!(control_error_text("en", &error)))?;
+                self.shared.save_speed(percent);
+                Ok(json!({ "speed_percent": percent }))
             }
             other => bail!("unknown command `{other}`"),
         }

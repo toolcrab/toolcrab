@@ -1865,6 +1865,16 @@ read_aloud.read_selection: changed | read_aloud.read_selection
 read_aloud.read_selection odd: read_aloud.read_selection x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 read_aloud.stop: changed | read_aloud.stop
 read_aloud.stop odd: read_aloud.stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.pause: changed | read_aloud.pause
+read_aloud.pause odd: read_aloud.pause x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.resume: changed | read_aloud.resume
+read_aloud.resume odd: read_aloud.resume x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.previous: changed | read_aloud.previous
+read_aloud.previous odd: read_aloud.previous x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.repeat: changed | read_aloud.repeat
+read_aloud.repeat odd: read_aloud.repeat x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.set_speed: changed | read_aloud.set_speed percent=50
+read_aloud.set_speed odd: read_aloud.set_speed percent=<percent> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1

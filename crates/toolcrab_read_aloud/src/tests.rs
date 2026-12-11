@@ -190,7 +190,7 @@ fn feature(dir: &std::path::Path, budget: &Arc<Budget>) -> (ReadAloudFeature, St
     let started = Started::default();
     let slot = started.clone();
     let feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, keep, publish, _| {
+        start_model: Box::new(move |budget, arbiter, keep, publish, _, _| {
             let model = service::start(
                 Deps {
                     arbiter,
@@ -252,6 +252,7 @@ fn the_commands_need_a_running_feature_and_the_status_names_the_model() {
             "default_language": "auto",
             "default_language_in_use": "en",
             "reading": false,
+            "paused": false,
         })
     );
     run(&mut feature, MODEL_DOWNLOAD).unwrap();
@@ -386,13 +387,14 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
 #[test]
 fn a_failed_start_leaves_no_status_behind() {
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(|_, _, _, publish, _| {
+        start_model: Box::new(|_, _, _, publish, _, _| {
             publish(Status {
                 state: State::Unready(Reason::Starting),
                 set: &SET,
                 model: ModelState::Missing,
                 delete_failure: None,
                 reading: false,
+                paused: false,
                 no_room: None,
             });
             Err(anyhow!("no thread for the start"))
@@ -538,6 +540,7 @@ fn the_status_answers_every_reason_and_names_no_path() {
             model,
             delete_failure,
             reading: false,
+            paused: false,
             no_room: None,
         };
         let mut expected = json!({
@@ -549,6 +552,7 @@ fn the_status_answers_every_reason_and_names_no_path() {
             "default_language": "auto",
             "default_language_in_use": "de",
             "reading": false,
+            "paused": false,
         });
         for (key, value) in extra.as_object().unwrap() {
             expected[key] = value.clone();
@@ -567,6 +571,7 @@ fn the_status_gives_the_stored_speed_and_language_and_the_language_in_use() {
         model: ModelState::Ready,
         delete_failure: None,
         reading: false,
+        paused: false,
         no_room: None,
     };
     for (speed, language, ui, in_use) in [
@@ -602,7 +607,16 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         let spec = commands.iter().find(|spec| spec.name == name).unwrap();
         spec.offered_to_agents(&settings)
     };
-    for name in [READ_CLIPBOARD, READ_SELECTION, READ_RESULT] {
+    for name in [
+        READ_CLIPBOARD,
+        READ_SELECTION,
+        READ_RESULT,
+        PAUSE,
+        RESUME,
+        PREVIOUS,
+        REPEAT,
+        SET_SPEED,
+    ] {
         assert!(!offered(name), "{name} is never offered to agents");
     }
     assert!(
@@ -619,7 +633,7 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         Some(Capability::SelectionCopy),
         "hidden where the system gives no selection"
     );
-    for name in [STATUS, READ_CLIPBOARD, READ_RESULT, STOP] {
+    for name in [STATUS, READ_CLIPBOARD, READ_RESULT, STOP, PAUSE, SET_SPEED] {
         assert_eq!(needs(name), None, "{name}");
     }
 }
@@ -630,6 +644,8 @@ pub(crate) struct ReadsSeven {
     stopped: std::sync::atomic::AtomicBool,
     no_room: Mutex<Option<toolcrab_engine_kit::NoRoom>>,
     pub(crate) refused: Mutex<Vec<ReadError>>,
+    controls: Mutex<Vec<Control>>,
+    paused: std::sync::atomic::AtomicBool,
 }
 
 impl Model for ReadsSeven {
@@ -640,6 +656,7 @@ impl Model for ReadsSeven {
             model: ModelState::Ready,
             delete_failure: None,
             reading: !self.stopped.load(std::sync::atomic::Ordering::SeqCst),
+            paused: self.paused.load(std::sync::atomic::Ordering::SeqCst),
             no_room: *lock(&self.no_room),
         }
     }
@@ -665,6 +682,27 @@ impl Model for ReadsSeven {
     fn refuse(&self, error: ReadError) {
         lock(&self.refused).push(error);
     }
+    fn control(&self, control: Control) -> std::result::Result<(), ControlError> {
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ControlError::NothingRead);
+        }
+        match control {
+            Control::Pause => self.paused.store(true, std::sync::atomic::Ordering::SeqCst),
+            Control::Resume => self
+                .paused
+                .store(false, std::sync::atomic::Ordering::SeqCst),
+            _ => {}
+        }
+        lock(&self.controls).push(control);
+        Ok(())
+    }
+    fn place(&self) -> Option<ReadPlace> {
+        Some(ReadPlace {
+            unit: 2,
+            units: 5,
+            text: "Secret words here.".into(),
+        })
+    }
 }
 
 /// A started feature over a `ReadsSeven`; `tell` gets the feature's `Tell`.
@@ -675,7 +713,7 @@ fn reading_seven(tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
 /// `reading_seven` over `model`.
 fn seven_over(model: Arc<ReadsSeven>, tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(move |_, _, _, _, given| {
+        start_model: Box::new(move |_, _, _, _, given, _| {
             *lock(&tell) = Some(given);
             Ok(model.clone() as Arc<dyn Model>)
         }),
@@ -741,6 +779,103 @@ fn an_agent_is_never_told_whether_a_reading_runs_and_the_user_is() {
     );
 }
 
+fn set_speed(feature: &mut ReadAloudFeature, percent: Value) -> Result<Value> {
+    feature.handle(Command::new(SET_SPEED, json!({ "percent": percent })))
+}
+
+#[test]
+fn the_controls_reach_the_reading_and_a_speed_set_is_kept_as_the_setting() {
+    let model = Arc::new(ReadsSeven::default());
+    let mut feature = seven_over(model.clone(), Arc::default());
+    for (name, paused) in [
+        (PAUSE, true),
+        (PREVIOUS, true),
+        (REPEAT, true),
+        (RESUME, false),
+    ] {
+        assert_eq!(
+            run(&mut feature, name).unwrap(),
+            json!({ "paused": paused }),
+            "{name}"
+        );
+    }
+    for percent in [MIN_SPEED_PERCENT, MAX_SPEED_PERCENT, 125] {
+        assert_eq!(
+            set_speed(&mut feature, json!(percent)).unwrap(),
+            json!({ "speed_percent": percent })
+        );
+        assert_eq!(feature.shared().take_speed_to_save(), Some(percent));
+        assert_eq!(lock(&feature.shared.settings).speed_percent, percent);
+    }
+    for wrong in [json!(49), json!(201), json!(-1), json!("100"), json!(1.5)] {
+        let error = set_speed(&mut feature, wrong.clone()).unwrap_err();
+        assert_eq!(error.to_string(), "`percent` must be 50 to 200", "{wrong}");
+    }
+    assert_eq!(feature.shared().take_speed_to_save(), None, "nothing new");
+    assert_eq!(lock(&feature.shared.settings).speed_percent, 125);
+    assert_eq!(
+        *lock(&model.controls),
+        [
+            Control::Pause,
+            Control::Previous,
+            Control::Repeat,
+            Control::Resume,
+            Control::Speed(0.5),
+            Control::Speed(2.0),
+            Control::Speed(1.25),
+        ]
+    );
+
+    run(&mut feature, STOP).unwrap();
+    for name in [PAUSE, RESUME, PREVIOUS, REPEAT] {
+        let error = run(&mut feature, name).unwrap_err();
+        assert_eq!(error.to_string(), "Nothing is being read aloud.", "{name}");
+    }
+    let error = set_speed(&mut feature, json!(100)).unwrap_err();
+    assert_eq!(error.to_string(), "Nothing is being read aloud.");
+    assert_eq!(feature.shared().take_speed_to_save(), None, "not stored");
+    assert_eq!(lock(&feature.shared.settings).speed_percent, 125);
+
+    let spec = feature
+        .commands()
+        .into_iter()
+        .find(|spec| spec.name == SET_SPEED)
+        .unwrap();
+    let percent = &spec.params["properties"]["percent"];
+    assert_eq!(
+        (&percent["minimum"], &percent["maximum"]),
+        (&json!(MIN_SPEED_PERCENT), &json!(MAX_SPEED_PERCENT)),
+        "the setting's range"
+    );
+}
+
+#[test]
+fn an_agent_never_sees_the_pause_and_no_answer_carries_the_place() {
+    let mut feature = reading_seven(Arc::default());
+    run(&mut feature, PAUSE).unwrap();
+    assert_eq!(run(&mut feature, STATUS).unwrap()["paused"], true);
+    let place = feature.shared().place().unwrap();
+    assert_eq!((place.unit, place.units), (2, 5), "the UI has it");
+    let mut answers = vec![];
+    for name in [STATUS, MODEL_DOWNLOAD, MODEL_CANCEL] {
+        let answer = as_agent(&mut feature, name);
+        assert!(answer.get("paused").is_none(), "{name}: {answer}");
+        answers.push(answer);
+    }
+    for name in [STATUS, PAUSE, RESUME, PREVIOUS, REPEAT, READ_CLIPBOARD] {
+        answers.push(run(&mut feature, name).unwrap());
+    }
+    answers.push(set_speed(&mut feature, json!(150)).unwrap());
+    answers.push(as_agent(&mut feature, STOP));
+    for answer in answers {
+        let text = answer.to_string();
+        assert!(
+            !text.contains("Secret") && !text.contains("units"),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn what_the_service_tells_reaches_the_ui_only_while_the_feature_lives() {
     let given = Arc::<Mutex<Option<Tell>>>::default();
@@ -776,7 +911,7 @@ fn reading_feature(
     }
     let at = dir.clone();
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, keep, publish, _| {
+        start_model: Box::new(move |budget, arbiter, keep, publish, _, _| {
             let deps = Deps {
                 arbiter,
                 sources: sources.clone(),
@@ -889,6 +1024,7 @@ fn no_room_shows_as_its_own_reason_in_the_status_and_a_reading_as_reading() {
         model: ModelState::Ready,
         delete_failure: None,
         reading: false,
+        paused: false,
         no_room: Some(toolcrab_engine_kit::NoRoom {
             needs: 1_400_000_000,
             busy: 3_000_000_001,
@@ -904,6 +1040,7 @@ fn no_room_shows_as_its_own_reason_in_the_status_and_a_reading_as_reading() {
     );
     let reading = Status {
         reading: true,
+        paused: false,
         no_room: None,
         ..status
     };

@@ -250,6 +250,7 @@ mod tests {
             model: ModelState::Ready,
             delete_failure: None,
             reading,
+            paused: false,
             no_room: None,
         }
     }

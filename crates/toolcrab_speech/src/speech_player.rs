@@ -281,6 +281,23 @@ impl SpeechPlayer {
         self.wake();
     }
 
+    /// Jumps to the start of the current sentence, however long it has played; in the pause
+    /// after a unit, to its last sentence. Paused stays paused; a failed output as
+    /// [`SpeechPlayer::previous_sentence`].
+    pub fn restart_sentence(&self) {
+        let mut inner = lock(&self.inner);
+        if inner.done {
+            return;
+        }
+        let here = inner.halt();
+        let target = inner
+            .place_of(here)
+            .map_or(Pos::START, |place| inner.start_of(place.sentence));
+        inner.jump(target);
+        drop(inner);
+        self.wake();
+    }
+
     /// Jumps to the start of the next sentence; `false` (and nothing changes) when it has not
     /// arrived yet or the playback ended. Also `false` when the output cannot start again: the
     /// playback then ends with `End(PlayEnd::Failed)`.
