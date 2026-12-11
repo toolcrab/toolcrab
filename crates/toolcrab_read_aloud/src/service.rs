@@ -141,7 +141,8 @@ pub trait Model: Send + Sync {
     /// Stops the reading at once, a load or a speech under way too; nothing when none runs.
     /// The number of the reading stopped.
     fn stop_reading(&self) -> Option<u64>;
-    /// Tells the user a reading was not asked for, for `error`, as a refused `read` is told.
+    /// A read the app refused before asking for it, for `error`, as a refused `read`: the
+    /// reading that runs stops, then the user is told.
     fn refuse(&self, error: ReadError);
 }
 
@@ -702,6 +703,7 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
     }
 
     fn refuse(&self, error: ReadError) {
+        self.end_reading();
         self.tell(&error);
     }
 }

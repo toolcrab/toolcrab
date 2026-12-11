@@ -492,3 +492,73 @@ fn the_helpers_log_of_a_unit_reaches_no_log_line_and_no_error() {
         tells_no_size(line);
     }
 }
+
+#[test]
+fn a_helper_that_hangs_is_killed_after_the_unit_timeout_with_no_frame() {
+    let engine = engine().with_unit_timeout(Duration::from_millis(300));
+    let model = load(&engine, "ok").unwrap();
+    let pid = model.pid();
+    assert_eq!(
+        speak(&engine, &model, &unit("ok", Some(0.5)), &no()).1,
+        Ok(12_000),
+        "a unit that answers in time"
+    );
+    let (pieces, result) = speak(&engine, &model, &unit("hang", None), &no());
+    assert!(pieces.is_empty());
+    let Err(Error::HelperDied(why)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        why.contains("no sound from the helper within 0.3 s"),
+        "{why}"
+    );
+    assert!(gone(pid), "killed and reaped");
+    assert!(!engine.is_alive(&model));
+    assert_eq!(
+        speak(&engine, &model, &unit("ok", None), &no()).1,
+        Err(Error::NotLoaded)
+    );
+}
+
+#[test]
+fn the_unit_timeout_counts_from_the_last_frame_not_from_the_request() {
+    let engine = engine().with_unit_timeout(Duration::from_secs(1));
+    let model = load(&engine, "ok").unwrap();
+    let (pieces, result) = speak(&engine, &model, &unit("slow", None), &no());
+    assert_eq!(
+        result,
+        Ok(400),
+        "four frames, 1.2 s in all, none 1 s after the one before"
+    );
+    assert_eq!(pieces, [100; 4]);
+    assert!(engine.is_alive(&model));
+}
+
+#[test]
+fn a_frame_out_of_turn_is_named_by_its_kind_without_a_request_id() {
+    for (text, kind) in [("stray", "Audio"), ("stray-after", "End")] {
+        let engine = engine();
+        let model = load(&engine, "ok").unwrap();
+        for _ in 0..2 {
+            assert!(speak(&engine, &model, &unit("ok", None), &no()).1.is_ok());
+        }
+        let mut result = speak(&engine, &model, &unit(text, None), &no()).1;
+        if text == "stray-after" {
+            assert_eq!(result, Ok(100), "its own reply is whole");
+            result = speak(&engine, &model, &unit("ok", None), &no()).1;
+        }
+        let Err(Error::HelperDied(why)) = result else {
+            panic!("{text}: {result:?}");
+        };
+        assert!(
+            why.starts_with(&format!("a frame out of turn: {kind} (")),
+            "{text}: {why}"
+        );
+        // Request 3 or 4, the stray frame's id 4003.
+        for digit in ['3', '4', '0'] {
+            assert!(!why.contains(digit), "{text}: {digit} in {why}");
+        }
+        assert!(!why.contains("request"), "{text}: {why}");
+        assert!(gone(model.pid()));
+    }
+}

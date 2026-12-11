@@ -148,10 +148,22 @@ pub(crate) fn deps(
     }
 }
 
+/// A test's step, run once on the thread that reaches it.
+pub(crate) type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+fn run_hook(hook: &Hook) {
+    let step = lock(hook).take();
+    if let Some(step) = step {
+        step();
+    }
+}
+
 /// The cues and notices asked for, and outputs that take every sample at once and count it, or
 /// none while `hold` is set.
 #[derive(Default)]
 pub(crate) struct FakeSounds {
+    /// Runs at the next `output`, before it opens.
+    pub(crate) on_output: Hook,
     pub(crate) cues: Mutex<Vec<Cue>>,
     pub(crate) notices: Mutex<Vec<ReadError>>,
     /// Outputs opened so far.
@@ -176,6 +188,7 @@ impl FakeSounds {
 
 impl Sounds for FakeSounds {
     fn output(&self) -> Result<Box<dyn Output>, String> {
+        run_hook(&self.on_output);
         if self.no_device.load(Ordering::SeqCst) {
             return Err("no output device".into());
         }
@@ -255,6 +268,8 @@ pub(crate) struct FakeSources {
     pub(crate) clipboard: Mutex<Result<Found, String>>,
     pub(crate) selection: Mutex<Result<Found, String>>,
     pub(crate) clipboard_reads: AtomicUsize,
+    /// Runs at the next read of either, before it reads.
+    pub(crate) on_read: Hook,
 }
 
 impl Default for FakeSources {
@@ -263,6 +278,7 @@ impl Default for FakeSources {
             clipboard: Mutex::new(Ok(Found::Nothing)),
             selection: Mutex::new(Ok(Found::Nothing)),
             clipboard_reads: AtomicUsize::new(0),
+            on_read: Hook::default(),
         }
     }
 }
@@ -275,11 +291,13 @@ impl FakeSources {
 
 impl Sources for FakeSources {
     fn clipboard(&self) -> Result<Found, String> {
+        run_hook(&self.on_read);
         self.clipboard_reads.fetch_add(1, Ordering::SeqCst);
         lock(&self.clipboard).clone()
     }
 
     fn selection(&self) -> Result<Found, String> {
+        run_hook(&self.on_read);
         lock(&self.selection).clone()
     }
 }

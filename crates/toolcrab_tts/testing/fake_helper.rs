@@ -12,8 +12,11 @@
 //!   `die-silent`: one `Audio` frame, exit 6 with no stderr; `hang`: `Start`, then sleeps forever;
 //!   `huge`: `Start`, then an `Audio` header of 4 GiB and sleeps forever; `log`: the `UNIT_LOG`
 //!   lines and 2 MiB of empty stderr lines (more than a pipe holds, so the lines are read before
-//!   the reply), then the usual reply; `quit`: the usual reply, then one stderr line and exit 5; any
-//!   other text: `duration` × 24 kHz samples (else 100) in 1 s frames.
+//!   the reply), then the usual reply; `quit`: the usual reply, then one stderr line and exit 5;
+//!   `stray`: `Start`, an `Audio` frame of request id + 4000, exit 8; `stray-after`: the usual
+//!   reply, then an `End` frame of request id + 4000; `slow`: `Start`, then `SLOW_FRAMES` frames
+//!   of 100 samples, each `SLOW_GAP` after the one before, and `End`; any other text: `duration`
+//!   × 24 kHz samples (else 100) in 1 s frames.
 //!
 //! A request must carry exactly the fields the lib sends (unknown fields are refused, as by the
 //! real helper); the limits are not checked.
@@ -24,6 +27,9 @@ use std::time::Duration;
 
 /// How long the `hold-stdout` copy keeps the helper's stdout open; well past the lib's grace.
 const HOLD: Duration = Duration::from_secs(2);
+/// The frames of `slow` and the wait before each: together past a limit set between the two.
+const SLOW_FRAMES: u32 = 4;
+const SLOW_GAP: Duration = Duration::from_millis(300);
 /// What the engine logs of each unit, as the real one does: sizes that tell the text's length.
 const UNIT_LOG: &str = "[TTS] Prompt: B'=2 K=8 S=917 c_len=451 u_len=466\n\
                         [Perf] Total 812.4 ms (T=93, audio 3.72 s, RTF 0.218)\n";
@@ -163,6 +169,24 @@ fn main() {
             "hang" => loop {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             },
+            "stray" => {
+                frame(&mut out, 2, id + 4000, &pcm[..200]).unwrap();
+                out.flush().unwrap();
+                std::process::exit(8);
+            }
+            "stray-after" => {
+                frame(&mut out, 2, id, &pcm).unwrap();
+                frame(&mut out, 3, id, &[0]).unwrap();
+                frame(&mut out, 3, id + 4000, &[0]).unwrap();
+            }
+            "slow" => {
+                for _ in 0..SLOW_FRAMES {
+                    std::thread::sleep(SLOW_GAP);
+                    frame(&mut out, 2, id, &pcm[..200]).unwrap();
+                    out.flush().unwrap();
+                }
+                frame(&mut out, 3, id, &[0]).unwrap();
+            }
             _ => {
                 for chunk in pcm.chunks(48_000) {
                     frame(&mut out, 2, id, chunk).unwrap();

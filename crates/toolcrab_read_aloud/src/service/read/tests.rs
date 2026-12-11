@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use toolcrab_engine_kit::{Budget, Holder, Keep};
 use toolcrab_fetch::DownloadError;
@@ -624,11 +624,11 @@ fn a_reading_keeps_an_at_once_model_loaded_to_its_end_and_unloads_it_once() {
     assert_eq!(rig.spoken().len(), 9, "nothing after the stop");
 }
 
-#[test]
-fn a_reading_counts_as_in_use_for_the_budget_until_its_end() {
-    let rig = Rig::roomy("keep-in-use");
-    let other_dir = folder("keep-in-use-other");
-    let model = other_dir.join("big.gguf");
+/// Another holder in the rig's budget, of a model that takes nearly all of it, kept `keep`; and
+/// its folder.
+fn other_holder(rig: &Rig, name: &str, keep: Keep) -> (Arc<SpeechHolder<FakeEngine>>, PathBuf) {
+    let dir = folder(name);
+    let model = dir.join("big.gguf");
     std::fs::write(&model, vec![0; 999]).unwrap();
     let other = Holder::start_sharing(
         Loads(FakeEngine::new(Arc::new(RealClock))),
@@ -641,11 +641,18 @@ fn a_reading_counts_as_in_use_for_the_budget_until_its_end() {
     other.configure(
         ModelFiles {
             model: model.clone(),
-            codec: model.clone(),
+            codec: model,
             options: LoadOptions::default(),
         },
-        Keep::FiveMinutes,
+        keep,
     );
+    (other, dir)
+}
+
+#[test]
+fn a_reading_counts_as_in_use_for_the_budget_while_units_are_left_to_speak() {
+    let rig = Rig::roomy("keep-in-use");
+    let (other, other_dir) = other_holder(&rig, "keep-in-use-other", Keep::FiveMinutes);
     let id = waiting(&rig);
     let refused = other.run(&AtomicBool::new(false), |_| Ok(()));
     assert!(matches!(refused, Err(Error::NoRoom(_))), "{refused:?}");
@@ -824,25 +831,7 @@ fn a_failure_of_a_long_reading_is_told_once_and_a_stop_a_replacement_or_nothing_
 #[test]
 fn no_room_in_the_budget_is_its_own_reason_until_the_next_reading() {
     let rig = Rig::new("no-room");
-    let other_dir = folder("no-room-other");
-    let model = other_dir.join("big.gguf");
-    std::fs::write(&model, vec![0; 999]).unwrap();
-    let other = Holder::start_sharing(
-        Loads(FakeEngine::new(Arc::new(RealClock))),
-        Arc::new(crate::service::tests::Still),
-        "test-other",
-        &rig.budget,
-        Error::NoRoom,
-    )
-    .unwrap();
-    other.configure(
-        ModelFiles {
-            model: model.clone(),
-            codec: model.clone(),
-            options: LoadOptions::default(),
-        },
-        Keep::FiveMinutes,
-    );
+    let (other, other_dir) = other_holder(&rig, "no-room-other", Keep::FiveMinutes);
     let (free, wait) = channel::<()>();
     let busy = other.clone();
     let user = std::thread::spawn(move || {
@@ -966,4 +955,203 @@ fn the_status_says_a_reading_runs_and_publishes_its_start_and_end() {
     rig.open();
     rig.ended(id);
     assert!(!lock(&rig.published).last().unwrap().reading);
+}
+
+/// Makes the next `output` wait: `reached` hears when it is reached, and it opens once `go`
+/// sends or is dropped.
+fn hold_output(rig: &Rig) -> (Receiver<()>, Sender<()>) {
+    let (reached, at) = channel();
+    let (go, wait) = channel::<()>();
+    *lock(&rig.sounds.on_output) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = wait.recv();
+    }));
+    (at, go)
+}
+
+fn reached(at: &Receiver<()>) {
+    at.recv_timeout(Duration::from_secs(5))
+        .expect("the output was not reached");
+}
+
+/// Waits until `holder` has `left` owners: each reading's thread is one until it ended.
+fn owners(holder: &Arc<SpeechHolder<FakeEngine>>, left: usize) {
+    until("the reading's thread", || Arc::strong_count(holder) == left);
+}
+
+#[test]
+fn a_failure_after_a_stop_a_newer_reading_or_the_module_stop_is_never_told() {
+    for case in ["stop", "newer", "module"] {
+        let rig = Rig::new(&format!("untold-{case}"));
+        let holder = rig.engine();
+        rig.sounds.no_device.store(true, Ordering::SeqCst);
+        let (at, go) = hold_output(&rig);
+        let id = rig.read_text("Fails late.");
+        reached(&at);
+        let (outcome, cues, left) = match case {
+            "stop" => {
+                Model::stop_reading(&*rig.model);
+                (Outcome::Stopped, vec![Cue::Accepted], 2)
+            }
+            "newer" => {
+                let newer = rig.read_text("");
+                assert_eq!(rig.ended(newer), Outcome::Failed(ReadError::EmptyClipboard));
+                (
+                    Outcome::Replaced,
+                    vec![Cue::Accepted, Cue::NothingToRead],
+                    2,
+                )
+            }
+            _ => {
+                rig.model.stop();
+                (Outcome::Stopped, vec![Cue::Accepted], 1)
+            }
+        };
+        drop(go);
+        owners(&holder, left);
+        assert_eq!(rig.outcome(id), outcome, "{case}");
+        assert_eq!(rig.cues(), cues, "{case}: no error cue");
+        assert!(rig.sounds.notices().is_empty(), "{case}: no notice");
+        assert!(!rig.reading());
+    }
+}
+
+#[test]
+fn a_reading_replaced_while_its_output_opens_never_silences_the_newer_one() {
+    let rig = Rig::new("replaced-at-floor");
+    let holder = rig.engine();
+    let (at, go) = hold_output(&rig);
+    let old = rig.read_text("The old text.");
+    reached(&at);
+    rig.sounds.hold.store(true, Ordering::SeqCst);
+    let newer = rig.read_text("The newer text.");
+    until("the newer speech", || {
+        rig.outcome(newer) == Outcome::Speaking { cut: false }
+            && rig.arbiter.sounding() == Some(Voice::ReadAloud)
+    });
+    drop(go);
+    owners(&holder, 3);
+    assert_eq!(rig.outcome(old), Outcome::Replaced);
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::ReadAloud));
+    assert_eq!(rig.outcome(newer), Outcome::Speaking { cut: false });
+    assert_eq!(
+        rig.sounds.running.load(Ordering::SeqCst),
+        1,
+        "the newer only"
+    );
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(newer), Outcome::Finished { cut: false });
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Accepted]);
+    assert!(rig.sounds.notices().is_empty());
+}
+
+#[test]
+fn a_reading_stopped_while_its_output_opens_never_silences_a_replay_already_playing() {
+    let rig = Rig::new("stopped-at-floor");
+    let holder = rig.engine();
+    let replay = rig
+        .arbiter
+        .take(Voice::Replay, || Ok::<_, ()>("the replay"))
+        .unwrap();
+    let (at, go) = hold_output(&rig);
+    let id = rig.read_text("Stopped before it sounds.");
+    reached(&at);
+    assert_eq!(Model::stop_reading(&*rig.model), Some(id));
+    drop(go);
+    owners(&holder, 2);
+    assert!(replay.is_on(), "the stopped reading never took the floor");
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    assert_eq!(rig.sounds.running.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+}
+
+/// Three units: all spoken while the first one plays.
+const THREE: &str = "One.\n\nTwo.\n\nThree.";
+
+#[test]
+fn the_model_is_free_for_others_once_the_last_unit_is_spoken_while_the_rest_plays() {
+    let rig = Rig::new("free-at-last-unit");
+    let (other, other_dir) = other_holder(&rig, "free-at-last-unit-other", Keep::AtOnce);
+    rig.sounds.hold.store(true, Ordering::SeqCst);
+    let id = rig.read_text(THREE);
+    until("the other model's load", || {
+        rig.spoken().len() == 3 && other.run(&AtomicBool::new(false), |_| Ok(())).is_ok()
+    });
+    assert_eq!(rig.outcome(id), Outcome::Speaking { cut: false });
+    assert!(!rig.loaded(), "the idle voice model gave way");
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.engine().loader().0.loads(),
+        1,
+        "the rest played without it"
+    );
+
+    Model::set_keep(&*rig.model, Keep::AtOnce);
+    rig.sounds.hold.store(true, Ordering::SeqCst);
+    let id = rig.read_text(THREE);
+    until("the unload while it plays", || {
+        rig.spoken().len() == 6 && !rig.loaded()
+    });
+    assert_eq!(rig.outcome(id), Outcome::Speaking { cut: false });
+    assert!(rig.reading());
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.engine().loader().0.loads(), 2, "one load per reading");
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Accepted]);
+    drop(other);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+#[test]
+fn a_recording_that_begins_while_the_source_is_read_drops_the_reading_before_its_cue() {
+    let rig = Rig::new("record-at-source");
+    let arbiter = rig.arbiter.clone();
+    *lock(&rig.sources.on_read) = Some(Box::new(move || drop(arbiter.record())));
+    let id = rig.read_text("Never read.");
+    assert_eq!(rig.ended(id), Outcome::Stopped, "begun and ended");
+
+    let (on, recording) = channel();
+    let arbiter = rig.arbiter.clone();
+    *lock(&rig.sources.on_read) = Some(Box::new(move || on.send(arbiter.record()).unwrap()));
+    *lock(&rig.sources.selection) = Ok(Found::Text("Never read either.".into()));
+    let id = rig.read(Source::Selection).unwrap();
+    assert_eq!(rig.ended(id), Outcome::Stopped, "still on");
+    let recording = recording.recv().unwrap();
+    assert!(rig.cues().is_empty(), "{:?}", rig.cues());
+    assert!(rig.sounds.notices().is_empty());
+    assert_eq!(rig.engine().loader().0.loads(), 0, "no load");
+    assert!(rig.spoken().is_empty());
+    assert_eq!(rig.sounds.opened.load(Ordering::SeqCst), 0);
+    drop(recording);
+
+    let id = rig.read_text("Read now.");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+}
+
+#[test]
+fn a_refusal_outside_read_stops_the_reading_that_runs_then_tells() {
+    let rig = Rig::new("refuse-stops");
+    Model::refuse(&*rig.model, ReadError::FocusStayed);
+    assert_eq!(rig.cues(), [Cue::Error], "none runs: told all the same");
+    lock(&rig.sounds.cues).clear();
+    lock(&rig.sounds.notices).clear();
+
+    let id = rig.speaking();
+    Model::refuse(&*rig.model, ReadError::FocusStayed);
+    assert!(!rig.reading(), "at once");
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+    assert_eq!(rig.sounds.notices(), [ReadError::FocusStayed]);
+    rig.silent();
+    rig.open();
+    until("the second unit's end", || !rig.engine().state().busy);
+    assert_eq!(rig.spoken().len(), 2, "nothing after the refusal");
+    assert_eq!(
+        rig.cues(),
+        [Cue::Accepted, Cue::Error],
+        "the stop itself is silent"
+    );
 }

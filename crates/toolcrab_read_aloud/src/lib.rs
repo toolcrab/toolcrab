@@ -377,8 +377,8 @@ impl Shared {
         }
     }
 
-    /// Tells the user `error` for a reading not asked for (its cue and notice); nothing while the
-    /// service does not run.
+    /// A read refused before it was asked for, for `error`: the reading that runs stops and the
+    /// user is told (its cue and notice); nothing while the service does not run.
     pub(crate) fn refuse(&self, error: ReadError) {
         let model = lock(&self.model).clone();
         if let Some(model) = model {
@@ -632,10 +632,11 @@ impl Feature for ReadAloudFeature {
                  why the last download failed. `delete_error` says the last deletion failed; the \
                  files it left are used as they are. Then the settings as stored: \
                  `keep`, `speed_percent`, `default_language` (auto or a code), and \
-                 `default_language_in_use`, the code that auto stands for now. After a reading \
-                 found no room in memory for the voice model, `reason` is no_room until the next \
-                 one. For the user only, `reading` is true while a reading runs; an agent's \
-                 answer leaves it out, as how long one runs follows the length of the text.",
+                 `default_language_in_use`, the code that auto stands for now. For the user \
+                 only: `reading` is true while a reading runs, and after a reading found no room \
+                 in memory for the voice model, `reason` is no_room until the next one. An \
+                 agent's answer leaves both out, as they follow when the user reads and how long \
+                 the text is.",
                 Effect::ReadOnly,
             ),
             CommandSpec::without_params(
@@ -712,11 +713,16 @@ impl Feature for ReadAloudFeature {
         let Some(model) = lock(&self.shared.model).clone() else {
             bail!("Read aloud is not running");
         };
-        // How long a reading runs follows the length of the user's text.
+        // How long a reading runs follows the length of the user's text; a reading's no_room
+        // comes and goes with the user's readings.
         let agent = toolcrab_core::acting_agent().is_some();
         let answer = |model: &dyn Model| {
             let settings = lock(&self.shared.settings).clone();
-            let mut answer = status_json(&model.status(), &settings, &toolcrab_ui::i18n::locale());
+            let mut status = model.status();
+            if agent {
+                status.no_room = None;
+            }
+            let mut answer = status_json(&status, &settings, &toolcrab_ui::i18n::locale());
             if agent && let Some(fields) = answer.as_object_mut() {
                 fields.remove("reading");
             }

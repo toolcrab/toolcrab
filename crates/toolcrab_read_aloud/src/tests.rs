@@ -628,6 +628,7 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
 #[derive(Default)]
 pub(crate) struct ReadsSeven {
     stopped: std::sync::atomic::AtomicBool,
+    no_room: Mutex<Option<toolcrab_engine_kit::NoRoom>>,
     pub(crate) refused: Mutex<Vec<ReadError>>,
 }
 
@@ -639,7 +640,7 @@ impl Model for ReadsSeven {
             model: ModelState::Ready,
             delete_failure: None,
             reading: !self.stopped.load(std::sync::atomic::Ordering::SeqCst),
-            no_room: None,
+            no_room: *lock(&self.no_room),
         }
     }
     fn set_keep(&self, _: Keep) {}
@@ -668,10 +669,15 @@ impl Model for ReadsSeven {
 
 /// A started feature over a `ReadsSeven`; `tell` gets the feature's `Tell`.
 fn reading_seven(tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
+    seven_over(Arc::default(), tell)
+}
+
+/// `reading_seven` over `model`.
+fn seven_over(model: Arc<ReadsSeven>, tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
     let mut feature = ReadAloudFeature {
         start_model: Box::new(move |_, _, _, _, given| {
             *lock(&tell) = Some(given);
-            Ok(Arc::new(ReadsSeven::default()) as Arc<dyn Model>)
+            Ok(model.clone() as Arc<dyn Model>)
         }),
         ..ReadAloudFeature::default()
     };
@@ -706,6 +712,32 @@ fn an_agent_is_never_told_whether_a_reading_runs_and_the_user_is() {
         run(&mut feature, STOP).unwrap(),
         json!({ "stopped": null }),
         "none runs any more"
+    );
+
+    let model = Arc::new(ReadsSeven::default());
+    *lock(&model.no_room) = Some(toolcrab_engine_kit::NoRoom {
+        needs: 900,
+        busy: 2_000,
+    });
+    let mut feature = seven_over(model.clone(), Arc::default());
+    for name in [STATUS, MODEL_DOWNLOAD, MODEL_CANCEL] {
+        let answer = as_agent(&mut feature, name);
+        assert_eq!(
+            answer["state"], "ready",
+            "{name}: no reading's no_room: {answer}"
+        );
+        assert!(answer.get("reason").is_none(), "{name}: {answer}");
+        assert!(answer.get("detail").is_none(), "{name}: {answer}");
+    }
+    let user = run(&mut feature, STATUS).unwrap();
+    assert_eq!(
+        (&user["state"], &user["reason"]),
+        (&json!("unready"), &json!("no_room")),
+        "the user is told: {user}"
+    );
+    assert!(
+        lock(&model.no_room).is_some(),
+        "the agent's look changed nothing"
     );
 }
 

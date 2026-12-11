@@ -475,7 +475,7 @@ fn take_since(
     floors: &mut Vec<Floor<Sound>>,
 ) -> bool {
     let taken = arbiter
-        .take_since(voice, since, || Ok::<_, ()>(sound("late", log)))
+        .take_since(voice, since, || true, || Ok::<_, ()>(sound("late", log)))
         .unwrap();
     taken.map(|floor| floors.push(floor)).is_some()
 }
@@ -544,9 +544,47 @@ fn a_recording_on_now_refuses_a_late_voice_noted_while_it_was_on() {
     let log = Log::default();
     let recording = arbiter.record();
     let since = arbiter.era();
-    let refused = arbiter.take_since(ReadAloud, since, || Ok::<_, ()>(sound("late", &log)));
+    let refused = arbiter.take_since(
+        ReadAloud,
+        since,
+        || true,
+        || Ok::<_, ()>(sound("late", &log)),
+    );
     assert!(matches!(refused, Err(Refused::Recording)));
     drop(recording);
     let mut floors = Vec::new();
     assert!(take_since(&arbiter, &log, ReadAloud, since, &mut floors));
+}
+
+#[test]
+fn a_late_voice_no_longer_wanted_inside_the_turn_never_silences_the_one_that_sounds() {
+    let arbiter = Arbiter::default();
+    let log = Log::default();
+    for voice in [ReadAloud, Replay] {
+        let since = arbiter.era();
+        let newer = take(&arbiter, &log, voice, "newer").unwrap();
+        drain(&log);
+        let asked = AtomicUsize::new(0);
+        let taken = arbiter
+            .take_since(
+                ReadAloud,
+                since,
+                || {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    false
+                },
+                || Ok::<_, ()>(sound("late", &log)),
+            )
+            .unwrap();
+        assert!(taken.is_none(), "{voice:?}");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(newer.is_on(), "the newer grant keeps sounding");
+        assert!(drain(&log).is_empty(), "the late voice never started");
+        drop(newer);
+    }
+    let mut floors = Vec::new();
+    assert!(
+        take_since(&arbiter, &log, ReadAloud, arbiter.era(), &mut floors),
+        "still wanted: granted"
+    );
 }

@@ -320,13 +320,16 @@ impl SpeechPlayer {
 
 /// [`SpeechPlayer::start`] as the read-aloud voice of `arbiter`: the voice that sounds stops
 /// first; refused while a recording is on, and `None` (nothing started) when a recording began
-/// or another voice took the floor since `since` ([`Arbiter::take_since`]). Dropping the floor
+/// or another voice took the floor since `since`, or `still_wanted` (run inside the arbiter's
+/// turn) answers false ([`Arbiter::take_since`]). Dropping the floor
 /// stops the speech; drop it on `End` too, so the floor is free. `on_event` must not call
 /// `Arbiter::take`, `record` or `hush`, nor wait for the dictation service thread, which may
 /// wait in those for this speech's drop: a deadlock.
+#[allow(clippy::too_many_arguments)]
 pub fn read_aloud(
     arbiter: &Arbiter,
     since: Era,
+    still_wanted: impl FnOnce() -> bool,
     output: Box<dyn Output>,
     rate: u32,
     speed: f32,
@@ -336,7 +339,7 @@ pub fn read_aloud(
     Option<Floor<SpeechPlayer>>,
     Refused<Box<dyn std::error::Error + Send + Sync>>,
 > {
-    arbiter.take_since(Voice::ReadAloud, since, || {
+    arbiter.take_since(Voice::ReadAloud, since, still_wanted, || {
         SpeechPlayer::start(output, rate, speed, pauses, on_event)
     })
 }

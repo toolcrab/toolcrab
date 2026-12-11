@@ -475,7 +475,9 @@ continuation) stops any voice and refuses voices until it ends; the microphone p
 voice (`Arbiter::hush`) but does not refuse them. A voice asked for some time before it sounds
 notes the arbiter's `Era` (recordings begun, grants per voice) when asked; `Arbiter::take_since`
 and `overtaken` drop it when a recording began or the other voice took the floor since then,
-checked inside the turn, so a reading asked before a dictation never sounds after it.
+and `take_since` also when its `still_wanted` (asked inside the turn) says a newer request of the
+same voice replaced it, so a reading asked before a dictation never sounds after it and an older
+reading never silences a newer one.
 
 **Attention** (`attention.rs`, model in `toolcrab_ui::attention`). Items the user should act on,
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
@@ -695,12 +697,14 @@ not otherwise heard (nothing to read, an error, a cut text: `Cue::Cut`). An erro
 the error cue) is also posted as a system notification with `read_error_text` in the app's
 language, once per reading, so a screen reader says why; a recording, a stop and a replaced
 reading post none. No answer, log line, notification or status carries the text, and an agent's
-`read_aloud.status` and `read_aloud.stop` never say whether a reading runs. A read command
+`read_aloud.status` and `read_aloud.stop` never say whether a reading runs, nor that one found
+no room. A read command
 answers at once with the reading's number; `read_aloud.read_result` is its own ask-again
 command, where a dictation's calls are asked again through `dictation.status`. The quick strip's
 Read selection first closes the panels and waits until the focus left Toolcrab, so the selection
 asked for is the one of the app the user was in; when Toolcrab keeps the focus past
-`FOCUS_WAIT`, it is refused as a paste is skipped.
+`FOCUS_WAIT`, it is refused as a paste is skipped, and stops the reading that runs as a refused
+read command does.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.

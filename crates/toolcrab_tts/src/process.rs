@@ -6,14 +6,16 @@
 //!   stderr line); no `Ready` within the load timeout kills it. A `Ready` later is a broken stream.
 //! - **Privacy:** after `Ready` the helper's stderr is drained unread: the engine logs each
 //!   unit's sizes there, which tell the length of the text. So a death after the load is
-//!   reported with why the stream ended and the exit status alone, and a frame by its kind.
+//!   reported with why the stream ended and the exit status alone, and a frame by its kind
+//!   alone: its request id counts the units spoken.
 //! - **Threads:** one drains stderr (until `Ready` into `log` at debug level, keeping the last
 //!   line); one reads frames from stdout into a channel and marks the helper dead on EOF or a bad
 //!   frame. `speak`
 //!   waits on the channel in short steps, so a blocked read never delays Stop during a request;
 //!   only the end of a helper already seen dead is awaited for up to `GRACE` in one wait.
 //! - **Stop and death:** a set cancel flag kills and reaps the helper; so does any break of the
-//!   stream, a panic in `on_audio` and `Drop`. A helper that died while idle is reaped by
+//!   stream, a unit with no frame for the unit timeout (a hung helper), a panic in `on_audio`
+//!   and `Drop`. A helper that died while idle is reaped by
 //!   `is_alive`, and the next `speak` reports its end. After that the `ProcessLoaded` is dead for
 //!   good: load again.
 
@@ -31,6 +33,10 @@ use crate::protocol::{Frame, request_line};
 
 /// How long `load` waits for the model by default.
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `speak` waits for the next frame of a unit by default. The helper sends a unit's
+/// audio only once it is synthesized: at most `MAX_DURATION_SECS` (30 s) of it, slower than real
+/// time on the CPU alone, so this leaves six times that.
+pub const UNIT_TIMEOUT: Duration = Duration::from_secs(180);
 /// How often `speak` looks at the cancel flag while it waits for a frame.
 const POLL: Duration = Duration::from_millis(10);
 /// How long a dying helper gets to exit on its own and finish its stderr before it is killed.
@@ -91,6 +97,7 @@ fn find_helper(
 pub struct ProcessEngine {
     helper: PathBuf,
     load_timeout: Duration,
+    unit_timeout: Duration,
 }
 
 impl ProcessEngine {
@@ -99,12 +106,19 @@ impl ProcessEngine {
         Self {
             helper,
             load_timeout: LOAD_TIMEOUT,
+            unit_timeout: UNIT_TIMEOUT,
         }
     }
 
     /// `load` gives up and kills the helper after `timeout` without its `Ready` frame.
     pub fn with_load_timeout(mut self, timeout: Duration) -> Self {
         self.load_timeout = timeout;
+        self
+    }
+
+    /// `speak` kills the helper and fails after `timeout` without a frame of its unit.
+    pub fn with_unit_timeout(mut self, timeout: Duration) -> Self {
+        self.unit_timeout = timeout;
         self
     }
 }
@@ -328,6 +342,7 @@ impl ProcessLoaded {
         unit: &Unit,
         on_audio: &mut dyn FnMut(&[i16]),
         cancel: &AtomicBool,
+        timeout: Duration,
     ) -> Result<usize> {
         unit.check()?;
         if cancel.load(Ordering::SeqCst) {
@@ -349,11 +364,7 @@ impl ProcessLoaded {
             Err(RecvTimeoutError::Timeout) => {
                 return Err(Error::HelperDied(self.die("the helper exited")));
             }
-            Ok(Ok(frame)) => {
-                return Err(Error::HelperDied(
-                    self.die(&format!("a frame out of turn: {}", kind(&frame))),
-                ));
-            }
+            Ok(Ok(frame)) => return Err(self.out_of_turn(&frame, None)),
             Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(Error::HelperDied(self.die("the helper reader stopped")));
@@ -372,19 +383,28 @@ impl ProcessLoaded {
             ));
         }
         let mut total = 0;
+        let mut heard = Instant::now();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 self.stop();
                 return Err(Error::Cancelled);
             }
             let frame = match session.frames.recv_timeout(POLL) {
-                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Timeout) if heard.elapsed() < timeout => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.stop();
+                    return Err(Error::HelperDied(format!(
+                        "no sound from the helper within {} s; it was stopped",
+                        timeout.as_secs_f32()
+                    )));
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(Error::HelperDied(self.die("the helper reader stopped")));
                 }
                 Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
                 Ok(Ok(frame)) => frame,
             };
+            heard = Instant::now();
             match frame {
                 Frame::Start { id: of } if of == id => {}
                 Frame::Audio { id: of, pcm } if of == id => {
@@ -402,14 +422,19 @@ impl ProcessLoaded {
                 Frame::End { id: of, result } if of == id => {
                     return result.map(|()| total).map_err(Error::BadRequest);
                 }
-                frame => {
-                    return Err(Error::HelperDied(self.die(&format!(
-                        "a frame out of turn during request {id}: {}",
-                        kind(&frame)
-                    ))));
-                }
+                frame => return Err(self.out_of_turn(&frame, Some(id))),
             }
         }
+    }
+
+    /// Ends a helper that sent `frame` out of turn, during request `during` if any. The id goes
+    /// to the debug log alone: it counts the units spoken.
+    fn out_of_turn(&self, frame: &Frame, during: Option<u64>) -> Error {
+        log::debug!(
+            "tts helper: {} out of turn during request {during:?}",
+            kind(frame)
+        );
+        Error::HelperDied(self.die(&format!("a frame out of turn: {}", kind(frame))))
     }
 }
 
@@ -419,13 +444,13 @@ impl Drop for ProcessLoaded {
     }
 }
 
-/// A frame named without its payload, whose size would tell the length of the text.
-fn kind(frame: &Frame) -> String {
+/// A frame named without its payload, whose size would tell the length of the text, nor its id.
+fn kind(frame: &Frame) -> &'static str {
     match frame {
-        Frame::Ready => "Ready".into(),
-        Frame::Start { id } => format!("Start of request {id}"),
-        Frame::Audio { id, .. } => format!("Audio of request {id}"),
-        Frame::End { id, .. } => format!("End of request {id}"),
+        Frame::Ready => "Ready",
+        Frame::Start { .. } => "Start",
+        Frame::Audio { .. } => "Audio",
+        Frame::End { .. } => "End",
     }
 }
 
@@ -494,7 +519,7 @@ impl Engine for ProcessEngine {
         on_audio: &mut dyn FnMut(&[i16]),
         cancel: &AtomicBool,
     ) -> Result<usize> {
-        model.speak(unit, on_audio, cancel)
+        model.speak(unit, on_audio, cancel, self.unit_timeout)
     }
 
     fn is_alive(&self, model: &ProcessLoaded) -> bool {

@@ -3,9 +3,10 @@
 //! `speech_player::read_aloud` on the app's arbiter. One reading at a time: a new one stops the
 //! one before. Everything but the refusal of an unready model runs on the reading's own thread;
 //! cues tell each end the user would otherwise have to see. No text leaves the reading. The
-//! model stays in memory for the whole reading (a `Hold`), unloaded at its end by `Keep::AtOnce`.
-//! A reading that a recording or the other voice overtakes before it sounds is dropped: it would
-//! sound after them or silence a newer one.
+//! model stays in memory until the last piece is spoken (a `Hold`), unloaded then by
+//! `Keep::AtOnce` while the player plays the rest. A reading that a recording, the other voice or
+//! a newer reading overtakes before it sounds is dropped: it would sound after them or silence a
+//! newer one.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -72,10 +73,11 @@ pub(crate) trait Sources: Send + Sync {
 pub(crate) trait Sounds: Send + Sync {
     /// The output a reading's speech plays on; an error as written.
     fn output(&self) -> Result<Box<dyn Output>, String>;
-    /// Plays `cue` and returns at once, from any thread (the main one too).
+    /// Plays `cue` and returns at once, from any thread (the main one too), under the service's
+    /// lock too: it never calls the service.
     fn cue(&self, cue: Cue);
     /// Tells the user `error` in a notice the screen reader reads (`ReadError::notified`);
-    /// returns at once, from any thread.
+    /// returns at once, from any thread, under the service's lock too.
     fn notice(&self, error: &ReadError);
 }
 
@@ -419,18 +421,23 @@ impl<E: Engine + 'static> VoiceModel<E> {
             result: None,
         };
         let result = self.read_out(job, holder, reading, &mut ending.cut);
-        ending.result = Some(match result {
-            _ if job.cancelled() => Ok(Ended::Stopped),
-            result => result,
-        });
+        ending.result = Some(result);
     }
 
-    /// Ends `job` with `result`: frees its floor and the reading, says how it ended.
+    /// Ends `job` with `result`: frees its floor and the reading, says how it ended. A reading
+    /// stopped, replaced or switched off before this ends as stopped, untold: the user ended it.
     fn end_job(&self, job: &Arc<Job>, result: Result<Ended, ReadError>, cut: bool) {
-        let floor = job.halt();
-        {
+        if let Err(error) = &result {
+            log::info!("read aloud: the reading ended: {error:?}");
+        }
+        let floor = {
             let mut inner = lock(&self.inner);
-            if inner.job.as_ref().is_some_and(|now| Arc::ptr_eq(now, job)) {
+            let current = inner.job.as_ref().is_some_and(|now| Arc::ptr_eq(now, job));
+            // Before `halt`, which sets the cancel itself.
+            let wanted = current && !job.cancelled() && !self.is_stopped();
+            let result = if wanted { result } else { Ok(Ended::Stopped) };
+            let floor = job.halt();
+            if current {
                 inner.job = None;
             }
             if inner.jobs == job.id {
@@ -443,17 +450,16 @@ impl<E: Engine + 'static> VoiceModel<E> {
                     inner.no_room = Some(*why);
                 }
             }
-            self.changed(&inner);
-        }
-        drop(floor);
-        match result {
-            Err(error) => {
-                log::info!("read aloud: the reading ended: {error:?}");
-                self.tell(&error);
+            // Under `inner`, so whoever sees the end also finds the user told.
+            match &result {
+                Err(error) => self.tell(error),
+                Ok(Ended::Finished) if cut => self.sounds.cue(Cue::Cut),
+                Ok(_) => {}
             }
-            Ok(Ended::Finished) if cut => self.sounds.cue(Cue::Cut),
-            Ok(_) => {}
-        }
+            self.changed(&inner);
+            floor
+        };
+        drop(floor);
     }
 
     fn read_out(
@@ -491,7 +497,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             return Ok(Ended::Stopped);
         }
         self.sounds.cue(Cue::Accepted);
-        let _hold = holder.hold();
+        let hold = holder.hold();
         let mut voices = HashMap::new();
         for (n, piece) in pieces.into_iter().enumerate() {
             if n > 0 && !job.wait(|played| n <= played.playing + AHEAD)? {
@@ -532,6 +538,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 return Ok(Ended::Stopped);
             }
         }
+        // The player keeps every piece: the model is free for others while the rest plays.
+        drop(hold);
         job.end();
         Ok(match job.wait(|played| played.end.is_some())? {
             true => Ended::Finished,
@@ -540,13 +548,15 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// Starts the player on the arbiter's floor; false when the reading was stopped or
-    /// overtaken meanwhile.
+    /// overtaken meanwhile. Whether it was stopped is asked inside the arbiter's turn: a newer
+    /// reading stops this one before it takes the floor, so this one never silences it.
     fn take_floor(&self, job: &Job, speed: f32, cut: bool) -> Result<bool, ReadError> {
         let output = self.sounds.output().map_err(ReadError::Failed)?;
         let progress = job.progress.clone();
         let floor = read_aloud(
             &self.arbiter,
             job.era,
+            || !job.cancelled(),
             output,
             SAMPLE_RATE,
             speed,

@@ -5,7 +5,8 @@
 //! late end of an older voice never frees the floor of a newer one. A voice that is asked for
 //! before it can sound (a model loads first) notes the [`Era`] and takes the floor with
 //! [`Arbiter::take_since`]: it is dropped when a recording began or another voice took the floor
-//! meanwhile, so it never sounds after them or silences a newer one.
+//! meanwhile, or when its own `still_wanted` says no inside the turn (a newer request of the same
+//! voice), so it never sounds after them or silences a newer one.
 //!
 //! Threads: any thread may call any method; one `Arbiter` is shared by clones. A sound's drop
 //! ends before the next voice starts or a recording begins, on whichever thread it runs: the
@@ -94,20 +95,23 @@ impl Arbiter {
         voice: Voice,
         start: impl FnOnce() -> Result<S, E>,
     ) -> Result<Floor<S>, Refused<E>> {
-        self.grant(voice, None, start)
+        self.grant(voice, None::<(Era, fn() -> bool)>, start)
             .map(|floor| floor.expect("granted without an era"))
     }
 
     /// `take`, unless a recording began or a voice other than `voice` took the floor since
-    /// `since` (from [`Arbiter::era`]): then `None`, the voice that sounds keeps the floor and
-    /// `start` does not run.
+    /// `since` (from [`Arbiter::era`]), or `still_wanted` answers false: then `None`, the voice
+    /// that sounds keeps the floor and `start` does not run. `still_wanted` runs inside the turn,
+    /// before any stop, so a request it says is outdated never silences a grant made after the
+    /// change it reads; it must not call the arbiter.
     pub fn take_since<S: Send + 'static, E>(
         &self,
         voice: Voice,
         since: Era,
+        still_wanted: impl FnOnce() -> bool,
         start: impl FnOnce() -> Result<S, E>,
     ) -> Result<Option<Floor<S>>, Refused<E>> {
-        self.grant(voice, Some(since), start)
+        self.grant(voice, Some((since, still_wanted)), start)
     }
 
     /// What has happened so far, for a later [`Arbiter::take_since`].
@@ -124,10 +128,19 @@ impl Arbiter {
     fn grant<S: Send + 'static, E>(
         &self,
         voice: Voice,
-        since: Option<Era>,
+        since: Option<(Era, impl FnOnce() -> bool)>,
         start: impl FnOnce() -> Result<S, E>,
     ) -> Result<Option<Floor<S>>, Refused<E>> {
         let _turn = lock(&self.0.turn);
+        let since = match since {
+            Some((era, still_wanted)) => {
+                if !still_wanted() {
+                    return Ok(None);
+                }
+                Some(era)
+            }
+            None => None,
+        };
         let old = {
             let mut state = lock(&self.0.state);
             if since.is_some_and(|since| since.passed_for(state.era, voice)) {

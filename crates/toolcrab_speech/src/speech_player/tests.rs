@@ -1161,6 +1161,7 @@ fn read(arbiter: &Arbiter, output: &FakeOutput) -> std::result::Result<Reading, 
     read_aloud(
         arbiter,
         arbiter.era(),
+        || true,
         Box::new(output.clone()),
         RATE,
         1.0,
