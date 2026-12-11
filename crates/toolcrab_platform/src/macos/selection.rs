@@ -858,10 +858,9 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
                 .and_then(|pid| super::owning_app(Pid(pid as u32)))
                 .and_then(|app| app.app_id);
             log::debug!(
-                "copy on select: read by {route} in {} ({} chars)",
+                "copy on select: read by {route} in {}",
                 app.as_ref()
                     .map_or_else(|| "an unknown app".into(), ToString::to_string),
-                text.chars().count()
             );
             return Found::Text(SelectionRead {
                 text,
@@ -875,9 +874,10 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
     Found::Nothing
 }
 
-/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText` (or the
-/// string of its WebKit `AXSelectedTextMarkerRange` when that is [`with_more_breaks`]), else the
-/// string of its `AXSelectedTextRange`, else of its text markers.
+/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText` (or,
+/// when that has no line break, the string of its WebKit `AXSelectedTextMarkerRange` as
+/// [`with_more_breaks`] gives it), else the string of its `AXSelectedTextRange`, else of its text
+/// markers.
 fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
     let by_markers = || {
@@ -885,9 +885,14 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
         ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
     };
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
-        return Some(match found(by_markers()) {
-            Some(marked) if with_more_breaks(&text, &marked) => (marked, "text markers"),
-            _ => (text, "text"),
+        let marked = if text.contains(LINE_BREAKS) {
+            None
+        } else {
+            found(by_markers()).and_then(|marked| with_more_breaks(&text, &marked))
+        };
+        return Some(match marked {
+            Some(marked) => (marked, "text markers"),
+            None => (text, "text"),
         });
     }
     let by_range = || {
@@ -904,17 +909,25 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     found(by_markers()).map(|text| (text, "text markers"))
 }
 
-/// Whether `marked` is `plain` with more line breaks: the same text once whitespace is set aside.
-/// Chromium's `AXSelectedText` joins a heading and the paragraph under it with nothing between;
-/// the string of its text markers keeps the break.
-fn with_more_breaks(plain: &str, marked: &str) -> bool {
-    let breaks = |text: &str| {
-        text.chars()
-            .filter(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
-            .count()
-    };
+const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
+/// `marked` with the leading and trailing whitespace of `plain` in place of its own, when it is
+/// `plain` with more line breaks inside: the same text once whitespace is set aside. Chromium's
+/// `AXSelectedText` joins a heading and the paragraph under it with nothing between; the string
+/// of its text markers keeps the break.
+fn with_more_breaks(plain: &str, marked: &str) -> Option<String> {
+    let inner = plain.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let lead = &plain[..plain.len() - plain.trim_start().len()];
+    let trail = &plain[plain.trim_end().len()..];
+    let marked = format!("{lead}{}{trail}", marked.trim());
+    let breaks = |text: &str| text.matches(LINE_BREAKS).count();
     let solid = |c: &char| !c.is_whitespace();
-    breaks(marked) > breaks(plain) && marked.chars().filter(solid).eq(plain.chars().filter(solid))
+    (breaks(&marked) > breaks(plain)
+        && marked.chars().filter(solid).eq(inner.chars().filter(solid)))
+    .then_some(marked)
 }
 
 /// The part of selected range `(location, length)` worth asking the string of, within the
@@ -1406,55 +1419,68 @@ mod tests {
     #[test]
     fn the_marker_string_wins_only_as_the_same_text_with_more_breaks() {
         let glued = "Принципы тестированияРазберетесь, почему.";
+        let split = "Принципы тестирования\nРазберетесь, почему.";
         let cases = [
-            (
-                "Принципы тестирования\nРазберетесь, почему.",
-                true,
-                "a break",
-            ),
+            (split, Some(split), "a break"),
             (
                 "Принципы тестирования\n\nРазберетесь, почему.",
-                true,
+                Some("Принципы тестирования\n\nРазберетесь, почему."),
                 "a blank line",
             ),
             (
                 "Принципы тестирования\r\nРазберетесь, почему.",
-                true,
+                Some("Принципы тестирования\r\nРазберетесь, почему."),
                 "CR LF",
             ),
             (
                 "Принципы тестирования\u{2029}Разберетесь, почему.",
-                true,
+                Some("Принципы тестирования\u{2029}Разберетесь, почему."),
                 "U+2029",
             ),
             (
-                "\nПринципы тестированияРазберетесь, почему.\n",
-                true,
-                "at the ends",
+                "\n Принципы тестирования\nРазберетесь, почему.\r\n",
+                Some(split),
+                "inside and at the ends: the ends dropped",
             ),
-            (glued, false, "the same text"),
+            (
+                "\nПринципы тестированияРазберетесь, почему.\n",
+                None,
+                "only at the ends",
+            ),
+            (glued, None, "the same text"),
             (
                 "Принципы тестирования Разберетесь, почему.",
-                false,
+                None,
                 "a space, no break",
             ),
             (
                 "Принципы тестирования\nРазберетесь, почему",
-                false,
+                None,
                 "a mark lost",
             ),
-            ("Принципы\nтестирования", false, "only a part"),
-            ("Другой текст\nвовсе.", false, "another text"),
+            ("Принципы\nтестирования", None, "only a part"),
+            ("Другой текст\nвовсе.", None, "another text"),
         ];
         for (marked, wins, case) in cases {
-            assert_eq!(with_more_breaks(glued, marked), wins, "{case}");
+            assert_eq!(with_more_breaks(glued, marked).as_deref(), wins, "{case}");
         }
-        assert!(!with_more_breaks("a\nb", "a\nb"), "breaks kept already");
-        assert!(!with_more_breaks("a\n\nb", "a\nb"), "fewer breaks");
-        assert!(
-            with_more_breaks("Title Body", "Title\nBody"),
+        assert_eq!(
+            with_more_breaks("a\nb", "a\nb"),
+            None,
+            "breaks kept already"
+        );
+        assert_eq!(with_more_breaks("a\n\nb", "a\nb"), None, "fewer breaks");
+        assert_eq!(
+            with_more_breaks("Title Body", "Title\nBody").as_deref(),
+            Some("Title\nBody"),
             "a space becomes a break"
         );
+        assert_eq!(
+            with_more_breaks(" Title Body\t", "\n\nTitle\nBody\n").as_deref(),
+            Some(" Title\nBody\t"),
+            "the ends as the plain text has them"
+        );
+        assert_eq!(with_more_breaks(" ", "\n"), None, "nothing but whitespace");
     }
 
     #[test]

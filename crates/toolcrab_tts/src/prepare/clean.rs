@@ -35,6 +35,15 @@ fn skippable(c: char) -> bool {
     c.is_whitespace() || invisible(c)
 }
 
+/// The characters that end a line; `\r` also as the first half of `\r\n`.
+const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
+/// A line shorter than this share (in percent) of the text's longest line is not a hard wrap.
+const SHORT_LINE_PERCENT: usize = 60;
+
+/// A text whose longest line has fewer characters than this is not hard-wrapped at all.
+const WRAP_WIDTH: usize = 60;
+
 /// `line` without leading skippable characters.
 fn trim_start(line: &str) -> &str {
     line.trim_start_matches(skippable)
@@ -60,16 +69,23 @@ enum Block {
 }
 
 /// The cleaned paragraphs of `text`, none empty. A paragraph ends at a blank line, a fence, a line
-/// with no letters or digits, a line break after a sentence end or before a line whose first
-/// letter is upper-case (a heading or a title without a mark); a heading and a list item are
-/// paragraphs of their own. Any other line break is a space. `\r\n`, `\r`, U+2028 and U+2029
-/// break lines as `\n` does.
+/// with no letters or digits, a line break after a sentence end, or a line break before a line
+/// whose first letter is upper-case when the line before is short (see [`short_line`]) and does
+/// not end with a comma, semicolon or hyphen (a heading or a title without a mark); a heading and
+/// a list item are paragraphs of their own. Any other line break is a space. `\r\n`, `\r`,
+/// U+2028 and U+2029 break lines as `\n` does.
 pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
     let lines = lines(text);
     let bodies: Vec<&str> = lines
         .iter()
-        .map(|line| line.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']))
+        .map(|line| line.trim_end_matches(LINE_BREAKS))
         .collect();
+    let longest = bodies
+        .iter()
+        .map(|body| body.trim_end().chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut previous = "";
     let mut out = Vec::new();
     let mut current: Vec<Ch> = Vec::new();
     let mut fence = false;
@@ -94,7 +110,12 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
             .chars()
             .find(|c| c.is_alphanumeric())
             .is_some_and(char::is_uppercase);
-        if block != Block::Text || capital || ends_sentence(&current) {
+        let title_above = capital
+            && !previous
+                .trim_end()
+                .ends_with([',', ';', '-', '\u{2010}', '\u{00AD}'])
+            && short_line(previous, longest);
+        if block != Block::Text || title_above || ends_sentence(&current) {
             flush(&mut current, &mut out);
         }
         if !current.is_empty() {
@@ -117,12 +138,19 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
                     escaped: false,
                 }),
         );
+        previous = body;
         if block == Block::Heading {
             flush(&mut current, &mut out);
         }
     }
     flush(&mut current, &mut out);
     out
+}
+
+/// Whether `line` is too short to be a hard wrap of a text whose longest line has `longest`
+/// characters.
+fn short_line(line: &str, longest: usize) -> bool {
+    longest < WRAP_WIDTH || line.trim_end().chars().count() * 100 < longest * SHORT_LINE_PERCENT
 }
 
 /// The lines of `text`, each with its break: `\n`, `\r\n`, a lone `\r`, U+2028 or U+2029.
@@ -132,7 +160,7 @@ fn lines(text: &str) -> Vec<&str> {
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         let lone_cr = c == '\r' && chars.peek().is_none_or(|&(_, next)| next != '\n');
-        if lone_cr || matches!(c, '\n' | '\u{2028}' | '\u{2029}') {
+        if lone_cr || (c != '\r' && LINE_BREAKS.contains(&c)) {
             let end = i + c.len_utf8();
             out.push(&text[start..end]);
             start = end;
@@ -619,6 +647,79 @@ mod tests {
         let wrapped = prepared("Мы обсудили, почему тесты\nпроверяют поведение.", &RU);
         let units: Vec<&str> = wrapped.iter().map(|piece| piece.text.as_str()).collect();
         assert_eq!(units, ["Мы обсудили, почему тесты проверяют поведение."]);
+    }
+
+    #[test]
+    fn a_hard_wrap_before_a_capital_stays_in_the_paragraph() {
+        let cases: [(&str, &[&str]); 8] = [
+            (
+                "Wir treffen uns am Montag im großen Besprechungsraum im zweiten Stock des\nBüros, um die Planung für das nächste Quartal gemeinsam zu besprechen.",
+                &[
+                    "Wir treffen uns am Montag im großen Besprechungsraum im zweiten Stock des Büros, um die Planung für das nächste Quartal gemeinsam zu besprechen.",
+                ],
+            ),
+            (
+                "We went over the plan for the next quarter in the big room, and after\nJohn had read the numbers out loud we agreed on the dates for the launch.",
+                &[
+                    "We went over the plan for the next quarter in the big room, and after John had read the numbers out loud we agreed on the dates for the launch.",
+                ],
+            ),
+            (
+                "The report was long and dense, so before the meeting this morning\nI read it twice and marked every number that had changed since May.",
+                &[
+                    "The report was long and dense, so before the meeting this morning I read it twice and marked every number that had changed since May.",
+                ],
+            ),
+            ("Milk\nBread\nCheese", &["Milk", "Bread", "Cheese"]),
+            (
+                "Иван Петров,\nМария Иванова",
+                &["Иван Петров, Мария Иванова"],
+            ),
+            (
+                "Termine;\nMontag und Dienstag",
+                &["Termine; Montag und Dienstag"],
+            ),
+            ("Rhein-\nMain-Gebiet", &["Rhein- Main-Gebiet"]),
+            (
+                "Einleitung\nDie Planung für das nächste Quartal steht, und wir treffen uns am Montag.",
+                &[
+                    "Einleitung",
+                    "Die Planung für das nächste Quartal steht, und wir treffen uns am Montag.",
+                ],
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_line_before_a_capital_ends_the_paragraph() {
+        let long = "w".repeat(100);
+        // The longest line has 100 characters: under 60 ends the paragraph, 60 and more do not.
+        for (width, split) in [(1, true), (59, true), (60, false), (61, false), (99, false)] {
+            let above = "a".repeat(width);
+            let expected = if split {
+                vec![above.clone(), "Next.".to_owned(), long.clone()]
+            } else {
+                vec![format!("{above} Next."), long.clone()]
+            };
+            assert_eq!(
+                cleaned(&format!("{above}\nNext.\n{long}")),
+                expected,
+                "{width}"
+            );
+        }
+        // A text whose longest line is under 60 characters is not wrapped at all.
+        for (width, split) in [(1, true), (59, true), (60, false), (61, false)] {
+            let above = "a".repeat(width);
+            let expected = if split {
+                vec![above.clone(), "Next.".to_owned()]
+            } else {
+                vec![format!("{above} Next.")]
+            };
+            assert_eq!(cleaned(&format!("{above}\nNext.")), expected, "{width}");
+        }
     }
 
     #[test]
