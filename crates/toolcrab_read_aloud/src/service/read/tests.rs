@@ -788,6 +788,18 @@ fn an_engine_or_output_failure_ends_the_reading_with_the_error_cue() {
 }
 
 #[test]
+fn an_output_that_fails_to_start_ends_the_reading_as_failed_and_tells() {
+    let rig = Rig::new("start-fails");
+    rig.sounds.fail_start.store(true, Ordering::SeqCst);
+    let id = rig.read_text("No sound.");
+    let failed = ReadError::Failed("the device is gone".into());
+    assert_eq!(rig.ended(id), Outcome::Failed(failed.clone()));
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+    assert_eq!(rig.sounds.notices(), [failed]);
+    assert_eq!(rig.sounds.heard.load(Ordering::SeqCst), 0, "nothing heard");
+}
+
+#[test]
 fn a_failure_of_a_long_reading_is_told_once_and_a_stop_a_replacement_or_nothing_never() {
     let rig = Rig::roomy("told-once");
     assert_eq!(Model::stop_reading(&*rig.model), None, "none runs");

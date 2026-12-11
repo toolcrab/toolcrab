@@ -351,6 +351,59 @@ fn a_seek_back_out_of_the_units_kept_while_the_last_one_ends_reads_on_from_it() 
 }
 
 #[test]
+fn an_output_that_fails_to_start_after_a_seek_reopens_the_player_ends_the_reading_as_failed() {
+    let (rig, hand, _) = controlled("seek-reopen-fails", SIX.len());
+    let id = waiting(&rig);
+    let job = job_of(&rig);
+    let trail = job.progress.clone();
+    assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
+    until("every unit voiced, the model free", || {
+        spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."]) && !rig.loaded()
+    });
+    assert_eq!(control(&rig, Control::Pause), Ok(()));
+    hand.set(1);
+    assert_eq!(control(&rig, Control::Resume), Ok(()));
+    assert!(!player_paused(&rig));
+    {
+        let _floor = lock(&job.floor);
+        assert_eq!(control(&rig, Control::Seek(1)), Ok(()));
+        rig.sounds.fail_start.store(true, Ordering::SeqCst);
+        rig.sounds.hold.store(false, Ordering::SeqCst);
+        until("the old player's finish", || {
+            lock(&trail.played).end == Some(PlayEnd::Finished)
+        });
+    }
+    let failed = ReadError::Failed("the device is gone".into());
+    assert_eq!(rig.ended(id), Outcome::Failed(failed.clone()));
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+    assert_eq!(rig.sounds.notices(), [failed]);
+    assert_eq!(rig.spoken().last().map(String::as_str), Some("Two."));
+}
+
+#[test]
+fn a_seek_once_the_end_is_decided_is_refused_and_the_reading_finishes() {
+    let (rig, _, _) = controlled("seek-too-late", SIX.len());
+    let id = waiting(&rig);
+    let job = job_of(&rig);
+    assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
+    until("every unit voiced, the model free", || {
+        spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."]) && !rig.loaded()
+    });
+    let seek = {
+        // The feeder decides the end, then waits here for the reading's lock in `end_job`.
+        let inner = lock(&rig.model.inner);
+        rig.sounds.hold.store(false, Ordering::SeqCst);
+        until("the end decided", || lock(&job.progress.played).over);
+        let model = rig.model.clone();
+        let seek = std::thread::spawn(move || Model::control(&*model, Control::Seek(1)));
+        drop(inner);
+        seek
+    };
+    assert_eq!(seek.join().unwrap(), Err(ControlError::NothingRead));
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+}
+
+#[test]
 fn a_seek_before_the_text_is_prepared_or_after_it_is_gone_is_refused_as_nothing_read() {
     let (rig, _, _) = controlled("seek-unprepared", SIX.len());
     let (reached, read_reached) = std::sync::mpsc::channel();

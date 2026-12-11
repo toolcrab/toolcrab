@@ -184,6 +184,7 @@ fn a_pause_at_the_first_unit_keeps_the_model_and_a_resume_plays_to_the_end() {
         (place.unit, place.units, place.text.as_str()),
         (0, 6, "One.")
     );
+    until("the player's pause", || player_paused(&rig));
     rig.sounds.hold.store(false, Ordering::SeqCst);
     until("the output's stop", || {
         rig.sounds.running.load(Ordering::SeqCst) == 0

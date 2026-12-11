@@ -258,6 +258,8 @@ struct Played {
     stale: bool,
     /// A seek found the player's playback ended: its finish is not the reading's.
     spent: bool,
+    /// The feeder took the player's end as the reading's: a seek after it comes too late.
+    over: bool,
     /// A player started: the speech sounds from then until the reading ends.
     sounded: bool,
     /// The level other apps play at while the speech sounds (`DuckHold::set`); `None`: as
@@ -621,6 +623,7 @@ impl Job {
             return Turn::Voice;
         };
         if end != PlayEnd::Finished || !(played.stale || played.jump.is_some() || played.spent) {
+            played.over = true;
             return Turn::End(end);
         }
         played.end = None;
@@ -682,14 +685,32 @@ impl Job {
 
 /// Tells `job` the arbiter took its floor away: moved into the player's event handler, it drops
 /// with the player. While the arbiter still has the floor as a reading's, the reading itself
-/// dropped its player.
+/// dropped its player. A drop before the grant is a player that never started: its failure is
+/// the reading's, not a take-away.
 struct OnTaken {
     arbiter: Arbiter,
     job: Weak<Job>,
+    grant: Arc<Mutex<Grant>>,
+}
+
+/// Where the floor `OnTaken` watches is: `take_floor` marks it granted once `read_aloud` gave it.
+#[derive(Clone, Copy, PartialEq)]
+enum Grant {
+    Asked,
+    /// The player dropped before `take_floor` saw the grant.
+    Dropped,
+    Granted,
 }
 
 impl Drop for OnTaken {
     fn drop(&mut self) {
+        {
+            let mut grant = lock(&self.grant);
+            if *grant == Grant::Asked {
+                *grant = Grant::Dropped;
+                return;
+            }
+        }
         if self.arbiter.sounding() == Some(Voice::ReadAloud) {
             return;
         }
@@ -807,7 +828,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// Does `control` on the reading that runs, and publishes its pause; a seek also calls
     /// `moved`. A seek before the text is prepared or after it is gone is refused as nothing
-    /// read, one at or past the units' count as no such unit.
+    /// read, one at or past the units' count as no such unit; a control once the reading's end
+    /// is decided as nothing read.
     pub(super) fn control_reading(&self, control: Control) -> Result<(), ControlError> {
         let job = lock(&self.inner)
             .job
@@ -823,7 +845,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         job.control(control);
         {
             let inner = lock(&self.inner);
-            if job.cancelled() {
+            if job.cancelled() || lock(&job.progress.played).over {
                 return Err(ControlError::NothingRead);
             }
             self.changed(&inner);
@@ -1021,9 +1043,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
     fn take_floor(&self, job: &Arc<Job>, cut: bool) -> Result<bool, ReadError> {
         let output = self.sounds.output().map_err(ReadError::Failed)?;
         let (progress, moved) = (job.progress.clone(), self.moved.clone());
+        let grant = Arc::new(Mutex::new(Grant::Asked));
         let on_taken = OnTaken {
             arbiter: self.arbiter.clone(),
             job: Arc::downgrade(job),
+            grant: grant.clone(),
         };
         let speed = lock(&job.progress.played).speed;
         let floor = read_aloud(
@@ -1045,6 +1069,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
             Refused::Recording => ReadError::Recording,
             Refused::Failed(why) => ReadError::Failed(why.to_string()),
         })?;
+        // Granted, the player started: a drop before this mark was the floor taken away.
+        if floor.is_some()
+            && std::mem::replace(&mut *lock(&grant), Grant::Granted) == Grant::Dropped
+        {
+            job.taken();
+        }
         if !floor.is_some_and(|floor| job.keep(floor)) {
             return Ok(false);
         }
