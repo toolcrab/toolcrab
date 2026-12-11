@@ -1,0 +1,591 @@
+//! A feature's floating panel window: borderless, transparent, never taking the focus, at the
+//! bottom centre of the primary display or by the text caret (`PanelPlace`). The feature says
+//! each time what it wants (`Wanted`: up or not, the shape it is sized for, the caret anchor);
+//! `place` opens, resizes or closes the window to match (`window_step`). Helpers read the app in
+//! front (`watch_front`) and the caret (`read_caret`) off the main thread.
+
+use std::time::Duration;
+
+use gpui::{
+    AnyView, App, AppContext, Bounds, Styled, Task, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, point, px, size,
+};
+use gpui_component::Root;
+use toolcrab_platform::{AppId, Caret, CaretSide, Display, ScreenRect};
+
+/// Space between the panel and the bottom of the visible screen (above the Dock or taskbar).
+pub const MARGIN: f64 = 24.0;
+/// Space between the panel and the caret's line.
+pub const CARET_GAP: f64 = 8.0;
+/// How often `watch_front` reads the app in front.
+const FRONT_POLL: Duration = Duration::from_millis(250);
+
+/// Where a panel opens; a feature stores it as its config word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelPlace {
+    #[default]
+    BottomCentre,
+    /// By the text caret of the app in front, read once as the panel's work starts; at the
+    /// bottom centre where the caret is unknown.
+    Caret,
+}
+
+impl PanelPlace {
+    pub const ALL: [Self; 2] = [Self::BottomCentre, Self::Caret];
+
+    /// The config word.
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Self::BottomCentre => "bottom_centre",
+            Self::Caret => "caret",
+        }
+    }
+
+    pub fn from_config(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|place| place.as_config() == word)
+    }
+}
+
+/// Whether the caret is to be read for a new panel: the user chose it, this session offers it,
+/// and the app in front is not Toolcrab, whose own caret means nothing here.
+pub fn reads_caret(place: PanelPlace, offered: bool, toolcrab_active: bool) -> bool {
+    place == PanelPlace::Caret && offered && !toolcrab_active
+}
+
+/// What the panel is placed by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Anchor {
+    /// The bottom centre of this visible area; the bottom edge stays whatever the height.
+    BottomCentre(ScreenRect),
+    /// `side` of `caret`, inside `visible` (the caret's display); the edge toward the caret
+    /// stays whatever the height. `caret` is the band kept clear (`caret_clearance`): the
+    /// caret's line or its whole one-line field.
+    Caret {
+        caret: ScreenRect,
+        visible: ScreenRect,
+        side: CaretSide,
+    },
+}
+
+/// The caret anchor on the display holding the caret, clear of its one-line field when there
+/// is room, on the side where a panel `height` tall fits, so a panel growing up to that height
+/// grows away from the caret instead of over it; `None` for an unknown caret or one off every
+/// display.
+pub fn caret_anchor(caret: Option<Caret>, displays: &[Display], height: f64) -> Option<Anchor> {
+    let caret = caret?;
+    let visible = toolcrab_platform::display_holding(caret.caret, displays)?.visible;
+    let clear = toolcrab_platform::caret_clearance(caret, visible, height, CARET_GAP);
+    Some(Anchor::Caret {
+        caret: clear,
+        visible,
+        side: toolcrab_platform::caret_side(clear, visible, height, CARET_GAP),
+    })
+}
+
+/// The bottom centre of the primary display (the first of `displays`); `None` without one.
+pub fn bottom_centre(displays: &[Display]) -> Option<Anchor> {
+    displays
+        .first()
+        .map(|display| Anchor::BottomCentre(display.visible))
+}
+
+/// The panel's frame by `anchor` for a window of `size` points.
+pub fn frame(anchor: Anchor, size: (f64, f64)) -> ScreenRect {
+    match anchor {
+        Anchor::BottomCentre(visible) => toolcrab_platform::bottom_centre(visible, size, MARGIN),
+        Anchor::Caret {
+            caret,
+            visible,
+            side,
+        } => toolcrab_platform::near_caret(caret, visible, size, CARET_GAP, side),
+    }
+}
+
+/// What `place` does to the panel's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowStep {
+    Keep,
+    Close,
+    /// Opens it sized for what it shows now.
+    Open,
+    /// Resizes it for what it shows now.
+    Resize,
+}
+
+/// The step for a panel that is to be `visible` in `shape`, with its window `open` (in the shape
+/// it was sized for) or not, and the caret still being read or not.
+pub fn window_step<S: PartialEq>(
+    visible: bool,
+    open: Option<S>,
+    caret_pending: bool,
+    shape: S,
+) -> WindowStep {
+    match (visible, open) {
+        (false, Some(_)) => WindowStep::Close,
+        (true, None) if !caret_pending => WindowStep::Open,
+        (true, Some(sized_for)) if sized_for != shape => WindowStep::Resize,
+        _ => WindowStep::Keep,
+    }
+}
+
+/// A panel's window while it is open, with the shape `S` it was sized for. Kept by the feature
+/// (in its global) and handed to `place` through an accessor.
+pub struct PanelWindow<S> {
+    open: Option<(WindowHandle<Root>, S)>,
+    /// A failure to open or place it was logged; later ones are not.
+    logged: bool,
+}
+
+impl<S> Default for PanelWindow<S> {
+    fn default() -> Self {
+        Self {
+            open: None,
+            logged: false,
+        }
+    }
+}
+
+impl<S> PanelWindow<S> {
+    /// The open window; `None` while it is closed.
+    pub fn handle(&self) -> Option<WindowHandle<Root>> {
+        self.open.as_ref().map(|(window, _)| *window)
+    }
+
+    /// Closes the window if it is open; whether a failure was logged is kept.
+    pub fn close(&mut self, cx: &mut App) {
+        if let Some((window, _)) = self.open.take() {
+            remove(window, cx);
+        }
+    }
+}
+
+/// What a feature wants of its panel's window now.
+#[derive(Debug, Clone, Copy)]
+pub struct Wanted<S> {
+    pub visible: bool,
+    /// What the window is to be sized for; a change resizes it.
+    pub shape: S,
+    /// `shape`'s size in points.
+    pub size: (f64, f64),
+    /// The caret anchor read for the panel; `None` places it by `bottom_centre`.
+    pub caret: Option<Anchor>,
+    /// The caret is still being read: the window waits for it before it opens.
+    pub caret_pending: bool,
+}
+
+/// Opens, resizes or closes the window `slot` gives as `wanted` says (`window_step`), showing
+/// `view` once it opens. Without a display or a view, or where the window cannot be opened or
+/// placed, it stays as it is; the first such failure is logged, naming the panel `name`.
+pub fn place<S: Copy + PartialEq>(
+    slot: fn(&mut App) -> &mut PanelWindow<S>,
+    wanted: Wanted<S>,
+    view: Option<AnyView>,
+    name: &str,
+    cx: &mut App,
+) {
+    let current = slot(cx);
+    let open = current.open.as_ref().map(|(_, shape)| *shape);
+    let window = current.handle();
+    let anchor = || {
+        wanted
+            .caret
+            .or_else(|| bottom_centre(&toolcrab_platform::displays()))
+    };
+    match window_step(wanted.visible, open, wanted.caret_pending, wanted.shape) {
+        WindowStep::Keep => {}
+        WindowStep::Close => {
+            if let Some((window, _)) = slot(cx).open.take() {
+                remove(window, cx);
+            }
+        }
+        WindowStep::Open => {
+            let (Some(anchor), Some(view)) = (anchor(), view) else {
+                return;
+            };
+            match open_window(frame(anchor, wanted.size), view, cx) {
+                Ok(window) => slot(cx).open = Some((window, wanted.shape)),
+                Err(error) => log_once(slot, &error, name, cx),
+            }
+        }
+        WindowStep::Resize => {
+            let (Some(anchor), Some(window)) = (anchor(), window) else {
+                return;
+            };
+            match put(window, frame(anchor, wanted.size), cx) {
+                Ok(()) => slot(cx).open = Some((window, wanted.shape)),
+                Err(error) => log_once(slot, &error, name, cx),
+            }
+        }
+    }
+}
+
+fn log_once<S>(
+    slot: fn(&mut App) -> &mut PanelWindow<S>,
+    error: &anyhow::Error,
+    name: &str,
+    cx: &mut App,
+) {
+    let current = slot(cx);
+    if !current.logged {
+        current.logged = true;
+        log::error!("cannot show the {name}: {error:#}");
+    }
+}
+
+/// Opens a panel window showing `view` at `frame`; a window that cannot be placed is closed
+/// again.
+fn open_window(
+    frame: ScreenRect,
+    view: AnyView,
+    cx: &mut App,
+) -> anyhow::Result<WindowHandle<Root>> {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(frame.x as f32), px(frame.y as f32)),
+            size(px(frame.width as f32), px(frame.height as f32)),
+        ))),
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        focus: false,
+        // macOS shows it when it is placed (`set_panel_frame`), not at the first frame's spot.
+        show: !cfg!(target_os = "macos"),
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let window = cx.open_window(options, |window, cx| {
+        // The root paints the theme background over the whole window; the corners stay clear.
+        cx.new(|cx| {
+            crate::paste::report_focus(window, cx);
+            Root::new(view, window, cx).bg(gpui::transparent_black())
+        })
+    })?;
+    if let Err(error) = put(window, frame, cx) {
+        remove(window, cx);
+        return Err(error);
+    }
+    Ok(window)
+}
+
+fn remove(window: WindowHandle<Root>, cx: &mut App) {
+    let _ = window.update(cx, |_, window, _| window.remove_window());
+}
+
+/// Places `window` at `frame` and lays it out for its new size.
+fn put(window: WindowHandle<Root>, frame: ScreenRect, cx: &mut App) -> anyhow::Result<()> {
+    window
+        .update(cx, |_, window, cx| {
+            toolcrab_platform::set_panel_frame(window, frame)?;
+            // Windows reports the new size synchronously, while this update holds the app, so
+            // GPUI's resize handler cannot run and would keep laying out the old size. macOS
+            // places the window on the next turn, and GPUI's handler then runs.
+            #[cfg(not(target_os = "macos"))]
+            window.bounds_changed(cx);
+            #[cfg(target_os = "macos")]
+            let _ = cx;
+            Ok(())
+        })
+        .and_then(|placed| placed)
+}
+
+/// Reads the app in front every `FRONT_POLL` and hands it to `on_front`, until the task is dropped.
+pub fn watch_front(cx: &mut App, on_front: impl Fn(Option<AppId>, &mut App) + 'static) -> Task<()> {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(FRONT_POLL).await;
+            // Off the main thread: on X11 this asks the X server.
+            let front = cx
+                .background_executor()
+                .spawn(async { toolcrab_platform::frontmost_app() })
+                .await;
+            cx.update(|cx| on_front(front, cx));
+        }
+    })
+}
+
+/// Reads the caret once and hands its anchor for a panel up to `height` tall (`caret_anchor`)
+/// to `done`; dropping the task drops the read.
+pub fn read_caret(
+    height: f64,
+    cx: &mut App,
+    done: impl FnOnce(Option<Anchor>, &mut App) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        // Off the main thread: it asks the focused app, which may be slow.
+        let caret = cx
+            .background_executor()
+            .spawn(async { toolcrab_platform::caret() })
+            .await;
+        cx.update(|cx| {
+            done(
+                caret_anchor(caret, &toolcrab_platform::displays(), height),
+                cx,
+            )
+        });
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use toolcrab_platform::DisplayId;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// A display with a 25-point menu bar along its top.
+    fn display(id: u64, frame: ScreenRect) -> Display {
+        Display {
+            id: DisplayId(id),
+            frame,
+            visible: ScreenRect {
+                y: frame.y + 25.0,
+                height: frame.height - 25.0,
+                ..frame
+            },
+            scale: 2.0,
+        }
+    }
+
+    /// A caret the app gives without its field.
+    fn line(caret: ScreenRect) -> Option<Caret> {
+        Some(Caret { caret, field: None })
+    }
+
+    const HEIGHT: f64 = 144.0;
+
+    #[test]
+    fn the_panel_place_words_round_trip_and_bottom_centre_is_the_default() {
+        for place in PanelPlace::ALL {
+            assert_eq!(PanelPlace::from_config(place.as_config()), Some(place));
+        }
+        assert_eq!(PanelPlace::default(), PanelPlace::BottomCentre);
+        assert_eq!(PanelPlace::from_config("Caret"), None, "words are exact");
+        assert_eq!(PanelPlace::from_config(""), None);
+    }
+
+    #[test]
+    fn the_caret_is_read_only_when_chosen_offered_and_another_app_is_in_front() {
+        assert!(reads_caret(PanelPlace::Caret, true, false));
+        assert!(!reads_caret(PanelPlace::Caret, false, false), "not offered");
+        assert!(
+            !reads_caret(PanelPlace::Caret, true, true),
+            "Toolcrab in front"
+        );
+        for offered in [false, true] {
+            for active in [false, true] {
+                assert!(!reads_caret(PanelPlace::BottomCentre, offered, active));
+            }
+        }
+    }
+
+    #[test]
+    fn the_caret_anchor_takes_the_display_holding_the_caret_or_none() {
+        let desk = [
+            display(1, rect(0.0, 0.0, 1280.0, 800.0)),
+            display(2, rect(-1920.0, -280.0, 1920.0, 1080.0)),
+        ];
+        let caret = rect(-900.0, 300.0, 2.0, 18.0);
+        assert_eq!(
+            caret_anchor(line(caret), &desk, HEIGHT),
+            Some(Anchor::Caret {
+                caret,
+                visible: desk[1].visible,
+                side: CaretSide::Below,
+            })
+        );
+        assert_eq!(caret_anchor(None, &desk, HEIGHT), None, "unknown");
+        assert_eq!(
+            caret_anchor(line(rect(5000.0, 300.0, 2.0, 18.0)), &desk, HEIGHT),
+            None,
+            "off every display"
+        );
+        assert_eq!(caret_anchor(line(caret), &[], HEIGHT), None);
+    }
+
+    #[test]
+    fn a_caret_on_the_seam_of_two_displays_belongs_to_the_one_right_of_it() {
+        let desk = [
+            display(1, rect(0.0, 0.0, 1280.0, 800.0)),
+            display(2, rect(1280.0, 0.0, 1920.0, 1080.0)),
+        ];
+        let visible_of = |caret: ScreenRect| match caret_anchor(line(caret), &desk, HEIGHT) {
+            Some(Anchor::Caret { visible, .. }) => visible,
+            other => panic!("{other:?}"),
+        };
+        // The caret's centre decides: 1279 + 2 / 2 is the second display's left edge.
+        assert_eq!(visible_of(rect(1279.0, 300.0, 2.0, 18.0)), desk[1].visible);
+        assert_eq!(visible_of(rect(1278.0, 300.0, 2.0, 18.0)), desk[0].visible);
+        assert_eq!(
+            visible_of(rect(-1.0, 300.0, 2.0, 18.0)),
+            desk[0].visible,
+            "left edge"
+        );
+    }
+
+    #[test]
+    fn a_display_without_size_holds_no_caret() {
+        let desk = [display(1, rect(0.0, 0.0, 0.0, 0.0))];
+        assert_eq!(
+            caret_anchor(line(rect(0.0, 0.0, 2.0, 18.0)), &desk, HEIGHT),
+            None
+        );
+        assert_eq!(
+            caret_anchor(line(rect(-1.0, -9.0, 2.0, 18.0)), &desk, HEIGHT),
+            None
+        );
+    }
+
+    #[test]
+    fn the_caret_side_is_the_one_where_the_whole_height_fits() {
+        let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
+        let side_at = |bottom: f64, height: f64| match caret_anchor(
+            line(rect(100.0, bottom - 18.0, 2.0, 18.0)),
+            &desk,
+            height,
+        ) {
+            Some(Anchor::Caret { side, .. }) => side,
+            other => panic!("{other:?}"),
+        };
+        let fits = 800.0 - CARET_GAP - HEIGHT;
+        assert_eq!(side_at(fits, HEIGHT), CaretSide::Below, "exactly fits");
+        assert_eq!(
+            side_at(fits + 1.0, HEIGHT),
+            CaretSide::Above,
+            "one point short"
+        );
+        assert_eq!(
+            side_at(fits + 1.0, HEIGHT - 1.0),
+            CaretSide::Below,
+            "a lower panel"
+        );
+        assert_eq!(side_at(400.0, HEIGHT), CaretSide::Below, "mid screen");
+    }
+
+    #[test]
+    fn the_caret_anchor_clears_a_one_line_field_where_the_panel_fits() {
+        let desk = [display(1, rect(0.0, 0.0, 1280.0, 800.0))];
+        let caret = rect(400.0, 508.0, 2.0, 18.0);
+        let field = rect(380.0, 500.0, 600.0, 36.0);
+        let anchor = caret_anchor(
+            Some(Caret {
+                caret,
+                field: Some(field),
+            }),
+            &desk,
+            HEIGHT,
+        );
+        assert_eq!(
+            anchor,
+            Some(Anchor::Caret {
+                caret: rect(400.0, 500.0, 2.0, 36.0),
+                visible: desk[0].visible,
+                side: CaretSide::Below,
+            })
+        );
+    }
+
+    #[test]
+    fn the_bottom_centre_is_that_of_the_first_display() {
+        assert_eq!(bottom_centre(&[]), None, "no display");
+        let desk = [
+            display(7, rect(1280.0, 0.0, 1920.0, 1080.0)),
+            display(1, rect(0.0, 0.0, 1280.0, 800.0)),
+        ];
+        assert_eq!(
+            bottom_centre(&desk),
+            Some(Anchor::BottomCentre(desk[0].visible)),
+            "the primary display comes first, wherever it is"
+        );
+    }
+
+    #[test]
+    fn at_the_bottom_centre_the_frame_is_centred_over_the_margin_and_stays_on_the_screen() {
+        let visible = rect(0.0, 25.0, 1280.0, 775.0);
+        let at = Anchor::BottomCentre(visible);
+        assert_eq!(frame(at, (464.0, 40.0)), rect(408.0, 736.0, 464.0, 40.0));
+        assert_eq!(
+            frame(at, (2000.0, 900.0)),
+            visible,
+            "larger than the screen: shrunk to it, the margin gone"
+        );
+        let tight = frame(at, (464.0, 760.0));
+        assert_eq!(tight.y, visible.y, "the margin gives way before the size");
+        assert_eq!(tight.height, 760.0);
+        let none = rect(10.0, 20.0, 0.0, 0.0);
+        assert_eq!(
+            frame(Anchor::BottomCentre(none), (464.0, 40.0)),
+            none,
+            "a visible area without size gives a frame without size"
+        );
+    }
+
+    #[test]
+    fn by_the_caret_the_frame_keeps_the_edge_toward_it_and_stays_on_the_screen() {
+        let visible = rect(0.0, 25.0, 1280.0, 775.0);
+        let caret = rect(100.0, 300.0, 2.0, 18.0);
+        let by = |caret, side| Anchor::Caret {
+            caret,
+            visible,
+            side,
+        };
+        let below = frame(by(caret, CaretSide::Below), (464.0, 40.0));
+        assert_eq!(below, rect(100.0, 326.0, 464.0, 40.0));
+        let above = frame(by(caret, CaretSide::Above), (464.0, 40.0));
+        assert_eq!(above.y + above.height, 292.0);
+        let right = frame(
+            by(rect(1270.0, 300.0, 2.0, 18.0), CaretSide::Below),
+            (464.0, 40.0),
+        );
+        assert_eq!(
+            right.x + right.width,
+            1280.0,
+            "pushed back from the right edge"
+        );
+        let low = frame(
+            by(rect(100.0, 780.0, 2.0, 18.0), CaretSide::Below),
+            (464.0, 40.0),
+        );
+        assert_eq!(
+            low.y + low.height,
+            800.0,
+            "pushed back up from the bottom edge"
+        );
+    }
+
+    #[test]
+    fn the_window_step_follows_visibility_the_open_shape_and_the_caret_read() {
+        use WindowStep::*;
+        for pending in [false, true] {
+            assert_eq!(
+                window_step(false, None, pending, 1),
+                Keep,
+                "nothing to close"
+            );
+            assert_eq!(window_step(false, Some(1), pending, 1), Close);
+            assert_eq!(window_step(false, Some(2), pending, 1), Close);
+            assert_eq!(window_step(true, Some(1), pending, 1), Keep);
+            assert_eq!(
+                window_step(true, Some(2), pending, 1),
+                Resize,
+                "the caret is read once open"
+            );
+        }
+        assert_eq!(window_step(true, None, false, 1), Open);
+        assert_eq!(
+            window_step(true, None, true, 1),
+            Keep,
+            "waits for the caret"
+        );
+    }
+}

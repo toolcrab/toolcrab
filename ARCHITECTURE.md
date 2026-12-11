@@ -108,7 +108,7 @@ Rules the diagram encodes:
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
-| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`) |
+| `toolcrab_ui` | The UI contract (`feature`, `host`, `settings_page`, `attention`, `playback`, `capture`), size tokens, `Section`, `QuickItem`, layouts, drag to reorder, icons, localisation (`i18n`, `locales/`), the floating panel window a feature opens by the caret or at the bottom centre (`panel`) |
 | `toolcrab_clipboard` | Clipboard history: watcher, password modes and holds, store, views |
 | `toolcrab_audio` | Per-app volume taps, level meters, output devices, balance, mute |
 | `toolcrab_awake` | Keep awake through the platform's `keep_awake` |

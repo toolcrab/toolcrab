@@ -24,10 +24,9 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, Context, DismissEvent, Entity, Focusable, FontFeatures, Global,
+    App, AppContext, Context, DismissEvent, Entity, Focusable, FontFeatures, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Task, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, point, px, size,
+    Task, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants, DropdownButton};
 use gpui_component::input::{Escape, InputEvent, Textarea, TextareaState};
@@ -35,12 +34,13 @@ use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::spinner::Spinner;
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, Root, Selectable, Sizable, h_flex, v_flex,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex, v_flex,
 };
 use serde_json::json;
 use toolcrab_core::Command;
-use toolcrab_platform::{AppId, Capability, Caret, CaretSide, Display, ScreenRect};
+use toolcrab_platform::{AppId, Capability};
 use toolcrab_speech::recorder::BANDS;
+use toolcrab_ui::panel::{Anchor, PanelWindow, Wanted, reads_caret};
 use toolcrab_ui::{Lucide, host, hotkeys, icon_button, key, languages_icon, t};
 
 use super::DictationModel;
@@ -118,10 +118,6 @@ const AUTO_MAX_WIDTH: f64 = 120.0;
 /// Characters of the draft's end handed to the view: more than `TEXT_LINES` hold, so the box
 /// is full, yet a long dictation is not laid out whole on every tick.
 pub const TAIL_CHARS: usize = 400;
-/// Space between the panel and the bottom of the visible screen (above the Dock or taskbar).
-pub const MARGIN: f64 = 24.0;
-/// Space between the panel and the caret's line.
-pub const CARET_GAP: f64 = 8.0;
 /// How often the level meter and the time are redrawn while recording.
 pub(super) const TICK: Duration = Duration::from_millis(60);
 /// How often the countdown of a paste-and-send is redrawn.
@@ -139,8 +135,6 @@ const FALL: f32 = 0.6;
 const TILT_DB_PER_BAR: f32 = 1.15;
 /// A recording longer than this is discarded only after a second click.
 const ASK_AFTER: Duration = Duration::from_secs(10);
-/// How often the app in front is read while a dictation is busy.
-const FRONT_POLL: Duration = Duration::from_millis(250);
 /// How long, in ms, the review's paste and copy buttons ignore clicks after the panel came back
 /// from a continuation: its Cancel sits where they are, so a double click would paste.
 pub const RETURN_GUARD_MS: u64 = 600;
@@ -154,82 +148,10 @@ pub fn guards(now_ms: u64, returned_at_ms: Option<u64>) -> bool {
         .is_some_and(|since| since < RETURN_GUARD_MS)
 }
 
-/// Where the panel opens (`[dictation] panel_place`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum PanelPlace {
-    #[default]
-    BottomCentre,
-    /// By the text caret of the app the dictation started in, read once as it starts; at the
-    /// bottom centre where the caret is unknown.
-    Caret,
-}
-
-impl PanelPlace {
-    pub const ALL: [Self; 2] = [Self::BottomCentre, Self::Caret];
-
-    /// The config word.
-    pub fn as_config(self) -> &'static str {
-        match self {
-            Self::BottomCentre => "bottom_centre",
-            Self::Caret => "caret",
-        }
-    }
-
-    pub fn from_config(word: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|place| place.as_config() == word)
-    }
-}
-
-/// What the panel is placed by.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Anchor {
-    /// The bottom centre of this visible area; the bottom edge stays whatever the height.
-    BottomCentre(ScreenRect),
-    /// `side` of `caret`, inside `visible` (the caret's display); the edge toward the caret
-    /// stays whatever the height. `caret` is the band kept clear (`caret_clearance`): the
-    /// caret's line or its whole one-line field.
-    Caret {
-        caret: ScreenRect,
-        visible: ScreenRect,
-        side: CaretSide,
-    },
-}
-
-/// The caret anchor on the display holding the caret, clear of its one-line field when there
-/// is room, on the side where the panel fits with a draft and a suggestion, so either arriving
-/// later grows it away from the caret instead of over it; `None` for an unknown caret or one
-/// off every display.
-pub fn caret_anchor(caret: Option<Caret>, displays: &[Display]) -> Option<Anchor> {
-    let caret = caret?;
-    let visible = toolcrab_platform::display_holding(caret.caret, displays)?.visible;
-    let height = panel_size(Above::ALL).1;
-    let clear = toolcrab_platform::caret_clearance(caret, visible, height, CARET_GAP);
-    Some(Anchor::Caret {
-        caret: clear,
-        visible,
-        side: toolcrab_platform::caret_side(clear, visible, height, CARET_GAP),
-    })
-}
-
-/// The panel's frame by `anchor`, sized for `shape`.
-pub fn frame(anchor: Anchor, shape: impl Into<Shape>) -> ScreenRect {
-    let size = shape_size(shape.into());
-    match anchor {
-        Anchor::BottomCentre(visible) => toolcrab_platform::bottom_centre(visible, size, MARGIN),
-        Anchor::Caret {
-            caret,
-            visible,
-            side,
-        } => toolcrab_platform::near_caret(caret, visible, size, CARET_GAP, side),
-    }
-}
-
-/// Whether the caret is to be read for a new panel: the user chose it, this session offers it,
-/// and the app in front is not Toolcrab, whose own caret means nothing here.
-pub fn reads_caret(place: PanelPlace, offered: bool, toolcrab_active: bool) -> bool {
-    place == PanelPlace::Caret && offered && !toolcrab_active
+/// The height the caret anchor is chosen for (`toolcrab_ui::panel::caret_anchor`): the panel
+/// with a draft and a suggestion, so either arriving later grows it away from the caret.
+fn caret_height() -> f64 {
+    panel_size(Above::ALL).1
 }
 
 /// Whether Cancel asks before discarding a recording that ran for `elapsed`.
@@ -544,7 +466,7 @@ pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
     let field = panel
         .and_then(|panel| panel.view.as_ref())
         .and_then(|view| view.read(cx).text(&id, cx));
-    let window = panel.and_then(|panel| panel.window);
+    let window = panel.and_then(|panel| panel.window.handle());
     let hotkey = dictation_settings(cx).review_hotkey();
     let press = press(phase, reviewed.as_ref(), field.as_deref(), hotkey, sends());
     if matches!(press, Press::Paste { .. } | Press::Copy)
@@ -1133,7 +1055,7 @@ pub(super) fn level_meter(levels: &Levels, paused: bool, cx: &App) -> gpui::Div 
 /// The panel while a dictation is busy; its window only while it is up.
 #[derive(Default)]
 struct Panel {
-    window: Option<WindowHandle<Root>>,
+    window: PanelWindow<Shape>,
     /// Outlives a hidden window, so the question before a discard survives a switch of apps.
     view: Option<Entity<PanelView>>,
     origin: Option<AppId>,
@@ -1141,8 +1063,6 @@ struct Panel {
     front: Option<AppId>,
     /// Reads the app in front.
     watch: Option<Task<()>>,
-    /// What the open window is sized for.
-    shape: Shape,
     /// The review field shows `REVIEW_TALL_LINES`; until the panel closes.
     tall: bool,
     /// The review whose close a switch of apps asked for, so it is asked once.
@@ -1152,8 +1072,6 @@ struct Panel {
     caret: Option<Anchor>,
     /// Reads the caret; the window waits for it.
     caret_read: Option<Task<()>>,
-    /// A failure to open or place it was logged; later ones are not.
-    logged: bool,
     /// The review's width its row was last measured for; kept for the next dictation.
     review_width: Option<u32>,
     /// The menu of the automatic actions is open; the recording window makes room for it.
@@ -1196,55 +1114,36 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
     let phase = model.read(cx).phase;
     let usable = toolcrab_platform::capabilities().overlay_windows.usable();
     if !shown(phase, usable, true) {
-        let panel = std::mem::take(cx.global_mut::<Panel>());
+        let mut panel = std::mem::take(cx.global_mut::<Panel>());
         let drawn = panel.view.as_ref().map(|view| view.read(cx).hint_shown);
         if dismisses_hint(drawn, language_hint(cx).is_some()) {
             host::dispatch(super::logic::dismiss_hint(), cx);
         }
         let kept = cx.global_mut::<Panel>();
-        (kept.logged, kept.review_width) = (panel.logged, panel.review_width);
+        kept.review_width = panel.review_width;
         (kept.escape_presses, kept.escape_logged) = (panel.escape_presses, panel.escape_logged);
-        if let Some(window) = panel.window {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
-        }
+        panel.window.close(cx);
+        cx.global_mut::<Panel>().window = panel.window;
         return;
     }
     if cx.global::<Panel>().view.is_none() {
         let origin = shared.read_snapshot(origin).flatten();
         let view = cx.new(|cx| PanelView::new(model.clone(), shared.clone(), cx));
         let followed = model.clone();
-        let watch = cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(FRONT_POLL).await;
-                // Off the main thread: on X11 this asks the X server.
-                let front = cx
-                    .background_executor()
-                    .spawn(async { toolcrab_platform::frontmost_app() })
-                    .await;
-                cx.update(|cx| {
-                    cx.global_mut::<Panel>().front = front.clone();
-                    close_if_lost(&followed, front.as_ref(), cx);
-                    place(&followed, cx);
-                });
-            }
+        let watch = toolcrab_ui::panel::watch_front(cx, move |front, cx| {
+            cx.global_mut::<Panel>().front = front.clone();
+            close_if_lost(&followed, front.as_ref(), cx);
+            place(&followed, cx);
         });
         let place_by = dictation_settings(cx).panel_place();
         let offered = toolcrab_platform::capabilities().caret_position.usable();
         let caret_read = reads_caret(place_by, offered, toolcrab_platform::this_app_is_active())
             .then(|| {
                 let followed = model.clone();
-                cx.spawn(async move |cx| {
-                    // Off the main thread: it asks the focused app, which may be slow.
-                    let caret = cx
-                        .background_executor()
-                        .spawn(async { toolcrab_platform::caret() })
-                        .await;
-                    cx.update(|cx| {
-                        let anchor = caret_anchor(caret, &toolcrab_platform::displays());
-                        let panel = cx.global_mut::<Panel>();
-                        (panel.caret, panel.caret_read) = (anchor, None);
-                        place(&followed, cx);
-                    });
+                toolcrab_ui::panel::read_caret(caret_height(), cx, move |anchor, cx| {
+                    let panel = cx.global_mut::<Panel>();
+                    (panel.caret, panel.caret_read) = (anchor, None);
+                    place(&followed, cx);
                 })
             });
         let panel = cx.global_mut::<Panel>();
@@ -1253,15 +1152,6 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
         panel.caret_read = caret_read;
     }
     place(model, cx);
-}
-
-/// What the panel is placed by now: the caret read for it, else the bottom centre of the
-/// primary display; `None` without a display.
-fn anchor(cx: &App) -> Option<Anchor> {
-    cx.global::<Panel>().caret.or_else(|| {
-        let display = toolcrab_platform::displays().into_iter().next()?;
-        Some(Anchor::BottomCentre(display.visible))
-    })
 }
 
 /// Closes the review, keeping the field's text, once another app came to the front.
@@ -1322,8 +1212,8 @@ fn place(model: &Entity<DictationModel>, cx: &mut App) {
 /// can (`escape_grab_offered`); gives it back the moment it does not.
 fn follow_escape(phase: Phase, cx: &mut App) {
     let panel = cx.global::<Panel>();
-    let wanted =
-        toolcrab_platform::escape_grab_offered() && takes_escape(phase, panel.window.is_some());
+    let wanted = toolcrab_platform::escape_grab_offered()
+        && takes_escape(phase, panel.window.handle().is_some());
     if wanted == panel.escape.is_some() {
         return;
     }
@@ -1351,7 +1241,7 @@ fn follow_escape(phase: Phase, cx: &mut App) {
 /// A press of the taken Escape: to the panel, as `escape_does` says.
 fn escape(cx: &mut App) {
     let panel = cx.global::<Panel>();
-    let (Some(window), Some(view)) = (panel.window, panel.view.clone()) else {
+    let (Some(window), Some(view)) = (panel.window.handle(), panel.view.clone()) else {
         return;
     };
     let _ = window.update(cx, |_, window, cx| {
@@ -1368,133 +1258,27 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     };
     let reviewed = model.read(cx).review.as_ref();
     let panel = cx.global::<Panel>();
-    let wanted = shape(phase, reviewed, panel.tall, above, panel.review_width);
+    let sized = shape(phase, reviewed, panel.tall, above, panel.review_width);
     let visible = panel_visible(
         phase,
         panel.origin.as_ref(),
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
     );
-    let open = panel.window.map(|_| panel.shape);
-    let step = window_step(visible, open, panel.caret_read.is_some(), wanted);
-    let (window, view) = (panel.window, panel.view.clone());
-    match step {
-        WindowStep::Keep => {}
-        WindowStep::Close => {
-            if let Some(window) = cx.global_mut::<Panel>().window.take() {
-                let _ = window.update(cx, |_, window, _| window.remove_window());
-            }
-        }
-        WindowStep::Open => {
-            let (Some(anchor), Some(view)) = (anchor(cx), view) else {
-                return;
-            };
-            match open_window(frame(anchor, wanted), view, cx) {
-                Ok(window) => {
-                    let panel = cx.global_mut::<Panel>();
-                    (panel.window, panel.shape) = (Some(window), wanted);
-                }
-                Err(error) => log_once(&error, cx),
-            }
-        }
-        WindowStep::Resize => {
-            let (Some(anchor), Some(window)) = (anchor(cx), window) else {
-                return;
-            };
-            match put(window, frame(anchor, wanted), cx) {
-                Ok(()) => cx.global_mut::<Panel>().shape = wanted,
-                Err(error) => log_once(&error, cx),
-            }
-        }
-    }
-}
-
-/// What `place` does to the panel's window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowStep {
-    Keep,
-    Close,
-    /// Opens it sized for what it shows now.
-    Open,
-    /// Resizes it for what it shows now.
-    Resize,
-}
-
-/// The step for a panel that is to be `visible` in `shape`, with its window `open` (in the shape
-/// it was sized for) or not, and the caret still being read or not.
-pub fn window_step(
-    visible: bool,
-    open: Option<Shape>,
-    caret_pending: bool,
-    shape: Shape,
-) -> WindowStep {
-    match (visible, open) {
-        (false, Some(_)) => WindowStep::Close,
-        (true, None) if !caret_pending => WindowStep::Open,
-        (true, Some(sized_for)) if sized_for != shape => WindowStep::Resize,
-        _ => WindowStep::Keep,
-    }
-}
-
-fn log_once(error: &anyhow::Error, cx: &mut App) {
-    let panel = cx.global_mut::<Panel>();
-    if !panel.logged {
-        panel.logged = true;
-        log::error!("cannot show the dictation panel: {error:#}");
-    }
-}
-
-/// Opens the panel showing `view` at `frame`; a window that cannot be placed is closed again.
-fn open_window(
-    frame: ScreenRect,
-    view: Entity<PanelView>,
-    cx: &mut App,
-) -> anyhow::Result<WindowHandle<Root>> {
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(frame.x as f32), px(frame.y as f32)),
-            size(px(frame.width as f32), px(frame.height as f32)),
-        ))),
-        titlebar: None,
-        kind: WindowKind::PopUp,
-        focus: false,
-        // macOS shows it when it is placed (`set_panel_frame`), not at the first frame's spot.
-        show: !cfg!(target_os = "macos"),
-        is_movable: false,
-        is_resizable: false,
-        is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
+    let wanted = Wanted {
+        visible,
+        shape: sized,
+        size: shape_size(sized),
+        caret: panel.caret,
+        caret_pending: panel.caret_read.is_some(),
     };
-    let window = cx.open_window(options, |window, cx| {
-        // The root paints the theme background over the whole window; the corners stay clear.
-        cx.new(|cx| {
-            toolcrab_ui::paste::report_focus(window, cx);
-            Root::new(view, window, cx).bg(gpui::transparent_black())
-        })
-    })?;
-    if let Err(error) = put(window, frame, cx) {
-        let _ = window.update(cx, |_, window, _| window.remove_window());
-        return Err(error);
-    }
-    Ok(window)
+    let view = panel.view.clone().map(Into::into);
+    toolcrab_ui::panel::place(window, wanted, view, "dictation panel", cx);
 }
 
-/// Places `window` at `frame` and lays it out for its new size.
-fn put(window: WindowHandle<Root>, frame: ScreenRect, cx: &mut App) -> anyhow::Result<()> {
-    window
-        .update(cx, |_, window, cx| {
-            toolcrab_platform::set_panel_frame(window, frame)?;
-            // Windows reports the new size synchronously, while this update holds the app, so
-            // GPUI's resize handler cannot run and would keep laying out the old size. macOS
-            // places the window on the next turn, and GPUI's handler then runs.
-            #[cfg(not(target_os = "macos"))]
-            window.bounds_changed(cx);
-            #[cfg(target_os = "macos")]
-            let _ = cx;
-            Ok(())
-        })
-        .and_then(|placed| placed)
+/// The panel's window, for `toolcrab_ui::panel::place`.
+fn window(cx: &mut App) -> &mut PanelWindow<Shape> {
+    &mut cx.global_mut::<Panel>().window
 }
 
 /// The feature's hotkey as the settings page shows it; `None` without one.
@@ -3074,7 +2858,18 @@ impl Render for PanelView {
 mod tests {
     use super::*;
     use crate::service::{RewriteError, Running, Waiting, dictation};
+    use toolcrab_platform::{Caret, CaretSide, Display, ScreenRect};
     use toolcrab_speech::recorder::BAND_RANGE_HZ;
+    use toolcrab_ui::panel::{CARET_GAP, MARGIN, WindowStep, window_step};
+
+    fn caret_anchor(caret: Option<Caret>, displays: &[Display]) -> Option<Anchor> {
+        toolcrab_ui::panel::caret_anchor(caret, displays, caret_height())
+    }
+
+    /// The panel's frame by `anchor`, sized for `shape`.
+    fn frame(anchor: Anchor, shape: impl Into<Shape>) -> ScreenRect {
+        toolcrab_ui::panel::frame(anchor, shape_size(shape.into()))
+    }
 
     fn with(state: State, waiting: Option<Waiting>, recovered: bool) -> Snapshot {
         let mut one = dictation::start(&[], "a".into(), 0, None).unwrap();
@@ -3514,55 +3309,6 @@ mod tests {
             assert_eq!(frame.height, panel_size(above).1);
         }
         assert!(field.y - CARET_GAP - tall > desk[0].visible.y);
-    }
-
-    #[test]
-    fn the_panel_place_words_round_trip_and_bottom_centre_is_the_default() {
-        for place in PanelPlace::ALL {
-            assert_eq!(PanelPlace::from_config(place.as_config()), Some(place));
-        }
-        assert_eq!(PanelPlace::default(), PanelPlace::BottomCentre);
-        assert_eq!(PanelPlace::from_config("Caret"), None, "words are exact");
-        assert_eq!(PanelPlace::from_config(""), None);
-    }
-
-    #[test]
-    fn the_caret_is_read_only_when_chosen_offered_and_another_app_is_in_front() {
-        assert!(reads_caret(PanelPlace::Caret, true, false));
-        assert!(!reads_caret(PanelPlace::Caret, false, false), "not offered");
-        assert!(
-            !reads_caret(PanelPlace::Caret, true, true),
-            "Toolcrab in front"
-        );
-        for offered in [false, true] {
-            for active in [false, true] {
-                assert!(!reads_caret(PanelPlace::BottomCentre, offered, active));
-            }
-        }
-    }
-
-    #[test]
-    fn the_caret_anchor_takes_the_display_holding_the_caret_or_none() {
-        let desk = [
-            display(1, rect(0.0, 0.0, 1280.0, 800.0)),
-            display(2, rect(-1920.0, -280.0, 1920.0, 1080.0)),
-        ];
-        let caret = rect(-900.0, 300.0, 2.0, 18.0);
-        assert_eq!(
-            caret_anchor(line(caret), &desk),
-            Some(Anchor::Caret {
-                caret,
-                visible: desk[1].visible,
-                side: CaretSide::Below,
-            })
-        );
-        assert_eq!(caret_anchor(None, &desk), None, "unknown");
-        assert_eq!(
-            caret_anchor(line(rect(5000.0, 300.0, 2.0, 18.0)), &desk),
-            None,
-            "off every display"
-        );
-        assert_eq!(caret_anchor(line(caret), &[]), None);
     }
 
     fn side_by(caret: ScreenRect, desk: &[Display]) -> CaretSide {

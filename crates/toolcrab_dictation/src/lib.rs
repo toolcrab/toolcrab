@@ -28,6 +28,7 @@ use toolcrab_speech::download::UreqHttp;
 use toolcrab_speech::languages::{self, LANGUAGES};
 use toolcrab_speech::models::{self, Facts, MODELS, Model, SMALL_Q5, Suggestion, TURBO_Q5};
 use toolcrab_speech::recorder::BANDS;
+use toolcrab_ui::panel::PanelPlace;
 
 use calls::{Answer, Calls};
 use commands::*;
@@ -38,7 +39,6 @@ use service::{
     CpalMicrophone, CpalSpeaker, Deps, DictationHandle, Holder, HttpFetch, Keep, KeepAwake,
     ModelKind, SystemClock, SystemOutlet, WhisperEngines,
 };
-use ui::panel::PanelPlace;
 
 pub const ID: &str = "dictation";
 
