@@ -37,6 +37,51 @@ const MAX_LINE: usize = 4096;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// The environment variable that names the helper program in place of the one beside the app.
+pub(crate) const HELPER_ENV: &str = "TOOLCRAB_TTS_HELPER";
+/// The helper's file name, without the system's suffix for programs.
+const HELPER_NAME: &str = "toolcrab-tts";
+
+/// The `toolcrab-tts` program this app runs, as an absolute path: the path in `HELPER_ENV`
+/// when it is set and not empty, else the file beside the running program (with `.exe` on
+/// Windows); a relative one is taken from the working folder. `Error::HelperMissing` with that
+/// path when no file is there.
+pub fn helper_path() -> Result<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    find_helper(
+        exe.as_deref().and_then(Path::parent),
+        std::env::var_os(HELPER_ENV).as_deref(),
+        std::env::consts::EXE_SUFFIX,
+        |path: &Path| std::path::absolute(path),
+        Path::is_file,
+    )
+}
+
+/// `helper_path` over `exe_dir` (the running program's folder, if known), the value of
+/// `HELPER_ENV`, the program `suffix`, the step that makes a path absolute and the test that a
+/// file is there.
+fn find_helper(
+    exe_dir: Option<&Path>,
+    env: Option<&std::ffi::OsStr>,
+    suffix: &str,
+    absolute: impl Fn(&Path) -> io::Result<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<PathBuf> {
+    let path = match env.filter(|value| !value.is_empty()) {
+        Some(value) => PathBuf::from(value),
+        None => exe_dir
+            .unwrap_or(Path::new(""))
+            .join(format!("{HELPER_NAME}{suffix}")),
+    };
+    // A bare name would make `Command::new` search PATH, not the folder checked here.
+    let path = absolute(&path).map_err(|_| Error::HelperMissing(path))?;
+    if exists(&path) {
+        Ok(path)
+    } else {
+        Err(Error::HelperMissing(path))
+    }
+}
+
 /// Starts the helper program at a path and talks to it.
 #[derive(Debug, Clone)]
 pub struct ProcessEngine {
@@ -422,5 +467,181 @@ impl Engine for ProcessEngine {
 
     fn is_alive(&self, model: &ProcessLoaded) -> bool {
         model.is_alive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    /// The working folder of `find`.
+    const WORK: &str = "/work";
+
+    /// `std::path::absolute` with `WORK` as the working folder.
+    fn absolute(path: &Path) -> io::Result<PathBuf> {
+        Ok(if path.has_root() {
+            path.to_path_buf()
+        } else {
+            Path::new(WORK).join(path)
+        })
+    }
+
+    /// `find_helper` where exactly the files in `present` exist.
+    fn find(
+        exe_dir: Option<&str>,
+        env: Option<&str>,
+        suffix: &str,
+        present: &[&str],
+    ) -> Result<PathBuf> {
+        find_helper(
+            exe_dir.map(Path::new),
+            env.map(OsStr::new),
+            suffix,
+            absolute,
+            |path| present.iter().any(|file| path == Path::new(file)),
+        )
+    }
+
+    fn missing(path: &str) -> Result<PathBuf> {
+        Err(Error::HelperMissing(path.into()))
+    }
+
+    #[test]
+    fn the_override_wins_over_the_file_beside_the_app() {
+        let both = ["/opt/tts", "/app/toolcrab-tts"];
+        assert_eq!(
+            find(Some("/app"), Some("/opt/tts"), "", &both),
+            Ok("/opt/tts".into())
+        );
+        assert_eq!(
+            find(Some("/app"), Some("/opt/tts"), "", &["/app/toolcrab-tts"]),
+            missing("/opt/tts"),
+            "a missing override is reported, not passed over"
+        );
+        assert_eq!(
+            find(
+                Some("/app"),
+                Some("relative/tts"),
+                ".exe",
+                &["/work/relative/tts"]
+            ),
+            Ok("/work/relative/tts".into()),
+            "from the working folder, no suffix added"
+        );
+    }
+
+    #[test]
+    fn a_relative_path_becomes_absolute_so_path_is_never_searched() {
+        assert_eq!(
+            find(
+                Some("/app"),
+                Some("toolcrab-tts"),
+                "",
+                &["/work/toolcrab-tts"]
+            ),
+            Ok("/work/toolcrab-tts".into()),
+            "a bare name is a file in the working folder"
+        );
+        assert_eq!(
+            find(Some("/app"), Some("toolcrab-tts"), "", &["toolcrab-tts"]),
+            missing("/work/toolcrab-tts"),
+            "never the bare name itself"
+        );
+        assert_eq!(
+            find(Some(""), None, "", &["/work/toolcrab-tts"]),
+            Ok("/work/toolcrab-tts".into()),
+            "an empty folder of the app"
+        );
+        assert_eq!(
+            find(Some("bin"), None, "", &["/work/bin/toolcrab-tts"]),
+            Ok("/work/bin/toolcrab-tts".into())
+        );
+        let no_folder = find_helper(
+            None,
+            Some(OsStr::new("toolcrab-tts")),
+            "",
+            |_| Err(io::Error::other("no working folder")),
+            |_| true,
+        );
+        assert_eq!(
+            no_folder,
+            missing("toolcrab-tts"),
+            "missing when it cannot be made absolute"
+        );
+    }
+
+    #[test]
+    fn an_empty_or_unset_override_falls_back_to_the_file_beside_the_app() {
+        for env in [None, Some("")] {
+            assert_eq!(
+                find(Some("/app"), env, "", &["/app/toolcrab-tts", ""]),
+                Ok("/app/toolcrab-tts".into()),
+                "{env:?}"
+            );
+        }
+        assert_eq!(
+            find(
+                Some("/a b/MacOS"),
+                Some(""),
+                "",
+                &["/a b/MacOS/toolcrab-tts"]
+            ),
+            Ok("/a b/MacOS/toolcrab-tts".into()),
+            "a folder name with a space"
+        );
+    }
+
+    #[test]
+    fn no_file_beside_the_app_is_missing_with_the_path_looked_at() {
+        assert_eq!(
+            find(Some("/app"), None, "", &[]),
+            missing("/app/toolcrab-tts")
+        );
+        assert_eq!(
+            find(
+                Some("/app"),
+                None,
+                "",
+                &["/app/toolcrab-tts.exe", "/app/toolcrab"]
+            ),
+            missing("/app/toolcrab-tts"),
+            "another file is not the helper"
+        );
+        assert_eq!(
+            find(None, None, "", &["toolcrab-tts"]),
+            missing("/work/toolcrab-tts"),
+            "the app's folder unknown"
+        );
+    }
+
+    #[test]
+    fn windows_looks_for_the_exe() {
+        assert_eq!(
+            find(Some("/Apps"), None, ".exe", &["/Apps/toolcrab-tts.exe"]),
+            Ok("/Apps/toolcrab-tts.exe".into())
+        );
+        assert_eq!(
+            find(Some("/app"), None, ".exe", &["/app/toolcrab-tts"]),
+            missing("/app/toolcrab-tts.exe"),
+            "without the suffix it is not found"
+        );
+    }
+
+    #[test]
+    fn this_build_looks_beside_its_own_program() {
+        let found = helper_path();
+        let path = match &found {
+            Ok(path) | Err(Error::HelperMissing(path)) => path.clone(),
+            Err(other) => panic!("{other:?}"),
+        };
+        if std::env::var_os(HELPER_ENV).is_none_or(|value| value.is_empty()) {
+            let exe = std::env::current_exe().unwrap();
+            let want = format!("toolcrab-tts{}", std::env::consts::EXE_SUFFIX);
+            assert_eq!(path.parent(), exe.parent());
+            assert!(path.is_absolute(), "{}", path.display());
+            assert_eq!(path.file_name(), Some(OsStr::new(&want)));
+        }
+        assert_eq!(found.is_ok(), path.is_file());
     }
 }
