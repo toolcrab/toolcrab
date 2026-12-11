@@ -142,6 +142,10 @@ cargo run -p toolcrab           # start the app from the build directory
 cargo test --workspace          # run the tests
 ```
 
+The bundle carries the speech helper `toolcrab-tts` beside the app (macOS only for now). A dev
+run with `cargo run -p toolcrab` has it only after `cargo build -p toolcrab_tts_helper`, or with
+`TOOLCRAB_TTS_HELPER` set to a helper elsewhere.
+
 On macOS, build a signed bundle:
 
 ```sh

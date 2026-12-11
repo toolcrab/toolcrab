@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds Toolcrab and assembles target/<profile>/Toolcrab.app, then signs it.
+# Builds Toolcrab and its speech helper (toolcrab-tts, beside it in Contents/MacOS) and assembles
+# target/<profile>/Toolcrab.app, then signs it.
 #
 #   scripts/bundle.sh             debug build, bundle id org.toolcrab.Toolcrab.dev
 #   scripts/bundle.sh --release   release build, bundle id org.toolcrab.Toolcrab
@@ -50,9 +51,9 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 numeric_version=${version%%-*}
 
 if [[ "$profile" == release ]]; then
-    cargo build --release -p toolcrab
+    cargo build --release -p toolcrab -p toolcrab_tts_helper
 else
-    cargo build -p toolcrab
+    cargo build -p toolcrab -p toolcrab_tts_helper
 fi
 
 if [[ -z "$out" ]]; then
@@ -68,6 +69,7 @@ else
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$profile/toolcrab" "$app/Contents/MacOS/toolcrab"
+cp "target/$profile/toolcrab-tts" "$app/Contents/MacOS/toolcrab-tts"
 cp bundle/icon/Toolcrab.icns "$app/Contents/Resources/Toolcrab.icns"
 sed -e "s/__BUNDLE_ID__/$bundle_id/" -e "s/__NUMERIC_VERSION__/$numeric_version/" bundle/Info.plist \
     > "$app/Contents/Info.plist"
@@ -100,7 +102,8 @@ else
     fi
 fi
 # Nested code first, deepest path first (no --deep): every Mach-O file except the main
-# executable, then nested bundles. Today the bundle has none; this keeps a future helper signed.
+# executable (today the speech helper toolcrab-tts), then nested bundles. The helper gets no
+# entitlements: it needs none, and Metal runs under the hardened runtime without any.
 nested=$(
     find "$app/Contents" -type f ! -path "$app/Contents/MacOS/toolcrab" -print0 |
         while IFS= read -r -d '' file; do
