@@ -160,7 +160,8 @@ pub(crate) fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
 }
 
 /// Runs `action` as the user from a quick strip. The selection is read once the panels closed
-/// and the focus left Toolcrab (`is_active`), so it is the app the user was in that is asked.
+/// and the focus left Toolcrab (`is_active`), so it is the app the user was in that is asked;
+/// when Toolcrab keeps the focus past `FOCUS_WAIT` it is refused as `ReadError::FocusStayed`.
 pub(crate) fn run(action: Action, is_active: fn() -> bool, cx: &mut App) {
     let command = Command::new(action.command(), json!({}));
     if action != Action::ReadSelection {
@@ -177,8 +178,15 @@ pub(crate) fn run(action: Action, is_active: fn() -> bool, cx: &mut App) {
             cx.background_executor().timer(FOCUS_POLL).await;
             waited += FOCUS_POLL;
         }
+        let stayed = is_active();
         cx.update(|cx| {
-            host::dispatch(command, cx);
+            if stayed {
+                if let Some(shared) = cx.try_global::<SharedGlobal>() {
+                    shared.0.refuse(ReadError::FocusStayed);
+                }
+            } else {
+                host::dispatch(command, cx);
+            }
         });
     })
     .detach();
@@ -521,15 +529,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_selection_is_read_at_last_when_the_focus_never_leaves(cx: &mut gpui::TestAppContext) {
+    fn the_selection_is_refused_when_the_focus_never_leaves(cx: &mut gpui::TestAppContext) {
         start(cx);
+        let model = std::sync::Arc::new(crate::tests::ReadsSeven::default());
+        let shared = crate::Shared {
+            model: std::sync::Mutex::new(Some(model.clone())),
+            ..Default::default()
+        };
+        cx.update(|cx| cx.set_global(SharedGlobal(std::sync::Arc::new(shared))));
         cx.update(|cx| run(Action::ReadSelection, always_active, cx));
         cx.executor()
             .advance_clock(toolcrab_platform::PASTE_DELAY + FOCUS_WAIT - FOCUS_POLL);
         cx.run_until_parked();
         assert_eq!(logged(), ["close"]);
+        assert!(model.refused.lock().unwrap().is_empty(), "it still waits");
         cx.executor().advance_clock(FOCUS_POLL);
         cx.run_until_parked();
-        assert_eq!(logged(), ["close", READ_SELECTION]);
+        assert_eq!(
+            logged(),
+            ["close"],
+            "Toolcrab's own selection is never read"
+        );
+        assert_eq!(*model.refused.lock().unwrap(), [ReadError::FocusStayed]);
+        cx.executor().advance_clock(FOCUS_WAIT);
+        cx.run_until_parked();
+        assert_eq!(model.refused.lock().unwrap().len(), 1, "told once");
     }
 }

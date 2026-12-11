@@ -148,11 +148,12 @@ pub(crate) fn deps(
     }
 }
 
-/// The cues asked for, and outputs that take every sample at once and count it, or none while
-/// `hold` is set.
+/// The cues and notices asked for, and outputs that take every sample at once and count it, or
+/// none while `hold` is set.
 #[derive(Default)]
 pub(crate) struct FakeSounds {
     pub(crate) cues: Mutex<Vec<Cue>>,
+    pub(crate) notices: Mutex<Vec<ReadError>>,
     /// Outputs opened so far.
     pub(crate) opened: AtomicUsize,
     /// Outputs started and not stopped.
@@ -166,6 +167,10 @@ pub(crate) struct FakeSounds {
 impl FakeSounds {
     pub(crate) fn cues(&self) -> Vec<Cue> {
         lock(&self.cues).clone()
+    }
+
+    pub(crate) fn notices(&self) -> Vec<ReadError> {
+        lock(&self.notices).clone()
     }
 }
 
@@ -185,6 +190,10 @@ impl Sounds for FakeSounds {
 
     fn cue(&self, cue: Cue) {
         lock(&self.cues).push(cue);
+    }
+
+    fn notice(&self, error: &ReadError) {
+        lock(&self.notices).push(error.clone());
     }
 }
 

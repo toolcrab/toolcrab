@@ -1765,6 +1765,7 @@ read_aloud:
     nothing_selected: "Hiçbir şey seçili değil."
     copy_first: "Bu uygulama metnini yalnızca Kopyala ile veriyor: önce kopyalayın, sonra Panoyu oku’yu kullanın."
     recording: "Dikte kaydederken hiçbir şey sesli okunmaz."
+    focus_stayed: "Odak Toolcrab’da kaldığı için seçim okunmadı. Metnin olduğu uygulamaya tıklayın, sonra Seçimi oku’yu kullanın."
     failed: "Sesli okuma başarısız oldu: %{reason}"
 
 timer:

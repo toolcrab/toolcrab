@@ -68,12 +68,15 @@ pub(crate) trait Sources: Send + Sync {
     fn selection(&self) -> Result<Found, String>;
 }
 
-/// The sound a reading makes besides its speech.
+/// What the user hears and is told of a reading besides its speech.
 pub(crate) trait Sounds: Send + Sync {
     /// The output a reading's speech plays on; an error as written.
     fn output(&self) -> Result<Box<dyn Output>, String>;
     /// Plays `cue` and returns at once, from any thread (the main one too).
     fn cue(&self, cue: Cue);
+    /// Tells the user `error` in a notice the screen reader reads (`ReadError::notified`);
+    /// returns at once, from any thread.
+    fn notice(&self, error: &ReadError);
 }
 
 /// What a reading asks for, as the settings say when it is asked.
@@ -99,6 +102,8 @@ pub enum ReadError {
     CopyFirst,
     /// A dictation records: no voice sounds meanwhile. No cue.
     Recording,
+    /// Toolcrab kept the focus after its panels closed, so the selection asked would be its own.
+    FocusStayed,
     /// Anything else, as written (a source or the output that failed, the engine).
     Failed(String),
 }
@@ -112,6 +117,12 @@ impl ReadError {
             Self::Recording => None,
             _ => Some(Cue::Error),
         }
+    }
+
+    /// Whether the user is also told it in a notice: every error the error cue sounds for, as a
+    /// cue alone does not say why. Nothing to read has a cue of its own.
+    pub fn notified(&self) -> bool {
+        self.cue() == Some(Cue::Error)
     }
 }
 
@@ -311,13 +322,24 @@ impl<E: Engine + 'static> VoiceModel<E> {
         job.halt()
     }
 
-    /// Starts reading `reading` on a thread; its number, or why not now (with its cue).
+    /// Starts reading `reading` on a thread; its number, or why not now (told with `tell`).
     pub(super) fn begin(&self, reading: Reading) -> Result<u64, ReadError> {
         let begun = self.begin_job(reading);
-        if let Some(cue) = begun.as_ref().err().and_then(ReadError::cue) {
-            self.sounds.cue(cue);
+        if let Err(error) = &begun {
+            self.tell(error);
         }
         begun
+    }
+
+    /// Tells the user why a reading was refused or failed: its cue, and a notice when
+    /// `ReadError::notified`.
+    pub(super) fn tell(&self, error: &ReadError) {
+        if let Some(cue) = error.cue() {
+            self.sounds.cue(cue);
+        }
+        if error.notified() {
+            self.sounds.notice(error);
+        }
     }
 
     fn begin_job(&self, reading: Reading) -> Result<u64, ReadError> {
@@ -364,15 +386,17 @@ impl<E: Engine + 'static> VoiceModel<E> {
         answer
     }
 
-    /// Stops the reading, if any; silent.
-    pub(super) fn end_reading(&self) {
-        let floor = {
+    /// Stops the reading, if any; silent. The number of the one stopped.
+    pub(super) fn end_reading(&self) -> Option<u64> {
+        let (stopped, floor) = {
             let mut inner = lock(&self.inner);
+            let stopped = inner.job.as_ref().map(|job| job.id);
             let floor = Self::halt_reading(&mut inner);
             self.changed(&inner);
-            floor
+            (stopped, floor)
         };
         silence(floor);
+        stopped
     }
 
     /// Where reading `id` is; `None` for a number not given yet, and for 0.
@@ -425,9 +449,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         match result {
             Err(error) => {
                 log::info!("read aloud: the reading ended: {error:?}");
-                if let Some(cue) = error.cue() {
-                    self.sounds.cue(cue);
-                }
+                self.tell(&error);
             }
             Ok(Ended::Finished) if cut => self.sounds.cue(Cue::Cut),
             Ok(_) => {}

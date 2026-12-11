@@ -1791,6 +1791,7 @@ read_aloud:
     nothing_selected: "Nothing is selected."
     copy_first: "This app gives its text only through Copy: copy it first, then use Read clipboard."
     recording: "Nothing is read aloud while a dictation records."
+    focus_stayed: "Toolcrab kept the focus, so the selection was not read. Click in the app with the text, then use Read selection."
     failed: "Reading aloud failed: %{reason}"
 
 timer:

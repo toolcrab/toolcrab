@@ -139,7 +139,10 @@ pub trait Model: Send + Sync {
     /// Where reading `id` is; `None` for a number not given yet, and for 0.
     fn outcome(&self, id: u64) -> Option<Outcome>;
     /// Stops the reading at once, a load or a speech under way too; nothing when none runs.
-    fn stop_reading(&self);
+    /// The number of the reading stopped.
+    fn stop_reading(&self) -> Option<u64>;
+    /// Tells the user a reading was not asked for, for `error`, as a refused `read` is told.
+    fn refuse(&self, error: ReadError);
 }
 
 /// The running service of the voice model of engine `E`.
@@ -694,8 +697,12 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         self.outcome_of(id)
     }
 
-    fn stop_reading(&self) {
-        self.end_reading();
+    fn stop_reading(&self) -> Option<u64> {
+        self.end_reading()
+    }
+
+    fn refuse(&self, error: ReadError) {
+        self.tell(&error);
     }
 }
 

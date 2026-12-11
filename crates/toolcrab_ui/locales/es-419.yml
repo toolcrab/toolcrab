@@ -1809,6 +1809,7 @@ read_aloud:
     nothing_selected: "No hay nada seleccionado."
     copy_first: "Esta app solo entrega su texto con Copiar: cópialo primero y luego usa Leer portapapeles."
     recording: "No se lee nada en voz alta mientras un dictado graba."
+    focus_stayed: "Toolcrab conservó el foco, así que no se leyó la selección. Haz clic en la app con el texto y luego usa Leer selección."
     failed: "Falló la lectura en voz alta: %{reason}"
 
 timer:

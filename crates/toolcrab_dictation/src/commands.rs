@@ -1338,10 +1338,7 @@ pub fn action_failure_text(locale: &str, error: &RewriteError) -> Option<String>
         RewriteError::Empty => text(ACTION_EMPTY_RESULT, &[]),
         RewriteError::NoRoom(refused) => text(
             ACTION_NO_ROOM,
-            &[
-                ("needs", &refused.needs.div_ceil(1_000_000)),
-                ("busy", &refused.busy.div_ceil(1_000_000)),
-            ],
+            &[("needs", &refused.needs_mb()), ("busy", &refused.busy_mb())],
         ),
         RewriteError::Failed(why) => text(ACTION_FAILED, &[("reason", why)]),
     })

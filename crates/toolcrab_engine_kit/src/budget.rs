@@ -94,13 +94,25 @@ pub struct NoRoom {
     pub busy: u64,
 }
 
+impl NoRoom {
+    /// `needs` in whole megabytes (10^6 bytes), rounded up.
+    pub fn needs_mb(&self) -> u64 {
+        self.needs.div_ceil(1_000_000)
+    }
+
+    /// `busy` in whole megabytes (10^6 bytes), rounded up.
+    pub fn busy_mb(&self) -> u64 {
+        self.busy.div_ceil(1_000_000)
+    }
+}
+
 impl fmt::Display for NoRoom {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "not enough memory: needs {} MB, {} MB in use by busy models",
-            self.needs.div_ceil(1_000_000),
-            self.busy.div_ceil(1_000_000)
+            self.needs_mb(),
+            self.busy_mb()
         )
     }
 }

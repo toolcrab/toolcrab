@@ -7,7 +7,11 @@ mod quick;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Div, Entity, Global, IntoElement, SharedString, Styled, Subscription};
+use futures::StreamExt;
+use gpui::{
+    App, AppContext, Div, Entity, Global, IntoElement, SharedString, Styled, Subscription,
+    SystemNotification,
+};
 use gpui_component::h_flex;
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
@@ -21,10 +25,10 @@ use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
-use crate::service::{Reason, State, Status};
+use crate::service::{ReadError, Reason, State, Status};
 use crate::{
     AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, ReadAloudFeature,
-    ReadAloudSettings, Shared,
+    ReadAloudSettings, Shared, read_error_text,
 };
 
 /// The reading speeds offered, in percent.
@@ -82,6 +86,45 @@ struct SharedGlobal(Arc<Shared>);
 
 impl Global for SharedGlobal {}
 
+/// The tag of the notification of a refused or failed reading: a newer one replaces it where the
+/// system can.
+const REFUSED_TAG: &str = "read_aloud.refused";
+
+/// Asks for the permission to post notifications and answers whether they are allowed
+/// (`toolcrab_platform::request_notifications`).
+type AskPermission = fn(toolcrab_platform::NotificationAnswer);
+
+/// Shows each refusal or failure `shared` is told of as a system notification in the app's
+/// language, once `ask` answered: one posted while the system's first prompt is up is lost.
+/// Posted on a refusal of the permission too, as the timer's: the system drops it there.
+fn connect_notices(shared: &Shared, ask: AskPermission, cx: &mut App) {
+    let (sender, mut answered) = futures::channel::mpsc::unbounded::<ReadError>();
+    shared.set_on_refused(Arc::new(move |error| {
+        let sender = sender.clone();
+        ask(Box::new(move |_, _| {
+            let _ = sender.unbounded_send(error);
+        }));
+    }));
+    cx.spawn(async move |cx| {
+        while let Some(error) = answered.next().await {
+            let locale = toolcrab_ui::i18n::locale();
+            cx.update(|cx| cx.show_system_notification(refusal_notification(&locale, &error)));
+        }
+    })
+    .detach();
+}
+
+/// The notification of `error` in `locale`: the module's name as the title, the reason as the
+/// body (`read_error_text`); never the text read.
+fn refusal_notification(locale: &str, error: &ReadError) -> SystemNotification {
+    SystemNotification {
+        tag: REFUSED_TAG.into(),
+        title: toolcrab_ui::i18n::text_in(locale, key!("settings.pages.read_aloud"), &[]).into(),
+        body: read_error_text(locale, error).into(),
+        actions: Vec::new(),
+    }
+}
+
 /// The `[read_aloud]` section, its defaults for what does not fit.
 fn read_aloud_settings(cx: &App) -> ReadAloudSettings {
     host::section::<ReadAloudSettings>(cx, ID)
@@ -103,7 +146,13 @@ impl FeatureUi for ReadAloudUi {
         let model = ReadAloudModel::new(self.shared.clone(), cx);
         cx.set_global(ReadAloudGlobal(model));
         cx.set_global(SharedGlobal(self.shared.clone()));
+        connect_notices(&self.shared, toolcrab_platform::request_notifications, cx);
         apply(cx);
+    }
+
+    /// The notification of a refused reading is how its reason is heard.
+    fn posts_notifications(&self, _cx: &App) -> Option<bool> {
+        self.shared.status().is_some().then_some(true)
     }
 
     /// No items; keeps the voice model row of the settings page live.
@@ -792,6 +841,84 @@ mod tests {
         for language in UI_LANGUAGES {
             let licence = text_in(language.code, "settings.read_aloud.licence", &[]);
             assert!(licence.contains("CC BY-NC 4.0"), "{licence}");
+        }
+    }
+
+    thread_local! {
+        /// The answers `ask_later` holds back, as the system does while its prompt is up.
+        static PENDING: std::cell::RefCell<Vec<toolcrab_platform::NotificationAnswer>> =
+            std::cell::RefCell::default();
+    }
+
+    fn ask_later(answer: toolcrab_platform::NotificationAnswer) {
+        PENDING.with(|pending| pending.borrow_mut().push(answer));
+    }
+
+    fn answer_all(allowed: bool) {
+        for answer in PENDING.with(|pending| pending.take()) {
+            answer(allowed, None);
+        }
+    }
+
+    #[gpui::test]
+    fn each_refusal_becomes_one_notification_with_its_reason_once_the_system_answered(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let shared = Arc::new(Shared::default());
+        cx.update(|cx| {
+            cx.set_app_identity("dev.toolcrab.test", "Toolcrab");
+            connect_notices(&shared, ask_later, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.shown_system_notifications().is_empty(),
+            "none before one"
+        );
+        let errors = [
+            ReadError::Unready(Reason::NoModel),
+            ReadError::FocusStayed,
+            ReadError::NoRoom(toolcrab_engine_kit::NoRoom { needs: 1, busy: 2 }),
+        ];
+        for error in &errors[..2] {
+            shared.refused(error.clone());
+        }
+        cx.run_until_parked();
+        assert!(
+            cx.shown_system_notifications().is_empty(),
+            "not while the system's prompt is up"
+        );
+        answer_all(true);
+        shared.refused(errors[2].clone());
+        answer_all(false);
+        cx.run_until_parked();
+        let locale = toolcrab_ui::i18n::locale();
+        let shown = cx.shown_system_notifications();
+        assert_eq!(
+            shown,
+            errors
+                .iter()
+                .map(|error| refusal_notification(&locale, error))
+                .collect::<Vec<_>>(),
+            "one each, in order, a refused permission too"
+        );
+        let title = toolcrab_ui::i18n::text_in(&locale, "settings.pages.read_aloud", &[]);
+        assert_eq!(shown[0].title.as_ref(), title);
+        assert_eq!(shown[1].body.as_ref(), read_error_text(&locale, &errors[1]));
+    }
+
+    #[test]
+    fn the_notification_says_the_reason_in_the_apps_language_and_never_the_text() {
+        for language in toolcrab_ui::i18n::LANGUAGES {
+            let error = ReadError::Failed("the speech engine stopped: crash".into());
+            let shown = refusal_notification(language.code, &error);
+            assert_eq!(shown.tag.as_ref(), REFUSED_TAG);
+            assert_eq!(
+                shown.body.as_ref(),
+                read_error_text(language.code, &error),
+                "{}",
+                language.code
+            );
+            assert!(!shown.title.is_empty() && !shown.title.starts_with("settings."));
         }
     }
 }

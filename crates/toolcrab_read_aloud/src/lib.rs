@@ -1,13 +1,13 @@
 //! Read aloud: text read in a voice of the voice model on this machine. Its voice model (the set
 //! of files this machine's quality tier gets, its download and deletion, the holder that keeps it
 //! in memory within the app's memory budget), its `[read_aloud]` settings, `read_aloud.status`,
-//! and the reading of the clipboard or the selection, with cues for every end. Offered only where
-//! `toolcrab_tts::tier` gives a tier, and in a real build only while `OFFERED` is on. `service`
-//! holds the logic and must not import gpui; `ui` holds the quick-strip buttons and the Settings
-//! page.
+//! and the reading of the clipboard or the selection, with cues for every end and a system
+//! notification with the reason when a reading is refused or fails. Offered only where
+//! `toolcrab_tts::tier` gives a tier. `service` holds the logic and must not import gpui; `ui`
+//! holds the quick-strip buttons, the notifications and the Settings page.
 //!
-//! The reading commands are the user's only (agents are never offered them) and no answer carries
-//! the text read or its length.
+//! The reading commands are the user's only (agents are never offered them) and no answer or
+//! notification carries the text read or its length; an agent is not told whether one runs.
 
 pub mod service;
 pub mod ui;
@@ -38,9 +38,6 @@ use service::{
     Deps, Found, MAX_READ_CHARS, Model, Outcome, Publish, ReadError, Reading, Reason, Sounds,
     Source, Sources, State, Status,
 };
-
-/// Whether the app registers Read aloud (its row in Modules, its page, its commands).
-pub const OFFERED: bool = true;
 
 pub const ID: &str = "read_aloud";
 pub const STATUS: &str = "read_aloud.status";
@@ -221,10 +218,14 @@ fn keep_out_of_backups(dir: &std::path::Path) {
 }
 
 /// The default output device. A cue opens it on a thread of its own, as the open may take a
-/// moment and a cue may be asked for on the main thread.
-struct SystemSounds(Arbiter);
+/// moment and a cue may be asked for on the main thread. A notice goes to `Tell`.
+struct SystemSounds(Arbiter, Tell);
 
 impl Sounds for SystemSounds {
+    fn notice(&self, error: &ReadError) {
+        (self.1)(error.clone());
+    }
+
     fn output(&self) -> std::result::Result<Box<dyn Output>, String> {
         CpalOutput::open()
             .map(|output| Box::new(output) as Box<dyn Output>)
@@ -297,6 +298,7 @@ fn start_system(
     arbiter: Arbiter,
     keep: Keep,
     publish: Publish,
+    tell: Tell,
 ) -> Result<Arc<dyn Model>> {
     let tier = this_tier().ok_or_else(|| anyhow!("Read aloud is not offered on this computer"))?;
     let models = toolcrab_platform::app_dirs()?.data.join("models");
@@ -312,7 +314,7 @@ fn start_system(
         budget,
         steps: tier.steps,
         max_chars: MAX_READ_CHARS,
-        sounds: Arc::new(SystemSounds(arbiter.clone())),
+        sounds: Arc::new(SystemSounds(arbiter.clone(), tell)),
         arbiter,
         sources: Arc::new(SystemSources::default()),
     };
@@ -320,9 +322,13 @@ fn start_system(
 }
 
 /// Starts the service with what the app shares (`ReadAloudFeature::start_model`).
-type StartModel = dyn Fn(Option<Arc<Budget>>, Arbiter, Keep, Publish) -> Result<Arc<dyn Model>>;
+type StartModel =
+    dyn Fn(Option<Arc<Budget>>, Arbiter, Keep, Publish, Tell) -> Result<Arc<dyn Model>>;
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
+
+/// Gets each refusal or failure of a reading the user is told of in a notice, from any thread.
+pub type Tell = Arc<dyn Fn(ReadError) + Send + Sync>;
 
 /// What the feature and its UI share: the settings, the running service and its last status.
 #[derive(Default)]
@@ -331,6 +337,7 @@ pub struct Shared {
     model: Mutex<Option<Arc<dyn Model>>>,
     status: Mutex<Option<Status>>,
     on_change: Mutex<Option<OnChange>>,
+    on_refused: Mutex<Option<Tell>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -355,6 +362,27 @@ impl Shared {
         let model = lock(&self.model).clone();
         if let Some(model) = model {
             model.set_keep(keep);
+        }
+    }
+
+    /// Called with each refusal or failure the user is told of in a notice.
+    pub fn set_on_refused(&self, on_refused: Tell) {
+        *lock(&self.on_refused) = Some(on_refused);
+    }
+
+    fn refused(&self, error: ReadError) {
+        let on_refused = lock(&self.on_refused).clone();
+        if let Some(on_refused) = on_refused {
+            on_refused(error);
+        }
+    }
+
+    /// Tells the user `error` for a reading not asked for (its cue and notice); nothing while the
+    /// service does not run.
+    pub(crate) fn refuse(&self, error: ReadError) {
+        let model = lock(&self.model).clone();
+        if let Some(model) = model {
+            model.refuse(error);
         }
     }
 
@@ -406,7 +434,9 @@ impl ReadAloudFeature {
     }
 }
 
-/// The text of `error` in `locale`, for the user: the command's error (in English) and a notice.
+/// The text of `error` in `locale`, for the user: a read command's error and `read_aloud.status`'s
+/// `detail` (in English), a quick-strip button's tooltip and the system notification of a
+/// refused or failed reading (in the app's language).
 pub fn read_error_text(locale: &str, error: &ReadError) -> String {
     let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
         toolcrab_ui::i18n::text_in(locale, key, args)
@@ -424,15 +454,13 @@ pub fn read_error_text(locale: &str, error: &ReadError) -> String {
         },
         ReadError::NoRoom(refused) => text(
             key!("read_aloud.read.no_room"),
-            &[
-                ("needs", &refused.needs.div_ceil(1_000_000)),
-                ("busy", &refused.busy.div_ceil(1_000_000)),
-            ],
+            &[("needs", &refused.needs_mb()), ("busy", &refused.busy_mb())],
         ),
         ReadError::EmptyClipboard => text(key!("read_aloud.read.empty_clipboard"), &[]),
         ReadError::NothingSelected => text(key!("read_aloud.read.nothing_selected"), &[]),
         ReadError::CopyFirst => text(key!("read_aloud.read.copy_first"), &[]),
         ReadError::Recording => text(key!("read_aloud.read.recording"), &[]),
+        ReadError::FocusStayed => text(key!("read_aloud.read.focus_stayed"), &[]),
         ReadError::Failed(why) => text(key!("read_aloud.read.failed"), &[("reason", why)]),
     }
 }
@@ -518,7 +546,8 @@ fn read_spec(name: &str, what: &str) -> CommandSpec {
         &format!(
             "{what} It stops a reading that runs. A cue sounds once there is text, and at an end \
              not otherwise heard: nothing to read, an error, or a text cut after \
-             {MAX_READ_CHARS} characters. It answers `reading` (its number) and `state` as \
+             {MAX_READ_CHARS} characters (the text was cut cue). An error also shows a system \
+             notification with its reason. It answers `reading` (its number) and `state` as \
              read_aloud.read_result does; never the text."
         ),
         Effect::Changes,
@@ -557,7 +586,20 @@ impl Feature for ReadAloudFeature {
                 shared.publish(Some(status));
             }
         });
-        match (self.start_model)(self.budget.clone(), self.arbiter.clone(), keep, publish) {
+        let shared = Arc::downgrade(&self.shared);
+        let tell: Tell = Arc::new(move |error| {
+            if let Some(shared) = shared.upgrade() {
+                shared.refused(error);
+            }
+        });
+        let started = (self.start_model)(
+            self.budget.clone(),
+            self.arbiter.clone(),
+            keep,
+            publish,
+            tell,
+        );
+        match started {
             Ok(model) => {
                 *lock(&self.shared.model) = Some(model);
                 Ok(())
@@ -584,15 +626,16 @@ impl Feature for ReadAloudFeature {
                 STATUS,
                 "Show whether Read aloud can read now, and why not. `state` is ready or unready \
                  with a `reason` (starting, helper_missing, engine_failed, no_model, downloading, \
-                 download_failed; `detail` says more). `model` and `bytes` name the voice model \
+                 download_failed, no_room; `detail` says more). `model` and `bytes` name the voice model \
                  this computer gets and its download size; `files` is missing, downloading, \
                  downloaded or failed, with `downloaded` the bytes so far and `download_error` \
                  why the last download failed. `delete_error` says the last deletion failed; the \
                  files it left are used as they are. Then the settings as stored: \
                  `keep`, `speed_percent`, `default_language` (auto or a code), and \
-                 `default_language_in_use`, the code that auto stands for now. `reading` is true \
-                 while a reading runs. After a reading found no room in memory for the voice \
-                 model, `reason` is no_room until the next one.",
+                 `default_language_in_use`, the code that auto stands for now. After a reading \
+                 found no room in memory for the voice model, `reason` is no_room until the next \
+                 one. For the user only, `reading` is true while a reading runs; an agent's \
+                 answer leaves it out, as how long one runs follows the length of the text.",
                 Effect::ReadOnly,
             ),
             CommandSpec::without_params(
@@ -627,7 +670,8 @@ impl Feature for ReadAloudFeature {
                 "Read aloud the text selected in the app in front. Only text the system gives \
                  directly: an app that gives it only through its own Copy is refused (copy it, \
                  then read the clipboard). The clipboard is not touched.",
-            ),
+            )
+            .needs(Some(Capability::SelectionCopy)),
             CommandSpec {
                 name: READ_RESULT.into(),
                 description: "Show where a reading stands. `reading` is its number from a read \
@@ -655,7 +699,9 @@ impl Feature for ReadAloudFeature {
             CommandSpec::without_params(
                 STOP,
                 "Stop the reading aloud at once. A voice model still loading for it never \
-                 speaks; nothing happens when none runs.",
+                 speaks; nothing happens when none runs. It answers `stopped`: the number of \
+                 the reading stopped, or null when none ran. An agent's answer is always null, \
+                 so it never tells whether one ran.",
                 Effect::Idempotent,
             )
             .logs(LogArgs::All),
@@ -666,9 +712,15 @@ impl Feature for ReadAloudFeature {
         let Some(model) = lock(&self.shared.model).clone() else {
             bail!("Read aloud is not running");
         };
+        // How long a reading runs follows the length of the user's text.
+        let agent = toolcrab_core::acting_agent().is_some();
         let answer = |model: &dyn Model| {
             let settings = lock(&self.shared.settings).clone();
-            status_json(&model.status(), &settings, &toolcrab_ui::i18n::locale())
+            let mut answer = status_json(&model.status(), &settings, &toolcrab_ui::i18n::locale());
+            if agent && let Some(fields) = answer.as_object_mut() {
+                fields.remove("reading");
+            }
+            answer
         };
         match command.name.as_str() {
             STATUS => Ok(answer(&*model)),
@@ -712,8 +764,8 @@ impl Feature for ReadAloudFeature {
                 }
             }
             STOP => {
-                model.stop_reading();
-                Ok(json!({ "reading": false }))
+                let stopped = model.stop_reading().filter(|_| !agent);
+                Ok(json!({ "stopped": stopped }))
             }
             other => bail!("unknown command `{other}`"),
         }

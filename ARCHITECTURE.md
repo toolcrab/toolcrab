@@ -76,7 +76,7 @@ flowchart TD
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> ui
     clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> platform
     clipboard --> secret
-    dictation --> speech
+    dictation & read_aloud --> speech
     dictation --> llm
     dictation & speech & llm & tts_engine & read_aloud --> kit
     read_aloud --> tts_engine
@@ -470,7 +470,10 @@ and handed to the dictation (`with_arbiter`); a feature that reads aloud gets th
 voice takes the floor (`Arbiter::take`, `speech_player::read_aloud`): the voice that has it is
 stopped first, then the new one starts. A dictation recording (`Arbiter::record`, new or a
 continuation) stops any voice and refuses voices until it ends; the microphone probe stops any
-voice (`Arbiter::hush`) but does not refuse them.
+voice (`Arbiter::hush`) but does not refuse them. A voice asked for some time before it sounds
+notes the arbiter's `Era` (recordings begun, grants per voice) when asked; `Arbiter::take_since`
+and `overtaken` drop it when a recording began or the other voice took the floor since then,
+checked inside the turn, so a reading asked before a dictation never sounds after it.
 
 **Attention** (`attention.rs`, model in `toolcrab_ui::attention`). Items the user should act on,
 which stay until their cause is gone and lead somewhere (open a tool, ask for Accessibility,
@@ -676,7 +679,7 @@ new one run in one turn on the caller's thread, outside the state lock: they may
 and drop floors, but must not call `take`, `record` or `hush`; a stop that panics is caught. Known
 limit: the turn is one lock, so a slow `start` (opening a device) holds up a recording start
 behind it.
-`cue`: four embedded 24 kHz cues, decoded once by `wav::decode` and played by `play_cue` on their
+`cue`: five embedded 24 kHz cues (accepted, nothing to read, error, download finished, text cut), decoded once by `wav::decode` and played by `play_cue` on their
 own `Output`; a cue never takes the floor and is refused or stopped by a recording; Read aloud
 plays them.
 
@@ -686,9 +689,16 @@ its own: the text (the selection through `SelectionSource::read`, never through 
 clipboard's text), cut to `MAX_READ_CHARS`, is cut into pieces by `toolcrab_tts::prepare`, spoken
 on the voice model's holder and played by `speech_player::read_aloud` on the app's `Arbiter`; a
 new reading or `read_aloud.stop` ends the one before. A cue says that there was text, and each end
-not otherwise heard (nothing to read, an error, a cut text). No answer, log line or status carries
-the text. The quick strip's Read selection first closes the panels and waits until the focus left
-Toolcrab, so the selection asked for is the one of the app the user was in.
+not otherwise heard (nothing to read, an error, a cut text: `Cue::Cut`). An error (every one with
+the error cue) is also posted as a system notification with `read_error_text` in the app's
+language, once per reading, so a screen reader says why; a recording, a stop and a replaced
+reading post none. No answer, log line, notification or status carries the text, and an agent's
+`read_aloud.status` and `read_aloud.stop` never say whether a reading runs. A read command
+answers at once with the reading's number; `read_aloud.read_result` is its own ask-again
+command, where a dictation's calls are asked again through `dictation.status`. The quick strip's
+Read selection first closes the panels and waits until the focus left Toolcrab, so the selection
+asked for is the one of the app the user was in; when Toolcrab keeps the focus past
+`FOCUS_WAIT`, it is refused as a paste is skipped.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.
@@ -708,6 +718,10 @@ one; a lone model over the limit still loads, and a load that cannot fit fails w
 The app gives one `Budget` of half the installed memory (none known: no limit) to its holders;
 the text model counts as its file size, and a refusal shows `dictation.action.no_room`. Read
 aloud's voice model shares that `Budget`, counted as its model file plus its codec file.
+`Holder::hold()` gives a `Hold` guard for work of several uses (a reading's units): while one is
+on, `Keep::AtOnce` does not unload between uses and no idle time counts (it counts from its
+drop), and the holder counts as in use for the budget; it holds no turn, so stop, deletion and
+quit unload as before.
 
 **Speech quality tier** (`toolcrab_tts::tier`). `tier(gpu, memory)`: with a GPU 32 steps, Q8 from
 8 GiB and Q4 below it or with the memory unknown; without a GPU nothing is offered while

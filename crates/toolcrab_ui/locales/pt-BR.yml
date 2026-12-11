@@ -1809,6 +1809,7 @@ read_aloud:
     nothing_selected: "Nada está selecionado."
     copy_first: "Este app só entrega o texto pelo Copiar: copie-o primeiro e depois use Ler área de transferência."
     recording: "Nada é lido em voz alta enquanto um ditado grava."
+    focus_stayed: "O Toolcrab manteve o foco, então a seleção não foi lida. Clique no app com o texto e depois use Ler seleção."
     failed: "A leitura em voz alta falhou: %{reason}"
 
 timer:

@@ -65,14 +65,17 @@ commands such as "new line" or "stop recording" work in every dictation language
 box; add your own phrases and your own commands. The models are downloaded once from Hugging
 Face, when you ask for them; after that nothing leaves the computer.
 
-**Read aloud.** Turn it on in Settings → Modules, then download the voice model in Settings →
-Read aloud (about 630 to 900 MB, once; for non-commercial use only, CC BY-NC 4.0). The quick
-strip of the tray popover and the island then has Read selection and Read clipboard; Stop
-reading shows there by itself while a reading runs. Until the voice model can read (not
-downloaded, still downloading, starting) the two buttons are greyed out and their tooltip says
-why. A short sound says that the reading starts, and another one says when there is nothing to
-read or it failed. Read selection reads the text selected in the app you were in; an app that
-gives its text only through Copy needs Copy first, then Read clipboard. Settings → Read aloud
+**Read aloud.** The module is on: the quick strip of the tray popover and the island has Read
+selection and Read clipboard on a Mac with Apple silicon, and nothing is downloaded until you
+ask for the voice model in Settings → Read aloud (about 630 to 900 MB, once; for non-commercial
+use only, CC BY-NC 4.0). Turn it off in Settings → Modules. Stop reading shows in the quick
+strip by itself while a reading runs. Until the voice model can read (not downloaded, still
+downloading, starting) the two buttons are greyed out and their tooltip says why. A short sound
+says that the reading starts, another one when there is nothing to read or it failed, and a
+third at the end when the text was cut (after 20,000 characters). When a reading is refused or
+fails, a system notification also says why, so VoiceOver reads the reason. Read selection reads
+the text selected in the app you were in; an app that gives its text only through Copy needs
+Copy first, then Read clipboard. Settings → Read aloud
 also sets how long the voice model stays in memory, the reading speed (0.5× to 2×) and the
 language of text whose own cannot be told (English, German, Spanish, French, Italian,
 Portuguese, Russian, Ukrainian). Agents can see whether it can read and manage the voice model,
@@ -189,7 +192,7 @@ on Windows) and exits. Opening the bundle again shows the running app's main win
 
 | OS | Permission | Needed for | Without it |
 | --- | --- | --- | --- |
-| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret; Read selection | choosing an entry only copies it; the media buttons say what they need; Read selection sounds its error cue |
+| macOS | Accessibility | pasting an entry or a dictation into the active app; media keys; placing the dictation panel at the caret; Read selection | choosing an entry only copies it; the media buttons say what they need; Read selection sounds its error cue and a notification says why |
 | macOS | Screen & System Audio Recording | other apps' volume and levels (the audio is never recorded or stored) | the mixer points to this pane |
 | macOS | Microphone | dictation and the microphone level, asked at the first recording | no dictation; the dictation and the mixer point to this pane |
 | macOS | General → Login Items | starting at login (on by default) | the General page and the island say it is off; the button opens Login Items |

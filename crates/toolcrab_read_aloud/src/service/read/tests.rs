@@ -396,10 +396,21 @@ fn the_selection_is_read_only_when_given_and_the_clipboard_is_never_touched() {
         ),
     ] {
         lock(&rig.sounds.cues).clear();
+        lock(&rig.sounds.notices).clear();
         *lock(&rig.sources.selection) = found;
         let id = rig.read(Source::Selection).unwrap();
-        assert_eq!(rig.ended(id), Outcome::Failed(error));
+        assert_eq!(rig.ended(id), Outcome::Failed(error.clone()));
         assert_eq!(rig.cues(), [cue]);
+        let told = if cue == Cue::Error {
+            vec![error]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            rig.sounds.notices(),
+            told,
+            "nothing selected has its cue only"
+        );
     }
     assert_eq!(rig.sources.clipboard_reads.load(Ordering::SeqCst), 0);
 }
@@ -508,6 +519,7 @@ fn a_reading_is_refused_while_a_dictation_records_with_no_cue() {
         rig.cues().is_empty(),
         "a cue would not sound during the recording"
     );
+    assert!(rig.sounds.notices().is_empty(), "the dictation is in front");
     assert!(!rig.reading());
     drop(recording);
     let id = rig.read(Source::Clipboard).unwrap();
@@ -752,6 +764,61 @@ fn an_engine_or_output_failure_ends_the_reading_with_the_error_cue() {
         Outcome::Failed(ReadError::Failed("no output device".into()))
     );
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+    assert_eq!(
+        rig.sounds.notices(),
+        [
+            ReadError::Failed("the speech engine stopped: crash".into()),
+            ReadError::Failed(REFUSED.into()),
+            ReadError::Failed("no output device".into()),
+        ],
+        "one notice per failed reading"
+    );
+}
+
+#[test]
+fn a_failure_of_a_long_reading_is_told_once_and_a_stop_a_replacement_or_nothing_never() {
+    let rig = Rig::roomy("told-once");
+    assert_eq!(Model::stop_reading(&*rig.model), None, "none runs");
+    let first = rig.speaking_in(SIX);
+    assert_eq!(Model::stop_reading(&*rig.model), Some(first));
+    assert_eq!(Model::stop_reading(&*rig.model), None, "stopped already");
+    rig.silent();
+    rig.open();
+    let replaced = rig.read_text("Replaced.");
+    let next = rig.read_text("The next text.");
+    assert_eq!(rig.outcome(replaced), Outcome::Replaced);
+    assert_eq!(rig.ended(next), Outcome::Finished { cut: false });
+    let nothing = rig.read_text("");
+    assert_eq!(
+        rig.ended(nothing),
+        Outcome::Failed(ReadError::EmptyClipboard)
+    );
+    assert!(
+        rig.sounds.notices().is_empty(),
+        "{:?}",
+        rig.sounds.notices()
+    );
+
+    rig.engine()
+        .loader()
+        .0
+        .fail_next_speak(Error::HelperDied("crash".into()));
+    let failed = rig.read_text(SIX);
+    assert!(matches!(rig.ended(failed), Outcome::Failed(_)));
+    assert_eq!(
+        rig.sounds.notices().len(),
+        1,
+        "one per reading, not per unit"
+    );
+
+    Model::refuse(&*rig.model, ReadError::FocusStayed);
+    assert_eq!(
+        rig.sounds.notices()[1..],
+        [ReadError::FocusStayed],
+        "a refusal outside `read` is told the same way"
+    );
+    assert_eq!(rig.cues().last(), Some(&Cue::Error));
+    assert!(!rig.reading());
 }
 
 #[test]
@@ -817,6 +884,11 @@ fn refused_in(rig: &Rig, want: &State) -> (ReadError, Vec<Cue>) {
     rig.sources.copy("Not read.");
     let refusal = rig.read(Source::Clipboard).unwrap_err();
     assert!(!rig.reading());
+    assert_eq!(
+        rig.sounds.notices(),
+        std::slice::from_ref(&refusal),
+        "told once"
+    );
     (refusal, rig.cues())
 }
 

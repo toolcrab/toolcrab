@@ -190,7 +190,7 @@ fn feature(dir: &std::path::Path, budget: &Arc<Budget>) -> (ReadAloudFeature, St
     let started = Started::default();
     let slot = started.clone();
     let feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, keep, publish| {
+        start_model: Box::new(move |budget, arbiter, keep, publish, _| {
             let model = service::start(
                 Deps {
                     arbiter,
@@ -386,7 +386,7 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
 #[test]
 fn a_failed_start_leaves_no_status_behind() {
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(|_, _, _, publish| {
+        start_model: Box::new(|_, _, _, publish, _| {
             publish(Status {
                 state: State::Unready(Reason::Starting),
                 set: &SET,
@@ -610,6 +610,125 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         "an agent may stop a reading, as it may a dictation"
     );
     assert!(offered(STATUS));
+    let needs = |name: &str| {
+        let spec = commands.iter().find(|spec| spec.name == name).unwrap();
+        spec.rules.needs
+    };
+    assert_eq!(
+        needs(READ_SELECTION),
+        Some(Capability::SelectionCopy),
+        "hidden where the system gives no selection"
+    );
+    for name in [STATUS, READ_CLIPBOARD, READ_RESULT, STOP] {
+        assert_eq!(needs(name), None, "{name}");
+    }
+}
+
+/// A model that reads reading 7 until it is stopped, and keeps what it was told to `refuse`.
+#[derive(Default)]
+pub(crate) struct ReadsSeven {
+    stopped: std::sync::atomic::AtomicBool,
+    pub(crate) refused: Mutex<Vec<ReadError>>,
+}
+
+impl Model for ReadsSeven {
+    fn status(&self) -> Status {
+        Status {
+            state: State::Ready,
+            set: &SET,
+            model: ModelState::Ready,
+            delete_failure: None,
+            reading: !self.stopped.load(std::sync::atomic::Ordering::SeqCst),
+            no_room: None,
+        }
+    }
+    fn set_keep(&self, _: Keep) {}
+    fn download(&self) -> std::result::Result<(), String> {
+        Ok(())
+    }
+    fn cancel(&self) {}
+    fn delete(&self) -> std::result::Result<(), String> {
+        Ok(())
+    }
+    fn stop(&self) {}
+    fn read(&self, _: Reading) -> std::result::Result<u64, ReadError> {
+        Ok(7)
+    }
+    fn outcome(&self, _: u64) -> Option<Outcome> {
+        Some(Outcome::Speaking { cut: false })
+    }
+    fn stop_reading(&self) -> Option<u64> {
+        let was = self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst);
+        (!was).then_some(7)
+    }
+    fn refuse(&self, error: ReadError) {
+        lock(&self.refused).push(error);
+    }
+}
+
+/// A started feature over a `ReadsSeven`; `tell` gets the feature's `Tell`.
+fn reading_seven(tell: Arc<Mutex<Option<Tell>>>) -> ReadAloudFeature {
+    let mut feature = ReadAloudFeature {
+        start_model: Box::new(move |_, _, _, _, given| {
+            *lock(&tell) = Some(given);
+            Ok(Arc::new(ReadsSeven::default()) as Arc<dyn Model>)
+        }),
+        ..ReadAloudFeature::default()
+    };
+    feature.start().unwrap();
+    feature
+}
+
+fn as_agent(feature: &mut ReadAloudFeature, name: &str) -> Value {
+    toolcrab_core::as_agent("claude", || run(feature, name)).unwrap()
+}
+
+#[test]
+fn an_agent_is_never_told_whether_a_reading_runs_and_the_user_is() {
+    let mut feature = reading_seven(Arc::default());
+    for name in [STATUS, MODEL_DOWNLOAD, MODEL_CANCEL] {
+        let answer = as_agent(&mut feature, name);
+        assert!(answer.get("reading").is_none(), "{name}: {answer}");
+        assert_eq!(answer["state"], "ready", "{name}: the rest stays");
+    }
+    assert_eq!(run(&mut feature, STATUS).unwrap()["reading"], true);
+    assert_eq!(
+        as_agent(&mut feature, STOP),
+        json!({ "stopped": null }),
+        "stopped, unsaid"
+    );
+    assert_eq!(run(&mut feature, STATUS).unwrap()["reading"], false);
+    assert_eq!(as_agent(&mut feature, STOP), json!({ "stopped": null }));
+
+    let mut feature = reading_seven(Arc::default());
+    assert_eq!(run(&mut feature, STOP).unwrap(), json!({ "stopped": 7 }));
+    assert_eq!(
+        run(&mut feature, STOP).unwrap(),
+        json!({ "stopped": null }),
+        "none runs any more"
+    );
+}
+
+#[test]
+fn what_the_service_tells_reaches_the_ui_only_while_the_feature_lives() {
+    let given = Arc::<Mutex<Option<Tell>>>::default();
+    let feature = reading_seven(given.clone());
+    let tell = lock(&given).clone().unwrap();
+    tell(ReadError::CopyFirst);
+    let heard = Arc::<Mutex<Vec<ReadError>>>::default();
+    let into = heard.clone();
+    feature
+        .shared()
+        .set_on_refused(Arc::new(move |error| lock(&into).push(error)));
+    tell(ReadError::FocusStayed);
+    assert_eq!(
+        *lock(&heard),
+        [ReadError::FocusStayed],
+        "none before the UI"
+    );
+    drop(feature);
+    tell(ReadError::CopyFirst);
+    assert_eq!(lock(&heard).len(), 1, "nothing once the feature is gone");
 }
 
 /// A started feature over the fakes whose clipboard is `sources`, with the model's files when
@@ -625,7 +744,7 @@ fn reading_feature(
     }
     let at = dir.clone();
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, arbiter, keep, publish| {
+        start_model: Box::new(move |budget, arbiter, keep, publish, _| {
             let deps = Deps {
                 arbiter,
                 sources: sources.clone(),
@@ -710,7 +829,8 @@ fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
     }
     assert_eq!(
         run(&mut feature, STOP).unwrap(),
-        json!({ "reading": false })
+        json!({ "stopped": null }),
+        "the last reading ended by itself"
     );
     feature.stop();
     std::fs::remove_dir_all(&dir).unwrap();
@@ -781,6 +901,7 @@ fn every_read_error_is_translated_in_every_language() {
         ReadError::NothingSelected,
         ReadError::CopyFirst,
         ReadError::Recording,
+        ReadError::FocusStayed,
         ReadError::Failed("boom".into()),
     ];
     for error in &errors {

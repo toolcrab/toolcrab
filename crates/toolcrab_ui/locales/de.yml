@@ -1765,6 +1765,7 @@ read_aloud:
     nothing_selected: "Nichts ist ausgewählt."
     copy_first: "Diese App gibt ihren Text nur über Kopieren heraus: Kopiere ihn zuerst und nutze dann „Zwischenablage vorlesen“."
     recording: "Während eine Diktierung aufnimmt, wird nichts vorgelesen."
+    focus_stayed: "Toolcrab hat den Fokus behalten, daher wurde die Auswahl nicht vorgelesen. Klicke in die App mit dem Text und nutze dann „Auswahl vorlesen“."
     failed: "Vorlesen fehlgeschlagen: %{reason}"
 
 timer:

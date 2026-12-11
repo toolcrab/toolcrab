@@ -46,6 +46,20 @@ fn the_reason_names_both_sizes_in_megabytes_rounded_up() {
         NoRoom { needs: 0, busy: 1 }.to_string(),
         "not enough memory: needs 0 MB, 1 MB in use by busy models"
     );
+    for (bytes, mb) in [
+        (0, 0),
+        (1, 1),
+        (999_999, 1),
+        (1_000_000, 1),
+        (1_000_001, 2),
+        (u64::MAX, u64::MAX.div_ceil(1_000_000)),
+    ] {
+        let reason = NoRoom {
+            needs: bytes,
+            busy: bytes,
+        };
+        assert_eq!((reason.needs_mb(), reason.busy_mb()), (mb, mb), "{bytes}");
+    }
 }
 
 #[test]
