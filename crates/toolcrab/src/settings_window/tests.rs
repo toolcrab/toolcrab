@@ -303,7 +303,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
             ("monitor", 1),
             ("timer", 4),
             ("dictation", 30),
-            ("read_aloud", 6),
+            ("read_aloud", 14),
             ("processes", 1),
             ("homebrew", 2),
             ("about", 8),

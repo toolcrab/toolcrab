@@ -268,6 +268,22 @@ settings:
       duck_percent:
         label: "Lautstärke anderer Apps"
     read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
       keep:
         label: "Stimmmodell im Speicher behalten"
       speed_percent:
@@ -548,6 +564,17 @@ settings:
     reading_group: "Lesen"
     language_auto: "Wie die App"
     default_language_description: "Für Text, dessen Sprache sich nicht erkennen lässt."
+    voices_group: "Stimmen"
+    voice_auto: "Automatisch (%{voice})"
+    voice_female: "Weiblich %{number}"
+    voice_male: "Männlich %{number}"
+    voice_child: "Kind"
+    voice_teen: "Jugendlich"
+    voice_elderly_male: "Älter, männlich"
+    voice_elderly_female: "Älter, weiblich"
+    voice_very_low_male: "Sehr tief, männlich"
+    voice_very_high_female: "Sehr hoch, weiblich"
+    play_sample: "Probe anhören"
     duck_others_description: "Andere Apps spielen leiser, während vorgelesen wird, und werden wieder lauter, wenn das Vorlesen endet oder pausiert. Apps zur Musikproduktion bleiben unverändert. Anruf-Apps werden nur leiser, solange ihre Lautstärkeregelung in Einstellungen → Audio erlaubt ist."
   dictation:
     weaker_languages: "Schwächere Sprachen"

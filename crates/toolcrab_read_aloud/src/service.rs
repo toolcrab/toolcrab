@@ -23,8 +23,8 @@ use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 mod read;
 
 pub use read::{
-    Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError, ReadPlace,
-    Reading, Source,
+    Chosen, Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
+    ReadPlace, Reading, Source,
 };
 pub(crate) use read::{Found, Sounds, Sources};
 use read::{Job, silence};

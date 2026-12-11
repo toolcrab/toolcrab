@@ -148,14 +148,43 @@ impl Rig {
     }
 
     fn read_in(&self, source: Source, language: Language) -> Result<u64, ReadError> {
+        self.read_with(source, language, &[])
+    }
+
+    /// Reads `source` with the voices of `chosen` (ids).
+    fn read_with(
+        &self,
+        source: Source,
+        language: Language,
+        chosen: &[&str],
+    ) -> Result<u64, ReadError> {
+        let mut voices: Chosen = Default::default();
+        for (slot, id) in voices.iter_mut().zip(chosen) {
+            *slot = Some(toolcrab_tts::voices::voice(id).unwrap());
+        }
         Model::read(
             &*self.model,
             Reading {
                 source,
                 speed: 1.0,
                 language,
+                voices,
             },
         )
+    }
+
+    /// The voice file of each unit spoken, as `<id>.rvq`.
+    fn voices_used(&self) -> Vec<String> {
+        self.engine()
+            .loader()
+            .0
+            .units()
+            .into_iter()
+            .map(|unit| {
+                let name = unit.voice.path.file_name().unwrap();
+                name.to_string_lossy().into_owned()
+            })
+            .collect()
     }
 
     fn read(&self, source: Source) -> Result<u64, ReadError> {
@@ -325,6 +354,101 @@ fn text_of_a_language_without_voices_is_read_in_the_default_languages_voice() {
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     let unit = rig.engine().loader().0.units()[0].clone();
     assert!(unit.voice.path.ends_with("voices/de-f1.rvq"), "{unit:?}");
+}
+
+#[test]
+fn each_language_is_read_in_its_chosen_voice_else_its_recommended_one() {
+    let rig = Rig::new("read-chosen");
+    rig.sources.copy("Hello there, how are you today?");
+    let id = rig
+        .read_with(Source::Clipboard, Language::En, &["en-m2"])
+        .unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.voices_used(),
+        ["en-m2.rvq"],
+        "the choice of the text's language"
+    );
+
+    rig.sources
+        .copy("Hello there, how are you?\n\nЭто был хороший день.");
+    let id = rig
+        .read_with(Source::Clipboard, Language::En, &["ru-fhigh", "en-m4"])
+        .unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.voices_used()[1..],
+        ["en-m4.rvq", "ru-fhigh.rvq"],
+        "each language its own, in any order of the choice"
+    );
+
+    rig.sources
+        .copy("Schöne Grüße aus München über die Brücke.");
+    let id = rig
+        .read_with(Source::Clipboard, Language::En, &["en-m2", "ru-m1"])
+        .unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.voices_used().last().unwrap(),
+        "de-f1.rvq",
+        "nothing chosen for German: the recommended voice"
+    );
+
+    rig.sources.copy("これは日本語です。");
+    let id = rig
+        .read_with(Source::Clipboard, Language::De, &["de-m3"])
+        .unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.voices_used().last().unwrap(),
+        "de-m3.rvq",
+        "a language without voices: the default language's chosen one"
+    );
+}
+
+#[test]
+fn a_sample_is_read_whole_in_its_language_and_voice_and_replaces_a_reading() {
+    let rig = Rig::new("read-sample");
+    let first = rig.speaking();
+    // Russian-looking text read as Ukrainian: a sample is never detected anew.
+    let sample = rig
+        .read_with(
+            Source::Sample("Это был очень хороший день."),
+            Language::Uk,
+            &["uk-m3"],
+        )
+        .unwrap();
+    assert_eq!(rig.outcome(first), Outcome::Replaced);
+    rig.open();
+    assert_eq!(rig.ended(sample), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken().last().unwrap(), "Это был очень хороший день.");
+    assert_eq!(rig.voices_used().last().unwrap(), "uk-m3.rvq");
+    assert_eq!(
+        rig.sources.clipboard_reads.load(Ordering::SeqCst),
+        1,
+        "only the first"
+    );
+
+    let again = rig
+        .read_with(Source::Sample("Hello!"), Language::En, &[])
+        .unwrap();
+    assert_eq!(rig.ended(again), Outcome::Finished { cut: false });
+    assert_eq!(rig.voices_used().last().unwrap(), "en-f1.rvq", "auto");
+    rig.silent();
+}
+
+#[test]
+fn a_sample_without_the_model_is_refused_as_a_reading_is() {
+    let rig = Rig::with("sample-no-model", false, |_| {});
+    let no_model = State::Unready(Reason::NoModel);
+    until("the state", || rig.model.status().state == no_model);
+    let refusal = rig
+        .read_with(Source::Sample("Hello!"), Language::En, &[])
+        .unwrap_err();
+    assert_eq!(refusal, ReadError::Unready(Reason::NoModel));
+    assert_eq!(rig.sounds.notices(), [refusal]);
+    assert_eq!(rig.cues(), [Cue::Error]);
+    assert!(!rig.reading());
 }
 
 #[test]

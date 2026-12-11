@@ -280,6 +280,22 @@ settings:
       duck_percent:
         label: "Гучність інших програм"
     read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
       keep:
         label: "Тримати голосову модель у пам’яті"
       speed_percent:
@@ -562,6 +578,17 @@ settings:
     reading_group: "Читання"
     language_auto: "Як у застосунку"
     default_language_description: "Для тексту, мову якого не вдається визначити."
+    voices_group: "Голоси"
+    voice_auto: "Автоматично (%{voice})"
+    voice_female: "Жіночий %{number}"
+    voice_male: "Чоловічий %{number}"
+    voice_child: "Дитячий"
+    voice_teen: "Підлітковий"
+    voice_elderly_male: "Літній чоловічий"
+    voice_elderly_female: "Літній жіночий"
+    voice_very_low_male: "Дуже низький чоловічий"
+    voice_very_high_female: "Дуже високий жіночий"
+    play_sample: "Прослухати приклад"
     duck_others_description: "Поки триває читання вголос, інші програми звучать тихіше, а коли воно закінчиться або стане на паузу, повертаються до попередньої гучності. Програми для створення музики не змінюються. Програми для дзвінків звучать тихіше, лише якщо керування їхньою гучністю дозволено в Налаштуваннях → Звук."
   dictation:
     weaker_languages: "Слабші мови"

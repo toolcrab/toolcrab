@@ -24,7 +24,7 @@ use toolcrab_speech::speech_player::{
     Clip, MAX_SPEED, MIN_SPEED, Pauses, SpeechEvent, SpeechPlayer, read_aloud,
 };
 use toolcrab_tts::engine::DEFAULT_SEED;
-use toolcrab_tts::voices::default_voice;
+use toolcrab_tts::voices::{self, recommended_voice};
 use toolcrab_tts::{Engine, Error, Language, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit};
 
 use super::{Inner, Reason, State, VoiceModel, lock};
@@ -56,6 +56,8 @@ pub enum Source {
     Clipboard,
     /// The text selected in the app in front, when the system gives it directly.
     Selection,
+    /// A sample of the app's own, read whole in the reading's `language`.
+    Sample(&'static str),
 }
 
 /// What a source holds now.
@@ -96,7 +98,13 @@ pub struct Reading {
     pub speed: f32,
     /// The language of text whose own cannot be told, and the voice of a language without one.
     pub language: Language,
+    /// The voices chosen, at most one per language; a language without one is read in its
+    /// recommended voice (`voices::recommended_voice`).
+    pub voices: Chosen,
 }
+
+/// The voices chosen for a reading, in no order.
+pub type Chosen = [Option<&'static voices::Voice>; crate::LANGUAGES.len()];
 
 /// Why a reading did not start or ended early.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -741,7 +749,7 @@ pub(super) fn silence(floor: Option<Floor<SpeechPlayer>>) {
 fn spoken(language: Language, fallback: Language) -> Language {
     [language, fallback]
         .into_iter()
-        .find(|language| default_voice(*language).is_some())
+        .find(|language| recommended_voice(*language).is_some())
         .unwrap_or(Language::En)
 }
 
@@ -946,8 +954,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let (found, nothing) = match reading.source {
             Source::Clipboard => (self.sources.clipboard(), ReadError::EmptyClipboard),
             Source::Selection => (self.sources.selection(), ReadError::NothingSelected),
+            Source::Sample(text) => (Ok(Found::Text(text.into())), ReadError::EmptyClipboard),
         };
-        let pieces = match found.map_err(ReadError::Failed)? {
+        let mut pieces = match found.map_err(ReadError::Failed)? {
             Found::Text(text) => {
                 let (kept, was_cut) = within_limit(&text, self.max_chars);
                 *cut = was_cut;
@@ -961,6 +970,12 @@ impl<E: Engine + 'static> VoiceModel<E> {
             Found::Nothing => Vec::new(),
             Found::CopyOnly => return Err(ReadError::CopyFirst),
         };
+        if let Source::Sample(_) = reading.source {
+            // A short sample may look like a neighbour language; it is in this one.
+            for piece in &mut pieces {
+                piece.language = reading.language;
+            }
+        }
         if job.cancelled() {
             return Ok(Ended::Stopped);
         }
@@ -1018,7 +1033,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             let piece = &pieces[n];
             let unit = Unit {
                 text: piece.text.clone(),
-                voice: self.voice(piece.language, reading.language, &mut voices)?,
+                voice: self.voice(piece.language, &reading, &mut voices)?,
                 duration: piece.duration,
                 steps: self.steps,
                 seed: DEFAULT_SEED,
@@ -1104,15 +1119,22 @@ impl<E: Engine + 'static> VoiceModel<E> {
         Ok(true)
     }
 
-    /// The voice of `language`, else of `fallback`, else English, written to the voices'
-    /// folder once per reading.
+    /// The voice `reading` chose for the language a piece in `language` is read in (`spoken`),
+    /// else that language's recommended one, written to the voices' folder once per reading.
     fn voice(
         &self,
         language: Language,
-        fallback: Language,
+        reading: &Reading,
         written: &mut HashMap<&'static str, toolcrab_tts::Voice>,
     ) -> Result<toolcrab_tts::Voice, ReadError> {
-        let voice = default_voice(spoken(language, fallback))
+        let spoken = spoken(language, reading.language);
+        let voice = reading
+            .voices
+            .iter()
+            .flatten()
+            .find(|voice| voice.language == spoken)
+            .copied()
+            .or_else(|| recommended_voice(spoken))
             .ok_or_else(|| ReadError::Failed("no voice is shipped".into()))?;
         if let Some(known) = written.get(voice.id) {
             return Ok(known.clone());

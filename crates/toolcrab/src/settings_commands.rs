@@ -1653,6 +1653,18 @@ pub(crate) mod tests {
                                 .into(),
                         )
                     }
+                    voice if voice.starts_with("read_aloud.voice_") => {
+                        let code = &voice["read_aloud.voice_".len()..];
+                        let settings: toolcrab_read_aloud::ReadAloudSettings =
+                            serde_json::from_value(json!({ format!("voice_{code}"): word }))
+                                .unwrap();
+                        Some(
+                            settings
+                                .chosen_voice(code)
+                                .map_or(toolcrab_read_aloud::AUTO, |voice| voice.id)
+                                .into(),
+                        )
+                    }
                     "timer.keep_done" => {
                         let settings = toolcrab_timer::TimerSettings {
                             keep_done: word.to_string(),

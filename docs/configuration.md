@@ -224,6 +224,12 @@ duck_others = true             # other apps play quieter while a reading sounds;
                                # are not changed, call apps only with [audio] allow_call_apps)
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
+voice_<language> = "auto"      # one per language: voice_en, voice_de, voice_es, voice_fr,
+                               # voice_it, voice_pt, voice_ru, voice_uk; the voice the
+                               # language is read in: "auto" (the recommended one, its
+                               # first female voice) or the id of one of its voices, such
+                               # as voice_ru = "ru-m2"; any other word reads as "auto";
+                               # a change applies from the next reading
 
 [color]
 history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;

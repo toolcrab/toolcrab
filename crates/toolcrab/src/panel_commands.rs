@@ -145,6 +145,7 @@ mod tests {
         "read_aloud.model_delete",
         "read_aloud.model_download",
         "read_aloud.pause",
+        "read_aloud.play_sample",
         "read_aloud.previous",
         "read_aloud.read_clipboard",
         "read_aloud.read_result",

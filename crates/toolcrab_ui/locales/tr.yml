@@ -268,6 +268,22 @@ settings:
       duck_percent:
         label: "Diğer uygulamaların ses seviyesi"
     read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
       keep:
         label: "Ses modelini bellekte tut"
       speed_percent:
@@ -548,6 +564,17 @@ settings:
     reading_group: "Okuma"
     language_auto: "Uygulamayla aynı"
     default_language_description: "Dili anlaşılamayan metinler için."
+    voices_group: "Sesler"
+    voice_auto: "Otomatik (%{voice})"
+    voice_female: "Kadın %{number}"
+    voice_male: "Erkek %{number}"
+    voice_child: "Çocuk"
+    voice_teen: "Genç"
+    voice_elderly_male: "Yaşlı erkek"
+    voice_elderly_female: "Yaşlı kadın"
+    voice_very_low_male: "Çok kalın erkek"
+    voice_very_high_female: "Çok ince kadın"
+    play_sample: "Örneği çal"
     duck_others_description: "Sesli okuma sürerken diğer uygulamaların sesi kısılır, okuma bitince veya duraklatılınca eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır."
   dictation:
     weaker_languages: "Daha zayıf diller"

@@ -162,6 +162,70 @@ fn the_keep_and_the_language_take_their_words_only() {
 }
 
 #[test]
+fn each_voice_setting_takes_auto_or_a_voice_of_its_own_language_only() {
+    for (code, language) in LANGUAGES {
+        let spec = spec(voice_setting(code).key);
+        assert_eq!(spec.key, format!("voice_{code}"));
+        assert_eq!(spec.name(), voice_setting(code).name);
+        assert_eq!(spec.label, toolcrab_ui::i18n::speech_language_name(code));
+        assert_eq!(spec.default, json!(AUTO));
+        let ids: Vec<&str> = voices::voices(language).iter().map(|v| v.id).collect();
+        assert!(ids.len() >= 12, "{code}");
+        for word in [AUTO, ids[0], ids[ids.len() / 2], *ids.last().unwrap()] {
+            assert!(validate(&spec, &json!(word)).is_ok(), "{code}: {word}");
+        }
+        let other = if code == "en" { "de-f1" } else { "en-f1" };
+        let wrong = [other, "garbage", "", "AUTO", " auto", &format!("{code}-f5")];
+        for word in wrong {
+            let error = validate(&spec, &json!(word)).unwrap_err();
+            assert!(
+                error.contains(ids[0]),
+                "{code}: {word}: names the choices: {error}"
+            );
+        }
+        assert!(validate(&spec, &json!(1)).is_err(), "{code}: a number");
+    }
+}
+
+#[test]
+fn a_voice_word_that_is_no_voice_of_its_language_reads_as_auto() {
+    let settings: ReadAloudSettings = serde_json::from_value(json!({
+        "voice_ru": "ru-m3",
+        "voice_uk": "ru-m1",
+        "voice_de": "de-f9",
+        "voice_fr": "",
+        "voice_it": "it-fold",
+    }))
+    .unwrap();
+    assert_eq!(settings.chosen_voice("ru").unwrap().id, "ru-m3");
+    assert_eq!(settings.chosen_voice("it").unwrap().id, "it-fold");
+    for code in ["uk", "de", "fr", "en", "es", "pt", "ja", ""] {
+        assert_eq!(settings.chosen_voice(code), None, "{code}");
+    }
+    let chosen: Vec<&str> = settings
+        .chosen_voices()
+        .iter()
+        .flatten()
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(chosen, ["it-fold", "ru-m3"]);
+}
+
+#[test]
+fn each_language_has_its_voice_setting_and_sample_in_its_order() {
+    for (i, (code, _)) in LANGUAGES.into_iter().enumerate() {
+        assert_eq!(VOICE_SETTINGS[i].key, format!("voice_{code}"));
+        assert_eq!(sample(code), SAMPLES[i]);
+        let text = SAMPLES[i];
+        assert!((20..=80).contains(&text.chars().count()), "{code}: short");
+        assert!(text.ends_with('.'), "{code}");
+    }
+    let cyrillic = |text: &str| text.chars().any(|c| ('а'..='я').contains(&c));
+    assert!(cyrillic(sample("ru")) && cyrillic(sample("uk")));
+    assert!(sample("uk").contains('і') && !sample("ru").contains('і'));
+}
+
+#[test]
 fn the_settings_round_trip_and_fill_what_is_missing() {
     let settings = ReadAloudSettings {
         keep: "while_running".into(),
@@ -169,6 +233,9 @@ fn the_settings_round_trip_and_fill_what_is_missing() {
         default_language: "uk".into(),
         duck_others: false,
         duck_percent: 50,
+        voice_uk: "uk-m2".into(),
+        voice_en: "en-child".into(),
+        ..ReadAloudSettings::default()
     };
     let value = serde_json::to_value(&settings).unwrap();
     assert_eq!(
@@ -635,6 +702,7 @@ fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents()
         PREVIOUS,
         REPEAT,
         SEEK,
+        PLAY_SAMPLE,
     ] {
         assert!(!offered(name), "{name} is never offered to agents");
     }
@@ -676,6 +744,7 @@ pub(crate) struct ReadsSeven {
     controls: Mutex<Vec<Control>>,
     paused: std::sync::atomic::AtomicBool,
     ducks: Mutex<Vec<Option<f32>>>,
+    readings: Mutex<Vec<Reading>>,
 }
 
 impl Model for ReadsSeven {
@@ -702,7 +771,8 @@ impl Model for ReadsSeven {
         Ok(())
     }
     fn stop(&self) {}
-    fn read(&self, _: Reading) -> std::result::Result<u64, ReadError> {
+    fn read(&self, reading: Reading) -> std::result::Result<u64, ReadError> {
+        lock(&self.readings).push(reading);
         Ok(7)
     }
     fn outcome(&self, _: u64) -> Option<Outcome> {
@@ -1109,6 +1179,69 @@ fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
     );
     feature.stop();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_the_speed_set() {
+    let model = Arc::new(ReadsSeven::default());
+    let mut feature = seven_over(model.clone(), Arc::default());
+    feature.shared.set_settings(ReadAloudSettings {
+        speed_percent: 150,
+        voice_uk: "uk-f2".into(),
+        ..ReadAloudSettings::default()
+    });
+    let mut play = |args: Value| feature.handle(Command::new(PLAY_SAMPLE, args));
+    let answer = play(json!({ "language": "uk", "voice": "uk-mlow" })).unwrap();
+    assert_eq!(
+        answer,
+        json!({ "reading": 7, "state": "speaking", "cut": false })
+    );
+    let reading = *lock(&model.readings).last().unwrap();
+    assert_eq!(reading.source, Source::Sample(sample("uk")));
+    assert_eq!((reading.speed, reading.language), (1.5, Language::Uk));
+    let chosen: Vec<&str> = reading.voices.iter().flatten().map(|v| v.id).collect();
+    assert_eq!(chosen, ["uk-mlow"], "the row's voice, not the stored one");
+
+    play(json!({ "language": "en", "voice": "auto" })).unwrap();
+    let reading = *lock(&model.readings).last().unwrap();
+    assert_eq!(reading.source, Source::Sample(sample("en")));
+    assert!(
+        reading.voices.iter().all(Option::is_none),
+        "auto: the recommended one"
+    );
+
+    let refusals = [
+        json!({ "language": "uk", "voice": "ru-m1" }),
+        json!({ "language": "uk", "voice": "" }),
+        json!({ "language": "uk" }),
+        json!({ "language": "ja", "voice": "auto" }),
+        json!({ "voice": "en-f1" }),
+    ];
+    for args in refusals {
+        assert!(play(args.clone()).is_err(), "{args}");
+    }
+    assert_eq!(lock(&model.readings).len(), 2, "a refusal reads nothing");
+}
+
+#[test]
+fn a_reading_uses_the_voices_stored_when_it_is_asked_for() {
+    let model = Arc::new(ReadsSeven::default());
+    let mut feature = seven_over(model.clone(), Arc::default());
+    run(&mut feature, READ_CLIPBOARD).unwrap();
+    feature.shared.set_settings(ReadAloudSettings {
+        voice_ru: "ru-teen".into(),
+        voice_de: "en-f1".into(),
+        ..ReadAloudSettings::default()
+    });
+    run(&mut feature, READ_CLIPBOARD).unwrap();
+    let readings = lock(&model.readings).clone();
+    assert!(readings[0].voices.iter().all(Option::is_none));
+    let chosen: Vec<&str> = readings[1].voices.iter().flatten().map(|v| v.id).collect();
+    assert_eq!(
+        chosen,
+        ["ru-teen"],
+        "another language's voice reads as auto"
+    );
 }
 
 #[test]

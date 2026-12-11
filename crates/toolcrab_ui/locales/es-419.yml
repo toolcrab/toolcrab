@@ -274,6 +274,22 @@ settings:
       duck_percent:
         label: "Nivel de otras apps"
     read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
       keep:
         label: "Mantener el modelo de voz en memoria"
       speed_percent:
@@ -555,6 +571,17 @@ settings:
     reading_group: "Lectura"
     language_auto: "El mismo que la app"
     default_language_description: "Para el texto cuyo idioma no se puede saber."
+    voices_group: "Voces"
+    voice_auto: "Automática (%{voice})"
+    voice_female: "Femenina %{number}"
+    voice_male: "Masculina %{number}"
+    voice_child: "Infantil"
+    voice_teen: "Adolescente"
+    voice_elderly_male: "Masculina mayor"
+    voice_elderly_female: "Femenina mayor"
+    voice_very_low_male: "Masculina muy grave"
+    voice_very_high_female: "Femenina muy aguda"
+    play_sample: "Escuchar muestra"
     duck_others_description: "Las otras apps suenan más bajo mientras se lee en voz alta y recuperan su volumen al terminar o pausar la lectura. Las apps de producción musical no cambian. Las apps de llamadas solo bajan si el control de su volumen está permitido en Configuración → Audio."
   dictation:
     weaker_languages: "Idiomas más débiles"

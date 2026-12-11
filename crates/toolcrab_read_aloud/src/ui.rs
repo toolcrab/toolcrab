@@ -10,10 +10,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Div, Entity, Global, IntoElement, SharedString, Styled, Subscription,
-    SystemNotification,
+    Anchor, App, AppContext, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled,
+    Subscription, SystemNotification,
 };
-use gpui_component::h_flex;
+use gpui_component::button::Button;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::setting::RenderOptions;
+use gpui_component::{Sizable, h_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
@@ -27,10 +30,13 @@ use toolcrab_ui::permission::{AskNotifications, post_when_answered};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text, duck_rows};
 use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
+use toolcrab_tts::Language;
+use toolcrab_tts::voices::{self, Voice as TtsVoice, VoiceKind, recommended_voice};
+
 use crate::service::{ReadError, ReadPlace, Reason, State, Status};
 use crate::{
-    AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, ReadAloudFeature,
-    ReadAloudSettings, Shared, read_error_text,
+    AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, PLAY_SAMPLE, ReadAloudFeature,
+    ReadAloudSettings, Shared, read_error_text, voice_setting,
 };
 
 /// The reading speeds offered, in percent.
@@ -215,6 +221,7 @@ impl FeatureUi for ReadAloudUi {
             "keep" | "speed_percent" | "default_language" | "duck_others" | "duck_percent" => {
                 Some(apply)
             }
+            key if key.starts_with("voice_") => Some(apply),
             _ => None,
         }
     }
@@ -223,7 +230,12 @@ impl FeatureUi for ReadAloudUi {
 /// The page with `settings` while the service last said `status` (`None`: it does not run).
 fn page_groups(settings: &Settings, status: Option<&Status>) -> Vec<Group> {
     let current = host::read_section::<ReadAloudSettings>(settings, ID).0;
-    vec![model_group(status), reading_group(settings, &current)]
+    let speaks = status.is_some_and(|status| status.state == State::Ready);
+    vec![
+        model_group(status),
+        reading_group(settings, &current),
+        voices_group(speaks),
+    ]
 }
 
 /// The voice model's state row with its size and licence, a line when the helper is missing or
@@ -389,6 +401,115 @@ fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
     duck.into_iter().fold(group, Group::row)
 }
 
+/// One row per language read, by its own name: the voice it is read in and, while the voice
+/// model `speaks`, a button that reads a sample in that voice. The dropdown keeps the row's
+/// edge, as the button comes and goes with the model.
+fn voices_group(speaks: bool) -> Group {
+    let group = Group::new().title(Text::Key(key!("settings.read_aloud.voices_group")));
+    LANGUAGES.iter().fold(group, |group, &(code, language)| {
+        let options = voice_options(language);
+        let kind = if speaks {
+            "read_aloud_voice_and_sample"
+        } else {
+            "read_aloud_voice"
+        };
+        let control = Control::custom(kind, move |render, _, cx| {
+            voice_row(code, &options, speaks, render, cx).into_any_element()
+        });
+        group.row(Row::new(
+            Text::SettingLabel(voice_setting(code).name),
+            control,
+        ))
+    })
+}
+
+/// The voice dropdown of `code` with `options` and, when the model `speaks`, its sample button.
+fn voice_row(
+    code: &'static str,
+    options: &[(SharedString, SharedString)],
+    speaks: bool,
+    render: &RenderOptions,
+    cx: &App,
+) -> Div {
+    let shown = SharedString::from(shown_voice(&read_aloud_settings(cx), code));
+    let label = options
+        .iter()
+        .find(|(value, _)| *value == shown)
+        .map_or_else(|| shown.clone(), |(_, label)| label.clone());
+    let id = |part: &str| (SharedString::from(format!("read-aloud-{part}-{code}")), 0);
+    let menu_options = options.to_vec();
+    let current = shown.clone();
+    let dropdown = Button::new(id("voice"))
+        .accessibility_label(format!("{}: {label}", speech_language_name(code)))
+        .label(label)
+        .dropdown_caret(true)
+        .outline()
+        .with_size(render.size())
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            menu_options.iter().fold(menu, |menu, (value, label)| {
+                let value = value.clone();
+                menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(value == current)
+                        .on_click(move |_, _, cx| {
+                            host::store(voice_setting(code).name, json!(value), cx);
+                        }),
+                )
+            })
+        });
+    let mut row = h_flex().gap_2().justify_end().items_center();
+    if speaks {
+        row = row.child(
+            Button::new(id("sample"))
+                .label(t!("settings.read_aloud.play_sample"))
+                .with_size(render.size())
+                .on_click(move |_, _, cx| {
+                    let args = json!({ "language": code, "voice": shown });
+                    host::dispatch(Command::new(PLAY_SAMPLE, args), cx);
+                }),
+        );
+    }
+    row.child(dropdown)
+}
+
+/// The choices of the voice of `language`: automatic, naming the recommended voice, then each
+/// of its voices.
+fn voice_options(language: Language) -> Vec<(SharedString, SharedString)> {
+    let recommended = recommended_voice(language)
+        .map(voice_label)
+        .unwrap_or_default();
+    std::iter::once((
+        SharedString::from(AUTO),
+        SharedString::from(t!("settings.read_aloud.voice_auto", voice = recommended)),
+    ))
+    .chain(
+        voices::voices(language)
+            .iter()
+            .map(|voice| (voice.id.into(), voice_label(voice).into())),
+    )
+    .collect()
+}
+
+/// A voice's name in the app's language: its kind, with its number for a female or male one.
+fn voice_label(voice: &TtsVoice) -> String {
+    let number = voice.number.unwrap_or(1);
+    match voice.kind {
+        VoiceKind::Female => t!("settings.read_aloud.voice_female", number = number),
+        VoiceKind::Male => t!("settings.read_aloud.voice_male", number = number),
+        VoiceKind::Child => t!("settings.read_aloud.voice_child"),
+        VoiceKind::Teenager => t!("settings.read_aloud.voice_teen"),
+        VoiceKind::ElderlyMale => t!("settings.read_aloud.voice_elderly_male"),
+        VoiceKind::ElderlyFemale => t!("settings.read_aloud.voice_elderly_female"),
+        VoiceKind::VeryLowMale => t!("settings.read_aloud.voice_very_low_male"),
+        VoiceKind::VeryHighFemale => t!("settings.read_aloud.voice_very_high_female"),
+    }
+}
+
+/// The voice the dropdown of `code` shows: the chosen one, `AUTO` also for an unknown word.
+fn shown_voice(current: &ReadAloudSettings, code: &str) -> &'static str {
+    current.chosen_voice(code).map_or(AUTO, |voice| voice.id)
+}
+
 /// The speed the dropdown shows: the one in use, 100 for a stored value out of range.
 fn shown_speed(current: &ReadAloudSettings) -> i64 {
     (current.speed() * 100.0).round() as i64
@@ -483,9 +604,118 @@ mod tests {
     }
 
     #[test]
+    fn the_voices_group_has_a_row_per_language_and_its_sample_only_while_the_model_speaks() {
+        let voices_of =
+            |status: Option<Status>| page_groups(&Settings::default(), status.as_ref()).remove(2);
+        let ready = Some(status(State::Ready, ModelState::Ready));
+        let unready = [
+            None,
+            Some(unready(Reason::Starting, ModelState::Ready)),
+            Some(unready(Reason::NoModel, ModelState::Missing)),
+            Some(unready(
+                Reason::Downloading { done: 1, total: 2 },
+                ModelState::Downloading { done: 1, total: 2 },
+            )),
+            Some(unready(
+                Reason::EngineFailed("no pipe".into()),
+                ModelState::Ready,
+            )),
+        ];
+        for (status, kind) in unready
+            .into_iter()
+            .map(|status| (status, "read_aloud_voice"))
+            .chain([(ready, "read_aloud_voice_and_sample")])
+        {
+            let group = voices_of(status.clone());
+            assert_eq!(
+                group.title,
+                Some(Text::Key("settings.read_aloud.voices_group"))
+            );
+            let settings: Vec<String> = group
+                .rows
+                .iter()
+                .map(|row| row.setting().unwrap().into())
+                .collect();
+            let names: Vec<String> = LANGUAGES
+                .map(|(code, _)| format!("read_aloud.voice_{code}"))
+                .into();
+            assert_eq!(settings, names);
+            let kinds: Vec<&str> = group
+                .rows
+                .iter()
+                .map(|row| match &row.control {
+                    Control::Custom { kind, .. } => *kind,
+                    _ => panic!("a custom row"),
+                })
+                .collect();
+            assert_eq!(kinds, [kind; LANGUAGES.len()], "{status:?}");
+            let labels: Vec<String> = group.rows.iter().map(|row| row.label.text()).collect();
+            assert_eq!(
+                labels,
+                [
+                    "English",
+                    "Deutsch",
+                    "Español",
+                    "Français",
+                    "Italiano",
+                    "Português",
+                    "Русский",
+                    "Українська"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn each_voice_dropdown_offers_auto_naming_the_recommended_voice_then_every_voice() {
+        let labels = |language| -> Vec<(String, String)> {
+            voice_options(language)
+                .into_iter()
+                .map(|(value, label)| (value.to_string(), label.to_string()))
+                .collect()
+        };
+        let uk = labels(Language::Uk);
+        assert_eq!(uk.len(), 15, "auto and the 14 voices");
+        assert_eq!(uk[0], ("auto".into(), "Automatic (Female 1)".into()));
+        assert_eq!(uk[1], ("uk-f1".into(), "Female 1".into()));
+        assert_eq!(uk[4], ("uk-f4".into(), "Female 4".into()));
+        assert_eq!(uk[5], ("uk-m1".into(), "Male 1".into()));
+        let rest: Vec<&str> = uk[9..].iter().map(|(_, label)| label.as_str()).collect();
+        assert_eq!(
+            rest,
+            [
+                "Child",
+                "Teenager",
+                "Elderly male",
+                "Elderly female",
+                "Very low male",
+                "Very high female"
+            ]
+        );
+        for (code, language) in LANGUAGES {
+            let options = labels(language);
+            assert_eq!(options.len(), voices::voices(language).len() + 1, "{code}");
+            assert!(
+                options[1..]
+                    .iter()
+                    .all(|(id, _)| id.starts_with(&format!("{code}-")))
+            );
+        }
+        assert_eq!(labels(Language::En).len(), 13);
+        let stored = |word: &str| ReadAloudSettings {
+            voice_ru: word.into(),
+            ..ReadAloudSettings::default()
+        };
+        assert_eq!(shown_voice(&stored("ru-m4"), "ru"), "ru-m4");
+        for word in ["auto", "uk-m4", "nonsense", ""] {
+            assert_eq!(shown_voice(&stored(word), "ru"), AUTO, "{word}");
+        }
+    }
+
+    #[test]
     fn the_page_has_the_voice_model_and_the_reading_groups() {
         let groups = page_groups(&Settings::default(), None);
-        assert_eq!(groups.len(), 2);
+        assert_eq!(groups.len(), 3);
         assert_eq!(
             groups[0].title,
             Some(Text::Key("settings.read_aloud.model_group"))
@@ -511,7 +741,7 @@ mod tests {
             .iter()
             .map(|group| group.title.as_ref().unwrap().text())
             .collect();
-        assert_eq!(titles, ["Voice model", "Reading"]);
+        assert_eq!(titles, ["Voice model", "Reading", "Voices"]);
         let ui = ReadAloudUi {
             shared: Arc::default(),
         };
@@ -916,6 +1146,17 @@ mod tests {
             "settings.read_aloud.reading_group",
             "settings.read_aloud.language_auto",
             "settings.read_aloud.default_language_description",
+            "settings.read_aloud.voices_group",
+            "settings.read_aloud.voice_auto",
+            "settings.read_aloud.voice_female",
+            "settings.read_aloud.voice_male",
+            "settings.read_aloud.voice_child",
+            "settings.read_aloud.voice_teen",
+            "settings.read_aloud.voice_elderly_male",
+            "settings.read_aloud.voice_elderly_female",
+            "settings.read_aloud.voice_very_low_male",
+            "settings.read_aloud.voice_very_high_female",
+            "settings.read_aloud.play_sample",
             "settings.model.keep_at_once",
             "settings.model.keep_while_running",
         ] {

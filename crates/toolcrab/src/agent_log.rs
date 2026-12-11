@@ -1876,6 +1876,8 @@ read_aloud.repeat: changed | read_aloud.repeat
 read_aloud.repeat odd: read_aloud.repeat x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 read_aloud.seek: changed | read_aloud.seek
 read_aloud.seek odd: read_aloud.seek
+read_aloud.play_sample: changed | read_aloud.play_sample language=en voice=<voice>
+read_aloud.play_sample odd: read_aloud.play_sample language=<language> voice=<voice> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1

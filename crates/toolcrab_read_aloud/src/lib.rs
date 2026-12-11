@@ -32,11 +32,12 @@ use toolcrab_speech::cue::{Cue, play_cue};
 use toolcrab_speech::playback::Output;
 use toolcrab_speech::playback_cpal::CpalOutput;
 use toolcrab_tts::models::ModelSet;
+use toolcrab_tts::voices::{self, Voice as TtsVoice};
 use toolcrab_tts::{Language, ProcessEngine, Tier};
 use toolcrab_ui::key;
 
 use service::{
-    Control, ControlError, Deps, Found, MAX_READ_CHARS, Model, Moved, Outcome, PAUSE_LIMIT,
+    Chosen, Control, ControlError, Deps, Found, MAX_READ_CHARS, Model, Moved, Outcome, PAUSE_LIMIT,
     Publish, ReadError, ReadPlace, Reading, Reason, Sounds, Source, Sources, State, Status,
 };
 
@@ -55,6 +56,7 @@ pub const RESUME: &str = "read_aloud.resume";
 pub const PREVIOUS: &str = "read_aloud.previous";
 pub const REPEAT: &str = "read_aloud.repeat";
 pub const SEEK: &str = "read_aloud.seek";
+pub const PLAY_SAMPLE: &str = "read_aloud.play_sample";
 /// How long a clipboard read may wait for the app that holds it (X11).
 const CLIPBOARD_WAIT: Duration = Duration::from_secs(2);
 /// The folder of the voice model's files in the app's `models` folder.
@@ -92,6 +94,16 @@ pub struct ReadAloudSettings {
     pub duck_others: bool,
     /// Percent of each other app's own volume it plays at while ducked; 0: silent.
     pub duck_percent: i64,
+    /// `AUTO` or the id of a voice of the language (`toolcrab_tts::voices`): the voice English
+    /// is read in; the other `voice_<code>` alike. Any other word reads as `AUTO`.
+    pub voice_en: String,
+    pub voice_de: String,
+    pub voice_es: String,
+    pub voice_fr: String,
+    pub voice_it: String,
+    pub voice_pt: String,
+    pub voice_ru: String,
+    pub voice_uk: String,
 }
 
 impl Default for ReadAloudSettings {
@@ -102,6 +114,14 @@ impl Default for ReadAloudSettings {
             default_language: AUTO.into(),
             duck_others: true,
             duck_percent: DEFAULT_DUCK_PERCENT,
+            voice_en: AUTO.into(),
+            voice_de: AUTO.into(),
+            voice_es: AUTO.into(),
+            voice_fr: AUTO.into(),
+            voice_it: AUTO.into(),
+            voice_pt: AUTO.into(),
+            voice_ru: AUTO.into(),
+            voice_uk: AUTO.into(),
         }
     }
 }
@@ -142,6 +162,105 @@ impl ReadAloudSettings {
     pub fn duck_level(&self) -> Option<f32> {
         duck_level(self.duck_others, self.duck_percent)
     }
+
+    /// The stored `voice_<code>` word of `code`; `AUTO` for a code not in `LANGUAGES`.
+    pub fn voice_word(&self, code: &str) -> &str {
+        match code {
+            "en" => &self.voice_en,
+            "de" => &self.voice_de,
+            "es" => &self.voice_es,
+            "fr" => &self.voice_fr,
+            "it" => &self.voice_it,
+            "pt" => &self.voice_pt,
+            "ru" => &self.voice_ru,
+            "uk" => &self.voice_uk,
+            _ => AUTO,
+        }
+    }
+
+    /// The voice chosen for the language of `code`; `None` for `AUTO` and a word that is no
+    /// voice of that language.
+    pub fn chosen_voice(&self, code: &str) -> Option<&'static TtsVoice> {
+        voice_of(code, self.voice_word(code))
+    }
+
+    /// The voices chosen for a reading.
+    fn chosen_voices(&self) -> Chosen {
+        LANGUAGES.map(|(code, _)| self.chosen_voice(code))
+    }
+}
+
+/// The voice with id `word` when it is one of the language of `code`.
+pub fn voice_of(code: &str, word: &str) -> Option<&'static TtsVoice> {
+    voices::voice(word).filter(|voice| code_of(voice.language) == Some(code))
+}
+
+/// Each language's `voice_<code>` setting: its key and its registry name, its label (the
+/// language's own name, as on its row) and its description.
+macro_rules! voice_setting {
+    ($code:literal, $english:literal, $own:literal) => {
+        VoiceSetting {
+            key: concat!("voice_", $code),
+            name: concat!("read_aloud.voice_", $code),
+            label: $own,
+            description: concat!(
+                "The voice ",
+                $english,
+                " is read in: auto (the recommended one) or the id of one of its voices, such as ",
+                $code,
+                "-m1."
+            ),
+        }
+    };
+}
+
+pub(crate) struct VoiceSetting {
+    pub(crate) key: &'static str,
+    pub(crate) name: &'static str,
+    label: &'static str,
+    description: &'static str,
+}
+
+/// In the order of `LANGUAGES`.
+const VOICE_SETTINGS: [VoiceSetting; LANGUAGES.len()] = [
+    voice_setting!("en", "English", "English"),
+    voice_setting!("de", "German", "Deutsch"),
+    voice_setting!("es", "Spanish", "Español"),
+    voice_setting!("fr", "French", "Français"),
+    voice_setting!("it", "Italian", "Italiano"),
+    voice_setting!("pt", "Portuguese", "Português"),
+    voice_setting!("ru", "Russian", "Русский"),
+    voice_setting!("uk", "Ukrainian", "Українська"),
+];
+
+/// The `voice_<code>` setting of `code`, a code of `LANGUAGES`.
+pub(crate) fn voice_setting(code: &str) -> &'static VoiceSetting {
+    LANGUAGES
+        .iter()
+        .zip(&VOICE_SETTINGS)
+        .find(|((known, _), _)| *known == code)
+        .map_or(&VOICE_SETTINGS[0], |(_, setting)| setting)
+}
+
+/// The sentence `read_aloud.play_sample` reads in each language, in the order of `LANGUAGES`.
+const SAMPLES: [&str; LANGUAGES.len()] = [
+    "Hello! This is how I sound when I read a text aloud for you.",
+    "Hallo! So klinge ich, wenn ich dir einen Text vorlese.",
+    "¡Hola! Así sueno cuando te leo un texto en voz alta.",
+    "Bonjour ! Voici ma voix quand je vous lis un texte à voix haute.",
+    "Ciao! Ecco come suono quando ti leggo un testo ad alta voce.",
+    "Olá! É assim que soa a minha voz quando leio um texto em voz alta.",
+    "Привет! Вот так звучит мой голос, когда я читаю вам текст вслух.",
+    "Привіт! Ось так звучить мій голос, коли я читаю вам текст уголос.",
+];
+
+/// The sample sentence of `code`, a code of `LANGUAGES`.
+fn sample(code: &str) -> &'static str {
+    LANGUAGES
+        .iter()
+        .zip(SAMPLES)
+        .find(|((known, _), _)| *known == code)
+        .map_or(SAMPLES[0], |(_, text)| text)
 }
 
 /// The language of a code of `LANGUAGES`; English for any other.
@@ -175,7 +294,7 @@ pub fn settings() -> Vec<SettingSpec> {
     let spec = |key, label, kind, default, description| {
         SettingSpec::new(ID, key, label, kind, default, description).page("Read aloud")
     };
-    vec![
+    let mut specs = vec![
         spec(
             "keep",
             "Keep the voice model in memory",
@@ -230,7 +349,27 @@ pub fn settings() -> Vec<SettingSpec> {
             "Percent of its own volume each other app plays at while a reading sounds, with \
              duck_others on; 0: silent.",
         ),
-    ]
+    ];
+    specs.extend(
+        LANGUAGES
+            .iter()
+            .zip(&VOICE_SETTINGS)
+            .map(|((_, language), setting)| {
+                let words = [AUTO]
+                    .into_iter()
+                    .chain(voices::voices(*language).iter().map(|voice| voice.id))
+                    .collect();
+                let (key, label) = (setting.key, setting.label);
+                spec(
+                    key,
+                    label,
+                    Kind::Enum(words),
+                    json!(AUTO),
+                    setting.description,
+                )
+            }),
+    );
+    specs
 }
 
 /// The quality tier of this computer: its GPU for the models and its memory; `None`: not
@@ -573,6 +712,14 @@ fn outcome_json(id: u64, outcome: Outcome) -> Result<Value> {
     })
 }
 
+/// Starts `reading` on `model` and answers as a read command does.
+fn read(model: &dyn Model, reading: Reading) -> Result<Value> {
+    let id = model
+        .read(reading)
+        .map_err(|error| anyhow!(read_error_text("en", &error)))?;
+    outcome_json(id, model.outcome(id).unwrap_or(Outcome::Preparing))
+}
+
 /// `read_aloud.status`'s answer for `status` with `settings`, in an app shown in `ui_locale`.
 /// It names no path: the helper's is on the page and in the log.
 fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -> Value {
@@ -862,6 +1009,36 @@ impl Feature for ReadAloudFeature {
             // The place in the user's text stays out of the log.
             .logs(LogArgs::Nothing)
             .user_only(),
+            CommandSpec {
+                name: PLAY_SAMPLE.into(),
+                description: "Read the app's sample sentence aloud in a language and voice. \
+                              It reads at the reading speed, as a reading: it stops a reading \
+                              that runs and answers as read_aloud.read_clipboard does. The \
+                              user's only: an agent never makes the computer speak."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "language": {
+                            "type": "string",
+                            "enum": LANGUAGES.map(|(code, _)| code),
+                            "description": "The language's code.",
+                        },
+                        "voice": {
+                            "type": "string",
+                            "description": "auto (the recommended voice) or the id of a voice \
+                                            of the language, as its voice_<language> setting \
+                                            takes.",
+                        },
+                    },
+                    "required": ["language", "voice"],
+                    "x-positional": ["language", "voice"],
+                }),
+                effect: Effect::Changes,
+                rules: Default::default(),
+            }
+            .logs(LogArgs::All)
+            .user_only(),
         ]
     }
 
@@ -910,12 +1087,33 @@ impl Feature for ReadAloudFeature {
                         source,
                         speed: settings.speed(),
                         language: language_of(settings.language(&toolcrab_ui::i18n::locale())),
+                        voices: settings.chosen_voices(),
                     }
                 };
-                let id = model
-                    .read(reading)
-                    .map_err(|error| anyhow!(read_error_text("en", &error)))?;
-                outcome_json(id, model.outcome(id).unwrap_or(Outcome::Preparing))
+                read(&*model, reading)
+            }
+            PLAY_SAMPLE => {
+                let Some(code) = command.args["language"].as_str().and_then(read_code) else {
+                    bail!(
+                        "`language` must be one of: {}",
+                        LANGUAGES.map(|(code, _)| code).join(", ")
+                    );
+                };
+                let word = command.args["voice"].as_str().unwrap_or_default();
+                let chosen = voice_of(code, word);
+                if word != AUTO && chosen.is_none() {
+                    bail!("`voice` must be auto or the id of a voice of {code}, such as {code}-m1");
+                }
+                let mut voices: Chosen = Default::default();
+                voices[0] = chosen;
+                let speed = lock(&self.shared.settings).speed();
+                let reading = Reading {
+                    source: Source::Sample(sample(code)),
+                    speed,
+                    language: language_of(code),
+                    voices,
+                };
+                read(&*model, reading)
             }
             READ_RESULT => {
                 let Some(id) = command.args["reading"].as_u64().filter(|&id| id > 0) else {

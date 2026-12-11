@@ -262,6 +262,22 @@ settings:
       duck_percent:
         label: "ほかのアプリの音量"
     read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
       keep:
         label: "音声モデルをメモリに保持"
       speed_percent:
@@ -541,6 +557,17 @@ settings:
     reading_group: "読み上げ"
     language_auto: "アプリと同じ"
     default_language_description: "言語を判別できないテキストに使います。"
+    voices_group: "音声"
+    voice_auto: "自動（%{voice}）"
+    voice_female: "女性 %{number}"
+    voice_male: "男性 %{number}"
+    voice_child: "子ども"
+    voice_teen: "10代"
+    voice_elderly_male: "高齢の男性"
+    voice_elderly_female: "高齢の女性"
+    voice_very_low_male: "とても低い男性"
+    voice_very_high_female: "とても高い女性"
+    play_sample: "サンプルを再生"
     duck_others_description: "読み上げ中はほかのアプリの音が小さくなり、終わるか一時停止すると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。"
   dictation:
     weaker_languages: "認識が弱い言語"

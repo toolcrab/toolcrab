@@ -111,8 +111,9 @@ pub fn voice(id: &str) -> Option<&'static Voice> {
     all().find(|v| v.id == id)
 }
 
-/// The first female voice of `language`; `None` for a language without voices.
-pub fn default_voice(language: Language) -> Option<&'static Voice> {
+/// The voice `language` is read in unless the user chose another: its first female voice;
+/// `None` for a language without voices.
+pub fn recommended_voice(language: Language) -> Option<&'static Voice> {
     voices(language).first()
 }
 
@@ -208,7 +209,7 @@ mod tests {
         assert_eq!(all().count(), 102);
         for language in [Language::Tr, Language::Ja, Language::Other] {
             assert!(voices(language).is_empty());
-            assert_eq!(default_voice(language), None);
+            assert_eq!(recommended_voice(language), None);
         }
     }
 
@@ -282,9 +283,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_the_first_female_voice() {
+    fn the_recommended_voice_is_the_first_female_voice() {
         for (language, code, _) in LANGUAGES {
-            let v = default_voice(language).unwrap();
+            let v = recommended_voice(language).unwrap();
             assert_eq!(v.id, format!("{code}-f1"));
             assert_eq!((v.kind, v.number), (VoiceKind::Female, Some(1)));
         }
@@ -381,7 +382,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a-file");
         fs::write(&file, b"x").unwrap();
-        let v = default_voice(Language::En).unwrap();
+        let v = recommended_voice(Language::En).unwrap();
         assert!(v.write_to(&file.join("voices")).is_err(), "under a file");
 
         let taken = dir.join("taken");

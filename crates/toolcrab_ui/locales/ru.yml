@@ -280,6 +280,22 @@ settings:
       duck_percent:
         label: "Громкость других приложений"
     read_aloud:
+      voice_en:
+        label: "English"
+      voice_de:
+        label: "Deutsch"
+      voice_es:
+        label: "Español"
+      voice_fr:
+        label: "Français"
+      voice_it:
+        label: "Italiano"
+      voice_pt:
+        label: "Português"
+      voice_ru:
+        label: "Русский"
+      voice_uk:
+        label: "Українська"
       keep:
         label: "Держать голосовую модель в памяти"
       speed_percent:
@@ -562,6 +578,17 @@ settings:
     reading_group: "Чтение"
     language_auto: "Как в приложении"
     default_language_description: "Для текста, язык которого не удаётся определить."
+    voices_group: "Голоса"
+    voice_auto: "Автоматически (%{voice})"
+    voice_female: "Женский %{number}"
+    voice_male: "Мужской %{number}"
+    voice_child: "Детский"
+    voice_teen: "Подростковый"
+    voice_elderly_male: "Пожилой мужской"
+    voice_elderly_female: "Пожилой женский"
+    voice_very_low_male: "Очень низкий мужской"
+    voice_very_high_female: "Очень высокий женский"
+    play_sample: "Прослушать пример"
     duck_others_description: "Пока идёт чтение вслух, другие приложения звучат тише, а когда чтение закончится или встанет на паузу, возвращаются к прежней громкости. Приложения для создания музыки не меняются. Приложения для звонков звучат тише, только если управление их громкостью разрешено в Настройках → Звук."
   dictation:
     weaker_languages: "Более слабые языки"
