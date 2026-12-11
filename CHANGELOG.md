@@ -26,10 +26,11 @@ pre-release.
   `read_aloud.status`, `read_aloud.model_download`, `read_aloud.model_cancel`,
   `read_aloud.model_delete` and `read_aloud.stop`; they can never start a reading or see the
   text.
-- Read aloud: a player bar shows at the bottom centre while a reading runs, from "Preparing…" to
-  its end, where the app can show floating windows. It shows the language, the part being read
-  (up to two lines) and a place line with a counter such as "3 / 12"; a click on the line goes
-  to that part. Its buttons are Previous, Repeat, Speed (a menu of the speeds of Settings),
+- Read aloud: a player bar shows at the bottom centre while a reading runs, to its end, where
+  the app can show floating windows. Until the first sound, and after a move until that part
+  sounds, it shows "Preparing speech…" with a spinner. It shows the language, the part being
+  read (up to two lines) and a place line with a counter such as "3 / 12"; a click on the line
+  goes to that part. A heading is read apart from the text under it, also on web pages. Its buttons are Previous, Repeat, Speed (a menu of the speeds of Settings),
   Pause / Resume and Stop. It never takes the keyboard focus. A reading paused for 5 minutes
   ends by itself. The CLI has `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
   `read_aloud.repeat`, `read_aloud.seek` (a part, from 0) and `read_aloud.play_sample`; like the
@@ -38,7 +39,8 @@ pre-release.
   end (Settings → Read aloud → Lower other apps while reading aloud and Level of other apps, 20%
   by default; needs Per-app audio).
 - Read aloud: Settings → Read aloud → Voices chooses one voice per language, Automatic or a
-  built-in voice, with Play sample to hear it first. A new voice applies from the next reading.
+  built-in voice, with a play button (Play sample) at the right of each row to hear it first; it
+  is greyed out until the voice model is ready. A new voice applies from the next reading.
 
 ### Changed
 

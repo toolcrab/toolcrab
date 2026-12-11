@@ -6,6 +6,7 @@
 mod player;
 mod quick;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use gpui::{
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::setting::RenderOptions;
-use gpui_component::{Sizable, h_flex};
+use gpui_component::{Disableable, Sizable, h_flex};
 use serde_json::json;
 use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
@@ -402,8 +403,8 @@ fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
 }
 
 /// One row per language read, by its own name: the voice it is read in, its dropdown as wide
-/// in every row, and, while the voice model `speaks`, a play button at the edge that reads a
-/// sample in that voice.
+/// in every row, and a play button at the edge that reads a sample in that voice; the button is
+/// disabled, its tooltip saying why, until the voice model `speaks`.
 fn voices_group(speaks: bool) -> Group {
     let group = Group::new().title(Text::Key(key!("settings.read_aloud.voices_group")));
     let every = LANGUAGES
@@ -411,16 +412,16 @@ fn voices_group(speaks: bool) -> Group {
         .map(|&(code, language)| (code, voice_options(language)))
         .collect::<Vec<_>>();
     let labels = every_label(&every);
+    let measured: Rc<RefCell<Option<Measured>>> = Rc::default();
     every.into_iter().fold(group, |group, (code, options)| {
         let kind = if speaks {
             "read_aloud_voice_and_sample"
         } else {
             "read_aloud_voice"
         };
-        let labels = labels.clone();
+        let (labels, measured) = (labels.clone(), measured.clone());
         let control = Control::custom(kind, move |render, window, cx| {
-            let width = widest_text(labels.iter().map(SharedString::as_ref), 0.875, window)
-                + DROPDOWN_INSET;
+            let width = dropdown_width(&labels, &measured, window);
             voice_row(code, &options, width, speaks, render, cx).into_any_element()
         });
         group.row(Row::new(
@@ -440,8 +441,32 @@ fn every_label(every: &[(&str, Vec<(SharedString, SharedString)>)]) -> Rc<[Share
         .collect()
 }
 
-/// The voice dropdown of `code` with `options`, `width` points wide, and, when the model
-/// `speaks`, its sample button.
+/// The voice dropdowns' width for the rem size and font it was measured in.
+type Measured = (gpui::Pixels, gpui::Font, f32);
+
+/// The width of a voice dropdown that fits the widest of `labels`, in points; measured once for
+/// every row while the window's rem size and font stay the same.
+fn dropdown_width(
+    labels: &[SharedString],
+    measured: &RefCell<Option<Measured>>,
+    window: &Window,
+) -> f32 {
+    let (rem, font) = (window.rem_size(), window.text_style().font());
+    let mut measured = measured.borrow_mut();
+    if let Some((at, of, width)) = &*measured
+        && *at == rem
+        && *of == font
+    {
+        return *width;
+    }
+    let width =
+        widest_text(labels.iter().map(SharedString::as_ref), LABEL_REMS, window) + DROPDOWN_INSET;
+    *measured = Some((rem, font, width));
+    width
+}
+
+/// The voice dropdown of `code` with `options`, `width` points wide, and its sample button,
+/// enabled while the model `speaks`.
 fn voice_row(
     code: &'static str,
     options: &[(SharedString, SharedString)],
@@ -477,35 +502,40 @@ fn voice_row(
                 )
             })
         });
-    let play = speaks.then(|| {
-        Button::new(id("sample"))
-            .icon(Lucide::Play)
-            .outline()
-            .accessibility_label(format!(
-                "{}: {}",
-                speech_language_name(code),
-                t!("settings.read_aloud.play_sample")
-            ))
-            .tooltip(toolcrab_ui::tooltip::text(t!(
-                "settings.read_aloud.play_sample"
-            )))
-            .with_size(render.size())
-            .on_click(move |_, _, cx| {
-                let args = json!({ "language": code, "voice": shown });
-                host::dispatch(Command::new(PLAY_SAMPLE, args), cx);
-            })
-    });
+    let tooltip = if speaks {
+        t!("settings.read_aloud.play_sample")
+    } else {
+        t!("read_aloud.voices.sample_unavailable")
+    };
+    let play = Button::new(id("sample"))
+        .icon(Lucide::Play)
+        .outline()
+        .accessibility_label(format!(
+            "{}: {}",
+            speech_language_name(code),
+            t!("settings.read_aloud.play_sample")
+        ))
+        .tooltip(toolcrab_ui::tooltip::text(tooltip))
+        .with_size(render.size())
+        .disabled(!speaks)
+        .on_click(move |_, _, cx| {
+            let args = json!({ "language": code, "voice": shown });
+            host::dispatch(Command::new(PLAY_SAMPLE, args), cx);
+        });
     h_flex()
         .gap_2()
         .justify_end()
         .items_center()
         .child(dropdown)
-        .children(play)
+        .child(play)
 }
 
 /// What a voice dropdown adds to its label: padding, the caret and its gap, the border and
 /// slack, in points.
 const DROPDOWN_INSET: f32 = 52.0;
+
+/// The size of a voice dropdown's label, in rems: the button's small text.
+const LABEL_REMS: f32 = 0.875;
 
 /// The width of the widest of `texts` in the window's font at `rems`, in points.
 fn widest_text<'a>(texts: impl IntoIterator<Item = &'a str>, rems: f32, window: &Window) -> f32 {
@@ -1250,6 +1280,7 @@ mod tests {
             "settings.read_aloud.voice_very_low_male",
             "settings.read_aloud.voice_very_high_female",
             "settings.read_aloud.play_sample",
+            "read_aloud.voices.sample_unavailable",
             "settings.model.keep_at_once",
             "settings.model.keep_while_running",
         ] {

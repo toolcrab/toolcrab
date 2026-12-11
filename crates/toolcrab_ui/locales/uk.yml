@@ -1867,6 +1867,8 @@ processes:
     survived_force: "Він досі працює після примусової зупинки."
 
 read_aloud:
+  voices:
+    sample_unavailable: "Зразок можна прослухати, коли голосова модель буде готова."
   player:
     pause: "Пауза"
     resume: "Продовжити"

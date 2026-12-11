@@ -1779,6 +1779,8 @@ processes:
     survived_force: "Er läuft nach dem sofortigen Beenden noch."
 
 read_aloud:
+  voices:
+    sample_unavailable: "Die Probe spielt, sobald das Stimmmodell bereit ist."
   player:
     pause: "Pause"
     resume: "Fortsetzen"

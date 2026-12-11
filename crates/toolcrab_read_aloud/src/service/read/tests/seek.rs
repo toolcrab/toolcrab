@@ -114,6 +114,35 @@ fn a_seek_past_the_window_drops_its_sound_and_never_voices_the_units_between() {
 }
 
 #[test]
+fn a_repeat_or_previous_after_a_far_seek_waits_for_the_seeks_sound() {
+    for (name, after) in [
+        ("seek-repeat", Control::Repeat),
+        ("seek-previous", Control::Previous),
+    ] {
+        let (rig, _, moves) = controlled(name, SIX.len());
+        let id = waiting(&rig);
+        let trail = progress(&rig);
+        rig.gates.chunk.set(Some(0));
+        assert_eq!(control(&rig, Control::Seek(4)), Ok(()), "{name}");
+        assert_eq!(control(&rig, after), Ok(()), "{name}");
+        assert_eq!(heard(&rig), Some(false), "{name}: unit 4 not voiced yet");
+        until("the controls done, unit 4 voicing", || {
+            !lock(&job_of(&rig).controls).1 && rig.gates.chunk.waits()
+        });
+        assert_eq!(heard(&rig), Some(false), "{name}: still nothing plays");
+        assert_eq!(told(&trail), [0], "{name}");
+        let moved = moves.count();
+        rig.gates.chunk.set(None);
+        until("unit 4 told", || told(&trail) == [0, 4]);
+        until("the move told", || moves.count() > moved);
+        assert_eq!(heard(&rig), Some(true), "{name}: unit 4 sounds");
+        assert_eq!(unit(&rig), Some(4), "{name}");
+        rig.sounds.hold.store(false, Ordering::SeqCst);
+        assert_eq!(rig.ended(id), Outcome::Finished { cut: false }, "{name}");
+    }
+}
+
+#[test]
 fn a_seek_to_the_last_unit_plays_it_and_ends() {
     let (rig, _, _) = controlled("seek-last", SIX.len());
     let id = waiting(&rig);

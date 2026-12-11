@@ -1823,6 +1823,8 @@ processes:
     survived_force: "Ele continua em execução após forçar o encerramento."
 
 read_aloud:
+  voices:
+    sample_unavailable: "A amostra toca quando o modelo de voz estiver pronto."
   player:
     pause: "Pausar"
     resume: "Continuar"

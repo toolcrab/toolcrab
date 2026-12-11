@@ -265,6 +265,9 @@ struct Played {
     /// The unit a seek went to, until the player tells it plays: the units it tells before
     /// are of the old place.
     target: Option<usize>,
+    /// A seek moved the place and the player has not told a unit plays since: kept through a
+    /// Previous or Repeat that drops `target`, so the speech is not heard before it sounds.
+    waiting: bool,
     /// The unit of the latest seek, until `play_control` takes it as a jump, or as a clear when
     /// `stale`; a push that clears the player drops it.
     jump: Option<usize>,
@@ -302,9 +305,10 @@ impl Progress {
                         return false;
                     }
                     let reached = played.target.take().is_some();
+                    let waited = std::mem::take(&mut played.waiting);
                     #[cfg(test)]
                     played.told.push(unit);
-                    let moved = played.playing != unit || reached;
+                    let moved = played.playing != unit || reached || waited;
                     played.playing = unit;
                     moved
                 }
@@ -412,7 +416,7 @@ impl Job {
     fn place(&self) -> Option<ReadPlace> {
         let (unit, heard) = {
             let played = lock(&self.progress.played);
-            (played.playing, played.sounded && played.target.is_none())
+            (played.playing, played.sounded && !played.waiting)
         };
         let texts = lock(&self.texts);
         texts.get(unit).map(|(text, language)| ReadPlace {
@@ -443,6 +447,7 @@ impl Job {
                 Control::Seek(unit) => {
                     played.playing = unit;
                     played.target = Some(unit);
+                    played.waiting = true;
                     played.jump = Some(unit);
                     if !(played.base..played.next).contains(&unit) {
                         played.base = unit;

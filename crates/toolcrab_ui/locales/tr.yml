@@ -1779,6 +1779,8 @@ processes:
     survived_force: "Zorla durdurulduktan sonra hâlâ çalışıyor."
 
 read_aloud:
+  voices:
+    sample_unavailable: "Örnek, ses modeli hazır olduğunda çalınır."
   player:
     pause: "Duraklat"
     resume: "Devam et"

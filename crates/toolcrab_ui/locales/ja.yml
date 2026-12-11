@@ -1735,6 +1735,8 @@ processes:
     survived_force: "強制停止後もまだ実行中です。"
 
 read_aloud:
+  voices:
+    sample_unavailable: "音声モデルの準備ができると、サンプルを再生できます。"
   player:
     pause: "一時停止"
     resume: "再開"

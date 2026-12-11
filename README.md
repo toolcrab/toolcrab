@@ -76,8 +76,9 @@ there is nothing to read or it failed, and a third at the end when the text was 
 20,000 characters). When a reading is refused or fails, a system notification also says why, so
 VoiceOver reads the reason. Read selection reads the text selected in the app you were in; an
 app that gives its text only through Copy needs Copy first, then Read clipboard. While a reading
-runs, a player bar shows at the bottom centre, from "Preparing…" to the end. It shows the
-language, the part being read (up to two lines) and a place line with a counter such as
+runs, a player bar shows at the bottom centre to the end; until the first sound, and after a
+move until that part sounds, it shows "Preparing speech…" with a spinner. A heading is read
+apart from the text under it, also on web pages. The bar shows the language, the part being read (up to two lines) and a place line with a counter such as
 "3 / 12"; a click on the line goes to that part. Its buttons are Previous, Repeat, Speed (the
 speeds of Settings), Pause / Resume and Stop. The bar never takes the keyboard focus. It takes
 the place of a dictation's review. When the reading ends, the review comes back with its text if
@@ -87,8 +88,9 @@ ends the reading. A reading paused for 5 minutes ends by itself. While a reading
 apps play quieter (Lower other apps while reading aloud, with Per-app audio on). Settings → Read
 aloud also sets how long the voice model stays in memory, the reading speed (0.5× to 2×), the
 language of text whose own cannot be told (English, German, Spanish, French, Italian,
-Portuguese, Russian, Ukrainian) and, under Voices, one voice per language with Play sample; a
-new voice applies from the next reading. Agents can see whether it can read and manage the voice
+Portuguese, Russian, Ukrainian) and, under Voices, one voice per language with a play button
+(Play sample) at the right of the row, greyed out until the voice model is ready; a new voice
+applies from the next reading. Agents can see whether it can read and manage the voice
 model, and stop a reading, but never start, pause or move one, or see the text.
 
 **Where it shows:**

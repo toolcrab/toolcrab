@@ -1805,6 +1805,8 @@ processes:
     survived_force: It is still running after a force stop.
 
 read_aloud:
+  voices:
+    sample_unavailable: "The sample plays once the voice model is ready."
   player:
     pause: "Pause"
     resume: "Resume"
