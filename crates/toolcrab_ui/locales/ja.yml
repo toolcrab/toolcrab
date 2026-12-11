@@ -1742,7 +1742,7 @@ read_aloud:
     repeat: "繰り返す"
     stop: "停止"
     speed: "速さ %{speed}"
-    preparing: "準備中…"
+    preparing: "音声を準備中…"
     paused: "一時停止中"
   quick:
     pause: "読み上げを一時停止"

@@ -237,10 +237,13 @@ pub struct ReadPlace {
     pub text: String,
     /// The code (`LANGUAGES`) of the language the unit is read in.
     pub language: &'static str,
+    /// The speech is heard: false before the reading's player starts and after a seek until the
+    /// player tells the unit it went to plays.
+    pub heard: bool,
 }
 
-/// Called when the unit playing changes or the units are known, on the player's thread too: it
-/// must return at once and never call the service.
+/// Called when the unit playing changes, the units are known or a seek's unit plays, on the
+/// player's thread too: it must return at once and never call the service.
 pub type Moved = Arc<dyn Fn() + Send + Sync>;
 
 /// The player's place and end, as its events tell, and what the user set.
@@ -298,10 +301,10 @@ impl Progress {
                     if played.stale || played.target.is_some_and(|target| target != unit) {
                         return false;
                     }
-                    played.target = None;
+                    let reached = played.target.take().is_some();
                     #[cfg(test)]
                     played.told.push(unit);
-                    let moved = played.playing != unit;
+                    let moved = played.playing != unit || reached;
                     played.playing = unit;
                     moved
                 }
@@ -407,13 +410,17 @@ impl Job {
     }
 
     fn place(&self) -> Option<ReadPlace> {
-        let unit = lock(&self.progress.played).playing;
+        let (unit, heard) = {
+            let played = lock(&self.progress.played);
+            (played.playing, played.sounded && played.target.is_none())
+        };
         let texts = lock(&self.texts);
         texts.get(unit).map(|(text, language)| ReadPlace {
             unit,
             units: texts.len(),
             text: text.clone(),
             language,
+            heard,
         })
     }
 
@@ -1119,6 +1126,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let mut inner = lock(&self.inner);
         if inner.jobs == job.id {
             inner.outcome = Outcome::Speaking { cut };
+            // The player reads the place again: its speech is heard from now on.
+            self.changed(&inner);
         }
         Ok(true)
     }

@@ -26,6 +26,17 @@ fn at(text: &str) -> ReadPlace {
         units: 9,
         text: text.into(),
         language: "ru",
+        heard: true,
+    }
+}
+
+fn unheard(unit: usize, units: usize) -> ReadPlace {
+    ReadPlace {
+        unit,
+        units,
+        text: "Ещё не звучит.".into(),
+        language: "ru",
+        heard: false,
     }
 }
 
@@ -64,6 +75,78 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
         bar(Some(&status(true, true)), None).unwrap().paused,
         "paused while preparing"
     );
+}
+
+#[test]
+fn the_bar_prepares_until_the_speech_is_heard_then_shows_the_unit_in_place() {
+    let reading = status(true, false);
+    for (unit, units) in [(0, 1), (0, 9), (4, 9), (8, 9)] {
+        let waiting = bar(Some(&reading), Some(&unheard(unit, units))).unwrap();
+        assert_eq!(waiting.line, Line::Preparing, "unit {unit} of {units}");
+        assert_eq!(waiting.at, Some(At { unit, units }), "the place line stays");
+        assert_eq!(waiting.language, Some("ru"));
+        let heard = ReadPlace {
+            heard: true,
+            ..unheard(unit, units)
+        };
+        let speaking = bar(Some(&reading), Some(&heard)).unwrap();
+        assert_eq!(speaking.line, Line::Text("Ещё не звучит.".into()));
+        assert_eq!(
+            (speaking.at, speaking.language),
+            (waiting.at, waiting.language),
+            "only the line changes"
+        );
+    }
+    assert_eq!(
+        bar(Some(&status(true, true)), Some(&unheard(4, 9)))
+            .unwrap()
+            .line,
+        Line::Text("Ещё не звучит.".into()),
+        "paused: no sound is awaited, the unit it resumes at shows"
+    );
+    assert_eq!(
+        bar(Some(&status(false, false)), Some(&unheard(0, 9))),
+        None,
+        "stopped while preparing: the bar goes"
+    );
+}
+
+#[test]
+fn stop_and_pause_work_while_preparing() {
+    let preparing = bar(Some(&status(true, false)), None).unwrap();
+    assert_eq!(
+        click(Control::Stop, preparing.paused),
+        Some(Click::Run(STOP))
+    );
+    assert_eq!(
+        click(Control::Pause, preparing.paused),
+        Some(Click::Run(PAUSE))
+    );
+    assert_eq!(
+        bar(Some(&status(false, false)), None),
+        None,
+        "the stop ends it"
+    );
+}
+
+#[test]
+fn the_preparing_line_says_so_in_every_language() {
+    let english = toolcrab_ui::i18n::text_in("en", key!("read_aloud.player.preparing"), &[]);
+    assert_eq!(english, "Preparing speech…");
+    for language in toolcrab_ui::i18n::LANGUAGES {
+        let text =
+            toolcrab_ui::i18n::text_in(language.code, key!("read_aloud.player.preparing"), &[]);
+        assert!(
+            !text.is_empty() && text != "read_aloud.player.preparing",
+            "{}",
+            language.code
+        );
+        assert!(
+            language.code == "en" || text != english,
+            "{}",
+            language.code
+        );
+    }
 }
 
 #[test]

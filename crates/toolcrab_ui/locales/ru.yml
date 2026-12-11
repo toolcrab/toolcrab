@@ -1874,7 +1874,7 @@ read_aloud:
     repeat: "Повторить"
     stop: "Стоп"
     speed: "Скорость %{speed}"
-    preparing: "Подготовка…"
+    preparing: "Подготовка речи…"
     paused: "На паузе"
   quick:
     pause: "Приостановить чтение"

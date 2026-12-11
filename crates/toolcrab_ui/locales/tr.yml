@@ -1786,7 +1786,7 @@ read_aloud:
     repeat: "Tekrarla"
     stop: "Durdur"
     speed: "Hız %{speed}"
-    preparing: "Hazırlanıyor…"
+    preparing: "Konuşma hazırlanıyor…"
     paused: "Duraklatıldı"
   quick:
     pause: "Okumayı duraklat"

@@ -1786,7 +1786,7 @@ read_aloud:
     repeat: "Wiederholen"
     stop: "Stopp"
     speed: "Tempo %{speed}"
-    preparing: "Wird vorbereitet…"
+    preparing: "Sprachausgabe wird vorbereitet…"
     paused: "Pausiert"
   quick:
     pause: "Vorlesen pausieren"

@@ -8,10 +8,11 @@
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, FontFeatures, Global, SharedString, Window, div, px};
+use gpui::{App, Context, Entity, FontFeatures, Global, Role, SharedString, Window, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::progress::Progress;
+use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
@@ -19,7 +20,9 @@ use toolcrab_ui::panel::{Firmness, Occupant, PanelWindow, Wanted};
 use toolcrab_ui::seek::SeekTrack;
 use toolcrab_ui::{host, key};
 
-use super::{PlaceModel, ReadAloudModel, SPEEDS, read_aloud_settings, shown_speed, speed_label};
+use super::{
+    PlaceModel, ReadAloudModel, SPEEDS, read_aloud_settings, shown_speed, speed_label, widest_text,
+};
 use crate::service::{ReadPlace, Status};
 use crate::{PAUSE, PREVIOUS, REPEAT, RESUME, SEEK, STOP};
 
@@ -45,10 +48,10 @@ pub(crate) const FIRMNESS: Firmness = Firmness::Holds;
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub(crate) struct Bar {
-    /// The code of the language of the unit read; `None` while preparing.
+    /// The code of the language of the unit read; `None` before the text is prepared.
     pub language: Option<&'static str>,
     pub line: Line,
-    /// The place in the text; `None` while preparing.
+    /// The place in the text; `None` before the text is prepared.
     pub at: Option<At>,
     pub paused: bool,
 }
@@ -95,7 +98,7 @@ impl At {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub(crate) enum Line {
-    /// The reading is accepted, its first unit not yet heard.
+    /// Nothing heard yet: the reading is accepted, or a seek waits for its unit's sound.
     Preparing,
     /// The unit read, on one line of words (`shown_text`).
     Text(String),
@@ -108,7 +111,12 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
     Some(match place {
         Some(place) => Bar {
             language: Some(place.language),
-            line: Line::Text(shown_text(&place.text)),
+            // Paused, no sound is awaited: the unit it will resume at is shown.
+            line: if place.heard || status.paused {
+                Line::Text(shown_text(&place.text))
+            } else {
+                Line::Preparing
+            },
             at: Some(At {
                 unit: place.unit,
                 units: place.units,
@@ -269,29 +277,8 @@ fn window(cx: &mut App) -> &mut PanelWindow<bool> {
 
 /// The width of a large button labelled with the longest of `labels`, in points.
 fn button_width(labels: &[String], window: &Window) -> f32 {
-    let size = gpui::rems(1.0).to_pixels(window.rem_size());
-    let widest = labels
-        .iter()
-        .map(|text| {
-            let run = gpui::TextRun {
-                len: text.len(),
-                font: window.text_style().font(),
-                color: gpui::white(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let line = window.text_system().shape_line(
-                SharedString::from(text.clone()),
-                size,
-                &[run],
-                None,
-            );
-            f32::from(line.width()).ceil()
-        })
-        .fold(0.0, f32::max);
     // The large button's padding (12 a side), its border and a little slack.
-    widest + 32.0
+    widest_text(labels.iter().map(String::as_str), 1.0, window) + 32.0
 }
 
 struct PlayerView {
@@ -348,6 +335,7 @@ impl Render for PlayerView {
             }
             Line::Text(text) => text.clone(),
         };
+        let preparing = bar.line == Line::Preparing && !bar.paused;
         let top = h_flex()
             .flex_1()
             .min_h_0()
@@ -358,8 +346,20 @@ impl Render for PlayerView {
                     .to_string()
                     .into())
             }))
+            .when(preparing, |row| {
+                row.child(
+                    h_flex()
+                        .flex_none()
+                        .h(px(LINE_HEIGHT))
+                        .child(Spinner::new().color(theme.muted_foreground)),
+                )
+            })
             .child(
                 div()
+                    .id("read-aloud-player-line")
+                    .when(preparing, |text| {
+                        text.role(Role::Status).aria_label(line.clone())
+                    })
                     .flex_1()
                     .min_w_0()
                     .text_size(px(TEXT_SIZE))

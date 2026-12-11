@@ -11,6 +11,11 @@ fn progress(rig: &Rig) -> Arc<Progress> {
     job_of(rig).progress.clone()
 }
 
+/// Whether the place's speech is heard; `None` without a place.
+fn heard(rig: &Rig) -> Option<bool> {
+    Model::place(&*rig.model).map(|place| place.heard)
+}
+
 fn spoken_is(rig: &Rig, texts: &[&str]) -> bool {
     rig.spoken() == texts && !rig.engine().state().busy
 }
@@ -77,9 +82,10 @@ fn a_seek_on_inside_the_window_jumps_and_the_window_follows() {
 
 #[test]
 fn a_seek_past_the_window_drops_its_sound_and_never_voices_the_units_between() {
-    let (rig, _, _) = controlled("seek-past", SIX.len());
+    let (rig, _, moves) = controlled("seek-past", SIX.len());
     let id = waiting(&rig);
     let trail = progress(&rig);
+    assert_eq!(heard(&rig), Some(true), "unit 0 sounds");
     assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
     assert_eq!(
         unit(&rig),
@@ -87,9 +93,18 @@ fn a_seek_past_the_window_drops_its_sound_and_never_voices_the_units_between() {
         "the place moves before the sound is ready"
     );
     assert_eq!(Model::place(&*rig.model).unwrap().text, "Five.");
+    assert_eq!(heard(&rig), Some(false), "the seek waits for its sound");
+    let moved = moves.count();
     until("units 4 and 5 voiced", || {
         spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."])
     });
+    until("unit 4 told", || told(&trail) == [0, 4]);
+    assert_eq!(heard(&rig), Some(true), "unit 4 sounds");
+    assert_eq!(
+        moves.count(),
+        moved + 1,
+        "its sound tells the player, the unit unchanged"
+    );
     assert_eq!(unit(&rig), Some(4), "never back to the old place");
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
@@ -142,11 +157,17 @@ fn a_seek_while_paused_stays_paused_and_the_resume_plays_from_its_unit() {
     let trail = progress(&rig);
     assert_eq!(control(&rig, Control::Pause), Ok(()));
     assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
+    assert_eq!(
+        heard(&rig),
+        Some(false),
+        "paused, the seek's unit not yet told"
+    );
     until("units 4 and 5 voiced", || {
         spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."])
     });
     assert!(paused(&rig) && player_paused(&rig));
     until("unit 4 told", || told(&trail) == [0, 4]);
+    assert_eq!(heard(&rig), Some(true));
     rig.sounds.hold.store(false, Ordering::SeqCst);
     assert_eq!(
         rig.sounds.heard.load(Ordering::SeqCst),
@@ -159,14 +180,45 @@ fn a_seek_while_paused_stays_paused_and_the_resume_plays_from_its_unit() {
 }
 
 #[test]
+fn the_speech_is_heard_from_the_players_start_and_the_start_is_published() {
+    let (rig, _, _) = controlled("heard-start", SIX.len());
+    rig.gates.load.set(Some(0));
+    let id = rig.read_text(SIX);
+    until("the load", || rig.gates.load.waits());
+    assert_eq!(heard(&rig), Some(false), "prepared, the model loads");
+    let published = lock(&rig.published).len();
+    rig.sounds.hold.store(true, Ordering::SeqCst);
+    rig.gates.load.set(None);
+    until("the player started", || heard(&rig) == Some(true));
+    assert!(
+        lock(&rig.published).len() > published,
+        "the start is published, so the player looks again"
+    );
+    assert_eq!(
+        heard(&rig),
+        Some(true),
+        "still heard while the output holds"
+    );
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(heard(&rig), None, "no place once it ends");
+}
+
+#[test]
 fn a_seek_while_the_model_loads_voices_from_its_unit_only() {
     let (rig, _, _) = controlled("seek-load", SIX.len());
     rig.gates.load.set(Some(0));
     let id = rig.read_text(SIX);
     until("the load", || rig.gates.load.waits());
     let trail = progress(&rig);
+    assert_eq!(
+        heard(&rig),
+        Some(false),
+        "the model loads: nothing heard yet"
+    );
     assert_eq!(control(&rig, Control::Seek(3)), Ok(()), "before any sound");
     assert_eq!(unit(&rig), Some(3));
+    assert_eq!(heard(&rig), Some(false));
     rig.gates.load.set(None);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
     assert_eq!(told(&trail), [3, 4, 5], "nothing of unit 0 heard");

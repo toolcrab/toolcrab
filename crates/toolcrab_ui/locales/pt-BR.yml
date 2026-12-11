@@ -1830,7 +1830,7 @@ read_aloud:
     repeat: "Repetir"
     stop: "Parar"
     speed: "Velocidade %{speed}"
-    preparing: "Preparando…"
+    preparing: "Preparando a fala…"
     paused: "Pausado"
   quick:
     pause: "Pausar a leitura"

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui::{
     Anchor, App, AppContext, Div, Entity, Global, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, SystemNotification,
+    Subscription, SystemNotification, Window, px,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -401,20 +401,27 @@ fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
     duck.into_iter().fold(group, Group::row)
 }
 
-/// One row per language read, by its own name: the voice it is read in and, while the voice
-/// model `speaks`, a button that reads a sample in that voice. The dropdown keeps the row's
-/// edge, as the button comes and goes with the model.
+/// One row per language read, by its own name: the voice it is read in, its dropdown as wide
+/// in every row, and, while the voice model `speaks`, a play button at the edge that reads a
+/// sample in that voice.
 fn voices_group(speaks: bool) -> Group {
     let group = Group::new().title(Text::Key(key!("settings.read_aloud.voices_group")));
-    LANGUAGES.iter().fold(group, |group, &(code, language)| {
-        let options = voice_options(language);
+    let every = LANGUAGES
+        .iter()
+        .map(|&(code, language)| (code, voice_options(language)))
+        .collect::<Vec<_>>();
+    let labels = every_label(&every);
+    every.into_iter().fold(group, |group, (code, options)| {
         let kind = if speaks {
             "read_aloud_voice_and_sample"
         } else {
             "read_aloud_voice"
         };
-        let control = Control::custom(kind, move |render, _, cx| {
-            voice_row(code, &options, speaks, render, cx).into_any_element()
+        let labels = labels.clone();
+        let control = Control::custom(kind, move |render, window, cx| {
+            let width = widest_text(labels.iter().map(SharedString::as_ref), 0.875, window)
+                + DROPDOWN_INSET;
+            voice_row(code, &options, width, speaks, render, cx).into_any_element()
         });
         group.row(Row::new(
             Text::SettingLabel(voice_setting(code).name),
@@ -423,10 +430,22 @@ fn voices_group(speaks: bool) -> Group {
     })
 }
 
-/// The voice dropdown of `code` with `options` and, when the model `speaks`, its sample button.
+/// Each label the voice dropdowns of `every` language offer, once.
+fn every_label(every: &[(&str, Vec<(SharedString, SharedString)>)]) -> Rc<[SharedString]> {
+    every
+        .iter()
+        .flat_map(|(_, options)| options.iter().map(|(_, label)| label.clone()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The voice dropdown of `code` with `options`, `width` points wide, and, when the model
+/// `speaks`, its sample button.
 fn voice_row(
     code: &'static str,
     options: &[(SharedString, SharedString)],
+    width: f32,
     speaks: bool,
     render: &RenderOptions,
     cx: &App,
@@ -445,6 +464,7 @@ fn voice_row(
         .dropdown_caret(true)
         .outline()
         .with_size(render.size())
+        .w(px(width))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             menu_options.iter().fold(menu, |menu, (value, label)| {
                 let value = value.clone();
@@ -457,24 +477,59 @@ fn voice_row(
                 )
             })
         });
-    let mut row = h_flex().gap_2().justify_end().items_center();
-    if speaks {
-        row = row.child(
-            Button::new(id("sample"))
-                .label(t!("settings.read_aloud.play_sample"))
-                .accessibility_label(format!(
-                    "{}: {}",
-                    speech_language_name(code),
-                    t!("settings.read_aloud.play_sample")
-                ))
-                .with_size(render.size())
-                .on_click(move |_, _, cx| {
-                    let args = json!({ "language": code, "voice": shown });
-                    host::dispatch(Command::new(PLAY_SAMPLE, args), cx);
-                }),
-        );
-    }
-    row.child(dropdown)
+    let play = speaks.then(|| {
+        Button::new(id("sample"))
+            .icon(Lucide::Play)
+            .outline()
+            .accessibility_label(format!(
+                "{}: {}",
+                speech_language_name(code),
+                t!("settings.read_aloud.play_sample")
+            ))
+            .tooltip(toolcrab_ui::tooltip::text(t!(
+                "settings.read_aloud.play_sample"
+            )))
+            .with_size(render.size())
+            .on_click(move |_, _, cx| {
+                let args = json!({ "language": code, "voice": shown });
+                host::dispatch(Command::new(PLAY_SAMPLE, args), cx);
+            })
+    });
+    h_flex()
+        .gap_2()
+        .justify_end()
+        .items_center()
+        .child(dropdown)
+        .children(play)
+}
+
+/// What a voice dropdown adds to its label: padding, the caret and its gap, the border and
+/// slack, in points.
+const DROPDOWN_INSET: f32 = 52.0;
+
+/// The width of the widest of `texts` in the window's font at `rems`, in points.
+fn widest_text<'a>(texts: impl IntoIterator<Item = &'a str>, rems: f32, window: &Window) -> f32 {
+    let size = gpui::rems(rems).to_pixels(window.rem_size());
+    texts
+        .into_iter()
+        .map(|text| {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: window.text_style().font(),
+                color: gpui::white(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window.text_system().shape_line(
+                SharedString::from(text.to_string()),
+                size,
+                &[run],
+                None,
+            );
+            f32::from(line.width()).ceil()
+        })
+        .fold(0.0, f32::max)
 }
 
 /// The choices of the voice of `language`: automatic, naming the recommended voice, then each
@@ -669,6 +724,39 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn the_voice_dropdowns_are_as_wide_as_the_longest_label_of_any_language() {
+        let every: Vec<_> = LANGUAGES
+            .iter()
+            .map(|&(code, language)| (code, voice_options(language)))
+            .collect();
+        let labels = every_label(&every);
+        for (code, options) in &every {
+            for (_, label) in options {
+                assert!(labels.contains(label), "{code}: {label}");
+            }
+        }
+        assert!(
+            labels.windows(2).all(|pair| pair[0] < pair[1]),
+            "each label once"
+        );
+        let longest = every
+            .iter()
+            .flat_map(|(_, options)| options.iter().map(|(_, label)| label.chars().count()))
+            .max()
+            .unwrap();
+        assert!(
+            labels.iter().any(|label| label.chars().count() == longest),
+            "the longest label of any language counts"
+        );
+        assert!(every_label(&[]).is_empty(), "no languages, no labels");
+        assert_eq!(
+            every_label(&every[..1]).len(),
+            every[0].1.len(),
+            "one language: its own labels, each once"
+        );
     }
 
     #[test]
