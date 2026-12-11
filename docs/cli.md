@@ -53,7 +53,7 @@ toolcrab dictation toggle                          # start or stop a dictation
 toolcrab dictation list --query invoice            # the dictations that mention "invoice"
 toolcrab read_aloud read-clipboard                 # read the clipboard's text aloud
 toolcrab read_aloud stop                           # stop the reading
-toolcrab read_aloud pause                          # pause the reading (resume goes on)
+toolcrab read_aloud pause                          # pause the reading; toolcrab read_aloud resume goes on
 toolcrab processes ports 3000                      # what listens on ports matching 3000
 toolcrab homebrew outdated                         # outdated packages (checks first if needed)
 toolcrab homebrew refresh                          # read the Homebrew lists again, then list them
@@ -252,15 +252,16 @@ What an allowed agent cannot do until you turn on a switch (Settings → Agents,
 
 Agents never change these switches over MCP. Agents never start a recording or run a text
 action; those commands are the user's only. The same goes for starting, pausing, resuming or
-moving a reading aloud and for its voice samples; an agent may only stop a reading. An agent may stop a recording, but not with
-`ending` `paste_and_send`, which would press Enter in the app in front. An agent's stop never
-presses Enter in any other way either: a stop with no `ending` that `dictation.after_stop`
-(`paste_and_send`) would send, and an agent's `dictation.retry` of a dictation stopped to be
-sent, only paste. The ending is fixed when the agent calls, so a later change of
-`after_stop` does not move it. Homebrew is read only for the CLI and agents
-(`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's buttons. Agents may
-read `update.status` and run `update.check`; installing, skipping, putting off, cancelling
-and restarting an update are the user's only, and so are the `[update]` settings.
+moving a reading aloud and for its voice samples. Of a reading, an agent may only stop it. An
+agent may stop a recording, but not with `ending` `paste_and_send`, which would press Enter in
+the app in front. An agent's stop never presses Enter in any other way either: a stop with no
+`ending` that `dictation.after_stop` (`paste_and_send`) would send, and an agent's
+`dictation.retry` of a dictation stopped to be sent, only paste. The ending is fixed when the
+agent calls, so a later change of `after_stop` does not move it. Homebrew is read only for the
+CLI and agents (`homebrew.outdated`, `homebrew.refresh`); upgrades run only from the app's
+buttons. Agents may read `update.status` and run `update.check`; installing, skipping, putting
+off, cancelling and restarting an update are the user's only, and so are the `[update]`
+settings.
 
 **Deleting is undoable.** An allowed agent may delete clipboard entries (`clipboard.delete`,
 `clipboard.clear`). For 5 minutes the history shows a bar such as "Codex deleted 3 entries"

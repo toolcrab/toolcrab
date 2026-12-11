@@ -109,7 +109,7 @@ Rules the diagram encodes:
 | Crate | Responsibility |
 | --- | --- |
 | `toolcrab` | Entry point and menus (`main.rs`), the one feature list (`features.rs`, with the one memory `Budget` the features' model holders share), tray and hotkeys, popover, island glue, widget panels, quick strip, main window and Home, Settings window, attention, settings / window / widget commands, CLI client, MCP server, agent registration (`agents.rs`), the in-app update (`update.rs`: worker, `update.*` commands, `[update]` settings; `update/view.rs`: About panel and attention items as pure functions of `Status`), `toolcrab doctor` (`doctor.rs`). Outside `features.rs` it names only the clipboard, for the agent guard around its content |
-| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel |
+| `toolcrab_core` | `Feature`, `Registry`, `CommandSpec` / `Command` / `CommandError` / `Caller`, `Settings` and the settings registry (`setting.rs`), atomic writes, `VersionedFile`, the sampler `lease`, the `notice` channel, the ducking of other apps (`duck`) |
 | `toolcrab_platform` | Portable OS services and `capabilities()`; backends in `src/macos/`, `src/linux/`, `src/windows/`; the pure `spectrum` analyser shared by the mixer and dictation |
 | `pulse-native` | Dependency-free PulseAudio native-protocol client (also PipeWire's `pipewire-pulse`); the Linux audio transport |
 | `toolcrab_ipc` | JSON lines over a Unix socket or a Windows named pipe: server, client, line reader |
@@ -314,8 +314,10 @@ a client whose file an update replaced) counts as an unnamed agent.
 3. **User-only.** A `user_only` command (`dictation.toggle`, `dictation.start`, the text-action
    and review commands, `read_aloud.read_selection`, `read_aloud.read_clipboard`,
    `read_aloud.read_result`, `read_aloud.pause`, `read_aloud.resume`, `read_aloud.previous`,
-   `read_aloud.repeat`, `read_aloud.seek`, `read_aloud.play_sample`, `agents.permit`) is never offered to agents and always refused, with
-   no Allow once. An agent never starts a recording or a reading.
+   `read_aloud.repeat`, `read_aloud.seek`, `read_aloud.play_sample`, `update.install`,
+   `update.skip`, `update.later`, `update.restart`, `update.cancel`, `agents.permit`) is never
+   offered to agents and always refused, with no Allow once. An agent never starts a recording
+   or a reading.
 4. **Guard** (`settings_commands::check_agent_command`). It reads the spec's declared gates and
    knows no command by name. A table-editing command (`clipboard.app_rule`) passes
    `check_write`. `clipboard.get --reveal` and `clipboard.copy` of an entry still marked as a
@@ -462,11 +464,11 @@ UI key looked up when drawn), so `toolcrab_core` needs no UI crate. A mutable no
 `[island]` switch (`Notice::island_switch`), so the island knows no feature's notice kinds. A
 notice without a switch (the agent notice, the password notices) always shows.
 
-**Ducking** (`toolcrab_core::duck`). Like the `Notifier`, one `Ducking` is made in
-`features.rs` and handed to the dictation (which holds a level through its own `DuckHold` while
-it records) and to the audio feature (which lowers other apps to the lowest level any holder
-holds), so neither crate depends on the other. A feature that lowers other apps takes its own
-holder (`Ducking::holder`), so one feature's release never lifts another's duck.
+**Ducking** (`toolcrab_core::duck`). Like the `Notifier`, one `Ducking` is made in `features.rs`
+and handed to the dictation and to read aloud (each holds a level through its own `DuckHold`
+while it records or sounds) and to the audio feature (which lowers other apps to the lowest
+level any holder holds), so neither crate depends on the other. A feature that lowers other apps
+takes its own holder (`Ducking::holder`), so one feature's release never lifts another's duck.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A
@@ -691,30 +693,30 @@ plays them.
 **Read aloud** (`toolcrab_read_aloud`). `read_aloud.read_selection` and
 `read_aloud.read_clipboard` (user only: the quick strip, the CLI) start a reading on a thread of
 its own: the text (the selection through `SelectionSource::read`, never through a Copy; or the
-clipboard's text), cut to `MAX_READ_CHARS`, is cut into pieces by `toolcrab_tts::prepare`, spoken
-on the voice model's holder and played by `speech_player::read_aloud` on the app's `Arbiter`; a
-new reading or `read_aloud.stop` ends the one before. A cue says that there was text, and each end
-not otherwise heard (nothing to read, an error, a cut text: `Cue::Cut`). An error (every one with
-the error cue) is also posted as a system notification with `read_error_text` in the app's
-language, once per reading, so a screen reader says why; a recording, a stop and a replaced
-reading post none. No answer, log line, notification or status carries the text, and an agent's
-`read_aloud.status` and `read_aloud.stop` never say whether a reading runs, nor that one found
-no room. A read command
-answers at once with the reading's number; `read_aloud.read_result` is its own ask-again
-command, where a dictation's calls are asked again through `dictation.status`. The quick strip's
-Read selection first closes the panels and waits until the focus left Toolcrab, so the selection
-asked for is the one of the app the user was in; when Toolcrab keeps the focus past
-`FOCUS_WAIT`, it is refused as a paste is skipped, and stops the reading that runs as a refused
-read command does. `read_aloud.pause`, `resume`, `previous`, `repeat` and `seek` (a unit, from
-0) act on the reading that runs and are user only, as their answer tells whether one runs; a
-reading paused for `PAUSE_LIMIT` (5 minutes) ends by itself. While a reading sounds it holds a
-`toolcrab_core::duck` lowering of other apps (`duck_others`, `duck_percent`), given back on a
-pause and at the end. Each language reads in its `voice_<language>` voice (`auto`:
-`toolcrab_tts::recommended_voice`), read at the start of a reading; `read_aloud.play_sample`
-(user only) plays the sample sentence in one. The player bar (`ui/player`, only where overlay
-windows are usable) claims the one panel place (`toolcrab_ui::panel`) over a dictation review
-and under a dictation at work; the dictation hotkey on a hidden review asks the place back
-(`panel::ask_back`), which the player answers with Stop. Its text stays in the UI.
+clipboard's text), cut to `MAX_READ_CHARS`, is cut into pieces by `toolcrab_tts::prepare`,
+spoken on the voice model's holder and played by `speech_player::read_aloud` on the app's
+`Arbiter`; a new reading or `read_aloud.stop` ends the one before. A cue says that there was
+text, and each end not otherwise heard (nothing to read, an error, a cut text: `Cue::Cut`). An
+error (every one with the error cue) is also posted as a system notification with
+`read_error_text` in the app's language, once per reading, so a screen reader says why; a
+recording, a stop and a replaced reading post none. No answer, log line, notification or status
+carries the text, and an agent's `read_aloud.status` and `read_aloud.stop` never say whether a
+reading runs, nor that one found no room. A read command answers at once with the reading's
+number; `read_aloud.read_result` is its own ask-again command, where a dictation's calls are
+asked again through `dictation.status`. The quick strip's Read selection first closes the panels
+and waits until the focus left Toolcrab, so the selection asked for is the one of the app the
+user was in; when Toolcrab keeps the focus past `FOCUS_WAIT`, it is refused as a paste is
+skipped, and stops the reading that runs as a refused read command does. `read_aloud.pause`,
+`resume`, `previous`, `repeat` and `seek` (a unit, from 0) act on the reading that runs and are
+user only, as their answer tells whether one runs; a reading paused for `PAUSE_LIMIT` (5
+minutes) ends by itself. While a reading sounds it holds a `toolcrab_core::duck` lowering of
+other apps (`duck_others`, `duck_percent`), given back on a pause and at the end. Each language
+reads in its `voice_<language>` voice (`auto`: `toolcrab_tts::voices::recommended_voice`), read
+at the start of a reading; `read_aloud.play_sample` (user only) plays the sample sentence in
+one. The player bar (`ui/player`, only where overlay windows are usable) claims the one panel
+place (`toolcrab_ui::panel`) over a dictation review and under a dictation at work; the
+dictation hotkey on a hidden review asks the place back (`panel::ask_back`), which the player
+answers with Stop. Its text stays in the UI.
 
 **Text models** (`toolcrab_llm`). Loads a GGUF model, streams, cancels, unloads on drop.
 `model` writes the Gemma turn format itself, as llama.cpp's template engine does not know it.

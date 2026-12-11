@@ -69,21 +69,23 @@ Face, when you ask for them; after that nothing leaves the computer.
 selection and Read clipboard on a Mac with Apple silicon, and nothing is downloaded until you
 ask for the voice model in Settings → Read aloud (about 630 to 900 MB, once; for non-commercial
 use only, CC BY-NC 4.0). Turn it off in Settings → Modules. Pause reading (Resume reading while
-paused) and Stop reading show in the quick strip by themselves while a reading runs. Until the voice model can read (not downloaded, still
-downloading, starting) the two buttons are greyed out and their tooltip says why. A short sound
-says that the reading starts, another one when there is nothing to read or it failed, and a
-third at the end when the text was cut (after 20,000 characters). When a reading is refused or
-fails, a system notification also says why, so VoiceOver reads the reason. Read selection reads
-the text selected in the app you were in; an app that gives its text only through Copy needs
-Copy first, then Read clipboard. While a reading runs, a player bar shows at the bottom centre,
-from "Preparing…" to the end. It shows the language, the part being read (up to two lines) and
-a place line with a counter such as "3 / 12"; a click on the line goes to that part. Its buttons
-are Previous, Repeat, Speed (the speeds of Settings), Pause / Resume and Stop. The bar never
-takes the keyboard focus. It takes the place of a dictation's review, which comes back with its
-text when the reading ends; a new recording ends the reading. A reading paused for 5 minutes
-ends by itself. While a reading sounds, other apps play quieter (Lower other apps while reading
-aloud, with Per-app audio on). Settings → Read aloud
-also sets how long the voice model stays in memory, the reading speed (0.5× to 2×), the
+paused) and Stop reading show in the quick strip by themselves while a reading runs. Until the
+voice model can read (not downloaded, still downloading, starting) the two buttons are greyed
+out and their tooltip says why. A short sound says that the reading starts, another one when
+there is nothing to read or it failed, and a third at the end when the text was cut (after
+20,000 characters). When a reading is refused or fails, a system notification also says why, so
+VoiceOver reads the reason. Read selection reads the text selected in the app you were in; an
+app that gives its text only through Copy needs Copy first, then Read clipboard. While a reading
+runs, a player bar shows at the bottom centre, from "Preparing…" to the end. It shows the
+language, the part being read (up to two lines) and a place line with a counter such as
+"3 / 12"; a click on the line goes to that part. Its buttons are Previous, Repeat, Speed (the
+speeds of Settings), Pause / Resume and Stop. The bar never takes the keyboard focus. It takes
+the place of a dictation's review. When the reading ends, the review comes back with its text if
+the app you dictated into (or Toolcrab) is in front; if another app is in front by then, the
+review closes as on a switch of apps, and the text stays in the dictation list. A new recording
+ends the reading. A reading paused for 5 minutes ends by itself. While a reading sounds, other
+apps play quieter (Lower other apps while reading aloud, with Per-app audio on). Settings → Read
+aloud also sets how long the voice model stays in memory, the reading speed (0.5× to 2×), the
 language of text whose own cannot be told (English, German, Spanish, French, Italian,
 Portuguese, Russian, Ukrainian) and, under Voices, one voice per language with Play sample; a
 new voice applies from the next reading. Agents can see whether it can read and manage the voice
