@@ -254,8 +254,10 @@ fn a_seek_back_past_the_sound_kept_after_the_model_was_freed_takes_it_again() {
     let id = waiting(&rig);
     let trail = progress(&rig);
     assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
-    until("every unit voiced, the model free", || {
-        spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."]) && !rig.loaded()
+    until("every unit voiced, the model free, unit 4 told", || {
+        spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."])
+            && !rig.loaded()
+            && told(&trail) == [0, 4]
     });
     assert_eq!(control(&rig, Control::Seek(1)), Ok(()));
     until("units 1 to 3 voiced again", || {
@@ -324,8 +326,10 @@ fn a_seek_back_out_of_the_units_kept_while_the_last_one_ends_reads_on_from_it() 
     let job = job_of(&rig);
     let trail = job.progress.clone();
     assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
-    until("every unit voiced, the model free", || {
-        spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."]) && !rig.loaded()
+    until("every unit voiced, the model free, unit 4 told", || {
+        spoken_is(&rig, &["One.", "Two.", "Three.", "Five.", "Six."])
+            && !rig.loaded()
+            && told(&trail) == [0, 4]
     });
     // A paused reading's wait looks at the clock: two looks are past the player's `end`.
     assert_eq!(control(&rig, Control::Pause), Ok(()));

@@ -599,15 +599,23 @@ fn a_stop_during_the_speech_silences_it_at_once_and_no_unit_is_spoken_after_it()
 }
 
 /// Reads `SIX` with its playback held in the first unit, and waits while the engine waits for
-/// it, between two units: no use of the model runs.
+/// it, between two units: no use of the model runs. The player told unit 0 by then; a report
+/// that comes after a seek is of the old place and dropped.
 fn waiting(rig: &Rig) -> u64 {
     rig.sounds.hold.store(true, Ordering::SeqCst);
     let before = rig.spoken().len();
     let id = rig.read_text(SIX);
-    until("the window", || {
+    let told_first = || {
+        lock(&rig.model.inner)
+            .job
+            .clone()
+            .is_some_and(|job| job.id == id && lock(&job.progress.played).told == [0])
+    };
+    until("the window, unit 0 told", || {
         rig.spoken().len() == before + 1 + AHEAD
             && !rig.engine().state().busy
             && rig.outcome(id) == Outcome::Speaking { cut: false }
+            && told_first()
     });
     assert!(rig.reading());
     id
