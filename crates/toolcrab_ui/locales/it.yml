@@ -1804,6 +1804,7 @@ read_aloud:
     resume: "Riprendi"
     previous: "Precedente"
     repeat: "Ripeti"
+    stop: "Stop"
     speed: "Velocità %{speed}"
     preparing: "Preparazione…"
     paused: "In pausa"

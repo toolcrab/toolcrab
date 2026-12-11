@@ -53,27 +53,50 @@ pub struct ReadAloudModel {
     /// The service's status as the main thread last heard (`None`: it does not run); kept only
     /// to notify when it changed, the page reads `Shared::status` itself.
     status: Option<Status>,
-    /// Where the reading that runs is, for the player only (`Shared::place`).
+    /// Where the reading is, in an entity of its own so a move notifies only the player.
+    place: Entity<PlaceModel>,
+}
+
+/// Where the reading that runs is, for the player only (`Shared::place`).
+pub(crate) struct PlaceModel {
     place: Option<ReadPlace>,
 }
 
 impl ReadAloudModel {
-    /// Creates the model and follows the service's changes; it notifies only when the status or
-    /// the place changes, at most once per `follow::UPDATE_GAP`, and always with the latest
-    /// ones. Create it once per app.
+    /// Creates the model and follows the service's changes; it notifies only when the status
+    /// changes, its `place` only when the place does, each at most once per
+    /// `follow::UPDATE_GAP` and always with the latest one. Create it once per app.
     pub fn new(shared: Arc<Shared>, cx: &mut App) -> Entity<Self> {
-        let (on_change, changes) = follow::changes();
-        shared.set_on_change(on_change);
-        let model = cx.new(|_| Self {
-            status: shared.status(),
+        let (on_status, statuses) = follow::changes();
+        let (on_place, places) = follow::changes();
+        shared.set_on_change(Arc::new(move || {
+            on_status();
+            on_place();
+        }));
+        let place = cx.new(|_| PlaceModel {
             place: shared.place(),
         });
-        changes.follow(
+        let model = cx.new(|_| Self {
+            status: shared.status(),
+            place: place.clone(),
+        });
+        let source = shared.clone();
+        places.follow(
+            &place,
+            move |model| {
+                let place = source.place();
+                let changed = model.place != place;
+                model.place = place;
+                changed
+            },
+            cx,
+        );
+        statuses.follow(
             &model,
             move |model| {
-                let (status, place) = (shared.status(), shared.place());
-                let changed = model.status != status || model.place != place;
-                (model.status, model.place) = (status, place);
+                let status = shared.status();
+                let changed = model.status != status;
+                model.status = status;
                 changed
             },
             cx,

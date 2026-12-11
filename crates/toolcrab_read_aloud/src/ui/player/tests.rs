@@ -85,58 +85,47 @@ fn the_text_is_one_line_of_words_cut_after_the_most_characters() {
 #[test]
 fn each_button_runs_its_command_and_pause_follows_the_state() {
     for paused in [false, true] {
-        assert_eq!(click(Control::Stop, paused, 100), Click::Run(STOP));
-        assert_eq!(click(Control::Previous, paused, 100), Click::Run(PREVIOUS));
-        assert_eq!(click(Control::Repeat, paused, 100), Click::Run(REPEAT));
+        assert_eq!(click(Control::Stop, paused), Some(Click::Run(STOP)));
+        assert_eq!(click(Control::Previous, paused), Some(Click::Run(PREVIOUS)));
+        assert_eq!(click(Control::Repeat, paused), Some(Click::Run(REPEAT)));
+        assert_eq!(click(Control::Speed, paused), None, "it opens its menu");
     }
-    assert_eq!(click(Control::Pause, false, 100), Click::Run(PAUSE));
-    assert_eq!(click(Control::Pause, true, 100), Click::Run(RESUME));
+    assert_eq!(click(Control::Pause, false), Some(Click::Run(PAUSE)));
+    assert_eq!(click(Control::Pause, true), Some(Click::Run(RESUME)));
     assert_eq!(label(Control::Pause, false, 100, "en"), "Pause");
     assert_eq!(label(Control::Pause, true, 100, "en"), "Resume");
     assert_eq!(label(Control::Pause, true, 100, "ru"), "Продолжить");
-    assert_eq!(label(Control::Stop, false, 100, "en"), "Stop reading");
-    assert_eq!(label(Control::Speed, false, 125, "en"), "Speed 1.25×");
 }
 
 #[test]
-fn the_buttons_run_left_to_right_with_speed_last_and_no_next() {
-    assert_eq!(
-        Control::ALL,
-        [
-            Control::Stop,
-            Control::Pause,
-            Control::Previous,
-            Control::Repeat,
-            Control::Speed
-        ]
-    );
-}
-
-#[test]
-fn the_speed_button_steps_through_the_offered_speeds_and_wraps() {
-    assert_eq!(click(Control::Speed, false, 100), Click::Speed(125));
-    assert_eq!(next_speed(SPEEDS[0]), SPEEDS[1], "from the first");
-    assert_eq!(next_speed(175), 200);
-    assert_eq!(
-        next_speed(*SPEEDS.last().unwrap()),
-        SPEEDS[0],
-        "the last wraps"
-    );
-    assert_eq!(next_speed(110), 125, "between two: the next one up");
-    assert_eq!(next_speed(10), SPEEDS[0], "below all");
-    assert_eq!(next_speed(500), SPEEDS[0], "above all");
-    let mut speed = SPEEDS[0];
-    for _ in SPEEDS {
-        speed = next_speed(speed);
+fn stop_and_speed_say_the_words_the_dictation_panel_and_the_settings_say() {
+    for locale in ["en", "ru", "de", "ja", "tr", "uk"] {
+        assert_eq!(
+            label(Control::Stop, false, 100, locale),
+            toolcrab_ui::i18n::text_in(locale, key!("dictation.panel.stop"), &[]),
+            "{locale}"
+        );
     }
-    assert_eq!(speed, SPEEDS[0], "every speed once, then round");
+    assert_eq!(label(Control::Stop, false, 100, "en"), "Stop");
+    assert_eq!(label(Control::Speed, false, 125, "en"), "Speed 1.25×");
+    assert_eq!(label(Control::Speed, false, 50, "ru"), "Скорость 0.5×");
+    assert_eq!(label(Control::Speed, false, 200, "ja"), "速さ 2×");
+}
+
+#[test]
+fn pause_and_stop_stay_at_the_right_edge_with_stop_last() {
+    let fixed = &Control::ALL[Control::ALL.len() - Control::FIXED..];
+    assert_eq!(fixed, [Control::Pause, Control::Stop]);
+    for control in [Control::Previous, Control::Repeat, Control::Speed] {
+        assert!(!fixed.contains(&control), "{control:?} sits on the left");
+    }
 }
 
 #[test]
 fn the_player_takes_the_place_from_a_review_and_yields_to_a_recording() {
     let mut claims = Claims::default();
     claims.set(Occupant::Dictation, Some(Firmness::Yields));
-    claims.set(Occupant::Player, Some(Firmness::Holds));
+    claims.set(Occupant::Player, Some(FIRMNESS));
     assert_eq!(claims.holder(), Some(Occupant::Player));
     claims.set(Occupant::Player, None);
     assert_eq!(
@@ -144,13 +133,42 @@ fn the_player_takes_the_place_from_a_review_and_yields_to_a_recording() {
         Some(Occupant::Dictation),
         "the review is back"
     );
-    claims.set(Occupant::Player, Some(Firmness::Holds));
+    claims.set(Occupant::Player, Some(FIRMNESS));
     claims.set(Occupant::Dictation, Some(Firmness::Takes));
     assert_eq!(
         claims.holder(),
         Some(Occupant::Dictation),
         "a recording owns it"
     );
+}
+
+#[gpui::test]
+fn a_move_of_the_place_notifies_only_the_player(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+    let shared = Arc::new(crate::Shared::default());
+    let model = cx.update(|cx| ReadAloudModel::new(shared.clone(), cx));
+    let place = cx.update(|cx| model.read(cx).place.clone());
+    let heard: std::rc::Rc<RefCell<(u32, u32)>> = Default::default();
+    cx.update(|cx| {
+        let status = heard.clone();
+        cx.observe(&model, move |_, _| status.borrow_mut().0 += 1)
+            .detach();
+        let moved = heard.clone();
+        cx.observe(&place, move |_, _| moved.borrow_mut().1 += 1)
+            .detach();
+    });
+    *crate::lock(&shared.model) = Some(Arc::new(crate::tests::ReadsSeven::default()));
+    shared.notify();
+    cx.run_until_parked();
+    assert_eq!(
+        *heard.borrow(),
+        (0, 1),
+        "the place moved, the status did not"
+    );
+    assert!(cx.update(|cx| place.read(cx).place.is_some()));
+    shared.notify();
+    cx.run_until_parked();
+    assert_eq!(*heard.borrow(), (0, 1), "nothing changed: nobody notified");
 }
 
 thread_local! {
@@ -190,8 +208,8 @@ fn a_click_runs_the_command_or_stores_the_speed(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         cx.set_global(test_host());
         cx.set_global(NoSettings(Settings::default()));
-        run(click(Control::Pause, true, 100), cx);
-        run(click(Control::Speed, false, 200), cx);
+        run(click(Control::Pause, true).unwrap(), cx);
+        run(Click::Speed(SPEEDS[0]), cx);
     });
     assert_eq!(
         LOG.with(|log| log.borrow().clone()),

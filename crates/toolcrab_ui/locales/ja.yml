@@ -1713,7 +1713,8 @@ read_aloud:
     resume: "再開"
     previous: "前へ"
     repeat: "繰り返す"
-    speed: "速度 %{speed}"
+    stop: "停止"
+    speed: "速さ %{speed}"
     preparing: "準備中…"
     paused: "一時停止中"
   quick:

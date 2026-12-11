@@ -736,6 +736,15 @@ pub(super) fn silence(floor: Option<Floor<SpeechPlayer>>) {
     }
 }
 
+/// The language a piece in `language` is read in: it, else `fallback`, else English, the first
+/// with a voice.
+fn spoken(language: Language, fallback: Language) -> Language {
+    [language, fallback]
+        .into_iter()
+        .find(|language| default_voice(*language).is_some())
+        .unwrap_or(Language::En)
+}
+
 impl<E: Engine + 'static> VoiceModel<E> {
     /// Stops the reading of `inner`, if any; the floor to drop with `silence`.
     pub(super) fn halt_reading(inner: &mut Inner<E>) -> Option<Floor<SpeechPlayer>> {
@@ -961,10 +970,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
         *lock(&job.texts) = pieces
             .iter()
             .map(|piece| {
-                let code = crate::code_of(piece.language)
-                    .or_else(|| crate::code_of(reading.language))
-                    .unwrap_or("en");
-                (piece.text.clone(), code)
+                let spoken = spoken(piece.language, reading.language);
+                (piece.text.clone(), crate::code_of(spoken).unwrap_or("en"))
             })
             .collect();
         (self.moved)();
@@ -1105,9 +1112,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         fallback: Language,
         written: &mut HashMap<&'static str, toolcrab_tts::Voice>,
     ) -> Result<toolcrab_tts::Voice, ReadError> {
-        let voice = default_voice(language)
-            .or_else(|| default_voice(fallback))
-            .or_else(|| default_voice(Language::En))
+        let voice = default_voice(spoken(language, fallback))
             .ok_or_else(|| ReadError::Failed("no voice is shipped".into()))?;
         if let Some(known) = written.get(voice.id) {
             return Ok(known.clone());

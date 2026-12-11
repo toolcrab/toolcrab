@@ -614,6 +614,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    /// Tells a running service whether the review's window is on screen
+    /// (`DictationHandle::review_on_screen`).
+    pub fn review_on_screen(&self, on: bool) {
+        if let Some(running) = lock(&self.running).as_ref() {
+            running.handle.review_on_screen(on);
+        }
+    }
+
     /// Takes `[dictation]`; a running service gets it on the call thread.
     pub fn set_settings(&self, settings: DictationSettings) {
         *lock(&self.settings) = settings.clone();

@@ -875,6 +875,8 @@ enum Msg {
     KeysAnswered,
     /// What `CallMode::on` gives changed by itself.
     CallModeChanged,
+    /// Whether the review's window is on screen (`DictationHandle::review_on_screen`).
+    ReviewOnScreen(bool),
     Shutdown(Sender<()>),
 }
 
@@ -1032,6 +1034,7 @@ impl DictationHandle {
             kept: None,
             put_back_at: None,
             review: None,
+            review_on_screen: true,
             closed_early: Vec::new(),
             drop_if_empty: Vec::new(),
             saved_note: None,
@@ -1205,6 +1208,13 @@ impl DictationHandle {
     /// it is not delivered.
     pub fn review_close(&self, id: &str, text: Option<&str>) -> Result<(), Error> {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
+    }
+
+    /// Says whether the review's window is on screen (on at start): hidden, the countdown of
+    /// `ReviewState::Sending` waits; shown again, it starts afresh with `SEND_PREVIEW_MS`.
+    /// Does not wait.
+    pub fn review_on_screen(&self, on: bool) {
+        let _ = self.calls.send(Msg::ReviewOnScreen(on));
     }
 
     /// Stops the countdown of `ReviewState::Sending`: the review becomes `Open`. Whether one
@@ -1735,6 +1745,8 @@ struct Controller {
     put_back_at: Option<u64>,
     /// `Snapshot::review`.
     review: Option<Review>,
+    /// The review's window is on screen; the countdown of `ReviewState::Sending` runs only then.
+    review_on_screen: bool,
     /// Dictations whose review was closed before their text was done: never delivered.
     closed_early: Vec<String>,
     /// New dictations stopped quietly: deleted once done when no words were heard.
@@ -1768,7 +1780,7 @@ impl Controller {
             let next = [
                 self.pending.as_ref().map(|p| p.at),
                 self.put_back_due(),
-                self.preview_due(),
+                self.preview_due().filter(|_| self.review_on_screen),
                 self.note_until(),
                 self.rewriting.as_ref().and_then(Rewriting::due),
                 Some(self.retention_at),
@@ -2028,6 +2040,7 @@ impl Controller {
             Msg::Rewrite { seq, event } => self.rewrite_event(seq, event),
             Msg::Tick => self.dirty = false,
             Msg::KeysAnswered => self.keys_answer_came(),
+            Msg::ReviewOnScreen(on) => self.set_review_on_screen(on),
             Msg::Shutdown(_) => unreachable!("handled by run"),
         }
     }

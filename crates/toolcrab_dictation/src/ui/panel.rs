@@ -14,7 +14,8 @@
 //! recording one again, without either choice, then the review with the merged text. It takes
 //! the keyboard from the app the user dictates into only when the user clicks into that field,
 //! and gives it back before a paste. After Escape stopped a recording it says for a few seconds
-//! that the recording is kept in the list, with Open and ✕ (`note_line`).
+//! that the recording is kept in the list, with Open and ✕ (`note_line`). A review yields the one
+//! panel place to the read-aloud player (`firmness`); the hotkey then only asks the place back.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -459,6 +460,10 @@ pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
         let model = model.read(cx);
         (model.phase, model.review.clone())
     };
+    if review_hidden(phase, toolcrab_ui::panel::holds(Occupant::Dictation, cx)) {
+        toolcrab_ui::panel::ask_back(Occupant::Dictation, cx);
+        return;
+    }
     let id = reviewed
         .as_ref()
         .map(|r| r.review.id.clone())
@@ -478,6 +483,12 @@ pub(super) fn hotkey_press(model: &Entity<DictationModel>, cx: &mut App) {
     if let Some(command) = press_command(press, &id, field.as_deref()) {
         host::dispatch(command, cx);
     }
+}
+
+/// Whether the review in `phase` is hidden by another panel in the one place (the panel `holds`
+/// it or not): the hotkey then takes no action on it, it only asks the place back.
+pub fn review_hidden(phase: Phase, holds: bool) -> bool {
+    matches!(phase, Phase::Review { .. }) && !holds
 }
 
 /// Gives the keyboard back to the app in front, so that a paste reaches it.
@@ -1083,6 +1094,9 @@ struct Panel {
     escape_presses: Option<mpsc::UnboundedSender<()>>,
     /// A failure to take Escape was logged; later ones are not.
     escape_logged: bool,
+    shared: Option<Arc<Shared>>,
+    /// Whether the window was last said to be on screen (`Shared::review_on_screen`).
+    on_screen: Option<bool>,
 }
 
 impl Global for Panel {}
@@ -1092,6 +1106,7 @@ pub fn install(model: Entity<DictationModel>, shared: Arc<Shared>, cx: &mut App)
     let (presses, mut pressed) = mpsc::unbounded();
     cx.set_global(Panel {
         escape_presses: Some(presses),
+        shared: Some(shared.clone()),
         ..Panel::default()
     });
     cx.spawn(async move |cx| {
@@ -1116,6 +1131,29 @@ pub fn firmness(phase: Phase) -> Firmness {
     }
 }
 
+/// The panel's claim on the one panel place: only while its window would show (`panel_visible`
+/// with `origin`, `front` and Toolcrab `active`), as firm as `firmness` says.
+pub fn claim(
+    phase: Phase,
+    origin: Option<&AppId>,
+    front: Option<&AppId>,
+    active: bool,
+) -> Option<Firmness> {
+    panel_visible(phase, origin, front, active).then(|| firmness(phase))
+}
+
+/// Says the service whether the window is on screen, once per change.
+fn tell_on_screen(on: bool, cx: &mut App) {
+    let panel = cx.global_mut::<Panel>();
+    if panel.on_screen == Some(on) {
+        return;
+    }
+    panel.on_screen = Some(on);
+    if let Some(shared) = &panel.shared {
+        shared.review_on_screen(on);
+    }
+}
+
 /// Whether closing the panel dismisses the language suggestion: only one its view drew
 /// (`view_shown_hint`: `None` without a view), and only while one is raised (`hint`).
 fn dismisses_hint(view_shown_hint: Option<bool>, hint: bool) -> bool {
@@ -1125,9 +1163,8 @@ fn dismisses_hint(view_shown_hint: Option<bool>, hint: bool) -> bool {
 fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
     let phase = model.read(cx).phase;
     let usable = toolcrab_platform::capabilities().overlay_windows.usable();
-    let up = shown(phase, usable, true);
-    toolcrab_ui::panel::claim(Occupant::Dictation, up.then(|| firmness(phase)), cx);
-    if !up {
+    if !shown(phase, usable, true) {
+        toolcrab_ui::panel::claim(Occupant::Dictation, None, cx);
         let mut panel = std::mem::take(cx.global_mut::<Panel>());
         let drawn = panel.view.as_ref().map(|view| view.read(cx).hint_shown);
         if dismisses_hint(drawn, language_hint(cx).is_some()) {
@@ -1136,8 +1173,10 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
         let kept = cx.global_mut::<Panel>();
         kept.review_width = panel.review_width;
         (kept.escape_presses, kept.escape_logged) = (panel.escape_presses, panel.escape_logged);
+        (kept.shared, kept.on_screen) = (panel.shared, panel.on_screen);
         panel.window.close(cx);
         cx.global_mut::<Panel>().window = panel.window;
+        tell_on_screen(false, cx);
         return;
     }
     if cx.global::<Panel>().view.is_none() {
@@ -1273,12 +1312,28 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
     let reviewed = model.read(cx).review.as_ref();
     let panel = cx.global::<Panel>();
     let sized = shape(phase, reviewed, panel.tall, above, panel.review_width);
-    let visible = panel_visible(
+    let claimed = claim(
         phase,
         panel.origin.as_ref(),
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
-    ) && toolcrab_ui::panel::holds(Occupant::Dictation, cx);
+    );
+    toolcrab_ui::panel::claim(Occupant::Dictation, claimed, cx);
+    let visible = claimed.is_some() && toolcrab_ui::panel::holds(Occupant::Dictation, cx);
+    tell_on_screen(visible, cx);
+    let panel = cx.global::<Panel>();
+    if let Some(window) = panel
+        .window
+        .handle()
+        .filter(|_| claimed.is_some() && !visible)
+    {
+        let _ = window.update(cx, |_, window, _| {
+            if window.is_window_active() {
+                give_keys_back(window);
+            }
+        });
+    }
+    let panel = cx.global::<Panel>();
     let wanted = Wanted {
         visible,
         shape: sized,
@@ -2991,6 +3046,47 @@ mod tests {
             Some(Occupant::Dictation),
             "a recording shows"
         );
+    }
+
+    #[test]
+    fn the_panel_claims_the_place_only_while_its_window_would_show() {
+        let (origin, other) = (AppId::bundle("a"), AppId::bundle("b"));
+        let mut claims = toolcrab_ui::panel::Claims::default();
+        claims.set(Occupant::Player, Some(Firmness::Holds));
+        for phase in [
+            Phase::Transcribing,
+            Phase::Recording,
+            Phase::Note {
+                state: NoteState::Saving,
+                decoding: false,
+            },
+        ] {
+            let away = claim(phase, Some(&origin), Some(&other), false);
+            assert_eq!(away, None, "{phase:?}: another app in front");
+            claims.set(Occupant::Dictation, away);
+            assert_eq!(claims.holder(), Some(Occupant::Player), "the player shows");
+            let back = claim(phase, Some(&origin), Some(&origin), false);
+            assert_eq!(back, Some(Firmness::Takes), "{phase:?}: the origin is back");
+            claims.set(Occupant::Dictation, back);
+            assert_eq!(claims.holder(), Some(Occupant::Dictation));
+            claims.set(Occupant::Dictation, None);
+        }
+        assert_eq!(claim(Phase::Idle, None, None, true), None);
+        let review = Phase::Review { decoding: false };
+        let elsewhere = claim(review, Some(&origin), Some(&other), false);
+        assert_eq!(elsewhere, Some(Firmness::Yields), "a review stays up");
+    }
+
+    #[test]
+    fn a_hidden_review_takes_no_action_from_the_hotkey() {
+        for decoding in [false, true] {
+            let review = Phase::Review { decoding };
+            assert!(review_hidden(review, false), "the player holds the place");
+            assert!(!review_hidden(review, true), "shown: the press as before");
+        }
+        for phase in [Phase::Idle, Phase::Recording, Phase::Transcribing] {
+            assert!(!review_hidden(phase, false), "{phase:?}: no review to hide");
+        }
     }
 
     #[test]

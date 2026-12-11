@@ -1200,6 +1200,17 @@ fn every_read_error_is_translated_in_every_language() {
 }
 
 #[test]
+fn every_language_with_a_voice_round_trips_through_its_code() {
+    for (code, language) in LANGUAGES {
+        assert_eq!(language_of(code), language, "{code}");
+        assert_eq!(code_of(language), Some(code), "{code}");
+    }
+    for language in [Language::Other, Language::Ja, Language::Tr] {
+        assert_eq!(code_of(language), None, "{language:?}: no voice");
+    }
+}
+
+#[test]
 fn a_reading_number_is_never_given_again_by_a_model_started_anew() {
     let sources = Arc::new(FakeSources::default());
     sources.copy("Words.");

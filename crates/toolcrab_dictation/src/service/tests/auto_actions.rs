@@ -78,6 +78,17 @@ fn run(name: &str, settings: DictationSettings, outcome: Outcome) -> Case {
 
 /// As `run`, where the review panel can show (`panel`) or not.
 fn run_on(name: &str, settings: DictationSettings, outcome: Outcome, panel: bool) -> Case {
+    run_seen(name, settings, outcome, panel, true)
+}
+
+/// As `run_on`, the review's window on screen (`seen`) or hidden from the start.
+fn run_seen(
+    name: &str,
+    settings: DictationSettings,
+    outcome: Outcome,
+    panel: bool,
+    seen: bool,
+) -> Case {
     let rig = rig(name);
     rig.install();
     *lock(&rig.outlet.no_panel) = !panel;
@@ -103,6 +114,7 @@ fn run_on(name: &str, settings: DictationSettings, outcome: Outcome, panel: bool
         },
     });
     let handle = rig.start_with(settings.clone());
+    handle.review_on_screen(seen);
     let id = rig.dictate(&handle, &one(1));
     wait_state(&handle, &id, State::Done);
     if outcome == Outcome::Cancelled {
@@ -295,6 +307,59 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
         }
         case.handle.shutdown();
     }
+}
+
+#[test]
+fn the_countdown_runs_only_while_the_review_is_on_screen() {
+    let settings = previewed(AfterStop::PasteAndSend, &CHAIN);
+    let case = run_seen("auto-unseen", settings.clone(), Outcome::Done, true, false);
+    let held = Some(ReviewState::Sending {
+        until_ms: case.now() + SEND_PREVIEW_MS,
+    });
+    assert_eq!(case.state(), held, "hidden before the chain ended");
+    case.tick(SEND_PREVIEW_MS * 5);
+    assert_eq!(case.state(), held, "held while hidden");
+    assert!(case.rig.outlet.calls().is_empty(), "nothing sent unseen");
+    case.handle.review_on_screen(true);
+    case.tick(0);
+    let until_ms = case.now() + SEND_PREVIEW_MS;
+    assert_eq!(
+        case.state(),
+        Some(ReviewState::Sending { until_ms }),
+        "shown: the full time afresh"
+    );
+    case.tick(SEND_PREVIEW_MS - 1);
+    assert!(case.rig.outlet.calls().is_empty(), "1999 ms after shown");
+    case.tick(1);
+    assert_eq!(case.state(), Some(ReviewState::Pasting { send: true }));
+    case.handle.shutdown();
+
+    let case = run("auto-hidden-midway", settings, Outcome::Done);
+    case.tick(SEND_PREVIEW_MS - 1);
+    case.handle.review_on_screen(false);
+    case.tick(0);
+    case.tick(SEND_PREVIEW_MS * 5);
+    assert!(
+        matches!(case.state(), Some(ReviewState::Sending { .. })),
+        "hidden in the middle: held"
+    );
+    assert!(case.rig.outlet.calls().is_empty());
+    case.handle.review_on_screen(false);
+    case.handle.review_on_screen(true);
+    case.tick(0);
+    let until_ms = case.now() + SEND_PREVIEW_MS;
+    assert_eq!(case.state(), Some(ReviewState::Sending { until_ms }));
+    case.handle.review_on_screen(true);
+    case.tick(0);
+    case.tick(1);
+    assert_eq!(
+        case.state(),
+        Some(ReviewState::Sending { until_ms }),
+        "said again while shown: no restart"
+    );
+    case.tick(SEND_PREVIEW_MS - 1);
+    assert_eq!(case.state(), Some(ReviewState::Pasting { send: true }));
+    case.handle.shutdown();
 }
 
 #[test]

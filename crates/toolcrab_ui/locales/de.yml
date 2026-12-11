@@ -1757,6 +1757,7 @@ read_aloud:
     resume: "Fortsetzen"
     previous: "Zurück"
     repeat: "Wiederholen"
+    stop: "Stopp"
     speed: "Tempo %{speed}"
     preparing: "Wird vorbereitet…"
     paused: "Pausiert"

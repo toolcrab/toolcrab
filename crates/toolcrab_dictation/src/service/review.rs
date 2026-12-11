@@ -631,11 +631,25 @@ impl Controller {
         }
     }
 
-    /// Pastes and sends the previewed text once its time is up.
+    /// The review's window is on screen (`on`) or not; shown again, a countdown starts afresh.
+    pub(super) fn set_review_on_screen(&mut self, on: bool) {
+        let shown_again = on && !self.review_on_screen;
+        self.review_on_screen = on;
+        let now = self.clock.now_ms();
+        if let Some(review) = self.review.as_mut().filter(|_| shown_again)
+            && let ReviewState::Sending { until_ms } = &mut review.state
+        {
+            *until_ms = now + SEND_PREVIEW_MS;
+            self.dirty = true;
+        }
+    }
+
+    /// Pastes and sends the previewed text once its time is up, only while it is on screen.
     pub(super) fn preview_ended(&mut self, now: u64) {
         let Some(id) = self
             .review
             .as_ref()
+            .filter(|_| self.review_on_screen)
             .filter(|_| self.preview_due().is_some_and(|at| at <= now))
             .map(|r| r.id.clone())
         else {

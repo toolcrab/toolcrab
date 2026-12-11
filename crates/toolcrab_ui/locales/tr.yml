@@ -1757,6 +1757,7 @@ read_aloud:
     resume: "Devam et"
     previous: "Önceki"
     repeat: "Tekrarla"
+    stop: "Durdur"
     speed: "Hız %{speed}"
     preparing: "Hazırlanıyor…"
     paused: "Duraklatıldı"

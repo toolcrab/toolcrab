@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyView, App, AppContext, Bounds, Global, Styled, Task, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
+    AnyView, App, AppContext, Bounds, Context, Global, IntoElement, Render, Styled, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px,
+    size,
 };
 use gpui_component::Root;
 use toolcrab_platform::{AppId, Caret, CaretSide, Display, ScreenRect};
@@ -115,8 +116,10 @@ pub enum Occupant {
 /// How firmly an occupant claims the place: the firmest claim shows, the newest of equals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Firmness {
-    /// Gives the place to any other claim and gets it back when that one ends.
+    /// Gives the place to any firmer claim and gets it back when that one ends.
     Yields,
+    /// Holds the place against a yielding claim; gives it up to one that takes it, and when an
+    /// occupant it hides asks it back (`ask_back`).
     Holds,
     /// Takes the place from every other claim.
     Takes,
@@ -140,6 +143,11 @@ impl Claims {
         }
     }
 
+    /// Whether `who` claims the place.
+    pub fn claims(&self, who: Occupant) -> bool {
+        self.0.iter().any(|(held, _)| *held == who)
+    }
+
     /// The occupant shown in the place; `None` while nobody claims it.
     pub fn holder(&self) -> Option<Occupant> {
         self.0
@@ -153,11 +161,13 @@ impl Claims {
 /// Places an occupant's panel again.
 type Replace = Rc<dyn Fn(&mut App)>;
 
-/// The one panel place: its claims and how each occupant's window is placed again.
+/// The one panel place: its claims, how each occupant's window is placed again and how each
+/// gives the place up when asked.
 #[derive(Default)]
 struct Seat {
     claims: Claims,
     replace: Vec<(Occupant, Replace)>,
+    give_up: Vec<(Occupant, Replace)>,
 }
 
 impl Global for Seat {}
@@ -168,6 +178,37 @@ pub fn on_turn(who: Occupant, replace: impl Fn(&mut App) + 'static, cx: &mut App
     cx.default_global::<Seat>()
         .replace
         .push((who, Rc::new(replace)));
+}
+
+/// Sets how `who` gives the place up when an occupant it hides asks it back (`ask_back`); it
+/// ends its claim, now or later. Call once per occupant.
+pub fn on_ask_back(who: Occupant, give_up: impl Fn(&mut App) + 'static, cx: &mut App) {
+    cx.default_global::<Seat>()
+        .give_up
+        .push((who, Rc::new(give_up)));
+}
+
+/// Asks the place back for `who`, which claims it but another occupant holds: the holder gives
+/// it up (`on_ask_back`). Whether `who` was hidden so.
+pub fn ask_back(who: Occupant, cx: &mut App) -> bool {
+    let Some(seat) = cx.try_global::<Seat>() else {
+        return false;
+    };
+    let Some(holder) = seat
+        .claims
+        .holder()
+        .filter(|holder| *holder != who && seat.claims.claims(who))
+    else {
+        return false;
+    };
+    let give_up: Vec<_> = seat
+        .give_up
+        .iter()
+        .filter(|(occupant, _)| *occupant == holder)
+        .map(|(_, give_up)| give_up.clone())
+        .collect();
+    give_up.iter().for_each(|give_up| give_up(cx));
+    true
 }
 
 /// Sets `who`'s claim on the place (`None`: it shows nothing); every other occupant that got or
@@ -351,10 +392,14 @@ fn open_window(
         ..Default::default()
     };
     let window = cx.open_window(options, |window, cx| {
+        let shell = cx.new(|_| Shell {
+            view,
+            capture: crate::capture::Flag::default(),
+        });
         // The root paints the theme background over the whole window; the corners stay clear.
         cx.new(|cx| {
             crate::paste::report_focus(window, cx);
-            Root::new(view, window, cx).bg(gpui::transparent_black())
+            Root::new(shell, window, cx).bg(gpui::transparent_black())
         })
     })?;
     if let Err(error) = put(window, frame, cx) {
@@ -362,6 +407,26 @@ fn open_window(
         return Err(error);
     }
     Ok(window)
+}
+
+/// A panel window's content: the feature's view, the window hidden from capture as
+/// `[general] hide_from_capture` says (a panel shows no clipboard history).
+struct Shell {
+    view: AnyView,
+    capture: crate::capture::Flag,
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.has_global::<crate::host::Host>() {
+            let mode = crate::capture::mode_of(
+                crate::host::settings(cx),
+                crate::host::loaded_at_start(cx),
+            );
+            self.capture.apply(mode, false, window);
+        }
+        self.view.clone()
+    }
 }
 
 fn remove(window: WindowHandle<Root>, cx: &mut App) {
@@ -725,6 +790,46 @@ mod tests {
         cx.update(|cx| claim(Occupant::Player, None, cx));
         cx.run_until_parked();
         assert_eq!(placed.borrow()[1], (Occupant::Dictation, true), "back");
+    }
+
+    #[gpui::test]
+    fn a_hidden_occupant_asks_the_place_back_and_gets_it_once_the_holder_gives_it_up(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        let placed: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let asked: Rc<RefCell<u32>> = Rc::default();
+        cx.update(|cx| {
+            assert!(!ask_back(Occupant::Dictation, cx), "no place yet");
+            let placed = placed.clone();
+            on_turn(
+                Occupant::Dictation,
+                move |cx| placed.borrow_mut().push(holds(Occupant::Dictation, cx)),
+                cx,
+            );
+            let asked = asked.clone();
+            on_ask_back(
+                Occupant::Player,
+                move |cx| {
+                    *asked.borrow_mut() += 1;
+                    claim(Occupant::Player, None, cx);
+                },
+                cx,
+            );
+            claim(Occupant::Dictation, Some(Firmness::Yields), cx);
+            assert!(!ask_back(Occupant::Dictation, cx), "shown: nothing to ask");
+            assert!(!ask_back(Occupant::Player, cx), "no claim: nothing to ask");
+            claim(Occupant::Player, Some(Firmness::Holds), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*placed.borrow(), [false], "hidden by the player");
+        assert_eq!(*asked.borrow(), 0);
+        cx.update(|cx| assert!(ask_back(Occupant::Dictation, cx)));
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), 1, "the holder gave it up");
+        assert_eq!(*placed.borrow(), [false, true], "shown again");
+        cx.update(|cx| assert!(!ask_back(Occupant::Dictation, cx), "held again"));
+        assert_eq!(*asked.borrow(), 1);
     }
 
     #[test]

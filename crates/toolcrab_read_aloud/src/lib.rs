@@ -152,7 +152,8 @@ fn language_of(code: &str) -> Language {
         .map_or(Language::En, |(_, language)| *language)
 }
 
-/// The code of `language` in `LANGUAGES`, when it has a voice.
+/// The inverse of `language_of`: the code of `language` in `LANGUAGES`; `None` for a language
+/// without a voice.
 pub(crate) fn code_of(language: Language) -> Option<&'static str> {
     LANGUAGES
         .iter()

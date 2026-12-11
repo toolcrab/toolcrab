@@ -1845,6 +1845,7 @@ read_aloud:
     resume: "Продовжити"
     previous: "Назад"
     repeat: "Повторити"
+    stop: "Стоп"
     speed: "Швидкість %{speed}"
     preparing: "Підготовка…"
     paused: "На паузі"
