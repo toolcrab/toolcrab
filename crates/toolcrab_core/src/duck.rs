@@ -1,11 +1,12 @@
-//! Ducking: while one feature (a dictation) records, other apps' sound is lowered. The
-//! recording feature holds a level on a `Ducking`; the audio service connects to it and does
-//! the lowering. Thread-safe: holder and sink live on different threads.
+//! Ducking: while a feature needs it (a dictation records), other apps' sound is lowered. Each
+//! feature holds its level through its own `DuckHold`; the strongest duck held (the lowest
+//! level) is the one applied. The audio service connects to the `Ducking` and does the
+//! lowering. Thread-safe: holders and sink live on different threads.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Receives each new held level (`None`: released). Called on the holder's thread, or on the
-/// connecting one for the replay: keep it short.
+/// Receives each new applied level (`None`: nothing is lowered). Called on a holder's thread,
+/// or on the connecting one for the replay: keep it short.
 pub type Sink = Box<dyn Fn(Option<f32>) + Send>;
 
 /// `level` as a fraction of each app's own volume: clamped to 0..=1, NaN as 1 (no lowering).
@@ -20,11 +21,29 @@ pub fn fraction(level: f32) -> f32 {
 #[derive(Default)]
 struct Inner {
     sink: Option<Sink>,
+    /// The level of each holder that holds one, by holder id.
+    held: Vec<(u64, f32)>,
+    next_id: u64,
+    /// The lowest of `held`, as last handed to the sink.
     level: Option<f32>,
 }
 
-/// Where a feature asks for other apps to be lowered. Cheap to clone; clones share one state
-/// and one connection. It remembers the held level, so a sink connected later still gets it.
+impl Inner {
+    /// Recomputes the applied level and tells the sink when it changed.
+    fn apply(&mut self) {
+        let level = self.held.iter().map(|&(_, level)| level).reduce(f32::min);
+        if self.level == level {
+            return;
+        }
+        self.level = level;
+        if let Some(sink) = &self.sink {
+            sink(level);
+        }
+    }
+}
+
+/// Where features ask for other apps to be lowered. Cheap to clone; clones share one state and
+/// one connection. It remembers the applied level, so a sink connected later still gets it.
 #[derive(Clone, Default)]
 pub struct Ducking {
     inner: Arc<Mutex<Inner>>,
@@ -37,21 +56,18 @@ impl Ducking {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Lowers other apps to `level` of their own volume (see `fraction`); `None` brings them
-    /// back. A repeat of the held level reaches no sink.
-    pub fn hold(&self, level: Option<f32>) {
-        let level = level.map(fraction);
+    /// A new holder, holding nothing yet: one per feature that lowers other apps.
+    pub fn holder(&self) -> DuckHold {
         let mut inner = self.lock();
-        if inner.level == level {
-            return;
-        }
-        inner.level = level;
-        if let Some(sink) = &inner.sink {
-            sink(level);
+        let id = inner.next_id;
+        inner.next_id += 1;
+        DuckHold {
+            ducking: self.clone(),
+            id,
         }
     }
 
-    /// Connects `sink` (replacing an earlier one) and hands it the held level at once.
+    /// Connects `sink` (replacing an earlier one) and hands it the applied level at once.
     pub fn connect(&self, sink: Sink) {
         let mut inner = self.lock();
         sink(inner.level);
@@ -63,16 +79,41 @@ impl Ducking {
         self.lock().sink = None;
     }
 
-    /// The level held now; `None`: nothing is lowered.
+    /// The level applied now, the lowest any holder holds; `None`: nothing is lowered.
     pub fn level(&self) -> Option<f32> {
         self.lock().level
+    }
+}
+
+/// One feature's hold on a `Ducking`; dropping it releases its level.
+pub struct DuckHold {
+    ducking: Ducking,
+    id: u64,
+}
+
+impl DuckHold {
+    /// Holds `level` of other apps' own volume (see `fraction`) for this holder; `None`
+    /// releases it. Only a change of the applied level reaches the sink.
+    pub fn set(&self, level: Option<f32>) {
+        let mut inner = self.ducking.lock();
+        inner.held.retain(|&(id, _)| id != self.id);
+        if let Some(level) = level {
+            inner.held.push((self.id, fraction(level)));
+        }
+        inner.apply();
+    }
+}
+
+impl Drop for DuckHold {
+    fn drop(&mut self) {
+        self.set(None);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::{Barrier, mpsc};
     use std::thread;
 
     fn connected(ducking: &Ducking) -> mpsc::Receiver<Option<f32>> {
@@ -82,6 +123,19 @@ mod tests {
             let _ = sender.lock().unwrap().send(level);
         }));
         receiver
+    }
+
+    #[test]
+    fn nothing_is_lowered_without_a_holder_or_with_an_idle_one() {
+        let ducking = Ducking::default();
+        let levels = connected(&ducking);
+        assert_eq!(levels.try_recv(), Ok(None), "the replay of nothing held");
+        assert_eq!(ducking.level(), None);
+        let holder = ducking.holder();
+        assert_eq!(ducking.level(), None, "a new holder holds nothing");
+        holder.set(None);
+        drop(holder);
+        assert!(levels.try_recv().is_err(), "no change, no call");
     }
 
     #[test]
@@ -97,7 +151,8 @@ mod tests {
             (f32::NAN, 1.0),
         ] {
             let ducking = Ducking::default();
-            ducking.hold(Some(level));
+            let holder = ducking.holder();
+            holder.set(Some(level));
             assert_eq!(ducking.level(), Some(held), "{level}");
         }
     }
@@ -106,12 +161,13 @@ mod tests {
     fn a_repeat_reaches_no_sink_but_a_change_and_a_release_do() {
         let ducking = Ducking::default();
         let levels = connected(&ducking);
-        assert_eq!(levels.try_recv(), Ok(None), "the replay of nothing held");
-        ducking.hold(Some(0.2));
-        ducking.hold(Some(0.2));
-        ducking.hold(Some(0.5));
-        ducking.hold(None);
-        ducking.hold(None);
+        levels.try_recv().unwrap();
+        let holder = ducking.holder();
+        holder.set(Some(0.2));
+        holder.set(Some(0.2));
+        holder.set(Some(0.5));
+        holder.set(None);
+        holder.set(None);
         assert_eq!(
             levels.try_iter().collect::<Vec<_>>(),
             [Some(0.2), Some(0.5), None]
@@ -121,22 +177,135 @@ mod tests {
     #[test]
     fn values_that_clamp_to_the_held_level_are_repeats() {
         let ducking = Ducking::default();
-        ducking.hold(Some(1.0));
+        let holder = ducking.holder();
+        holder.set(Some(1.0));
         let levels = connected(&ducking);
-        ducking.hold(Some(7.0));
-        ducking.hold(Some(f32::NAN));
+        holder.set(Some(7.0));
+        holder.set(Some(f32::NAN));
         assert_eq!(levels.try_iter().collect::<Vec<_>>(), [Some(1.0)]);
     }
 
     #[test]
-    fn connect_replays_the_held_level_and_replaces_the_old_sink() {
+    fn the_lowest_level_wins_and_a_release_falls_back_to_the_other() {
         let ducking = Ducking::default();
-        ducking.hold(Some(0.3));
+        let levels = connected(&ducking);
+        levels.try_recv().unwrap();
+        let dictation = ducking.holder();
+        let reading = ducking.holder();
+        dictation.set(Some(0.2));
+        reading.set(Some(0.5));
+        assert_eq!(ducking.level(), Some(0.2), "the stronger duck stays");
+        dictation.set(None);
+        assert_eq!(ducking.level(), Some(0.5), "the other's level, not none");
+        reading.set(None);
+        assert_eq!(ducking.level(), None, "the last release un-ducks");
+        assert_eq!(
+            levels.try_iter().collect::<Vec<_>>(),
+            [Some(0.2), Some(0.5), None],
+            "the weaker hold under a stronger one reaches no sink"
+        );
+    }
+
+    #[test]
+    fn release_order_does_not_matter() {
+        for lower_first in [true, false] {
+            let ducking = Ducking::default();
+            let levels = connected(&ducking);
+            levels.try_recv().unwrap();
+            let lower = ducking.holder();
+            let higher = ducking.holder();
+            lower.set(Some(0.1));
+            higher.set(Some(0.6));
+            if lower_first {
+                lower.set(None);
+                higher.set(None);
+                assert_eq!(
+                    levels.try_iter().collect::<Vec<_>>(),
+                    [Some(0.1), Some(0.6), None]
+                );
+            } else {
+                higher.set(None);
+                assert_eq!(ducking.level(), Some(0.1), "the lower one still holds");
+                lower.set(None);
+                assert_eq!(levels.try_iter().collect::<Vec<_>>(), [Some(0.1), None]);
+            }
+            assert_eq!(ducking.level(), None);
+        }
+    }
+
+    #[test]
+    fn a_holder_setting_again_replaces_its_own_level() {
+        let ducking = Ducking::default();
+        let other = ducking.holder();
+        let holder = ducking.holder();
+        other.set(Some(0.4));
+        holder.set(Some(0.1));
+        holder.set(Some(0.3));
+        assert_eq!(ducking.level(), Some(0.3), "its older 0.1 is gone");
+        holder.set(Some(0.9));
+        assert_eq!(
+            ducking.level(),
+            Some(0.4),
+            "raised past the other: the other's"
+        );
+        other.set(None);
+        assert_eq!(ducking.level(), Some(0.9));
+    }
+
+    #[test]
+    fn the_boundaries_and_equal_levels() {
+        let ducking = Ducking::default();
+        let levels = connected(&ducking);
+        levels.try_recv().unwrap();
+        let first = ducking.holder();
+        let second = ducking.holder();
+        first.set(Some(1.0));
+        second.set(Some(1.0));
+        first.set(None);
+        assert_eq!(ducking.level(), Some(1.0), "an equal level still holds");
+        second.set(Some(0.0));
+        first.set(Some(0.0));
+        second.set(None);
+        assert_eq!(ducking.level(), Some(0.0), "silent, held by the other");
+        first.set(None);
+        assert_eq!(
+            levels.try_iter().collect::<Vec<_>>(),
+            [Some(1.0), Some(0.0), None]
+        );
+    }
+
+    #[test]
+    fn a_dropped_holder_releases_even_in_a_panic() {
+        let ducking = Ducking::default();
+        let other = ducking.holder();
+        other.set(Some(0.5));
+        {
+            let holder = ducking.holder();
+            holder.set(Some(0.2));
+        }
+        assert_eq!(ducking.level(), Some(0.5), "dropped without a release");
+        let holder = ducking.holder();
+        let panicked = thread::spawn(move || {
+            holder.set(Some(0.1));
+            panic!("the holder's thread fails");
+        })
+        .join();
+        assert!(panicked.is_err());
+        assert_eq!(ducking.level(), Some(0.5), "released on unwind");
+        drop(other);
+        assert_eq!(ducking.level(), None);
+    }
+
+    #[test]
+    fn connect_replays_the_applied_level_and_replaces_the_old_sink() {
+        let ducking = Ducking::default();
+        let holder = ducking.holder();
+        holder.set(Some(0.3));
         let first = connected(&ducking);
         assert_eq!(first.try_recv(), Ok(Some(0.3)));
         let second = connected(&ducking);
         assert_eq!(second.try_recv(), Ok(Some(0.3)));
-        ducking.hold(None);
+        holder.set(None);
         assert_eq!(second.try_recv(), Ok(None));
         assert!(first.try_recv().is_err(), "the replaced sink gets nothing");
     }
@@ -147,7 +316,8 @@ mod tests {
         let levels = connected(&ducking);
         levels.try_recv().unwrap();
         ducking.disconnect();
-        ducking.hold(Some(0.1));
+        let holder = ducking.holder();
+        holder.set(Some(0.1));
         assert!(levels.try_recv().is_err());
         assert_eq!(ducking.level(), Some(0.1));
         let again = connected(&ducking);
@@ -155,15 +325,40 @@ mod tests {
     }
 
     #[test]
-    fn clones_share_the_level_across_threads() {
+    fn holders_on_two_threads_lose_no_update() {
         let ducking = Ducking::default();
         let levels = connected(&ducking);
         levels.try_recv().unwrap();
-        let holder = ducking.clone();
-        thread::spawn(move || holder.hold(Some(0.25)))
-            .join()
-            .unwrap();
-        assert_eq!(ducking.level(), Some(0.25));
-        assert_eq!(levels.try_recv(), Ok(Some(0.25)));
+        let start = Arc::new(Barrier::new(2));
+        let busy = |held: f32, last: Option<f32>| {
+            let holder = ducking.holder();
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                for _ in 0..2000 {
+                    holder.set(Some(held));
+                    holder.set(None);
+                }
+                holder.set(last);
+                holder
+            })
+        };
+        let first = busy(0.2, Some(0.7));
+        let second = busy(0.4, None);
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        assert_eq!(ducking.level(), Some(0.7));
+        let heard = levels.try_iter().collect::<Vec<_>>();
+        assert_eq!(
+            heard.last(),
+            Some(&Some(0.7)),
+            "the sink ends where the state does"
+        );
+        assert!(
+            heard.windows(2).all(|pair| pair[0] != pair[1]),
+            "each call is a change"
+        );
+        drop((first, second));
+        assert_eq!(ducking.level(), None);
     }
 }

@@ -68,7 +68,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use toolcrab_core::duck::Ducking;
+use toolcrab_core::duck::{DuckHold, Ducking};
 use toolcrab_core::notice::{
     Activity, Attention, Glyph, Label, Notice, Notifier, Priority, Pulse, Tone,
 };
@@ -991,7 +991,7 @@ impl DictationHandle {
             random: deps.random,
             glances: deps.glances,
             keep_awake: deps.keep_awake,
-            ducking: deps.ducking,
+            ducking: deps.ducking.holder(),
             call_mode,
             sounder: deps.sounder,
             settings,
@@ -1670,7 +1670,7 @@ struct Controller {
     random: Box<dyn FnMut() -> u16 + Send>,
     glances: Box<dyn Glances>,
     keep_awake: Box<dyn KeepAwake>,
-    ducking: Ducking,
+    ducking: DuckHold,
     call_mode: Box<dyn CallMode>,
     sounder: Box<dyn Sounder>,
     settings: DictationSettings,
@@ -2432,7 +2432,7 @@ impl Controller {
         }
         recording.call_mode = call_mode;
         recording.call_checked_at = now;
-        self.ducking.hold(level.filter(|_| !call_mode));
+        self.ducking.set(level.filter(|_| !call_mode));
     }
 
     /// Ends the recording on the recorder's side: the file is closed, the activity, the keep
@@ -2464,7 +2464,7 @@ impl Controller {
         *lock(&self.shared.timing) = None;
         self.glances.clear_activity(ACTIVITY);
         self.keep_awake.hold(false);
-        self.ducking.hold(None);
+        self.ducking.set(None);
         Some((id, samples))
     }
 

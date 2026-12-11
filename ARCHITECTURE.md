@@ -462,8 +462,10 @@ UI key looked up when drawn), so `toolcrab_core` needs no UI crate. A mutable no
 notice without a switch (the agent notice, the password notices) always shows.
 
 **Ducking** (`toolcrab_core::duck`). Like the `Notifier`, one `Ducking` is made in
-`features.rs` and handed to the dictation (which holds a level while it records) and to the
-audio feature (which lowers other apps while one is held), so neither crate depends on the other.
+`features.rs` and handed to the dictation (which holds a level through its own `DuckHold` while
+it records) and to the audio feature (which lowers other apps to the lowest level any holder
+holds), so neither crate depends on the other. A feature that lowers other apps takes its own
+holder (`Ducking::holder`), so one feature's release never lifts another's duck.
 
 **One voice at a time** (`toolcrab_speech::arbiter`). One `Arbiter` is made in `features.rs`
 and handed to the dictation (`with_arbiter`); a feature that reads aloud gets the same one. A

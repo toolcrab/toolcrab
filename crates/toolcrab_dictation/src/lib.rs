@@ -329,7 +329,7 @@ impl DictationSettings {
     }
 
     /// The level other apps play at while a dictation records, as a fraction of their own
-    /// volume (`toolcrab_core::duck::Ducking::hold`); `None`: they are not lowered. The default
+    /// volume (`toolcrab_core::duck::DuckHold::set`); `None`: they are not lowered. The default
     /// for a `duck_percent` outside `0..=100`.
     pub fn duck_level(&self) -> Option<f32> {
         let percent = Some(self.duck_percent)
