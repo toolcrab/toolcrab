@@ -773,15 +773,18 @@ pub fn review_args(id: &str, text: Option<&str>, send: Option<bool>) -> serde_js
 }
 
 /// The arguments of the `review_close` that `front` in front asks for (`review::lost`), with
-/// the field's `text` so an edit is kept; `None` while the review is not lost, and during a
+/// the field's `text` so an edit is kept; `None` while the review is not lost, while it is
+/// `hidden` by another claim on the panel place (the user never saw it go), and during a
 /// continuation, which refuses a close (Stop and Cancel end it).
 pub fn close_on_switch(
     review: &Review,
     front: Option<&AppId>,
     toolcrab_active: bool,
+    hidden: bool,
     text: Option<&str>,
 ) -> Option<serde_json::Value> {
-    (review.state != ReviewState::Continuing
+    (!hidden
+        && review.state != ReviewState::Continuing
         && review::lost(review.app.as_ref(), front, toolcrab_active))
     .then(|| review_args(&review.id, text, None))
 }
@@ -1116,7 +1119,15 @@ pub fn install(model: Entity<DictationModel>, shared: Arc<Shared>, cx: &mut App)
     })
     .detach();
     let turned = model.clone();
-    toolcrab_ui::panel::on_turn(Occupant::Dictation, move |cx| place(&turned, cx), cx);
+    toolcrab_ui::panel::on_turn(
+        Occupant::Dictation,
+        move |cx| {
+            let front = cx.global::<Panel>().front.clone();
+            close_if_lost(&turned, front.as_ref(), cx);
+            place(&turned, cx);
+        },
+        cx,
+    );
     sync(&model, &shared, cx);
     cx.observe(&model, move |model, cx| sync(&model, &shared, cx))
         .detach();
@@ -1140,6 +1151,15 @@ pub fn claim(
     active: bool,
 ) -> Option<Firmness> {
     panel_visible(phase, origin, front, active).then(|| firmness(phase))
+}
+
+/// Claims the panel place as `claimed` and says the service whether the window is on screen
+/// now; whether it is.
+fn claim_and_tell(claimed: Option<Firmness>, cx: &mut App) -> bool {
+    toolcrab_ui::panel::claim(Occupant::Dictation, claimed, cx);
+    let visible = claimed.is_some() && toolcrab_ui::panel::holds(Occupant::Dictation, cx);
+    tell_on_screen(visible, cx);
+    visible
 }
 
 /// Says the service whether the window is on screen, once per change.
@@ -1207,7 +1227,8 @@ fn sync(model: &Entity<DictationModel>, shared: &Arc<Shared>, cx: &mut App) {
     place(model, cx);
 }
 
-/// Closes the review, keeping the field's text, once another app came to the front.
+/// Closes the review, keeping the field's text, once another app came to the front while
+/// the review holds the panel place.
 fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut App) {
     let Some(reviewed) = model.read(cx).review.clone() else {
         return;
@@ -1222,7 +1243,8 @@ fn close_if_lost(model: &Entity<DictationModel>, front: Option<&AppId>, cx: &mut
         .as_ref()
         .and_then(|view| view.read(cx).text(id, cx));
     let active = toolcrab_platform::this_app_is_active();
-    if close_on_switch(&reviewed.review, front, active, text.as_deref()).is_some() {
+    let hidden = !toolcrab_ui::panel::holds(Occupant::Dictation, cx);
+    if close_on_switch(&reviewed.review, front, active, hidden, text.as_deref()).is_some() {
         cx.global_mut::<Panel>().closing = Some(id.clone());
         let acting = reviewed.actions.acting();
         for command in panel_actions::close_commands(id, text.as_deref(), acting) {
@@ -1318,9 +1340,7 @@ fn place_window(model: &Entity<DictationModel>, cx: &mut App) {
         panel.front.as_ref(),
         toolcrab_platform::this_app_is_active(),
     );
-    toolcrab_ui::panel::claim(Occupant::Dictation, claimed, cx);
-    let visible = claimed.is_some() && toolcrab_ui::panel::holds(Occupant::Dictation, cx);
-    tell_on_screen(visible, cx);
+    let visible = claim_and_tell(claimed, cx);
     let panel = cx.global::<Panel>();
     if let Some(window) = panel
         .window
@@ -4347,28 +4367,34 @@ mod tests {
         let open = review(ReviewState::Open, true);
         let (term, chat) = (AppId::bundle("term"), AppId::bundle("chat"));
         assert_eq!(
-            close_on_switch(&open, Some(&chat), false, Some("edited")),
+            close_on_switch(&open, Some(&chat), false, false, Some("edited")),
             Some(json!({ "id": "a", "text": "edited" }))
         );
         assert_eq!(
-            close_on_switch(&open, Some(&chat), false, None),
+            close_on_switch(&open, Some(&chat), false, false, None),
             Some(json!({ "id": "a" })),
             "not filled yet: nothing saved"
         );
         assert_eq!(
-            close_on_switch(&open, Some(&chat), false, Some(" \n ")),
+            close_on_switch(&open, Some(&chat), false, false, Some(" \n ")),
             Some(json!({ "id": "a" })),
             "an emptied field saves nothing: the service refuses a blank edit"
         );
-        assert_eq!(close_on_switch(&open, Some(&term), false, Some("x")), None);
         assert_eq!(
-            close_on_switch(&open, Some(&chat), true, Some("x")),
+            close_on_switch(&open, Some(&term), false, false, Some("x")),
+            None
+        );
+        assert_eq!(
+            close_on_switch(&open, Some(&chat), true, false, Some("x")),
             None,
             "Toolcrab"
         );
-        assert_eq!(close_on_switch(&open, None, false, Some("x")), None);
+        assert_eq!(close_on_switch(&open, None, false, false, Some("x")), None);
         let unknown = Review { app: None, ..open };
-        assert_eq!(close_on_switch(&unknown, Some(&chat), false, None), None);
+        assert_eq!(
+            close_on_switch(&unknown, Some(&chat), false, false, None),
+            None
+        );
         assert_eq!(
             review_args("a", Some("t"), Some(true)),
             json!({ "id": "a", "text": "t", "send": true })
@@ -5422,18 +5448,57 @@ mod tests {
     }
 
     #[test]
+    fn a_review_hidden_by_the_player_is_never_closed_by_a_switch_of_apps() {
+        let open = review(ReviewState::Open, true);
+        let (term, chat) = (AppId::bundle("term"), AppId::bundle("chat"));
+        assert_eq!(
+            close_on_switch(&open, Some(&chat), false, true, Some("kept")),
+            None,
+            "hidden: another app in front changes nothing"
+        );
+        assert_eq!(
+            close_on_switch(&open, Some(&term), false, false, Some("kept")),
+            None,
+            "given back with its app in front: shown"
+        );
+        assert_eq!(
+            close_on_switch(&open, Some(&chat), false, false, Some("kept")),
+            Some(json!({ "id": "a", "text": "kept" })),
+            "given back with another app in front: closed as today"
+        );
+    }
+
+    #[gpui::test]
+    fn placing_tells_the_service_when_the_review_hides_and_shows(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Panel::default());
+            let told = |cx: &App| cx.global::<Panel>().on_screen;
+            assert!(claim_and_tell(Some(Firmness::Yields), cx));
+            assert_eq!(told(cx), Some(true), "shown");
+            toolcrab_ui::panel::claim(Occupant::Player, Some(Firmness::Holds), cx);
+            assert!(!claim_and_tell(Some(Firmness::Yields), cx));
+            assert_eq!(told(cx), Some(false), "hidden by the player");
+            toolcrab_ui::panel::claim(Occupant::Player, None, cx);
+            assert!(claim_and_tell(Some(Firmness::Yields), cx));
+            assert_eq!(told(cx), Some(true), "given back");
+            assert!(!claim_and_tell(None, cx));
+            assert_eq!(told(cx), Some(false), "no claim");
+        });
+    }
+
+    #[test]
     fn a_switch_of_apps_never_closes_a_review_that_records_more() {
         let chat = AppId::bundle("chat");
         let continuing = review(ReviewState::Continuing, true);
         assert_eq!(
-            close_on_switch(&continuing, Some(&chat), false, Some("x")),
+            close_on_switch(&continuing, Some(&chat), false, false, Some("x")),
             None
         );
         let open = Review {
             state: ReviewState::Open,
             ..continuing
         };
-        assert!(close_on_switch(&open, Some(&chat), false, Some("x")).is_some());
+        assert!(close_on_switch(&open, Some(&chat), false, false, Some("x")).is_some());
     }
 
     /// The review of `snapshot` as the panel shows it once its continuation of `words` was

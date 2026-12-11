@@ -23,6 +23,7 @@ toolcrab_speech.workspace = true
 toolcrab_ui.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 rtrb.workspace = true
 toolcrab_core = { workspace = true, features = ["test-support"] }
 

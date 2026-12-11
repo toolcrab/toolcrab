@@ -1210,9 +1210,9 @@ impl DictationHandle {
         self.call(|reply| Call::ReviewClose(id.into(), text.map(Into::into), reply))
     }
 
-    /// Says whether the review's window is on screen (on at start): hidden, the countdown of
-    /// `ReviewState::Sending` waits; shown again, it starts afresh with `SEND_PREVIEW_MS`.
-    /// Does not wait.
+    /// Says whether the review's window is on screen (on at start): hidden, a
+    /// `ReviewState::Sending` is held for good (`ReviewState::Open`), and a paste-and-send that
+    /// ends while hidden opens no countdown. Does not wait.
     pub fn review_on_screen(&self, on: bool) {
         let _ = self.calls.send(Msg::ReviewOnScreen(on));
     }
@@ -1745,7 +1745,7 @@ struct Controller {
     put_back_at: Option<u64>,
     /// `Snapshot::review`.
     review: Option<Review>,
-    /// The review's window is on screen; the countdown of `ReviewState::Sending` runs only then.
+    /// The review's window is on screen; `ReviewState::Sending` exists only then.
     review_on_screen: bool,
     /// Dictations whose review was closed before their text was done: never delivered.
     closed_early: Vec<String>,
@@ -1780,7 +1780,7 @@ impl Controller {
             let next = [
                 self.pending.as_ref().map(|p| p.at),
                 self.put_back_due(),
-                self.preview_due().filter(|_| self.review_on_screen),
+                self.preview_due(),
                 self.note_until(),
                 self.rewriting.as_ref().and_then(Rewriting::due),
                 Some(self.retention_at),

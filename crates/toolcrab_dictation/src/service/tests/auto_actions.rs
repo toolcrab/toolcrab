@@ -310,54 +310,67 @@ fn paste_and_send_previews_the_result_for_two_seconds_then_sends_it() {
 }
 
 #[test]
-fn the_countdown_runs_only_while_the_review_is_on_screen() {
+fn a_send_preview_hidden_even_once_never_sends_by_itself() {
     let settings = previewed(AfterStop::PasteAndSend, &CHAIN);
     let case = run_seen("auto-unseen", settings.clone(), Outcome::Done, true, false);
-    let held = Some(ReviewState::Sending {
-        until_ms: case.now() + SEND_PREVIEW_MS,
-    });
-    assert_eq!(case.state(), held, "hidden before the chain ended");
-    case.tick(SEND_PREVIEW_MS * 5);
-    assert_eq!(case.state(), held, "held while hidden");
-    assert!(case.rig.outlet.calls().is_empty(), "nothing sent unseen");
-    case.handle.review_on_screen(true);
-    case.tick(0);
-    let until_ms = case.now() + SEND_PREVIEW_MS;
     assert_eq!(
         case.state(),
-        Some(ReviewState::Sending { until_ms }),
-        "shown: the full time afresh"
+        Some(ReviewState::Open),
+        "hidden before the chain ended: an ordinary open review"
     );
-    case.tick(SEND_PREVIEW_MS - 1);
-    assert!(case.rig.outlet.calls().is_empty(), "1999 ms after shown");
-    case.tick(1);
-    assert_eq!(case.state(), Some(ReviewState::Pasting { send: true }));
+    assert_eq!(case.text(), "Step two.", "the chain's text is kept");
+    case.tick(SEND_PREVIEW_MS * 5);
+    case.handle.review_on_screen(true);
+    case.tick(0);
+    case.tick(SEND_PREVIEW_MS * 150);
+    assert_eq!(
+        case.state(),
+        Some(ReviewState::Open),
+        "shown later: still open"
+    );
+    assert!(
+        case.rig.outlet.calls().is_empty(),
+        "nothing sent, hidden or shown"
+    );
     case.handle.shutdown();
 
-    let case = run("auto-hidden-midway", settings, Outcome::Done);
-    case.tick(SEND_PREVIEW_MS - 1);
-    case.handle.review_on_screen(false);
-    case.tick(0);
-    case.tick(SEND_PREVIEW_MS * 5);
-    assert!(
-        matches!(case.state(), Some(ReviewState::Sending { .. })),
-        "hidden in the middle: held"
-    );
-    assert!(case.rig.outlet.calls().is_empty());
-    case.handle.review_on_screen(false);
-    case.handle.review_on_screen(true);
-    case.tick(0);
+    // The real order: the service enters `Sending`, the panel's "hidden" comes after.
+    for (name, after) in [
+        ("auto-hidden-at-once", 0),
+        ("auto-hidden-midway", SEND_PREVIEW_MS - 1),
+    ] {
+        let case = run(name, settings.clone(), Outcome::Done);
+        assert!(matches!(case.state(), Some(ReviewState::Sending { .. })));
+        case.tick(after);
+        case.handle.review_on_screen(false);
+        case.tick(0);
+        assert_eq!(
+            case.state(),
+            Some(ReviewState::Open),
+            "{name}: held for good"
+        );
+        case.tick(SEND_PREVIEW_MS * 5);
+        case.handle.review_on_screen(true);
+        case.tick(0);
+        case.tick(SEND_PREVIEW_MS * 150);
+        case.handle.review_on_screen(false);
+        case.tick(SEND_PREVIEW_MS);
+        assert_eq!(case.state(), Some(ReviewState::Open), "{name}");
+        assert_eq!(case.text(), "Step two.", "{name}");
+        assert!(case.rig.outlet.calls().is_empty(), "{name}: nothing sent");
+        case.handle.shutdown();
+    }
+
+    let case = run("auto-said-shown", settings, Outcome::Done);
     let until_ms = case.now() + SEND_PREVIEW_MS;
-    assert_eq!(case.state(), Some(ReviewState::Sending { until_ms }));
     case.handle.review_on_screen(true);
-    case.tick(0);
-    case.tick(1);
+    case.tick(SEND_PREVIEW_MS - 1);
     assert_eq!(
         case.state(),
         Some(ReviewState::Sending { until_ms }),
-        "said again while shown: no restart"
+        "said shown again while shown: the countdown runs on"
     );
-    case.tick(SEND_PREVIEW_MS - 1);
+    case.tick(1);
     assert_eq!(case.state(), Some(ReviewState::Pasting { send: true }));
     case.handle.shutdown();
 }

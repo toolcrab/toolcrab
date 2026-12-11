@@ -245,6 +245,9 @@ impl Controller {
             Some(Then::Send) if done && self.settings.send_preview => {
                 let until_ms = self.clock.now_ms() + SEND_PREVIEW_MS;
                 self.open_review(id, ReviewState::Sending { until_ms }, false);
+                if !self.review_on_screen {
+                    self.review_hold(id).ok();
+                }
             }
             Some(Then::Send) if done => {
                 self.end_review();
