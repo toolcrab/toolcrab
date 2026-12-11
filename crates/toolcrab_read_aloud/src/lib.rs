@@ -1,10 +1,10 @@
 //! Read aloud: text read in a voice of the voice model on this machine. Its voice model (the set
 //! of files this machine's quality tier gets, its download and deletion, the holder that keeps it
 //! in memory within the app's memory budget), its `[read_aloud]` settings, `read_aloud.status`,
-//! and the reading of the clipboard or the selection, with cues for every end and a system
-//! notification with the reason when a reading is refused or fails. Offered only where
-//! `toolcrab_tts::tier` gives a tier. `service` holds the logic and must not import gpui; `ui`
-//! holds the quick-strip buttons, the notifications and the Settings page.
+//! and the reading of the clipboard or the selection or a sample in a chosen voice, with cues for
+//! every end and a system notification with the reason when a reading is refused or fails.
+//! Offered only where `toolcrab_tts::tier` gives a tier. `service` holds the logic and must not
+//! import gpui; `ui` holds the quick-strip buttons, the notifications and the Settings page.
 //!
 //! The reading commands are the user's only (agents are never offered them) and no answer or
 //! notification carries the text read or its length; an agent is not told whether one runs.
@@ -195,14 +195,13 @@ pub fn voice_of(code: &str, word: &str) -> Option<&'static TtsVoice> {
     voices::voice(word).filter(|voice| code_of(voice.language) == Some(code))
 }
 
-/// Each language's `voice_<code>` setting: its key and its registry name, its label (the
-/// language's own name, as on its row) and its description.
+/// Each language's `voice_<code>` setting: its key, its registry name and its description;
+/// its label is the language's own name (`speech_language_name`).
 macro_rules! voice_setting {
-    ($code:literal, $english:literal, $own:literal) => {
+    ($code:literal, $english:literal) => {
         VoiceSetting {
             key: concat!("voice_", $code),
             name: concat!("read_aloud.voice_", $code),
-            label: $own,
             description: concat!(
                 "The voice ",
                 $english,
@@ -217,20 +216,19 @@ macro_rules! voice_setting {
 pub(crate) struct VoiceSetting {
     pub(crate) key: &'static str,
     pub(crate) name: &'static str,
-    label: &'static str,
     description: &'static str,
 }
 
 /// In the order of `LANGUAGES`.
 const VOICE_SETTINGS: [VoiceSetting; LANGUAGES.len()] = [
-    voice_setting!("en", "English", "English"),
-    voice_setting!("de", "German", "Deutsch"),
-    voice_setting!("es", "Spanish", "Español"),
-    voice_setting!("fr", "French", "Français"),
-    voice_setting!("it", "Italian", "Italiano"),
-    voice_setting!("pt", "Portuguese", "Português"),
-    voice_setting!("ru", "Russian", "Русский"),
-    voice_setting!("uk", "Ukrainian", "Українська"),
+    voice_setting!("en", "English"),
+    voice_setting!("de", "German"),
+    voice_setting!("es", "Spanish"),
+    voice_setting!("fr", "French"),
+    voice_setting!("it", "Italian"),
+    voice_setting!("pt", "Portuguese"),
+    voice_setting!("ru", "Russian"),
+    voice_setting!("uk", "Ukrainian"),
 ];
 
 /// The `voice_<code>` setting of `code`, a code of `LANGUAGES`.
@@ -239,7 +237,8 @@ pub(crate) fn voice_setting(code: &str) -> &'static VoiceSetting {
         .iter()
         .zip(&VOICE_SETTINGS)
         .find(|((known, _), _)| *known == code)
-        .map_or(&VOICE_SETTINGS[0], |(_, setting)| setting)
+        .map(|(_, setting)| setting)
+        .expect("a code of LANGUAGES")
 }
 
 /// The sentence `read_aloud.play_sample` reads in each language, in the order of `LANGUAGES`.
@@ -247,9 +246,9 @@ const SAMPLES: [&str; LANGUAGES.len()] = [
     "Hello! This is how I sound when I read a text aloud for you.",
     "Hallo! So klinge ich, wenn ich dir einen Text vorlese.",
     "¡Hola! Así sueno cuando te leo un texto en voz alta.",
-    "Bonjour ! Voici ma voix quand je vous lis un texte à voix haute.",
+    "Bonjour ! Voici ma voix quand je vous lis un texte.",
     "Ciao! Ecco come suono quando ti leggo un testo ad alta voce.",
-    "Olá! É assim que soa a minha voz quando leio um texto em voz alta.",
+    "Olá! É assim que eu soo quando leio um texto em voz alta para você.",
     "Привет! Вот так звучит мой голос, когда я читаю вам текст вслух.",
     "Привіт! Ось так звучить мій голос, коли я читаю вам текст уголос.",
 ];
@@ -260,7 +259,8 @@ fn sample(code: &str) -> &'static str {
         .iter()
         .zip(SAMPLES)
         .find(|((known, _), _)| *known == code)
-        .map_or(SAMPLES[0], |(_, text)| text)
+        .map(|(_, text)| text)
+        .expect("a code of LANGUAGES")
 }
 
 /// The language of a code of `LANGUAGES`; English for any other.
@@ -354,15 +354,14 @@ pub fn settings() -> Vec<SettingSpec> {
         LANGUAGES
             .iter()
             .zip(&VOICE_SETTINGS)
-            .map(|((_, language), setting)| {
+            .map(|((code, language), setting)| {
                 let words = [AUTO]
                     .into_iter()
                     .chain(voices::voices(*language).iter().map(|voice| voice.id))
                     .collect();
-                let (key, label) = (setting.key, setting.label);
                 spec(
-                    key,
-                    label,
+                    setting.key,
+                    toolcrab_ui::i18n::speech_language_name(code),
                     Kind::Enum(words),
                     json!(AUTO),
                     setting.description,
@@ -1104,8 +1103,7 @@ impl Feature for ReadAloudFeature {
                 if word != AUTO && chosen.is_none() {
                     bail!("`voice` must be auto or the id of a voice of {code}, such as {code}-m1");
                 }
-                let mut voices: Chosen = Default::default();
-                voices[0] = chosen;
+                let voices: Chosen = LANGUAGES.map(|(known, _)| chosen.filter(|_| known == code));
                 let speed = lock(&self.shared.settings).speed();
                 let reading = Reading {
                     source: Source::Sample(sample(code)),

@@ -96,7 +96,8 @@ pub struct Reading {
     pub source: Source,
     /// The player's speed, 1.0 at the voice's own pace.
     pub speed: f32,
-    /// The language of text whose own cannot be told, and the voice of a language without one.
+    /// The language of text whose own cannot be told, and the language whose voice (chosen, else
+    /// recommended) reads a language without voices.
     pub language: Language,
     /// The voices chosen, at most one per language; a language without one is read in its
     /// recommended voice (`voices::recommended_voice`).
@@ -954,7 +955,10 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let (found, nothing) = match reading.source {
             Source::Clipboard => (self.sources.clipboard(), ReadError::EmptyClipboard),
             Source::Selection => (self.sources.selection(), ReadError::NothingSelected),
-            Source::Sample(text) => (Ok(Found::Text(text.into())), ReadError::EmptyClipboard),
+            Source::Sample(text) => (
+                Ok(Found::Text(text.into())),
+                ReadError::Failed("the sample is empty".into()),
+            ),
         };
         let mut pieces = match found.map_err(ReadError::Failed)? {
             Found::Text(text) => {

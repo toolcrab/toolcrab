@@ -394,7 +394,19 @@ fn each_language_is_read_in_its_chosen_voice_else_its_recommended_one() {
         "nothing chosen for German: the recommended voice"
     );
 
-    rig.sources.copy("これは日本語です。");
+    let japanese = "これは日本語です。";
+    let options = PrepareOptions {
+        default_language: Language::De,
+        model_speed: 1.0,
+        expand: true,
+    };
+    let pieces = toolcrab_tts::prepare(japanese, &options);
+    assert!(
+        !pieces.is_empty() && pieces.iter().all(|piece| piece.language == Language::Ja),
+        "told as Japanese, not left to the default language"
+    );
+    assert_eq!(spoken(Language::Ja, Language::De), Language::De);
+    rig.sources.copy(japanese);
     let id = rig
         .read_with(Source::Clipboard, Language::De, &["de-m3"])
         .unwrap();

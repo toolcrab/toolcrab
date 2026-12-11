@@ -575,7 +575,7 @@ settings:
     voice_auto: "Automatica (%{voice})"
     voice_female: "Femminile %{number}"
     voice_male: "Maschile %{number}"
-    voice_child: "Bambino"
+    voice_child: "Infantile"
     voice_teen: "Adolescente"
     voice_elderly_male: "Maschile anziana"
     voice_elderly_female: "Femminile anziana"

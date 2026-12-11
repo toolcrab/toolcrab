@@ -462,6 +462,11 @@ fn voice_row(
         row = row.child(
             Button::new(id("sample"))
                 .label(t!("settings.read_aloud.play_sample"))
+                .accessibility_label(format!(
+                    "{}: {}",
+                    speech_language_name(code),
+                    t!("settings.read_aloud.play_sample")
+                ))
                 .with_size(render.size())
                 .on_click(move |_, _, cx| {
                     let args = json!({ "language": code, "voice": shown });

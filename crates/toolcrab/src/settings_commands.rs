@@ -1655,9 +1655,15 @@ pub(crate) mod tests {
                     }
                     voice if voice.starts_with("read_aloud.voice_") => {
                         let code = &voice["read_aloud.voice_".len()..];
+                        let field = format!("voice_{code}");
                         let settings: toolcrab_read_aloud::ReadAloudSettings =
-                            serde_json::from_value(json!({ format!("voice_{code}"): word }))
-                                .unwrap();
+                            serde_json::from_value(json!({ &field: word })).unwrap();
+                        assert_eq!(
+                            serde_json::to_value(&settings).unwrap()[&field],
+                            json!(word),
+                            "{name}: no field {field}"
+                        );
+                        assert_eq!(settings.voice_word(code), *word, "{name}");
                         Some(
                             settings
                                 .chosen_voice(code)
