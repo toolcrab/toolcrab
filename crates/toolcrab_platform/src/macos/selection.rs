@@ -875,12 +875,20 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
     Found::Nothing
 }
 
-/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`, else
-/// the string of its `AXSelectedTextRange`, else of its WebKit `AXSelectedTextMarkerRange`.
+/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText` (or the
+/// string of its WebKit `AXSelectedTextMarkerRange` when that is [`with_more_breaks`]), else the
+/// string of its `AXSelectedTextRange`, else of its text markers.
 fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
+    let by_markers = || {
+        let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
+        ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
+    };
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
-        return Some((text, "text"));
+        return Some(match found(by_markers()) {
+            Some(marked) if with_more_breaks(&text, &marked) => (marked, "text markers"),
+            _ => (text, "text"),
+        });
     }
     let by_range = || {
         let range = ax::range(&ax::attribute(element, ns_string!("AXSelectedTextRange"))?)?;
@@ -893,11 +901,20 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     if let Some(text) = found(by_range()) {
         return Some((text, "range"));
     }
-    let by_markers = || {
-        let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
-        ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
-    };
     found(by_markers()).map(|text| (text, "text markers"))
+}
+
+/// Whether `marked` is `plain` with more line breaks: the same text once whitespace is set aside.
+/// Chromium's `AXSelectedText` joins a heading and the paragraph under it with nothing between;
+/// the string of its text markers keeps the break.
+fn with_more_breaks(plain: &str, marked: &str) -> bool {
+    let breaks = |text: &str| {
+        text.chars()
+            .filter(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+            .count()
+    };
+    let solid = |c: &char| !c.is_whitespace();
+    breaks(marked) > breaks(plain) && marked.chars().filter(solid).eq(plain.chars().filter(solid))
 }
 
 /// The part of selected range `(location, length)` worth asking the string of, within the
@@ -1383,6 +1400,60 @@ mod tests {
             readable_range((4, 6), None),
             Some((4, 6)),
             "asked as it is when the total is not told"
+        );
+    }
+
+    #[test]
+    fn the_marker_string_wins_only_as_the_same_text_with_more_breaks() {
+        let glued = "Принципы тестированияРазберетесь, почему.";
+        let cases = [
+            (
+                "Принципы тестирования\nРазберетесь, почему.",
+                true,
+                "a break",
+            ),
+            (
+                "Принципы тестирования\n\nРазберетесь, почему.",
+                true,
+                "a blank line",
+            ),
+            (
+                "Принципы тестирования\r\nРазберетесь, почему.",
+                true,
+                "CR LF",
+            ),
+            (
+                "Принципы тестирования\u{2029}Разберетесь, почему.",
+                true,
+                "U+2029",
+            ),
+            (
+                "\nПринципы тестированияРазберетесь, почему.\n",
+                true,
+                "at the ends",
+            ),
+            (glued, false, "the same text"),
+            (
+                "Принципы тестирования Разберетесь, почему.",
+                false,
+                "a space, no break",
+            ),
+            (
+                "Принципы тестирования\nРазберетесь, почему",
+                false,
+                "a mark lost",
+            ),
+            ("Принципы\nтестирования", false, "only a part"),
+            ("Другой текст\nвовсе.", false, "another text"),
+        ];
+        for (marked, wins, case) in cases {
+            assert_eq!(with_more_breaks(glued, marked), wins, "{case}");
+        }
+        assert!(!with_more_breaks("a\nb", "a\nb"), "breaks kept already");
+        assert!(!with_more_breaks("a\n\nb", "a\nb"), "fewer breaks");
+        assert!(
+            with_more_breaks("Title Body", "Title\nBody"),
+            "a space becomes a break"
         );
     }
 

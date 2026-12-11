@@ -312,6 +312,14 @@ fn the_limit_keeps_text_up_to_it_whole_and_cuts_longer_text_at_a_sentence_end() 
         ("Line one\n", true),
         "a line break ends a part"
     );
+    for break_ in ["\r", "\u{2028}", "\u{2029}"] {
+        let text = format!("Line one{break_}line two goes on");
+        assert_eq!(
+            within_limit(&text, 15),
+            (&text[..8 + break_.len()], true),
+            "{break_:?} ends a part"
+        );
+    }
     assert_eq!(
         within_limit("Привіт. Як справи у тебе", 12),
         ("Привіт.", true),
@@ -344,6 +352,18 @@ fn a_text_is_read_with_a_cue_first_in_the_settings_voice_and_frees_the_floor() {
     assert!(rig.sounds.heard.load(Ordering::SeqCst) > 0, "it was played");
     rig.silent();
     assert!(!rig.reading());
+}
+
+#[test]
+fn a_heading_is_spoken_apart_from_the_text_under_it() {
+    let rig = Rig::new("read-heading");
+    let id = rig.read_text("Testing principles\r\nLearn why. Study contracts.");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.spoken(),
+        ["Testing principles", "Learn why. Study contracts."]
+    );
+    rig.silent();
 }
 
 #[test]

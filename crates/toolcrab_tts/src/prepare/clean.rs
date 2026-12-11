@@ -60,14 +60,15 @@ enum Block {
 }
 
 /// The cleaned paragraphs of `text`, none empty. A paragraph ends at a blank line, a fence, a line
-/// with no letters or digits, or a line break after a sentence end; a heading and a list item are
-/// paragraphs of their own. U+2028 and U+2029 break lines as `\n` does.
+/// with no letters or digits, a line break after a sentence end or before a line whose first
+/// letter is upper-case (a heading or a title without a mark); a heading and a list item are
+/// paragraphs of their own. Any other line break is a space. `\r\n`, `\r`, U+2028 and U+2029
+/// break lines as `\n` does.
 pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
-    const BREAKS: [char; 3] = ['\n', '\u{2028}', '\u{2029}'];
-    let lines: Vec<&str> = text.split_inclusive(BREAKS).collect();
+    let lines = lines(text);
     let bodies: Vec<&str> = lines
         .iter()
-        .map(|line| line.trim_end_matches(|c| BREAKS.contains(&c) || c == '\r'))
+        .map(|line| line.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']))
         .collect();
     let mut out = Vec::new();
     let mut current: Vec<Ch> = Vec::new();
@@ -89,7 +90,11 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
             flush(&mut current, &mut out);
             continue;
         }
-        if block != Block::Text || ends_sentence(&current) {
+        let capital = content
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .is_some_and(char::is_uppercase);
+        if block != Block::Text || capital || ends_sentence(&current) {
             flush(&mut current, &mut out);
         }
         if !current.is_empty() {
@@ -117,6 +122,25 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
         }
     }
     flush(&mut current, &mut out);
+    out
+}
+
+/// The lines of `text`, each with its break: `\n`, `\r\n`, a lone `\r`, U+2028 or U+2029.
+fn lines(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let lone_cr = c == '\r' && chars.peek().is_none_or(|&(_, next)| next != '\n');
+        if lone_cr || matches!(c, '\n' | '\u{2028}' | '\u{2029}') {
+            let end = i + c.len_utf8();
+            out.push(&text[start..end]);
+            start = end;
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
     out
 }
 
@@ -512,6 +536,92 @@ mod tests {
     }
 
     #[test]
+    fn a_line_break_is_a_space_or_ends_the_paragraph() {
+        let cases: [(&str, &[&str]); 21] = [
+            (
+                "Заголовок\nТекст под ним.",
+                &["Заголовок", "Текст под ним."],
+            ),
+            (
+                "Заголовок\n\nТекст под ним.",
+                &["Заголовок", "Текст под ним."],
+            ),
+            (
+                "Заголовок\r\nТекст под ним.",
+                &["Заголовок", "Текст под ним."],
+            ),
+            (
+                "Заголовок\rТекст под ним.",
+                &["Заголовок", "Текст под ним."],
+            ),
+            ("Заголовок\u{2028}Текст.", &["Заголовок", "Текст."]),
+            ("Заголовок\u{2029}Текст.", &["Заголовок", "Текст."]),
+            ("Title\nBody text.", &["Title", "Body text."]),
+            (
+                "Раз\nТекст.\nДва\nЕщё текст.",
+                &["Раз", "Текст.", "Два", "Ещё текст."],
+            ),
+            ("Хлеб\nМолоко\nСыр", &["Хлеб", "Молоко", "Сыр"]),
+            (
+                "Заголовок\n«Цитата» под ним",
+                &["Заголовок", "«Цитата» под ним"],
+            ),
+            (
+                "фраза, перенесённая\nна новую строку.",
+                &["фраза, перенесённая на новую строку."],
+            ),
+            (
+                "a sentence wrapped\nin the middle.",
+                &["a sentence wrapped in the middle."],
+            ),
+            ("перенос\r\nв строке", &["перенос в строке"]),
+            ("перенос\rв строке", &["перенос в строке"]),
+            ("перенос\u{2028}в строке", &["перенос в строке"]),
+            ("Глава\n2 раздела", &["Глава 2 раздела"]),
+            ("\nЗаголовок\nТекст\n", &["Заголовок", "Текст"]),
+            ("\r\n\r\nТекст\r\n\r\n", &["Текст"]),
+            ("\n", &[]),
+            ("\r\n\u{2028}\u{2029}\r", &[]),
+            ("", &[]),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_over_its_paragraph_is_a_unit_of_its_own() {
+        let heading = "Принципы современного тестирования";
+        let first = "Разберетесь, почему необходимо тестировать поведение приложения, а не детали реализации.";
+        let second = "Изучите контракты, моки и стабы.";
+        for (break_, name) in [
+            ("\n", "LF"),
+            ("\n\n", "a blank line"),
+            ("\r\n", "CR LF"),
+            ("\u{2028}", "U+2028"),
+        ] {
+            let text = format!("{heading}{break_}{first} {second}");
+            let pieces = prepared(&text, &RU);
+            let units: Vec<(&str, bool)> = pieces
+                .iter()
+                .map(|piece| (piece.text.as_str(), piece.paragraph_end))
+                .collect();
+            assert_eq!(
+                units,
+                [
+                    (heading, true),
+                    (format!("{first} {second}").as_str(), true)
+                ],
+                "{name}"
+            );
+            assert_eq!(&text[pieces[0].source.clone()], heading, "{name}");
+        }
+        let wrapped = prepared("Мы обсудили, почему тесты\nпроверяют поведение.", &RU);
+        let units: Vec<&str> = wrapped.iter().map(|piece| piece.text.as_str()).collect();
+        assert_eq!(units, ["Мы обсудили, почему тесты проверяют поведение."]);
+    }
+
+    #[test]
     fn markdown_marks() {
         let cases: [(&str, &[&str]); 12] = [
             ("# Заголовок", &["Заголовок"]),
@@ -648,7 +758,7 @@ mod tests {
         let cases: [(&str, &[&str]); 9] = [
             (
                 "1. Begrüßung\nWir treffen uns am\n2. Dezember, 10 Uhr.",
-                &["Begrüßung Wir treffen uns am 2. Dezember, 10 Uhr."],
+                &["Begrüßung", "Wir treffen uns am 2. Dezember, 10 Uhr."],
             ),
             (
                 "1. Begrüßung.\nDas Treffen ist am\n2. Dezember.",

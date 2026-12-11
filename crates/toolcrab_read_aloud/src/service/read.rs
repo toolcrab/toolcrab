@@ -175,7 +175,7 @@ pub(crate) fn within_limit(text: &str, max: usize) -> (&str, bool) {
     let ends_sentence = |at: usize, c: char| {
         let after = text[at + c.len_utf8()..].chars().next();
         match c {
-            '\n' | '。' | '！' | '？' => true,
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' | '。' | '！' | '？' => true,
             '.' | '!' | '?' | '…' => after.is_none_or(char::is_whitespace),
             _ => false,
         }
