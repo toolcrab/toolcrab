@@ -4,6 +4,7 @@
 //! the disk, the search for the helper, a download, a deletion, the drop of the holder) runs on
 //! a thread of its own; the calls of the feature only read and change the cached state. Each
 //! change is published as a `Status`. At quit, `finish_stops` waits for the holders a stop drops.
+//! `read` reads text aloud with the model.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,16 @@ use std::time::{Duration, Instant};
 use toolcrab_engine_kit::{Budget, Clock, Holder, Keep, NoRoom};
 use toolcrab_fetch::set::{self, DownloadFailure, Downloads, Fetch, ModelState, Report};
 use toolcrab_fetch::{DownloadError, File};
+use toolcrab_speech::arbiter::Arbiter;
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
+
+mod read;
+
+pub use read::{
+    Found, MAX_READ_CHARS, Outcome, ReadError, Reading, Sounds, Source, Sources, within_limit,
+};
+use read::{Job, silence};
 
 /// The name of the holder's unloading thread.
 const THREAD: &str = "toolcrab-voice-model";
@@ -73,6 +82,11 @@ pub struct Status {
     /// The last deletion failed, beside `state`: what it left is used as it is, a whole set too.
     /// Kept until the next download or deletion starts.
     pub delete_failure: Option<DeleteFailure>,
+    /// A reading runs: from its command until its speech ends or it is stopped.
+    pub reading: bool,
+    /// The last reading found no room for the model in the memory budget; kept until the next
+    /// reading is asked for.
+    pub no_room: Option<NoRoom>,
 }
 
 /// The service's parts that differ in tests.
@@ -88,6 +102,14 @@ pub struct Deps<E> {
     pub clock: Arc<dyn Clock>,
     /// The memory limit the app's models share; none: the model is counted nowhere.
     pub budget: Option<Arc<Budget>>,
+    /// Sampling steps per unit: the machine's tier.
+    pub steps: u32,
+    /// The most characters a reading takes: `MAX_READ_CHARS`.
+    pub max_chars: usize,
+    /// The app's one arbiter, which the speech takes the floor of.
+    pub arbiter: Arbiter,
+    pub sounds: Arc<dyn Sounds>,
+    pub sources: Arc<dyn Sources>,
 }
 
 /// Gets each new `Status`, on the thread that made the change.
@@ -107,10 +129,18 @@ pub trait Model: Send + Sync {
     /// Takes the model out of memory and deletes its files, on a thread; refused while the
     /// service starts or the model downloads.
     fn delete(&self) -> Result<(), String>;
-    /// Stops the download and a deletion that waits for the folder, and hands the holder to a
-    /// thread that unloads and drops it (which stops the helper; `finish_stops` waits for it); it
-    /// leaves the budget once no deletion holds it. Nothing is published after this.
+    /// Stops the reading, the download and a deletion that waits for the folder, and hands the
+    /// holder to a thread that unloads and drops it (which stops the helper; `finish_stops` waits
+    /// for it); it leaves the budget once no deletion holds it. Nothing is published after this.
     fn stop(&self);
+    /// Starts a reading on a thread of its own, stopping the one before: an `Accepted` cue once
+    /// there is text, then the speech. Its number for `outcome`, or why it cannot start now
+    /// (with the error cue). Never blocks.
+    fn read(&self, reading: Reading) -> Result<u64, ReadError>;
+    /// Where reading `id` is; `None` for a number not given yet.
+    fn outcome(&self, id: u64) -> Option<Outcome>;
+    /// Stops the reading at once, a load or a speech under way too; nothing when none runs.
+    fn stop_reading(&self);
 }
 
 /// The running service of the voice model of engine `E`.
@@ -119,6 +149,11 @@ pub struct VoiceModel<E: Engine + 'static> {
     set: &'static ModelSet,
     fetch: Arc<dyn Fetch>,
     publish: Publish,
+    steps: u32,
+    max_chars: usize,
+    arbiter: Arbiter,
+    sounds: Arc<dyn Sounds>,
+    sources: Arc<dyn Sources>,
     me: Weak<Self>,
     /// Set by `stop` under `inner`; also the cancel of the claims the service waits for.
     stopped: AtomicBool,
@@ -135,6 +170,13 @@ struct Inner<E: Engine + 'static> {
     downloads: Downloads,
     deleting: bool,
     delete_failure: Option<DeleteFailure>,
+    /// The reading that runs.
+    job: Option<Arc<Job>>,
+    /// The number of the last reading begun, from 1.
+    jobs: u64,
+    /// Where reading `jobs` is.
+    outcome: Outcome,
+    no_room: Option<NoRoom>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -143,7 +185,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// What the budget's refusal of a load becomes.
 fn no_room(why: NoRoom) -> Error {
-    Error::LoadFailed(why.to_string())
+    Error::NoRoom(why)
 }
 
 /// The folders whose files a look, a download or a deletion reads or changes now, of every
@@ -303,12 +345,22 @@ pub fn start<E: Engine + 'static>(
         engine,
         clock,
         budget,
+        steps,
+        max_chars,
+        arbiter,
+        sounds,
+        sources,
     } = deps;
     let model = Arc::new_cyclic(|me| VoiceModel {
         dir,
         set,
         fetch: Arc::new(OneWriter(fetch)),
         publish,
+        steps,
+        max_chars,
+        arbiter,
+        sounds,
+        sources,
         me: me.clone(),
         stopped: AtomicBool::new(false),
         inner: Mutex::new(Inner {
@@ -318,6 +370,10 @@ pub fn start<E: Engine + 'static>(
             downloads: Downloads::default(),
             deleting: false,
             delete_failure: None,
+            job: None,
+            jobs: 0,
+            outcome: Outcome::Stopped,
+            no_room: None,
         }),
     });
     model.changed(&lock(&model.inner));
@@ -401,6 +457,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
             set: self.set,
             model,
             delete_failure: inner.delete_failure.clone(),
+            reading: inner.job.is_some(),
+            no_room: inner.no_room,
         }
     }
 
@@ -597,7 +655,10 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
                 inner.deleting = true;
                 inner.downloads.clear_failure();
                 inner.delete_failure = None;
+                let reading = Self::halt_reading(&mut inner);
                 self.changed(&inner);
+                drop(inner);
+                silence(reading);
                 Ok(())
             }
             Err(error) => Err(format!("cannot start the deletion: {error}")),
@@ -605,12 +666,13 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
     }
 
     fn stop(&self) {
-        let helper = {
+        let (helper, reading) = {
             let mut inner = lock(&self.inner);
             self.stopped.store(true, Ordering::Relaxed);
             inner.downloads.cancel();
-            inner.helper.take()
+            (inner.helper.take(), Self::halt_reading(&mut inner))
         };
+        silence(reading);
         // The unload stops the helper process and waits for it to exit. A deletion may hold the
         // holder too, so the unload is here and not left to the last drop.
         if let Some(Ok(holder)) = helper {
@@ -626,6 +688,18 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
                 log::warn!("read aloud: the voice model's holder dropped in place: {error}");
             }
         }
+    }
+
+    fn read(&self, reading: Reading) -> Result<u64, ReadError> {
+        self.begin(reading)
+    }
+
+    fn outcome(&self, id: u64) -> Option<Outcome> {
+        self.outcome_of(id)
+    }
+
+    fn stop_reading(&self) {
+        self.end_reading();
     }
 }
 

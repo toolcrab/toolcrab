@@ -118,6 +118,8 @@ pub enum Error {
     Cancelled,
     /// Starting or talking to the engine failed for another reason.
     Io(String),
+    /// The shared memory budget refused the load: other models in use take the room.
+    NoRoom(toolcrab_engine_kit::NoRoom),
 }
 
 impl fmt::Display for Error {
@@ -130,6 +132,7 @@ impl fmt::Display for Error {
             Self::BadRequest(why) => write!(f, "cannot speak this text: {why}"),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Io(why) => write!(f, "speech engine I/O: {why}"),
+            Self::NoRoom(why) => write!(f, "cannot load the speech model: {why}"),
         }
     }
 }

@@ -1790,6 +1790,21 @@ processes:
     force_needed: "Impossible de lui demander de se fermer ; seul un arrêt forcé l’arrête."
     survived_force: "Il est toujours en cours d’exécution après un arrêt forcé."
 
+read_aloud:
+  read:
+    starting: "La lecture à voix haute démarre ; réessayez dans un instant."
+    helper_missing: "L’assistant vocal est introuvable ; réinstallez Toolcrab."
+    engine_failed: "Le moteur vocal n’a pas démarré : %{reason}"
+    no_model: "Le modèle vocal n’est pas téléchargé ; téléchargez-le dans Réglages → Lecture à voix haute."
+    downloading: "Le modèle vocal est encore en téléchargement ; réessayez quand il sera terminé."
+    download_failed: "Le téléchargement du modèle vocal a échoué ; téléchargez-le de nouveau dans Réglages → Lecture à voix haute."
+    no_room: "Mémoire insuffisante : le modèle vocal a besoin de %{needs} Mo, et d’autres modèles en cours d’utilisation occupent %{busy} Mo. Réessayez quand ils auront fini."
+    empty_clipboard: "Le presse-papiers ne contient aucun texte à lire."
+    nothing_selected: "Rien n’est sélectionné."
+    copy_first: "Cette app ne donne son texte que par Copier : copiez-le d’abord, puis utilisez Lire le presse-papiers."
+    recording: "Rien n’est lu à voix haute pendant qu’une dictée enregistre."
+    failed: "La lecture à voix haute a échoué : %{reason}"
+
 timer:
   action:
     pause: "Pause"

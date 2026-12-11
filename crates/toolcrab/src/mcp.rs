@@ -1633,7 +1633,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (117, 118));
+        assert_eq!((off.len(), on.len()), (118, 119));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1726,7 +1726,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            117
+            118
         );
     }
 
@@ -1984,6 +1984,7 @@ mod tests {
                 "read_aloud_model_download",
                 "read_aloud_model_cancel",
                 "read_aloud_model_delete",
+                "read_aloud_stop",
                 "timer_start",
                 "timer_list",
                 "timer_pause",
@@ -2510,7 +2511,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 118] = {
+    const EFFECTS: [(&str, Effect); 119] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2595,6 +2596,7 @@ mod tests {
             ("read_aloud_model_download", Changes),
             ("read_aloud_model_cancel", Changes),
             ("read_aloud_model_delete", Destructive),
+            ("read_aloud_stop", Idempotent),
             ("timer_start", Changes),
             ("timer_list", ReadOnly),
             ("timer_pause", Idempotent),

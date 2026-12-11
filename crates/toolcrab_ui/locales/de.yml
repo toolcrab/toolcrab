@@ -1746,6 +1746,21 @@ processes:
     force_needed: "Er kann nicht zum Schließen aufgefordert werden; nur sofortiges Beenden beendet ihn."
     survived_force: "Er läuft nach dem sofortigen Beenden noch."
 
+read_aloud:
+  read:
+    starting: "Vorlesen startet gerade; versuche es gleich noch einmal."
+    helper_missing: "Das Sprachhilfsprogramm fehlt; installiere Toolcrab erneut."
+    engine_failed: "Die Sprachausgabe ist nicht gestartet: %{reason}"
+    no_model: "Das Stimmmodell ist nicht heruntergeladen; lade es in Einstellungen → Vorlesen herunter."
+    downloading: "Das Stimmmodell wird noch heruntergeladen; versuche es erneut, wenn es fertig ist."
+    download_failed: "Der Download des Stimmmodells ist fehlgeschlagen; lade es in Einstellungen → Vorlesen erneut herunter."
+    no_room: "Nicht genug Arbeitsspeicher: Das Stimmmodell braucht %{needs} MB, andere Modelle in Gebrauch belegen %{busy} MB. Versuche es erneut, wenn sie fertig sind."
+    empty_clipboard: "In der Zwischenablage ist kein Text zum Vorlesen."
+    nothing_selected: "Nichts ist ausgewählt."
+    copy_first: "Diese App gibt ihren Text nur über Kopieren heraus: Kopiere ihn zuerst und nutze dann „Zwischenablage vorlesen“."
+    recording: "Während eine Diktierung aufnimmt, wird nichts vorgelesen."
+    failed: "Vorlesen fehlgeschlagen: %{reason}"
+
 timer:
   action:
     pause: "Pausieren"

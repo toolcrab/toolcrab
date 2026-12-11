@@ -1790,6 +1790,21 @@ processes:
     force_needed: "Não é possível pedir que ele feche; só forçar o encerramento o encerra."
     survived_force: "Ele continua em execução após forçar o encerramento."
 
+read_aloud:
+  read:
+    starting: "Ler em voz alta está iniciando; tente de novo em um instante."
+    helper_missing: "O programa auxiliar de voz não foi encontrado; instale o Toolcrab de novo."
+    engine_failed: "O mecanismo de voz não iniciou: %{reason}"
+    no_model: "O modelo de voz não foi baixado; baixe-o em Ajustes → Ler em voz alta."
+    downloading: "O modelo de voz ainda está sendo baixado; tente de novo quando terminar."
+    download_failed: "O download do modelo de voz falhou; baixe-o de novo em Ajustes → Ler em voz alta."
+    no_room: "Memória insuficiente: o modelo de voz precisa de %{needs} MB, e outros modelos em uso ocupam %{busy} MB. Tente de novo quando terminarem."
+    empty_clipboard: "A área de transferência não tem texto para ler."
+    nothing_selected: "Nada está selecionado."
+    copy_first: "Este app só entrega o texto pelo Copiar: copie-o primeiro e depois use Ler área de transferência."
+    recording: "Nada é lido em voz alta enquanto um ditado grava."
+    failed: "A leitura em voz alta falhou: %{reason}"
+
 timer:
   action:
     pause: "Pausar"

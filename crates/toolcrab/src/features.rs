@@ -101,11 +101,15 @@ pub fn all_features() -> AppFeatures {
         toolcrab_dictation::DictationFeature::default()
             .with_notifier(notifier.clone())
             .with_ducking(ducking)
-            .with_arbiter(arbiter)
+            .with_arbiter(arbiter.clone())
             .with_budget(budget.clone()),
     );
     if toolcrab_read_aloud::OFFERED || cfg!(test) {
-        app.add(toolcrab_read_aloud::ReadAloudFeature::default().with_budget(budget));
+        app.add(
+            toolcrab_read_aloud::ReadAloudFeature::default()
+                .with_budget(budget)
+                .with_arbiter(arbiter),
+        );
     }
     app.add(crate::agent_hub::AgentHubFeature);
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));

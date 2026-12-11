@@ -1,5 +1,10 @@
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
+
+use toolcrab_speech::capture::Format;
+use toolcrab_speech::cue::Cue;
+use toolcrab_speech::playback::{Output, PlaySignals};
 
 use toolcrab_fetch::set::FailureCause;
 use toolcrab_tts::Unit;
@@ -83,7 +88,7 @@ impl Fetch for FakeFetch {
 }
 
 /// Wall time that stands still.
-struct Still;
+pub(crate) struct Still;
 
 impl Clock for Still {
     fn now_ms(&self) -> u64 {
@@ -92,7 +97,7 @@ impl Clock for Still {
 }
 
 /// Waits up to five seconds for `done`.
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -135,6 +140,130 @@ pub(crate) fn deps(
         }),
         clock: Arc::new(Still),
         budget,
+        steps: 1,
+        max_chars: MAX_READ_CHARS,
+        arbiter: Arbiter::default(),
+        sounds: Arc::new(FakeSounds::default()),
+        sources: Arc::new(FakeSources::default()),
+    }
+}
+
+/// The cues asked for, and outputs that take every sample at once and count it.
+#[derive(Default)]
+pub(crate) struct FakeSounds {
+    pub(crate) cues: Mutex<Vec<Cue>>,
+    /// Outputs opened so far.
+    pub(crate) opened: AtomicUsize,
+    /// Outputs started and not stopped.
+    pub(crate) running: Arc<AtomicUsize>,
+    /// Samples the outputs took.
+    pub(crate) heard: Arc<AtomicU64>,
+    pub(crate) no_device: AtomicBool,
+}
+
+impl FakeSounds {
+    pub(crate) fn cues(&self) -> Vec<Cue> {
+        lock(&self.cues).clone()
+    }
+}
+
+impl Sounds for FakeSounds {
+    fn output(&self) -> Result<Box<dyn Output>, String> {
+        if self.no_device.load(Ordering::SeqCst) {
+            return Err("no output device".into());
+        }
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(Drain {
+            running: self.running.clone(),
+            heard: self.heard.clone(),
+            thread: None,
+        }))
+    }
+
+    fn cue(&self, cue: Cue) {
+        lock(&self.cues).push(cue);
+    }
+}
+
+/// An output whose thread takes what the ring holds as soon as it is there.
+struct Drain {
+    running: Arc<AtomicUsize>,
+    heard: Arc<AtomicU64>,
+    thread: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+}
+
+impl Output for Drain {
+    fn format(&self) -> Format {
+        Format {
+            rate: toolcrab_tts::SAMPLE_RATE,
+            channels: 1,
+        }
+    }
+
+    fn start(
+        &mut self,
+        mut ring: rtrb::Consumer<f32>,
+        signals: Arc<PlaySignals>,
+    ) -> toolcrab_speech::engine::Result<()> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopped, heard) = (stop.clone(), self.heard.clone());
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::SeqCst) {
+                let n = ring.slots();
+                if let Ok(chunk) = ring.read_chunk(n) {
+                    chunk.commit_all();
+                }
+                signals.played.fetch_add(n as u64, Ordering::SeqCst);
+                heard.fetch_add(n as u64, Ordering::SeqCst);
+                std::thread::park_timeout(Duration::from_millis(1));
+            }
+        });
+        self.running.fetch_add(1, Ordering::SeqCst);
+        self.thread = Some((stop, thread));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some((stop, thread)) = self.thread.take() {
+            stop.store(true, Ordering::SeqCst);
+            thread.thread().unpark();
+            let _ = thread.join();
+            self.running.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A clipboard and a selection that hold what a test puts there, and count their reads.
+pub(crate) struct FakeSources {
+    pub(crate) clipboard: Mutex<Result<Found, String>>,
+    pub(crate) selection: Mutex<Result<Found, String>>,
+    pub(crate) clipboard_reads: AtomicUsize,
+}
+
+impl Default for FakeSources {
+    fn default() -> Self {
+        Self {
+            clipboard: Mutex::new(Ok(Found::Nothing)),
+            selection: Mutex::new(Ok(Found::Nothing)),
+            clipboard_reads: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl FakeSources {
+    pub(crate) fn copy(&self, text: &str) {
+        *lock(&self.clipboard) = Ok(Found::Text(text.into()));
+    }
+}
+
+impl Sources for FakeSources {
+    fn clipboard(&self) -> Result<Found, String> {
+        self.clipboard_reads.fetch_add(1, Ordering::SeqCst);
+        lock(&self.clipboard).clone()
+    }
+
+    fn selection(&self) -> Result<Found, String> {
+        lock(&self.selection).clone()
     }
 }
 
@@ -887,6 +1016,11 @@ fn a_stop_returns_while_the_helper_exits_and_the_quit_waits_for_it() {
             }),
             clock: Arc::new(Still),
             budget: Some(budget.clone()),
+            steps: 1,
+            max_chars: MAX_READ_CHARS,
+            arbiter: Arbiter::default(),
+            sounds: Arc::new(FakeSounds::default()),
+            sources: Arc::new(FakeSources::default()),
         },
         Keep::FiveMinutes,
         Arc::new(|_| {}),

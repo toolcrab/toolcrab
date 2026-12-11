@@ -17,5 +17,9 @@ toolcrab_core.workspace = true
 toolcrab_engine_kit.workspace = true
 toolcrab_fetch.workspace = true
 toolcrab_platform.workspace = true
+toolcrab_speech.workspace = true
 toolcrab_tts.workspace = true
 toolcrab_ui.workspace = true
+
+[dev-dependencies]
+rtrb.workspace = true

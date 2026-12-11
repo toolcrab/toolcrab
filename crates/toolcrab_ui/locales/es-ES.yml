@@ -1790,6 +1790,21 @@ processes:
     force_needed: "No se le puede pedir que se cierre; solo forzar la detención lo detiene."
     survived_force: "Sigue en ejecución después de forzar la detención."
 
+read_aloud:
+  read:
+    starting: "Leer en voz alta se está iniciando; vuelve a intentarlo en un momento."
+    helper_missing: "Falta el programa auxiliar de voz; vuelve a instalar Toolcrab."
+    engine_failed: "El motor de voz no se ha iniciado: %{reason}"
+    no_model: "El modelo de voz no está descargado; descárgalo en Ajustes → Leer en voz alta."
+    downloading: "El modelo de voz todavía se está descargando; vuelve a intentarlo cuando termine."
+    download_failed: "Ha fallado la descarga del modelo de voz; vuelve a descargarlo en Ajustes → Leer en voz alta."
+    no_room: "No hay memoria suficiente: el modelo de voz necesita %{needs} MB y otros modelos en uso ocupan %{busy} MB. Vuelve a intentarlo cuando terminen."
+    empty_clipboard: "El portapapeles no tiene texto para leer."
+    nothing_selected: "No hay nada seleccionado."
+    copy_first: "Esta app solo entrega su texto con Copiar: cópialo primero y luego usa Leer portapapeles."
+    recording: "No se lee nada en voz alta mientras un dictado graba."
+    failed: "Ha fallado la lectura en voz alta: %{reason}"
+
 timer:
   action:
     pause: "Pausar"

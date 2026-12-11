@@ -325,6 +325,8 @@ mod tests {
             set: &Q8,
             model,
             delete_failure: None,
+            reading: false,
+            no_room: None,
         }
     }
 

@@ -10,7 +10,7 @@ use toolcrab_tts::{Quant, tier};
 
 use super::*;
 use crate::service::DeleteFailure;
-use crate::service::tests::{FakeFetch, SET, deps, folder, install};
+use crate::service::tests::{FakeFetch, FakeSources, SET, deps, folder, install};
 
 const GIB: u64 = 1 << 30;
 
@@ -190,9 +190,12 @@ fn feature(dir: &std::path::Path, budget: &Arc<Budget>) -> (ReadAloudFeature, St
     let started = Started::default();
     let slot = started.clone();
     let feature = ReadAloudFeature {
-        start_model: Box::new(move |budget, keep, publish| {
+        start_model: Box::new(move |budget, arbiter, keep, publish| {
             let model = service::start(
-                deps(&dir, true, Arc::new(FakeFetch::default()), budget),
+                Deps {
+                    arbiter,
+                    ..deps(&dir, true, Arc::new(FakeFetch::default()), budget)
+                },
                 keep,
                 publish,
             )?;
@@ -248,6 +251,7 @@ fn the_commands_need_a_running_feature_and_the_status_names_the_model() {
             "speed_percent": 100,
             "default_language": "auto",
             "default_language_in_use": "en",
+            "reading": false,
         })
     );
     run(&mut feature, MODEL_DOWNLOAD).unwrap();
@@ -382,12 +386,14 @@ fn a_keep_changed_after_the_start_reaches_the_holder() {
 #[test]
 fn a_failed_start_leaves_no_status_behind() {
     let mut feature = ReadAloudFeature {
-        start_model: Box::new(|_, _, publish| {
+        start_model: Box::new(|_, _, _, publish| {
             publish(Status {
                 state: State::Unready(Reason::Starting),
                 set: &SET,
                 model: ModelState::Missing,
                 delete_failure: None,
+                reading: false,
+                no_room: None,
             });
             Err(anyhow!("no thread for the start"))
         }),
@@ -531,6 +537,8 @@ fn the_status_answers_every_reason_and_names_no_path() {
             set: &SET,
             model,
             delete_failure,
+            reading: false,
+            no_room: None,
         };
         let mut expected = json!({
             "state": if ready { "ready" } else { "unready" },
@@ -540,6 +548,7 @@ fn the_status_answers_every_reason_and_names_no_path() {
             "speed_percent": 50,
             "default_language": "auto",
             "default_language_in_use": "de",
+            "reading": false,
         });
         for (key, value) in extra.as_object().unwrap() {
             expected[key] = value.clone();
@@ -557,6 +566,8 @@ fn the_status_gives_the_stored_speed_and_language_and_the_language_in_use() {
         set: &SET,
         model: ModelState::Ready,
         delete_failure: None,
+        reading: false,
+        no_room: None,
     };
     for (speed, language, ui, in_use) in [
         (50, "auto", "ja", "en"),
@@ -579,5 +590,197 @@ fn the_status_gives_the_stored_speed_and_language_and_the_language_in_use() {
             (json!(speed), json!(language), json!(in_use)),
             "{speed} {language} in {ui}"
         );
+    }
+}
+
+#[test]
+fn the_read_commands_are_the_users_only_and_only_the_stop_is_offered_to_agents() {
+    let feature = ReadAloudFeature::default();
+    let settings = toolcrab_core::Settings::default();
+    let commands = feature.commands();
+    let offered = |name: &str| {
+        let spec = commands.iter().find(|spec| spec.name == name).unwrap();
+        spec.offered_to_agents(&settings)
+    };
+    for name in [READ_CLIPBOARD, READ_SELECTION, READ_RESULT] {
+        assert!(!offered(name), "{name} is never offered to agents");
+    }
+    assert!(
+        offered(STOP),
+        "an agent may stop a reading, as it may a dictation"
+    );
+    assert!(offered(STATUS));
+}
+
+/// A started feature over the fakes whose clipboard is `sources`, with the model's files when
+/// `files`.
+fn reading_feature(
+    name: &str,
+    files: bool,
+    sources: Arc<FakeSources>,
+) -> (ReadAloudFeature, PathBuf) {
+    let dir = folder(name);
+    if files {
+        install(&dir);
+    }
+    let at = dir.clone();
+    let mut feature = ReadAloudFeature {
+        start_model: Box::new(move |budget, arbiter, keep, publish| {
+            let deps = Deps {
+                arbiter,
+                sources: sources.clone(),
+                ..deps(&at, true, Arc::new(FakeFetch::default()), budget)
+            };
+            Ok(service::start(deps, keep, publish)? as Arc<dyn Model>)
+        }),
+        ..ReadAloudFeature::default()
+    };
+    feature.start().unwrap();
+    (feature, dir)
+}
+
+/// Asks `READ_RESULT` as the CLI does until the answer has no `poll`.
+fn follow(feature: &mut ReadAloudFeature, mut answer: Value) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(poll) = answer.get("poll").cloned() {
+        assert_eq!(poll["command"], READ_RESULT);
+        assert!(Instant::now() < deadline, "no end: {answer}");
+        std::thread::sleep(Duration::from_millis(1));
+        answer = feature.handle(Command::new(READ_RESULT, poll["args"].clone()))?;
+    }
+    Ok(answer)
+}
+
+#[test]
+fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
+    let sources = Arc::new(FakeSources::default());
+    sources.copy("Secret words here.");
+    let (mut feature, dir) = reading_feature("feature-read", true, sources.clone());
+    wait_for_state(&mut feature, "ready");
+    let started = run(&mut feature, READ_CLIPBOARD).unwrap();
+    assert_eq!(started["reading"], 1);
+    let ended = follow(&mut feature, started).unwrap();
+    assert!(
+        ["speaking", "finished"].contains(&ended["state"].as_str().unwrap()),
+        "{ended}"
+    );
+    assert_eq!(ended["cut"], false);
+    assert!(!ended.to_string().contains("Secret"), "{ended}");
+    let status = run(&mut feature, STATUS).unwrap();
+    assert!(!status.to_string().contains("Secret"), "{status}");
+
+    *lock(&sources.clipboard) = Ok(service::Found::Nothing);
+    // It may end before the command answers: then the command answers the error itself.
+    let ended = run(&mut feature, READ_CLIPBOARD).and_then(|started| {
+        assert_eq!(started["reading"], 2);
+        follow(&mut feature, started)
+    });
+    assert_eq!(
+        ended.unwrap_err().to_string(),
+        "The clipboard holds no text to read."
+    );
+    assert_eq!(
+        feature
+            .handle(Command::new(READ_RESULT, json!({ "reading": 1 })))
+            .unwrap(),
+        json!({ "reading": 1, "state": "replaced" })
+    );
+    assert_eq!(
+        feature
+            .handle(Command::new(READ_RESULT, json!({ "reading": 3 })))
+            .unwrap_err()
+            .to_string(),
+        "no reading 3 was asked for"
+    );
+    assert_eq!(
+        run(&mut feature, STOP).unwrap(),
+        json!({ "reading": false })
+    );
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_read_command_of_an_unready_model_is_refused_with_its_reason() {
+    let (mut feature, dir) = reading_feature("feature-unready", false, Arc::default());
+    wait_for_state(&mut feature, "no_model");
+    assert_eq!(
+        run(&mut feature, READ_SELECTION).unwrap_err().to_string(),
+        "The voice model is not downloaded; download it in Settings → Read aloud."
+    );
+    assert_eq!(run(&mut feature, STATUS).unwrap()["reading"], false);
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn no_room_shows_as_its_own_reason_in_the_status_and_a_reading_as_reading() {
+    let status = Status {
+        state: State::Ready,
+        set: &SET,
+        model: ModelState::Ready,
+        delete_failure: None,
+        reading: false,
+        no_room: Some(toolcrab_engine_kit::NoRoom {
+            needs: 1_400_000_000,
+            busy: 3_000_000_001,
+        }),
+    };
+    let answer = status_json(&status, &ReadAloudSettings::default(), "en");
+    assert_eq!(answer["state"], "unready");
+    assert_eq!(answer["reason"], "no_room");
+    assert_eq!(
+        answer["detail"],
+        "Not enough memory: the voice model needs 1400 MB, and other models in use take 3001 \
+         MB. Try again once they are done."
+    );
+    let reading = Status {
+        reading: true,
+        no_room: None,
+        ..status
+    };
+    let answer = status_json(&reading, &ReadAloudSettings::default(), "en");
+    assert_eq!(
+        (answer["state"].clone(), answer["reading"].clone()),
+        (json!("ready"), json!(true))
+    );
+}
+
+#[test]
+fn every_read_error_is_translated_in_every_language() {
+    use toolcrab_ui::i18n::LANGUAGES as UI_LANGUAGES;
+    let failure = DownloadFailure {
+        cause: FailureCause::Network,
+        detail: "offline".into(),
+    };
+    let errors = [
+        ReadError::Unready(Reason::Starting),
+        ReadError::Unready(Reason::HelperMissing("/app/toolcrab-tts".into())),
+        ReadError::Unready(Reason::EngineFailed("boom".into())),
+        ReadError::Unready(Reason::NoModel),
+        ReadError::Unready(Reason::Downloading { done: 1, total: 2 }),
+        ReadError::Unready(Reason::DownloadFailed(failure)),
+        ReadError::NoRoom(toolcrab_engine_kit::NoRoom { needs: 1, busy: 2 }),
+        ReadError::EmptyClipboard,
+        ReadError::NothingSelected,
+        ReadError::CopyFirst,
+        ReadError::Recording,
+        ReadError::Failed("boom".into()),
+    ];
+    for error in &errors {
+        let english = read_error_text("en", error);
+        for language in UI_LANGUAGES {
+            let text = read_error_text(language.code, error);
+            assert!(
+                !text.starts_with("read_aloud.") && !text.contains("%{"),
+                "{error:?} in {}: {text}",
+                language.code
+            );
+            assert!(
+                language.code == "en" || text != english,
+                "{error:?} untranslated in {}",
+                language.code
+            );
+        }
     }
 }

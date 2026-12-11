@@ -1772,6 +1772,21 @@ processes:
     force_needed: "It cannot be asked to close; only a force stop ends it."
     survived_force: It is still running after a force stop.
 
+read_aloud:
+  read:
+    starting: "Read aloud is starting; try again in a moment."
+    helper_missing: "The speech helper is missing; install Toolcrab again."
+    engine_failed: "The speech engine did not start: %{reason}"
+    no_model: "The voice model is not downloaded; download it in Settings → Read aloud."
+    downloading: "The voice model is still downloading; try again once it is done."
+    download_failed: "The voice model's download failed; download it again in Settings → Read aloud."
+    no_room: "Not enough memory: the voice model needs %{needs} MB, and other models in use take %{busy} MB. Try again once they are done."
+    empty_clipboard: "The clipboard holds no text to read."
+    nothing_selected: "Nothing is selected."
+    copy_first: "This app gives its text only through Copy: copy it first, then use Read clipboard."
+    recording: "Nothing is read aloud while a dictation records."
+    failed: "Reading aloud failed: %{reason}"
+
 timer:
   action:
     pause: Pause

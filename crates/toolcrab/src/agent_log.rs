@@ -1859,6 +1859,12 @@ read_aloud.model_cancel: changed | read_aloud.model_cancel
 read_aloud.model_cancel odd: read_aloud.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 read_aloud.model_delete: changed | read_aloud.model_delete
 read_aloud.model_delete odd: read_aloud.model_delete x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.read_clipboard: changed | read_aloud.read_clipboard
+read_aloud.read_clipboard odd: read_aloud.read_clipboard x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.read_selection: changed | read_aloud.read_selection
+read_aloud.read_selection odd: read_aloud.read_selection x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.stop: changed | read_aloud.stop
+read_aloud.stop odd: read_aloud.stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1

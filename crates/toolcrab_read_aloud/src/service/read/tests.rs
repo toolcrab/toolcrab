@@ -1,0 +1,661 @@
+use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc::channel;
+
+use toolcrab_engine_kit::{Budget, Holder, Keep};
+use toolcrab_fetch::DownloadError;
+use toolcrab_speech::arbiter::{Arbiter, Voice};
+use toolcrab_tts::fake::{Clock as FakeClock, FakeEngine, RealClock};
+use toolcrab_tts::{LoadOptions, Loads, ModelFiles};
+
+use super::*;
+use crate::service::tests::{
+    FakeFetch, FakeSounds, FakeSources, Step, deps, folder, install, until,
+};
+use crate::service::{Deps, Model, Publish, Status, start};
+
+/// The fake engine's waits: each load, and each piece of a unit's sound.
+const LOAD: Duration = Duration::from_millis(1);
+const CHUNK: Duration = Duration::from_millis(2);
+/// The limit the rig reads with.
+const MAX: usize = 60;
+
+/// Lets `left` waits through, every one while it is `None`.
+#[derive(Default)]
+struct Gate {
+    left: Mutex<Option<usize>>,
+    waiting: AtomicUsize,
+    moved: Condvar,
+}
+
+impl Gate {
+    fn set(&self, left: Option<usize>) {
+        *lock(&self.left) = left;
+        self.moved.notify_all();
+    }
+
+    fn pass(&self) {
+        let mut left = lock(&self.left);
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        while *left == Some(0) {
+            left = self.moved.wait(left).unwrap_or_else(|e| e.into_inner());
+        }
+        if let Some(n) = left.as_mut() {
+            *n -= 1;
+        }
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn waits(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// The engine's clock: a load and a piece of sound each pass their own gate.
+#[derive(Default)]
+struct Gates {
+    load: Gate,
+    chunk: Gate,
+}
+
+impl FakeClock for Gates {
+    fn sleep(&self, duration: Duration) {
+        match duration {
+            LOAD => self.load.pass(),
+            CHUNK => self.chunk.pass(),
+            _ => {}
+        }
+    }
+}
+
+struct Rig {
+    dir: PathBuf,
+    fetch: Arc<FakeFetch>,
+    published: Arc<Mutex<Vec<Status>>>,
+    budget: Arc<Budget>,
+    arbiter: Arbiter,
+    sounds: Arc<FakeSounds>,
+    sources: Arc<FakeSources>,
+    gates: Arc<Gates>,
+    model: Arc<VoiceModel<FakeEngine>>,
+}
+
+impl Rig {
+    /// A ready model over the gated engine, reading at most `MAX` characters.
+    fn new(name: &str) -> Self {
+        let rig = Self::with(name, true, |_| {});
+        until("the start", || rig.model.status().state == State::Ready);
+        rig
+    }
+
+    /// `new` without the wait for the start, and `change` made to the parts.
+    fn with(name: &str, files: bool, change: impl FnOnce(&mut Deps<FakeEngine>)) -> Self {
+        let dir = folder(name);
+        if files {
+            install(&dir);
+        }
+        let fetch = Arc::new(FakeFetch::default());
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let seen = published.clone();
+        let publish: Publish = Arc::new(move |status| lock(&seen).push(status));
+        let budget = Arc::new(Budget::new(1_000));
+        let (arbiter, sounds, sources) = (Arbiter::default(), Arc::default(), Arc::default());
+        let gates = Arc::new(Gates::default());
+        let clock = gates.clone();
+        let deps = Deps {
+            engine: Box::new(move || {
+                Ok(FakeEngine::new(clock)
+                    .with_load_delay(LOAD)
+                    .with_chunk_delay(CHUNK))
+            }),
+            max_chars: MAX,
+            arbiter: Arbiter::clone(&arbiter),
+            sounds: Arc::clone(&sounds) as Arc<dyn Sounds>,
+            sources: Arc::clone(&sources) as Arc<dyn Sources>,
+            ..deps(&dir, true, fetch.clone(), Some(budget.clone()))
+        };
+        let mut deps = deps;
+        change(&mut deps);
+        let model = start(deps, Keep::FiveMinutes, publish).unwrap();
+        Self {
+            dir,
+            fetch,
+            published,
+            budget,
+            arbiter,
+            sounds,
+            sources,
+            gates,
+            model,
+        }
+    }
+
+    fn read_in(&self, source: Source, language: Language) -> Result<u64, ReadError> {
+        Model::read(
+            &*self.model,
+            Reading {
+                source,
+                speed: 1.0,
+                language,
+            },
+        )
+    }
+
+    fn read(&self, source: Source) -> Result<u64, ReadError> {
+        self.read_in(source, Language::En)
+    }
+
+    /// Puts `text` on the clipboard and reads it.
+    fn read_text(&self, text: &str) -> u64 {
+        self.sources.copy(text);
+        self.read(Source::Clipboard).unwrap()
+    }
+
+    fn outcome(&self, id: u64) -> Outcome {
+        Model::outcome(&*self.model, id).unwrap()
+    }
+
+    /// Waits for reading `id` to end and gives how.
+    fn ended(&self, id: u64) -> Outcome {
+        until("the reading's end", || {
+            !matches!(
+                self.outcome(id),
+                Outcome::Preparing | Outcome::Speaking { .. }
+            ) && !self.reading()
+        });
+        self.outcome(id)
+    }
+
+    fn reading(&self) -> bool {
+        self.model.status().reading
+    }
+
+    fn cues(&self) -> Vec<Cue> {
+        self.sounds.cues()
+    }
+
+    fn engine(&self) -> Arc<SpeechHolder<FakeEngine>> {
+        self.model.holder().unwrap()
+    }
+
+    /// The texts the engine was asked to speak.
+    fn spoken(&self) -> Vec<String> {
+        self.engine()
+            .loader()
+            .0
+            .units()
+            .into_iter()
+            .map(|unit| unit.text)
+            .collect()
+    }
+
+    /// Reads a text of two units and waits while the second is being spoken and the first plays.
+    fn speaking(&self) -> u64 {
+        self.gates.chunk.set(Some(toolcrab_tts::fake::CHUNKS));
+        let id = self.read_text("First one here. Second one here.");
+        until("the second unit", || {
+            self.gates.chunk.waits() && self.spoken().len() == 2
+        });
+        assert_eq!(self.outcome(id), Outcome::Speaking { cut: false });
+        assert_eq!(self.arbiter.sounding(), Some(Voice::ReadAloud));
+        assert!(self.reading());
+        id
+    }
+
+    /// The speech's sound is gone: no floor and no output running.
+    fn silent(&self) {
+        until("the silence", || {
+            self.arbiter.sounding().is_none() && self.sounds.running.load(Ordering::SeqCst) == 0
+        });
+    }
+
+    fn open(&self) {
+        self.gates.load.set(None);
+        self.gates.chunk.set(None);
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.open();
+        self.model.stop();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn the_limit_keeps_text_up_to_it_whole_and_cuts_longer_text_at_a_sentence_end() {
+    assert_eq!(within_limit("", 10), ("", false));
+    assert_eq!(
+        within_limit("a", 1),
+        ("a", false),
+        "one char at a limit of one"
+    );
+    assert_eq!(
+        within_limit("ab", 1),
+        ("a", true),
+        "no end, no space: at the limit"
+    );
+    let at_limit = "Word word. Word.";
+    assert_eq!(
+        within_limit(at_limit, 16),
+        (at_limit, false),
+        "exactly the limit"
+    );
+    assert_eq!(
+        within_limit("Word word. Words.", 16),
+        ("Word word.", true),
+        "one over: after the last whole sentence"
+    );
+    assert_eq!(
+        within_limit("It costs 3.50 euros today", 12),
+        ("It costs", true),
+        "a point inside a number ends no sentence: at the last space"
+    );
+    assert_eq!(
+        within_limit("Line one\nline two goes on", 15),
+        ("Line one\n", true),
+        "a line break ends a part"
+    );
+    assert_eq!(
+        within_limit("Привіт. Як справи у тебе", 12),
+        ("Привіт.", true),
+        "counted in characters, cut on a character boundary"
+    );
+    assert_eq!(within_limit("これは。日本語です", 6), ("これは。", true));
+    let long = "Word word. ".repeat(MAX_READ_CHARS);
+    let (kept, cut) = within_limit(&long, MAX_READ_CHARS);
+    assert!(cut && kept.chars().count() <= MAX_READ_CHARS && kept.ends_with('.'));
+}
+
+#[test]
+fn a_text_is_read_with_a_cue_first_in_the_settings_voice_and_frees_the_floor() {
+    let rig = Rig::new("read-plain");
+    let id = rig.read_text("Hello there. This is a test.\n\nA second paragraph.");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.cues(),
+        [Cue::Accepted],
+        "the end of a whole text is silent"
+    );
+    assert_eq!(
+        rig.spoken(),
+        ["Hello there.", "This is a test.", "A second paragraph."]
+    );
+    let unit = rig.engine().loader().0.units()[0].clone();
+    assert_eq!(unit.steps, 1, "the tier's steps");
+    assert!(unit.duration.is_some(), "English is budgeted");
+    assert!(unit.voice.path.ends_with("voices/en-f1.rvq"), "{unit:?}");
+    assert!(rig.sounds.heard.load(Ordering::SeqCst) > 0, "it was played");
+    rig.silent();
+    assert!(!rig.reading());
+}
+
+#[test]
+fn text_of_a_language_without_voices_is_read_in_the_default_languages_voice() {
+    let rig = Rig::new("read-fallback");
+    rig.sources.copy("これは日本語です。");
+    let id = rig.read_in(Source::Clipboard, Language::De).unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    let unit = rig.engine().loader().0.units()[0].clone();
+    assert!(unit.voice.path.ends_with("voices/de-f1.rvq"), "{unit:?}");
+}
+
+#[test]
+fn nothing_to_read_is_its_own_cue_and_error_and_loads_nothing() {
+    let rig = Rig::new("read-nothing");
+    for text in ["", " \n\t  ", "."] {
+        lock(&rig.sounds.cues).clear();
+        let id = rig.read_text(text);
+        assert_eq!(
+            rig.ended(id),
+            Outcome::Failed(ReadError::EmptyClipboard),
+            "{text:?}"
+        );
+        assert_eq!(
+            rig.cues(),
+            [Cue::NothingToRead],
+            "{text:?}: no accepted cue"
+        );
+    }
+    *lock(&rig.sources.clipboard) = Ok(Found::Nothing);
+    let id = rig.read(Source::Clipboard).unwrap();
+    assert_eq!(rig.ended(id), Outcome::Failed(ReadError::EmptyClipboard));
+    assert!(rig.spoken().is_empty());
+    assert_eq!(rig.engine().loader().0.loads(), 0, "no load for nothing");
+}
+
+#[test]
+fn one_character_is_read() {
+    let rig = Rig::new("read-one");
+    let id = rig.read_text("A");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken(), ["A"]);
+}
+
+#[test]
+fn a_text_at_the_limit_is_read_whole_and_one_over_is_cut_with_the_cue_at_its_end() {
+    let rig = Rig::new("read-limit");
+    let whole = format!("{}Word.", "Word word. ".repeat(5));
+    assert_eq!(whole.chars().count(), MAX);
+    let id = rig.read_text(&whole);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(
+        rig.spoken().concat().to_lowercase().matches("word").count(),
+        11
+    );
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+
+    lock(&rig.sounds.cues).clear();
+    let over = format!("{}Words.", "Word word. ".repeat(5));
+    let id = rig.read_text(&over);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: true });
+    assert!(!rig.spoken().concat().contains("Words"));
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::NothingToRead]);
+}
+
+#[test]
+fn the_selection_is_read_only_when_given_and_the_clipboard_is_never_touched() {
+    let rig = Rig::new("read-selection");
+    *lock(&rig.sources.selection) = Ok(Found::Text("Selected words.".into()));
+    let id = rig.read(Source::Selection).unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken(), ["Selected words."]);
+    for (found, error, cue) in [
+        (
+            Ok(Found::Nothing),
+            ReadError::NothingSelected,
+            Cue::NothingToRead,
+        ),
+        (Ok(Found::CopyOnly), ReadError::CopyFirst, Cue::Error),
+        (
+            Err("reading the selection needs the Accessibility permission".into()),
+            ReadError::Failed("reading the selection needs the Accessibility permission".into()),
+            Cue::Error,
+        ),
+    ] {
+        lock(&rig.sounds.cues).clear();
+        *lock(&rig.sources.selection) = found;
+        let id = rig.read(Source::Selection).unwrap();
+        assert_eq!(rig.ended(id), Outcome::Failed(error));
+        assert_eq!(rig.cues(), [cue]);
+    }
+    assert_eq!(rig.sources.clipboard_reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_stop_before_the_load_ends_never_speaks() {
+    let rig = Rig::new("stop-loading");
+    rig.gates.load.set(Some(0));
+    let id = rig.read_text("Never heard.");
+    until("the load", || rig.gates.load.waits());
+    assert!(rig.reading());
+    Model::stop_reading(&*rig.model);
+    assert!(!rig.reading(), "at once");
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    rig.gates.load.set(None);
+    until("the load's end", || !rig.engine().state().busy);
+    assert!(rig.spoken().is_empty());
+    assert_eq!(rig.sounds.opened.load(Ordering::SeqCst), 0, "no output");
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    assert_eq!(rig.cues(), [Cue::Accepted], "a stop is silent");
+}
+
+#[test]
+fn a_stop_during_the_speech_silences_it_at_once() {
+    let rig = Rig::new("stop-speaking");
+    let id = rig.speaking();
+    Model::stop_reading(&*rig.model);
+    assert!(!rig.reading());
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    rig.silent();
+    rig.open();
+    until("the second unit's end", || !rig.engine().state().busy);
+    assert_eq!(rig.spoken().len(), 2, "nothing after the stop");
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+}
+
+#[test]
+fn a_stop_after_the_end_changes_nothing() {
+    let rig = Rig::new("stop-ended");
+    let id = rig.read_text("Short.");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    Model::stop_reading(&*rig.model);
+    assert_eq!(rig.outcome(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+}
+
+#[test]
+fn a_second_reading_stops_the_first_and_is_read_instead() {
+    let rig = Rig::new("read-twice");
+    let first = rig.speaking();
+    rig.sources.copy("The next text.");
+    let second = rig.read(Source::Clipboard).unwrap();
+    assert_eq!(second, first + 1);
+    assert_eq!(rig.outcome(first), Outcome::Replaced);
+    rig.open();
+    assert_eq!(rig.ended(second), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken().last().unwrap(), "The next text.");
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Accepted]);
+    assert_eq!(rig.outcome(first), Outcome::Replaced);
+    assert!(Model::outcome(&*rig.model, second + 1).is_none());
+    rig.silent();
+}
+
+#[test]
+fn a_reading_is_refused_while_a_dictation_records() {
+    let rig = Rig::new("read-recording");
+    let recording = rig.arbiter.record();
+    rig.sources.copy("Not now.");
+    assert_eq!(rig.read(Source::Clipboard), Err(ReadError::Recording));
+    assert_eq!(rig.cues(), [Cue::Error]);
+    assert!(!rig.reading());
+    drop(recording);
+    let id = rig.read(Source::Clipboard).unwrap();
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+}
+
+#[test]
+fn a_recording_that_starts_mid_reading_silences_it_for_good() {
+    let rig = Rig::new("record-mid");
+    let id = rig.speaking();
+    let recording = rig.arbiter.record();
+    rig.silent();
+    rig.open();
+    assert_eq!(rig.ended(id), Outcome::Stopped);
+    assert_eq!(
+        rig.cues(),
+        [Cue::Accepted],
+        "no error cue into the microphone"
+    );
+    drop(recording);
+}
+
+#[test]
+fn a_deletion_stops_the_reading_first() {
+    let rig = Rig::new("delete-mid");
+    let id = rig.speaking();
+    Model::delete(&*rig.model).unwrap();
+    assert!(!rig.reading());
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    rig.silent();
+    rig.open();
+    until("the deletion", || {
+        rig.model.status().state == State::Unready(Reason::NoModel)
+    });
+    rig.sources.copy("Gone.");
+    assert_eq!(
+        rig.read(Source::Clipboard),
+        Err(ReadError::Unready(Reason::NoModel))
+    );
+}
+
+#[test]
+fn an_engine_or_output_failure_ends_the_reading_with_the_error_cue() {
+    let rig = Rig::new("read-fails");
+    rig.read_text("Warm up.");
+    until("the warm-up", || !rig.reading());
+    lock(&rig.sounds.cues).clear();
+    rig.engine()
+        .loader()
+        .0
+        .fail_next_speak(Error::HelperDied("crash".into()));
+    let id = rig.read_text("Fails.");
+    assert_eq!(
+        rig.ended(id),
+        Outcome::Failed(ReadError::Failed("the speech engine stopped: crash".into()))
+    );
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+
+    lock(&rig.sounds.cues).clear();
+    rig.sounds.no_device.store(true, Ordering::SeqCst);
+    let id = rig.read_text("No speaker.");
+    assert_eq!(
+        rig.ended(id),
+        Outcome::Failed(ReadError::Failed("no output device".into()))
+    );
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+}
+
+#[test]
+fn no_room_in_the_budget_is_its_own_reason_until_the_next_reading() {
+    let rig = Rig::new("no-room");
+    let other_dir = folder("no-room-other");
+    let model = other_dir.join("big.gguf");
+    std::fs::write(&model, vec![0; 999]).unwrap();
+    let other = Holder::start_sharing(
+        Loads(FakeEngine::new(Arc::new(RealClock))),
+        Arc::new(crate::service::tests::Still),
+        "test-other",
+        &rig.budget,
+        Error::NoRoom,
+    )
+    .unwrap();
+    other.configure(
+        ModelFiles {
+            model: model.clone(),
+            codec: model.clone(),
+            options: LoadOptions::default(),
+        },
+        Keep::FiveMinutes,
+    );
+    let (free, wait) = channel::<()>();
+    let busy = other.clone();
+    let user = std::thread::spawn(move || {
+        busy.run(&AtomicBool::new(false), |_| {
+            let _ = wait.recv();
+            Ok(())
+        })
+    });
+    until("the other model in use", || other.state().loaded.is_some());
+    let id = rig.read_text("No room.");
+    let refused = NoRoom {
+        needs: 5,
+        busy: 1_998,
+    };
+    assert_eq!(rig.ended(id), Outcome::Failed(ReadError::NoRoom(refused)));
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+    assert_eq!(rig.model.status().no_room, Some(refused));
+    assert_eq!(
+        rig.model.status().state,
+        State::Ready,
+        "the model itself is fine"
+    );
+    drop(free);
+    user.join().unwrap().unwrap();
+    let id = rig.read_text("Room now.");
+    assert_eq!(
+        rig.model.status().no_room,
+        None,
+        "cleared by the next reading"
+    );
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    drop(other);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+/// What a read of a model in `state` answers at once, and the cues.
+fn refused_in(rig: &Rig, want: &State) -> (ReadError, Vec<Cue>) {
+    until("the state", || rig.model.status().state == *want);
+    rig.sources.copy("Not read.");
+    let refusal = rig.read(Source::Clipboard).unwrap_err();
+    assert!(!rig.reading());
+    (refusal, rig.cues())
+}
+
+#[test]
+fn each_unready_reason_refuses_the_reading_at_once_with_the_error_cue() {
+    let refuses = |rig: &Rig, reason: Reason| {
+        assert_eq!(
+            refused_in(rig, &State::Unready(reason.clone())),
+            (ReadError::Unready(reason.clone()), vec![Cue::Error]),
+            "{reason:?}"
+        );
+        assert_eq!(rig.sources.clipboard_reads.load(Ordering::SeqCst), 0);
+    };
+    let (go, wait) = channel::<()>();
+    let starting = Rig::with("unready-starting", true, move |deps| {
+        deps.engine = Box::new(move || {
+            let _ = wait.recv();
+            Ok(FakeEngine::new(Arc::new(RealClock)))
+        });
+    });
+    refuses(&starting, Reason::Starting);
+    drop(go);
+
+    let missing = Rig::with("unready-helper", true, |deps| {
+        deps.engine = Box::new(|| Err(Error::HelperMissing("/app/toolcrab-tts".into())));
+    });
+    refuses(&missing, Reason::HelperMissing("/app/toolcrab-tts".into()));
+
+    let failed = Rig::with("unready-engine", true, |deps| {
+        deps.engine = Box::new(|| Err(Error::Io("no pipe".into())));
+    });
+    refuses(
+        &failed,
+        Reason::EngineFailed("speech engine I/O: no pipe".into()),
+    );
+
+    refuses(
+        &Rig::with("unready-no-model", false, |_| {}),
+        Reason::NoModel,
+    );
+
+    let downloading = Rig::with("unready-downloading", false, |_| {});
+    let (next, step) = channel();
+    lock(&downloading.fetch.0).push(Step::Wait(step));
+    until("the start", || {
+        downloading.model.status().state == State::Unready(Reason::NoModel)
+    });
+    Model::download(&*downloading.model).unwrap();
+    refuses(&downloading, Reason::Downloading { done: 1, total: 5 });
+    drop(next);
+
+    let broken = Rig::with("unready-download-failed", false, |_| {});
+    lock(&broken.fetch.0).push(Step::Fail(DownloadError::Http(503)));
+    until("the start", || {
+        broken.model.status().state == State::Unready(Reason::NoModel)
+    });
+    Model::download(&*broken.model).unwrap();
+    until("the failure", || {
+        matches!(
+            broken.model.status().state,
+            State::Unready(Reason::DownloadFailed(_))
+        )
+    });
+    let State::Unready(reason) = broken.model.status().state else {
+        unreachable!()
+    };
+    refuses(&broken, reason);
+}
+
+#[test]
+fn the_status_says_a_reading_runs_and_publishes_its_start_and_end() {
+    let rig = Rig::new("status-reading");
+    let id = rig.speaking();
+    assert!(lock(&rig.published).iter().any(|status| status.reading));
+    rig.open();
+    rig.ended(id);
+    assert!(!lock(&rig.published).last().unwrap().reading);
+}

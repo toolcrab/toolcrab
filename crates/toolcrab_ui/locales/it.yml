@@ -1793,6 +1793,21 @@ processes:
     force_needed: "Non gli si può chiedere di chiudersi; solo un arresto forzato lo ferma."
     survived_force: È ancora in esecuzione dopo un arresto forzato.
 
+read_aloud:
+  read:
+    starting: "La lettura ad alta voce si sta avviando; riprova tra un momento."
+    helper_missing: "Manca il programma di supporto vocale; reinstalla Toolcrab."
+    engine_failed: "Il motore vocale non si è avviato: %{reason}"
+    no_model: "Il modello vocale non è scaricato; scaricalo in Impostazioni → Lettura ad alta voce."
+    downloading: "Il modello vocale si sta ancora scaricando; riprova quando ha finito."
+    download_failed: "Il download del modello vocale non è riuscito; scaricalo di nuovo in Impostazioni → Lettura ad alta voce."
+    no_room: "Memoria insufficiente: il modello vocale richiede %{needs} MB e altri modelli in uso occupano %{busy} MB. Riprova quando hanno finito."
+    empty_clipboard: "Negli appunti non c’è testo da leggere."
+    nothing_selected: "Non è selezionato nulla."
+    copy_first: "Questa app fornisce il testo solo tramite Copia: copialo prima, poi usa Leggi appunti."
+    recording: "Mentre una dettatura registra non viene letto nulla ad alta voce."
+    failed: "La lettura ad alta voce non è riuscita: %{reason}"
+
 timer:
   action:
     pause: Pausa

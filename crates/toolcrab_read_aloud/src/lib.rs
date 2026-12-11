@@ -1,15 +1,18 @@
-//! Read aloud: text read in a voice of the voice model on this machine. So far its voice model:
-//! the set of files this machine's quality tier gets, its download and deletion, the holder that
-//! keeps it in memory within the app's memory budget, its `[read_aloud]` settings and
-//! `read_aloud.status`. Offered only where `toolcrab_tts::tier` gives a tier, and in a real build
-//! only once `OFFERED` is on. `service` holds the logic and must not import gpui; `ui` holds the
-//! Settings page.
+//! Read aloud: text read in a voice of the voice model on this machine. Its voice model (the set
+//! of files this machine's quality tier gets, its download and deletion, the holder that keeps it
+//! in memory within the app's memory budget), its `[read_aloud]` settings, `read_aloud.status`,
+//! and the reading of the clipboard or the selection, with cues for every end. Offered only where
+//! `toolcrab_tts::tier` gives a tier, and in a real build only once `OFFERED` is on. `service`
+//! holds the logic and must not import gpui; `ui` holds the Settings page.
+//!
+//! The reading commands are the user's only (agents are never offered them) and no answer carries
+//! the text read or its length.
 
 pub mod service;
 pub mod ui;
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -19,11 +22,21 @@ use toolcrab_core::{Command, CommandSpec, Effect, Feature, LogArgs};
 use toolcrab_engine_kit::{Budget, Clock, Keep};
 use toolcrab_fetch::UreqHttp;
 use toolcrab_fetch::set::{HttpFetch, ModelState};
-use toolcrab_platform::Capability;
+use toolcrab_platform::{
+    Capability, Pasteboard, PasteboardContent, PasteboardRead, Selected, SelectionEnd,
+};
+use toolcrab_speech::arbiter::Arbiter;
+use toolcrab_speech::cue::{Cue, play_cue};
+use toolcrab_speech::playback::Output;
+use toolcrab_speech::playback_cpal::CpalOutput;
 use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{Language, ProcessEngine, Tier};
+use toolcrab_ui::key;
 
-use service::{Deps, Model, Publish, Reason, State, Status};
+use service::{
+    Deps, Found, MAX_READ_CHARS, Model, Outcome, Publish, ReadError, Reading, Reason, Sounds,
+    Source, Sources, State, Status,
+};
 
 /// Whether the app registers Read aloud (its row in Modules, its page, its commands). Off until
 /// it reads text; its own tests and the app's run it all the same.
@@ -34,6 +47,13 @@ pub const STATUS: &str = "read_aloud.status";
 pub const MODEL_DOWNLOAD: &str = "read_aloud.model_download";
 pub const MODEL_CANCEL: &str = "read_aloud.model_cancel";
 pub const MODEL_DELETE: &str = "read_aloud.model_delete";
+pub const READ_CLIPBOARD: &str = "read_aloud.read_clipboard";
+pub const READ_SELECTION: &str = "read_aloud.read_selection";
+/// Where a reading is: what the CLI asks after a read command until it hears speech or an end.
+pub const READ_RESULT: &str = "read_aloud.read_result";
+pub const STOP: &str = "read_aloud.stop";
+/// How long a clipboard read may wait for the app that holds it (X11).
+const CLIPBOARD_WAIT: Duration = Duration::from_secs(2);
 /// The folder of the voice model's files in the app's `models` folder.
 const VOICE_DIR: &str = "voice";
 /// The `default_language` word for the app's language when the voices speak it, else English.
@@ -107,6 +127,14 @@ impl ReadAloudSettings {
     pub fn chosen_language(&self) -> Option<&'static str> {
         read_code(&self.default_language)
     }
+}
+
+/// The language of a code of `LANGUAGES`; English for any other.
+fn language_of(code: &str) -> Language {
+    LANGUAGES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or(Language::En, |(_, language)| *language)
 }
 
 /// `code` as a code of `LANGUAGES`, when it is one.
@@ -192,10 +220,81 @@ fn keep_out_of_backups(dir: &std::path::Path) {
     }
 }
 
+/// The default output device. A cue opens it on a thread of its own, as the open may take a
+/// moment and a cue may be asked for on the main thread.
+struct SystemSounds(Arbiter);
+
+impl Sounds for SystemSounds {
+    fn output(&self) -> std::result::Result<Box<dyn Output>, String> {
+        CpalOutput::open()
+            .map(|output| Box::new(output) as Box<dyn Output>)
+            .map_err(|error| error.to_string())
+    }
+
+    fn cue(&self, cue: Cue) {
+        let arbiter = self.0.clone();
+        let spawned = std::thread::Builder::new()
+            .name("toolcrab-read-aloud-cue".into())
+            .spawn(move || {
+                let played = CpalOutput::open()
+                    .map_err(|error| error.to_string())
+                    .and_then(|output| {
+                        play_cue(&arbiter, Box::new(output), cue)
+                            .map(drop)
+                            .map_err(|refused| format!("{refused:?}"))
+                    });
+                if let Err(why) = played {
+                    log::info!("read aloud: the {cue:?} cue did not play: {why}");
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("read aloud: no thread for the {cue:?} cue: {error}");
+        }
+    }
+}
+
+/// The system's clipboard, opened at the first read, and its selections.
+#[derive(Default)]
+struct SystemSources {
+    pasteboard: Mutex<Option<Box<dyn Pasteboard>>>,
+}
+
+impl Sources for SystemSources {
+    fn clipboard(&self) -> std::result::Result<Found, String> {
+        let mut slot = lock(&self.pasteboard);
+        let pasteboard = match slot.take() {
+            Some(pasteboard) => pasteboard,
+            None => toolcrab_platform::system_pasteboard().map_err(|e| format!("{e:#}"))?,
+        };
+        let read = pasteboard.read_within(CLIPBOARD_WAIT);
+        *slot = Some(pasteboard);
+        Ok(match read.map_err(|e| format!("{e:#}"))? {
+            PasteboardRead::Content {
+                content: PasteboardContent::Text(text),
+                ..
+            } => Found::Text(text),
+            _ => Found::Nothing,
+        })
+    }
+
+    fn selection(&self) -> std::result::Result<Found, String> {
+        let source = toolcrab_platform::system_selection().map_err(|e| format!("{e:#}"))?;
+        let read = source
+            .read(SelectionEnd::default())
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(match read {
+            Some(Selected::Text(read)) => Found::Text(read.text),
+            Some(Selected::CanCopy(_)) => Found::CopyOnly,
+            None => Found::Nothing,
+        })
+    }
+}
+
 /// Starts the real service: the set of this computer's tier in the app's `models` folder, the
 /// helper beside the app.
 fn start_system(
     budget: Option<Arc<Budget>>,
+    arbiter: Arbiter,
     keep: Keep,
     publish: Publish,
 ) -> Result<Arc<dyn Model>> {
@@ -211,12 +310,17 @@ fn start_system(
         }),
         clock: Arc::new(WallClock),
         budget,
+        steps: tier.steps,
+        max_chars: MAX_READ_CHARS,
+        sounds: Arc::new(SystemSounds(arbiter.clone())),
+        arbiter,
+        sources: Arc::new(SystemSources::default()),
     };
     Ok(service::start(deps, keep, publish)?)
 }
 
 /// Starts the service with what the app shares (`ReadAloudFeature::start_model`).
-type StartModel = dyn Fn(Option<Arc<Budget>>, Keep, Publish) -> Result<Arc<dyn Model>>;
+type StartModel = dyn Fn(Option<Arc<Budget>>, Arbiter, Keep, Publish) -> Result<Arc<dyn Model>>;
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
@@ -267,6 +371,8 @@ pub struct ReadAloudFeature {
     shared: Arc<Shared>,
     /// The memory limit the voice model shares with the other models; none: no limit.
     budget: Option<Arc<Budget>>,
+    /// The app's one arbiter: the speech never sounds over a recording or another voice.
+    arbiter: Arbiter,
     start_model: Box<StartModel>,
 }
 
@@ -275,6 +381,7 @@ impl Default for ReadAloudFeature {
         Self {
             shared: Arc::default(),
             budget: None,
+            arbiter: Arbiter::default(),
             start_model: Box::new(start_system),
         }
     }
@@ -287,9 +394,65 @@ impl ReadAloudFeature {
         self
     }
 
+    /// Shares `arbiter` with the other features that sound, so only one voice sounds at a time
+    /// and none over a recording.
+    pub fn with_arbiter(mut self, arbiter: Arbiter) -> Self {
+        self.arbiter = arbiter;
+        self
+    }
+
     pub fn shared(&self) -> Arc<Shared> {
         self.shared.clone()
     }
+}
+
+/// The text of `error` in `locale`, for the user: the command's error (in English) and a notice.
+pub fn read_error_text(locale: &str, error: &ReadError) -> String {
+    let text = |key, args: &[(&str, &dyn std::fmt::Display)]| {
+        toolcrab_ui::i18n::text_in(locale, key, args)
+    };
+    match error {
+        ReadError::Unready(reason) => match reason {
+            Reason::Starting => text(key!("read_aloud.read.starting"), &[]),
+            Reason::HelperMissing(_) => text(key!("read_aloud.read.helper_missing"), &[]),
+            Reason::EngineFailed(why) => {
+                text(key!("read_aloud.read.engine_failed"), &[("reason", why)])
+            }
+            Reason::NoModel => text(key!("read_aloud.read.no_model"), &[]),
+            Reason::Downloading { .. } => text(key!("read_aloud.read.downloading"), &[]),
+            Reason::DownloadFailed(_) => text(key!("read_aloud.read.download_failed"), &[]),
+        },
+        ReadError::NoRoom(refused) => text(
+            key!("read_aloud.read.no_room"),
+            &[
+                ("needs", &refused.needs.div_ceil(1_000_000)),
+                ("busy", &refused.busy.div_ceil(1_000_000)),
+            ],
+        ),
+        ReadError::EmptyClipboard => text(key!("read_aloud.read.empty_clipboard"), &[]),
+        ReadError::NothingSelected => text(key!("read_aloud.read.nothing_selected"), &[]),
+        ReadError::CopyFirst => text(key!("read_aloud.read.copy_first"), &[]),
+        ReadError::Recording => text(key!("read_aloud.read.recording"), &[]),
+        ReadError::Failed(why) => text(key!("read_aloud.read.failed"), &[("reason", why)]),
+    }
+}
+
+/// The answer of a read command or of `READ_RESULT` for reading `id` at `outcome`: a `poll` of
+/// `READ_RESULT` until the speech is heard or the reading ended.
+fn outcome_json(id: u64, outcome: Outcome) -> Result<Value> {
+    let ended = |state: &str| json!({ "reading": id, "state": state });
+    Ok(match outcome {
+        Outcome::Preparing => json!({
+            "reading": id,
+            "state": "preparing",
+            "poll": { "command": READ_RESULT, "args": { "reading": id } },
+        }),
+        Outcome::Speaking { cut } => json!({ "reading": id, "state": "speaking", "cut": cut }),
+        Outcome::Finished { cut } => json!({ "reading": id, "state": "finished", "cut": cut }),
+        Outcome::Stopped => ended("stopped"),
+        Outcome::Replaced => ended("replaced"),
+        Outcome::Failed(error) => bail!(read_error_text("en", &error)),
+    })
 }
 
 /// `read_aloud.status`'s answer for `status` with `settings`, in an app shown in `ui_locale`.
@@ -336,10 +499,32 @@ fn status_json(status: &Status, settings: &ReadAloudSettings, ui_locale: &str) -
         ModelState::Failed(why) => answer["download_error"] = json!(why.detail),
         ModelState::Missing | ModelState::Ready => {}
     }
+    if let (None, Some(refused)) = (reason, status.no_room) {
+        answer["state"] = json!("unready");
+        answer["reason"] = json!("no_room");
+        answer["detail"] = json!(read_error_text("en", &ReadError::NoRoom(refused)));
+    }
+    answer["reading"] = json!(status.reading);
     if let Some(why) = &status.delete_failure {
         answer["delete_error"] = json!(format!("a file could not be deleted: {}", why.kind));
     }
     answer
+}
+
+/// A read command: the user's only, as it reads what the user has on screen or copied.
+fn read_spec(name: &str, what: &str) -> CommandSpec {
+    CommandSpec::without_params(
+        name,
+        &format!(
+            "{what} It stops a reading that runs. A cue sounds once there is text, and at an end \
+             not otherwise heard: nothing to read, an error, or a text cut after \
+             {MAX_READ_CHARS} characters. It answers `reading` (its number) and `state` as \
+             read_aloud.read_result does; never the text."
+        ),
+        Effect::Changes,
+    )
+    .logs(LogArgs::All)
+    .user_only()
 }
 
 impl Feature for ReadAloudFeature {
@@ -372,7 +557,7 @@ impl Feature for ReadAloudFeature {
                 shared.publish(Some(status));
             }
         });
-        match (self.start_model)(self.budget.clone(), keep, publish) {
+        match (self.start_model)(self.budget.clone(), self.arbiter.clone(), keep, publish) {
             Ok(model) => {
                 *lock(&self.shared.model) = Some(model);
                 Ok(())
@@ -405,7 +590,9 @@ impl Feature for ReadAloudFeature {
                  why the last download failed. `delete_error` says the last deletion failed; the \
                  files it left are used as they are. Then the settings as stored: \
                  `keep`, `speed_percent`, `default_language` (auto or a code), and \
-                 `default_language_in_use`, the code that auto stands for now.",
+                 `default_language_in_use`, the code that auto stands for now. `reading` is true \
+                 while a reading runs. After a reading found no room in memory for the voice \
+                 model, `reason` is no_room until the next one.",
                 Effect::ReadOnly,
             ),
             CommandSpec::without_params(
@@ -428,6 +615,48 @@ impl Feature for ReadAloudFeature {
                  can be downloaded again; refused while it downloads. It answers at once; \
                  read_aloud.status shows when the files are gone, or delete_error.",
                 Effect::Destructive,
+            )
+            .logs(LogArgs::All),
+            read_spec(
+                READ_CLIPBOARD,
+                "Read the clipboard's text aloud. A clipboard without text (empty, an image, \
+                 files, a concealed copy) is nothing to read.",
+            ),
+            read_spec(
+                READ_SELECTION,
+                "Read aloud the text selected in the app in front. Only text the system gives \
+                 directly: an app that gives it only through its own Copy is refused (copy it, \
+                 then read the clipboard). The clipboard is not touched.",
+            ),
+            CommandSpec {
+                name: READ_RESULT.into(),
+                description: "Show where a reading stands. `reading` is its number from a read \
+                              command; `state` is preparing (ask again), speaking, finished, \
+                              stopped or replaced (a newer reading was asked for); `cut` says its \
+                              text was cut. A reading that failed answers its error. The text is \
+                              never shown."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "reading": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "The reading's number.",
+                        },
+                    },
+                    "required": ["reading"],
+                    "x-positional": ["reading"],
+                }),
+                effect: Effect::ReadOnly,
+                rules: Default::default(),
+            }
+            .user_only(),
+            CommandSpec::without_params(
+                STOP,
+                "Stop the reading aloud at once. A voice model still loading for it never \
+                 speaks; nothing happens when none runs.",
+                Effect::Idempotent,
             )
             .logs(LogArgs::All),
         ]
@@ -454,6 +683,35 @@ impl Feature for ReadAloudFeature {
             MODEL_DELETE => {
                 model.delete().map_err(|why| anyhow!(why))?;
                 Ok(json!({ "id": model.status().set.id, "deleting": true }))
+            }
+            READ_CLIPBOARD | READ_SELECTION => {
+                let source = match command.name.as_str() {
+                    READ_CLIPBOARD => Source::Clipboard,
+                    _ => Source::Selection,
+                };
+                let reading = {
+                    let settings = lock(&self.shared.settings);
+                    Reading {
+                        source,
+                        speed: settings.speed(),
+                        language: language_of(settings.language(&toolcrab_ui::i18n::locale())),
+                    }
+                };
+                let id = model
+                    .read(reading)
+                    .map_err(|error| anyhow!(read_error_text("en", &error)))?;
+                outcome_json(id, model.outcome(id).unwrap_or(Outcome::Preparing))
+            }
+            READ_RESULT => {
+                let id = command.args["reading"].as_u64().unwrap_or_default();
+                match model.outcome(id) {
+                    Some(outcome) => outcome_json(id, outcome),
+                    None => bail!("no reading {id} was asked for"),
+                }
+            }
+            STOP => {
+                model.stop_reading();
+                Ok(json!({ "reading": false }))
             }
             other => bail!("unknown command `{other}`"),
         }
