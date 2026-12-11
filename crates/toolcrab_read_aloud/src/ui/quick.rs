@@ -1,7 +1,7 @@
 //! The quick-strip buttons of Read aloud, in the panel the tray icon opens and in the island:
 //! Read selection and Read clipboard, which open the setup while the voice model is missing,
-//! disabled with the reason while the voice model cannot read otherwise, and Stop reading,
-//! which shows by itself while a reading runs.
+//! disabled with the reason while the voice model cannot read otherwise, and Pause / Resume and
+//! Stop reading, which show by themselves while a reading runs.
 
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, Subscription, Window};
@@ -15,24 +15,40 @@ use toolcrab_ui::{Lucide, QuickItem, QuickShape, host, key};
 
 use super::{ReadAloudGlobal, ReadAloudModel, SharedGlobal};
 use crate::service::{ReadError, Reason, State, Status};
-use crate::{ID, READ_CLIPBOARD, READ_SELECTION, STOP, read_error_text};
+use crate::{ID, PAUSE, READ_CLIPBOARD, READ_SELECTION, RESUME, STOP, read_error_text};
 
 /// What a button does; its quick id is its command's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     ReadSelection,
     ReadClipboard,
+    /// Pause, or Resume while paused.
+    Pause,
     Stop,
 }
 
 impl Action {
-    const ALL: [Action; 3] = [Action::ReadSelection, Action::ReadClipboard, Action::Stop];
+    const ALL: [Action; 4] = [
+        Action::ReadSelection,
+        Action::ReadClipboard,
+        Action::Pause,
+        Action::Stop,
+    ];
 
     fn command(self) -> &'static str {
         match self {
             Action::ReadSelection => READ_SELECTION,
             Action::ReadClipboard => READ_CLIPBOARD,
+            Action::Pause => PAUSE,
             Action::Stop => STOP,
+        }
+    }
+
+    /// The command a click runs while the reading is `paused` or not.
+    fn command_when(self, paused: bool) -> &'static str {
+        match self {
+            Action::Pause if paused => RESUME,
+            _ => self.command(),
         }
     }
 
@@ -46,21 +62,37 @@ impl Action {
         match self {
             Action::ReadSelection => key!("read_aloud.quick.read_selection"),
             Action::ReadClipboard => key!("read_aloud.quick.read_clipboard"),
+            Action::Pause => key!("read_aloud.player.pause"),
             Action::Stop => key!("read_aloud.quick.stop"),
         }
     }
 
-    fn icon(self) -> Lucide {
+    /// The key of its title while the reading is `paused` or not, the words of the player's button.
+    fn title_key_when(self, paused: bool) -> &'static str {
+        match self {
+            Action::Pause if paused => key!("read_aloud.player.resume"),
+            _ => self.title_key(),
+        }
+    }
+
+    fn icon(self, paused: bool) -> Lucide {
         match self {
             Action::ReadSelection => Lucide::TextQuote,
             Action::ReadClipboard => Lucide::ClipboardType,
+            Action::Pause if paused => Lucide::Play,
+            Action::Pause => Lucide::Pause,
             Action::Stop => Lucide::Square,
         }
     }
+
+    /// Shows by itself while a reading runs and is no default.
+    fn while_reading(self) -> bool {
+        matches!(self, Action::Pause | Action::Stop)
+    }
 }
 
-/// The buttons offered for the strips, after dictation's (45). Stop is no default: it shows by
-/// itself while a reading runs.
+/// The buttons offered for the strips, after dictation's (45). Pause and Stop are no defaults:
+/// they show by themselves while a reading runs.
 pub(crate) fn specs() -> Vec<QuickSpec> {
     Action::ALL
         .into_iter()
@@ -69,10 +101,11 @@ pub(crate) fn specs() -> Vec<QuickSpec> {
             id: action.command(),
             title_key: action.title_key(),
             rank,
-            default: action != Action::Stop,
+            default: !action.while_reading(),
             actions: match action {
                 Action::ReadSelection => &[READ_SELECTION],
                 Action::ReadClipboard => &[READ_CLIPBOARD],
+                Action::Pause => &[PAUSE, RESUME],
                 Action::Stop => &[STOP],
             },
             needs: (action == Action::ReadSelection).then_some(Capability::SelectionCopy),
@@ -80,16 +113,20 @@ pub(crate) fn specs() -> Vec<QuickSpec> {
         .collect()
 }
 
-/// Stop reading while a reading runs (`status`: the service's last, `None` while it does not run).
+/// Pause / Resume and Stop reading while a reading runs (`status`: the service's last, `None`
+/// while it does not run).
 pub(crate) fn automatic(status: Option<&Status>) -> Vec<Automatic> {
-    if status.is_some_and(|status| status.reading) {
-        vec![Automatic {
-            id: STOP,
-            widget: None,
-        }]
-    } else {
-        Vec::new()
+    if !status.is_some_and(|status| status.reading) {
+        return Vec::new();
     }
+    Action::ALL
+        .into_iter()
+        .filter(|action| action.while_reading())
+        .map(|action| Automatic {
+            id: action.command(),
+            widget: None,
+        })
+        .collect()
 }
 
 /// How a button shows now.
@@ -105,7 +142,8 @@ pub(crate) struct Shown {
 /// its texts in `locale`. A read stays possible while one runs: it replaces it. Without the
 /// voice model it opens the setup, as dictation's button does.
 pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Shown {
-    let title = toolcrab_ui::i18n::text_in(locale, action.title_key(), &[]);
+    let paused = status.is_some_and(|status| status.paused);
+    let title = toolcrab_ui::i18n::text_in(locale, action.title_key_when(paused), &[]);
     let because = |reason: String| Shown {
         enabled: false,
         tooltip: toolcrab_ui::i18n::text_in(
@@ -126,8 +164,8 @@ pub(crate) fn shown(action: Action, status: Option<&Status>, locale: &str) -> Sh
         sets_up: true,
     };
     match (action, status) {
-        (Action::Stop, Some(status)) if status.reading => ready,
-        (Action::Stop, _) => because(toolcrab_ui::i18n::text_in(
+        (Action::Pause | Action::Stop, Some(status)) if status.reading => ready,
+        (Action::Pause | Action::Stop, _) => because(toolcrab_ui::i18n::text_in(
             locale,
             key!("read_aloud.quick.not_reading"),
             &[],
@@ -168,20 +206,21 @@ pub(crate) fn build(ids: &[&str], cx: &mut App) -> Vec<QuickItem> {
         .collect()
 }
 
-/// A click on `action`'s button as it is `shown`: opens the setup, or runs it (`run`).
-fn click(action: Action, shown: &Shown, is_active: fn() -> bool, cx: &mut App) {
+/// A click on `action`'s button as it is `shown` while the reading is `paused` or not: opens the
+/// setup, or runs it (`run`).
+fn click(action: Action, shown: &Shown, paused: bool, is_active: fn() -> bool, cx: &mut App) {
     if shown.sets_up {
         host::show_settings(ID, cx);
     } else {
-        run(action, is_active, cx);
+        run(action, paused, is_active, cx);
     }
 }
 
 /// Runs `action` as the user from a quick strip. The selection is read once the panels closed
 /// and the focus left Toolcrab (`is_active`, `after_focus_left`), so it is the app the user was
 /// in that is asked; when Toolcrab keeps the focus it is refused as `ReadError::FocusStayed`.
-fn run(action: Action, is_active: fn() -> bool, cx: &mut App) {
-    let command = Command::new(action.command(), json!({}));
+fn run(action: Action, paused: bool, is_active: fn() -> bool, cx: &mut App) {
+    let command = Command::new(action.command_when(paused), json!({}));
     if action != Action::ReadSelection {
         host::dispatch_from_quick(command, cx);
         return;
@@ -216,16 +255,25 @@ impl Render for QuickRead {
             .try_global::<SharedGlobal>()
             .and_then(|shared| shared.0.status());
         let action = self.action;
+        let paused = status.as_ref().is_some_and(|status| status.paused);
         let shown = shown(action, status.as_ref(), &toolcrab_ui::i18n::locale());
         toolcrab_ui::quick_toggle(
             gpui::ElementId::Name(format!("quick-{}", action.command()).into()),
-            action.icon(),
+            action.icon(paused),
             false,
             false,
             shown.tooltip.clone(),
         )
         .disabled(!shown.enabled)
-        .on_click(move |_, _, cx| click(action, &shown, toolcrab_platform::this_app_is_active, cx))
+        .on_click(move |_, _, cx| {
+            click(
+                action,
+                &shown,
+                paused,
+                toolcrab_platform::this_app_is_active,
+                cx,
+            )
+        })
     }
 }
 
@@ -273,42 +321,90 @@ mod tests {
     }
 
     #[test]
-    fn the_read_buttons_come_first_by_default_and_stop_only_by_choice() {
+    fn the_read_buttons_come_first_by_default_and_pause_and_stop_only_by_choice() {
         let specs = specs();
         let ids: Vec<&str> = specs.iter().map(|spec| spec.id).collect();
-        assert_eq!(ids, [READ_SELECTION, READ_CLIPBOARD, STOP]);
+        assert_eq!(ids, [READ_SELECTION, READ_CLIPBOARD, PAUSE, STOP]);
         assert_eq!(
             specs.iter().map(|spec| spec.rank).collect::<Vec<_>>(),
-            [46, 47, 48]
+            [46, 47, 48, 49]
         );
         assert_eq!(
             specs.iter().map(|spec| spec.default).collect::<Vec<_>>(),
-            [true, true, false]
+            [true, true, false, false]
         );
-        for spec in &specs {
+        for spec in specs.iter().filter(|spec| spec.id != PAUSE) {
             assert_eq!(spec.actions, [spec.id], "{} runs its own command", spec.id);
         }
+        assert_eq!(specs[2].actions, [PAUSE, RESUME]);
         assert_eq!(specs[0].needs, Some(Capability::SelectionCopy));
         assert_eq!(
             specs[1].needs, None,
             "the clipboard is there on every system"
         );
         assert_eq!(specs[2].needs, None);
+        assert_eq!(specs[3].needs, None);
     }
 
     #[test]
-    fn stop_shows_by_itself_only_while_a_reading_runs() {
+    fn pause_and_stop_show_by_themselves_only_while_a_reading_runs() {
         assert!(automatic(None).is_empty(), "the service does not run");
         assert!(automatic(Some(&status(State::Ready, false))).is_empty());
-        assert_eq!(
-            automatic(Some(&status(State::Ready, true))),
-            [Automatic {
+        let paused_idle = Status {
+            paused: true,
+            ..status(State::Ready, false)
+        };
+        assert!(automatic(Some(&paused_idle)).is_empty(), "no reading");
+        let both = [
+            Automatic {
+                id: PAUSE,
+                widget: None,
+            },
+            Automatic {
                 id: STOP,
-                widget: None
-            }]
-        );
+                widget: None,
+            },
+        ];
+        assert_eq!(automatic(Some(&status(State::Ready, true))), both);
+        let paused = Status {
+            paused: true,
+            ..status(State::Ready, true)
+        };
+        assert_eq!(automatic(Some(&paused)), both, "the same item resumes");
         let unready = status(State::Unready(Reason::NoModel), true);
-        assert_eq!(automatic(Some(&unready)).len(), 1, "a reading still stops");
+        assert_eq!(automatic(Some(&unready)).len(), 2, "a reading still stops");
+    }
+
+    #[test]
+    fn pause_sits_right_before_stop_and_follows_the_state() {
+        let specs = specs();
+        let rank = |id| specs.iter().find(|spec| spec.id == id).unwrap().rank;
+        assert_eq!(rank(PAUSE) + 1, rank(STOP), "Stop stays last");
+        let reading = status(State::Ready, true);
+        let paused = Status {
+            paused: true,
+            ..status(State::Ready, true)
+        };
+        assert_eq!(
+            shown(Action::Pause, Some(&reading), "en"),
+            plain(true, "Pause")
+        );
+        assert_eq!(
+            shown(Action::Pause, Some(&paused), "en"),
+            plain(true, "Resume")
+        );
+        assert_eq!(
+            shown(Action::Pause, Some(&paused), "ru").tooltip,
+            text_in("ru", key!("read_aloud.player.resume"), &[]),
+            "the player's words"
+        );
+        assert_eq!(
+            shown(Action::Pause, None, "en"),
+            plain(false, "Pause: Nothing is being read aloud.")
+        );
+        assert!(!shown(Action::Pause, Some(&status(State::Ready, false)), "en").enabled);
+        assert_eq!(Action::Pause.icon(false), Lucide::Pause);
+        assert_eq!(Action::Pause.icon(true), Lucide::Play);
     }
 
     #[test]
@@ -437,10 +533,15 @@ mod tests {
 
     #[test]
     fn the_button_texts_are_translated_in_every_language() {
-        let keys = Action::ALL.map(Action::title_key).into_iter().chain([
-            key!("read_aloud.quick.not_reading"),
-            key!("read_aloud.quick.setup"),
-        ]);
+        // Pause says the player's words, the same as English in some languages ("Pause").
+        let keys = Action::ALL
+            .into_iter()
+            .filter(|action| *action != Action::Pause)
+            .map(Action::title_key)
+            .chain([
+                key!("read_aloud.quick.not_reading"),
+                key!("read_aloud.quick.setup"),
+            ]);
         for key in keys {
             let english = text_in("en", key, &[]);
             for language in LANGUAGES {
@@ -540,10 +641,24 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         start(cx);
-        cx.update(|cx| run(Action::ReadClipboard, always_active, cx));
+        cx.update(|cx| run(Action::ReadClipboard, false, always_active, cx));
         assert_eq!(logged(), [READ_CLIPBOARD]);
-        cx.update(|cx| run(Action::Stop, always_active, cx));
+        cx.update(|cx| run(Action::Stop, false, always_active, cx));
         assert_eq!(logged(), [READ_CLIPBOARD, STOP]);
+    }
+
+    #[gpui::test]
+    fn pause_runs_pause_or_resume_as_the_state_says(cx: &mut gpui::TestAppContext) {
+        start(cx);
+        cx.update(|cx| run(Action::Pause, false, always_active, cx));
+        cx.update(|cx| run(Action::Pause, true, always_active, cx));
+        let paused = Status {
+            paused: true,
+            ..status(State::Ready, true)
+        };
+        let resume = shown(Action::Pause, Some(&paused), "en");
+        cx.update(|cx| click(Action::Pause, &resume, true, never_active, cx));
+        assert_eq!(logged(), [PAUSE, RESUME, RESUME]);
     }
 
     #[gpui::test]
@@ -551,7 +666,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         start(cx);
-        cx.update(|cx| run(Action::ReadSelection, never_active, cx));
+        cx.update(|cx| run(Action::ReadSelection, false, never_active, cx));
         assert_eq!(logged(), ["close"], "nothing is read while the panel is up");
         cx.executor()
             .advance_clock(toolcrab_platform::PASTE_DELAY - Duration::from_millis(1));
@@ -565,7 +680,7 @@ mod tests {
     #[gpui::test]
     fn the_selection_waits_while_toolcrab_keeps_the_focus(cx: &mut gpui::TestAppContext) {
         start(cx);
-        cx.update(|cx| run(Action::ReadSelection, active_twice, cx));
+        cx.update(|cx| run(Action::ReadSelection, false, active_twice, cx));
         cx.executor()
             .advance_clock(toolcrab_platform::PASTE_DELAY + FOCUS_POLL);
         cx.run_until_parked();
@@ -584,7 +699,7 @@ mod tests {
             ..Default::default()
         };
         cx.update(|cx| cx.set_global(SharedGlobal(std::sync::Arc::new(shared))));
-        cx.update(|cx| run(Action::ReadSelection, always_active, cx));
+        cx.update(|cx| run(Action::ReadSelection, false, always_active, cx));
         cx.executor()
             .advance_clock(toolcrab_platform::PASTE_DELAY + FOCUS_WAIT - FOCUS_POLL);
         cx.run_until_parked();
@@ -627,7 +742,7 @@ mod tests {
                     Some(&status(State::Unready(reason.clone()), false)),
                     "en",
                 );
-                cx.update(|cx| click(action, &shown, never_active, cx));
+                cx.update(|cx| click(action, &shown, false, never_active, cx));
                 cx.executor()
                     .advance_clock(toolcrab_platform::PASTE_DELAY + FOCUS_WAIT);
                 cx.run_until_parked();
@@ -649,7 +764,7 @@ mod tests {
             Some(&status(State::Ready, false)),
             "en",
         );
-        cx.update(|cx| click(Action::ReadClipboard, &ready, never_active, cx));
+        cx.update(|cx| click(Action::ReadClipboard, &ready, false, never_active, cx));
         assert_eq!(logged(), [READ_CLIPBOARD]);
     }
 
@@ -665,12 +780,12 @@ mod tests {
         start(cx);
         cx.update(|cx| cx.set_global(staying_host()));
         let model = shared(cx);
-        cx.update(|cx| run(Action::ReadSelection, always_active, cx));
+        cx.update(|cx| run(Action::ReadSelection, false, always_active, cx));
         assert!(logged().is_empty(), "nothing closes");
         cx.executor().advance_clock(toolcrab_platform::PASTE_DELAY);
         cx.run_until_parked();
         assert_eq!(*model.refused.lock().unwrap(), [ReadError::FocusStayed]);
-        cx.update(|cx| run(Action::ReadSelection, never_active, cx));
+        cx.update(|cx| run(Action::ReadSelection, false, never_active, cx));
         cx.executor().advance_clock(toolcrab_platform::PASTE_DELAY);
         cx.run_until_parked();
         assert_eq!(logged(), [READ_SELECTION], "the user is in another app");

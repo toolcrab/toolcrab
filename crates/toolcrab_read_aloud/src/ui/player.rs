@@ -1,13 +1,18 @@
 //! The player: a bar in the one panel place (`toolcrab_ui::panel`) from the moment a reading is
-//! accepted until it ends, with the language and the text of the unit read and the buttons
-//! Previous, Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the right edge.
+//! accepted until it ends, with the language and the text of the unit read, a line of the place
+//! in the text (a click goes to the unit under it) with its counter, and the buttons Previous,
+//! Repeat, Speed (a menu of the speeds), then Pause / Resume and Stop at the right edge.
 //! Its text stays in the UI: the bar has no title and nothing of it reaches a command, a log or
 //! the status.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Global, SharedString, Window, div, px};
+use gpui::{App, Context, Entity, Global, MouseButton, SharedString, Window, canvas, div, px};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::progress::Progress;
 use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
 use serde_json::json;
 use toolcrab_core::Command;
@@ -16,16 +21,23 @@ use toolcrab_ui::{host, key};
 
 use super::{PlaceModel, ReadAloudModel, SPEEDS, read_aloud_settings, shown_speed, speed_label};
 use crate::service::{ReadPlace, Status};
-use crate::{PAUSE, PREVIOUS, REPEAT, RESUME, STOP};
+use crate::{PAUSE, PREVIOUS, REPEAT, RESUME, SEEK, STOP};
 
 /// The bar's size in points.
-const SIZE: (f64, f64) = (640.0, 150.0);
+const SIZE: (f64, f64) = (640.0, 186.0);
 /// What the window grows by upward while the speed menu is open, in points: room for its items.
 const MENU_ROOM: f64 = 280.0;
 /// The most characters of a unit laid out; two lines hold far fewer.
 const MAX_CHARS: usize = 400;
 const TEXT_SIZE: f32 = 20.0;
 const LINE_HEIGHT: f32 = 26.0;
+/// The height of the place line's click target and of its visible line, in points.
+const TRACK_HEIGHT: f32 = 24.0;
+const TRACK_LINE: f32 = 8.0;
+/// The narrowest segment of the place line; with more units it is one continuous line.
+const MIN_SEGMENT: f32 = 12.0;
+/// The place line's width until it is first laid out, near what the bar gives it.
+const TRACK_WIDTH_GUESS: f32 = 520.0;
 /// How firmly the bar claims the one panel place while a reading runs: over a review, under a
 /// dictation at work.
 pub(crate) const FIRMNESS: Firmness = Firmness::Holds;
@@ -37,7 +49,47 @@ pub(crate) struct Bar {
     /// The code of the language of the unit read; `None` while preparing.
     pub language: Option<&'static str>,
     pub line: Line,
+    /// The place in the text; `None` while preparing.
+    pub at: Option<At>,
     pub paused: bool,
+}
+
+/// The place in the text: unit `unit` (from 0) of `units`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub(crate) struct At {
+    pub unit: usize,
+    pub units: usize,
+}
+
+impl At {
+    /// The share of the line filled, 0 to 1: the units before the current one and the current one.
+    fn filled(self) -> f32 {
+        if self.units == 0 {
+            return 0.0;
+        }
+        (self.unit + 1).min(self.units) as f32 / self.units as f32
+    }
+
+    /// The counter beside the line, from 1 for the eye: `3 / 9`.
+    fn counter(self) -> String {
+        format!("{} / {}", (self.unit + 1).min(self.units), self.units)
+    }
+
+    /// The unit under `x` points from the left of a line `width` wide, clamped to the units;
+    /// `None` without units or width.
+    fn unit_at(self, x: f32, width: f32) -> Option<usize> {
+        if self.units == 0 || width.is_nan() || width <= 0.0 || x.is_nan() {
+            return None;
+        }
+        let unit = (f64::from(x) * self.units as f64 / f64::from(width)).floor();
+        Some((unit.max(0.0) as usize).min(self.units - 1))
+    }
+
+    /// Whether a line `width` wide shows one segment per unit, each at least `MIN_SEGMENT`.
+    fn segmented(self, width: f32) -> bool {
+        self.units > 0 && width / self.units as f32 >= MIN_SEGMENT
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -57,11 +109,16 @@ pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<
         Some(place) => Bar {
             language: Some(place.language),
             line: Line::Text(shown_text(&place.text)),
+            at: Some(At {
+                unit: place.unit,
+                units: place.units,
+            }),
             paused: status.paused,
         },
         None => Bar {
             language: None,
             line: Line::Preparing,
+            at: None,
             paused: status.paused,
         },
     })
@@ -107,6 +164,8 @@ pub(crate) enum Click {
     Run(&'static str),
     /// Stores this speed in percent as `read_aloud.speed_percent` (an item of the speed menu).
     Speed(i64),
+    /// Goes to the start of this unit, from 0, as the user (a click on the place line).
+    Seek(usize),
 }
 
 /// The click on `control` while the reading is `paused` or not; `None` for Speed, which opens
@@ -145,6 +204,9 @@ fn run(click: Click, cx: &mut App) {
             host::dispatch(Command::new(name, json!({})), cx);
         }
         Click::Speed(percent) => host::store("read_aloud.speed_percent", json!(percent), cx),
+        Click::Seek(unit) => {
+            host::dispatch(Command::new(SEEK, json!({ "unit": unit })), cx);
+        }
     }
 }
 
@@ -235,6 +297,8 @@ fn button_width(labels: &[String], window: &Window) -> f32 {
 struct PlayerView {
     model: Entity<ReadAloudModel>,
     place: Entity<PlaceModel>,
+    /// The place line's left edge and width in the window, as last laid out.
+    track: Rc<Cell<(f32, f32)>>,
 }
 
 impl PlayerView {
@@ -245,7 +309,11 @@ impl PlayerView {
     ) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         cx.observe(&place, |_, _, cx| cx.notify()).detach();
-        Self { model, place }
+        Self {
+            model,
+            place,
+            track: Rc::new(Cell::new((0.0, TRACK_WIDTH_GUESS))),
+        }
     }
 }
 
@@ -309,6 +377,64 @@ impl Render for PlayerView {
                 )
                 .into()))
             });
+        let filled = theme.progress_bar;
+        let measured = self.track.clone();
+        let measure = canvas(
+            move |bounds, _, _| {
+                measured.set((f32::from(bounds.origin.x), f32::from(bounds.size.width)));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let at = bar.at;
+        let width = self.track.get().1;
+        let track = div()
+            .id("read-aloud-player-place")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(TRACK_HEIGHT))
+            .flex()
+            .items_center()
+            .child(measure)
+            .map(|track| match at {
+                Some(at) if at.segmented(width) => {
+                    track.children((0..at.units).map(|unit| {
+                        // Slots fill the width evenly, so a click maps to the slot it hits.
+                        div().flex_1().px(px(1.5)).child(
+                            div().h(px(TRACK_LINE)).rounded(px(TRACK_LINE / 2.0)).bg(
+                                if unit <= at.unit {
+                                    filled
+                                } else {
+                                    filled.opacity(0.2)
+                                },
+                            ),
+                        )
+                    }))
+                }
+                _ => track.child(
+                    Progress::new("read-aloud-player-progress")
+                        .value(at.map_or(0.0, |at| at.filled() * 100.0)),
+                ),
+            })
+            .when_some(at, |track, at| {
+                let bounds = self.track.clone();
+                track
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        let (left, width) = bounds.get();
+                        if let Some(unit) = at.unit_at(f32::from(event.position.x) - left, width) {
+                            run(Click::Seek(unit), cx);
+                        }
+                    })
+            });
+        let place_row = h_flex()
+            .w_full()
+            .flex_none()
+            .gap_3()
+            .child(track)
+            .children(at.map(|at| div().flex_none().text_sm().child(at.counter())));
         let first_fixed = Control::ALL.len() - Control::FIXED;
         let buttons = h_flex()
             .w_full()
@@ -361,6 +487,7 @@ impl Render for PlayerView {
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .child(top)
+            .child(place_row)
             .child(buttons);
         v_flex().size_full().justify_end().child(content)
     }

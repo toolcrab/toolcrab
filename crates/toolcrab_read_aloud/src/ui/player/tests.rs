@@ -44,6 +44,7 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
         Some(Bar {
             language: None,
             line: Line::Preparing,
+            at: None,
             paused: false,
         }),
         "accepted, nothing heard yet"
@@ -53,6 +54,7 @@ fn the_bar_shows_from_the_accepted_reading_to_its_end() {
         Some(Bar {
             language: Some("ru"),
             line: Line::Text("Первое предложение.".into()),
+            at: Some(At { unit: 3, units: 9 }),
             paused: false,
         })
     );
@@ -186,7 +188,12 @@ fn test_host() -> host::Host {
         update: |_, _| {},
         store: |name, value, _| LOG.with(|log| log.borrow_mut().push(format!("{name}={value}"))),
         dispatch: |command, _| {
-            LOG.with(|log| log.borrow_mut().push(command.name));
+            let entry = if command.args == serde_json::json!({}) {
+                command.name
+            } else {
+                format!("{} {}", command.name, command.args)
+            };
+            LOG.with(|log| log.borrow_mut().push(entry));
             true
         },
         leaves_panels: |_| false,
@@ -214,5 +221,105 @@ fn a_click_runs_the_command_or_stores_the_speed(cx: &mut gpui::TestAppContext) {
     assert_eq!(
         LOG.with(|log| log.borrow().clone()),
         [RESUME.to_string(), "read_aloud.speed_percent=50".into()]
+    );
+}
+
+fn of(units: usize) -> impl Fn(usize) -> At {
+    move |unit| At { unit, units }
+}
+
+#[test]
+fn a_click_on_the_line_goes_to_the_unit_under_it() {
+    let nine = of(9)(4);
+    assert_eq!(nine.unit_at(0.0, 90.0), Some(0), "the first pixel");
+    assert_eq!(nine.unit_at(89.99, 90.0), Some(8), "the last pixel");
+    assert_eq!(nine.unit_at(90.0, 90.0), Some(8), "the right edge itself");
+    assert_eq!(nine.unit_at(9.99, 90.0), Some(0), "just before a border");
+    assert_eq!(nine.unit_at(10.0, 90.0), Some(1), "exactly on a border");
+    assert_eq!(nine.unit_at(45.0, 90.0), Some(4), "the middle");
+    assert_eq!(nine.unit_at(-5.0, 90.0), Some(0), "left of the line");
+    assert_eq!(nine.unit_at(500.0, 90.0), Some(8), "right of the line");
+    assert_eq!(nine.unit_at(f32::NAN, 90.0), None);
+    assert_eq!(nine.unit_at(10.0, 0.0), None, "not laid out");
+    assert_eq!(nine.unit_at(10.0, f32::NAN), None);
+    assert_eq!(of(0)(0).unit_at(10.0, 90.0), None, "no units");
+    let one = of(1)(0);
+    for x in [0.0, 50.0, 99.0, 200.0] {
+        assert_eq!(one.unit_at(x, 100.0), Some(0), "one unit: a repeat at {x}");
+    }
+    let two = of(2)(0);
+    assert_eq!(two.unit_at(49.9, 100.0), Some(0));
+    assert_eq!(two.unit_at(50.0, 100.0), Some(1), "the border of two");
+    assert_eq!(two.unit_at(99.9, 100.0), Some(1));
+    let many = of(500)(0);
+    assert_eq!(many.unit_at(0.0, 300.0), Some(0));
+    assert_eq!(
+        many.unit_at(0.6, 300.0),
+        Some(1),
+        "a border on a narrow line"
+    );
+    assert_eq!(many.unit_at(150.0, 300.0), Some(250));
+    assert_eq!(many.unit_at(299.9, 300.0), Some(499));
+    assert_eq!(many.unit_at(300.0, 300.0), Some(499));
+}
+
+#[test]
+fn the_line_is_filled_up_to_and_with_the_current_unit() {
+    let nine = of(9);
+    assert_eq!(nine(0).filled(), 1.0 / 9.0, "the first unit is filled");
+    assert_eq!(nine(4).filled(), 5.0 / 9.0);
+    assert_eq!(nine(8).filled(), 1.0, "the last fills the line");
+    assert_eq!(nine(20).filled(), 1.0, "past the end stays full");
+    assert_eq!(of(1)(0).filled(), 1.0, "one unit: full");
+    assert_eq!(of(0)(0).filled(), 0.0, "no units: empty");
+}
+
+#[test]
+fn the_counter_counts_from_one() {
+    let nine = of(9);
+    assert_eq!(nine(0).counter(), "1 / 9");
+    assert_eq!(nine(4).counter(), "5 / 9");
+    assert_eq!(nine(8).counter(), "9 / 9");
+    assert_eq!(of(1)(0).counter(), "1 / 1");
+    assert_eq!(of(500)(499).counter(), "500 / 500");
+}
+
+#[test]
+fn segments_while_each_is_wide_enough_else_one_line() {
+    assert!(of(1)(0).segmented(12.0), "one unit, exactly the narrowest");
+    assert!(!of(1)(0).segmented(11.9));
+    assert!(of(2)(0).segmented(520.0));
+    assert!(of(43)(0).segmented(520.0), "43 × 12 = 516 fit");
+    assert!(!of(44)(0).segmented(520.0), "44 × 12 = 528 do not");
+    assert!(!of(500)(0).segmented(520.0));
+    assert!(!of(0)(0).segmented(520.0), "no units");
+}
+
+#[test]
+fn preparing_shows_no_place_to_click() {
+    let preparing = bar(Some(&status(true, false)), None).unwrap();
+    assert_eq!(preparing.at, None);
+    let reading = bar(Some(&status(true, false)), Some(&at("Да."))).unwrap();
+    assert_eq!(reading.at, Some(At { unit: 3, units: 9 }));
+}
+
+#[gpui::test]
+fn a_click_on_the_line_seeks_the_unit_as_the_user(cx: &mut gpui::TestAppContext) {
+    LOG.with(|log| log.borrow_mut().clear());
+    let nine = of(9)(4);
+    cx.update(|cx| {
+        cx.set_global(test_host());
+        cx.set_global(NoSettings(Settings::default()));
+        for x in [0.0, 45.0, 90.0] {
+            run(Click::Seek(nine.unit_at(x, 90.0).unwrap()), cx);
+        }
+    });
+    assert_eq!(
+        LOG.with(|log| log.borrow().clone()),
+        [
+            format!(r#"{SEEK} {{"unit":0}}"#),
+            format!(r#"{SEEK} {{"unit":4}}"#),
+            format!(r#"{SEEK} {{"unit":8}}"#),
+        ]
     );
 }

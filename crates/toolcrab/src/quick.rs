@@ -676,12 +676,12 @@ mod tests {
         let at = |panel| quick_layout(&shapes, crate::popover::content_width(panel));
         assert_eq!(
             at(toolcrab_platform::sizes::MACOS_PANEL_WIDTH),
-            [vec![0..9], vec![9..11], vec![11..12, 12..13, 13..14]],
-            "nine toggles; the two indicators; the timer, media and the output toggle"
+            [vec![0..10], vec![10..12], vec![12..13, 13..14, 14..15]],
+            "ten toggles; the two indicators; the timer, media and the output toggle"
         );
         assert_eq!(
             at(toolcrab_platform::sizes::LINUX_PANEL_WIDTH),
-            [vec![0..9], vec![9..11, 11..12], vec![12..13, 13..14]],
+            [vec![0..10], vec![10..12, 12..13], vec![13..14, 14..15]],
             "Linux's wider popover puts the timer beside the indicators"
         );
         let defaults: Vec<QuickShape> = defaults().iter().map(|id| shape(id)).collect();
@@ -712,6 +712,7 @@ mod tests {
                 "Dictation",
                 "Read selection",
                 "Read clipboard",
+                "Pause",
                 "Stop reading",
                 "Pick a colour",
                 "GPU load",
