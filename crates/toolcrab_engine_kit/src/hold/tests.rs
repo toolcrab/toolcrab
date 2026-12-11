@@ -69,6 +69,10 @@ struct Script {
     cancel_on_load: Mutex<Option<Arc<AtomicBool>>>,
     /// The next load panics.
     panic_on_load: AtomicBool,
+    /// The next drop of a model panics, after its gate.
+    panic_on_drop: AtomicBool,
+    /// `Load::bytes` of each key; 0 for one not here.
+    sizes: Mutex<Vec<(&'static str, u64)>>,
 }
 
 struct Model {
@@ -84,6 +88,9 @@ impl Drop for Model {
             gate.reach();
         }
         self.script.drops.fetch_add(1, Ordering::SeqCst);
+        if self.script.panic_on_drop.swap(false, Ordering::SeqCst) {
+            panic!("the drop broke");
+        }
     }
 }
 
@@ -114,6 +121,13 @@ impl Load for Scripted {
             alive: Arc::new(AtomicBool::new(true)),
             script: self.0.clone(),
         })
+    }
+
+    fn bytes(&self, key: &&'static str) -> u64 {
+        lock(&self.0.sizes)
+            .iter()
+            .find(|(sized, _)| sized == key)
+            .map_or(0, |(_, bytes)| *bytes)
     }
 
     fn alive(&self, loaded: &Model) -> bool {
@@ -638,3 +652,36 @@ fn a_panic_in_the_removal_leaves_the_model_and_the_holder_working() {
     assert_eq!(rig.loaded(), None, "another choice still unloads at once");
     assert_eq!((rig.loads(), rig.drops()), (2, 2));
 }
+
+#[test]
+fn dropping_the_holder_unloads_the_model_and_ends_its_thread() {
+    let rig = Rig::new(Keep::WhileRunning);
+    rig.use_it().unwrap();
+    let shared = rig.holder.shared.clone();
+    let script = rig.script.clone();
+    assert_eq!(
+        Arc::strong_count(&shared),
+        3,
+        "the holder, its thread and this test"
+    );
+    drop(rig);
+    wait_for("the model to drop", || {
+        script.drops.load(Ordering::SeqCst) == 1
+    });
+    wait_for("the unloading thread to end", || {
+        Arc::strong_count(&shared) == 1
+    });
+    assert_eq!(script.loads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn dropping_a_holder_that_never_loaded_ends_its_thread() {
+    let rig = Rig::new(Keep::FiveMinutes);
+    let shared = rig.holder.shared.clone();
+    drop(rig);
+    wait_for("the unloading thread to end", || {
+        Arc::strong_count(&shared) == 1
+    });
+}
+
+mod budget;
