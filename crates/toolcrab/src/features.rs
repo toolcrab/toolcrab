@@ -102,8 +102,9 @@ pub fn all_features() -> AppFeatures {
             .with_notifier(notifier.clone())
             .with_ducking(ducking)
             .with_arbiter(arbiter)
-            .with_budget(budget),
+            .with_budget(budget.clone()),
     );
+    app.add(toolcrab_read_aloud::ReadAloudFeature::default().with_budget(budget));
     app.add(crate::agent_hub::AgentHubFeature);
     app.add(toolcrab_timer::TimerFeature::default().with_notifier(notifier));
     app.add(toolcrab_media::MediaFeature::default());

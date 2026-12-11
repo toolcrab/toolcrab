@@ -84,6 +84,9 @@ features:
   processes:
     name: "Procesos"
     description: "Qué escucha en un puerto y qué usa CPU o memoria, con una opción Detener segura."
+  read_aloud:
+    name: "Leer en voz alta"
+    description: "Lee texto en voz alta en esta computadora; por ahora, su modelo de lectura y sus ajustes."
   timer:
     name: "Temporizador"
     description: "Temporizadores de cuenta regresiva en la isla, con un aviso y un sonido al terminar."
@@ -270,6 +273,13 @@ settings:
         label: "Bajar otras apps al dictar"
       duck_percent:
         label: "Nivel de otras apps"
+    read_aloud:
+      keep:
+        label: "Mantener el modelo de lectura en memoria"
+      speed_percent:
+        label: "Velocidad de lectura"
+      default_language:
+        label: "Idioma predeterminado"
     timer:
       sound:
         label: "Sonido al terminar"
@@ -619,7 +629,7 @@ settings:
     text_model_small_row: "Pequeño — rápido, corrección básica"
     text_model_standard_row: "Estándar — recomendado para la mayoría de las computadoras"
     text_model_large_row: "Grande — la mejor calidad, necesita más memoria"
-    text_model_keep_description: "Cuánto tiempo queda el modelo en memoria después de reescribir un texto. Volver a cargarlo tarda uno o dos segundos."
+    text_model_keep_description: "Cuánto tiempo queda el modelo en memoria después de reescribir un texto. Volver a cargarlo tarda uno o dos segundos. Un modelo sin uso se quita de memoria antes si otro modelo necesita la memoria."
     text_model_keep_at_once: "Quitar de memoria enseguida"
     text_model_keep_five_minutes: "5 minutos"
     text_model_keep_while_running: "Mientras la app esté abierta"

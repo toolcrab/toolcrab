@@ -361,6 +361,7 @@ fn section_problems(settings: &Settings) -> Vec<String> {
         toolcrab_island::IslandSettings => "island",
         toolcrab_timer::TimerSettings => "timer",
         toolcrab_dictation::DictationSettings => toolcrab_dictation::ID,
+        toolcrab_read_aloud::ReadAloudSettings => toolcrab_read_aloud::ID,
         toolcrab_color::ColorSettings => "color",
         toolcrab_monitor::MonitorSettings => "monitor",
         toolcrab_processes::ProcessesSettings => "processes",

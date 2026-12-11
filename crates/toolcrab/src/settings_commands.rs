@@ -1184,7 +1184,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 15] = [
+    const NO_SETTINGS_CONTROL: [&str; 18] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1200,11 +1200,14 @@ pub(crate) mod tests {
         "processes.sort",
         "audio.device_controls_open",
         "update.move_declined",
+        "read_aloud.keep",
+        "read_aloud.speed_percent",
+        "read_aloud.default_language",
     ];
 
     /// Every key a settings struct of a section reads.
     fn struct_keys() -> BTreeSet<String> {
-        let sections: [(&str, &[&str]); 13] = [
+        let sections: [(&str, &[&str]); 14] = [
             (
                 crate::update::SECTION,
                 field_names::<crate::update::UpdateSettings>(),
@@ -1223,6 +1226,10 @@ pub(crate) mod tests {
             (
                 toolcrab_dictation::ID,
                 field_names::<toolcrab_dictation::DictationSettings>(),
+            ),
+            (
+                toolcrab_read_aloud::ID,
+                field_names::<toolcrab_read_aloud::ReadAloudSettings>(),
             ),
             ("color", field_names::<toolcrab_color::ColorSettings>()),
             (
@@ -1627,6 +1634,25 @@ pub(crate) mod tests {
                             ..Default::default()
                         };
                         Some(settings.text_model_keep().as_config().into())
+                    }
+                    "read_aloud.keep" => {
+                        let settings = toolcrab_read_aloud::ReadAloudSettings {
+                            keep: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(settings.keep().as_config().into())
+                    }
+                    "read_aloud.default_language" => {
+                        let settings = toolcrab_read_aloud::ReadAloudSettings {
+                            default_language: word.to_string(),
+                            ..Default::default()
+                        };
+                        Some(
+                            settings
+                                .chosen_language()
+                                .unwrap_or(toolcrab_read_aloud::AUTO)
+                                .into(),
+                        )
                     }
                     "timer.keep_done" => {
                         let settings = toolcrab_timer::TimerSettings {

@@ -562,8 +562,10 @@ Modules are under `crates/toolcrab_platform/src/`.
 | Capture hiding | `NSWindow.sharingType` | absent | `WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004+ |
 | Launch at login | LaunchAgent plist, never `launchctl` (`login_item.rs`) | XDG autostart entry (`login_item.rs`) | `HKCU\…\Run`, reads `StartupApproved` (`autostart.rs`, `run_key.rs`) |
 | Backup exclusion | `NSURLIsExcludedFromBackupKey` (`backup.rs`) | absent | absent |
+| GPU for the local models (`model_gpu`) | Metal on Apple silicon, absent on Intel (`capabilities.rs`) | absent | absent |
 
-macOS offers every function except per-app playback, the output level and `delayed_boost`.
+macOS offers every function except per-app playback, the output level and `delayed_boost`
+(and `model_gpu` on an Intel Mac).
 Linux has no capture hiding, caret position or `delayed_boost`. Windows has no Homebrew and no
 terminal opening.
 

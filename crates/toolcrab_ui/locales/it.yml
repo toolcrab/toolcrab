@@ -84,6 +84,9 @@ features:
   processes:
     name: Processi
     description: Chi è in ascolto su una porta e chi usa CPU o memoria, con un Arresta sicuro.
+  read_aloud:
+    name: "Lettura ad alta voce"
+    description: "Legge il testo ad alta voce su questo computer; per ora, il suo modello di lettura e le sue impostazioni."
   timer:
     name: Timer
     description: Timer con conto alla rovescia sull'isola, con un avviso e un suono alla fine.
@@ -270,6 +273,13 @@ settings:
         label: "Abbassa le altre app durante la dettatura"
       duck_percent:
         label: "Livello delle altre app"
+    read_aloud:
+      keep:
+        label: "Tieni il modello di lettura in memoria"
+      speed_percent:
+        label: "Velocità di lettura"
+      default_language:
+        label: "Lingua predefinita"
     timer:
       sound:
         label: "Suono alla fine"
@@ -619,7 +629,7 @@ settings:
     text_model_small_row: "Piccolo — veloce, correzione di base"
     text_model_standard_row: "Standard — consigliato per la maggior parte dei computer"
     text_model_large_row: "Grande — qualità migliore, richiede più memoria"
-    text_model_keep_description: "Per quanto tempo il modello resta in memoria dopo aver riscritto un testo. Ricaricarlo richiede un secondo o due."
+    text_model_keep_description: "Per quanto tempo il modello resta in memoria dopo aver riscritto un testo. Ricaricarlo richiede un secondo o due. Un modello inattivo viene scaricato prima se un altro modello ha bisogno della memoria."
     text_model_keep_at_once: "Scarica subito dalla memoria"
     text_model_keep_five_minutes: "5 minuti"
     text_model_keep_while_running: "Finché l’app è aperta"

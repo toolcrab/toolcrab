@@ -514,8 +514,9 @@ pub fn settings() -> Vec<SettingSpec> {
             Kind::Enum(Keep::ALL.map(Keep::as_config).to_vec()),
             json!(defaults.text_model_keep),
             "How long the text model stays in memory after it answers: at_once (unloaded after \
-             each answer), five_minutes (after five minutes without one) or while_running (until \
-             the app quits). Loading it again takes a second or two.",
+             each answer), five_minutes (after five minutes without one) or while_running (while \
+             the app runs). An idle model is unloaded sooner when another model needs the memory. \
+             Loading it again takes a second or two.",
         ),
         spec(
             "auto_actions",

@@ -293,7 +293,7 @@ fn with_every_capability_the_window_lists_every_page_row_module_and_switch() {
         counts,
         [
             ("general", 19),
-            ("modules", 12),
+            ("modules", 13),
             ("agents", 3),
             ("clipboard", 10),
             ("audio", 6),

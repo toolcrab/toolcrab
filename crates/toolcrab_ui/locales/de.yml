@@ -78,6 +78,9 @@ features:
   processes:
     name: "Prozesse"
     description: "Was auf einem Port lauscht und was CPU oder Speicher nutzt, mit sicherem Beenden."
+  read_aloud:
+    name: "Vorlesen"
+    description: "Liest Text mit einer Stimme auf diesem Computer vor; vorerst das Stimmmodell und seine Einstellungen."
   timer:
     name: "Timer"
     description: "Countdown-Timer auf der Island, mit Hinweis und Ton am Ende."
@@ -264,6 +267,13 @@ settings:
         label: "Andere Apps beim Diktieren leiser"
       duck_percent:
         label: "Lautstärke anderer Apps"
+    read_aloud:
+      keep:
+        label: "Stimmmodell im Speicher behalten"
+      speed_percent:
+        label: "Lesetempo"
+      default_language:
+        label: "Standardsprache"
     timer:
       sound:
         label: "Ton am Ende"
@@ -612,7 +622,7 @@ settings:
     text_model_small_row: "Klein — schnell, einfache Korrektur"
     text_model_standard_row: "Standard — empfohlen für die meisten Computer"
     text_model_large_row: "Groß — beste Qualität, braucht mehr Arbeitsspeicher"
-    text_model_keep_description: "Wie lange das Modell nach dem Überarbeiten eines Textes im Speicher bleibt. Erneutes Laden dauert ein bis zwei Sekunden."
+    text_model_keep_description: "Wie lange das Modell nach dem Überarbeiten eines Textes im Speicher bleibt. Erneutes Laden dauert ein bis zwei Sekunden. Ein ungenutztes Modell wird früher entladen, wenn ein anderes Modell den Speicher braucht."
     text_model_keep_at_once: "Sofort entladen"
     text_model_keep_five_minutes: "5 Minuten"
     text_model_keep_while_running: "Solange die App läuft"

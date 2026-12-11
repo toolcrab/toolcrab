@@ -78,6 +78,9 @@ features:
   processes:
     name: "İşlemler"
     description: "Bir portu neyin dinlediği, CPU'yu veya belleği neyin kullandığı; güvenli bir Durdur ile."
+  read_aloud:
+    name: "Sesli okuma"
+    description: "Metni bu bilgisayarda bir sesle okur; şimdilik okuma modeli ve ayarları."
   timer:
     name: "Zamanlayıcı"
     description: "Adada geri sayım zamanlayıcıları; sonunda bir bildirim ve bir ses ile."
@@ -264,6 +267,13 @@ settings:
         label: "Dikte ederken diğer uygulamaların sesini kıs"
       duck_percent:
         label: "Diğer uygulamaların ses seviyesi"
+    read_aloud:
+      keep:
+        label: "Okuma modelini bellekte tut"
+      speed_percent:
+        label: "Okuma hızı"
+      default_language:
+        label: "Varsayılan dil"
     timer:
       sound:
         label: "Sonunda ses çal"
@@ -612,7 +622,7 @@ settings:
     text_model_small_row: "Küçük — hızlı, temel düzeltme"
     text_model_standard_row: "Standart — çoğu bilgisayar için önerilir"
     text_model_large_row: "Büyük — en iyi kalite, daha çok bellek ister"
-    text_model_keep_description: "Model bir metni yeniden yazdıktan sonra bellekte ne kadar kalır. Yeniden yüklemek bir iki saniye sürer."
+    text_model_keep_description: "Model bir metni yeniden yazdıktan sonra bellekte ne kadar kalır. Yeniden yüklemek bir iki saniye sürer. Başka bir modelin belleğe ihtiyacı olursa boştaki model daha erken boşaltılır."
     text_model_keep_at_once: "Hemen boşalt"
     text_model_keep_five_minutes: "5 dakika"
     text_model_keep_while_running: "Uygulama çalıştığı sürece"

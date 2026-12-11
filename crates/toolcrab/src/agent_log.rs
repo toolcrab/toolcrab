@@ -1853,6 +1853,12 @@ dictation.action_reset: changed | dictation.action_reset action=<action>
 dictation.action_reset odd: dictation.action_reset action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 dictation.action_remove: changed | dictation.action_remove action=<action>
 dictation.action_remove odd: dictation.action_remove action=<action> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.model_download: changed | read_aloud.model_download
+read_aloud.model_download odd: read_aloud.model_download x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.model_cancel: changed | read_aloud.model_cancel
+read_aloud.model_cancel odd: read_aloud.model_cancel x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.model_remove: changed | read_aloud.model_remove
+read_aloud.model_remove odd: read_aloud.model_remove x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.start: changed | timer.start duration=<duration> label=<label>
 timer.start odd: timer.start duration=<duration> label=<label> x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 timer.pause: changed | timer.pause id=1

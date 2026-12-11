@@ -86,6 +86,9 @@ pub struct Capabilities {
     /// Noticing a finished text selection in another app and reading its text
     /// (`system_selection`): copy on select.
     pub selection_copy: Support,
+    /// A GPU the app's local models run on (Metal on Apple silicon): reading aloud needs it,
+    /// as the voice model is not faster than speech on the CPU alone.
+    pub model_gpu: Support,
 }
 
 /// One field of `Capabilities` by name: what a feature, a settings page or a single option
@@ -122,11 +125,12 @@ pub enum Capability {
     AppActivation,
     SystemSound,
     SelectionCopy,
+    ModelGpu,
 }
 
 impl Capability {
     /// Every capability, in the order of the fields.
-    pub const ALL: [Capability; 30] = [
+    pub const ALL: [Capability; 31] = [
         Capability::Tray,
         Capability::PasteboardWatch,
         Capability::SourceApp,
@@ -157,6 +161,7 @@ impl Capability {
         Capability::AppActivation,
         Capability::SystemSound,
         Capability::SelectionCopy,
+        Capability::ModelGpu,
     ];
 
     /// The name of its field (`capture_hiding`).
@@ -192,6 +197,7 @@ impl Capability {
             Capability::AppActivation => "app_activation",
             Capability::SystemSound => "system_sound",
             Capability::SelectionCopy => "selection_copy",
+            Capability::ModelGpu => "model_gpu",
         }
     }
 
@@ -322,7 +328,15 @@ fn probe() -> Capabilities {
         .with(Capability::PerAppPlayback, Support::Absent)
         .with(Capability::OutputLevel, Support::Absent)
         .with(Capability::DelayedBoost, Support::Absent)
-        .with(Capability::LaunchAtLogin, crate::login_item::support());
+        .with(Capability::LaunchAtLogin, crate::login_item::support())
+        .with(
+            Capability::ModelGpu,
+            if cfg!(target_arch = "aarch64") {
+                Support::Available
+            } else {
+                Support::Absent
+            },
+        );
 
     #[cfg(target_os = "linux")]
     return {
@@ -431,6 +445,7 @@ impl Capabilities {
             app_activation: support,
             system_sound: support,
             selection_copy: support,
+            model_gpu: support,
         }
     }
 
@@ -467,6 +482,7 @@ impl Capabilities {
             Capability::AppActivation => self.app_activation,
             Capability::SystemSound => self.system_sound,
             Capability::SelectionCopy => self.selection_copy,
+            Capability::ModelGpu => self.model_gpu,
         }
     }
 
@@ -512,13 +528,14 @@ impl Capabilities {
             Capability::AppActivation => &mut self.app_activation,
             Capability::SystemSound => &mut self.system_sound,
             Capability::SelectionCopy => &mut self.selection_copy,
+            Capability::ModelGpu => &mut self.model_gpu,
         };
         *field = support;
         self
     }
 
     /// Every capability with its field name, in declaration order.
-    pub fn entries(&self) -> [(&'static str, Support); 30] {
+    pub fn entries(&self) -> [(&'static str, Support); 31] {
         // No `..`: a new field does not compile until it is listed here.
         let Self {
             tray,
@@ -551,6 +568,7 @@ impl Capabilities {
             app_activation,
             system_sound,
             selection_copy,
+            model_gpu,
         } = *self;
         [
             ("tray", tray),
@@ -583,6 +601,7 @@ impl Capabilities {
             ("app_activation", app_activation),
             ("system_sound", system_sound),
             ("selection_copy", selection_copy),
+            ("model_gpu", model_gpu),
         ]
     }
 }
@@ -805,6 +824,16 @@ mod tests {
         };
         assert_eq!(capabilities().system_sound, expected);
         assert_eq!(Capability::SystemSound.requires(), None);
+    }
+
+    #[test]
+    fn the_models_have_a_gpu_only_on_apple_silicon() {
+        let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        assert_eq!(
+            capabilities().offers(Some(Capability::ModelGpu)),
+            apple_silicon
+        );
+        assert_eq!(Capability::ModelGpu.requires(), None);
     }
 
     #[test]

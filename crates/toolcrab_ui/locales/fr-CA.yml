@@ -84,6 +84,9 @@ features:
   processes:
     name: "Processus"
     description: "Ce qui écoute sur un port et ce qui utilise le processeur ou la mémoire, avec un arrêt sans risque."
+  read_aloud:
+    name: "Lecture à voix haute"
+    description: "Lit le texte à voix haute sur cet ordinateur; pour l’instant, son modèle de lecture et ses réglages."
   timer:
     name: "Minuterie"
     description: "Minuteries sur l’îlot, avec une alerte et un son à la fin."
@@ -270,6 +273,13 @@ settings:
         label: "Baisser les autres apps pendant la dictée"
       duck_percent:
         label: "Niveau des autres apps"
+    read_aloud:
+      keep:
+        label: "Garder le modèle de lecture en mémoire"
+      speed_percent:
+        label: "Vitesse de lecture"
+      default_language:
+        label: "Langue par défaut"
     timer:
       sound:
         label: "Son à la fin"
@@ -619,7 +629,7 @@ settings:
     text_model_small_row: "Petit — rapide, correction de base"
     text_model_standard_row: "Standard — recommandé pour la plupart des ordinateurs"
     text_model_large_row: "Grand — meilleure qualité, demande plus de mémoire"
-    text_model_keep_description: "Combien de temps le modèle reste en mémoire après avoir réécrit un texte. Le recharger prend une seconde ou deux."
+    text_model_keep_description: "Combien de temps le modèle reste en mémoire après avoir réécrit un texte. Le recharger prend une seconde ou deux. Un modèle inutilisé est libéré plus tôt si un autre modèle a besoin de la mémoire."
     text_model_keep_at_once: "Libérer tout de suite"
     text_model_keep_five_minutes: "5 minutes"
     text_model_keep_while_running: "Tant que l’app est ouverte"

@@ -7357,6 +7357,7 @@ dependencies = [
  "toolcrab_monitor",
  "toolcrab_platform",
  "toolcrab_processes",
+ "toolcrab_read_aloud",
  "toolcrab_speech",
  "toolcrab_timer",
  "toolcrab_ui",
@@ -7609,6 +7610,23 @@ dependencies = [
  "serde_json",
  "toolcrab_core",
  "toolcrab_platform",
+ "toolcrab_ui",
+]
+
+[[package]]
+name = "toolcrab_read_aloud"
+version = "0.2.2"
+dependencies = [
+ "anyhow",
+ "gpui-pre",
+ "log",
+ "serde",
+ "serde_json",
+ "toolcrab_core",
+ "toolcrab_engine_kit",
+ "toolcrab_fetch",
+ "toolcrab_platform",
+ "toolcrab_tts",
  "toolcrab_ui",
 ]
 

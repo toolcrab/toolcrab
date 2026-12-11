@@ -696,6 +696,7 @@ pub fn tool_name(command: &str) -> String {
 /// `clipboard.app_rule` → `Clipboard: app rule`; `commands` → `Commands`.
 fn title(command: &str) -> String {
     let (feature, action) = command.split_once('.').unwrap_or((command, ""));
+    let feature = feature.replace('_', " ");
     let mut letters = feature.chars();
     let feature: String = letters
         .next()
@@ -1632,7 +1633,7 @@ mod tests {
         };
         let off = names(false);
         let on = names(true);
-        assert_eq!((off.len(), on.len()), (113, 114));
+        assert_eq!((off.len(), on.len()), (117, 118));
         assert!(off.contains(&"processes_list".into()) && off.contains(&"processes_ports".into()));
         assert!(!off.contains(&"processes_stop".into()));
         assert!(on.contains(&"processes_stop".into()));
@@ -1725,7 +1726,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            113
+            117
         );
     }
 
@@ -1979,6 +1980,10 @@ mod tests {
                 "dictation_delete_prompts",
                 "dictation_dismiss_language_hint",
                 "dictation_actions",
+                "read_aloud_status",
+                "read_aloud_model_download",
+                "read_aloud_model_cancel",
+                "read_aloud_model_remove",
                 "timer_start",
                 "timer_list",
                 "timer_pause",
@@ -2505,7 +2510,7 @@ mod tests {
     }
 
     /// The reviewed effect of every command an agent may get, by tool name.
-    const EFFECTS: [(&str, Effect); 114] = {
+    const EFFECTS: [(&str, Effect); 118] = {
         use Effect::{Changes, Destructive, Idempotent, ReadOnly};
         [
             ("clipboard_list", ReadOnly),
@@ -2586,6 +2591,10 @@ mod tests {
             ("dictation_delete_prompts", Destructive),
             ("dictation_dismiss_language_hint", Idempotent),
             ("dictation_actions", ReadOnly),
+            ("read_aloud_status", ReadOnly),
+            ("read_aloud_model_download", Changes),
+            ("read_aloud_model_cancel", Changes),
+            ("read_aloud_model_remove", Destructive),
             ("timer_start", Changes),
             ("timer_list", ReadOnly),
             ("timer_pause", Idempotent),
@@ -2626,13 +2635,14 @@ mod tests {
     };
 
     /// The tools that may reach outside this Mac: Homebrew's reads may download its index, the
-    /// dictation downloads its speech and text models, the update check reads the release list,
-    /// the bug report opens a GitHub page.
-    const OPEN_WORLD: [&str; 6] = [
+    /// dictation downloads its speech and text models, Read aloud its voice model, the update
+    /// check reads the release list, the bug report opens a GitHub page.
+    const OPEN_WORLD: [&str; 7] = [
         "homebrew_outdated",
         "homebrew_refresh",
         "dictation_model_download",
         "dictation_text_model_download",
+        "read_aloud_model_download",
         "update_check",
         "report_open",
     ];
@@ -2668,6 +2678,10 @@ mod tests {
         assert_eq!(title("clipboard.app_rule"), "Clipboard: app rule");
         assert_eq!(title("toolcrab.capabilities"), "Toolcrab: capabilities");
         assert_eq!(title("commands"), "Commands");
+        assert_eq!(
+            title("read_aloud.model_download"),
+            "Read aloud: model download"
+        );
     }
 
     #[test]
@@ -3611,6 +3625,10 @@ mod tests {
         assert!(text.contains("settings.list") && text.contains("toolcrab.capabilities"));
     }
 
+    /// Modules named only in "Modules on": the first 512 characters have no room for them, and
+    /// they offer agents nothing to use yet but their own status and model.
+    const NO_PHRASE: [&str; 1] = ["read_aloud"];
+
     #[test]
     fn the_first_512_characters_of_the_instructions_say_how_to_start() {
         let all = modules(&Settings::default());
@@ -3624,6 +3642,10 @@ mod tests {
             assert!(first.contains("the user's own computer"), "{first}");
             assert!(first.contains("its own windows and settings"), "{first}");
             for (id, name, _) in &all {
+                if NO_PHRASE.contains(id) {
+                    assert_eq!(module_phrase(id), None, "{name}");
+                    continue;
+                }
                 let phrase = module_phrase(id).unwrap_or_else(|| panic!("{name}: no phrase"));
                 assert!(first.contains(phrase), "{name}: {first}");
             }

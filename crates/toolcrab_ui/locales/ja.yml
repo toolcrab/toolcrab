@@ -72,6 +72,9 @@ features:
   processes:
     name: "プロセス"
     description: "ポートで待ち受けているもの、CPUやメモリを使っているものを表示し、安全に停止できます。"
+  read_aloud:
+    name: "読み上げ"
+    description: "このコンピュータ上の音声でテキストを読み上げます。現時点では読み上げモデルとその設定のみです。"
   timer:
     name: "タイマー"
     description: "アイランド上のカウントダウンタイマー。終了時に通知とサウンドでお知らせします。"
@@ -258,6 +261,13 @@ settings:
         label: "音声入力中はほかのアプリの音量を下げる"
       duck_percent:
         label: "ほかのアプリの音量"
+    read_aloud:
+      keep:
+        label: "読み上げモデルをメモリに保持"
+      speed_percent:
+        label: "読み上げの速さ"
+      default_language:
+        label: "既定の言語"
     timer:
       sound:
         label: "終了時のサウンド"
@@ -605,7 +615,7 @@ settings:
     text_model_small_row: "小型 — 高速、基本的な整え"
     text_model_standard_row: "標準 — ほとんどのコンピュータにおすすめ"
     text_model_large_row: "大型 — 最高の品質、より多くのメモリが必要"
-    text_model_keep_description: "テキストを書き直した後、モデルをメモリに置いておく時間です。読み込み直すには 1〜2 秒かかります。"
+    text_model_keep_description: "テキストを書き直した後、モデルをメモリに置いておく時間です。読み込み直すには 1〜2 秒かかります。 別のモデルがメモリを必要とするときは、使われていないモデルが早めに解放されます。"
     text_model_keep_at_once: "すぐに解放"
     text_model_keep_five_minutes: "5 分"
     text_model_keep_while_running: "アプリの実行中"

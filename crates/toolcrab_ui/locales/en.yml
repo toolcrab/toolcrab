@@ -84,6 +84,9 @@ features:
   processes:
     name: Processes
     description: What listens on a port and what uses CPU or memory, with a safe Stop.
+  read_aloud:
+    name: "Read aloud"
+    description: "Reads text aloud in a voice on this computer; for now its voice model and settings."
   timer:
     name: Timer
     description: Countdown timers on the island, with a notice and a sound at the end.
@@ -272,6 +275,13 @@ settings:
         label: "Lower other apps while dictating"
       duck_percent:
         label: "Level of other apps"
+    read_aloud:
+      keep:
+        label: "Keep the voice model in memory"
+      speed_percent:
+        label: "Reading speed"
+      default_language:
+        label: "Default language"
     timer:
       sound:
         label: "Sound at the end"
@@ -621,7 +631,7 @@ settings:
     text_model_small_row: "Small — fast, basic clean-up"
     text_model_standard_row: "Standard — recommended for most computers"
     text_model_large_row: "Large — best quality, needs more memory"
-    text_model_keep_description: "How long the model stays in memory after it rewrites a text. Loading it again takes a second or two."
+    text_model_keep_description: "How long the model stays in memory after it rewrites a text. Loading it again takes a second or two. An idle model is unloaded sooner when another model needs the memory."
     text_model_keep_at_once: "Unload at once"
     text_model_keep_five_minutes: "5 minutes"
     text_model_keep_while_running: "While the app runs"
