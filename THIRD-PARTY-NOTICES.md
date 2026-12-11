@@ -24,7 +24,8 @@ app, the Windows installer, the `.deb` and the AppImage) carries this file, the 
 ## Downloaded at run time, not shipped
 
 The models are not part of the repository or of a build. The app downloads one only when you
-ask for it (Settings → Dictation, or `dictation.model_download` / `dictation.text_model_download`),
+ask for it (Settings → Dictation or Read aloud, or `dictation.model_download` /
+`dictation.text_model_download` / `read_aloud.model_download`),
 from the pinned Hugging Face URL below, and checks its size and SHA-256. Each model keeps its own
 licence and terms.
 
@@ -37,9 +38,11 @@ licence and terms.
 | Gemma 4 E2B (text actions) | `gemma-4-E2B-it-Q4_K_M.gguf` | <https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF> | See the model's page |
 | Gemma 4 E4B (the default text model) | `gemma-4-E4B-it-Q4_K_M.gguf` | <https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF> | See the model's page |
 | Gemma 4 12B | `gemma-4-12b-it-Q4_K_M.gguf` | <https://huggingface.co/unsloth/gemma-4-12b-it-GGUF> | See the model's page |
+| OmniVoice voice model `omnivoice-q8` or `omnivoice-q4` (Read aloud; the computer gets one set, the model with its audio tokenizer) | `omnivoice-base-Q8_0.gguf` + `omnivoice-tokenizer-Q8_0.gguf`, or `omnivoice-base-Q4_K_M.gguf` + `omnivoice-tokenizer-Q4_K_M.gguf` | <https://huggingface.co/Serveurperso/OmniVoice-GGUF> (GGUF of <https://huggingface.co/k2-fsa/OmniVoice>) | Weights CC BY-NC 4.0, non-commercial use only; the audio tokenizer under the Boson Higgs Audio 2 Community License. The reference voices built into the app (`crates/toolcrab_tts/voices/`) are outputs of this model |
 
-The exact URLs, sizes and checksums are in `crates/toolcrab_speech/src/models.rs` (speech) and
-`crates/toolcrab_dictation/src/service/text_model.rs` (text).
+The exact URLs, sizes and checksums are in `crates/toolcrab_speech/src/models.rs` (speech),
+`crates/toolcrab_dictation/src/service/text_model.rs` (text) and `crates/toolcrab_tts/src/models.rs`
+(voice).
 
 ## On the project page, not in the app
 

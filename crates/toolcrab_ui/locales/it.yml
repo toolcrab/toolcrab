@@ -354,6 +354,7 @@ settings:
     color: Colore
     monitor: Monitoraggio
     dictation: "Dettatura"
+    read_aloud: "Lettura ad alta voce"
     timer: Timer
     processes: Processi
     homebrew: Homebrew
@@ -531,6 +532,21 @@ settings:
     download: "Scarica"
     cancel: "Annulla"
     retry: "Riprova"
+    keep_at_once: "Scarica subito dalla memoria"
+    keep_five_minutes: "5 minuti"
+    keep_while_running: "Finché l’app è aperta"
+  read_aloud:
+    model_group: "Modello di lettura"
+    model_state: "File del modello"
+    model_missing: "Non scaricato"
+    licence: "Solo per uso non commerciale (CC BY-NC 4.0)"
+    model_remove: "Elimina i file per liberare spazio su disco. Si possono scaricare di nuovo"
+    helper: "Assistente vocale"
+    helper_missing: "Non trovato: reinstalla l’app"
+    keep_description: "Per quanto tempo il modello di lettura resta in memoria dopo aver letto. Ricaricarlo richiede circa un secondo. Un modello inattivo viene scaricato prima se un altro modello ha bisogno della memoria."
+    reading_group: "Lettura"
+    language_auto: "Come l’app"
+    default_language_description: "Per un testo di cui non si riconosce la lingua."
   dictation:
     weaker_languages: "Lingue più deboli"
     weaker_warning: "Il modello conosce peggio le lingue contrassegnate: il testo risulta nettamente peggiore che nelle altre."
@@ -630,9 +646,6 @@ settings:
     text_model_standard_row: "Standard — consigliato per la maggior parte dei computer"
     text_model_large_row: "Grande — qualità migliore, richiede più memoria"
     text_model_keep_description: "Per quanto tempo il modello resta in memoria dopo aver riscritto un testo. Ricaricarlo richiede un secondo o due. Un modello inattivo viene scaricato prima se un altro modello ha bisogno della memoria."
-    text_model_keep_at_once: "Scarica subito dalla memoria"
-    text_model_keep_five_minutes: "5 minuti"
-    text_model_keep_while_running: "Finché l’app è aperta"
     text_actions_group: "Azioni sul testo"
     text_actions_absent: "Il modello di testo non è ancora scaricato: scaricalo qui sopra, in “Modello di testo”. Puoi già preparare le azioni qui."
     auto_actions_description: "Le azioni attivate partono da sole dopo l’arresto, in quest’ordine, prima che il testo venga incollato o mostrato."

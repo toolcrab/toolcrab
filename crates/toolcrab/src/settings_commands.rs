@@ -1184,7 +1184,7 @@ pub(crate) mod tests {
 
     /// Settings without a control in the Settings window (changed where they are used, or
     /// only in config.toml).
-    const NO_SETTINGS_CONTROL: [&str; 18] = [
+    const NO_SETTINGS_CONTROL: [&str; 15] = [
         "agents.permissions",
         "agent_hub.claude_usage",
         "agent_hub.try_asking",
@@ -1200,9 +1200,6 @@ pub(crate) mod tests {
         "processes.sort",
         "audio.device_controls_open",
         "update.move_declined",
-        "read_aloud.keep",
-        "read_aloud.speed_percent",
-        "read_aloud.default_language",
     ];
 
     /// Every key a settings struct of a section reads.

@@ -356,6 +356,7 @@ settings:
     color: Colour
     monitor: Monitor
     dictation: "Dictation"
+    read_aloud: "Read aloud"
     timer: Timer
     processes: Processes
     homebrew: Homebrew
@@ -533,6 +534,21 @@ settings:
     download: "Download"
     cancel: "Cancel"
     retry: "Try again"
+    keep_at_once: "Unload at once"
+    keep_five_minutes: "5 minutes"
+    keep_while_running: "While the app runs"
+  read_aloud:
+    model_group: "Voice model"
+    model_state: "Model files"
+    model_missing: "Not downloaded"
+    licence: "Non-commercial use only (CC BY-NC 4.0)"
+    model_remove: "Delete the files to free disk space. They can be downloaded again"
+    helper: "Speech helper"
+    helper_missing: "Not found: install the app again"
+    keep_description: "How long the voice model stays in memory after it reads. Loading it again takes about a second. An idle model is unloaded sooner when another model needs the memory."
+    reading_group: "Reading"
+    language_auto: "Same as the app"
+    default_language_description: "For text whose language cannot be told."
   dictation:
     weaker_languages: "Weaker languages"
     weaker_warning: "The speech model knows the marked languages less well: the text comes out noticeably worse than in the others."
@@ -632,9 +648,6 @@ settings:
     text_model_standard_row: "Standard — recommended for most computers"
     text_model_large_row: "Large — best quality, needs more memory"
     text_model_keep_description: "How long the model stays in memory after it rewrites a text. Loading it again takes a second or two. An idle model is unloaded sooner when another model needs the memory."
-    text_model_keep_at_once: "Unload at once"
-    text_model_keep_five_minutes: "5 minutes"
-    text_model_keep_while_running: "While the app runs"
     text_actions_group: "Text actions"
     text_actions_absent: "The text model is not downloaded yet: download it above, under “Text model”. You can already set up the actions here."
     auto_actions_description: "The switched-on actions run by themselves after Stop, in this order, before the text is pasted or shown."

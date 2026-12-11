@@ -117,7 +117,7 @@ fn read_code(code: &str) -> Option<&'static str> {
 pub fn settings() -> Vec<SettingSpec> {
     let defaults = ReadAloudSettings::default();
     let spec = |key, label, kind, default, description| {
-        SettingSpec::new(ID, key, label, kind, default, description)
+        SettingSpec::new(ID, key, label, kind, default, description).page("Read aloud")
     };
     vec![
         spec(

@@ -693,15 +693,7 @@ fn text_model_group(current: &DictationSettings, memory: Option<u64>) -> Group {
     let choice = Control::words("dictation.text_model", options, |cx| {
         SharedString::from(dictation_settings(cx).text_model().id())
     });
-    let keep_options = Keep::ALL
-        .into_iter()
-        .map(|keep| {
-            (
-                SharedString::from(keep.as_config()),
-                keep_label(keep).into(),
-            )
-        })
-        .collect();
+    let keep_options = model_block::keep_options(Keep::ALL.map(Keep::as_config));
     let keep = Control::words("dictation.text_model_keep", keep_options, |cx| {
         SharedString::from(dictation_settings(cx).text_model_keep().as_config())
     });
@@ -755,14 +747,6 @@ fn text_model_group(current: &DictationSettings, memory: Option<u64>) -> Group {
             key!("settings.dictation.text_model_keep_description"),
         )),
     )
-}
-
-fn keep_label(keep: Keep) -> String {
-    match keep {
-        Keep::AtOnce => t!("settings.dictation.text_model_keep_at_once"),
-        Keep::FiveMinutes => t!("settings.dictation.text_model_keep_five_minutes"),
-        Keep::WhileRunning => t!("settings.dictation.text_model_keep_while_running"),
-    }
 }
 
 /// The text actions: the switches of those that run after Stop, "Show the text before sending"

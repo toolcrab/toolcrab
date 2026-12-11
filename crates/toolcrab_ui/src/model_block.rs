@@ -107,6 +107,25 @@ pub fn failure_reason(failure: &DownloadFailure) -> String {
     }
 }
 
+/// The choices of a "keep the model in memory" dropdown: each `Keep` word (`Keep::as_config`,
+/// `at_once`, `five_minutes`, `while_running`) with its label; an unknown word is its own label.
+pub fn keep_options(
+    words: impl IntoIterator<Item = &'static str>,
+) -> Vec<(SharedString, SharedString)> {
+    words
+        .into_iter()
+        .map(|word| {
+            let label = match word {
+                "at_once" => t!("settings.model.keep_at_once"),
+                "five_minutes" => t!("settings.model.keep_five_minutes"),
+                "while_running" => t!("settings.model.keep_while_running"),
+                other => other.to_string(),
+            };
+            (SharedString::from(word), SharedString::from(label))
+        })
+        .collect()
+}
+
 /// Runs a click of the row: the command a button names, or the removal.
 pub type OnButton = Rc<dyn Fn(&'static str, &mut App)>;
 /// The removal of a model's files.

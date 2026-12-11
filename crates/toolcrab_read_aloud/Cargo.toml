@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+futures.workspace = true
 gpui.workspace = true
+gpui-component.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
