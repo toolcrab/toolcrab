@@ -658,7 +658,8 @@ fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
     let (mut feature, dir) = reading_feature("feature-read", true, sources.clone());
     wait_for_state(&mut feature, "ready");
     let started = run(&mut feature, READ_CLIPBOARD).unwrap();
-    assert_eq!(started["reading"], 1);
+    let first = started["reading"].as_u64().unwrap();
+    assert!(first > 0);
     let ended = follow(&mut feature, started).unwrap();
     assert!(
         ["speaking", "finished"].contains(&ended["state"].as_str().unwrap()),
@@ -672,7 +673,7 @@ fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
     *lock(&sources.clipboard) = Ok(service::Found::Nothing);
     // It may end before the command answers: then the command answers the error itself.
     let ended = run(&mut feature, READ_CLIPBOARD).and_then(|started| {
-        assert_eq!(started["reading"], 2);
+        assert!(started["reading"].as_u64().unwrap() > first);
         follow(&mut feature, started)
     });
     assert_eq!(
@@ -681,17 +682,32 @@ fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
     );
     assert_eq!(
         feature
-            .handle(Command::new(READ_RESULT, json!({ "reading": 1 })))
+            .handle(Command::new(READ_RESULT, json!({ "reading": first })))
             .unwrap(),
-        json!({ "reading": 1, "state": "replaced" })
+        json!({ "reading": first, "state": "replaced" })
     );
+    let never = u64::MAX;
     assert_eq!(
         feature
-            .handle(Command::new(READ_RESULT, json!({ "reading": 3 })))
+            .handle(Command::new(READ_RESULT, json!({ "reading": never })))
             .unwrap_err()
             .to_string(),
-        "no reading 3 was asked for"
+        format!("no reading {never} was asked for")
     );
+    for args in [
+        json!({}),
+        json!({ "reading": 0 }),
+        json!({ "reading": "1" }),
+    ] {
+        assert_eq!(
+            feature
+                .handle(Command::new(READ_RESULT, args.clone()))
+                .unwrap_err()
+                .to_string(),
+            "`reading` must be the number a read command answered",
+            "{args}"
+        );
+    }
     assert_eq!(
         run(&mut feature, STOP).unwrap(),
         json!({ "reading": false })
@@ -783,4 +799,32 @@ fn every_read_error_is_translated_in_every_language() {
             );
         }
     }
+}
+
+#[test]
+fn a_reading_number_is_never_given_again_by_a_model_started_anew() {
+    let sources = Arc::new(FakeSources::default());
+    sources.copy("Words.");
+    let (mut feature, dir) = reading_feature("feature-anew", true, sources.clone());
+    wait_for_state(&mut feature, "ready");
+    let started = run(&mut feature, READ_CLIPBOARD).unwrap();
+    let old = started["reading"].as_u64().unwrap();
+    follow(&mut feature, started).unwrap();
+    feature.stop();
+    feature.start().unwrap();
+    wait_for_state(&mut feature, "ready");
+    let new = run(&mut feature, READ_CLIPBOARD).unwrap()["reading"]
+        .as_u64()
+        .unwrap();
+    assert!(new > old, "{new} after {old}");
+    let asked = feature
+        .handle(Command::new(READ_RESULT, json!({ "reading": old })))
+        .unwrap();
+    assert_eq!(
+        asked,
+        json!({ "reading": old, "state": "replaced" }),
+        "never the new one's"
+    );
+    feature.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

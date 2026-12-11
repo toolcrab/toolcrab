@@ -703,7 +703,9 @@ impl Feature for ReadAloudFeature {
                 outcome_json(id, model.outcome(id).unwrap_or(Outcome::Preparing))
             }
             READ_RESULT => {
-                let id = command.args["reading"].as_u64().unwrap_or_default();
+                let Some(id) = command.args["reading"].as_u64().filter(|&id| id > 0) else {
+                    bail!("`reading` must be the number a read command answered");
+                };
                 match model.outcome(id) {
                     Some(outcome) => outcome_json(id, outcome),
                     None => bail!("no reading {id} was asked for"),

@@ -2,7 +2,10 @@
 //! replay, read-aloud speech) takes the floor before it sounds: the voice that has it is stopped
 //! first, then the new one starts, so two never overlap. A recording start stops any voice, and
 //! while a recording is on a voice is refused, not queued. Each grant has its own token, so the
-//! late end of an older voice never frees the floor of a newer one.
+//! late end of an older voice never frees the floor of a newer one. A voice that is asked for
+//! before it can sound (a model loads first) notes the [`Era`] and takes the floor with
+//! [`Arbiter::take_since`]: it is dropped when a recording began or another voice took the floor
+//! meanwhile, so it never sounds after them or silences a newer one.
 //!
 //! Threads: any thread may call any method; one `Arbiter` is shared by clones. A sound's drop
 //! ends before the next voice starts or a recording begins, on whichever thread it runs: the
@@ -37,6 +40,23 @@ pub enum Refused<E> {
     Failed(E),
 }
 
+/// What has happened on an arbiter so far: the recordings begun and the floors given to each
+/// voice. Only compared, by [`Arbiter::take_since`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Era {
+    recordings: u64,
+    /// Grants to each voice, by its place in `Voice`.
+    grants: [u64; 2],
+}
+
+impl Era {
+    /// Whether a recording began, or a voice other than `voice` took the floor, after `self`.
+    fn passed_for(self, now: Era, voice: Voice) -> bool {
+        let other = 1 - voice as usize;
+        now.recordings != self.recordings || now.grants[other] != self.grants[other]
+    }
+}
+
 /// Who has the floor and whether a recording is on. Cheap to clone; clones share one state.
 #[derive(Clone, Default)]
 pub struct Arbiter(Arc<Shared>);
@@ -55,6 +75,7 @@ struct State {
     recordings: usize,
     /// The token of the last grant.
     last: u64,
+    era: Era,
     holder: Option<Holder>,
 }
 
@@ -73,9 +94,45 @@ impl Arbiter {
         voice: Voice,
         start: impl FnOnce() -> Result<S, E>,
     ) -> Result<Floor<S>, Refused<E>> {
+        self.grant(voice, None, start)
+            .map(|floor| floor.expect("granted without an era"))
+    }
+
+    /// `take`, unless a recording began or a voice other than `voice` took the floor since
+    /// `since` (from [`Arbiter::era`]): then `None`, the voice that sounds keeps the floor and
+    /// `start` does not run.
+    pub fn take_since<S: Send + 'static, E>(
+        &self,
+        voice: Voice,
+        since: Era,
+        start: impl FnOnce() -> Result<S, E>,
+    ) -> Result<Option<Floor<S>>, Refused<E>> {
+        self.grant(voice, Some(since), start)
+    }
+
+    /// What has happened so far, for a later [`Arbiter::take_since`].
+    pub fn era(&self) -> Era {
+        lock(&self.0.state).era
+    }
+
+    /// Whether [`Arbiter::take_since`] of `voice` would be dropped now: a recording began or
+    /// another voice took the floor since `since`.
+    pub fn overtaken(&self, voice: Voice, since: Era) -> bool {
+        since.passed_for(lock(&self.0.state).era, voice)
+    }
+
+    fn grant<S: Send + 'static, E>(
+        &self,
+        voice: Voice,
+        since: Option<Era>,
+        start: impl FnOnce() -> Result<S, E>,
+    ) -> Result<Option<Floor<S>>, Refused<E>> {
         let _turn = lock(&self.0.turn);
         let old = {
             let mut state = lock(&self.0.state);
+            if since.is_some_and(|since| since.passed_for(state.era, voice)) {
+                return Ok(None);
+            }
             if state.recordings > 0 {
                 return Err(Refused::Recording);
             }
@@ -92,17 +149,18 @@ impl Arbiter {
         let slot = sound.clone();
         let mut state = lock(&self.0.state);
         state.last += 1;
+        state.era.grants[voice as usize] += 1;
         let token = state.last;
         state.holder = Some(Holder {
             token,
             voice,
             stop: Box::new(move || slot.stop_and_wait()),
         });
-        Ok(Floor {
+        Ok(Some(Floor {
             token,
             sound,
             arbiter: self.clone(),
-        })
+        }))
     }
 
     /// A recording starts: the voice that sounds stops, and `take` is refused until every
@@ -125,6 +183,7 @@ impl Arbiter {
             let mut state = lock(&self.0.state);
             if record {
                 state.recordings += 1;
+                state.era.recordings += 1;
             }
             state.holder.take()
         };

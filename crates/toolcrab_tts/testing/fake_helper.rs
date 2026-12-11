@@ -6,12 +6,13 @@
 //! - model `ready-twice`: a second `Ready` after the first;
 //! - model `idle-die`: after `Ready`, one stderr line and exit 4 without reading stdin;
 //! - model `orphan`: after `Ready`, starts a copy of itself (model `hold-stdout`) that keeps
-//!   stdout open for `HOLD` and exits, then one stderr line naming that copy's pid and exit 7;
-//! - text `error`: an error `End`; `die`: one `Audio` frame, one stderr line, exit 3;
+//!   stdout open for `HOLD` and exits, then writes that copy's pid to `orphan_file` of its own
+//!   pid, one stderr line and exit 7;
+//! - text `error`: an error `End`; `die`: one `Audio` frame, the `UNIT_LOG` lines, exit 3;
 //!   `die-silent`: one `Audio` frame, exit 6 with no stderr; `hang`: `Start`, then sleeps forever;
-//!   `huge`: `Start`, then an `Audio` header of 4 GiB and sleeps forever; `log`: one stderr line
-//!   and 2 MiB of empty stderr lines (more than a pipe holds, so the line is read before the
-//!   reply), then the usual reply; `quit`: the usual reply, then one stderr line and exit 5; any
+//!   `huge`: `Start`, then an `Audio` header of 4 GiB and sleeps forever; `log`: the `UNIT_LOG`
+//!   lines and 2 MiB of empty stderr lines (more than a pipe holds, so the lines are read before
+//!   the reply), then the usual reply; `quit`: the usual reply, then one stderr line and exit 5; any
 //!   other text: `duration` × 24 kHz samples (else 100) in 1 s frames.
 //!
 //! A request must carry exactly the fields the lib sends (unknown fields are refused, as by the
@@ -23,6 +24,14 @@ use std::time::Duration;
 
 /// How long the `hold-stdout` copy keeps the helper's stdout open; well past the lib's grace.
 const HOLD: Duration = Duration::from_secs(2);
+/// What the engine logs of each unit, as the real one does: sizes that tell the text's length.
+const UNIT_LOG: &str = "[TTS] Prompt: B'=2 K=8 S=917 c_len=451 u_len=466\n\
+                        [Perf] Total 812.4 ms (T=93, audio 3.72 s, RTF 0.218)\n";
+
+/// Where the `orphan` helper of process `pid` writes the pid of its copy.
+fn orphan_file(pid: u32) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("toolcrab-tts-fake-orphan-{pid}"))
+}
 
 fn frame(out: &mut impl Write, kind: u8, id: u64, payload: &[u8]) -> io::Result<()> {
     out.write_all(&[kind])?;
@@ -89,6 +98,7 @@ fn main() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        std::fs::write(orphan_file(std::process::id()), holder.id().to_string()).unwrap();
         eprintln!("toolcrab-tts: fake death, stdout held by {}", holder.id());
         std::process::exit(7);
     }
@@ -125,7 +135,7 @@ fn main() {
         let text = request.text.as_str();
         if text == "log" {
             let mut err = io::stderr().lock();
-            writeln!(err, "toolcrab-tts: fake log of a spoken unit").unwrap();
+            err.write_all(UNIT_LOG.as_bytes()).unwrap();
             err.write_all(&vec![b'\n'; 2 << 20]).unwrap();
         }
         match text {
@@ -134,7 +144,7 @@ fn main() {
                 frame(&mut out, 2, id, &pcm[..pcm.len().min(48_000)]).unwrap();
                 out.flush().unwrap();
                 let code = if text == "die" {
-                    eprintln!("toolcrab-tts: fake death mid-unit");
+                    eprint!("{UNIT_LOG}");
                     3
                 } else {
                     6

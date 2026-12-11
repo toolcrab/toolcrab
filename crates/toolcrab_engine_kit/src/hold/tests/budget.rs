@@ -729,3 +729,23 @@ fn a_model_whose_drop_panics_in_a_hand_back_wakes_the_waiting_load() {
     );
     assert_eq!(budget.in_use(), 50);
 }
+
+#[test]
+fn a_held_model_counts_as_in_use_between_its_uses_and_is_free_after_the_hold() {
+    let budget = budget(100);
+    let held = Rig::sharing(&budget, 60, Keep::WhileRunning);
+    let other = Rig::sharing(&budget, 50, Keep::FiveMinutes);
+    let hold = held.holder.hold();
+    held.use_it().unwrap();
+    assert_eq!(
+        other.use_it(),
+        refusal(50, 60),
+        "no use runs, but a hold is on"
+    );
+    assert_eq!((held.loaded(), held.drops()), (Some("m"), 0));
+    drop(hold);
+    assert_eq!(held.loaded(), Some("m"), "kept while running");
+    assert_eq!(other.use_it(), Ok("m"), "idle now: unloaded for it");
+    assert_eq!((held.loaded(), held.drops()), (None, 1));
+    assert_eq!(budget.in_use(), 50);
+}

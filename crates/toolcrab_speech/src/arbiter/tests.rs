@@ -465,3 +465,88 @@ fn many_threads_taking_and_dropping_never_sound_two_at_once() {
     assert_eq!(on.load(Ordering::SeqCst), 0);
     assert_eq!((arbiter.sounding(), arbiter.recording()), (None, false));
 }
+
+/// `take_since` of a sound "late": whether it was granted; its floor is kept in `floors`.
+fn take_since(
+    arbiter: &Arbiter,
+    log: &Log,
+    voice: Voice,
+    since: Era,
+    floors: &mut Vec<Floor<Sound>>,
+) -> bool {
+    let taken = arbiter
+        .take_since(voice, since, || Ok::<_, ()>(sound("late", log)))
+        .unwrap();
+    taken.map(|floor| floors.push(floor)).is_some()
+}
+
+#[test]
+fn a_late_voice_is_dropped_once_a_recording_began_or_another_voice_took_the_floor() {
+    let arbiter = Arbiter::default();
+    let log = Log::default();
+    let mut floors = Vec::new();
+    let quiet = arbiter.era();
+    assert!(
+        take_since(&arbiter, &log, ReadAloud, quiet, &mut floors),
+        "nothing since"
+    );
+
+    let since = arbiter.era();
+    assert!(!arbiter.overtaken(ReadAloud, since));
+    drop(arbiter.record());
+    assert!(!arbiter.recording());
+    assert!(arbiter.overtaken(ReadAloud, since));
+    assert!(
+        !take_since(&arbiter, &log, ReadAloud, since, &mut floors),
+        "a recording that began and ended"
+    );
+    assert_eq!(arbiter.sounding(), None, "the recording stopped the voice");
+
+    let since = arbiter.era();
+    let replay = take(&arbiter, &log, Replay, "replay").unwrap();
+    drain(&log);
+    assert!(
+        !take_since(&arbiter, &log, ReadAloud, since, &mut floors),
+        "another voice took the floor"
+    );
+    assert!(replay.is_on(), "the newer voice keeps sounding");
+    assert_eq!(arbiter.sounding(), Some(Replay));
+    assert!(drain(&log).is_empty(), "the late voice never started");
+    drop(replay);
+    assert!(
+        !take_since(&arbiter, &log, ReadAloud, since, &mut floors),
+        "and ended since"
+    );
+    assert!(
+        !take_since(&arbiter, &log, Replay, quiet, &mut floors),
+        "the other way round too"
+    );
+
+    let since = arbiter.era();
+    drop(take(&arbiter, &log, ReadAloud, "older"));
+    assert!(!arbiter.overtaken(ReadAloud, since));
+    assert!(arbiter.overtaken(Replay, since));
+    assert!(
+        take_since(&arbiter, &log, ReadAloud, since, &mut floors),
+        "a grant to the same voice is no rival"
+    );
+    let since = arbiter.era();
+    arbiter.hush();
+    assert!(
+        take_since(&arbiter, &log, ReadAloud, since, &mut floors),
+        "a hush begins no recording"
+    );
+}
+
+#[test]
+fn a_recording_on_now_refuses_a_late_voice_noted_while_it_was_on() {
+    let arbiter = Arbiter::default();
+    let log = Log::default();
+    let recording = arbiter.record();
+    let since = arbiter.era();
+    let refused = arbiter.take_since(ReadAloud, since, || Ok::<_, ()>(sound("late", &log)));
+    assert!(matches!(refused, Err(Refused::Recording)));
+    drop(recording);
+    let mut floors = Vec::new();
+    assert!(take_since(&arbiter, &log, ReadAloud, since, &mut floors));
+}

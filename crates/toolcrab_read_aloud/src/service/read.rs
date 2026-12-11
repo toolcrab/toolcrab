@@ -2,15 +2,18 @@
 //! pieces (`toolcrab_tts::prepare`), each spoken on the voice model's holder and played by
 //! `speech_player::read_aloud` on the app's arbiter. One reading at a time: a new one stops the
 //! one before. Everything but the refusal of an unready model runs on the reading's own thread;
-//! cues tell each end the user would otherwise have to see. No text leaves the reading.
+//! cues tell each end the user would otherwise have to see. No text leaves the reading. The
+//! model stays in memory for the whole reading (a `Hold`), unloaded at its end by `Keep::AtOnce`.
+//! A reading that a recording or the other voice overtakes before it sounds is dropped: it would
+//! sound after them or silence a newer one.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use toolcrab_engine_kit::NoRoom;
-use toolcrab_speech::arbiter::{Floor, Refused};
+use toolcrab_speech::arbiter::{Era, Floor, Refused, Voice};
 use toolcrab_speech::cue::Cue;
 use toolcrab_speech::playback::{Output, PlayEnd};
 use toolcrab_speech::speech_player::{Clip, Pauses, SpeechEvent, SpeechPlayer, read_aloud};
@@ -30,6 +33,14 @@ const LOOK: Duration = Duration::from_millis(50);
 /// The folder in the model's folder the voices' `.rvq` files are written to.
 const VOICES_DIR: &str = "voices";
 const NOT_RUNNING: &str = "Read aloud is not running";
+/// The failure of a reading whose thread panicked.
+const BROKE: &str = "the reading broke off";
+/// The failure of a unit the engine refused: its own reason would tell the text's length.
+const REFUSED: &str = "the speech engine refused a part of the text";
+
+/// The last reading number given, of every service: a number is never given twice while the app
+/// runs, so an old number never reads a newer reading.
+static READINGS: AtomicU64 = AtomicU64::new(0);
 
 /// Where a reading's text comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +52,7 @@ pub enum Source {
 
 /// What a source holds now.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Found {
+pub(crate) enum Found {
     Text(String),
     /// No text: empty, not text (an image, files) or marked secret.
     Nothing,
@@ -50,7 +61,7 @@ pub enum Found {
 }
 
 /// The clipboard and the selection; both may block, so they are read on the reading's thread.
-pub trait Sources: Send + Sync {
+pub(crate) trait Sources: Send + Sync {
     /// The clipboard's text; an error as written.
     fn clipboard(&self) -> Result<Found, String>;
     /// The selected text; an error as written (macOS: without Accessibility).
@@ -58,7 +69,7 @@ pub trait Sources: Send + Sync {
 }
 
 /// The sound a reading makes besides its speech.
-pub trait Sounds: Send + Sync {
+pub(crate) trait Sounds: Send + Sync {
     /// The output a reading's speech plays on; an error as written.
     fn output(&self) -> Result<Box<dyn Output>, String>;
     /// Plays `cue` and returns at once, from any thread (the main one too).
@@ -86,18 +97,20 @@ pub enum ReadError {
     NothingSelected,
     /// The app in front gives its selection only through its own Copy.
     CopyFirst,
-    /// A dictation records: no voice sounds meanwhile.
+    /// A dictation records: no voice sounds meanwhile. No cue.
     Recording,
     /// Anything else, as written (a source or the output that failed, the engine).
     Failed(String),
 }
 
 impl ReadError {
-    /// The cue the user hears for it.
-    pub fn cue(&self) -> Cue {
+    /// The cue the user hears for it, if any.
+    pub fn cue(&self) -> Option<Cue> {
         match self {
-            Self::EmptyClipboard | Self::NothingSelected => Cue::NothingToRead,
-            _ => Cue::Error,
+            Self::EmptyClipboard | Self::NothingSelected => Some(Cue::NothingToRead),
+            // The dictation's own sound covers it, and a cue does not sound while one records.
+            Self::Recording => None,
+            _ => Some(Cue::Error),
         }
     }
 }
@@ -115,7 +128,8 @@ pub enum Outcome {
     Finished {
         cut: bool,
     },
-    /// Stopped by `stop`, a newer reading, a deletion, a recording or another voice.
+    /// Stopped by `stop`, a newer reading, a deletion, a recording or another voice, or dropped
+    /// before it sounded as a recording began or the other voice took the floor.
     Stopped,
     /// A newer reading was asked for since.
     Replaced,
@@ -124,7 +138,7 @@ pub enum Outcome {
 
 /// `text` within `max` characters, and whether it was cut: after the last sentence end or line
 /// break in the part kept, else at its last space, else at the limit.
-pub fn within_limit(text: &str, max: usize) -> (&str, bool) {
+pub(crate) fn within_limit(text: &str, max: usize) -> (&str, bool) {
     let Some((end, _)) = text.char_indices().nth(max) else {
         return (text, false);
     };
@@ -185,15 +199,18 @@ impl Progress {
 /// One reading.
 pub(super) struct Job {
     pub(super) id: u64,
+    /// The arbiter's era when the reading was asked for.
+    era: Era,
     cancel: AtomicBool,
     floor: Mutex<Option<Floor<SpeechPlayer>>>,
     progress: Arc<Progress>,
 }
 
 impl Job {
-    pub(super) fn new(id: u64) -> Self {
+    pub(super) fn new(era: Era) -> Self {
         Self {
-            id,
+            id: READINGS.fetch_add(1, Ordering::Relaxed) + 1,
+            era,
             cancel: AtomicBool::new(false),
             floor: Mutex::new(None),
             progress: Arc::default(),
@@ -294,16 +311,18 @@ impl<E: Engine + 'static> VoiceModel<E> {
         job.halt()
     }
 
-    /// Starts reading `reading` on a thread; its number, or why not now (with the error cue).
+    /// Starts reading `reading` on a thread; its number, or why not now (with its cue).
     pub(super) fn begin(&self, reading: Reading) -> Result<u64, ReadError> {
         let begun = self.begin_job(reading);
-        if let Err(error) = &begun {
-            self.sounds.cue(error.cue());
+        if let Some(cue) = begun.as_ref().err().and_then(ReadError::cue) {
+            self.sounds.cue(cue);
         }
         begun
     }
 
     fn begin_job(&self, reading: Reading) -> Result<u64, ReadError> {
+        // Before the look at the recording: one that begins between them changes the era.
+        let era = self.arbiter.era();
         let recording = self.arbiter.recording();
         let mut inner = lock(&self.inner);
         let old = Self::halt_reading(&mut inner);
@@ -323,7 +342,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let started = match (refusal, holder, self.me.upgrade()) {
             (Some(refusal), _, _) => Err(refusal),
             (None, Some(holder), Some(me)) => {
-                let job = Arc::new(Job::new(inner.jobs + 1));
+                let job = Arc::new(Job::new(era));
                 let run = job.clone();
                 std::thread::Builder::new()
                     .name("toolcrab-read-aloud".into())
@@ -356,23 +375,34 @@ impl<E: Engine + 'static> VoiceModel<E> {
         silence(floor);
     }
 
-    /// Where reading `id` is; `None` for a number not given yet.
+    /// Where reading `id` is; `None` for a number not given yet, and for 0.
     pub(super) fn outcome_of(&self, id: u64) -> Option<Outcome> {
         let inner = lock(&self.inner);
         match id {
+            0 => None,
             _ if id == inner.jobs => Some(inner.outcome.clone()),
             _ if id < inner.jobs => Some(Outcome::Replaced),
             _ => None,
         }
     }
 
-    /// The reading's thread: reads, then says how it ended.
+    /// The reading's thread: reads, then says how it ended (`Ending`).
     fn run(&self, job: &Arc<Job>, holder: &SpeechHolder<E>, reading: Reading) {
-        let mut cut = false;
-        let result = match self.read_out(job, holder, reading, &mut cut) {
+        let mut ending = Ending {
+            model: self,
+            job,
+            cut: false,
+            result: None,
+        };
+        let result = self.read_out(job, holder, reading, &mut ending.cut);
+        ending.result = Some(match result {
             _ if job.cancelled() => Ok(Ended::Stopped),
             result => result,
-        };
+        });
+    }
+
+    /// Ends `job` with `result`: frees its floor and the reading, says how it ended.
+    fn end_job(&self, job: &Arc<Job>, result: Result<Ended, ReadError>, cut: bool) {
         let floor = job.halt();
         {
             let mut inner = lock(&self.inner);
@@ -395,10 +425,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
         match result {
             Err(error) => {
                 log::info!("read aloud: the reading ended: {error:?}");
-                self.sounds.cue(error.cue());
+                if let Some(cue) = error.cue() {
+                    self.sounds.cue(cue);
+                }
             }
-            // The rest of the text was not read: the user hears that nothing more comes.
-            Ok(Ended::Finished) if cut => self.sounds.cue(Cue::NothingToRead),
+            Ok(Ended::Finished) if cut => self.sounds.cue(Cue::Cut),
             Ok(_) => {}
         }
     }
@@ -434,10 +465,11 @@ impl<E: Engine + 'static> VoiceModel<E> {
         if pieces.is_empty() {
             return Err(nothing);
         }
-        if self.arbiter.recording() {
-            return Err(ReadError::Recording);
+        if self.arbiter.overtaken(Voice::ReadAloud, job.era) {
+            return Ok(Ended::Stopped);
         }
         self.sounds.cue(Cue::Accepted);
+        let _hold = holder.hold();
         let mut voices = HashMap::new();
         for (n, piece) in pieces.into_iter().enumerate() {
             if n > 0 && !job.wait(|played| n <= played.playing + AHEAD)? {
@@ -460,6 +492,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 Ok(_) => {}
                 Err(Error::Cancelled) => return Ok(Ended::Stopped),
                 Err(Error::NoRoom(why)) => return Err(ReadError::NoRoom(why)),
+                Err(Error::BadRequest(_)) => return Err(ReadError::Failed(REFUSED.into())),
                 Err(error) => return Err(ReadError::Failed(error.to_string())),
             }
             if job.cancelled() {
@@ -484,12 +517,14 @@ impl<E: Engine + 'static> VoiceModel<E> {
         })
     }
 
-    /// Starts the player on the arbiter's floor; false when the reading was stopped meanwhile.
+    /// Starts the player on the arbiter's floor; false when the reading was stopped or
+    /// overtaken meanwhile.
     fn take_floor(&self, job: &Job, speed: f32, cut: bool) -> Result<bool, ReadError> {
         let output = self.sounds.output().map_err(ReadError::Failed)?;
         let progress = job.progress.clone();
         let floor = read_aloud(
             &self.arbiter,
+            job.era,
             output,
             SAMPLE_RATE,
             speed,
@@ -500,7 +535,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             Refused::Recording => ReadError::Recording,
             Refused::Failed(why) => ReadError::Failed(why.to_string()),
         })?;
-        if !job.keep(floor) {
+        if !floor.is_some_and(|floor| job.keep(floor)) {
             return Ok(false);
         }
         let mut inner = lock(&self.inner);
@@ -530,6 +565,27 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .map_err(|error| ReadError::Failed(format!("cannot write the voice file: {error}")))?;
         written.insert(voice.id, engine_voice.clone());
         Ok(engine_voice)
+    }
+}
+
+/// The end of a reading's thread, an unwind too: a panic ends the job as failed, so the floor,
+/// the output and the reading are freed for the next one.
+struct Ending<'a, E: Engine + 'static> {
+    model: &'a VoiceModel<E>,
+    job: &'a Arc<Job>,
+    /// The text was cut to the limit.
+    cut: bool,
+    /// How the reading ended; `None` until it returned.
+    result: Option<Result<Ended, ReadError>>,
+}
+
+impl<E: Engine + 'static> Drop for Ending<'_, E> {
+    fn drop(&mut self) {
+        let result = self
+            .result
+            .take()
+            .unwrap_or_else(|| Err(ReadError::Failed(BROKE.into())));
+        self.model.end_job(self.job, result, self.cut);
     }
 }
 

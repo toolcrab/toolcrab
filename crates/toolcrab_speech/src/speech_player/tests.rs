@@ -1160,13 +1160,14 @@ fn read(arbiter: &Arbiter, output: &FakeOutput) -> std::result::Result<Reading, 
     };
     read_aloud(
         arbiter,
+        arbiter.era(),
         Box::new(output.clone()),
         RATE,
         1.0,
         Pauses::default(),
         on_event,
     )
-    .map(|floor| (floor, rx))
+    .map(|floor| (floor.expect("nothing happened since the era"), rx))
     .map_err(|refused| match refused {
         Refused::Recording => Refused::Recording,
         Refused::Failed(e) => Refused::Failed(e.to_string()),

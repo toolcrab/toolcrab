@@ -684,4 +684,102 @@ fn dropping_a_holder_that_never_loaded_ends_its_thread() {
     });
 }
 
+#[test]
+fn a_hold_keeps_an_at_once_model_across_its_uses_and_unloads_it_at_its_end() {
+    let rig = Rig::new(Keep::AtOnce);
+    let hold = rig.holder.hold();
+    assert_eq!(rig.loads(), 0, "a hold loads nothing by itself");
+    for _ in 0..3 {
+        assert_eq!(rig.use_it(), Ok("m"));
+        assert_eq!(rig.loaded(), Some("m"), "kept between the uses");
+    }
+    assert_eq!((rig.loads(), rig.drops()), (1, 0));
+    drop(hold);
+    assert_eq!(rig.loaded(), None, "unloaded at the end of the hold");
+    assert_eq!((rig.loads(), rig.drops()), (1, 1));
+    drop(rig.holder.hold());
+    assert_eq!(
+        (rig.loads(), rig.drops()),
+        (1, 1),
+        "an empty hold changes nothing"
+    );
+    assert_eq!(rig.use_it(), Ok("m"));
+    assert_eq!((rig.loads(), rig.drops()), (2, 2), "at once again after it");
+}
+
+#[test]
+fn the_idle_time_stands_still_under_a_hold_and_counts_from_its_end() {
+    let rig = Rig::new(Keep::FiveMinutes);
+    let hold = rig.holder.hold();
+    rig.use_it().unwrap();
+    rig.clock.advance(IDLE_MS * 2);
+    rig.holder.expire();
+    assert_eq!(rig.loaded(), Some("m"), "held past the idle time");
+    drop(hold);
+    rig.clock.advance(IDLE_MS - 1);
+    rig.holder.expire();
+    assert_eq!(
+        rig.loaded(),
+        Some("m"),
+        "just before the limit after the hold"
+    );
+    rig.clock.advance(1);
+    wait_for("the unloading thread", || rig.loaded().is_none());
+    assert_eq!(rig.drops(), 1);
+}
+
+#[test]
+fn two_holds_end_at_the_last_one() {
+    let rig = Rig::new(Keep::AtOnce);
+    let (first, second) = (rig.holder.hold(), rig.holder.hold());
+    rig.use_it().unwrap();
+    drop(first);
+    assert_eq!(rig.loaded(), Some("m"));
+    drop(second);
+    assert_eq!(rig.loaded(), None);
+}
+
+#[test]
+fn a_hold_ending_during_a_use_unloads_at_the_uses_end() {
+    let rig = Arc::new(Rig::new(Keep::AtOnce));
+    let hold = rig.holder.hold();
+    let (user, starts, pass) = rig.gated_use();
+    starts.recv().unwrap();
+    drop(hold);
+    assert_eq!(rig.loaded(), Some("m"), "not under the use");
+    pass.send(()).unwrap();
+    assert_eq!(user.join().unwrap(), Ok("m"));
+    assert_eq!(rig.loaded(), None);
+    assert_eq!((rig.loads(), rig.drops()), (1, 1));
+}
+
+#[test]
+fn a_removal_under_a_hold_unloads_and_the_next_use_loads_again() {
+    let rig = Rig::new(Keep::AtOnce);
+    let hold = rig.holder.hold();
+    rig.use_it().unwrap();
+    rig.holder.without(|_| true, &mut || {});
+    assert_eq!(
+        (rig.loaded(), rig.drops()),
+        (None, 1),
+        "the hold does not block it"
+    );
+    rig.use_it().unwrap();
+    assert_eq!(rig.loads(), 2);
+    drop(hold);
+    assert_eq!((rig.loaded(), rig.drops()), (None, 2));
+}
+
+#[test]
+fn a_hold_ends_on_an_unwind_too() {
+    let rig = Rig::new(Keep::AtOnce);
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        let _hold = rig.holder.hold();
+        rig.use_it().unwrap();
+        panic!("the user broke");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!((rig.loaded(), rig.drops()), (None, 1));
+}
+
 mod budget;

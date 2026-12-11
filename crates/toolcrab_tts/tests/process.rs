@@ -3,8 +3,8 @@
 //! death, a Stop and a drop, and the holder ending it on unload.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,6 +86,41 @@ fn no() -> AtomicBool {
     AtomicBool::new(false)
 }
 
+/// The numbers of the fake helper's `UNIT_LOG`, none of which may leave the engine.
+const UNIT_NUMBERS: [&str; 7] = ["917", "451", "466", "812", "93", "3.72", "0.218"];
+
+/// `why` holds nothing of the helper's log of a unit.
+fn tells_no_size(why: &str) {
+    for told in ["c_len", "[Perf]", "[TTS]"].into_iter().chain(UNIT_NUMBERS) {
+        assert!(!why.contains(told), "{told} in {why}");
+    }
+}
+
+/// Every log line of this test binary, as written.
+static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        LOGGED
+            .lock()
+            .unwrap()
+            .push(format!("{}: {}", record.target(), record.args()));
+    }
+    fn flush(&self) {}
+}
+
+fn capture_logs() {
+    static CAPTURE: Capture = Capture;
+    if log::set_logger(&CAPTURE).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+}
+
 #[test]
 fn a_unit_streams_its_audio_in_frames() {
     let engine = engine();
@@ -139,9 +174,12 @@ fn a_helper_that_dies_mid_unit_is_reported_and_reaped() {
         panic!("{result:?}");
     };
     assert!(
-        why.contains('3') && why.ends_with("): toolcrab-tts: fake death mid-unit"),
+        why.starts_with("the helper closed its output (")
+            && why.contains('3')
+            && why.ends_with(')'),
         "{why}"
     );
+    tells_no_size(&why);
     assert!(!engine.is_alive(&model));
     assert!(gone(pid));
     assert_eq!(
@@ -253,9 +291,10 @@ fn a_helper_that_dies_while_idle_is_reaped_and_its_end_reported() {
     let Err(Error::HelperDied(why)) = result else {
         panic!("{result:?}");
     };
+    assert!(why.contains('4') && why.ends_with(')'), "{why}");
     assert!(
-        why.contains('4') && why.ends_with("): toolcrab-tts: fake idle death"),
-        "{why}"
+        !why.contains("fake idle death"),
+        "no line after the load: {why}"
     );
     assert_eq!(
         speak(&engine, &model, &unit("ok", None), &no()).1,
@@ -264,7 +303,7 @@ fn a_helper_that_dies_while_idle_is_reaped_and_its_end_reported() {
 }
 
 #[test]
-fn a_helper_that_dies_between_units_reports_its_last_line_at_the_next_unit() {
+fn a_helper_that_dies_between_units_reports_its_end_at_the_next_unit() {
     let engine = engine();
     let model = load(&engine, "ok").unwrap();
     assert_eq!(
@@ -280,14 +319,13 @@ fn a_helper_that_dies_between_units_reports_its_last_line_at_the_next_unit() {
     let Err(Error::HelperDied(why)) = result else {
         panic!("{result:?}");
     };
-    assert!(
-        why.contains('5') && why.ends_with("): toolcrab-tts: fake death after a unit"),
-        "{why}"
-    );
+    assert!(why.contains('5') && why.ends_with(')'), "{why}");
+    assert!(!why.contains("fake death"), "{why}");
+    tells_no_size(&why);
 }
 
 #[test]
-fn a_dead_helper_whose_output_stays_open_is_reported_with_its_last_line() {
+fn a_dead_helper_whose_output_stays_open_is_reported_and_its_copy_ends() {
     let engine = engine();
     let model = load(&engine, "orphan").unwrap();
     await_reaped(&engine, &model);
@@ -295,14 +333,13 @@ fn a_dead_helper_whose_output_stays_open_is_reported_with_its_last_line() {
     let Err(Error::HelperDied(why)) = result else {
         panic!("{result:?}");
     };
-    let (head, holder) = why
-        .rsplit_once("): toolcrab-tts: fake death, stdout held by ")
-        .unwrap_or_else(|| panic!("{why}"));
     assert!(
-        head.starts_with("the helper exited (") && head.contains('7'),
+        why.starts_with("the helper exited (") && why.contains('7') && why.ends_with(')'),
         "{why}"
     );
-    let holder: u32 = holder.parse().unwrap();
+    let told = std::env::temp_dir().join(format!("toolcrab-tts-fake-orphan-{}", model.pid()));
+    let holder: u32 = std::fs::read_to_string(&told).unwrap().parse().unwrap();
+    let _ = std::fs::remove_file(told);
     let started = Instant::now();
     while !gone(holder) {
         assert!(started.elapsed() < Duration::from_secs(10), "{holder} left");
@@ -324,7 +361,7 @@ fn a_silent_death_does_not_report_a_line_of_an_earlier_unit() {
         panic!("{result:?}");
     };
     assert!(why.contains('6') && why.ends_with(')'), "{why}");
-    assert!(!why.contains("fake log"), "{why}");
+    tells_no_size(&why);
 }
 
 #[test]
@@ -430,4 +467,28 @@ fn the_holder_ends_the_helper_on_unload_and_starts_a_new_one_for_the_next_unit()
     let second = pid();
     assert_ne!(second, first);
     assert!(gone(second), "at once: ended right after the unit");
+}
+
+#[test]
+fn the_helpers_log_of_a_unit_reaches_no_log_line_and_no_error() {
+    capture_logs();
+    let failed = load(&engine(), "load-fail").unwrap_err().to_string();
+    let load_line = "toolcrab_tts::helper: toolcrab-tts: cannot load the model: fake failure";
+    assert!(
+        LOGGED.lock().unwrap().iter().any(|line| line == load_line),
+        "the load is logged: {failed}"
+    );
+    let engine = engine();
+    let model = load(&engine, "ok").unwrap();
+    // The 2 MiB after the unit's lines make the reply wait until they were drained.
+    assert_eq!(
+        speak(&engine, &model, &unit("log", Some(1.0)), &no()).1,
+        Ok(24_000)
+    );
+    let died = speak(&engine, &model, &unit("die", Some(1.0)), &no()).1;
+    let Err(died) = died else { panic!("{died:?}") };
+    tells_no_size(&died.to_string());
+    for line in LOGGED.lock().unwrap().iter() {
+        tells_no_size(line);
+    }
 }

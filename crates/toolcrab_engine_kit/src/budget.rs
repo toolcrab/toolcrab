@@ -8,7 +8,7 @@
 //! idle model of the others were gone; if not, it fails at once with [`NoRoom`] and unloads
 //! nothing. Otherwise it goes through the idle models, least recently used first, unloads the
 //! first it can and looks again, until it fits. A model in use (a use runs or waits, its load
-//! included) is never unloaded for another. An idle holder whose turn is taken for a moment (its
+//! included, or a `Hold` is on) is never unloaded for another. An idle holder whose turn is taken for a moment (its
 //! own idle unload, `configure`, `without`, another load unloading it, its drop) is passed over
 //! for the next idle one; only when none is left to unload now does the load wait for such a
 //! hold to end. The waits of one load add up to at most 10 s (`WAIT`); time spent unloading does
@@ -72,7 +72,7 @@ struct Member {
 /// What `Evict::evict` did.
 pub(crate) enum Evicted {
     Unloaded,
-    /// A use runs or waits.
+    /// A use runs or waits, or a `Hold` is on.
     InUse,
     /// The turn is taken for a moment with no use.
     Held,
@@ -80,7 +80,7 @@ pub(crate) enum Evicted {
 
 /// A holder the budget can ask to unload its model.
 pub(crate) trait Evict: Send + Sync {
-    /// A use runs or waits.
+    /// A use runs or waits, or a `Hold` is on.
     fn in_use(&self) -> bool;
     /// Unloads the model when no use runs or waits and the holder's turn is free now.
     fn evict(&self) -> Evicted;

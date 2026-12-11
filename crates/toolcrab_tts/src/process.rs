@@ -4,8 +4,12 @@
 //! - **Load:** spawn the helper and wait for its `Ready` frame. EOF on stdout before it means the
 //!   load failed (the message is why the stream ended, the exit status and the helper's last
 //!   stderr line); no `Ready` within the load timeout kills it. A `Ready` later is a broken stream.
-//! - **Threads:** one drains stderr into `log` at debug level and keeps the last line; one reads
-//!   frames from stdout into a channel and marks the helper dead on EOF or a bad frame. `speak`
+//! - **Privacy:** after `Ready` the helper's stderr is drained unread: the engine logs each
+//!   unit's sizes there, which tell the length of the text. So a death after the load is
+//!   reported with why the stream ended and the exit status alone, and a frame by its kind.
+//! - **Threads:** one drains stderr (until `Ready` into `log` at debug level, keeping the last
+//!   line); one reads frames from stdout into a channel and marks the helper dead on EOF or a bad
+//!   frame. `speak`
 //!   waits on the channel in short steps, so a blocked read never delays Stop during a request;
 //!   only the end of a helper already seen dead is awaited for up to `GRACE` in one wait.
 //! - **Stop and death:** a set cancel flag kills and reaps the helper; so does any break of the
@@ -114,20 +118,33 @@ struct Session {
     next_id: u64,
 }
 
-/// The last stderr line and whether stderr reached EOF.
+/// The helper's stderr during the load.
 #[derive(Default)]
 struct Tail {
-    state: Mutex<(String, bool)>,
+    state: Mutex<TailState>,
     done: Condvar,
+}
+
+#[derive(Default)]
+struct TailState {
+    last: String,
+    /// Stderr reached EOF.
+    done: bool,
+    /// The load is over: lines are neither logged nor kept.
+    quiet: bool,
 }
 
 impl Tail {
     fn line(&self, text: &[u8]) {
+        let mut state = lock(&self.state);
+        if state.quiet {
+            return;
+        }
         let text = String::from_utf8_lossy(text);
         let text = text.trim();
         if !text.is_empty() {
             log::debug!(target: "toolcrab_tts::helper", "{text}");
-            lock(&self.state).0 = text.to_owned();
+            state.last = text.to_owned();
         }
     }
 
@@ -152,23 +169,25 @@ impl Tail {
             }
         }
         self.line(&line);
-        lock(&self.state).1 = true;
+        lock(&self.state).done = true;
         self.done.notify_all();
     }
 
-    /// Forgets the kept line, so a later report names only what came after.
-    fn clear(&self) {
-        lock(&self.state).0.clear();
+    /// The load is over: forgets the kept line and drops every line from here on.
+    fn quiet(&self) {
+        let mut state = lock(&self.state);
+        state.quiet = true;
+        state.last.clear();
     }
 
-    /// The last line, after waiting up to `wait` for stderr to end.
+    /// The last line of the load, after waiting up to `wait` for stderr to end.
     fn last(&self, wait: Duration) -> Option<String> {
         let state = lock(&self.state);
         let (state, _) = self
             .done
-            .wait_timeout_while(state, wait, |(_, done)| !*done)
+            .wait_timeout_while(state, wait, |state| !state.done)
             .unwrap_or_else(|e| e.into_inner());
-        Some(state.0.clone()).filter(|l| !l.is_empty())
+        Some(state.last.clone()).filter(|l| !l.is_empty())
     }
 }
 
@@ -245,14 +264,10 @@ impl ProcessLoaded {
     }
 
     /// Reaps the helper (it gets [`GRACE`] to exit on its own, then is killed) and describes its
-    /// end: `reason`, the exit status and the last stderr line.
+    /// end: `reason` and the exit status.
     fn die(&self, reason: &str) -> String {
         self.end();
-        let status = self.reap();
-        match self.tail.last(GRACE) {
-            Some(line) => format!("{reason} ({status}): {line}"),
-            None => format!("{reason} ({status})"),
-        }
+        format!("{reason} ({})", self.reap())
     }
 
     fn reap(&self) -> String {
@@ -274,11 +289,15 @@ impl ProcessLoaded {
     fn ready(&self, timeout: Duration) -> Result<()> {
         // `recv_timeout` waits without a deadline when `timeout` overflows `Instant`.
         match lock(&self.session).frames.recv_timeout(timeout) {
-            Ok(Ok(Frame::Ready)) => Ok(()),
+            Ok(Ok(Frame::Ready)) => {
+                self.tail.quiet();
+                Ok(())
+            }
             Ok(Ok(frame)) => {
                 self.stop();
                 Err(Error::LoadFailed(format!(
-                    "a frame before Ready: {frame:?}"
+                    "a frame before Ready: {}",
+                    kind(&frame)
                 )))
             }
             Ok(Err(reason)) => Err(self.load_failed(&reason)),
@@ -295,9 +314,13 @@ impl ProcessLoaded {
         }
     }
 
-    /// The helper ended during the load.
+    /// The helper ended during the load: its end and its last stderr line.
     fn load_failed(&self, reason: &str) -> Error {
-        Error::LoadFailed(self.die(reason))
+        let end = self.die(reason);
+        Error::LoadFailed(match self.tail.last(GRACE) {
+            Some(line) => format!("{end}: {line}"),
+            None => end,
+        })
     }
 
     fn speak(
@@ -328,7 +351,7 @@ impl ProcessLoaded {
             }
             Ok(Ok(frame)) => {
                 return Err(Error::HelperDied(
-                    self.die(&format!("a frame out of turn: {frame:?}")),
+                    self.die(&format!("a frame out of turn: {}", kind(&frame))),
                 ));
             }
             Ok(Err(reason)) => return Err(Error::HelperDied(self.die(&reason))),
@@ -336,8 +359,6 @@ impl ProcessLoaded {
                 return Err(Error::HelperDied(self.die("the helper reader stopped")));
             }
         }
-        // Drops the helper's log of an earlier unit from a later death report.
-        self.tail.clear();
         let id = session.next_id;
         let line = request_line(id, unit)?;
         session.next_id += 1;
@@ -383,7 +404,8 @@ impl ProcessLoaded {
                 }
                 frame => {
                     return Err(Error::HelperDied(self.die(&format!(
-                        "a frame out of turn during request {id}: {frame:?}"
+                        "a frame out of turn during request {id}: {}",
+                        kind(&frame)
                     ))));
                 }
             }
@@ -394,6 +416,16 @@ impl ProcessLoaded {
 impl Drop for ProcessLoaded {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// A frame named without its payload, whose size would tell the length of the text.
+fn kind(frame: &Frame) -> String {
+    match frame {
+        Frame::Ready => "Ready".into(),
+        Frame::Start { id } => format!("Start of request {id}"),
+        Frame::Audio { id, .. } => format!("Audio of request {id}"),
+        Frame::End { id, .. } => format!("End of request {id}"),
     }
 }
 

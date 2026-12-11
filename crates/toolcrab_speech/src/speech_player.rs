@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use rtrb::{Producer, RingBuffer};
 use wsola::TimeStretch;
 
-use crate::arbiter::{Arbiter, Floor, Refused, Voice};
+use crate::arbiter::{Arbiter, Era, Floor, Refused, Voice};
 use crate::engine::Result;
 use crate::playback::{
     Output, PlayEnd, PlaySignals, TICK, played_out, push_pending, ring_size, shut_down,
@@ -319,19 +319,24 @@ impl SpeechPlayer {
 }
 
 /// [`SpeechPlayer::start`] as the read-aloud voice of `arbiter`: the voice that sounds stops
-/// first; refused while a recording is on. Dropping the floor stops the speech; drop it on
-/// `End` too, so the floor is free. `on_event` must not call `Arbiter::take`, `record` or
-/// `hush`, nor wait for the dictation service thread, which may wait in those for this
-/// speech's drop: a deadlock.
+/// first; refused while a recording is on, and `None` (nothing started) when a recording began
+/// or another voice took the floor since `since` ([`Arbiter::take_since`]). Dropping the floor
+/// stops the speech; drop it on `End` too, so the floor is free. `on_event` must not call
+/// `Arbiter::take`, `record` or `hush`, nor wait for the dictation service thread, which may
+/// wait in those for this speech's drop: a deadlock.
 pub fn read_aloud(
     arbiter: &Arbiter,
+    since: Era,
     output: Box<dyn Output>,
     rate: u32,
     speed: f32,
     pauses: Pauses,
     on_event: impl FnMut(SpeechEvent) + Send + 'static,
-) -> std::result::Result<Floor<SpeechPlayer>, Refused<Box<dyn std::error::Error + Send + Sync>>> {
-    arbiter.take(Voice::ReadAloud, || {
+) -> std::result::Result<
+    Option<Floor<SpeechPlayer>>,
+    Refused<Box<dyn std::error::Error + Send + Sync>>,
+> {
+    arbiter.take_since(Voice::ReadAloud, since, || {
         SpeechPlayer::start(output, rate, speed, pauses, on_event)
     })
 }

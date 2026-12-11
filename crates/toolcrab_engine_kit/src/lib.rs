@@ -6,7 +6,7 @@ pub mod budget;
 pub mod hold;
 
 pub use budget::{Budget, NoRoom};
-pub use hold::{Clock, Held, Holder, IDLE_MS, Keep, Load};
+pub use hold::{Clock, Held, Hold, Holder, IDLE_MS, Keep, Load};
 
 /// Threads for a model that decodes on the CPU: half of `cores` (the logical ones), 1 to 8.
 /// Decoding is bound by memory bandwidth, and more threads than performance cores slow it down

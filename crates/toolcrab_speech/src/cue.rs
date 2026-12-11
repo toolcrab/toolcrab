@@ -35,14 +35,18 @@ pub enum Cue {
     Error,
     /// A download finished.
     DownloadFinished,
+    /// A text was read only up to a limit: the rest is not read. Three quick falling notes, higher
+    /// than `NothingToRead` and `Error`.
+    Cut,
 }
 
 impl Cue {
-    pub const ALL: [Cue; 4] = [
+    pub const ALL: [Cue; 5] = [
         Cue::Accepted,
         Cue::NothingToRead,
         Cue::Error,
         Cue::DownloadFinished,
+        Cue::Cut,
     ];
 
     /// The cue's mono samples at [`CUE_RATE`], decoded from the embedded file on the first call.
@@ -61,6 +65,7 @@ impl Cue {
             Cue::NothingToRead => include_bytes!("../cues/nothing.wav"),
             Cue::Error => include_bytes!("../cues/error.wav"),
             Cue::DownloadFinished => include_bytes!("../cues/done.wav"),
+            Cue::Cut => include_bytes!("../cues/cut.wav"),
         }
     }
 }
@@ -189,7 +194,7 @@ mod tests {
 
     #[test]
     fn each_cue_decodes_to_its_length_at_24_khz_starts_and_ends_silent_and_stays_quiet() {
-        let lengths = [2_400, 5_760, 7_920, 12_960];
+        let lengths = [2_400, 5_760, 7_920, 12_960, 5_520];
         for (cue, len) in Cue::ALL.into_iter().zip(lengths) {
             let s = cue.samples();
             assert_eq!(s.len(), len, "{cue:?}: {} ms", len * 1000 / 24_000);

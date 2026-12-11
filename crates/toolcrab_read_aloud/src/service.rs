@@ -21,10 +21,9 @@ use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 
 mod read;
 
-pub use read::{
-    Found, MAX_READ_CHARS, Outcome, ReadError, Reading, Sounds, Source, Sources, within_limit,
-};
+pub(crate) use read::{Found, Sounds, Sources};
 use read::{Job, silence};
+pub use read::{MAX_READ_CHARS, Outcome, ReadError, Reading, Source};
 
 /// The name of the holder's unloading thread.
 const THREAD: &str = "toolcrab-voice-model";
@@ -90,7 +89,7 @@ pub struct Status {
 }
 
 /// The service's parts that differ in tests.
-pub struct Deps<E> {
+pub(crate) struct Deps<E> {
     /// The folder of the voice model's files.
     pub dir: PathBuf,
     pub set: &'static ModelSet,
@@ -118,7 +117,7 @@ pub type Publish = Arc<dyn Fn(Status) + Send + Sync>;
 /// What the feature asks of the running service; `VoiceModel` is the one there is.
 pub trait Model: Send + Sync {
     fn status(&self) -> Status;
-    /// How long the model stays in memory after a use.
+    /// How long the model stays in memory after a reading.
     fn set_keep(&self, keep: Keep);
     /// Downloads the set; nothing when it is there or coming. When the files were there at the
     /// last look, a look on a thread downloads them after all if one is gone. Refused while the
@@ -134,10 +133,10 @@ pub trait Model: Send + Sync {
     /// for it); it leaves the budget once no deletion holds it. Nothing is published after this.
     fn stop(&self);
     /// Starts a reading on a thread of its own, stopping the one before: an `Accepted` cue once
-    /// there is text, then the speech. Its number for `outcome`, or why it cannot start now
-    /// (with the error cue). Never blocks.
+    /// there is text, then the speech. Its number for `outcome`, unique while the app runs, or
+    /// why it cannot start now (with its cue). Never blocks.
     fn read(&self, reading: Reading) -> Result<u64, ReadError>;
-    /// Where reading `id` is; `None` for a number not given yet.
+    /// Where reading `id` is; `None` for a number not given yet, and for 0.
     fn outcome(&self, id: u64) -> Option<Outcome>;
     /// Stops the reading at once, a load or a speech under way too; nothing when none runs.
     fn stop_reading(&self);
@@ -172,7 +171,7 @@ struct Inner<E: Engine + 'static> {
     delete_failure: Option<DeleteFailure>,
     /// The reading that runs.
     job: Option<Arc<Job>>,
-    /// The number of the last reading begun, from 1.
+    /// The number of the last reading begun, 0 before the first; unique in the process.
     jobs: u64,
     /// Where reading `jobs` is.
     outcome: Outcome,
@@ -181,11 +180,6 @@ struct Inner<E: Engine + 'static> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// What the budget's refusal of a load becomes.
-fn no_room(why: NoRoom) -> Error {
-    Error::NoRoom(why)
 }
 
 /// The folders whose files a look, a download or a deletion reads or changes now, of every
@@ -333,7 +327,7 @@ fn engine_failed(error: Error) -> Reason {
 
 /// Starts the service: publishes `Reason::Starting` at once, then looks for the helper and the
 /// files on a thread of its own.
-pub fn start<E: Engine + 'static>(
+pub(crate) fn start<E: Engine + 'static>(
     deps: Deps<E>,
     keep: Keep,
     publish: Publish,
@@ -385,7 +379,9 @@ pub fn start<E: Engine + 'static>(
             let found = engine().map_err(engine_failed).and_then(|engine| {
                 let loads = Loads(engine);
                 let holder = match &budget {
-                    Some(budget) => Holder::start_sharing(loads, clock, THREAD, budget, no_room),
+                    Some(budget) => {
+                        Holder::start_sharing(loads, clock, THREAD, budget, Error::NoRoom)
+                    }
                     None => Holder::start(loads, clock, THREAD),
                 };
                 holder.map_err(|error| {

@@ -1,5 +1,6 @@
 //! A loaded model in memory: loaded by the first use, one use at a time, unloaded once it has
 //! been idle for its [`Keep`]. The idle time runs on a [`Clock`]; a thread of the holder unloads.
+//! A [`Hold`] makes several uses one for the keep: nothing is unloaded between them.
 //! Holders started with a shared [`Budget`] also unload for each other, by the rules of
 //! [`budget`](crate::budget).
 
@@ -18,7 +19,7 @@ const MAX_WAIT: Duration = Duration::from_secs(60);
 /// How long a model stays in memory after a use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Keep {
-    /// Unloaded after each use.
+    /// Unloaded after each use, or at the end of a [`Hold`].
     AtOnce,
     /// Unloaded once `IDLE_MS` passed without a use.
     #[default]
@@ -127,6 +128,8 @@ struct Inner<K> {
     uses: usize,
     /// The uses of a shared holder whose work has returned, counted in `uses` until they end.
     ended: usize,
+    /// The `Hold`s not dropped.
+    holds: usize,
     /// Counts the releases of `Holder::turn`, so the unloading thread that could not take it
     /// waits for the next one.
     released: u64,
@@ -206,6 +209,7 @@ impl<L: Load> Holder<L> {
                 used_at: 0,
                 uses: 0,
                 ended: 0,
+                holds: 0,
                 released: 0,
                 held: Held::default(),
                 stopped: false,
@@ -247,7 +251,7 @@ impl<L: Load> Holder<L> {
     /// use that runs. The load's error, `Load::no_choice` or `Load::cancelled` comes back
     /// without `work`. The idle time counts from the end of the last use, a failed one too. At
     /// its end the model is unloaded when it is no longer the chosen one or keep is
-    /// `Keep::AtOnce`. A panic in `load` or `work` goes on to the caller and drops the model, as
+    /// `Keep::AtOnce` with no [`Hold`] on. A panic in `load` or `work` goes on to the caller and drops the model, as
     /// an engine in an unknown state; the holder works on. With a shared budget the holder is in
     /// use until `work` returns: hand its result on after that, not from inside `work`, or a load
     /// of another holder it starts is refused.
@@ -271,6 +275,16 @@ impl<L: Load> Holder<L> {
         result
     }
 
+    /// Keeps the model in memory from its next load until the [`Hold`] is dropped, across any
+    /// number of uses: `Keep::AtOnce` unloads at the drop instead of after each use, the idle
+    /// time counts from the drop, and a holder sharing a budget counts as in use until then. The
+    /// turn is not held: a use, `without` and the holder's drop go on as without it, and an
+    /// unload they make stays until the next use.
+    pub fn hold(&self) -> Hold<'_, L> {
+        lock(&self.shared.inner).holds += 1;
+        Hold(self)
+    }
+
     /// Counts the use of a shared holder as past its work, so another holder's load waits for
     /// the turn from here instead of being refused.
     fn end_work(&self, counted: &mut Counted<'_, L>) {
@@ -286,7 +300,8 @@ impl<L: Load> Holder<L> {
     }
 
     /// The model the next use loads, and how long it stays. A model in memory that is no
-    /// longer the chosen one, or any with `Keep::AtOnce` and no use waiting, is unloaded now
+    /// longer the chosen one, or any with `Keep::AtOnce` and no use waiting nor [`Hold`] on, is
+    /// unloaded now
     /// when the turn is free, else when its holder (a use, a removal, an unload) gives it back.
     pub fn configure(&self, key: L::Key, keep: Keep) {
         {
@@ -358,15 +373,15 @@ impl<L: Load> Holder<L> {
         })
     }
 
-    /// Unloads a model that is no longer the chosen one, or one with `Keep::AtOnce` after a use
-    /// (`of_use`) or with no use waiting; then gives `turn` back and wakes the unloading thread
+    /// Unloads a model that is no longer the chosen one, or one with `Keep::AtOnce` and no hold
+    /// after a use (`of_use`) or with no use waiting; then gives `turn` back and wakes the unloading thread
     /// that may wait for it.
     fn give_back(&self, mut turn: MutexGuard<'_, Slot<L>>, of_use: bool) {
         loop {
             let mut inner = lock(&self.shared.inner);
             let unload = turn.as_ref().is_some_and(|(held, _)| {
                 inner.chosen.as_ref() != Some(held)
-                    || inner.keep == Keep::AtOnce && (of_use || inner.uses == 0)
+                    || inner.keep == Keep::AtOnce && inner.holds == 0 && (of_use || inner.uses == 0)
             });
             if !unload {
                 // Given back under `inner`: a `configure` that found the turn taken is seen above.
@@ -468,6 +483,23 @@ impl<L: Load> Holder<L> {
     }
 }
 
+/// From [`Holder::hold`]; dropping it ends the hold, an unwind too.
+pub struct Hold<'a, L: Load>(&'a Holder<L>);
+
+impl<L: Load> Drop for Hold<'_, L> {
+    fn drop(&mut self) {
+        let holder = self.0;
+        {
+            let mut inner = lock(&holder.shared.inner);
+            inner.holds -= 1;
+            inner.used_at = holder.clock.now_ms();
+            holder.shared.wake.notify_all();
+        }
+        // Whoever has the turn now unloads at its give-back, as `configure` relies on.
+        drop(holder.try_take_turn());
+    }
+}
+
 /// `Holder::turn` taken; given back through `Holder::give_back` when dropped.
 struct Turn<'a, L: Load> {
     holder: &'a Holder<L>,
@@ -558,10 +590,10 @@ fn unloading<L: Load>(shared: &Shared<L::Key>, holder: &Weak<Holder<L>>, clock: 
     }
 }
 
-/// When the model in memory is to be unloaded; `None` while none is, one is busy, or it is
-/// kept.
+/// When the model in memory is to be unloaded; `None` while none is, one is busy or held, or it
+/// is kept.
 fn deadline<K>(inner: &Inner<K>) -> Option<u64> {
-    if inner.held.loaded.is_none() || inner.held.busy {
+    if inner.held.loaded.is_none() || inner.held.busy || inner.holds > 0 {
         return None;
     }
     Some(inner.used_at.saturating_add(inner.keep.idle_ms()?))
@@ -570,7 +602,7 @@ fn deadline<K>(inner: &Inner<K>) -> Option<u64> {
 impl<L: Load> Evict for Holder<L> {
     fn in_use(&self) -> bool {
         let inner = lock(&self.shared.inner);
-        inner.uses > inner.ended
+        inner.uses > inner.ended || inner.holds > 0
     }
 
     fn evict(&self) -> Evicted {

@@ -12,7 +12,7 @@ use super::*;
 use crate::service::tests::{
     FakeFetch, FakeSounds, FakeSources, Step, deps, folder, install, until,
 };
-use crate::service::{Deps, Model, Publish, Status, start};
+use crate::service::{Deps, Model, Publish, Status, finish_stops, start};
 
 /// The fake engine's waits: each load, and each piece of a unit's sound.
 const LOAD: Duration = Duration::from_millis(1);
@@ -51,18 +51,23 @@ impl Gate {
     }
 }
 
-/// The engine's clock: a load and a piece of sound each pass their own gate.
+/// The engine's clock: a load and a piece of sound each pass their own gate; a piece panics
+/// while `panic` is set.
 #[derive(Default)]
 struct Gates {
     load: Gate,
     chunk: Gate,
+    panic: AtomicBool,
 }
 
 impl FakeClock for Gates {
     fn sleep(&self, duration: Duration) {
         match duration {
             LOAD => self.load.pass(),
-            CHUNK => self.chunk.pass(),
+            CHUNK => {
+                self.chunk.pass();
+                assert!(!self.panic.load(Ordering::SeqCst), "the engine broke");
+            }
             _ => {}
         }
     }
@@ -84,6 +89,13 @@ impl Rig {
     /// A ready model over the gated engine, reading at most `MAX` characters.
     fn new(name: &str) -> Self {
         let rig = Self::with(name, true, |_| {});
+        until("the start", || rig.model.status().state == State::Ready);
+        rig
+    }
+
+    /// `new` with room for `SIX`.
+    fn roomy(name: &str) -> Self {
+        let rig = Self::with(name, true, |deps| deps.max_chars = SIX.len());
         until("the start", || rig.model.status().state == State::Ready);
         rig
     }
@@ -178,6 +190,10 @@ impl Rig {
         self.model.holder().unwrap()
     }
 
+    fn loaded(&self) -> bool {
+        self.engine().state().loaded.is_some()
+    }
+
     /// The texts the engine was asked to speak.
     fn spoken(&self) -> Vec<String> {
         self.engine()
@@ -191,8 +207,13 @@ impl Rig {
 
     /// Reads a text of two units and waits while the second is being spoken and the first plays.
     fn speaking(&self) -> u64 {
+        self.speaking_in("First one here. Second one here.")
+    }
+
+    /// `speaking` of `text`, of two units or more.
+    fn speaking_in(&self, text: &str) -> u64 {
         self.gates.chunk.set(Some(toolcrab_tts::fake::CHUNKS));
-        let id = self.read_text("First one here. Second one here.");
+        let id = self.read_text(text);
         until("the second unit", || {
             self.gates.chunk.waits() && self.spoken().len() == 2
         });
@@ -351,7 +372,7 @@ fn a_text_at_the_limit_is_read_whole_and_one_over_is_cut_with_the_cue_at_its_end
     let id = rig.read_text(&over);
     assert_eq!(rig.ended(id), Outcome::Finished { cut: true });
     assert!(!rig.spoken().concat().contains("Words"));
-    assert_eq!(rig.cues(), [Cue::Accepted, Cue::NothingToRead]);
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Cut]);
 }
 
 #[test]
@@ -401,19 +422,53 @@ fn a_stop_before_the_load_ends_never_speaks() {
     assert_eq!(rig.cues(), [Cue::Accepted], "a stop is silent");
 }
 
+/// Six units: one paragraph each, as sentences of one paragraph go in pairs.
+const SIX: &str = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.";
+
 #[test]
-fn a_stop_during_the_speech_silences_it_at_once() {
-    let rig = Rig::new("stop-speaking");
-    let id = rig.speaking();
+fn a_stop_during_the_speech_silences_it_at_once_and_no_unit_is_spoken_after_it() {
+    let rig = Rig::roomy("stop-speaking");
+    let id = rig.speaking_in(SIX);
     Model::stop_reading(&*rig.model);
     assert!(!rig.reading());
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     rig.silent();
+    let heard = rig.sounds.heard.load(Ordering::SeqCst);
     rig.open();
     until("the second unit's end", || !rig.engine().state().busy);
-    assert_eq!(rig.spoken().len(), 2, "nothing after the stop");
+    assert_eq!(rig.spoken().len(), 2, "no unit after the stop, of six");
+    assert_eq!(
+        rig.sounds.heard.load(Ordering::SeqCst),
+        heard,
+        "nothing heard after it"
+    );
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     assert_eq!(rig.cues(), [Cue::Accepted]);
+}
+
+/// Reads `SIX` with its playback held in the first unit, and waits while the engine waits for
+/// it, between two units: no use of the model runs.
+fn waiting(rig: &Rig) -> u64 {
+    rig.sounds.hold.store(true, Ordering::SeqCst);
+    let before = rig.spoken().len();
+    let id = rig.read_text(SIX);
+    until("the window", || {
+        rig.spoken().len() == before + 1 + AHEAD
+            && !rig.engine().state().busy
+            && rig.outcome(id) == Outcome::Speaking { cut: false }
+    });
+    assert!(rig.reading());
+    id
+}
+
+#[test]
+fn the_engine_runs_at_most_two_units_ahead_of_the_one_playing() {
+    let rig = Rig::roomy("ahead");
+    let id = waiting(&rig);
+    assert_eq!(rig.spoken().len(), 3, "unit 0 plays, two ahead, no more");
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken().len(), 6, "all once played on");
 }
 
 #[test]
@@ -432,7 +487,7 @@ fn a_second_reading_stops_the_first_and_is_read_instead() {
     let first = rig.speaking();
     rig.sources.copy("The next text.");
     let second = rig.read(Source::Clipboard).unwrap();
-    assert_eq!(second, first + 1);
+    assert!(second > first);
     assert_eq!(rig.outcome(first), Outcome::Replaced);
     rig.open();
     assert_eq!(rig.ended(second), Outcome::Finished { cut: false });
@@ -444,12 +499,15 @@ fn a_second_reading_stops_the_first_and_is_read_instead() {
 }
 
 #[test]
-fn a_reading_is_refused_while_a_dictation_records() {
+fn a_reading_is_refused_while_a_dictation_records_with_no_cue() {
     let rig = Rig::new("read-recording");
     let recording = rig.arbiter.record();
     rig.sources.copy("Not now.");
     assert_eq!(rig.read(Source::Clipboard), Err(ReadError::Recording));
-    assert_eq!(rig.cues(), [Cue::Error]);
+    assert!(
+        rig.cues().is_empty(),
+        "a cue would not sound during the recording"
+    );
     assert!(!rig.reading());
     drop(recording);
     let id = rig.read(Source::Clipboard).unwrap();
@@ -470,6 +528,172 @@ fn a_recording_that_starts_mid_reading_silences_it_for_good() {
         "no error cue into the microphone"
     );
     drop(recording);
+}
+
+/// Reads a text of two units and waits while the model loads; its number.
+fn loading(rig: &Rig) -> u64 {
+    rig.gates.load.set(Some(0));
+    let id = rig.read_text("First one here. Second one here.");
+    until("the load", || rig.gates.load.waits());
+    assert_eq!(rig.outcome(id), Outcome::Preparing);
+    id
+}
+
+#[test]
+fn a_recording_that_starts_and_ends_during_the_load_drops_the_reading() {
+    let rig = Rig::new("record-loading");
+    let id = loading(&rig);
+    drop(rig.arbiter.record());
+    rig.open();
+    assert_eq!(rig.ended(id), Outcome::Stopped);
+    assert_eq!(rig.sounds.heard.load(Ordering::SeqCst), 0, "never sounded");
+    assert_eq!(rig.arbiter.sounding(), None);
+    assert_eq!(rig.cues(), [Cue::Accepted], "dropped silently");
+    rig.sources.copy("Read now.");
+    let next = rig.read(Source::Clipboard).unwrap();
+    assert_eq!(
+        rig.ended(next),
+        Outcome::Finished { cut: false },
+        "the next one reads"
+    );
+}
+
+#[test]
+fn a_replay_that_starts_during_the_load_keeps_the_floor_and_drops_the_reading() {
+    let rig = Rig::new("replay-loading");
+    let id = loading(&rig);
+    let replay = rig
+        .arbiter
+        .take(Voice::Replay, || Ok::<_, ()>("the replay"))
+        .unwrap();
+    rig.open();
+    assert_eq!(rig.ended(id), Outcome::Stopped);
+    assert!(replay.is_on(), "not silenced by the older reading");
+    assert_eq!(rig.arbiter.sounding(), Some(Voice::Replay));
+    assert_eq!(rig.sounds.heard.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.cues(), [Cue::Accepted]);
+    drop(replay);
+    rig.sources.copy("Read now.");
+    let next = rig.read(Source::Clipboard).unwrap();
+    assert_eq!(rig.ended(next), Outcome::Finished { cut: false });
+}
+
+#[test]
+fn a_replay_asked_before_the_reading_is_no_rival() {
+    let rig = Rig::new("replay-before");
+    let replay = rig
+        .arbiter
+        .take(Voice::Replay, || Ok::<_, ()>("the replay"))
+        .unwrap();
+    let id = rig.read_text("Read over it.");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert!(!replay.is_on(), "the newer reading stopped it");
+}
+
+#[test]
+fn a_reading_keeps_an_at_once_model_loaded_to_its_end_and_unloads_it_once() {
+    let rig = Rig::roomy("keep-at-once");
+    Model::set_keep(&*rig.model, Keep::AtOnce);
+    let id = waiting(&rig);
+    assert!(rig.loaded(), "kept between the units");
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.spoken().len(), 6);
+    assert_eq!(rig.engine().loader().0.loads(), 1, "one load for six units");
+    until("the unload", || !rig.loaded());
+
+    let id = waiting(&rig);
+    Model::stop_reading(&*rig.model);
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    until("the unload after the stop", || {
+        !rig.loaded() && !rig.reading()
+    });
+    assert_eq!(rig.engine().loader().0.loads(), 2);
+    assert_eq!(rig.spoken().len(), 9, "nothing after the stop");
+}
+
+#[test]
+fn a_reading_counts_as_in_use_for_the_budget_until_its_end() {
+    let rig = Rig::roomy("keep-in-use");
+    let other_dir = folder("keep-in-use-other");
+    let model = other_dir.join("big.gguf");
+    std::fs::write(&model, vec![0; 999]).unwrap();
+    let other = Holder::start_sharing(
+        Loads(FakeEngine::new(Arc::new(RealClock))),
+        Arc::new(crate::service::tests::Still),
+        "test-other",
+        &rig.budget,
+        Error::NoRoom,
+    )
+    .unwrap();
+    other.configure(
+        ModelFiles {
+            model: model.clone(),
+            codec: model.clone(),
+            options: LoadOptions::default(),
+        },
+        Keep::FiveMinutes,
+    );
+    let id = waiting(&rig);
+    let refused = other.run(&AtomicBool::new(false), |_| Ok(()));
+    assert!(matches!(refused, Err(Error::NoRoom(_))), "{refused:?}");
+    assert!(rig.loaded(), "not pulled away mid-reading");
+    rig.sounds.hold.store(false, Ordering::SeqCst);
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(other.run(&AtomicBool::new(false), |_| Ok(())), Ok(()));
+    assert!(
+        !rig.loaded(),
+        "idle once the reading ended: unloaded for the other"
+    );
+    drop(other);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+#[test]
+fn a_module_stop_mid_reading_ends_the_helper_for_good_and_frees_the_budget() {
+    let rig = Rig::roomy("stop-module");
+    let holder = rig.engine();
+    let id = rig.speaking_in(SIX);
+    assert!(rig.budget.in_use() > 0);
+    rig.model.stop();
+    assert!(!rig.reading(), "at once");
+    assert_eq!(rig.outcome(id), Outcome::Stopped);
+    rig.open();
+    assert!(
+        finish_stops(Duration::from_secs(5)),
+        "the holder was dropped"
+    );
+    rig.silent();
+    assert_eq!(holder.state().loaded, None, "the helper ended");
+    assert_eq!(rig.budget.in_use(), 0);
+    assert_eq!(holder.loader().0.loads(), 1, "no load after the stop");
+    assert_eq!(holder.loader().0.units().len(), 2, "no unit after it");
+    until("the reading's thread", || Arc::strong_count(&holder) == 1);
+}
+
+#[test]
+fn a_panic_on_the_reading_thread_ends_it_as_failed_and_the_next_one_reads() {
+    let rig = Rig::new("read-panics");
+    let id = rig.speaking();
+    assert_eq!(
+        rig.sounds.running.load(Ordering::SeqCst),
+        1,
+        "the first unit plays"
+    );
+    rig.gates.panic.store(true, Ordering::SeqCst);
+    rig.open();
+    assert_eq!(
+        rig.ended(id),
+        Outcome::Failed(ReadError::Failed(BROKE.into()))
+    );
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+    rig.silent();
+    assert!(!rig.loaded(), "the engine in an unknown state is dropped");
+    rig.gates.panic.store(false, Ordering::SeqCst);
+    lock(&rig.sounds.cues).clear();
+    let id = rig.read_text("Works again.");
+    assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
+    assert_eq!(rig.cues(), [Cue::Accepted]);
 }
 
 #[test]
@@ -505,6 +729,18 @@ fn an_engine_or_output_failure_ends_the_reading_with_the_error_cue() {
     assert_eq!(
         rig.ended(id),
         Outcome::Failed(ReadError::Failed("the speech engine stopped: crash".into()))
+    );
+    assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
+
+    lock(&rig.sounds.cues).clear();
+    rig.engine().loader().0.fail_next_speak(Error::BadRequest(
+        "text of 451 characters, at most 400".into(),
+    ));
+    let id = rig.read_text("Refused.");
+    assert_eq!(
+        rig.ended(id),
+        Outcome::Failed(ReadError::Failed(REFUSED.into())),
+        "no size of the text in the error"
     );
     assert_eq!(rig.cues(), [Cue::Accepted, Cue::Error]);
 

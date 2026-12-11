@@ -148,7 +148,8 @@ pub(crate) fn deps(
     }
 }
 
-/// The cues asked for, and outputs that take every sample at once and count it.
+/// The cues asked for, and outputs that take every sample at once and count it, or none while
+/// `hold` is set.
 #[derive(Default)]
 pub(crate) struct FakeSounds {
     pub(crate) cues: Mutex<Vec<Cue>>,
@@ -159,6 +160,7 @@ pub(crate) struct FakeSounds {
     /// Samples the outputs took.
     pub(crate) heard: Arc<AtomicU64>,
     pub(crate) no_device: AtomicBool,
+    pub(crate) hold: Arc<AtomicBool>,
 }
 
 impl FakeSounds {
@@ -176,6 +178,7 @@ impl Sounds for FakeSounds {
         Ok(Box::new(Drain {
             running: self.running.clone(),
             heard: self.heard.clone(),
+            hold: self.hold.clone(),
             thread: None,
         }))
     }
@@ -189,6 +192,7 @@ impl Sounds for FakeSounds {
 struct Drain {
     running: Arc<AtomicUsize>,
     heard: Arc<AtomicU64>,
+    hold: Arc<AtomicBool>,
     thread: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
 }
 
@@ -206,10 +210,14 @@ impl Output for Drain {
         signals: Arc<PlaySignals>,
     ) -> toolcrab_speech::engine::Result<()> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (stopped, heard) = (stop.clone(), self.heard.clone());
+        let (stopped, heard, hold) = (stop.clone(), self.heard.clone(), self.hold.clone());
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
-                let n = ring.slots();
+                let n = if hold.load(Ordering::SeqCst) {
+                    0
+                } else {
+                    ring.slots()
+                };
                 if let Ok(chunk) = ring.read_chunk(n) {
                     chunk.commit_all();
                 }
