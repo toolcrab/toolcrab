@@ -41,6 +41,7 @@ flowchart TD
         media[toolcrab_media]
         island[toolcrab_island]
         dictation[toolcrab_dictation]
+        read_aloud[toolcrab_read_aloud]
     end
     secret[toolcrab_secret]
     speech[toolcrab_speech]
@@ -70,14 +71,15 @@ flowchart TD
     ui --> fetch
     core --> platform
     platform -- Linux --> pulse
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> core
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> ui
-    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation --> platform
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> core
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> ui
+    clipboard & audio & awake & color & monitor & processes & homebrew & timer & media & island & dictation & read_aloud --> platform
     clipboard --> secret
     dictation --> speech
     dictation --> llm
-    dictation & speech & llm & tts_engine --> kit
-    tts_engine --> fetch
+    dictation & speech & llm & tts_engine & read_aloud --> kit
+    read_aloud --> tts_engine
+    read_aloud & tts_engine --> fetch
     speech --> fetch
     speech --> platform
     update --> fetch
@@ -122,6 +124,7 @@ Rules the diagram encodes:
 | `toolcrab_media` | Play / pause, next, previous; a quick item and a widget |
 | `toolcrab_island` | The island: pure state machine, spring and geometry (`service`), the window (`ui`) |
 | `toolcrab_dictation` | The dictation feature (section 8) |
+| `toolcrab_read_aloud` | Read aloud, so far its voice model: the set this machine's tier gets (`toolcrab_tts::tier`), its download, cancel and removal, the holder in the shared memory `Budget`, the `[read_aloud]` settings, `read_aloud.status` and the Settings page; offered only where a tier exists |
 | `toolcrab_speech` | Speech to text without UI: capture, wav, pause cutting, Whisper, model catalog; the player of synthesized speech; the arbiter of one voice at a time; the cue sounds |
 | `toolcrab_fetch` | HTTPS (ureq, rustls): verified resumable downloads, small capped text requests; `set`: a model as a set of files and its download state, cancel and removal, shared by dictation and text to speech |
 | `toolcrab_llm` | Local language model over llama.cpp for the text actions; a scripted `fake` engine |
@@ -690,7 +693,8 @@ Holders started with `Holder::start_sharing` share one `Budget` (a byte limit fr
 before a load, idle models of the other holders unload, least recently used first, never a busy
 one; a lone model over the limit still loads, and a load that cannot fit fails with `NoRoom`.
 The app gives one `Budget` of half the installed memory (none known: no limit) to its holders;
-the text model counts as its file size, and a refusal shows `dictation.action.no_room`.
+the text model counts as its file size, and a refusal shows `dictation.action.no_room`. Read
+aloud's voice model shares that `Budget`, counted as its model file plus its codec file.
 
 **Speech quality tier** (`toolcrab_tts::tier`). `tier(gpu, memory)`: with a GPU 32 steps, Q8 from
 8 GiB and Q4 below it or with the memory unknown; without a GPU nothing is offered while

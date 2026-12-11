@@ -209,6 +209,17 @@ duck_others = true             # other apps play quieter while a dictation recor
 duck_percent = 20              # 0 to 100: percent of each app's own volume while lowered;
                                # 0 = silent
 
+[read_aloud]                   # only where the voice model is offered (a GPU for it)
+keep = "five_minutes"          # how long the voice model stays in memory after it reads:
+                               # "at_once", "five_minutes" (without a reading) or
+                               # "while_running" (while the app runs); an idle model goes
+                               # sooner when another model needs the memory
+speed_percent = 100            # 50 (half as fast) to 200 (twice as fast); the pitch stays;
+                               # a value out of range reads at 100
+default_language = "auto"      # for text whose language cannot be told: "auto" (the app's
+                               # language when the voices speak it, else "en") or one of
+                               # "en", "de", "es", "fr", "it", "pt", "ru", "uk"
+
 [color]
 history_limit = 50             # 1 to 500: colours the history keeps; older ones are dropped;
                                # a value that is not a whole number, or a config file that
