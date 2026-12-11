@@ -1835,6 +1835,12 @@ processes:
     survived_force: "Он всё ещё работает после принудительной остановки."
 
 read_aloud:
+  quick:
+    read_selection: "Прочитать выделенное"
+    read_clipboard: "Прочитать буфер обмена"
+    stop: "Остановить чтение"
+    unready: "%{action}: %{reason}"
+    not_reading: "Сейчас ничего не читается вслух."
   read:
     starting: "Чтение вслух запускается; попробуйте снова через мгновение."
     helper_missing: "Нет речевого помощника; установите Toolcrab заново."

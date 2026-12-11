@@ -1791,6 +1791,12 @@ processes:
     survived_force: "Ele continua em execução após forçar o encerramento."
 
 read_aloud:
+  quick:
+    read_selection: "Ler seleção"
+    read_clipboard: "Ler área de transferência"
+    stop: "Parar a leitura"
+    unready: "%{action}: %{reason}"
+    not_reading: "Nada está sendo lido em voz alta."
   read:
     starting: "Ler em voz alta está iniciando; tente de novo em um instante."
     helper_missing: "O programa auxiliar de voz não foi encontrado; instale o Toolcrab de novo."

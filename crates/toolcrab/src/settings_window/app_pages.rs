@@ -20,19 +20,24 @@ use super::known_words;
 use crate::quick::Place;
 use crate::settings;
 
-/// The capability quick item `id` needs: its own (which `requires` its feature's), else its
-/// feature's.
-fn quick_needs(id: &str) -> Option<Capability> {
-    crate::features::item_needs(id).or_else(|| {
-        crate::features::uis()
-            .owner_of_quick(id)
-            .and_then(|ui| crate::features::needs(ui.id()))
-    })
+/// The capability quick item `id` needs in a session that offers `capabilities`: the first of
+/// its feature's and its own that the session lacks, else its own, else its feature's.
+fn quick_needs(id: &str, capabilities: &Capabilities) -> Option<Capability> {
+    let own = crate::features::item_needs(id);
+    let feature = crate::features::uis()
+        .owner_of_quick(id)
+        .and_then(|ui| crate::features::needs(ui.id()));
+    [feature, own]
+        .into_iter()
+        .flatten()
+        .find(|need| !capabilities.offers(Some(*need)))
+        .or(own)
+        .or(feature)
 }
 
-/// The checkboxes of the quick items for the strip at `place`, each shown where its feature
-/// is; a change applies at once.
-fn quick_group(place: Place, title: Text) -> Group {
+/// The checkboxes of the quick items for the strip at `place`, each shown where it can show;
+/// a change applies at once.
+fn quick_group(place: Place, title: Text, capabilities: &Capabilities) -> Group {
     let setting = match place {
         Place::Popover => "popover.quick",
         Place::Island => "island.quick",
@@ -54,7 +59,7 @@ fn quick_group(place: Place, title: Text) -> Group {
                     }),
                 },
             )
-            .needs(quick_needs(id))
+            .needs(quick_needs(id, capabilities))
         }))
 }
 
@@ -253,7 +258,7 @@ pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
         label_key: key!("settings.pages.general"),
         icon: Lucide::Settings2,
         rank: 0,
-        groups: Rc::new(move |settings, _| {
+        groups: Rc::new(move |settings, capabilities| {
             let open_hotkey = crate::tray::open_hotkey(settings);
             let shown_hotkey = match open_hotkey.trim() {
                 "" => t!("settings.general.hotkey_none"),
@@ -268,7 +273,11 @@ pub fn general_page(tray_icon_settings: Option<&'static str>) -> PageSpec {
                 .map(|(word, label)| (SharedString::from(word), SharedString::from(label)))
                 .collect();
             vec![
-                quick_group(Place::Popover, Text::SettingLabel("popover.quick")),
+                quick_group(
+                    Place::Popover,
+                    Text::SettingLabel("popover.quick"),
+                    capabilities,
+                ),
                 Group::new()
                     .row(
                         Row::new(
@@ -536,7 +545,11 @@ pub(super) fn island_groups(
         );
     }
     vec![
-        quick_group(Place::Island, Text::SettingLabel("island.quick")),
+        quick_group(
+            Place::Island,
+            Text::SettingLabel("island.quick"),
+            capabilities,
+        ),
         shown,
         closed,
         behaviour,

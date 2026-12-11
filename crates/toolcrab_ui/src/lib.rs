@@ -621,7 +621,9 @@ gpui_kit_assets::icon_assets!(
         SendHorizontal,
         WandSparkles,
         Trash,
-        TextCursor
+        TextCursor,
+        TextQuote,
+        ClipboardType
     ]
 );
 

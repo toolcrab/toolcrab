@@ -1773,6 +1773,12 @@ processes:
     survived_force: It is still running after a force stop.
 
 read_aloud:
+  quick:
+    read_selection: "Read selection"
+    read_clipboard: "Read clipboard"
+    stop: "Stop reading"
+    unready: "%{action}: %{reason}"
+    not_reading: "Nothing is being read aloud."
   read:
     starting: "Read aloud is starting; try again in a moment."
     helper_missing: "The speech helper is missing; install Toolcrab again."

@@ -813,7 +813,13 @@ fn narrowed(spec: &SettingSpec, capabilities: &toolcrab_platform::Capabilities) 
 
 /// The defaults that came with the `<key>_offered` records or later: a saved list without a
 /// record was offered every other default.
-const NEW_WITH_THE_RECORDS: [&str; 3] = ["dictation", "dictation.dictate", "agent_hub"];
+const NEW_WITH_THE_RECORDS: [&str; 5] = [
+    "dictation",
+    "dictation.dictate",
+    "agent_hub",
+    "read_aloud.read_selection",
+    "read_aloud.read_clipboard",
+];
 
 /// Defaults that are never added to a saved list: a list saved before they became defaults
 /// stays as its owner left it.
@@ -4030,7 +4036,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_list_saved_before_the_records_gets_dictation_once_at_its_rank() {
+    fn a_list_saved_before_the_records_gets_the_voice_buttons_once_at_their_rank() {
         let all = toolcrab_platform::Capabilities::ALL;
         let mut settings = saved_before_the_records();
         assert!(offer_new_defaults(&mut settings, &all));
@@ -4041,6 +4047,8 @@ pub(crate) mod tests {
                 "awake.keep",
                 "audio.mic_mute",
                 "dictation.dictate",
+                "read_aloud.read_selection",
+                "read_aloud.read_clipboard",
                 "monitor.gpu",
                 "monitor.memory",
                 "clipboard.privacy",
@@ -4054,6 +4062,8 @@ pub(crate) mod tests {
                 "audio.mic_mute",
                 "awake.keep",
                 "dictation.dictate",
+                "read_aloud.read_selection",
+                "read_aloud.read_clipboard",
                 "color.pick",
                 "monitor.gpu",
                 "monitor.memory",

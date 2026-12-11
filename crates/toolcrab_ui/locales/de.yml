@@ -1747,6 +1747,12 @@ processes:
     survived_force: "Er läuft nach dem sofortigen Beenden noch."
 
 read_aloud:
+  quick:
+    read_selection: "Auswahl vorlesen"
+    read_clipboard: "Zwischenablage vorlesen"
+    stop: "Vorlesen beenden"
+    unready: "%{action}: %{reason}"
+    not_reading: "Gerade wird nichts vorgelesen."
   read:
     starting: "Vorlesen startet gerade; versuche es gleich noch einmal."
     helper_missing: "Das Sprachhilfsprogramm fehlt; installiere Toolcrab erneut."

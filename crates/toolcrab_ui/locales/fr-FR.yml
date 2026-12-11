@@ -1791,6 +1791,12 @@ processes:
     survived_force: "Il est toujours en cours d’exécution après un arrêt forcé."
 
 read_aloud:
+  quick:
+    read_selection: "Lire la sélection"
+    read_clipboard: "Lire le presse-papiers"
+    stop: "Arrêter la lecture"
+    unready: "%{action} : %{reason}"
+    not_reading: "Rien n’est lu à voix haute en ce moment."
   read:
     starting: "La lecture à voix haute démarre ; réessayez dans un instant."
     helper_missing: "L’assistant vocal est introuvable ; réinstallez Toolcrab."

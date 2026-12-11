@@ -2,8 +2,9 @@
 //! of files this machine's quality tier gets, its download and deletion, the holder that keeps it
 //! in memory within the app's memory budget), its `[read_aloud]` settings, `read_aloud.status`,
 //! and the reading of the clipboard or the selection, with cues for every end. Offered only where
-//! `toolcrab_tts::tier` gives a tier, and in a real build only once `OFFERED` is on. `service`
-//! holds the logic and must not import gpui; `ui` holds the Settings page.
+//! `toolcrab_tts::tier` gives a tier, and in a real build only while `OFFERED` is on. `service`
+//! holds the logic and must not import gpui; `ui` holds the quick-strip buttons and the Settings
+//! page.
 //!
 //! The reading commands are the user's only (agents are never offered them) and no answer carries
 //! the text read or its length.
@@ -38,9 +39,8 @@ use service::{
     Source, Sources, State, Status,
 };
 
-/// Whether the app registers Read aloud (its row in Modules, its page, its commands). Off until
-/// it reads text; its own tests and the app's run it all the same.
-pub const OFFERED: bool = false;
+/// Whether the app registers Read aloud (its row in Modules, its page, its commands).
+pub const OFFERED: bool = true;
 
 pub const ID: &str = "read_aloud";
 pub const STATUS: &str = "read_aloud.status";

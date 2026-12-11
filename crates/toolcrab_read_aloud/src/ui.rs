@@ -1,6 +1,8 @@
-//! The Read aloud `FeatureUi`: its Settings page (the voice model's state, how long it stays in
-//! memory, how it reads) and its `[read_aloud]` settings, given to the feature at start and after
-//! every change.
+//! The Read aloud `FeatureUi`: its quick-strip buttons (`quick`), its Settings page (the voice
+//! model's state, how long it stays in memory, how it reads) and its `[read_aloud]` settings,
+//! given to the feature at start and after every change.
+
+mod quick;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,12 +14,12 @@ use toolcrab_core::setting::SettingSpec;
 use toolcrab_core::{Command, Settings};
 use toolcrab_fetch::set::ModelState;
 use toolcrab_ui::attention::Tone;
-use toolcrab_ui::feature::{FeatureUi, HasUi, OnChange};
+use toolcrab_ui::feature::{Automatic, FeatureUi, HasUi, OnChange, QuickSpec};
 use toolcrab_ui::follow;
 use toolcrab_ui::i18n::{bytes, speech_language_name};
 use toolcrab_ui::model_block::{self, ModelView};
 use toolcrab_ui::settings_page::{Control, Group, PageSpec, Row, Text};
-use toolcrab_ui::{Lucide, host, key, t};
+use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 
 use crate::service::{Reason, State, Status};
 use crate::{
@@ -106,6 +108,22 @@ impl FeatureUi for ReadAloudUi {
 
     /// No items; keeps the voice model row of the settings page live.
     fn observe_attention(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
+        self.observe_quick(on_change, cx)
+    }
+
+    fn quick_items(&self) -> Vec<QuickSpec> {
+        quick::specs()
+    }
+
+    fn build_quick(&self, ids: &[&str], _: &ShowSection, cx: &mut App) -> Vec<QuickItem> {
+        quick::build(ids, cx)
+    }
+
+    fn automatic_quick(&self, _cx: &App) -> Vec<Automatic> {
+        quick::automatic(self.shared.status().as_ref())
+    }
+
+    fn observe_quick(&self, on_change: OnChange, cx: &mut App) -> Option<Subscription> {
         let model = cx.try_global::<ReadAloudGlobal>()?.0.clone();
         Some(cx.observe(&model, move |_, cx| on_change(cx)))
     }

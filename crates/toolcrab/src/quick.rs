@@ -1,9 +1,9 @@
 //! The quick strip above the tabs, in the popover and the island: the items the user chose
 //! (`[popover] quick`, `[island] quick`) among the features' quick items
 //! (`FeatureUi::quick_items`), built from the running features, plus those that show by
-//! themselves (`FeatureUi::automatic_quick`: the timer while a timer exists, the media controls
-//! while something plays or always where nothing hears what plays; in the island, not while its
-//! widget panel shows them), and in the island the attention indicator while something needs
+//! themselves (`FeatureUi::automatic_quick`: the timer while a timer exists, Stop reading while
+//! a reading runs, the media controls while something plays or always where nothing hears what
+//! plays; in the island, not while its widget panel shows them), and in the island the attention indicator while something needs
 //! attention (the popover has its own row).
 
 use gpui::App;
@@ -70,8 +70,8 @@ pub fn setting(place: Place) -> SettingSpec {
             members: Some(items().into_iter().map(|item| item.id).collect()),
         },
         json!(defaults()),
-        "The quick-strip buttons, in order (the timer and the media controls also show by \
-         themselves).",
+        "The quick-strip buttons, in order (the timer, the media controls and Stop reading also \
+         show by themselves).",
     )
     .page(page)
 }
@@ -328,7 +328,9 @@ mod tests {
                 "audio.mic_mute",
                 "awake.keep",
                 "clipboard.privacy",
-                "dictation.dictate"
+                "dictation.dictate",
+                "read_aloud.read_selection",
+                "read_aloud.read_clipboard"
             ]
         );
         for id in defaults() {
@@ -398,17 +400,24 @@ mod tests {
     }
 
     #[test]
-    fn dictation_is_the_last_default_and_a_saved_list_does_not_gain_it() {
+    fn the_voice_defaults_come_last_and_a_saved_list_does_not_gain_them() {
         const DICTATE: &str = "dictation.dictate";
+        const VOICE: [&str; 3] = [
+            DICTATE,
+            "read_aloud.read_selection",
+            "read_aloud.read_clipboard",
+        ];
         assert_eq!(owner(DICTATE), "dictation");
-        assert_eq!(defaults().last(), Some(&DICTATE));
+        assert_eq!(owner(VOICE[1]), "read_aloud");
+        assert_eq!(owner(VOICE[2]), "read_aloud");
+        assert_eq!(defaults()[4..], VOICE);
         let saved = list(&defaults()[..4]);
         assert_eq!(decided(Some(&saved), &all(), &[]), defaults()[..4]);
-        let without_dictation: Vec<&str> = all().into_iter().filter(|id| *id != DICTATE).collect();
+        let without_voice: Vec<&str> = all().into_iter().filter(|id| !VOICE.contains(id)).collect();
         assert_eq!(
-            decided(None, &without_dictation, &[]),
+            decided(None, &without_voice, &[]),
             defaults()[..4],
-            "the dictation feature is off: the default lacks it"
+            "dictation and read aloud are off: the default lacks them"
         );
     }
 
@@ -617,7 +626,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::single_range_in_vec_init)]
-    fn every_item_at_once_takes_three_rows_in_the_macos_popover_and_two_in_the_linux_one() {
+    fn every_item_at_once_takes_three_rows_in_either_popover() {
         use toolcrab_ui::quick_layout;
         let shapes: Vec<QuickShape> = all()
             .iter()
@@ -630,18 +639,18 @@ mod tests {
         let at = |panel| quick_layout(&shapes, crate::popover::content_width(panel));
         assert_eq!(
             at(toolcrab_platform::sizes::MACOS_PANEL_WIDTH),
-            [vec![0..6], vec![6..8], vec![8..9, 9..10, 10..11]],
-            "six toggles; the two indicators; the timer, media and the output toggle"
+            [vec![0..9], vec![9..11], vec![11..12, 12..13, 13..14]],
+            "nine toggles; the two indicators; the timer, media and the output toggle"
         );
         assert_eq!(
             at(toolcrab_platform::sizes::LINUX_PANEL_WIDTH),
-            [vec![0..6, 6..8], vec![8..9, 9..10, 10..11]],
-            "Linux's wider popover puts the indicators beside the toggles"
+            [vec![0..9], vec![9..11, 11..12], vec![12..13, 13..14]],
+            "Linux's wider popover puts the timer beside the indicators"
         );
         let defaults: Vec<QuickShape> = defaults().iter().map(|id| shape(id)).collect();
         assert_eq!(
             quick_layout(&defaults, width),
-            [vec![0..5]],
+            [vec![0..7]],
             "the default strip is one row"
         );
     }
@@ -664,6 +673,9 @@ mod tests {
                 "Keep the Mac awake",
                 "Privacy mode",
                 "Dictation",
+                "Read selection",
+                "Read clipboard",
+                "Stop reading",
                 "Pick a colour",
                 "GPU load",
                 "Memory use",

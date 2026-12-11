@@ -1794,6 +1794,12 @@ processes:
     survived_force: È ancora in esecuzione dopo un arresto forzato.
 
 read_aloud:
+  quick:
+    read_selection: "Leggi selezione"
+    read_clipboard: "Leggi appunti"
+    stop: "Ferma la lettura"
+    unready: "%{action}: %{reason}"
+    not_reading: "Al momento non viene letto nulla ad alta voce."
   read:
     starting: "La lettura ad alta voce si sta avviando; riprova tra un momento."
     helper_missing: "Manca il programma di supporto vocale; reinstalla Toolcrab."

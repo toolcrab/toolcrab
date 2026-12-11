@@ -240,12 +240,14 @@ const TABS: [&str; 9] = [
     "agent_hub",
     "timer",
 ];
-const QUICK: [&str; 5] = [
+const QUICK: [&str; 7] = [
     "audio.output_mute",
     "audio.mic_mute",
     "awake.keep",
     "clipboard.privacy",
     "dictation.dictate",
+    "read_aloud.read_selection",
+    "read_aloud.read_clipboard",
 ];
 
 #[test]
@@ -405,8 +407,13 @@ fn an_item_of_its_own_need_requires_its_features_need() {
                 .into_iter()
                 .map(|widget| (widget.name(), widget.feature())),
         );
+    let mut apart = Vec::new();
     for (id, feature) in items {
         if let Some(needs) = crate::features::item_needs(id) {
+            if needs.requires().is_none() && crate::features::needs(feature) != Some(needs) {
+                apart.push(id);
+                continue;
+            }
             assert_eq!(needs.requires(), crate::features::needs(feature), "{id}");
             own += 1;
         }
@@ -414,6 +421,11 @@ fn an_item_of_its_own_need_requires_its_features_need() {
     assert_eq!(
         own, 3,
         "the GPU quick item and widget, the output-device quick item"
+    );
+    assert_eq!(
+        apart,
+        ["read_aloud.read_selection"],
+        "reading the selection needs a capability beside the voice model's"
     );
 }
 
