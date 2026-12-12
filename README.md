@@ -183,6 +183,7 @@ On macOS, build a signed bundle:
 ```sh
 scripts/create-dev-cert.sh      # once per machine: a self-signed "Toolcrab Dev" identity
 scripts/bundle.sh               # build target/debug/Toolcrab.app (--release for a release build)
+scripts/bundle.sh --optimized   # the same dev bundle with release-optimised binaries (speed, audio)
 open target/debug/Toolcrab.app
 ```
 

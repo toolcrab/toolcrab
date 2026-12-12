@@ -4,6 +4,9 @@
 #
 #   scripts/bundle.sh             debug build, bundle id org.toolcrab.Toolcrab.dev
 #   scripts/bundle.sh --release   release build, bundle id org.toolcrab.Toolcrab
+#   scripts/bundle.sh --optimized release-profile binaries in the debug bundle (bundle id,
+#                                 target/debug/Toolcrab.app, signing, no licences), for checks
+#                                 of speed and audio
 #   scripts/bundle.sh --out target/diag
 #                                 the bundle goes to <dir>/Toolcrab.app instead (same build,
 #                                 identity and bundle id), for example a second copy to test
@@ -24,23 +27,33 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# profile: which kind of bundle (location, licences); bin_profile: where the binaries come from.
 profile=debug
+bin_profile=debug
 bundle_id=org.toolcrab.Toolcrab.dev
 out=""
+usage="usage: scripts/bundle.sh [--release | --optimized] [--out <dir>]"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --release)
+            [[ "$profile" == release || "$bin_profile" == debug ]] || { echo "$usage" >&2; exit 2; }
             profile=release
+            bin_profile=release
             bundle_id=org.toolcrab.Toolcrab
             shift
             ;;
+        --optimized)
+            [[ "$profile" == debug ]] || { echo "$usage" >&2; exit 2; }
+            bin_profile=release
+            shift
+            ;;
         --out)
-            [[ -n "${2:-}" ]] || { echo "usage: scripts/bundle.sh [--release] [--out <dir>]" >&2; exit 2; }
+            [[ -n "${2:-}" ]] || { echo "$usage" >&2; exit 2; }
             out="$2"
             shift 2
             ;;
         *)
-            echo "usage: scripts/bundle.sh [--release] [--out <dir>]" >&2
+            echo "$usage" >&2
             exit 2
             ;;
     esac
@@ -50,7 +63,7 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 # The bundle versions take only numbers: 0.1.0-beta.1 is 0.1.0 there.
 numeric_version=${version%%-*}
 
-if [[ "$profile" == release ]]; then
+if [[ "$bin_profile" == release ]]; then
     cargo build --release -p toolcrab -p toolcrab_tts_helper
 else
     cargo build -p toolcrab -p toolcrab_tts_helper
@@ -68,8 +81,8 @@ else
     app="$out/Toolcrab.app"
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "target/$profile/toolcrab" "$app/Contents/MacOS/toolcrab"
-cp "target/$profile/toolcrab-tts" "$app/Contents/MacOS/toolcrab-tts"
+cp "target/$bin_profile/toolcrab" "$app/Contents/MacOS/toolcrab"
+cp "target/$bin_profile/toolcrab-tts" "$app/Contents/MacOS/toolcrab-tts"
 cp bundle/icon/Toolcrab.icns "$app/Contents/Resources/Toolcrab.icns"
 sed -e "s/__BUNDLE_ID__/$bundle_id/" -e "s/__NUMERIC_VERSION__/$numeric_version/" bundle/Info.plist \
     > "$app/Contents/Info.plist"
