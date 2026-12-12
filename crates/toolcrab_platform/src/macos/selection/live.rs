@@ -5,7 +5,8 @@
 //! `TOOLCRAB_LIVE_CHROME=1 cargo test -p toolcrab_platform --lib live -- --ignored --nocapture`
 //! (`TOOLCRAB_CHROME` names another Chrome binary). It serves `fixtures/` on 127.0.0.1; each page
 //! selects its range on load from the URL hash (`select.js`), so no debugging port is opened, and
-//! the tree is switched on as the copy-on-select watch does it (`AXEnhancedUserInterface`).
+//! the tree is switched on as the copy-on-select watch does it (`AXEnhancedUserInterface`). Each
+//! selection is also read as that watch reads it from the text under the pointer, at both its ends.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -135,6 +136,36 @@ impl Chrome {
             Ok(Some(Selected::Text(read))) => Some(read.text),
             _ => None,
         }
+    }
+
+    /// The selection as the copy-on-select watch reads it from the element under the pointer
+    /// ([`selection_in`]), with the text leaf at each end of the selection under it, in order.
+    fn read_under_ends(&mut self) -> Vec<Option<String>> {
+        let Some(focused) = ax::element_attribute(&self.app(), ns_string!("AXFocusedUIElement"))
+        else {
+            return vec![None, None];
+        };
+        assert_eq!(ax::pid(&focused), Some(self.pid()), "asked another process");
+        let Some((anchor, focus)) =
+            ax::attribute(&focused, ns_string!("AXSelectedTextMarkerRange"))
+                .and_then(|range| ax::marker_ends(&range))
+        else {
+            return vec![None, None];
+        };
+        let (start, end) = ax::in_order(&focused, &anchor, &focus).unwrap_or((anchor, focus));
+        [start, end]
+            .iter()
+            .map(|marker| {
+                let leaf =
+                    ax::parameterized(&focused, ns_string!("AXUIElementForTextMarker"), marker)?
+                        .element()?;
+                assert_eq!(ax::pid(&leaf), Some(self.pid()), "asked another process");
+                match selection_in(&leaf, MAX_PARENTS, Instant::now() + READ_BUDGET) {
+                    Found::Text(read) => Some(read.text),
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
     /// The selection's text exactly as this Chrome gives it, unrepaired.
@@ -384,7 +415,12 @@ fn web_selections_are_read_repaired_through_the_real_entry() {
                 "the page no longer shows a drawn hyphen and a cut tail: {raw:?}"
             );
         }
-        if read.as_deref() != Some(case.expected.as_str()) {
+        let under = chrome.read_under_ends();
+        eprintln!("  under its start and end {under:?}");
+        if std::iter::once(&read)
+            .chain(&under)
+            .any(|read| read.as_deref() != Some(case.expected.as_str()))
+        {
             failed.push(case.name);
         }
     }

@@ -55,6 +55,9 @@ pre-release.
   when it starts in the middle of a paragraph.
 - Read aloud: a web selection that starts in the middle of a paragraph, after a word the page
   splits at a line end, starts where it was selected instead of a few letters earlier.
+- Clipboard: copy on select copies a web selection of a heading and a paragraph with the line
+  break between them, without the hyphens the page draws at line ends and with its last word
+  whole, also when the mouse button is released over the heading.
 - Read aloud: a silence longer than 0.8 s inside a part is shortened.
 
 ### Changed

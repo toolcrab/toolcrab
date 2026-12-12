@@ -882,26 +882,29 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
     Found::Nothing
 }
 
-/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`
-/// ([`web_repaired`] with [`blocks`], when it has text markers), else the string of its
-/// `AXSelectedTextRange`, else of its text markers.
+/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`, else
+/// the string of its `AXSelectedTextRange`, else of its text markers; the first and the last
+/// [`web_repaired`] with [`blocks`] when it has text markers.
 fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
     let by_markers = || {
         let markers = ax::attribute(element, ns_string!("AXSelectedTextMarkerRange"))?;
         ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
     };
-    if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
-        // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
-        // Outside web content this costs one attribute call that answers nothing.
+    // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
+    // Outside web content this costs one attribute call that answers nothing.
+    let repaired = |text: String, route| {
         let (read, left) = web_repaired(element, &text, deadline);
         if let Some(left) = left {
             log::debug!("selection: web text left as read: {left:?}");
         }
-        return Some(match read {
+        match read {
             Some(read) => (read, "text markers"),
-            None => (text, "text"),
-        });
+            None => (text, route),
+        }
+    };
+    if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
+        return Some(repaired(text, "text"));
     }
     let by_range = || {
         let range = ax::range(&ax::attribute(element, ns_string!("AXSelectedTextRange"))?)?;
@@ -914,7 +917,7 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
     if let Some(text) = found(by_range()) {
         return Some((text, "range"));
     }
-    found(by_markers()).map(|text| (text, "text markers"))
+    found(by_markers()).map(|text| repaired(text, "text markers"))
 }
 
 /// Why a selection's text, or its part past the walked blocks, stays as the app gave it; logged
