@@ -53,6 +53,8 @@ pre-release.
 - Read aloud: a word a web page splits with a hyphen at a line end is read as one word, and the
   last word of a web selection is read whole, whichever way the selection was dragged and also
   when it starts in the middle of a paragraph.
+- Read aloud: a web selection that starts in the middle of a paragraph, after a word the page
+  splits at a line end, starts where it was selected instead of a few letters earlier.
 - Read aloud: a silence longer than 0.8 s inside a part is shortened.
 
 ### Changed
