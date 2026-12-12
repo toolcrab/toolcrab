@@ -325,6 +325,127 @@ fn the_trim_drops_a_quiet_breath_a_long_silence_away_and_the_silence_with_it() {
     );
 }
 
+/// `n` samples of a `hz` sine at `amp`, from its zero crossing.
+fn wave(n: usize, hz: f32, amp: f32) -> Vec<i16> {
+    (0..n)
+        .map(|i| (amp * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin()) as i16)
+        .collect()
+}
+
+fn floats(parts: &[Vec<i16>]) -> Vec<f32> {
+    parts.concat().iter().map(|&v| f32::from(v)).collect()
+}
+
+#[test]
+fn the_trim_takes_a_drift_below_hearing_for_silence() {
+    let n = |ms: usize| ms * RATE as usize / 1_000;
+    // The ru-f3 take of "Изучите контракты…": 100 ms of silence, then 460 ms of a drift of a
+    // few hertz at 3-6 % of full scale (2 % of the peak is speech by its peak alone), then speech.
+    let take = |drift: Vec<i16>| {
+        let head = n(100) + drift.len();
+        let d = floats(&[
+            zeros(n(100)),
+            drift,
+            tone(24_000, 8_000.0),
+            wave(n(300), 2.0, -1_000.0),
+            zeros(n(100)),
+        ]);
+        (speech_bounds(&d, RATE), head)
+    };
+    let (bounds, head) = take(wave(n(460), 2.2, 1_500.0));
+    assert_eq!(bounds, (head - 720, head + 24_000 + 1_440));
+    // A drift at 5 Hz, a full period, is still below hearing.
+    let (bounds, head) = take(wave(n(200), 5.0, 2_000.0));
+    assert_eq!(bounds.0, head - 720);
+    // A soft voice at 300 Hz at 3 % of the speech's peak is heard: kept, from its start.
+    let (bounds, _) = take(tone(n(460), 240.0));
+    assert_eq!(bounds.0, n(100) - 720);
+    // A drift louder than the speech hides none of it.
+    let d = floats(&[
+        wave(n(500), 2.0, 20_000.0),
+        tone(24_000, 4_000.0),
+        zeros(n(100)),
+    ]);
+    assert_eq!(speech_bounds(&d, RATE).0, n(500) - 720);
+}
+
+#[test]
+fn a_silence_inside_a_unit_over_800_ms_is_cut_to_800_ms_and_the_marks_follow() {
+    let n = |ms: usize| ms * RATE as usize / 1_000;
+    // 0.5 s of tone, `quiet_ms` of silence, 0.5 s of tone; a mark at the second tone and one in
+    // the silence 100 ms before it.
+    let unit = |quiet_ms: usize| {
+        let second = n(500) + n(quiet_ms);
+        Unit::new(
+            clip(
+                &[
+                    tone(n(500), 8_000.0),
+                    zeros(n(quiet_ms)),
+                    tone(n(500), 8_000.0),
+                ],
+                &[second as u32, (second - n(100)) as u32],
+                false,
+            ),
+            RATE,
+        )
+    };
+    let tones = 2 * n(500);
+    for (quiet_ms, kept_ms) in [(0, 0), (150, 150), (800, 800), (810, 800), (3_100, 800)] {
+        let u = unit(quiet_ms);
+        assert_eq!(u.len() as usize, tones + n(kept_ms), "{quiet_ms} ms");
+        let second = n(500) + n(kept_ms);
+        assert_eq!(
+            u.starts,
+            vec![0, (second - n(100)) as u32, second as u32],
+            "{quiet_ms} ms"
+        );
+    }
+    // The join is faded: no step, the tones untouched.
+    let heard: Vec<f32> = unit(3_100).samples.iter().map(|&v| i16_to_f32(v)).collect();
+    let at = n(500) + n(400);
+    assert_eq!(peak(&heard[n(500) + FADE..at + n(400) - FADE]), 0.0);
+    assert!(peak(&heard[..n(500)]) > 0.1 && peak(&heard[at + n(400)..]) > 0.1);
+    // A drift counts as silence inside too.
+    let drifting = Unit::new(
+        clip(
+            &[
+                tone(n(500), 8_000.0),
+                wave(n(2_000), 2.0, 1_000.0),
+                tone(n(500), 8_000.0),
+            ],
+            &[],
+            false,
+        ),
+        RATE,
+    );
+    assert_eq!(drifting.len() as usize, tones + n(800));
+    let heard: Vec<f32> = drifting.samples.iter().map(|&v| i16_to_f32(v)).collect();
+    let join = n(500) + n(400);
+    assert!(
+        max_step(&heard[join - FADE..join + FADE]) < 0.01,
+        "faded join"
+    );
+}
+
+#[test]
+fn inner_silences_cuts_only_between_speech() {
+    let n = |ms: usize| ms * RATE as usize / 1_000;
+    assert_eq!(inner_silences(&[], RATE), vec![]);
+    assert_eq!(inner_silences(&[0.0; 48_000], RATE), vec![]);
+    // Long silences at either end are the trim's, not cut here.
+    let ends = floats(&[zeros(n(2_000)), tone(n(500), 8_000.0), zeros(n(2_000))]);
+    assert_eq!(inner_silences(&ends, RATE), vec![]);
+    let two = floats(&[
+        tone(n(500), 8_000.0),
+        zeros(n(1_000)),
+        tone(n(500), 8_000.0),
+    ]);
+    assert_eq!(
+        inner_silences(&two, RATE),
+        vec![n(500) + n(400)..n(1_500) - n(400)]
+    );
+}
+
 #[test]
 fn the_fade_is_8_ms_linear_at_both_ends() {
     let mut d = vec![1.0f32; 1_000];

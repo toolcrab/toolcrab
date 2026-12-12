@@ -2,8 +2,9 @@
 //! time ([`Clip`]: samples, where its sentences start, whether it ends a paragraph), and the
 //! stream ends only when the caller says so.
 //!
-//! Each unit is trimmed of silence at both ends and of a click or a breath at either end of its
-//! speech, faded in and out over 8 ms and levelled to one loudness; then it is time-stretched to the
+//! Each unit is trimmed of silence (a drift below hearing counts as silence) at both ends and of
+//! a click or a breath at either end of its speech, its long silences inside shortened, faded in
+//! and out over 8 ms and levelled to one loudness; then it is time-stretched to the
 //! speed (pitch kept, `wsola`; at 1x it is copied as it is) and followed by a pause of exact
 //! length, divided by the speed. A feeder thread renders into the output's ring through the
 //! same `Resampler` as the dictation player; the controls lock the same state and act at once.
@@ -45,6 +46,13 @@ const GAP_MS: u32 = 150;
 /// RMS is a breath the model adds: the trim drops it, and the silence it would keep with it.
 const BREATH_MS: u32 = 500;
 const BREATH_RMS: f32 = 0.45;
+/// Corner of the high-pass the trim also looks through: some voices carry a drift of a few
+/// hertz, as loud as soft speech, that would otherwise pass for speech.
+const HIGH_PASS_HZ: f32 = 40.0;
+/// A silence inside a unit longer than this is cut to it, half kept at each side: the model
+/// fills a generous time budget with such pauses. Above the longest natural pause measured
+/// (640 ms) and above the paragraph pause.
+const MAX_INNER_SILENCE_MS: u32 = 800;
 const FADE_MS: u32 = 8;
 /// Loudness: the RMS of a unit goes to 2600 of 16-bit full scale unless that would lift its
 /// peak above 30000 (so it never clips) or the gain above `MAX_GAIN` (a near-silent unit stays
@@ -444,7 +452,8 @@ impl Unit {
     fn new(clip: Clip, rate: u32) -> Self {
         let raw: Vec<f32> = clip.samples.iter().map(|&v| i16_to_f32(v)).collect();
         let (from, to) = speech_bounds(&raw, rate);
-        let mut samples = raw[from..to].to_vec();
+        let cuts = inner_silences(&raw[from..to], rate);
+        let mut samples = cut_out(&raw[from..to], &cuts, ms(rate, FADE_MS));
         fade(&mut samples, ms(rate, FADE_MS));
         level(&mut samples);
         let samples = samples
@@ -454,7 +463,11 @@ impl Unit {
         let mut starts: Vec<u32> = clip
             .sentences
             .iter()
-            .map(|&m| ((m as usize).min(to).saturating_sub(from)) as u32)
+            .map(|&m| {
+                let at = (m as usize).min(to).saturating_sub(from);
+                let removed: usize = cuts.iter().map(|c| c.end.min(at) - c.start.min(at)).sum();
+                (at - removed) as u32
+            })
             .collect();
         starts.push(0);
         starts.sort_unstable();
@@ -475,15 +488,7 @@ impl Unit {
 /// left out unless they are all there is; empty when all of it is silent.
 fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
     let window = ms(rate, TRIM_WINDOW_MS).max(1);
-    let chunks: Vec<(f32, f32)> = d
-        .chunks(window)
-        .map(|chunk| (peak(chunk), power(chunk)))
-        .collect();
-    let level = chunks.iter().map(|c| c.0).fold(0.0f32, f32::max) * TRIM_LEVEL;
-    let windows: Vec<(bool, f32)> = chunks
-        .into_iter()
-        .map(|(peak, power)| (peak > level, power))
-        .collect();
+    let windows = speech_windows(d, window, rate);
     let speech_power = {
         let (sum, n) = windows
             .iter()
@@ -561,6 +566,89 @@ impl Ends {
         }
         run.or(left_out)
     }
+}
+
+/// `d` in windows of `window` samples at `rate`: (speech, mean power of the high-passed `d`)
+/// each. A window is speech when its peak is above `TRIM_LEVEL` of the loudest window's peak,
+/// in `d` and in `d` high-passed both: a drift is no speech, nor the filter's own tail after it.
+fn speech_windows(d: &[f32], window: usize, rate: u32) -> Vec<(bool, f32)> {
+    let mut audible = d.to_vec();
+    high_pass(&mut audible, rate);
+    let chunks: Vec<(f32, f32, f32)> = d
+        .chunks(window)
+        .zip(audible.chunks(window))
+        .map(|(raw, audible)| (peak(raw), peak(audible), power(audible)))
+        .collect();
+    let top = |pick: fn(&(f32, f32, f32)) -> f32| {
+        chunks.iter().map(pick).fold(0.0f32, f32::max) * TRIM_LEVEL
+    };
+    let (raw_level, audible_level) = (top(|c| c.0), top(|c| c.1));
+    chunks
+        .into_iter()
+        .map(|(raw, audible, power)| (raw > raw_level && audible > audible_level, power))
+        .collect()
+}
+
+/// Two one-pole high-passes at `HIGH_PASS_HZ` in a row (12 dB per octave), in place, from rest.
+fn high_pass(d: &mut [f32], rate: u32) {
+    let a = 1.0 / (1.0 + std::f32::consts::TAU * HIGH_PASS_HZ / rate as f32);
+    for _ in 0..2 {
+        let (mut last_in, mut last_out) = (0.0f32, 0.0f32);
+        for v in d.iter_mut() {
+            last_out = a * (last_out + *v - last_in);
+            last_in = *v;
+            *v = last_out;
+        }
+    }
+}
+
+/// The middles to cut out of `d` (sorted, apart): of each run of silent windows between speech
+/// longer than `MAX_INNER_SILENCE_MS`, all but half of that at each side.
+fn inner_silences(d: &[f32], rate: u32) -> Vec<std::ops::Range<usize>> {
+    let window = ms(rate, TRIM_WINDOW_MS).max(1);
+    let keep = ms(rate, MAX_INNER_SILENCE_MS / 2);
+    let windows = speech_windows(d, window, rate);
+    let (mut cuts, mut spoke, mut silent_from) = (Vec::new(), false, None);
+    for (k, &(speaks, _)) in windows.iter().enumerate() {
+        if !speaks {
+            if spoke && silent_from.is_none() {
+                silent_from = Some(k * window);
+            }
+            continue;
+        }
+        spoke = true;
+        if let Some(from) = silent_from.take() {
+            let to = k * window;
+            if to - from > 2 * keep {
+                cuts.push(from + keep..to - keep);
+            }
+        }
+    }
+    cuts
+}
+
+/// `d` without the `cuts` (sorted, apart), each join faded out and in over `fade` samples.
+fn cut_out(d: &[f32], cuts: &[std::ops::Range<usize>], fade: usize) -> Vec<f32> {
+    let mut edges = vec![0];
+    edges.extend(cuts.iter().flat_map(|c| [c.start, c.end]));
+    edges.push(d.len());
+    let mut out = Vec::with_capacity(d.len());
+    for (k, piece) in edges.chunks(2).enumerate() {
+        let from = out.len();
+        out.extend_from_slice(&d[piece[0]..piece[1]]);
+        let part = &mut out[from..];
+        let n = part.len();
+        for i in 0..fade.min(n) {
+            let gain = i as f32 / fade as f32;
+            if k > 0 {
+                part[i] *= gain;
+            }
+            if k < cuts.len() {
+                part[n - 1 - i] *= gain;
+            }
+        }
+    }
+    out
 }
 
 /// Linear fade over `len` samples at both ends: the first and the last sample become 0.

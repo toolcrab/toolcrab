@@ -81,7 +81,10 @@ fn a_sample_is_voiced_once_kept_and_then_played_from_disk_alike() {
         heard,
         "all the audio played is kept"
     );
-    assert!(kept.iter().all(|&s| s == LEVEL), "as the engine gave it");
+    assert!(
+        kept.iter().all(|&s| s.abs() == LEVEL),
+        "as the engine gave it"
+    );
 
     let again = rig.read_sample(english());
     assert_eq!(rig.ended(again), Outcome::Finished { cut: false });
@@ -147,7 +150,7 @@ fn a_broken_kept_file_is_voiced_again_and_replaced() {
         assert_eq!(rig.ended(id), Outcome::Finished { cut: false }, "{n}");
         assert_eq!(rig.spoken().len(), n + 1, "{n}: the broken unit voiced");
         let fixed = samples::load(&rig.samples_dir(), &names[0]).unwrap();
-        assert!(fixed.iter().all(|&s| s == LEVEL), "{n}: replaced");
+        assert!(fixed.iter().all(|&s| s.abs() == LEVEL), "{n}: replaced");
     }
 }
 

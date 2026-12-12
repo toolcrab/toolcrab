@@ -29,8 +29,10 @@ impl Clock for RealClock {
 pub const SAMPLES_PER_CHAR: usize = 1440;
 /// Pieces a unit's sound is delivered in.
 pub const CHUNKS: usize = 4;
-/// The value of every sample: steady, not silence.
+/// The size of every sample: a steady 600 Hz square wave at 24 kHz, not silence. Its sign
+/// flips every [`HALF_PERIOD`] samples (from +): a steady level would be a drift below hearing.
 pub const LEVEL: i16 = 1000;
+pub const HALF_PERIOD: usize = 20;
 
 /// A model loaded by `FakeEngine`.
 #[derive(Debug)]
@@ -49,7 +51,7 @@ struct State {
     loads: usize,
 }
 
-/// An `Engine` that speaks every unit as [`LEVEL`] samples, as long as the unit's `duration`
+/// An `Engine` that speaks every unit as a [`LEVEL`] square wave, as long as the unit's `duration`
 /// (else [`SAMPLES_PER_CHAR`] per character), in [`CHUNKS`] pieces.
 pub struct FakeEngine {
     clock: Arc<dyn Clock>,
@@ -166,7 +168,15 @@ impl Engine for FakeEngine {
             || unit.text.chars().count() * SAMPLES_PER_CHAR,
             duration_samples,
         );
-        let sound = vec![LEVEL; total];
+        let sound: Vec<i16> = (0..total)
+            .map(|i| {
+                if (i / HALF_PERIOD).is_multiple_of(2) {
+                    LEVEL
+                } else {
+                    -LEVEL
+                }
+            })
+            .collect();
         for chunk in sound.chunks(total.div_ceil(CHUNKS)) {
             if cancel.load(Ordering::SeqCst) {
                 return Err(Error::Cancelled);
