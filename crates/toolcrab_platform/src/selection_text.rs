@@ -88,19 +88,57 @@ pub(crate) fn end_of(plain: &str, rendered: &str, page: &str, offset: usize) -> 
         return None;
     }
     let shared = plain.len().min(head.len());
-    let head = &head[head.len() - shared..];
-    if head
-        .iter()
-        .map(|&(c, _)| c)
-        .ne(plain[plain.len() - shared..].iter().copied())
+    let ends = |text: &[(char, bool)]| {
+        text[text.len() - shared..]
+            .iter()
+            .map(|&(c, _)| c)
+            .eq(plain[plain.len() - shared..].iter().copied())
+    };
+    if !ends(&head) {
+        return None;
+    }
+    // A browser that draws hyphens but cuts nothing fits too when the text repeats: no proof, no restore.
+    if !split
+        && !cut.is_empty()
+        && uncut(&rendered, &page, head.clone(), at, on_page, offset)
+            .is_some_and(|whole| ends(&whole))
     {
         return None;
     }
+    let head = &head[head.len() - shared..];
     Some(End {
         drawn: head.iter().map(|&(_, drawn)| drawn).collect(),
         split,
         cut,
     })
+}
+
+/// `head`, the drawn text up to page unit `on_page` (page character `at`), drawn on until page
+/// unit `offset`: what the plain text would end with had the browser cut nothing. `None` when the
+/// drawn text does not reach `offset` on a page character boundary.
+fn uncut(
+    rendered: &[char],
+    page: &[char],
+    mut head: Vec<(char, bool)>,
+    mut at: usize,
+    mut on_page: usize,
+    offset: usize,
+) -> Option<Vec<(char, bool)>> {
+    let mut i = head.len();
+    while on_page < offset {
+        let c = *rendered.get(i)?;
+        if page.get(at) == Some(&c) {
+            head.push((c, false));
+            on_page += c.len_utf16();
+            at += 1;
+        } else if drawn(rendered, i) {
+            head.push((c, true));
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    (on_page == offset).then_some(head)
 }
 
 /// How much of the plain text the blocks hold.
@@ -700,6 +738,118 @@ mod tests {
             repaired(MIX_PLAIN_70, &blocks(MIX_BLOCK), &Reach::All(None)).as_deref(),
             Some("Высококвалифицированные специалисты поновому перепроверяют автомат"),
             "unknown: the break and hyphen repair go on, the cut is lost, not guessed"
+        );
+    }
+
+    const PRICE_PAGE: &str = "Kommunikationstechnik kostet 1000000 €";
+    const PRICE_ONE: &str = "Kommunika‐tionstechnik kostet 1000000 €";
+    const PRICE_TWO: &str = "Kom‐munika‐tionstechnik kostet 1000000 €";
+
+    #[test]
+    fn nothing_is_put_back_when_a_browser_that_cuts_nothing_fits_too() {
+        for (plain, rendered, page, offset, case) in [
+            (
+                "00",
+                PRICE_ONE,
+                PRICE_PAGE,
+                35,
+                "uncut zeros 4-5, one drawn",
+            ),
+            (
+                "00",
+                PRICE_TWO,
+                PRICE_PAGE,
+                35,
+                "uncut zeros 4-5, two drawn",
+            ),
+            (
+                "!!",
+                "Won‐derful Wow!!!!",
+                "Wonderful Wow!!!!",
+                16,
+                "uncut !! in Wow!!!!",
+            ),
+            (
+                "👍",
+                "Wo‐nder‐ful 👍👍",
+                "Wonderful 👍👍",
+                14,
+                "uncut second emoji, two drawn",
+            ),
+            (
+                "👍",
+                "Won‐derful 👍👍",
+                "Wonderful 👍👍",
+                14,
+                "uncut emoji, a pair cut",
+            ),
+            (
+                "Won‐derful words",
+                "Won‐derful words",
+                "Wonderful words",
+                15,
+                "uncut, no repeat",
+            ),
+            ("", PRICE_ONE, PRICE_PAGE, 35, "empty plain"),
+        ] {
+            assert_eq!(end_of(plain, rendered, page, offset), None, "{case}");
+        }
+        assert_eq!(
+            read_to("00", PRICE_ONE, PRICE_PAGE, 35, "00 €"),
+            None,
+            "read as selected, no zero added"
+        );
+        assert_eq!(
+            read_to(
+                "Won‐derful words",
+                "Won‐derful words",
+                "Wonderful words",
+                15,
+                "Won‐derful words"
+            )
+            .as_deref(),
+            Some("Wonderful words"),
+            "the drawn hyphen still goes, nothing is added"
+        );
+        assert_eq!(
+            read_to("", PRICE_ONE, PRICE_PAGE, 35, "00 €"),
+            None,
+            "empty plain"
+        );
+    }
+
+    #[test]
+    fn a_real_cut_inside_repeating_text_is_lost_not_guessed() {
+        assert_eq!(
+            end_of("00", PRICE_ONE, PRICE_PAGE, 34),
+            None,
+            "Chrome cut zero 4 off zeros 2-4: the uncut reading fits too"
+        );
+        for (plain, rendered, offset, cut, case) in [
+            (
+                "1000",
+                PRICE_ONE,
+                34,
+                "0",
+                "one drawn: the 1 tells the readings apart",
+            ),
+            ("10000", PRICE_TWO, 36, "00", "two drawn"),
+            (
+                "ful 👍",
+                "Wo‐nder‐ful 👍👍",
+                14,
+                "👍",
+                "two drawn, an emoji cut whole",
+            ),
+        ] {
+            let page = rendered.replace('‐', "");
+            let end = end_of(plain, rendered, &page, offset);
+            assert_eq!(end.map(|end| end.cut).as_deref(), Some(cut), "{case}");
+        }
+        assert_eq!(
+            read_to("10000", PRICE_TWO, PRICE_PAGE, 36, "1000000 €").as_deref(),
+            Some("1000000"),
+            "the cut zeros are put back"
         );
     }
 
