@@ -1,7 +1,11 @@
-// Selects from the start of the first text `from` to the end of the first text `to` after it
-// (both from the URL hash, `#from=…&to=…`), then tells the test server it is ready.
+// Selects from the start of the first text `from` to the end of the first text `to` after it,
+// focusing as a press there would, then fetches `ready` to tell the test server. All from the URL
+// hash: `#from=…&to=…&ready=…`, plus `back=1` to make it from its end to its start, as a drag
+// upwards does, and `width=<px>` for the column's width.
 addEventListener("load", () => {
   const spec = new URLSearchParams(location.hash.slice(1));
+  const width = spec.get("width");
+  if (width) document.querySelector("main").style.width = `${width}px`;
   const find = (needle, after) => {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let past = !after;
@@ -17,31 +21,12 @@ addEventListener("load", () => {
   };
   const start = find(spec.get("from"));
   const end = start && find(spec.get("to"), start);
-  if (start && end && spec.get("mouse")) {
-    start.node.parentElement.scrollIntoView();
-    const at = (node, from, to) => {
-      const range = document.createRange();
-      range.setStart(node, from);
-      range.setEnd(node, to);
-      const box = range.getBoundingClientRect();
-      const top = screenY + outerHeight - innerHeight;
-      return [Math.round(screenX + box.left), Math.round(top + box.top + box.height / 2), Math.round(screenX + box.right)];
-    };
-    const [x0, y0] = at(start.node, start.offset, start.offset + 1);
-    const [, y1, x1] = at(end.node, end.end - 1, end.end);
-    const ready = spec.get("ready");
-    if (ready) fetch(`${ready}?from=${x0 - 1},${y0}&to=${x1 + 1},${y1}`, { mode: "no-cors" }).catch(() => {});
-    if (spec.get("mouse") !== "script") return;
-  }
   if (start && end) {
     // As a press does: the nearest focusable ancestor of where it lands takes the focus.
-    if (spec.get("press")) {
-      let node = start.node.parentElement;
-      while (node && !(node.tabIndex >= 0 || node.hasAttribute("tabindex"))) node = node.parentElement;
-      node?.focus({ preventScroll: true });
-    }
+    let node = start.node.parentElement;
+    while (node && !(node.tabIndex >= 0 || node.hasAttribute("tabindex"))) node = node.parentElement;
+    node?.focus({ preventScroll: true });
     start.node.parentElement.scrollIntoView();
-    // `back`: made from its end to its start, as a drag upwards does.
     if (spec.get("back")) {
       getSelection().setBaseAndExtent(end.node, end.end, start.node, start.offset);
     } else {
@@ -49,5 +34,5 @@ addEventListener("load", () => {
     }
   }
   const ready = spec.get("ready");
-  if (ready && !spec.get("mouse")) fetch(ready, { mode: "no-cors" }).catch(() => {});
+  if (ready) fetch(ready, { mode: "no-cors" }).catch(() => {});
 });

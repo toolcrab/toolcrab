@@ -51,7 +51,8 @@ pre-release.
 - Read aloud: the voice model voices speech about twice as fast, and a breath the voice adds
   after a long pause is cut.
 - Read aloud: a word a web page splits with a hyphen at a line end is read as one word, and the
-  last word of a web selection is read whole.
+  last word of a web selection is read whole, whichever way the selection was dragged and also
+  when it starts in the middle of a paragraph.
 - Read aloud: a silence longer than 0.8 s inside a part is shortened.
 
 ### Changed

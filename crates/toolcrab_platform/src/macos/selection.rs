@@ -925,7 +925,8 @@ enum Left {
     NoMarkerRange,
     /// The read's deadline passed mid-walk.
     Deadline,
-    /// The browser stopped answering mid-walk.
+    /// The walk stopped before the deadline: no next paragraph end came, a marker stopped moving
+    /// or too many empty blocks came in a row.
     Stalled,
     /// The blocks walked are of another text.
     Mismatch,
@@ -964,12 +965,20 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(Vec<String
         deadline,
     )?;
     let (anchor, focus) = ax::marker_ends(&range)?;
+    let in_time = || Instant::now() < deadline;
+    // Each question may wait `ax::TIMEOUT`; past the deadline none is asked.
+    let ask = |name, marker: &Owned| {
+        in_time()
+            .then(|| ax::parameterized(element, name, marker))
+            .flatten()
+    };
+    if !in_time() {
+        return Some((Vec::new(), Reach::Part));
+    }
     // Chrome's range runs from where the selection was begun: from its end when made upwards.
     let (start, end) = ax::in_order(element, &anchor, &focus).unwrap_or((anchor, focus));
-    let ask = |name, marker: &Owned| ax::parameterized(element, name, marker);
     let string = |from: &Owned, to: &Owned| {
-        ax::parameterized(
-            element,
+        ask(
             ns_string!("AXStringForTextMarkerRange"),
             &ax::marker_range(from, to)?,
         )?
@@ -999,11 +1008,8 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(Vec<String
     let (mut blocks, mut held, mut empty) = (Vec::new(), 0, 0);
     let mut at = start;
     while held < wanted {
-        let in_time = || Instant::now() < deadline;
-        let step = in_time()
-            .then(|| paragraph_end(&at))
-            .flatten()
-            .or_else(|| (blocks.is_empty() && in_time()).then(|| own_paragraph_end(&at))?);
+        let step =
+            paragraph_end(&at).or_else(|| blocks.is_empty().then(|| own_paragraph_end(&at))?);
         let Some((block, next)) = step else {
             return Some((blocks, Reach::Part));
         };

@@ -339,7 +339,7 @@ fn floats(parts: &[Vec<i16>]) -> Vec<f32> {
 #[test]
 fn the_trim_takes_a_drift_below_hearing_for_silence() {
     let n = |ms: usize| ms * RATE as usize / 1_000;
-    // The ru-f3 take of "Изучите контракты…": 100 ms of silence, then 460 ms of a drift of a
+    // A ru-f3 take of one sentence: 100 ms of silence, then 460 ms of a drift of a
     // few hertz at 3-6 % of full scale (2 % of the peak is speech by its peak alone), then speech.
     let take = |drift: Vec<i16>| {
         let head = n(100) + drift.len();

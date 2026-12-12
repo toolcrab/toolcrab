@@ -166,46 +166,93 @@ struct Case {
     to: &'static str,
     /// Made from its end to its start, as a drag upwards does.
     back: bool,
-    expected: &'static str,
+    expected: String,
 }
 
-const PARAGRAPH: &str = "Разберетесь, почему необходимо тестировать поведение приложения, а не \
-                         детали реализации. Изучите контракты, инварианты, стратегии покрытия и \
-                         архитектурные принципы, позволяющие безопасно изменять кодовую базу.";
+/// The page's first block.
+const HEADING: &str = "Как устроен домашний огород";
+const PARAGRAPH: &str = "Расскажем, почему огород начинают с плана участка, а не с покупки \
+                         семян. Сравним грядки, теплицы, компостные ящики и капельный полив, \
+                         которые помогают спокойно выращивать урожай.";
 
 fn cases() -> Vec<Case> {
-    let heading_and_paragraph =
-        || format!("Принципы современного тестирования\n{PARAGRAPH}").leak() as &'static str;
+    let case = |name, from, to, back, expected: &str| Case {
+        name,
+        from,
+        to,
+        back,
+        expected: expected.to_owned(),
+    };
+    let whole = format!("{HEADING}\n{PARAGRAPH}");
+    let from_middle = &PARAGRAPH[PARAGRAPH.find("почему").expect("in the paragraph")..];
     vec![
-        Case {
-            name: "heading and paragraph, cold first read",
-            from: "Принципы",
-            to: "кодовую базу.",
-            back: false,
-            expected: heading_and_paragraph(),
-        },
-        Case {
-            name: "heading and paragraph selected upwards",
-            from: "Принципы",
-            to: "кодовую базу.",
-            back: true,
-            expected: heading_and_paragraph(),
-        },
-        Case {
-            name: "from the middle of a paragraph",
-            from: "почему необходимо",
-            to: "кодовую базу.",
-            back: false,
-            expected: PARAGRAPH.split_once(", ").expect("a comma").1,
-        },
-        Case {
-            name: "heading and list",
-            from: "Инфраструктура",
-            to: "полная изоляция.",
-            back: false,
-            // Chrome gives the list markers it draws as selected text.
-            expected: "Инфраструктура тестирования\n• параллельное выполнение;\n• полная изоляция.",
-        },
+        case(
+            "heading and paragraph, cold first read",
+            "Как устроен",
+            "урожай.",
+            false,
+            &whole,
+        ),
+        case(
+            "heading and paragraph selected upwards",
+            "Как устроен",
+            "урожай.",
+            true,
+            &whole,
+        ),
+        case(
+            "from the middle of a paragraph",
+            "почему огород",
+            "урожай.",
+            false,
+            from_middle,
+        ),
+        case(
+            "upwards from the middle of a paragraph",
+            "почему огород",
+            "урожай.",
+            true,
+            from_middle,
+        ),
+        case(
+            "from the middle of the page's first block",
+            "устроен",
+            "урожай.",
+            false,
+            &whole[whole.find("устроен").expect("in the heading")..],
+        ),
+        case(
+            "ending in the middle of a paragraph",
+            "Как устроен",
+            "компостные",
+            false,
+            &whole[..whole.find(" ящики").expect("in the paragraph")],
+        ),
+        case(
+            "inside one paragraph",
+            "почему",
+            "участка",
+            false,
+            "почему огород начинают с плана участка",
+        ),
+        case(
+            "three blocks",
+            "Wi-Fi-датчики",
+            "посадка",
+            false,
+            "Wi-Fi-датчики как помощники садовода\nНаучитесь ставить датчики, которые сообщают о \
+             влажности почвы через Wi-Fi-шлюз. Разберём схему Plug-and-Play, протокол Zigbee, \
+             работу с реле, клапанами и таймерами, а также научитесь собирать систему, удобную \
+             для ежедневного полива.\nОсенняя и весенняя посадка",
+        ),
+        // Chrome gives the list markers it draws as selected text.
+        case(
+            "heading and list",
+            "Инструменты",
+            "острый секатор.",
+            false,
+            "Инструменты садовода\n• надёжная лопата;\n• острый секатор.",
+        ),
     ]
 }
 
@@ -219,7 +266,7 @@ fn hash(case: &Case, ready: &str) -> String {
             .collect::<String>()
     };
     format!(
-        "#from={}&to={}&ready={ready}&press=1{}",
+        "#from={}&to={}&ready={ready}{}",
         encoded(case.from),
         encoded(case.to),
         if case.back { "&back=1" } else { "" }
@@ -274,7 +321,7 @@ fn web_selections_are_read_repaired_through_the_real_entry() {
                 "the page no longer shows a drawn hyphen and a cut tail: {raw:?}"
             );
         }
-        if read.as_deref() != Some(case.expected) {
+        if read.as_deref() != Some(case.expected.as_str()) {
             failed.push(case.name);
         }
     }
