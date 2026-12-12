@@ -76,6 +76,9 @@ struct CFRange {
 unsafe extern "C" {
     fn CFGetTypeID(object: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFStringGetLength(string: CFTypeRef) -> isize;
+    fn CFStringGetCharacters(string: CFTypeRef, range: CFRange, buffer: *mut u16);
+    fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
     fn CFRelease(object: CFTypeRef);
     fn CFRetain(object: CFTypeRef) -> CFTypeRef;
     fn CFArrayGetTypeID() -> usize;
@@ -112,14 +115,25 @@ impl Owned {
         Some(self)
     }
 
-    /// The text `self` holds when it is a CFString.
+    /// The text `self` holds when it is a CFString; half of a split surrogate pair reads as
+    /// U+FFFD.
     pub(super) fn string(&self) -> Option<String> {
         // SAFETY: reads a constant.
         if self.type_id() != unsafe { CFStringGetTypeID() } {
             return None;
         }
-        // SAFETY: a CFString is toll-free bridged to NSString and lives as long as `self`.
-        Some(unsafe { &*self.0.cast::<NSString>() }.to_string())
+        // Not through UTF-8: Chrome cuts a selection inside a surrogate pair, which NSString
+        // cannot turn into UTF-8.
+        // SAFETY: `self` is a live CFString.
+        let length = unsafe { CFStringGetLength(self.0) };
+        let mut units = vec![0u16; usize::try_from(length).ok()?];
+        let range = CFRange {
+            location: 0,
+            length,
+        };
+        // SAFETY: `range` is the whole string and `units` holds exactly `length` units.
+        unsafe { CFStringGetCharacters(self.0, range, units.as_mut_ptr()) };
+        Some(String::from_utf16_lossy(&units))
     }
 }
 
@@ -319,6 +333,12 @@ pub(super) fn pid(element: &Owned) -> Option<i32> {
     (error == AX_SUCCESS && pid > 0).then_some(pid)
 }
 
+/// Whether `a` and `b` hold equal values, such as the same text marker.
+pub(super) fn same(a: &Owned, b: &Owned) -> bool {
+    // SAFETY: both are live CF objects the call only reads.
+    unsafe { CFEqual(a.0, b.0) != 0 }
+}
+
 /// `element`'s parent.
 pub(super) fn parent(element: &Owned) -> Option<Owned> {
     element_attribute(element, ns_string!("AXParent"))
@@ -339,7 +359,26 @@ mod tests {
         // SAFETY: retains a live, toll-free bridged string we then own a reference to.
         let owned = Owned::new(unsafe { CFRetain(key(text)) }).unwrap();
         assert_eq!(owned.string().as_deref(), Some("two words"));
+        assert!(same(&owned, &owned.clone()));
         assert!(owned.element().is_none());
+    }
+
+    #[test]
+    fn half_a_surrogate_pair_reads_as_a_replacement_character() {
+        unsafe extern "C" {
+            fn CFStringCreateWithCharacters(
+                allocator: CFTypeRef,
+                chars: *const u16,
+                count: isize,
+            ) -> CFTypeRef;
+        }
+        let units: Vec<u16> = "ab👍".encode_utf16().collect();
+        for (count, read) in [(3, "ab\u{FFFD}"), (4, "ab👍"), (0, "")] {
+            // SAFETY: reads `count` live units and returns a new string we own.
+            let made = unsafe { CFStringCreateWithCharacters(ptr::null(), units.as_ptr(), count) };
+            let text = Owned::new(made).unwrap();
+            assert_eq!(text.string().as_deref(), Some(read), "{count} units");
+        }
     }
 
     #[test]
@@ -368,6 +407,7 @@ mod tests {
         let text = Owned::new(unsafe { CFRetain(key(ns_string!("12"))) }).unwrap();
         assert_eq!(range(&text), None);
         assert_eq!(number(&text), None);
+        assert!(!same(&text, &value));
         let copy = value.clone();
         assert_eq!(range(&copy), Some((3, 7)), "a clone holds the same object");
     }

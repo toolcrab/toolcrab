@@ -2,7 +2,7 @@
 //! the selection's plain text and, separately, the text of each block it spans (macOS: Chrome's
 //! `AXSelectedText` and its text markers walked paragraph by paragraph) passes both to
 //! [`repaired`], which keeps the plain text but for the block breaks it lost, the hyphens the
-//! browser only drew, and the characters the browser cut off its end ([`cut_short`]).
+//! browser only drew, and the characters the browser cut off its end ([`end_of`]).
 
 const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
@@ -13,7 +13,7 @@ const INVISIBLE: [char; 7] = [
 ];
 
 /// The hyphen Chrome puts into its accessibility text where `hyphens: auto` splits a word at a
-/// line end; a typed hyphen is the hyphen-minus.
+/// line end. A page can type it too: only [`end_of`] tells the two apart.
 const DRAWN_HYPHEN: char = '\u{2010}';
 
 fn solid(c: char) -> bool {
@@ -29,29 +29,87 @@ fn drawn(text: &[char], i: usize) -> bool {
     text[i] == DRAWN_HYPHEN && letter(i.checked_sub(1)) && letter(Some(i + 1))
 }
 
-/// How many solid characters `text` has: an OS layer reads blocks until they hold as many as the
-/// plain text.
+/// How many solid characters `text` has, not counting [`drawn`] hyphens: an OS layer reads blocks
+/// until they hold as many as the plain text.
 pub(crate) fn solid_len(text: &str) -> usize {
-    text.chars().filter(|&c| solid(c)).count()
+    let text: Vec<char> = text.chars().collect();
+    (0..text.len())
+        .filter(|&i| solid(text[i]) && !drawn(&text, i))
+        .count()
 }
 
-/// How many characters Chrome cut off the end of a selection that ends `offset` UTF-16 units
-/// into an element whose drawn text is `rendered`: it counts the offset in the page's text but
-/// cuts its own text, which holds a [`DRAWN_HYPHEN`] more for each word split before the end.
-pub(crate) fn cut_short(rendered: &str, offset: usize) -> usize {
+/// How a selection's plain text ends in the text leaf its end lies in, told by that leaf's page
+/// text, which holds the hyphens the page typed but not the ones Chrome drew.
+#[derive(Debug, PartialEq)]
+pub(crate) struct End {
+    /// For each of the last characters of the plain text, whether Chrome only drew it.
+    drawn: Vec<bool>,
+    /// Whether the plain text's last character is the half of a character Chrome cut through.
+    split: bool,
+    /// The page text Chrome cut off the end of the plain text.
+    cut: String,
+}
+
+/// How the plain text ends, for a selection that ends `offset` UTF-16 units into a leaf whose
+/// page text is `page` and whose drawn text is `rendered`: Chrome counts the offset in the page
+/// text but cuts its drawn text there, one unit short for each drawn hyphen before the end.
+/// `None` when the texts do not agree, so that nothing is put back on a guess.
+pub(crate) fn end_of(plain: &str, rendered: &str, page: &str, offset: usize) -> Option<End> {
+    let units: Vec<u16> = page.encode_utf16().collect();
+    let page: Vec<char> = page.chars().collect();
     let rendered: Vec<char> = rendered.chars().collect();
-    let (mut units, mut lost) = (0, 0);
-    for (i, c) in rendered.iter().enumerate() {
-        if units >= offset {
+    let (mut head, mut split) = (Vec::new(), false);
+    let (mut taken, mut on_page, mut at) = (0, 0, 0);
+    for (i, &c) in rendered.iter().enumerate() {
+        if taken >= offset {
             break;
         }
-        if drawn(&rendered, i) {
-            lost += 1;
+        taken += c.len_utf16();
+        if taken > offset {
+            split = true;
+            break;
+        }
+        if page.get(at) == Some(&c) {
+            head.push((c, false));
+            on_page += c.len_utf16();
+            at += 1;
+        } else if drawn(&rendered, i) {
+            head.push((c, true));
         } else {
-            units += c.len_utf16();
+            return None;
         }
     }
-    lost
+    if taken < offset {
+        return None;
+    }
+    let cut = String::from_utf16(units.get(on_page..offset)?).ok()?;
+    let mut plain: Vec<char> = plain.chars().collect();
+    if split && plain.pop() != Some(char::REPLACEMENT_CHARACTER) {
+        return None;
+    }
+    let shared = plain.len().min(head.len());
+    let head = &head[head.len() - shared..];
+    if head
+        .iter()
+        .map(|&(c, _)| c)
+        .ne(plain[plain.len() - shared..].iter().copied())
+    {
+        return None;
+    }
+    Some(End {
+        drawn: head.iter().map(|&(_, drawn)| drawn).collect(),
+        split,
+        cut,
+    })
+}
+
+/// How much of the plain text the blocks hold.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Reach {
+    /// All of it, and how it ends when that is known.
+    All(Option<End>),
+    /// Only its start: the walk ran out of time or the browser stopped answering.
+    Part,
 }
 
 /// `plain`, a selection's text, with what `blocks` tells about it: `None` when nothing changes or
@@ -59,14 +117,15 @@ pub(crate) fn cut_short(rendered: &str, offset: usize) -> usize {
 ///
 /// - A `\n` goes where one block ends and the next starts, when `plain` has no whitespace there:
 ///   Chromium joins a heading and the paragraph under it, or two list items, with nothing.
-/// - A [`DRAWN_HYPHEN`] between two letters is dropped: the browser drew it at a line wrap.
+/// - A [`DRAWN_HYPHEN`] between two letters is dropped: the browser drew it at a line wrap. In
+///   the leaf the selection ends in, [`End`] tells which ones the page typed, and those stay.
 ///   Every other hyphen, dash and bullet is text and stays, whatever wraps after it.
-/// - The `cut` characters the browser cut off the end of `plain` ([`cut_short`]) are taken back
-///   from the last block, never beyond its end.
+/// - [`End::cut`] is put back after `plain` when the last block goes on with it.
+/// - With [`Reach::Part`], the part of `plain` past the blocks follows as it is.
 ///
-/// All of `plain` else is kept as it is. Each block is the text of one paragraph as the browser
-/// reports it, the first one starting where the selection starts.
-pub(crate) fn repaired(plain: &str, blocks: &[String], cut: usize) -> Option<String> {
+/// Each block is the text of one paragraph as the browser reports it, the first one starting
+/// where the selection starts.
+pub(crate) fn repaired(plain: &str, blocks: &[String], reach: &Reach) -> Option<String> {
     if solid_len(plain) == 0 {
         return None;
     }
@@ -77,13 +136,28 @@ pub(crate) fn repaired(plain: &str, blocks: &[String], cut: usize) -> Option<Str
         }
         whole.extend(block.chars());
     }
-    let plain: Vec<char> = plain.chars().collect();
-    let mut out = String::with_capacity(plain.len() + 8);
+    let end = match reach {
+        Reach::All(end) => end.as_ref(),
+        Reach::Part => None,
+    };
+    let mut plain: Vec<char> = plain.chars().collect();
     let mut changed = false;
+    if end.is_some_and(|end| end.split) {
+        plain.pop();
+        changed = true;
+    }
+    let exact_from = plain
+        .len()
+        .saturating_sub(end.map_or(0, |end| end.drawn.len()));
+    let mut out = String::with_capacity(plain.len() + 8);
     let mut spaced = false;
     let mut at = 0;
     for (i, &c) in plain.iter().enumerate() {
-        if drawn(&plain, i) {
+        let only_drawn = match end {
+            Some(end) if i >= exact_from => end.drawn[i - exact_from],
+            _ => drawn(&plain, i),
+        };
+        if only_drawn {
             changed = true;
             continue;
         }
@@ -96,9 +170,17 @@ pub(crate) fn repaired(plain: &str, blocks: &[String], cut: usize) -> Option<Str
             continue;
         }
         let mut broke = false;
-        while at < whole.len() && (!solid(whole[at]) || drawn(&whole, at)) {
+        while at < whole.len() && (!solid(whole[at]) || (drawn(&whole, at) && whole[at] != c)) {
             broke |= LINE_BREAKS.contains(&whole[at]);
             at += 1;
+        }
+        if at == whole.len() && *reach == Reach::Part {
+            if !spaced && !out.is_empty() {
+                out.push('\n');
+                changed = true;
+            }
+            out.extend(&plain[i..]);
+            return changed.then_some(out);
         }
         if whole.get(at) != Some(&c) {
             return None;
@@ -111,16 +193,23 @@ pub(crate) fn repaired(plain: &str, blocks: &[String], cut: usize) -> Option<Str
         out.push(c);
         at += 1;
     }
-    let mut taken = 0;
-    while taken < cut && at < whole.len() && !LINE_BREAKS.contains(&whole[at]) {
-        if !drawn(&whole, at) {
-            out.push(whole[at]);
-            taken += 1;
-            changed = true;
-        }
-        at += 1;
+    if let Some(end) = end.filter(|end| goes_on(&whole, at, &end.cut)) {
+        changed |= !end.cut.is_empty();
+        out.push_str(&end.cut);
     }
     changed.then_some(out)
+}
+
+/// Whether `whole` goes on with `cut` from `at`, but for drawn hyphens.
+fn goes_on(whole: &[char], mut at: usize, cut: &str) -> bool {
+    cut.chars().all(|c| {
+        while at < whole.len() && drawn(whole, at) && whole[at] != c {
+            at += 1;
+        }
+        let same = whole.get(at) == Some(&c);
+        at += 1;
+        same
+    })
 }
 
 #[cfg(test)]
@@ -131,10 +220,32 @@ mod tests {
         text.split('\n').map(String::from).collect()
     }
 
-    fn check(cases: &[(&str, &str, usize, Option<&str>, &str)]) {
-        for &(plain, marked, cut, expected, case) in cases {
+    /// What a selection whose last leaf Chrome cut `cut` off reaches, with no hyphen known typed.
+    fn cut(cut: &str) -> Reach {
+        Reach::All((!cut.is_empty()).then(|| End {
+            drawn: Vec::new(),
+            split: false,
+            cut: cut.into(),
+        }))
+    }
+
+    /// The end of a selection that ends `offset` units into a leaf whose drawn text is `rendered`:
+    /// its page text is `rendered` without the hyphens Chrome draws between letters.
+    fn leaf(plain: &str, rendered: &str, offset: usize) -> Reach {
+        let chars: Vec<char> = rendered.chars().collect();
+        let page: String = (0..chars.len())
+            .filter(|&i| !drawn(&chars, i))
+            .map(|i| chars[i])
+            .collect();
+        let end = end_of(plain, rendered, &page, offset);
+        assert!(end.is_some(), "{plain:?} ends in {rendered:?}");
+        Reach::All(end)
+    }
+
+    fn check(cases: &[(&str, &str, &str, Option<&str>, &str)]) {
+        for &(plain, marked, cut_off, expected, case) in cases {
             assert_eq!(
-                repaired(plain, &blocks(marked), cut).as_deref(),
+                repaired(plain, &blocks(marked), &cut(cut_off)).as_deref(),
                 expected,
                 "{case}"
             );
@@ -167,67 +278,74 @@ mod tests {
     #[test]
     fn chrome_selections_read_as_the_page_shows_them() {
         let two_whole = format!("{B_WHOLE}{}", TWO_TAIL.replace("изоля‐цией", "изоляцией"));
-        let cases: Vec<(&str, String, usize, Option<String>, &str)> = vec![
+        let units = |s: &str| s.encode_utf16().count();
+        let b_last = |text: &str| text.rsplit('\n').next().unwrap().to_string();
+        let full = |plain: &str, blocks: &str| {
+            let rendered = b_last(blocks);
+            let page = rendered.replace('‐', "");
+            leaf(plain, &rendered, units(&page))
+        };
+        let cases: Vec<(&str, String, Reach, Option<String>, &str)> = vec![
             (
                 B_PLAIN_540,
                 B_BLOCKS_540.into(),
-                1,
+                full(B_PLAIN_540, B_BLOCKS_540),
                 Some(B_WHOLE.into()),
                 "B, a wrap after Arrange- and one split word",
             ),
             (
                 B_PLAIN_600,
                 B_BLOCKS_600.into(),
-                2,
+                full(B_PLAIN_600, B_BLOCKS_600),
                 Some(B_WHOLE.into()),
                 "B, two split words",
             ),
             (
                 B_660,
                 B_WHOLE.into(),
-                0,
+                full(B_660, B_WHOLE),
                 Some(B_WHOLE.into()),
                 "B, no split word",
             ),
             (
                 A_PLAIN_540,
                 A_BLOCKS_540.into(),
-                1,
+                full(A_PLAIN_540, A_BLOCKS_540),
                 Some(A_WHOLE.into()),
                 "A, one split word",
             ),
             (
                 TWO_PLAIN_600,
                 format!("{B_BLOCKS_600}{TWO_TAIL}"),
-                1,
+                full(TWO_PLAIN_600, TWO_TAIL),
                 Some(two_whole),
                 "two headings and paragraphs, the cut only in the last",
             ),
             (
                 MIX_PLAIN,
                 MIX_BLOCKS.into(),
-                0,
+                full(MIX_PLAIN, MIX_BLOCKS),
                 Some(MIX_WHOLE.into()),
                 "divs, a list, a table and br lines, bold inside a word",
             ),
             (
                 "NotwithstandingIncomprehensibilities characterize bureaucraticorganizations.UncharacteristicallyНе‐пред‐ска‐зуе‐мостьЭлектрификация свер‐хестественно преобразо‐вала производственные отношени",
                 "Notwithstanding\nIncomprehensibilities characterize bureaucraticorganizations.\nUncharacteristically\nНе‐пред‐ска‐зуе‐мость\nЭлектрификация свер‐хестественно преобразо‐вала производственные отношения".into(),
-                2,
+                leaf("Электрификация свер‐хестественно преобразо‐вала производственные отношени", "преобразо‐вала производственные отношения", 40),
                 Some("Notwithstanding\nIncomprehensibilities characterize bureaucraticorganizations.\nUncharacteristically\nНепредсказуемость\nЭлектрификация сверхестественно преобразовала производственные отношения".into()),
                 "nested divs, table cells, a word split four times and across bold",
             ),
             (
                 "ния;• автоматическая проверка соответствия бизнес-инвариантам;• создани",
                 "ния;\n• автоматическая проверка соответствия бизнес-инвариантам;\n• создани".into(),
-                0,
+                Reach::All(None),
                 Some("ния;\n• автоматическая проверка соответствия бизнес-инвариантам;\n• создани".into()),
                 "list items, a wrap after the typed hyphen of бизнес-",
             ),
             (
                 MID_PLAIN,
                 MID_BLOCKS.into(),
-                1,
+                leaf(MID_PLAIN, "Высококвалифици‐рованные специа‐листы по ", 30),
                 Some(
                     "Internationalization considerations\nExtraordinarilycomprehensive documentation for state-of-the-art accessibility.\nДостопримечательности\nВысококвалифицированные специа"
                         .into(),
@@ -237,7 +355,7 @@ mod tests {
             (
                 MID_BOLD_PLAIN,
                 MID_BLOCKS.into(),
-                0,
+                leaf(MID_BOLD_PLAIN, "зированному тестированию.", 8),
                 Some(
                     "Internationalization considerations\nExtraordinarilycomprehensive documentation for state-of-the-art accessibility.\nДостопримечательности\nВысококвалифицированные специалисты по автоматизированн"
                         .into(),
@@ -245,37 +363,12 @@ mod tests {
                 "ending in a part after bold: nothing was cut",
             ),
         ];
-        for (plain, marked, cut, expected, case) in cases {
-            assert_eq!(repaired(plain, &blocks(&marked), cut), expected, "{case}");
-        }
-    }
-
-    #[test]
-    fn the_cut_counts_only_split_words_before_the_end() {
-        let p = "Освоите построение комплексных тестов с использованием Playwright, научитесь работать с состоянием приложения, изоля‐цией баз данных и устранением нестабильных (flaky) тестов.";
-        let dom = p.replace('‐', "");
-        let units = |s: &str| s.encode_utf16().count();
-        let leaf = "Высококвалифици‐рованные специа‐листы по ";
-        for (rendered, offset, lost, case) in [
-            (p, units(&dom), 1, "a whole paragraph, live"),
-            (leaf, 30, 1, "inside a part, live"),
-            (
-                "зированному тестированию.",
-                8,
-                0,
-                "a part with no split word, live",
-            ),
-            (leaf, 0, 0, "at the start"),
-            (leaf, 15, 0, "right before a split"),
-            (leaf, 16, 1, "right after a split"),
-            (leaf, 1000, 2, "past the end"),
-            ("", 5, 0, "nothing drawn"),
-            ("a‐", 2, 0, "a hyphen at the end is not between letters"),
-            ("a-b‐c", 4, 1, "a typed hyphen is text"),
-            ("😀a‐b", 3, 0, "UTF-16 units: the emoji is two"),
-            ("😀a‐b", 4, 1, "UTF-16 units, past the split"),
-        ] {
-            assert_eq!(cut_short(rendered, offset), lost, "{case}");
+        for (plain, marked, reach, expected, case) in cases {
+            assert_eq!(
+                repaired(plain, &blocks(&marked), &reach),
+                expected,
+                "{case}"
+            );
         }
     }
 
@@ -285,129 +378,135 @@ mod tests {
             (
                 "Принципы тестированияРазберетесь, почему.\nИзучите контракты.",
                 "Принципы тестирования\nРазберетесь, почему.\nИзучите контракты.",
-                0,
+                "",
                 Some("Принципы тестирования\nРазберетесь, почему.\nИзучите контракты."),
                 "a glued heading beside a kept break",
             ),
             (
                 "Title Body",
                 "Title\nBody",
-                0,
+                "",
                 None,
                 "a space where a block ends",
             ),
             (
                 "Name\tAge",
                 "Name\nAge",
-                0,
+                "",
                 None,
                 "a tab where a block ends",
             ),
             (
                 "AaBbCc",
                 "Aa\nBb\n\nCc",
-                0,
+                "",
                 Some("Aa\nBb\nCc"),
                 "an empty block: one break",
             ),
             (
                 "日本語テキスト",
                 "日本語\nテキスト",
-                0,
+                "",
                 Some("日本語\nテキスト"),
                 "Japanese",
             ),
             (
                 "Family👨\u{200D}👩\u{200D}👧 here",
                 "Family\n👨👩👧 here",
-                0,
+                "",
                 Some("Family\n👨\u{200D}👩\u{200D}👧 here"),
                 "an emoji sequence kept whole",
             ),
             (
                 "Принципы\u{200B}Изучите",
                 "Принципы\nИзучите",
-                0,
+                "",
                 Some("Принципы\u{200B}\nИзучите"),
                 "the break after the invisible characters of the gap",
             ),
             (
                 "Text",
                 "\u{FFFC}\nText",
-                0,
+                "",
                 None,
                 "nothing before the first solid",
             ),
-            ("Text", "Text\n\u{FFFC}", 0, None, "nothing after the last"),
+            ("Text", "Text\n\u{FFFC}", "", None, "nothing after the last"),
             (
                 "Line one\nLine two",
                 "Line one\nLine two",
-                0,
+                "",
                 None,
                 "already apart",
             ),
-            ("ПринципыДругой", "Принципы\nИной", 0, None, "another text"),
+            ("ПринципыДругой", "Принципы\nИной", "", None, "another text"),
             (
                 "Принципы",
                 "Прин",
-                0,
+                "",
                 None,
                 "blocks shorter than the plain text",
             ),
             (
                 "Прин",
                 "Принципы\nИной",
-                0,
+                "",
                 None,
                 "a part of the first block",
             ),
-            ("", "Title\nBody", 3, None, "nothing selected"),
-            ("Title", "", 0, None, "no blocks"),
-            (" ", "\n", 0, None, "only whitespace"),
+            ("", "Title\nBody", "ody", None, "nothing selected"),
+            ("Title", "", "", None, "no blocks"),
+            (" ", "\n", "", None, "only whitespace"),
         ]);
     }
 
     #[test]
     fn only_a_drawn_hyphen_between_letters_is_dropped() {
         check(&[
-            ("инвариан‐ты", "инвариан‐ты", 0, Some("инварианты"), "alone"),
+            (
+                "инвариан‐ты",
+                "инвариан‐ты",
+                "",
+                Some("инварианты"),
+                "alone",
+            ),
             (
                 "Заголовок‐текст",
                 "Заголовок‐текст",
-                0,
+                "",
                 Some("Заголовоктекст"),
                 "before a capital or not, drawn is drawn",
             ),
-            ("‐ab", "‐ab", 0, None, "at the start"),
-            ("ab‐", "ab‐", 0, None, "at the end"),
-            ("a ‐ b", "a ‐ b", 0, None, "between spaces"),
-            ("12‐34", "12‐34", 0, None, "between digits"),
-            ("ab‐‐cd", "ab‐‐cd", 0, None, "two in a row"),
+            ("‐ab", "‐ab", "", None, "at the start"),
+            ("ab‐", "ab‐", "", None, "at the end"),
+            ("a ‐ b", "a ‐ b", "", None, "between spaces"),
+            ("12‐34", "12‐34", "", None, "between digits"),
+            ("ab‐‐cd", "ab‐‐cd", "", None, "two in a row"),
             (
                 "ЗаголовокКакой-то AI-агент, E2E-тест, 2024-12-01, -5 и a - b — c.",
                 "Заголовок\nКакой-то AI-агент, E2E-тест, 2024-12-01, -5 и a - b — c.",
-                0,
+                "",
                 Some("Заголовок\nКакой-то AI-агент, E2E-тест, 2024-12-01, -5 и a - b — c."),
                 "typed hyphens and dashes stay beside an inserted break",
             ),
             (
                 "Arrange-Act",
                 "Arrange-Act",
-                0,
+                "",
                 None,
                 "a typed hyphen at a line end",
             ),
             (
                 "инвариан‐ты",
                 "инварианты",
-                0,
+                "",
                 Some("инварианты"),
                 "drawn in the plain text only",
             ),
             (
                 "инварианты",
                 "инвариан‐ты",
-                0,
+                "",
                 None,
                 "drawn in the blocks only: nothing to change",
             ),
@@ -415,51 +514,286 @@ mod tests {
     }
 
     #[test]
-    fn the_cut_is_taken_back_from_the_last_block_only() {
+    fn the_cut_is_put_back_only_where_the_last_block_goes_on_with_it() {
         check(&[
             (
                 "тестировани",
                 "тестирования.",
-                2,
+                "я.",
                 Some("тестирования."),
                 "two",
             ),
             (
                 "тестировани",
                 "тестирования.",
-                1,
+                "я",
                 Some("тестирования"),
                 "one",
             ),
             (
                 "тестировани",
                 "тестирования.",
-                9,
-                Some("тестирования."),
+                "я.x",
+                None,
                 "never past the block",
             ),
             (
                 "тести",
                 "тести\nНовый",
-                3,
+                "ров",
                 None,
                 "never into the next block",
             ),
             (
                 "тести",
                 "тести‐рования",
-                2,
+                "ро",
                 Some("тестиро"),
-                "a drawn hyphen is not counted",
+                "a drawn hyphen is skipped",
             ),
             (
                 "тести ",
                 "тести рования",
-                2,
+                "ро",
                 Some("тести ро"),
                 "after the plain text's space",
             ),
         ]);
+    }
+
+    // Verbatim from Chrome 158 on a test page: the leaf's `AXValue` and drawn text, the end
+    // marker's `AXIndexForTextMarker`, `AXSelectedText` and the walked paragraphs.
+    const TYPED_PAGE: &str = "Please re‐enter the room now.";
+    const MIX_PAGE: &str = "Высококвалифицированные специалисты по‐новому пере‐проверяют автоматизированное тестирование.";
+    const MIX_DRAWN: &str = "Высококвалифици‐рованные специа‐листы по‐новому пере‐проверяют автоматизирован‐ное тестирован";
+    const MIX_BLOCK: &str = "Высококвалифици‐рованные специа‐листы по‐новому пере‐проверяют автоматизирован‐ное тестирование.";
+    const MIX_PLAIN_70: &str =
+        "Высококвалифици‐рованные специа‐листы по‐новому пере‐проверяют автомат";
+    const EMOJI_PAGE: &str =
+        "Высококвалифицированные специалисты автоматизированного тестирования 👍secret words";
+    const EMOJI_DRAWN: &str =
+        "Высококвалифици‐рованные специа‐листы автоматизи‐рованного тестиро‐вания 👍secret w";
+    const EMOJI_BLOCKS: &str = "Please re‐enter the room now.\nВысококвалифици‐рованные специа‐листы по‐новому пере‐проверяют автоматизирован‐ное тестирование.\nВысококвалифици‐рованные специа‐листы автоматизи‐рованного тестиро‐вания 👍secret words";
+    const EMOJI_HEAD: &str = "Please re‐enter the room now.Высококвалифици‐рованные специа‐листы по‐новому пере‐проверяют автоматизирован‐ное тестирование.Высококвалифици‐рованные специа‐листы автоматизи‐рованного тестиро‐";
+    const EMOJI_READ: &str = "Please reenter the room now.\nВысококвалифицированные специалисты поновому перепроверяют автоматизированное тестирование.\nВысококвалифицированные специалисты автоматизированного тестиро";
+
+    fn read_to(
+        plain: &str,
+        rendered: &str,
+        page: &str,
+        offset: usize,
+        blocks_: &str,
+    ) -> Option<String> {
+        let end = end_of(plain, rendered, page, offset);
+        repaired(plain, &blocks(blocks_), &Reach::All(end))
+    }
+
+    #[test]
+    fn a_hyphen_the_page_typed_at_the_end_stays_and_nothing_unselected_is_read() {
+        let typed = end_of("Please re‐enter th", TYPED_PAGE, TYPED_PAGE, 18).unwrap();
+        assert_eq!(typed.cut, "", "live: Chrome cut nothing");
+        assert!(typed.drawn.iter().all(|&drawn| !drawn));
+        assert_eq!(
+            read_to("Please re‐enter th", TYPED_PAGE, TYPED_PAGE, 18, TYPED_PAGE),
+            None,
+            "the selection is read as it is, the typed hyphen kept"
+        );
+        assert_eq!(
+            read_to(MIX_PLAIN_70, MIX_DRAWN, MIX_PAGE, 70, MIX_BLOCK).as_deref(),
+            Some("Высококвалифицированные специалисты по‐новому пере‐проверяют автоматиз"),
+            "live: typed and drawn in one leaf, two drawn before the end"
+        );
+        for (offset, plain, read, case) in [
+            (1, "П", None, "one character"),
+            (6, "Please", None, "a word"),
+            (10, "Please re‐", None, "right after the typed hyphen"),
+            (29, TYPED_PAGE, None, "the whole leaf"),
+        ] {
+            assert_eq!(
+                read_to(plain, TYPED_PAGE, TYPED_PAGE, offset, TYPED_PAGE),
+                read,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cut_is_counted_in_utf16_units_and_never_splits_a_character() {
+        for (offset, tail, cut, case) in [
+            (69, "ва", "ния ", "right before the emoji"),
+            (71, "вани", "я 👍", "live: right after the emoji"),
+            (72, "вания", " 👍s", "live: a letter past it"),
+            (
+                73,
+                "вания ",
+                "👍se",
+                "two letters past: the emoji was cut whole",
+            ),
+            (
+                74,
+                "вания \u{FFFD}",
+                "👍sec",
+                "live: Chrome cut through the emoji",
+            ),
+        ] {
+            let end = end_of(
+                &format!("{EMOJI_HEAD}{tail}"),
+                EMOJI_DRAWN,
+                EMOJI_PAGE,
+                offset,
+            );
+            assert_eq!(end.map(|end| end.cut).as_deref(), Some(cut), "{case}");
+        }
+        let plain_71 = format!("{EMOJI_HEAD}вани");
+        assert_eq!(
+            read_to(&plain_71, EMOJI_DRAWN, EMOJI_PAGE, 71, EMOJI_BLOCKS).as_deref(),
+            Some(format!("{EMOJI_READ}вания 👍").as_str()),
+            "live: the emoji is put back whole and nothing after it"
+        );
+        let split = format!("{EMOJI_HEAD}вания \u{FFFD}");
+        assert_eq!(
+            read_to(&split, EMOJI_DRAWN, EMOJI_PAGE, 74, EMOJI_BLOCKS).as_deref(),
+            Some(format!("{EMOJI_READ}вания 👍sec").as_str()),
+            "live: Chrome cut through the emoji; its half is dropped and the rest put back"
+        );
+    }
+
+    #[test]
+    fn nothing_is_put_back_when_the_end_cannot_be_told() {
+        let mix = |plain: &str, rendered: &str, page: &str, offset: usize| {
+            end_of(plain, rendered, page, offset)
+        };
+        for (end, case) in [
+            (
+                mix(MIX_PLAIN_70, MIX_DRAWN, "", 70),
+                "a container: no page text",
+            ),
+            (
+                mix(MIX_PLAIN_70, MIX_DRAWN, MIX_PAGE, 500),
+                "an offset past the page text",
+            ),
+            (
+                mix(MIX_PLAIN_70, "Высококвалифици‐рованные иначе", MIX_PAGE, 70),
+                "the drawn text is another text",
+            ),
+            (
+                mix(MIX_PLAIN_70, "Высоко", MIX_PAGE, 70),
+                "the drawn text is too short",
+            ),
+            (
+                mix("другой конец", MIX_DRAWN, MIX_PAGE, 70),
+                "the plain text ends otherwise",
+            ),
+            (
+                mix("a\u{FFFD}", "a👍", "a👍", 2),
+                "the page offset inside a pair",
+            ),
+            (
+                mix("a👍b", "a‐b👍", "ab👍", 3),
+                "a split the plain text does not show",
+            ),
+            (mix("ab", "a b", "a  b", 3), "collapsed whitespace"),
+        ] {
+            assert_eq!(end, None, "{case}");
+        }
+        assert_eq!(
+            repaired(MIX_PLAIN_70, &blocks(MIX_BLOCK), &Reach::All(None)).as_deref(),
+            Some("Высококвалифицированные специалисты поновому перепроверяют автомат"),
+            "unknown: the break and hyphen repair go on, the cut is lost, not guessed"
+        );
+    }
+
+    #[test]
+    fn a_drawn_hyphen_does_not_end_the_walk_a_block_early() {
+        let walked = ["инвариан‐ты", "Новый"];
+        assert!(solid_len(walked[0]) < solid_len("инвариантыН"));
+        assert_eq!(
+            repaired(
+                "инвариантыН",
+                &blocks(&walked.join("\n")),
+                &Reach::All(None)
+            )
+            .as_deref(),
+            Some("инварианты\nН"),
+        );
+        assert_eq!(
+            repaired(
+                "Тестинвари‐антыН",
+                &blocks("Тест\nинвари‐анты\nНовый абзац"),
+                &Reach::All(None)
+            )
+            .as_deref(),
+            Some("Тест\nинварианты\nН"),
+            "live: a heading split by hyphenation between two blocks"
+        );
+    }
+
+    #[test]
+    fn a_walk_cut_short_repairs_its_part_and_reads_the_rest_as_it_is() {
+        let two_tail_raw = "Интеграционное и E2E-тестированиеОсвоите построение комплексных тестов с использованием Playwright, научитесь работать с состоянием приложения, изоля‐цией баз данных и устранением нестабильных (flaky) тестов";
+        for (marked, expected, case) in [
+            (
+                B_BLOCKS_600.to_string(),
+                Some(format!("{B_WHOLE}\n{two_tail_raw}")),
+                "two of four blocks",
+            ),
+            (
+                B_BLOCKS_600.split('\n').next().unwrap().to_string(),
+                Some(format!(
+                    "Unit-тестирование как техническое задание\n{}",
+                    &TWO_PLAIN_600["Unit-тестирование как техническое задание".len()..]
+                )),
+                "one block",
+            ),
+            (String::new(), None, "no block"),
+            (
+                format!("{B_BLOCKS_600}{TWO_TAIL}"),
+                Some({
+                    let tail = TWO_TAIL.replace("изоля‐цией", "изоляцией");
+                    format!("{B_WHOLE}{}", tail.trim_end_matches('.'))
+                }),
+                "every block, but nothing put back",
+            ),
+        ] {
+            assert_eq!(
+                repaired(TWO_PLAIN_600, &blocks(&marked), &Reach::Part),
+                expected,
+                "{case}"
+            );
+        }
+        assert_eq!(
+            repaired("Другой текст", &blocks("Иной"), &Reach::Part),
+            None,
+            "blocks of another text"
+        );
+    }
+
+    #[test]
+    fn empty_paragraphs_and_stacked_line_breaks_read_as_they_are() {
+        // Verbatim from Chrome 158: `<p><br></p>` three times, and four `<br>` in a row.
+        for (plain, marked) in [
+            (
+                "Third paragraph\n\n\nFourth",
+                "Third paragraph\n\n\n\n\n\n\nFourth paragraph",
+            ),
+            ("Line one\n\n\n\nLine", "Line one\n\n\n\n\n\n\n\n\nLine two"),
+        ] {
+            assert_eq!(
+                repaired(plain, &blocks(marked), &Reach::All(None)),
+                None,
+                "{plain:?}"
+            );
+        }
+        assert_eq!(
+            repaired(
+                "Seventh paragraph\u{FFFC}Eighth",
+                &blocks("Seventh paragraph\n\u{FFFC}Eighth paragraph"),
+                &Reach::All(None)
+            )
+            .as_deref(),
+            Some("Seventh paragraph\u{FFFC}\nEighth"),
+            "live: empty paragraphs, a rule and an image between two"
+        );
     }
 
     #[test]
@@ -468,7 +802,12 @@ mod tests {
             ("", 0),
             (" \n\t", 0),
             ("a b", 2),
-            ("a\u{AD}b‐c", 4),
+            ("a\u{AD}b‐c", 3),
+            ("a-b", 3),
+            ("‐ab", 3),
+            ("ab‐", 3),
+            ("12‐34", 5),
+            ("инвариан‐ты", 10),
             ("日本", 2),
         ] {
             assert_eq!(solid_len(text), count, "{text:?}");

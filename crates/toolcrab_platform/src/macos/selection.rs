@@ -30,7 +30,7 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 
 use super::ax::{self, Owned};
 use super::primary_height;
-use crate::selection_text::{cut_short, repaired, solid_len};
+use crate::selection_text::{End, Reach, end_of, repaired, solid_len};
 use crate::{
     CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
     SelectionEnd, SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
@@ -41,6 +41,8 @@ use crate::{
 const MAX_PARENTS: usize = 5;
 /// The longest a read keeps asking a slow app, over all its questions.
 const READ_BUDGET: Duration = Duration::from_millis(500);
+/// How many empty paragraphs in a row a block walk goes on through.
+const MAX_EMPTY_BLOCKS: usize = 32;
 /// How long an Electron app gets to build its tree after `AXManualAccessibility` is set.
 const TREE_WAIT: Duration = Duration::from_millis(150);
 
@@ -888,7 +890,7 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
         // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
         // Outside web content this costs one attribute call that answers nothing.
         let read = blocks(element, &text, deadline)
-            .and_then(|(blocks, cut)| repaired(&text, &blocks, cut));
+            .and_then(|(blocks, reach)| repaired(&text, &blocks, &reach));
         return Some(match read {
             Some(read) => (read, "text markers"),
             None => (text, "text"),
@@ -909,9 +911,10 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
 }
 
 /// The paragraphs `element`'s selection spans, from where it starts, as many as hold all of
-/// `plain`, each as the browser draws it, and how many characters it cut off the end of
-/// `plain` ([`cut_short`]); `None` without text markers or when `deadline` passes first.
-fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(Vec<String>, usize)> {
+/// `plain`, each as the browser draws it, and how far they reach ([`Reach`]); `None` without
+/// text markers. When `deadline` passes or the browser stops answering mid-walk, the paragraphs
+/// read so far, with [`Reach::Part`].
+fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(Vec<String>, Reach)> {
     let range = asked_again_if_timed_out(
         || ax::attribute(element, ns_string!("AXSelectedTextMarkerRange")),
         Instant::now,
@@ -925,44 +928,68 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(Vec<String
     let (mut blocks, mut held, mut empty) = (Vec::new(), 0, 0);
     let mut at = start;
     while held < wanted {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        let next = ax::parameterized(
-            element,
-            ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
-            &at,
-        )?;
-        let block = string(&ax::marker_range(&at, &next)?)?;
-        held += solid_len(&block);
-        // A walk that stops moving would otherwise run to the deadline.
+        let step = (Instant::now() < deadline)
+            .then(|| {
+                let next = ax::parameterized(
+                    element,
+                    ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
+                    &at,
+                )?;
+                Some((string(&ax::marker_range(&at, &next)?)?, next))
+            })
+            .flatten();
+        let Some((block, next)) = step else {
+            return Some((blocks, Reach::Part));
+        };
         empty = if block.is_empty() { empty + 1 } else { 0 };
-        if empty > 1 {
-            return None;
+        // A marker that stops moving would hold the walk until the deadline.
+        if empty > MAX_EMPTY_BLOCKS || (block.is_empty() && ax::same(&next, &at)) {
+            return Some((blocks, Reach::Part));
         }
+        held += solid_len(&block);
         blocks.push(block);
         at = next;
     }
-    let cut = (|| {
-        let anchor =
-            ax::parameterized(element, ns_string!("AXUIElementForTextMarker"), &end)?.element()?;
-        let offset = ax::parameterized(element, ns_string!("AXIndexForTextMarker"), &end)?;
-        let drawn = ax::parameterized(
-            element,
-            ns_string!("AXTextMarkerRangeForUIElement"),
-            &anchor,
-        )?;
-        Some(cut_short(
-            &string(&drawn)?,
-            usize::try_from(ax::number(&offset)?).ok()?,
-        ))
-    })();
-    Some((blocks, cut.unwrap_or(0)))
+    Some((
+        blocks,
+        Reach::All(end_of_selection(element, &end, plain, deadline)),
+    ))
+}
+
+/// How `plain` ends in the text leaf where the selection ends at marker `end` ([`end_of`]), from
+/// the leaf's page text (`AXValue`) and drawn text; `None` when the end is neither in a text leaf
+/// nor at the end of a paragraph of one leaf, or `deadline` passes first.
+fn end_of_selection(element: &Owned, end: &Owned, plain: &str, deadline: Instant) -> Option<End> {
+    let in_time = || Instant::now() < deadline;
+    let ask = |name, parameter: &Owned| {
+        in_time()
+            .then(|| ax::parameterized(element, name, parameter))
+            .flatten()
+    };
+    let is_text = |element: &Owned| {
+        in_time()
+            && ax::string_attribute(element, ns_string!("AXRole")).as_deref()
+                == Some("AXStaticText")
+    };
+    let mut leaf = ask(ns_string!("AXUIElementForTextMarker"), end)?.element()?;
+    if !is_text(&leaf) {
+        // A selection to a paragraph's end ends in the paragraph, counted in its leaves' text.
+        let [only] = <[Owned; 1]>::try_from(in_time().then(|| ax::children(&leaf))?).ok()?;
+        leaf = only;
+        if !is_text(&leaf) {
+            return None;
+        }
+    }
+    in_time().then_some(())?;
+    let page = ax::string_attribute(&leaf, ns_string!("AXValue"))?;
+    let offset = ax::number(&ask(ns_string!("AXIndexForTextMarker"), end)?)?;
+    let drawn = ask(ns_string!("AXTextMarkerRangeForUIElement"), &leaf)?;
+    let rendered = ask(ns_string!("AXStringForTextMarkerRange"), &drawn)?.string()?;
+    end_of(plain, &rendered, &page, usize::try_from(offset).ok()?)
 }
 
 /// Whether questions that `took` this long ended in a timeout rather than a quick refusal: a
-/// browser building its page tree can miss the first, and the repair of a glued heading needs
-/// the answer.
+/// browser building its page tree can miss the first, and the block walk needs the answer.
 fn timed_out(took: Duration) -> bool {
     took >= Duration::from_secs_f32(ax::TIMEOUT)
 }

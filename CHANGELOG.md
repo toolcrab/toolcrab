@@ -50,7 +50,8 @@ pre-release.
   waits to start until it can go on without a pause after its first part.
 - Read aloud: the voice model voices speech about twice as fast, and a breath the voice adds
   after a long pause is cut.
-- Read aloud: a word a web page splits with a hyphen at a line end is read as one word.
+- Read aloud: a word a web page splits with a hyphen at a line end is read as one word, and the
+  last word of a web selection is read whole.
 - Read aloud: a silence longer than 0.8 s inside a part is shortened.
 
 ### Changed
