@@ -875,7 +875,7 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
 }
 
 /// The selected text of `element`, never empty, and how it was read: its `AXSelectedText` (or,
-/// when that has no line break, the string of its WebKit `AXSelectedTextMarkerRange` as
+/// when the element has a WebKit `AXSelectedTextMarkerRange`, that range's string as
 /// [`with_more_breaks`] gives it), else the string of its `AXSelectedTextRange`, else of its text
 /// markers.
 fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
@@ -885,11 +885,9 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
         ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), &markers)?.string()
     };
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
-        let marked = if text.contains(LINE_BREAKS) {
-            None
-        } else {
-            found(by_markers()).and_then(|marked| with_more_breaks(&text, &marked))
-        };
+        // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
+        // Outside web content this costs one attribute call that answers nothing.
+        let marked = found(by_markers()).and_then(|marked| with_more_breaks(&text, &marked));
         return Some(match marked {
             Some(marked) => (marked, "text markers"),
             None => (text, "text"),
@@ -911,20 +909,26 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
 
 const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
+/// Characters a page may hold inside words that neither string is sure to keep: the soft hyphen,
+/// zero-width space, non-joiner and joiner, word joiner, byte order mark and object replacement.
+const INVISIBLE: [char; 7] = [
+    '\u{AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{FFFC}',
+];
+
 /// `marked` with the leading and trailing whitespace of `plain` in place of its own, when it is
-/// `plain` with more line breaks inside: the same text once whitespace is set aside. Chromium's
-/// `AXSelectedText` joins a heading and the paragraph under it with nothing between; the string
-/// of its text markers keeps the break.
+/// `plain` with more line breaks inside: the same text once whitespace and [`INVISIBLE`]
+/// characters are set aside. Chromium's `AXSelectedText` can join a heading and the paragraph
+/// under it with nothing between; the string of its text markers keeps the break.
 fn with_more_breaks(plain: &str, marked: &str) -> Option<String> {
+    let solid = |c: &char| !c.is_whitespace() && !INVISIBLE.contains(c);
     let inner = plain.trim();
-    if inner.is_empty() {
+    if !inner.chars().any(|c| solid(&c)) {
         return None;
     }
     let lead = &plain[..plain.len() - plain.trim_start().len()];
     let trail = &plain[plain.trim_end().len()..];
     let marked = format!("{lead}{}{trail}", marked.trim());
     let breaks = |text: &str| text.matches(LINE_BREAKS).count();
-    let solid = |c: &char| !c.is_whitespace();
     (breaks(&marked) > breaks(plain)
         && marked.chars().filter(solid).eq(inner.chars().filter(solid)))
     .then_some(marked)
@@ -1481,6 +1485,71 @@ mod tests {
             "the ends as the plain text has them"
         );
         assert_eq!(with_more_breaks(" ", "\n"), None, "nothing but whitespace");
+        assert_eq!(
+            with_more_breaks("\u{AD}\u{200B}", "\n\u{AD}\n\u{200B}"),
+            None,
+            "nothing but invisible characters"
+        );
+    }
+
+    #[test]
+    fn the_marker_string_wins_over_a_glued_heading_beside_a_kept_break() {
+        let plain = "ЗаголовокПервый абзац.\nВторой абзац.";
+        let marked = "Заголовок\nПервый абзац.\nВторой абзац.";
+        assert_eq!(with_more_breaks(plain, marked).as_deref(), Some(marked));
+        assert_eq!(
+            with_more_breaks(marked, plain),
+            None,
+            "the glued string never replaces the broken one"
+        );
+    }
+
+    #[test]
+    fn invisible_characters_on_one_side_only_do_not_make_another_text() {
+        let plain = "ПринципыИзучите инвариан\u{AD}ты.";
+        let cases = [
+            (
+                "Принципы\nИзучите инварианты.",
+                "a soft hyphen on the glued side",
+            ),
+            (
+                "Принципы\nИзучите инвариан\u{AD}\u{AD}ты.",
+                "two soft hyphens",
+            ),
+            ("\u{AD}Принципы\nИзучите инварианты.\u{AD}", "at both ends"),
+            (
+                "Принципы\u{200B}\nИзучите инвариан\u{200D}ты.",
+                "zero-width and joiner",
+            ),
+            (
+                "Принципы\u{2060}\nИзучите\u{FEFF} инварианты\u{200C}.",
+                "next to a mark",
+            ),
+            (
+                "Принципы\n\u{FFFC}Изучите инварианты.",
+                "an object replacement",
+            ),
+        ];
+        for (marked, case) in cases {
+            assert_eq!(
+                with_more_breaks(plain, marked).as_deref(),
+                Some(marked.trim()),
+                "{case}"
+            );
+        }
+        let refused = [
+            ("Принципы\nИзучите инвариан-ты.", "a real hyphen is text"),
+            ("Принципы\nИзучите инвариантов.", "another word"),
+            ("Принципы Изучите\u{AD} инварианты.", "no break"),
+        ];
+        for (marked, case) in refused {
+            assert_eq!(with_more_breaks(plain, marked), None, "{case}");
+        }
+        assert_eq!(
+            with_more_breaks("日本語テキスト", "日本\u{200B}語\nテキスト").as_deref(),
+            Some("日本\u{200B}語\nテキスト"),
+            "multi-byte text"
+        );
     }
 
     #[test]

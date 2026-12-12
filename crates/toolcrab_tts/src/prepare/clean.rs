@@ -25,9 +25,24 @@ pub(super) fn text(chars: &[Ch]) -> String {
     chars.iter().map(|ch| ch.c).collect()
 }
 
-/// Characters dropped from the input: the byte order mark and the zero-width space.
+/// Characters dropped from the input: the byte order mark, the soft hyphen, the zero-width space
+/// and non-joiner, and the word joiner.
 fn invisible(c: char) -> bool {
-    matches!(c, '\u{FEFF}' | '\u{200B}')
+    matches!(
+        c,
+        '\u{FEFF}' | '\u{AD}' | '\u{200B}' | '\u{200C}' | '\u{2060}'
+    )
+}
+
+const JOINER: char = '\u{200D}';
+
+/// Whether `c` is dropped between `before` and `after`: an [`invisible`] character anywhere, the
+/// zero-width joiner only inside a word, so that emoji sequences stay whole.
+fn dropped(before: Option<char>, c: char, after: Option<char>) -> bool {
+    invisible(c)
+        || (c == JOINER
+            && before.is_some_and(char::is_alphanumeric)
+            && after.is_some_and(char::is_alphanumeric))
 }
 
 /// Characters skipped around block marks: whitespace and invisible characters.
@@ -127,11 +142,16 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
             });
         }
         let at = start + skip;
+        let all: Vec<char> = content.chars().collect();
         current.extend(
             content
                 .char_indices()
-                .filter(|&(_, c)| !invisible(c))
-                .map(|(i, c)| Ch {
+                .enumerate()
+                .filter(|&(n, (_, c))| {
+                    let before = n.checked_sub(1).map(|n| all[n]);
+                    !dropped(before, c, all.get(n + 1).copied())
+                })
+                .map(|(_, (i, c))| Ch {
                     c,
                     start: at + i,
                     end: at + i + c.len_utf8(),
@@ -1036,6 +1056,43 @@ mod tests {
         assert_eq!(&text[prepared(text, &RU)[0].source.clone()], "Заголовок");
         let text = "Раз\u{2028}два.";
         assert_eq!(&text[prepared(text, &RU)[0].source.clone()], text);
+    }
+
+    #[test]
+    fn soft_hyphens_and_joiners_inside_words_are_dropped() {
+        let cases: [(&str, &[&str]); 12] = [
+            ("инвариан\u{AD}ты", &["инварианты"]),
+            ("\u{AD}Начало и конец\u{AD}", &["Начало и конец"]),
+            ("Слово\u{AD}, и\u{AD}. Ещё\u{AD}!", &["Слово, и. Ещё!"]),
+            (
+                "ин\u{AD}\u{AD}\u{200B}ва\u{2060}ри\u{200C}ан\u{200D}ты",
+                &["инварианты"],
+            ),
+            ("кто-то пере\u{AD}нос", &["кто-то перенос"]),
+            (
+                "Java\u{AD}Script и i\u{200B}Phone",
+                &["JavaScript и iPhone"],
+            ),
+            ("тест\u{AD}-\u{AD}кейс", &["тест-кейс"]),
+            ("\u{2060}\u{200C}Слово", &["Слово"]),
+            (
+                "Семья 👨\u{200D}👩\u{200D}👧 тут",
+                &["Семья 👨\u{200D}👩\u{200D}👧 тут"],
+            ),
+            ("Конец\u{200D}", &["Конец\u{200D}"]),
+            ("\u{AD}", &[]),
+            (
+                "Заголовок\nИнвариан\u{AD}ты.",
+                &["Заголовок", "Инварианты."],
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(cleaned(text), expected, "{text:?}");
+        }
+        let text = "\u{AD}инвариан\u{AD}ты\u{AD}";
+        let piece = &prepared(text, &RU)[0];
+        assert_eq!(piece.text, "инварианты");
+        assert_eq!(&text[piece.source.clone()], "инвариан\u{AD}ты");
     }
 
     #[test]
