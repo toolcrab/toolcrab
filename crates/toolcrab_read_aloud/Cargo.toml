@@ -13,6 +13,7 @@ gpui-component.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 toolcrab_core.workspace = true
 toolcrab_engine_kit.workspace = true
 toolcrab_fetch.workspace = true

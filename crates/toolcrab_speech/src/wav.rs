@@ -2,7 +2,8 @@
 //!
 //! The format is fixed: 16 kHz mono 16-bit PCM with the data chunk last. Readers take the
 //! sample count from the file size, so a file whose header was not fixed before a crash still
-//! reads up to its last write. `decode` reads an in-memory wav of that layout at another rate.
+//! reads up to its last write. `decode` reads an in-memory wav of that layout at another rate;
+//! `write_pcm` and `read_pcm` keep a whole wav at any rate, read only when not cut short.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -121,6 +122,10 @@ impl<W: Write + Seek> WavSink<W> {
 }
 
 fn header(samples: u32) -> [u8; 44] {
+    header_at(samples, SAMPLE_RATE)
+}
+
+fn header_at(samples: u32, rate: u32) -> [u8; 44] {
     let data = samples * 2;
     let mut h = [0u8; 44];
     h[0..4].copy_from_slice(b"RIFF");
@@ -130,8 +135,8 @@ fn header(samples: u32) -> [u8; 44] {
     h[16..20].copy_from_slice(&16u32.to_le_bytes());
     h[20..22].copy_from_slice(&1u16.to_le_bytes());
     h[22..24].copy_from_slice(&1u16.to_le_bytes());
-    h[24..28].copy_from_slice(&SAMPLE_RATE.to_le_bytes());
-    h[28..32].copy_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    h[24..28].copy_from_slice(&rate.to_le_bytes());
+    h[28..32].copy_from_slice(&(rate * 2).to_le_bytes());
     h[32..34].copy_from_slice(&2u16.to_le_bytes());
     h[34..36].copy_from_slice(&16u16.to_le_bytes());
     h[36..40].copy_from_slice(b"data");
@@ -207,6 +212,42 @@ fn locate(wav: &mut (impl Read + Seek), len: u64, rate: u32) -> io::Result<(u64,
 pub(crate) fn decode(wav: &[u8], rate: u32) -> io::Result<Vec<i16>> {
     let (start, _) = locate(&mut io::Cursor::new(wav), wav.len() as u64, rate)?;
     Ok(wav[start as usize..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&s| i16::from_le_bytes(s))
+        .collect())
+}
+
+/// Writes `samples` as a whole mono 16-bit wav at `rate` to `path`, replacing it.
+pub fn write_pcm(path: &Path, rate: u32, samples: &[i16]) -> io::Result<()> {
+    let count = u32::try_from(samples.len())
+        .ok()
+        .filter(|&count| count <= (u32::MAX - 36) / 2)
+        .ok_or_else(|| invalid(rate, "too long"))?;
+    let mut bytes = Vec::with_capacity(HEADER as usize + samples.len() * 2);
+    bytes.extend_from_slice(&header_at(count, rate));
+    for s in samples {
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, bytes)
+}
+
+/// All samples of a whole mono 16-bit wav at `rate`, as `write_pcm` writes it: refused when the
+/// size its data chunk declares is not what follows, as in a file cut short or grown.
+pub fn read_pcm(path: &Path, rate: u32) -> io::Result<Vec<i16>> {
+    let bytes = std::fs::read(path)?;
+    let len = bytes.len() as u64;
+    let (start, _) = locate(&mut io::Cursor::new(&bytes), len, rate)?;
+    let start = usize::try_from(start).map_err(|_| invalid(rate, "too long"))?;
+    let declared = start
+        .checked_sub(4)
+        .and_then(|at| bytes.get(at..start))
+        .map(|size| u64::from(u32::from_le_bytes(size.try_into().unwrap())));
+    if declared != Some(len - start as u64) || declared.is_some_and(|size| size % 2 != 0) {
+        return Err(invalid(rate, "the data is not the size its header says"));
+    }
+    Ok(bytes[start..]
         .as_chunks::<2>()
         .0
         .iter()
@@ -530,5 +571,44 @@ pub(crate) mod tests {
         let back = read_range(&path, 0, 6).unwrap();
         let top = 32767.0 / 32768.0;
         assert_eq!(back, [top, -top, top, -top, top, 0.0]);
+    }
+
+    #[test]
+    fn a_whole_pcm_wav_reads_back_exactly_at_its_rate() {
+        let dir = TempDir::new("wav-pcm");
+        let path = dir.file("a.wav");
+        let samples = [i16::MIN, -1, 0, 1, i16::MAX];
+        write_pcm(&path, 24_000, &samples).unwrap();
+        assert_eq!(read_pcm(&path, 24_000).unwrap(), samples);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), HEADER + 10);
+        assert!(read_pcm(&path, SAMPLE_RATE).is_err(), "another rate");
+        write_pcm(&path, 24_000, &[]).unwrap();
+        assert_eq!(read_pcm(&path, 24_000).unwrap(), [0i16; 0], "no samples");
+    }
+
+    #[test]
+    fn a_pcm_wav_not_its_declared_size_is_refused() {
+        let dir = TempDir::new("wav-pcm-size");
+        let path = dir.file("a.wav");
+        write_pcm(&path, 24_000, &[1, 2, 3]).unwrap();
+        let whole = std::fs::read(&path).unwrap();
+        for cut in [0, 12, HEADER as usize - 1, HEADER as usize, whole.len() - 1] {
+            std::fs::write(&path, &whole[..cut]).unwrap();
+            assert!(read_pcm(&path, 24_000).is_err(), "cut at {cut}");
+        }
+        let mut grown = whole.clone();
+        grown.extend_from_slice(&[0, 0]);
+        std::fs::write(&path, &grown).unwrap();
+        assert!(read_pcm(&path, 24_000).is_err(), "grown");
+        let mut renamed = whole;
+        renamed[0..4].copy_from_slice(b"RIFX");
+        std::fs::write(&path, &renamed).unwrap();
+        assert!(read_pcm(&path, 24_000).is_err(), "wrong header");
+        assert_eq!(
+            read_pcm(&dir.file("missing.wav"), 24_000)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 }

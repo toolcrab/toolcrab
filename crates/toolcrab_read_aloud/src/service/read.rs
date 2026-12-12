@@ -10,8 +10,10 @@
 //! newer one. The user may pause, go back, repeat and change the speed of the reading that runs
 //! (`Control`); a pause longer than the limit ends it as a stop. Each unit's text is kept for the
 //! user's player (`ReadPlace`) until the reading ends; it reaches no answer, log or notice.
+//! A sample's units are kept on disk once voiced (`samples`) and played from there without the
+//! model; the reading that stored one removes the files no shipped voice's sample names.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
@@ -25,9 +27,13 @@ use toolcrab_speech::speech_player::{
     Clip, MAX_SPEED, MIN_SPEED, Pauses, SpeechEvent, SpeechPlayer, read_aloud,
 };
 use toolcrab_tts::engine::DEFAULT_SEED;
+use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::voices::{self, recommended_voice};
-use toolcrab_tts::{Engine, Error, Language, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit};
+use toolcrab_tts::{
+    Engine, Error, Language, Piece, PrepareOptions, SAMPLE_RATE, SpeechHolder, Unit,
+};
 
+use super::samples::{self, Key, SAMPLES_DIR};
 use super::{Inner, Reason, State, VoiceModel, lock};
 
 /// The most characters one reading takes; longer text is cut (`within_limit`). About 20 minutes
@@ -187,6 +193,56 @@ pub enum Outcome {
     /// A newer reading was asked for since.
     Replaced,
     Failed(ReadError),
+}
+
+/// How a reading's text is prepared, `language` for text whose own cannot be told.
+fn prepare_options(language: Language) -> PrepareOptions {
+    PrepareOptions {
+        default_language: language,
+        model_speed: 1.0,
+        expand: true,
+    }
+}
+
+/// The pieces of sample `text` in `language`: each read in it, as a short sample may look like a
+/// neighbour language.
+fn sample_pieces(text: &str, language: Language) -> Vec<Piece> {
+    let mut pieces = toolcrab_tts::prepare(text, &prepare_options(language));
+    for piece in &mut pieces {
+        piece.language = language;
+    }
+    pieces
+}
+
+/// The audio file names of every unit of every language's sample in each of its shipped voices,
+/// voiced with `set` in `steps`.
+fn sample_names(set: &'static ModelSet, steps: u32) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for &(code, language) in &crate::LANGUAGES {
+        let pieces = sample_pieces(crate::sample(code), language);
+        for voice in voices::voices(language) {
+            for piece in &pieces {
+                names.insert(sample_key(set, voice, piece, steps).name());
+            }
+        }
+    }
+    names
+}
+
+fn sample_key<'a>(
+    set: &'static ModelSet,
+    voice: &'static voices::Voice,
+    piece: &'a Piece,
+    steps: u32,
+) -> Key<'a> {
+    Key {
+        set,
+        voice,
+        text: &piece.text,
+        duration: piece.duration,
+        steps,
+        seed: DEFAULT_SEED,
+    }
 }
 
 /// `text` within `max` characters, and whether it was cut: after the last sentence end or line
@@ -955,14 +1011,21 @@ impl<E: Engine + 'static> VoiceModel<E> {
 
     /// The reading's thread: reads, then says how it ended (`Ending`).
     fn run(&self, job: &Arc<Job>, holder: &SpeechHolder<E>, reading: Reading) {
-        let mut ending = Ending {
-            model: self,
-            job,
-            cut: false,
-            result: None,
-        };
-        let result = self.read_out(job, holder, reading, &mut ending.cut);
-        ending.result = Some(result);
+        let mut stored = false;
+        {
+            let mut ending = Ending {
+                model: self,
+                job,
+                cut: false,
+                result: None,
+            };
+            let result = self.read_out(job, holder, reading, &mut ending.cut, &mut stored);
+            ending.result = Some(result);
+        }
+        if stored {
+            let keep = sample_names(self.set, self.steps);
+            samples::keep_only(&self.dir.join(SAMPLES_DIR), &keep);
+        }
     }
 
     /// Ends `job` with `result`: frees its floor and the reading, says how it ended. A reading
@@ -1009,6 +1072,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         holder: &SpeechHolder<E>,
         reading: Reading,
         cut: &mut bool,
+        stored: &mut bool,
     ) -> Result<Ended, ReadError> {
         let (found, nothing) = match reading.source {
             Source::Clipboard => (self.sources.clipboard(), ReadError::EmptyClipboard),
@@ -1018,24 +1082,25 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 ReadError::Failed("the sample is empty".into()),
             ),
         };
-        let mut pieces = match found.map_err(ReadError::Failed)? {
-            Found::Text(text) => {
+        let pieces = match (found.map_err(ReadError::Failed)?, reading.source) {
+            (Found::Text(text), Source::Sample(_)) => sample_pieces(&text, reading.language),
+            (Found::Text(text), _) => {
                 let (kept, was_cut) = within_limit(&text, self.max_chars);
                 *cut = was_cut;
-                let options = PrepareOptions {
-                    default_language: reading.language,
-                    model_speed: 1.0,
-                    expand: true,
-                };
-                toolcrab_tts::prepare(kept, &options)
+                toolcrab_tts::prepare(kept, &prepare_options(reading.language))
             }
-            Found::Nothing => Vec::new(),
-            Found::CopyOnly => return Err(ReadError::CopyFirst),
+            (Found::Nothing, _) => Vec::new(),
+            (Found::CopyOnly, _) => return Err(ReadError::CopyFirst),
         };
+        // Of a sample: each unit's audio file name, and its audio when kept on disk.
+        let mut kept: Vec<(String, Option<Vec<i16>>)> = Vec::new();
         if let Source::Sample(_) = reading.source {
-            // A short sample may look like a neighbour language; it is in this one.
-            for piece in &mut pieces {
-                piece.language = reading.language;
+            let dir = self.dir.join(SAMPLES_DIR);
+            for piece in &pieces {
+                let voice = self.chosen(piece.language, &reading)?;
+                let name = sample_key(self.set, voice, piece, self.steps).name();
+                let audio = samples::load(&dir, &name);
+                kept.push((name, audio));
             }
         }
         if job.cancelled() {
@@ -1061,7 +1126,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         }
         self.sounds.cue(Cue::Accepted);
         let units = pieces.len();
-        let mut hold = Some(holder.hold());
+        let mut hold = None;
         let mut voices = HashMap::new();
         let mut started = false;
         // Before the player starts: the clips voiced from unit `held.0` on, for one start.
@@ -1102,35 +1167,51 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 }
                 continue;
             }
-            if hold.is_none() {
-                hold = Some(holder.hold());
-            }
             let piece = &pieces[n];
-            let unit = Unit {
-                text: piece.text.clone(),
-                voice: self.voice(piece.language, &reading, &mut voices)?,
-                duration: piece.duration,
-                steps: self.steps,
-                seed: DEFAULT_SEED,
-            };
-            let mut samples = Vec::new();
             let mut began = None;
-            match toolcrab_tts::speak_with_start(
-                holder,
-                &unit,
-                &mut || began = Some(job.clock.now_ms()),
-                &mut |s| samples.extend_from_slice(s),
-                &job.cancel,
-            ) {
-                Ok(_) => {}
-                Err(Error::Cancelled) => return Ok(Ended::Stopped),
-                Err(Error::NoRoom(why)) => return Err(ReadError::NoRoom(why)),
-                Err(Error::BadRequest(_)) => return Err(ReadError::Failed(REFUSED.into())),
-                Err(error) => return Err(ReadError::Failed(error.to_string())),
-            }
-            if job.cancelled() {
-                return Ok(Ended::Stopped);
-            }
+            let samples = if let Some((_, Some(audio))) = kept.get(n) {
+                audio.clone()
+            } else {
+                if hold.is_none() {
+                    hold = Some(holder.hold());
+                }
+                let unit = Unit {
+                    text: piece.text.clone(),
+                    voice: self.voice(piece.language, &reading, &mut voices)?,
+                    duration: piece.duration,
+                    steps: self.steps,
+                    seed: DEFAULT_SEED,
+                };
+                let mut samples = Vec::new();
+                match toolcrab_tts::speak_with_start(
+                    holder,
+                    &unit,
+                    &mut || began = Some(job.clock.now_ms()),
+                    &mut |s| samples.extend_from_slice(s),
+                    &job.cancel,
+                ) {
+                    Ok(_) => {}
+                    Err(Error::Cancelled) => return Ok(Ended::Stopped),
+                    Err(Error::NoRoom(why)) => return Err(ReadError::NoRoom(why)),
+                    Err(Error::BadRequest(_)) => return Err(ReadError::Failed(REFUSED.into())),
+                    Err(error) => return Err(ReadError::Failed(error.to_string())),
+                }
+                if job.cancelled() {
+                    return Ok(Ended::Stopped);
+                }
+                if let Some((name, audio)) = kept.get_mut(n) {
+                    match samples::store(&self.dir.join(SAMPLES_DIR), name, &samples) {
+                        Ok(()) => {
+                            *audio = Some(samples.clone());
+                            *stored = true;
+                        }
+                        Err(error) => {
+                            log::warn!("read aloud: cannot keep a sample's audio: {error}")
+                        }
+                    }
+                }
+                samples
+            };
             let clip = Clip {
                 samples,
                 sentences: Vec::new(),
@@ -1229,22 +1310,32 @@ impl<E: Engine + 'static> VoiceModel<E> {
     }
 
     /// The voice `reading` chose for the language a piece in `language` is read in (`spoken`),
-    /// else that language's recommended one, written to the voices' folder once per reading.
-    fn voice(
+    /// else that language's recommended one.
+    fn chosen(
         &self,
         language: Language,
         reading: &Reading,
-        written: &mut HashMap<&'static str, toolcrab_tts::Voice>,
-    ) -> Result<toolcrab_tts::Voice, ReadError> {
+    ) -> Result<&'static voices::Voice, ReadError> {
         let spoken = spoken(language, reading.language);
-        let voice = reading
+        reading
             .voices
             .iter()
             .flatten()
             .find(|voice| voice.language == spoken)
             .copied()
             .or_else(|| recommended_voice(spoken))
-            .ok_or_else(|| ReadError::Failed("no voice is shipped".into()))?;
+            .ok_or_else(|| ReadError::Failed("no voice is shipped".into()))
+    }
+
+    /// The voice `chosen` for a piece in `language`, written to the voices' folder once per
+    /// reading.
+    fn voice(
+        &self,
+        language: Language,
+        reading: &Reading,
+        written: &mut HashMap<&'static str, toolcrab_tts::Voice>,
+    ) -> Result<toolcrab_tts::Voice, ReadError> {
+        let voice = self.chosen(language, reading)?;
         if let Some(known) = written.get(voice.id) {
             return Ok(known.clone());
         }

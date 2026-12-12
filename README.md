@@ -91,9 +91,9 @@ reading aloud, with Per-app audio on). Settings → Read aloud also sets how lon
 stays in memory, the reading speed (0.5× to 2×), the language of text whose own cannot be told
 (English, German, Spanish, French, Italian, Portuguese, Russian, Ukrainian) and, under Voices,
 one voice per language with a play button (Play sample) at the right of the row, greyed out
-until the voice model is ready; a new voice applies from the next reading. Agents can see
-whether it can read and manage the voice model, and stop a reading, but never start, pause or
-move one, or see the text.
+until the voice model is ready; a sample once played is kept and plays at once from then on; a
+new voice applies from the next reading. Agents can see whether it can read and manage the voice
+model, and stop a reading, but never start, pause or move one, or see the text.
 
 **Where it shows:**
 

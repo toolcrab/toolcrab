@@ -1353,5 +1353,6 @@ fn a_refusal_outside_read_stops_the_reading_that_runs_then_tells() {
 
 mod controls;
 mod ducking;
+mod sample_cache;
 mod seek;
 mod start;

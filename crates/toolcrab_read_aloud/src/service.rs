@@ -4,7 +4,8 @@
 //! the disk, the search for the helper, a download, a deletion, the drop of the holder) runs on
 //! a thread of its own; the calls of the feature only read and change the cached state. Each
 //! change is published as a `Status`. At quit, `finish_stops` waits for the holders a stop drops.
-//! `read` reads text aloud with the model.
+//! `read` reads text aloud with the model; `samples` keeps the audio of the app's samples, removed
+//! with the model.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use toolcrab_tts::models::ModelSet;
 use toolcrab_tts::{Engine, Error, LoadOptions, Loads, ModelFiles, SpeechHolder};
 
 mod read;
+mod samples;
 
 pub use read::{
     Chosen, Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
@@ -611,6 +613,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         let failure = match result {
             Ok(removed) => {
                 log::info!("read aloud: voice model deleted ({removed})");
+                samples::forget(&self.dir.join(samples::SAMPLES_DIR));
                 None
             }
             Err(error) => {
