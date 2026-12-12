@@ -65,6 +65,7 @@ struct Request {
     voice_text: String,
     duration: Option<f64>,
     steps: u32,
+    t_shift: f32,
     seed: u64,
 }
 

@@ -95,8 +95,8 @@ void tts_voice_free(tts_voice * v) {
 }
 
 // One buffered synthesis in a single engine pass (chunking off, post step off); sampling stays
-// at the engine defaults. frames > 0 fixes the length in codec frames, frames <= 0 lets the
-// engine estimate it; steps <= 0 keeps the default. On success *samples (free with
+// at the engine defaults but for steps and t_shift. frames > 0 fixes the length in codec frames,
+// frames <= 0 lets the engine estimate it; steps <= 0 and t_shift <= 0 keep the default. On success *samples (free with
 // tts_samples_free) holds *n_samples mono 24 kHz floats.
 int tts_synthesize(ov_context *      ov,
                    const char *      text,
@@ -104,6 +104,7 @@ int tts_synthesize(ov_context *      ov,
                    const char *      voice_text,
                    int               frames,
                    int               steps,
+                   float             t_shift,
                    uint64_t          seed,
                    float **          samples,
                    int *             n_samples) {
@@ -119,6 +120,9 @@ int tts_synthesize(ov_context *      ov,
     p.postproc           = false;
     if (steps > 0) {
         p.mg_num_step = steps;
+    }
+    if (t_shift > 0.0f) {
+        p.mg_t_shift = t_shift;
     }
 
     ov_audio out = {};

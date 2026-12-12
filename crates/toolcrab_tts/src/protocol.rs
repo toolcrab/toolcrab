@@ -8,6 +8,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::engine::{Error, Result, SAMPLE_RATE, Unit};
+use crate::tier::T_SHIFT;
 
 /// Bytes in a frame header: kind `u8`, id `u64` LE, payload length `u32` LE.
 const HEADER_LEN: usize = 13;
@@ -30,10 +31,11 @@ struct Request<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     duration: Option<f64>,
     steps: u32,
+    t_shift: f32,
     seed: u64,
 }
 
-/// The request line for `unit` with `id`, newline included.
+/// The request line for `unit` with `id`, newline included; every unit with [`T_SHIFT`].
 pub(crate) fn request_line(id: u64, unit: &Unit) -> Result<Vec<u8>> {
     let request = Request {
         id,
@@ -42,6 +44,7 @@ pub(crate) fn request_line(id: u64, unit: &Unit) -> Result<Vec<u8>> {
         voice_text: &unit.voice.text,
         duration: unit.duration,
         steps: unit.steps,
+        t_shift: T_SHIFT,
         seed: unit.seed,
     };
     let mut line = serde_json::to_vec(&request)
@@ -155,12 +158,24 @@ mod tests {
         let line = decoded(&request_line(7, &unit()).unwrap());
         let mut keys: Vec<&str> = line.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["id", "seed", "steps", "text", "voice", "voice_text"]);
+        assert_eq!(
+            keys,
+            [
+                "id",
+                "seed",
+                "steps",
+                "t_shift",
+                "text",
+                "voice",
+                "voice_text"
+            ]
+        );
         assert_eq!(line["id"], 7);
         assert_eq!(line["text"], "Привіт.");
         assert_eq!(line["voice"], "/v/uk.rvq");
         assert_eq!(line["voice_text"], "Ref \"q\".");
         assert_eq!(line["steps"], 32);
+        assert_eq!(line["t_shift"].to_string(), "0.03", "the shortest decimal");
         assert_eq!(line["seed"], 42);
 
         let timed = Unit {
@@ -175,6 +190,18 @@ mod tests {
             (line["steps"].as_u64(), line["seed"].as_u64()),
             (Some(16), Some(3))
         );
+    }
+
+    #[test]
+    fn a_unit_of_the_gpu_tier_asks_for_16_steps_and_t_shift_0_03() {
+        let tier = crate::tier(true, Some(16 << 30)).unwrap();
+        let unit = Unit {
+            steps: tier.steps,
+            ..unit()
+        };
+        let line = decoded(&request_line(1, &unit).unwrap());
+        assert_eq!(line["steps"], 16);
+        assert_eq!(line["t_shift"].as_f64().map(|t| t as f32), Some(0.03));
     }
 
     #[cfg(unix)]

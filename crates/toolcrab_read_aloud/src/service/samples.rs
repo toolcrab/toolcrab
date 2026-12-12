@@ -12,6 +12,7 @@ use toolcrab_platform::owner_only::write_atomically;
 use toolcrab_speech::wav;
 use toolcrab_tts::SAMPLE_RATE;
 use toolcrab_tts::models::ModelSet;
+use toolcrab_tts::tier::T_SHIFT;
 use toolcrab_tts::voices::Voice;
 
 /// The folder in the model's folder the samples' audio is kept in.
@@ -21,7 +22,7 @@ const LAYOUT: &[u8] = b"toolcrab-sample-1";
 /// The suffix `write_atomically` gives a file while it is written.
 const TEMP: &str = ".tmp";
 
-/// Everything one unit of a sample is voiced from.
+/// Everything one unit of a sample is voiced from, but the schedule every unit has ([`T_SHIFT`]).
 pub(super) struct Key<'a> {
     /// The app's version: an update may voice the same unit otherwise.
     pub app: &'a str,
@@ -34,8 +35,13 @@ pub(super) struct Key<'a> {
 }
 
 impl Key<'_> {
-    /// The file name of the unit's audio: the key's sha256 in lowercase hex, then `.wav`.
+    /// The file name of the unit's audio: the sha256 of the key and [`T_SHIFT`] in lowercase hex,
+    /// then `.wav`.
     pub fn name(&self) -> String {
+        self.name_with(T_SHIFT)
+    }
+
+    fn name_with(&self, t_shift: f32) -> String {
         let mut hash = Sha256::new();
         let mut field = |bytes: &[u8]| {
             hash.update((bytes.len() as u64).to_le_bytes());
@@ -54,6 +60,7 @@ impl Key<'_> {
             None => field(&[]),
         }
         field(&self.steps.to_le_bytes());
+        field(&t_shift.to_bits().to_le_bytes());
         field(&self.seed.to_le_bytes());
         field(&SAMPLE_RATE.to_le_bytes());
         let hex: String = hash
@@ -182,6 +189,11 @@ mod tests {
         ];
         let mut names: HashSet<String> = changed.iter().map(Key::name).collect();
         assert_eq!(names.len(), changed.len(), "each change its own name");
+        assert_eq!(key("Hello!").name_with(T_SHIFT), base);
+        for t_shift in [0.1, 0.02, T_SHIFT + f32::EPSILON] {
+            let name = key("Hello!").name_with(t_shift);
+            assert!(names.insert(name), "t_shift {t_shift} its own name");
+        }
         assert!(names.insert(base), "none is the base's");
     }
 

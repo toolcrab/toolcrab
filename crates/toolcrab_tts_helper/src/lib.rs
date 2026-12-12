@@ -20,7 +20,8 @@
 //! engine's own chunking is off, and no language hint is passed. The engine post step is off, so
 //! the audio is the raw decode (no loudness rescale). With `duration`, its length is that time
 //! rounded down to whole 40 ms codec frames ([`FRAME_SAMPLES`] samples), at least one frame
-//! ([`duration_frames`]). Sampling stays at the engine defaults (guidance 2.0, t_shift 0.1). On
+//! ([`duration_frames`]). Sampling stays at the engine defaults (guidance 2.0) but for `steps` and
+//! `t_shift` when a request sets them. On
 //! stdin EOF the helper exits with 0. There is no cancel message: a unit, once read, runs to
 //! its `End`.
 //!
@@ -32,6 +33,7 @@
 //!   pass near the [`MAX_DURATION_SECS`] cap (about 30 s with a normal-pace reference).
 //! - `duration`: finite, above 0, at most [`MAX_DURATION_SECS`].
 //! - `steps`: [`MIN_STEPS`]..=[`MAX_STEPS`].
+//! - `t_shift`: finite, above 0, at most [`MAX_T_SHIFT`].
 //! - `voice`: at most [`MAX_VOICE_SECS`] of reference audio, and every code a real codebook
 //!   entry (below 1024).
 //!
@@ -85,6 +87,9 @@ pub const MIN_STEPS: u32 = 1;
 /// Most sampling steps (twice the engine default).
 pub const MAX_STEPS: u32 = 64;
 
+/// Largest `t_shift`: a linear schedule; the engine default is 0.1.
+pub const MAX_T_SHIFT: f32 = 1.0;
+
 /// Longest reference voice, in seconds of decoded audio.
 pub const MAX_VOICE_SECS: u32 = 30;
 
@@ -115,6 +120,10 @@ pub struct Request {
     /// Sampling steps; absent: the engine default (32).
     #[serde(default)]
     pub steps: Option<u32>,
+    /// Shape of the sampling schedule `s·t / (1 + (s − 1)·t)`: lower commits to tokens later;
+    /// absent: the engine default (0.1).
+    #[serde(default)]
+    pub t_shift: Option<f32>,
     /// Sampling seed; absent: [`DEFAULT_SEED`].
     #[serde(default)]
     pub seed: Option<u64>,
@@ -154,6 +163,14 @@ pub fn parse_request(line: &[u8]) -> Result<Request, (u64, String)> {
         return Err((
             id,
             format!("bad request: steps {steps}, not in {MIN_STEPS}..={MAX_STEPS}"),
+        ));
+    }
+    if let Some(t) = request.t_shift
+        && !(t.is_finite() && t > 0.0 && t <= MAX_T_SHIFT)
+    {
+        return Err((
+            id,
+            format!("bad request: t_shift {t}, not in (0, {MAX_T_SHIFT}]"),
         ));
     }
     Ok(request)
@@ -363,7 +380,7 @@ mod tests {
 
     #[test]
     fn parses_a_full_and_a_minimal_request() {
-        let full = br#"{"id":5,"text":"Hi.","voice":"/v/uk.rvq","voice_text":"Ref.","duration":2.5,"steps":16,"seed":3}"#;
+        let full = br#"{"id":5,"text":"Hi.","voice":"/v/uk.rvq","voice_text":"Ref.","duration":2.5,"steps":16,"t_shift":0.03,"seed":3}"#;
         assert_eq!(
             parse_request(full).unwrap(),
             Request {
@@ -373,12 +390,17 @@ mod tests {
                 voice_text: "Ref.".into(),
                 duration: Some(2.5),
                 steps: Some(16),
+                t_shift: Some(0.03),
                 seed: Some(3),
             }
         );
         let minimal = br#"{"id":6,"text":"Hi.","voice":"a.rvq","voice_text":""}"#;
         let r = parse_request(minimal).unwrap();
         assert_eq!((r.duration, r.steps, r.seed), (None, None, None));
+        assert_eq!(
+            r.t_shift, None,
+            "an older caller's request keeps the engine default"
+        );
     }
 
     #[test]
@@ -396,6 +418,7 @@ mod tests {
             br#"{"id":9,"text":"a","voice":"v","voice_text":"","duration":0}"#,
             br#"{"id":9,"text":"a","voice":"v","voice_text":"","duration":-1}"#,
             br#"{"id":9,"text":"a","voice":"v","voice_text":"","steps":0}"#,
+            br#"{"id":9,"text":"a","voice":"v","voice_text":"","t_shift":0}"#,
         ] {
             assert_eq!(err(line).0, 9, "{}", String::from_utf8_lossy(line));
         }
@@ -438,6 +461,20 @@ mod tests {
         ] {
             assert_eq!(with("steps", steps.into()).is_ok(), ok, "{steps}");
         }
+    }
+
+    #[test]
+    fn t_shift_limit_edges() {
+        for ok in [1e-6, 0.03, 0.1, f64::from(MAX_T_SHIFT)] {
+            let r = with("t_shift", ok.into()).unwrap();
+            assert_eq!(r.t_shift, Some(ok as f32), "{ok}");
+        }
+        for bad in [0.0, -0.0, -0.03, 1.0001, 1e300] {
+            assert!(with("t_shift", bad.into()).is_err(), "{bad}");
+        }
+        assert!(with("t_shift", "0.03".into()).is_err(), "a string");
+        let huge = br#"{"id":9,"text":"a","voice":"v","voice_text":"","t_shift":1e400}"#;
+        assert!(parse_request(huge).is_err());
     }
 
     #[test]

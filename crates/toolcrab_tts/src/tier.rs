@@ -1,14 +1,19 @@
-//! The quality tier a machine gets: the model's quantisation and the sampling steps, or none.
+//! The quality tier a machine gets: the model's quantisation and the sampling steps, or none;
+//! and the sampling schedule ([`T_SHIFT`]) of every tier.
 
 const GIB: u64 = 1 << 30;
 
 /// Memory from which the Q8 model is used; below it, and with the memory unknown, Q4. Q8 peaks
 /// at about 1.4 GB while the reading app (a browser, an editor) stays open beside it.
 pub const Q8_MIN_MEMORY: u64 = 8 * GIB;
-/// Sampling steps with a GPU (the engine's default).
-pub const GPU_STEPS: u32 = 32;
+/// Sampling steps with a GPU: half the engine's default, so about half its voicing time.
+pub const GPU_STEPS: u32 = 16;
 /// Sampling steps on the CPU alone; still slower than real time there.
 pub const CPU_STEPS: u32 = 8;
+/// The engine's `t_shift` for every unit (its default is 0.1): how late in the steps the engine
+/// commits to tokens, lower is later.
+// At 16 steps 0.1 mis-voices words in about one take of ten, 0.03 in about one of a hundred.
+pub const T_SHIFT: f32 = 0.03;
 /// Whether a machine without a GPU is offered speech at all.
 pub const CPU_OFFERED: bool = false;
 
@@ -70,17 +75,17 @@ mod tests {
     ];
 
     #[test]
-    fn with_a_gpu_32_steps_and_q8_from_eight_gib() {
+    fn with_a_gpu_16_steps_and_q8_from_eight_gib() {
         let want = [
-            t(Quant::Q4, 32),
-            t(Quant::Q4, 32),
-            t(Quant::Q4, 32),
-            t(Quant::Q4, 32),
-            t(Quant::Q4, 32),
-            t(Quant::Q8, 32),
-            t(Quant::Q8, 32),
-            t(Quant::Q8, 32),
-            t(Quant::Q8, 32),
+            t(Quant::Q4, 16),
+            t(Quant::Q4, 16),
+            t(Quant::Q4, 16),
+            t(Quant::Q4, 16),
+            t(Quant::Q4, 16),
+            t(Quant::Q8, 16),
+            t(Quant::Q8, 16),
+            t(Quant::Q8, 16),
+            t(Quant::Q8, 16),
         ];
         for (memory, want) in MEMORIES.into_iter().zip(want) {
             assert_eq!(tier(true, memory), want, "{memory:?}");
@@ -118,10 +123,10 @@ mod tests {
     }
 
     #[test]
-    fn the_steps_are_within_the_engine_limits() {
+    fn the_steps_and_t_shift_are_within_the_helpers_limits() {
         for steps in [GPU_STEPS, CPU_STEPS] {
             assert!((crate::engine::MIN_STEPS..=crate::engine::MAX_STEPS).contains(&steps));
         }
-        assert_eq!(GPU_STEPS, crate::engine::DEFAULT_STEPS);
+        assert!((f32::MIN_POSITIVE..=1.0).contains(&T_SHIFT));
     }
 }
