@@ -1,0 +1,282 @@
+//! Live check of web selections read through the real entry ([`MacSelection::read_in`], which
+//! [`SelectionSource::read`] runs on the system-wide element), asked of a Chrome this test starts
+//! with its own profile and of no other process. Opt-in: with the Accessibility permission granted
+//! to the terminal, run
+//! `TOOLCRAB_LIVE_CHROME=1 cargo test -p toolcrab_platform --lib live -- --ignored --nocapture`
+//! (`TOOLCRAB_CHROME` names another Chrome binary). It serves `fixtures/` on 127.0.0.1; each page
+//! selects its range on load from the URL hash (`select.js`), so no debugging port is opened, and
+//! the tree is switched on as the copy-on-select watch does it (`AXEnhancedUserInterface`).
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+
+use super::*;
+
+const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+/// How long a page may take to load, select and show its tree.
+const LOAD_WAIT: Duration = Duration::from_secs(20);
+/// Wide enough for the fixture's narrow column, which Chrome hyphenates.
+const WINDOW_WIDTH: u32 = 900;
+
+/// Serves the fixtures on 127.0.0.1; each request for `/ready…` is told on the channel instead.
+fn serve() -> (u16, Receiver<String>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/macos/selection/fixtures");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let port = listener.local_addr().expect("its address").port();
+    let (ready, told) = channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_err() {
+                continue;
+            }
+            let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
+            let path = path.split('?').next().unwrap_or("/");
+            let mut stream = &stream;
+            if path.starts_with("/ready") {
+                let _ = ready.send(path.to_owned());
+                let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            let kind = if path.ends_with(".js") {
+                "text/javascript"
+            } else {
+                "text/html; charset=utf-8"
+            };
+            let name = path.trim_start_matches('/');
+            let body = (!name.contains(['/', '\\']))
+                .then(|| std::fs::read(root.join(name)).ok())
+                .flatten();
+            let reply = match body {
+                Some(body) => [
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes(),
+                    body,
+                ]
+                .concat(),
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_vec(),
+            };
+            let _ = stream.write_all(&reply);
+        }
+    });
+    (port, told)
+}
+
+/// A Chrome of this test's own, with its own profile; quit when dropped.
+struct Chrome {
+    child: Child,
+    binary: String,
+    profile: PathBuf,
+}
+
+impl Chrome {
+    fn launch(url: &str) -> Self {
+        let binary = std::env::var("TOOLCRAB_CHROME").unwrap_or_else(|_| CHROME.into());
+        let profile =
+            std::env::temp_dir().join(format!("toolcrab-live-chrome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        let child = Command::new(&binary)
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+            ])
+            .arg(format!("--window-size={WINDOW_WIDTH},900"))
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Chrome starts");
+        Self {
+            child,
+            binary,
+            profile,
+        }
+    }
+
+    fn pid(&self) -> i32 {
+        i32::try_from(self.child.id()).expect("a pid")
+    }
+
+    /// This Chrome's application element, after checking it is still this test's process.
+    fn app(&mut self) -> Owned {
+        assert!(
+            self.child.try_wait().expect("Chrome's state").is_none(),
+            "Chrome quit"
+        );
+        let app = ax::application(self.pid()).expect("Chrome's element");
+        assert_eq!(ax::pid(&app), Some(self.pid()), "asked another process");
+        app
+    }
+
+    /// Opens `url` in a new tab of this Chrome, which takes the focus.
+    fn open(&self, url: &str) {
+        Command::new(&self.binary)
+            .arg(format!("--user-data-dir={}", self.profile.display()))
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("Chrome takes the page");
+    }
+
+    /// The selection as the real entry reads it, asked of this Chrome only.
+    fn read(&mut self) -> Option<String> {
+        let app = self.app();
+        match MacSelection::default().read_in(&app, SelectionEnd::default()) {
+            Ok(Some(Selected::Text(read))) => Some(read.text),
+            _ => None,
+        }
+    }
+
+    /// The selection's text exactly as this Chrome gives it, unrepaired.
+    fn raw(&mut self) -> Option<String> {
+        let focused = ax::element_attribute(&self.app(), ns_string!("AXFocusedUIElement"))?;
+        assert_eq!(ax::pid(&focused), Some(self.pid()), "asked another process");
+        ax::string_attribute(&focused, ns_string!("AXSelectedText"))
+    }
+}
+
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        // SAFETY: signals only the process this test started.
+        unsafe { libc::kill(self.pid(), libc::SIGTERM) };
+        let quit = Instant::now() + Duration::from_secs(10);
+        while self.child.try_wait().ok().flatten().is_none() && Instant::now() < quit {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+/// A selection of the fixture page and the text it reads as.
+struct Case {
+    name: &'static str,
+    from: &'static str,
+    to: &'static str,
+    /// Made from its end to its start, as a drag upwards does.
+    back: bool,
+    expected: &'static str,
+}
+
+const PARAGRAPH: &str = "Разберетесь, почему необходимо тестировать поведение приложения, а не \
+                         детали реализации. Изучите контракты, инварианты, стратегии покрытия и \
+                         архитектурные принципы, позволяющие безопасно изменять кодовую базу.";
+
+fn cases() -> Vec<Case> {
+    let heading_and_paragraph =
+        || format!("Принципы современного тестирования\n{PARAGRAPH}").leak() as &'static str;
+    vec![
+        Case {
+            name: "heading and paragraph, cold first read",
+            from: "Принципы",
+            to: "кодовую базу.",
+            back: false,
+            expected: heading_and_paragraph(),
+        },
+        Case {
+            name: "heading and paragraph selected upwards",
+            from: "Принципы",
+            to: "кодовую базу.",
+            back: true,
+            expected: heading_and_paragraph(),
+        },
+        Case {
+            name: "from the middle of a paragraph",
+            from: "почему необходимо",
+            to: "кодовую базу.",
+            back: false,
+            expected: PARAGRAPH.split_once(", ").expect("a comma").1,
+        },
+        Case {
+            name: "heading and list",
+            from: "Инфраструктура",
+            to: "полная изоляция.",
+            back: false,
+            // Chrome gives the list markers it draws as selected text.
+            expected: "Инфраструктура тестирования\n• параллельное выполнение;\n• полная изоляция.",
+        },
+    ]
+}
+
+fn hash(case: &Case, ready: &str) -> String {
+    let encoded = |text: &str| {
+        text.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    format!(
+        "#from={}&to={}&ready={ready}&press=1{}",
+        encoded(case.from),
+        encoded(case.to),
+        if case.back { "&back=1" } else { "" }
+    )
+}
+
+fn wait_ready(told: &Receiver<String>, id: &str) {
+    let until = Instant::now() + LOAD_WAIT;
+    while told
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| panic!("page {id} did not select in time"))
+        != id
+    {}
+}
+
+#[test]
+#[ignore = "starts Chrome: TOOLCRAB_LIVE_CHROME=1, see the module doc"]
+fn web_selections_are_read_repaired_through_the_real_entry() {
+    if std::env::var_os("TOOLCRAB_LIVE_CHROME").is_none() {
+        return;
+    }
+    let (port, told) = serve();
+    let url = |case: &Case, ready: &str| {
+        format!("http://127.0.0.1:{port}/article.html{}", hash(case, ready))
+    };
+    let cases = cases();
+    let mut chrome = Chrome::launch(&url(&cases[0], "/ready-0"));
+    wait_ready(&told, "/ready-0");
+    let app = chrome.app();
+    ax::set_flag(&app, TreeFlag::Enhanced.name(), true);
+    let mut failed = Vec::new();
+    for (index, case) in cases.iter().enumerate() {
+        if index > 0 {
+            let ready = format!("/ready-{index}");
+            chrome.open(&url(case, &ready));
+            wait_ready(&told, &ready);
+        }
+        // Every read, from the first one at a cold tree on, is nothing yet or the repaired text.
+        let until = Instant::now() + LOAD_WAIT;
+        let read = loop {
+            let read = chrome.read();
+            if read.is_some() || Instant::now() >= until {
+                break read;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let raw = chrome.raw().unwrap_or_default();
+        eprintln!("{}: raw {raw:?}\n  read {read:?}", case.name);
+        if index == 0 {
+            assert!(
+                raw.contains('\u{2010}') && !raw.ends_with('.'),
+                "the page no longer shows a drawn hyphen and a cut tail: {raw:?}"
+            );
+        }
+        if read.as_deref() != Some(case.expected) {
+            failed.push(case.name);
+        }
+    }
+    assert!(failed.is_empty(), "not repaired: {failed:?}");
+}

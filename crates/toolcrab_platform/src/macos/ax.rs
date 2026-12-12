@@ -84,6 +84,13 @@ unsafe extern "C" {
     fn CFArrayGetTypeID() -> usize;
     fn CFArrayGetCount(array: CFTypeRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
+    fn CFArrayCreate(
+        allocator: CFTypeRef,
+        values: *const CFTypeRef,
+        count: isize,
+        callbacks: *const c_void,
+    ) -> CFTypeRef;
+    static kCFTypeArrayCallBacks: c_void;
     fn CFNumberGetTypeID() -> usize;
     fn CFNumberGetValue(number: CFTypeRef, kind: isize, out: *mut c_void) -> u8;
     static kCFBooleanTrue: CFTypeRef;
@@ -295,6 +302,32 @@ pub(super) fn marker_range(start: &Owned, end: &Owned) -> Option<Owned> {
     Owned::new(unsafe { AXTextMarkerRangeCreate(ptr::null(), start.0, end.0) })
 }
 
+/// Markers `a` and `b` in text order, as `element`'s app orders them; `None` when either is no
+/// marker or the app cannot tell.
+pub(super) fn in_order(element: &Owned, a: &Owned, b: &Owned) -> Option<(Owned, Owned)> {
+    // SAFETY: reads a constant.
+    let marker = unsafe { AXTextMarkerGetTypeID() };
+    if a.type_id() != marker || b.type_id() != marker {
+        return None;
+    }
+    let values = [a.0, b.0];
+    // SAFETY: two live markers, retained by the new array we own; the callbacks are a constant.
+    let pair = Owned::new(unsafe {
+        CFArrayCreate(
+            ptr::null(),
+            values.as_ptr(),
+            2,
+            (&raw const kCFTypeArrayCallBacks).cast(),
+        )
+    })?;
+    let range = parameterized(
+        element,
+        ns_string!("AXTextMarkerRangeForUnorderedTextMarkers"),
+        &pair,
+    )?;
+    marker_ends(&range)
+}
+
 /// The integer `value` holds when it is a CFNumber.
 pub(super) fn number(value: &Owned) -> Option<i64> {
     // SAFETY: reads a constant.
@@ -417,5 +450,16 @@ mod tests {
         let system = system_wide().expect("the system-wide element");
         assert!(children(&system).is_empty());
         assert!(!perform(&system, ns_string!("AXPress")));
+    }
+
+    #[test]
+    fn only_two_text_markers_are_put_in_order() {
+        let system = system_wide().expect("the system-wide element");
+        // SAFETY: retains a live, toll-free bridged string we then own a reference to.
+        let text = Owned::new(unsafe { CFRetain(key(ns_string!("marker"))) }).unwrap();
+        let value = range_value(0, 1).expect("a range value");
+        assert!(in_order(&system, &text, &text).is_none());
+        assert!(in_order(&system, &text, &value).is_none());
+        assert!(in_order(&system, &value, &value).is_none());
     }
 }

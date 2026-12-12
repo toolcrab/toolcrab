@@ -150,8 +150,17 @@ pub(crate) enum Reach {
     Part,
 }
 
-/// `plain`, a selection's text, with what `blocks` tells about it: `None` when nothing changes or
-/// `plain` is not, solid character by solid character, the start of the blocks laid end to end.
+/// Why [`repair`] keeps a selection's plain text as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    /// Nothing in it needs repair.
+    Unchanged,
+    /// It is not, solid character by solid character, the start of the blocks laid end to end.
+    Mismatch,
+}
+
+/// `plain`, a selection's text, with what `blocks` tells about it; why not ([`Kept`]) when nothing
+/// changes or the blocks are of another text.
 ///
 /// - A `\n` goes where one block ends and the next starts, when `plain` has no whitespace there:
 ///   Chromium joins a heading and the paragraph under it, or two list items, with nothing.
@@ -163,9 +172,9 @@ pub(crate) enum Reach {
 ///
 /// Each block is the text of one paragraph as the browser reports it, the first one starting
 /// where the selection starts.
-pub(crate) fn repaired(plain: &str, blocks: &[String], reach: &Reach) -> Option<String> {
+pub(crate) fn repair(plain: &str, blocks: &[String], reach: &Reach) -> Result<String, Kept> {
     if solid_len(plain) == 0 {
-        return None;
+        return Err(Kept::Unchanged);
     }
     let mut whole: Vec<char> = Vec::new();
     for block in blocks {
@@ -218,10 +227,10 @@ pub(crate) fn repaired(plain: &str, blocks: &[String], reach: &Reach) -> Option<
                 changed = true;
             }
             out.extend(&plain[i..]);
-            return changed.then_some(out);
+            return changed.then_some(out).ok_or(Kept::Unchanged);
         }
         if whole.get(at) != Some(&c) {
-            return None;
+            return Err(Kept::Mismatch);
         }
         if broke && !spaced && !out.is_empty() {
             out.push('\n');
@@ -235,7 +244,13 @@ pub(crate) fn repaired(plain: &str, blocks: &[String], reach: &Reach) -> Option<
         changed |= !end.cut.is_empty();
         out.push_str(&end.cut);
     }
-    changed.then_some(out)
+    changed.then_some(out).ok_or(Kept::Unchanged)
+}
+
+/// [`repair`], `None` when it keeps the plain text.
+#[cfg(test)]
+fn repaired(plain: &str, blocks: &[String], reach: &Reach) -> Option<String> {
+    repair(plain, blocks, reach).ok()
 }
 
 /// Whether `whole` goes on with `cut` from `at`, but for drawn hyphens.
@@ -961,6 +976,78 @@ mod tests {
             ("日本", 2),
         ] {
             assert_eq!(solid_len(text), count, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_plain_text_tells_whether_it_was_of_another_text() {
+        let all = Reach::All(None);
+        for (case, plain, marked, reach, expected) in [
+            (
+                "no solid character",
+                " \n",
+                "Заголовок",
+                &all,
+                Err(Kept::Unchanged),
+            ),
+            ("empty", "", "", &all, Err(Kept::Unchanged)),
+            (
+                "already as drawn",
+                "Один абзац.",
+                "Один абзац.",
+                &all,
+                Err(Kept::Unchanged),
+            ),
+            (
+                "break already there",
+                "Заголовок\nТекст",
+                "Заголовок\nТекст",
+                &all,
+                Err(Kept::Unchanged),
+            ),
+            (
+                "no block walked",
+                "ЗаголовокТекст",
+                "",
+                &Reach::Part,
+                Err(Kept::Unchanged),
+            ),
+            (
+                "another text from the start",
+                "Другой",
+                "Иной",
+                &all,
+                Err(Kept::Mismatch),
+            ),
+            (
+                "another text from the middle",
+                "ЗаголовокТекст",
+                "Заголовок\nТоже",
+                &all,
+                Err(Kept::Mismatch),
+            ),
+            (
+                "the rest past a walked paragraph",
+                "ЗаголТекст",
+                "Загол",
+                &Reach::Part,
+                Ok("Загол\nТекст"),
+            ),
+            (
+                "glued heading",
+                "ЗаголовокТекст",
+                "Заголовок\nТекст",
+                &all,
+                Ok("Заголовок\nТекст"),
+            ),
+        ] {
+            assert_eq!(
+                repair(plain, &blocks(marked), reach)
+                    .as_deref()
+                    .map_err(|kept| *kept),
+                expected,
+                "{case}"
+            );
         }
     }
 }

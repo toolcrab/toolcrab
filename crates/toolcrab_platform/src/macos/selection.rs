@@ -30,7 +30,7 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 
 use super::ax::{self, Owned};
 use super::primary_height;
-use crate::selection_text::{End, Reach, end_of, repaired, solid_len};
+use crate::selection_text::{End, Kept, Reach, end_of, repair, solid_len};
 use crate::{
     CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
     SelectionEnd, SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
@@ -360,34 +360,9 @@ impl SelectionSource for MacSelection {
         if !super::paste::accessibility_granted() {
             bail!("reading the selection needs the Accessibility permission");
         }
-        let deadline = Instant::now() + READ_BUDGET;
         autoreleasepool(|_| {
             let system = ax::system_wide().context("no system-wide Accessibility element")?;
-            let mut focused = ax::element_attribute(&system, ns_string!("AXFocusedUIElement"));
-            if focused.is_none() && self.build_frontmost_tree() {
-                std::thread::sleep(TREE_WAIT);
-                focused = ax::element_attribute(&system, ns_string!("AXFocusedUIElement"));
-            }
-            if let Some(focused) = &focused {
-                match selection_in(focused, 0, deadline) {
-                    Found::Secure => return Ok(None),
-                    Found::Text(read) => return Ok(Some(Selected::Text(read))),
-                    Found::Nothing => {}
-                }
-            }
-            let under = end.at.and_then(|at| ax::element_at(&system, at));
-            let pressed = end.from.and_then(|from| ax::element_at(&system, from));
-            match under
-                .as_ref()
-                .map(|under| selection_in(under, MAX_PARENTS, deadline))
-            {
-                Some(Found::Text(read)) => return Ok(Some(Selected::Text(read))),
-                Some(Found::Secure) => return Ok(None),
-                _ => {}
-            }
-            Ok(self
-                .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
-                .map(Selected::CanCopy))
+            self.read_in(&system, end)
         })
     }
 
@@ -429,6 +404,36 @@ impl SelectionSource for MacSelection {
 }
 
 impl MacSelection {
+    /// [`SelectionSource::read`] asking `asked`: the system-wide element, or one app's element.
+    fn read_in(&self, asked: &Owned, end: SelectionEnd) -> Result<Option<Selected>> {
+        let deadline = Instant::now() + READ_BUDGET;
+        let mut focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
+        if focused.is_none() && self.build_frontmost_tree() {
+            std::thread::sleep(TREE_WAIT);
+            focused = ax::element_attribute(asked, ns_string!("AXFocusedUIElement"));
+        }
+        if let Some(focused) = &focused {
+            match selection_in(focused, 0, deadline) {
+                Found::Secure => return Ok(None),
+                Found::Text(read) => return Ok(Some(Selected::Text(read))),
+                Found::Nothing => {}
+            }
+        }
+        let under = end.at.and_then(|at| ax::element_at(asked, at));
+        let pressed = end.from.and_then(|from| ax::element_at(asked, from));
+        match under
+            .as_ref()
+            .map(|under| selection_in(under, MAX_PARENTS, deadline))
+        {
+            Some(Found::Text(read)) => return Ok(Some(Selected::Text(read))),
+            Some(Found::Secure) => return Ok(None),
+            _ => {}
+        }
+        Ok(self
+            .copy_offer(focused.as_ref(), under.as_ref(), pressed.as_ref(), deadline)
+            .map(Selected::CanCopy))
+    }
+
     /// The app in front's own Copy, when it is enabled and `under` (the element at the end of
     /// the gesture) is that app's: never Toolcrab's, nor when the gesture worked a control
     /// (`pressed`: the element at its press). Logs why not at debug.
@@ -889,8 +894,10 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
         // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
         // Outside web content this costs one attribute call that answers nothing.
-        let read = blocks(element, &text, deadline)
-            .and_then(|(blocks, reach)| repaired(&text, &blocks, &reach));
+        let (read, left) = web_repaired(element, &text, deadline);
+        if let Some(left) = left {
+            log::debug!("selection: web text left as read: {left:?}");
+        }
         return Some(match read {
             Some(read) => (read, "text markers"),
             None => (text, "text"),
@@ -910,6 +917,42 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
     found(by_markers()).map(|text| (text, "text markers"))
 }
 
+/// Why a selection's text, or its part past the walked blocks, stays as the app gave it; logged
+/// with nothing of the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// No text markers: not web content.
+    NoMarkerRange,
+    /// The read's deadline passed mid-walk.
+    Deadline,
+    /// The browser stopped answering mid-walk.
+    Stalled,
+    /// The blocks walked are of another text.
+    Mismatch,
+}
+
+/// `plain` repaired with the blocks of `element`'s selection ([`blocks`], [`repair`]), `None` when
+/// it stays as it is; and why all or part of it stays.
+fn web_repaired(element: &Owned, plain: &str, deadline: Instant) -> (Option<String>, Option<Left>) {
+    let Some((blocks, reach)) = blocks(element, plain, deadline) else {
+        return (None, Some(Left::NoMarkerRange));
+    };
+    let late = Instant::now() >= deadline;
+    told(repair(plain, &blocks, &reach), &reach, late)
+}
+
+/// What [`web_repaired`] tells of a `repair` of blocks reaching `reach`, walked until the deadline
+/// when `late`.
+fn told(repair: Result<String, Kept>, reach: &Reach, late: bool) -> (Option<String>, Option<Left>) {
+    let cut_short =
+        (*reach == Reach::Part).then_some(if late { Left::Deadline } else { Left::Stalled });
+    match repair {
+        Ok(read) => (Some(read), cut_short),
+        Err(Kept::Unchanged) => (None, cut_short),
+        Err(Kept::Mismatch) => (None, Some(Left::Mismatch)),
+    }
+}
+
 /// The paragraphs `element`'s selection spans, from where it starts, as many as hold all of
 /// `plain`, each as the browser draws it, and how far they reach ([`Reach`]); `None` without
 /// text markers. When `deadline` passes or the browser stops answering mid-walk, the paragraphs
@@ -920,24 +963,47 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(Vec<String
         Instant::now,
         deadline,
     )?;
-    let (start, end) = ax::marker_ends(&range)?;
-    let string = |range: &Owned| {
-        ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), range)?.string()
+    let (anchor, focus) = ax::marker_ends(&range)?;
+    // Chrome's range runs from where the selection was begun: from its end when made upwards.
+    let (start, end) = ax::in_order(element, &anchor, &focus).unwrap_or((anchor, focus));
+    let ask = |name, marker: &Owned| ax::parameterized(element, name, marker);
+    let string = |from: &Owned, to: &Owned| {
+        ax::parameterized(
+            element,
+            ns_string!("AXStringForTextMarkerRange"),
+            &ax::marker_range(from, to)?,
+        )?
+        .string()
+    };
+    let paragraph_end = |from: &Owned| {
+        let next = ask(
+            ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
+            from,
+        )?;
+        Some((string(from, &next)?, next))
+    };
+    // Chrome finds no paragraph end from inside a paragraph's text, only from the one before it.
+    let own_paragraph_end = |from: &Owned| {
+        let start = ask(
+            ns_string!("AXPreviousParagraphStartTextMarkerForTextMarker"),
+            from,
+        )?;
+        let before = ask(ns_string!("AXPreviousTextMarkerForTextMarker"), &start)?;
+        let next = ask(
+            ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
+            &before,
+        )?;
+        Some((string(from, &next)?, next))
     };
     let wanted = solid_len(plain);
     let (mut blocks, mut held, mut empty) = (Vec::new(), 0, 0);
     let mut at = start;
     while held < wanted {
-        let step = (Instant::now() < deadline)
-            .then(|| {
-                let next = ax::parameterized(
-                    element,
-                    ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
-                    &at,
-                )?;
-                Some((string(&ax::marker_range(&at, &next)?)?, next))
-            })
-            .flatten();
+        let in_time = || Instant::now() < deadline;
+        let step = in_time()
+            .then(|| paragraph_end(&at))
+            .flatten()
+            .or_else(|| (blocks.is_empty() && in_time()).then(|| own_paragraph_end(&at))?);
         let Some((block, next)) = step else {
             return Some((blocks, Reach::Part));
         };
@@ -1066,6 +1132,9 @@ fn editability(traits: Traits) -> Editability {
 fn top_left(point: NSPoint, primary_height: f64) -> (f64, f64) {
     (point.x, primary_height - point.y)
 }
+
+#[cfg(test)]
+mod live;
 
 #[cfg(test)]
 mod tests {
@@ -1510,6 +1579,80 @@ mod tests {
         assert!(!timed_out(timeout - Duration::from_millis(1)));
         assert!(timed_out(timeout), "exactly the timeout");
         assert!(timed_out(timeout * 2), "both questions of the pair");
+    }
+
+    #[test]
+    fn a_web_read_left_as_read_tells_why_and_only_then() {
+        let fixed = || Ok::<_, Kept>("fixed".to_owned());
+        let all = Reach::All(None);
+        for (case, repair, reach, late, expected) in [
+            (
+                "repaired whole",
+                fixed(),
+                &all,
+                false,
+                (Some("fixed"), None),
+            ),
+            (
+                "repaired whole, late at the end",
+                fixed(),
+                &all,
+                true,
+                (Some("fixed"), None),
+            ),
+            (
+                "repaired in part, out of time",
+                fixed(),
+                &Reach::Part,
+                true,
+                (Some("fixed"), Some(Left::Deadline)),
+            ),
+            (
+                "repaired in part, browser silent",
+                fixed(),
+                &Reach::Part,
+                false,
+                (Some("fixed"), Some(Left::Stalled)),
+            ),
+            (
+                "nothing to repair",
+                Err(Kept::Unchanged),
+                &all,
+                false,
+                (None, None),
+            ),
+            (
+                "no block walked in time",
+                Err(Kept::Unchanged),
+                &Reach::Part,
+                true,
+                (None, Some(Left::Deadline)),
+            ),
+            (
+                "no block from a silent browser",
+                Err(Kept::Unchanged),
+                &Reach::Part,
+                false,
+                (None, Some(Left::Stalled)),
+            ),
+            (
+                "blocks of another text",
+                Err(Kept::Mismatch),
+                &all,
+                false,
+                (None, Some(Left::Mismatch)),
+            ),
+            (
+                "another text, out of time",
+                Err(Kept::Mismatch),
+                &Reach::Part,
+                true,
+                (None, Some(Left::Mismatch)),
+            ),
+        ] {
+            let (read, left) = told(repair, reach, late);
+            assert_eq!((read.as_deref(), left), expected, "{case}");
+        }
     }
 
     #[test]
