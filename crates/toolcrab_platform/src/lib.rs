@@ -1619,6 +1619,11 @@ pub struct TextBlock {
     /// included.
     pub end: usize,
     pub kind: BlockKind,
+    /// Bytes at the block's start that are the list marker the app reports as its own element
+    /// ("• ", "1. ", its space included), checked to be what the text starts with. 0 when the
+    /// app reports none, when the selection starts past it, and for every kind but
+    /// [`BlockKind::ListItem`]. Never past the block's end; always on a char boundary.
+    pub marker: usize,
 }
 
 /// What a block of a page is, as the app's accessibility reports it.
@@ -1627,7 +1632,8 @@ pub enum BlockKind {
     /// Anything not told to be one of the others.
     Text,
     Heading,
-    /// An item of a list; the marker the app gives as text stays in its text.
+    /// An item of a list; the marker the app gives as text stays in its text
+    /// ([`TextBlock::marker`]).
     ListItem,
 }
 

@@ -91,8 +91,9 @@ const fn syllables_per_second(language: Language) -> Option<f64> {
 
 /// The pieces to speak for `text`, in order; empty when it has nothing to say. The first
 /// sentence is a piece alone, so speech starts fast, unless it is short: then it joins the next
-/// one. A first sentence with a clause mark that [`split::first_clause`] takes is two pieces
-/// instead, cut after that mark, never joined to another. After it, pieces of two sentences,
+/// one. A first sentence with a clause mark that [`split::first_clause`] takes is cut after that
+/// mark instead: its first part is a piece never joined to another, its rest is grouped as any
+/// later sentence is (a short sentence after it may join it). After it, pieces of two sentences,
 /// never across a paragraph or a change of language; an odd last sentence of a paragraph joins
 /// the pair before it when it fits. A
 /// [short](SHORT_UNITS) sentence is never alone in a paragraph with others: it joins the next
@@ -1012,6 +1013,61 @@ pub(crate) mod tests {
             ),
         ] {
             assert_eq!(texts(&prepared(text, &RU)), [head, rest], "{text}");
+        }
+    }
+
+    #[test]
+    fn each_clause_mark_cuts_and_six_words_after_it_are_the_least() {
+        let whole = |text| (text, vec![text]);
+        let cases = [
+            (
+                "We tested the new build all morning; nearly every feature worked without errors.",
+                vec![
+                    "We tested the new build all morning;",
+                    "nearly every feature worked without errors.",
+                ],
+            ),
+            (
+                "The new version of the app – a big step forward for the whole team.",
+                vec![
+                    "The new version of the app –",
+                    "a big step forward for the whole team.",
+                ],
+            ),
+            (
+                "The new version of the app - a big step forward for the whole team.",
+                vec![
+                    "The new version of the app -",
+                    "a big step forward for the whole team.",
+                ],
+            ),
+            // Inside German quotes and a Spanish inverted exclamation: no cut.
+            whole(
+                "Er sagte „wir kommen morgen, wenn das Wetter gut ist“ und ging ohne viele Worte nach Hause.",
+            ),
+            whole(
+                "¡Qué bien salió todo ayer en la oficina, cuando llegó el nuevo jefe del equipo!",
+            ),
+            // Past the closing German quote, a mark cuts again.
+            (
+                "Er sagte „wir kommen“ am Abend, und alle gingen dann sehr zufrieden nach Hause.",
+                vec![
+                    "Er sagte „wir kommen“ am Abend,",
+                    "und alle gingen dann sehr zufrieden nach Hause.",
+                ],
+            ),
+            // Five words after the mark: no cut; six: cut.
+            whole("We checked the new build carefully, and every feature worked fine."),
+            (
+                "We checked the new build carefully, and every single feature worked fine.",
+                vec![
+                    "We checked the new build carefully,",
+                    "and every single feature worked fine.",
+                ],
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(texts(&prepared(text, &RU)), expected, "{text}");
         }
     }
 

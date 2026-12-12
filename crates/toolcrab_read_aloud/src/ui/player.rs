@@ -42,7 +42,8 @@ const TEXT_SIZE: f32 = 15.0;
 const LINE_HEIGHT: f32 = 22.0;
 /// A heading's text size: gpui's `text_lg` at the default rem, fixed as `TEXT_SIZE` is.
 const HEADING_SIZE: f32 = 18.0;
-/// The least width of a list item's marker column, in points: wider markers push the text.
+/// The least width of a list item's marker column, in points: a bullet or a one-digit label
+/// ("1.") and a gap after it at `TEXT_SIZE`; wider markers push the text.
 const MARKER_WIDTH: f32 = 22.0;
 /// The height of the "Preparing speech…" line, in points: its spinner's.
 const STATUS_HEIGHT: f32 = 26.0;

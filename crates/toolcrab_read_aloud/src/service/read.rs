@@ -71,7 +71,8 @@ const MAX_HELD: usize = 2;
 
 /// The fixed part of a unit's voicing, as seconds of speech voiced in the same time: a unit takes
 /// as long as `FIXED_VOICING` plus its own seconds at one pace. Measured with 16 steps on an
-/// Apple GPU: 0.43 s fixed plus 0.068 s per second of speech.
+/// Apple GPU: 0.43 s fixed plus 0.068 s per second of speech, so flat at about 0.58 s up to
+/// about 3 s of speech; `toolcrab_tts`'s first-clause word counts rest on the same measurement.
 const FIXED_VOICING: f64 = 6.0;
 
 /// Whether the player's start waits for the next unit: the speech ready, `ready` seconds as
@@ -266,8 +267,9 @@ fn plain(pieces: Vec<Piece>) -> (Vec<Piece>, Shapes) {
 }
 
 /// The pieces of `text` within `max` characters (`within_limit`), their shapes, and whether it
-/// was cut. With `blocks`, each block is a paragraph of its own, so no piece spans two, and a
-/// list item's marker is taken out of its speech. Without, the pieces of the text as written.
+/// was cut. With `blocks`, each block is a paragraph of its own, so no piece spans two, and the
+/// list marker the app reports (`TextBlock::marker`) is shown, not spoken; a block whose marker
+/// is not on a char boundary keeps all its text. Without, the pieces of the text as written.
 pub(crate) fn prepared(
     text: &str,
     blocks: &[TextBlock],
@@ -284,24 +286,21 @@ pub(crate) fn prepared(
     // Each block's bytes in `joined`, its kind and marker.
     let mut spans: Vec<(Range<usize>, BlockKind, &str)> = Vec::new();
     let mut start = 0;
-    let tail = (blocks.last().is_none_or(|block| block.end < kept.len()))
-        .then_some((kept.len(), BlockKind::Text));
-    let ends = (blocks.iter().map(|block| (block.end, block.kind))).chain(tail);
-    for (end, kind) in ends {
-        let end = end.clamp(start, kept.len());
-        let body = kept.get(start..end).unwrap_or_default().trim();
+    for block in blocks {
+        let end = block.end.clamp(start, kept.len());
+        let whole = kept.get(start..end).unwrap_or_default();
         start = end;
-        let (marker, body) = match kind {
-            BlockKind::ListItem => list_marker(body),
-            BlockKind::Text | BlockKind::Heading => ("", body),
-        };
+        let (marker, body) = whole
+            .split_at_checked(block.marker.min(whole.len()))
+            .unwrap_or(("", whole));
+        let (marker, body) = (marker.trim(), body.trim());
         if body.is_empty() {
             continue;
         }
         if !joined.is_empty() {
             joined.push_str("\n\n");
         }
-        spans.push((joined.len()..joined.len() + body.len(), kind, marker));
+        spans.push((joined.len()..joined.len() + body.len(), block.kind, marker));
         joined.push_str(body);
     }
     let pieces = toolcrab_tts::prepare(&joined, &options);
@@ -317,33 +316,6 @@ pub(crate) fn prepared(
         })
         .collect();
     (pieces, shapes, cut)
-}
-
-/// A list item's leading marker as the page draws it ("•", "◦", "1.", "a)", "iv."), and the
-/// item's text after it; no marker when the item does not start with one.
-fn list_marker(item: &str) -> (&str, &str) {
-    let Some((head, rest)) = item.split_once(char::is_whitespace) else {
-        return ("", item);
-    };
-    let bullet = {
-        let mut chars = head.chars();
-        chars
-            .next()
-            .is_some_and(|c| !c.is_alphanumeric() && chars.next().is_none())
-    };
-    let label = head.strip_suffix(['.', ')']).is_some_and(|label| {
-        let digits = (1..=3).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_digit());
-        let letter = label.len() == 1 && label.bytes().all(|b| b.is_ascii_alphabetic());
-        let roman = (1..=6).contains(&label.len())
-            && (label.bytes().all(|b| b"ivxlc".contains(&b))
-                || label.bytes().all(|b| b"IVXLC".contains(&b)));
-        digits || letter || roman
-    });
-    if bullet || label {
-        (head, rest.trim_start())
-    } else {
-        ("", item)
-    }
 }
 
 /// `text` within `max` characters, and whether it was cut: after the last sentence end or line
@@ -1210,9 +1182,10 @@ impl<E: Engine + 'static> VoiceModel<E> {
                 plain(sample_pieces(&text, reading.language))
             }
             (Found::Text(text, blocks), _) => {
-                let prepared = prepared(&text, &blocks, self.max_chars, reading.language);
-                *cut = prepared.2;
-                (prepared.0, prepared.1)
+                let (pieces, shapes, was_cut) =
+                    prepared(&text, &blocks, self.max_chars, reading.language);
+                *cut = was_cut;
+                (pieces, shapes)
             }
             (Found::Nothing, _) => (Vec::new(), Vec::new()),
             (Found::CopyOnly, _) => return Err(ReadError::CopyFirst),

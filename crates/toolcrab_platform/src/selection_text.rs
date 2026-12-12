@@ -345,7 +345,8 @@ pub(crate) enum Reach {
 /// Why [`split_repair`] keeps a selection's plain text as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kept {
-    /// Nothing in it needs repair.
+    /// It holds no solid character once what the browser put in front of it is dropped, so no
+    /// block can be told in it; from the test-only [`repair`], also: the blocks change nothing.
     Unchanged,
     /// It is not, solid character by solid character, the start of the blocks laid end to end.
     Mismatch,

@@ -5,16 +5,20 @@ use toolcrab_platform::BlockKind::{Heading, ListItem, Text};
 
 use super::*;
 
-/// A page's text and blocks from its blocks' texts and kinds, in order.
+/// A page's text and blocks from its blocks' texts and kinds, in order. A `|` in a block's text
+/// is not text: the marker the app reports ends there.
 fn page(blocks: &[(&str, BlockKind)]) -> (String, Vec<TextBlock>) {
     let mut text = String::new();
     let blocks = blocks
         .iter()
         .map(|&(block, kind)| {
-            text.push_str(block);
+            let (marker, rest) = block.split_once('|').unwrap_or(("", block));
+            text.push_str(marker);
+            text.push_str(rest);
             TextBlock {
                 end: text.len(),
                 kind,
+                marker: marker.len(),
             }
         })
         .collect();
@@ -47,8 +51,8 @@ fn each_block_of_a_page_is_its_own_paragraph_of_its_kind() {
         &[
             ("Brewing tea\n", Heading),
             ("Pick a mug you like. Fill the kettle with water.\n", Text),
-            ("• Boil the water\n", ListItem),
-            ("1. Pour it over the leaves\n", ListItem),
+            ("• |Boil the water\n", ListItem),
+            ("1. |Pour it over the leaves\n", ListItem),
         ],
         MAX_READ_CHARS,
     );
@@ -75,7 +79,7 @@ fn a_block_of_several_sentences_is_several_units_of_its_kind_the_marker_on_the_f
     let (units, _) = shaped(
         &[
             (
-                "1. Boil the water in a kettle. Let it cool a little. Then pour it slowly.\n",
+                "1. |Boil the water in a kettle. Let it cool a little. Then pour it slowly.\n",
                 ListItem,
             ),
             ("Steep it\n", Heading),
@@ -126,8 +130,8 @@ fn a_blank_block_and_a_bare_marker_say_nothing_and_split_nothing() {
         &[
             ("Steep it well.\n", Text),
             (" \n\t", Text),
-            ("•\n", ListItem),
-            ("◦ \n", ListItem),
+            ("•|\n", ListItem),
+            ("◦ |\n", ListItem),
             ("\n", Heading),
             ("Drink it warm.", Text),
         ],
@@ -148,7 +152,7 @@ fn the_cap_cuts_the_blocks_with_the_text() {
     let blocks = [
         ("Brewing tea\n", Heading),
         ("Boil the water. Pour it over the leaves now.\n", Text),
-        ("• Wait\n", ListItem),
+        ("• |Wait\n", ListItem),
     ];
     let whole: usize = blocks.iter().map(|(text, _)| text.chars().count()).sum();
     let (units, cut) = shaped(&blocks, whole);
@@ -206,26 +210,119 @@ fn the_first_clause_of_a_heading_is_cut_and_both_halves_stay_a_heading() {
 }
 
 #[test]
-fn a_list_marker_is_told_from_the_items_own_words() {
-    let cases = [
-        ("• Tea", ("•", "Tea")),
-        ("◦\u{a0}Tea", ("◦", "Tea")),
-        ("-\tTea", ("-", "Tea")),
-        ("1. Tea", ("1.", "Tea")),
-        ("123) Tea", ("123)", "Tea")),
-        ("b. Tea", ("b.", "Tea")),
-        ("IV.  Tea", ("IV.", "Tea")),
-        ("1234. Tea", ("", "1234. Tea")),
-        ("Dr. Who", ("", "Dr. Who")),
-        ("viv. Tea", ("viv.", "Tea")),
-        ("Tea time", ("", "Tea time")),
-        ("Tea", ("", "Tea")),
-        ("•", ("", "•")),
-        ("", ("", "")),
+fn a_list_item_is_split_at_the_marker_the_app_reports_and_nowhere_else() {
+    let (units, _) = shaped(
+        &[
+            ("A. Smith said hello.\n", ListItem),
+            ("1. |+ 5 points for weeding.\n", ListItem),
+            ("•\u{a0}|Rake the beds.\n", ListItem),
+            ("2.|\u{a0}Water the roses.\n", ListItem),
+            ("Tea|", ListItem),
+            ("C. Ronaldo scored.", ListItem),
+        ],
+        MAX_READ_CHARS,
+    );
+    let spoken = |text: &str| {
+        let pieces = toolcrab_tts::prepare(text, &prepare_options(Language::En));
+        assert_eq!(pieces.len(), 1, "{text:?}");
+        pieces[0].text.clone()
+    };
+    assert_eq!(
+        units,
+        [
+            unit("A. Smith said hello.", ListItem, "", true),
+            unit(&spoken("+ 5 points for weeding."), ListItem, "1.", true),
+            unit("Rake the beds.", ListItem, "•", true),
+            unit("Water the roses.", ListItem, "2.", true),
+            unit("C. Ronaldo scored.", ListItem, "", true),
+        ],
+        "no marker reported: every word spoken; a marker as long as its block: the block says \
+         nothing; a no-break space on either side of the marker's end is trimmed"
+    );
+}
+
+#[test]
+fn a_marker_off_a_char_boundary_strips_nothing_and_one_past_its_block_takes_all_of_it() {
+    let text = "Été au jardin.\nTea";
+    let blocks = [
+        TextBlock {
+            end: text.find('\n').unwrap() + 1,
+            kind: ListItem,
+            marker: 1,
+        },
+        TextBlock {
+            end: text.len(),
+            kind: ListItem,
+            marker: 40,
+        },
     ];
-    for (item, expected) in cases {
-        assert_eq!(list_marker(item), expected, "{item:?}");
-    }
+    let (pieces, shapes, _) = prepared(text, &blocks, MAX_READ_CHARS, Language::En);
+    let spoken: Vec<&str> = pieces.iter().map(|piece| piece.text.as_str()).collect();
+    assert_eq!(
+        spoken,
+        ["Été au jardin."],
+        "inside 'É': all of it kept; past \"Tea\": the item says nothing"
+    );
+    assert_eq!(shapes, [(ListItem, String::new())]);
+}
+
+/// Reads of the live check's fixture (`toolcrab_platform`'s `selection/fixtures/article.html`)
+/// as the real entry gives them: text, block ends and reported markers.
+#[test]
+fn reads_of_the_live_fixture_keep_every_word() {
+    let read = |text: &str, blocks: &[(usize, BlockKind, usize)]| {
+        let blocks: Vec<TextBlock> = (blocks.iter())
+            .map(|&(end, kind, marker)| TextBlock { end, kind, marker })
+            .collect();
+        let (pieces, shapes, _) = prepared(text, &blocks, MAX_READ_CHARS, Language::En);
+        (pieces.into_iter().zip(shapes))
+            .map(|(piece, (_, marker))| (piece.text, marker))
+            .collect::<Vec<_>>()
+    };
+    let said = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        (pairs.iter())
+            .map(|&(text, marker)| (text.into(), marker.into()))
+            .collect()
+    };
+    assert_eq!(
+        read(
+            "A. Smith said hello.\n• Rake the beds.",
+            &[(21, ListItem, 0), (39, ListItem, 4)]
+        ),
+        said(&[("A. Smith said hello.", ""), ("Rake the beds.", "•")]),
+        "a selection from past the bullet"
+    );
+    assert_eq!(
+        read(
+            "Garden notes\n• A. Smith said hello.\n• Rake the beds.",
+            &[(13, Heading, 0), (38, ListItem, 4), (56, ListItem, 4)]
+        ),
+        said(&[
+            ("Garden notes", ""),
+            ("A. Smith said hello.", "•"),
+            ("Rake the beds.", "•")
+        ])
+    );
+    assert_eq!(
+        read(
+            "Water the roses.\nJ. Brown planted beans.\nThe end.",
+            &[(17, ListItem, 0), (41, ListItem, 0), (49, Text, 0)]
+        ),
+        said(&[
+            ("Water the roses.", ""),
+            ("J. Brown planted beans.", ""),
+            ("The end.", "")
+        ]),
+        "a list with no markers"
+    );
+    assert_eq!(
+        read(
+            "A. Ames sowed peas.\nB. Beans.",
+            &[(20, ListItem, 0), (29, ListItem, 3)]
+        ),
+        said(&[("A. Ames sowed peas.", ""), ("Beans.", "B.")]),
+        "words that read as the item's marker, the marker itself unselected"
+    );
 }
 
 #[test]
@@ -233,8 +330,8 @@ fn a_selection_of_blocks_is_spoken_block_by_block_without_its_bullets() {
     let rig = Rig::new("read-blocks");
     let (text, blocks) = page(&[
         ("Tea\n", Heading),
-        ("• Boil\n", ListItem),
-        ("• Pour\n", ListItem),
+        ("• |Boil\n", ListItem),
+        ("• |Pour\n", ListItem),
     ]);
     *lock(&rig.sources.selection) = Ok(Found::Text(text, blocks));
     let id = rig.read(Source::Selection).unwrap();

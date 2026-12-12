@@ -984,25 +984,34 @@ enum Left {
 /// `None` when it stays as it is; the blocks of the text read ([`SelectionRead::blocks`]), empty
 /// unless the walk reached all of it and its text agrees; and why all or part of it stays. What the
 /// browser put in front of it goes on every path, all of it when nothing else was selected. Kinds
-/// are asked only once the text is read, while `deadline` lasts; [`BlockKind::Text`] past it.
+/// and list markers are asked only once the text is read, while `deadline` lasts;
+/// [`BlockKind::Text`] and no marker past it. A selection within one text leaf has no marker: the
+/// browser's marker is a leaf of its own.
 fn web_repaired(
     element: &Owned,
     plain: &str,
     deadline: Instant,
 ) -> (Option<String>, Vec<TextBlock>, Option<Left>) {
-    let (early, blocks, ends, reach) = match blocks(element, plain, deadline) {
+    let (early, blocks, ends, reach, start) = match blocks(element, plain, deadline) {
         None => return (None, Vec::new(), Some(Left::NoMarkerRange)),
         Some(Walk::InLeaf(read, at)) => {
             let blocks = (!read.is_empty())
                 .then(|| TextBlock {
                     end: read.len(),
-                    kind: kind_at(element, &at, deadline),
+                    kind: kind_at(element, &at, deadline).0,
+                    marker: 0,
                 })
                 .into_iter()
                 .collect();
             return (Some(read), blocks, None);
         }
-        Some(Walk::Blocks(early, blocks, ends, reach)) => (early, blocks, ends, reach),
+        Some(Walk::Blocks {
+            early,
+            blocks,
+            ends,
+            reach,
+            start,
+        }) => (early, blocks, ends, reach, start),
     };
     let late = Instant::now() >= deadline;
     let (split, left) = told(split_repair(plain, &early, &blocks, &reach), &reach, late);
@@ -1010,26 +1019,49 @@ fn web_repaired(
         let read = (!early.is_empty()).then(|| unrepaired(plain, &early).to_owned());
         return (read, Vec::new(), left);
     };
-    let told_blocks = split
-        .ends
-        .iter()
-        .map(|&(end, block)| TextBlock {
-            end,
-            kind: ends
-                .get(block)
-                .map_or(BlockKind::Text, |at| kind_at(element, at, deadline)),
+    let mut from = 0;
+    let told_blocks = (split.ends.iter().enumerate())
+        .map(|(index, &(end, block))| {
+            let text = split.text.get(from..end).unwrap_or_default();
+            from = end;
+            let (kind, item) = (ends.get(block))
+                .filter(|_| !shapes_off())
+                .map_or((BlockKind::Text, None), |at| kind_at(element, at, deadline));
+            // Only the first block can start past its marker: the others start where a block does.
+            let start = start.as_ref().filter(|_| index == 0);
+            let marker = item.map_or(0, |item| list_marker(element, &item, text, start, deadline));
+            TextBlock { end, kind, marker }
         })
         .collect();
     (split.changed.then_some(split.text), told_blocks, left)
+}
+
+/// Test-only: when set, reads leave kinds and markers unasked, so the live check can weigh them.
+#[cfg(test)]
+static SHAPES_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the test-only `SHAPES_OFF` is set; never outside tests.
+fn shapes_off() -> bool {
+    #[cfg(test)]
+    return SHAPES_OFF.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    false
 }
 
 /// What [`blocks`] read of a selection.
 enum Walk {
     /// Both ends lie in one text leaf: the selection's text ([`within_leaf`]) and its start.
     InLeaf(String, Owned),
-    /// What the browser put in front of the plain text ([`start_of`]), the blocks, the text
-    /// marker each one ends at, and their reach.
-    Blocks(String, Vec<String>, Vec<Owned>, Reach),
+    Blocks {
+        /// What the browser put in front of the plain text ([`start_of`]).
+        early: String,
+        blocks: Vec<String>,
+        /// The text marker each block ends at.
+        ends: Vec<Owned>,
+        reach: Reach,
+        /// Where the selection starts; `None` when the deadline passed before it was asked.
+        start: Option<Owned>,
+    },
 }
 
 /// What [`web_repaired`] tells of a `repair` of blocks reaching `reach`, walked until the deadline
@@ -1064,12 +1096,13 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
             .flatten()
     };
     if !in_time() {
-        return Some(Walk::Blocks(
-            String::new(),
-            Vec::new(),
-            Vec::new(),
-            Reach::Part,
-        ));
+        return Some(Walk::Blocks {
+            early: String::new(),
+            blocks: Vec::new(),
+            ends: Vec::new(),
+            reach: Reach::Part,
+            start: None,
+        });
     }
     // Chrome's range runs from where the selection was begun: from its end when made upwards.
     let (start, end) = ax::in_order(element, &anchor, &focus).unwrap_or((anchor, focus));
@@ -1124,17 +1157,24 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
         .unwrap_or_default();
     let wanted = solid_len(plain);
     let (mut blocks, mut ends, mut held, mut empty) = (Vec::new(), Vec::new(), 0, 0);
-    let mut at = start;
+    let walked = |early, blocks, ends, reach| Walk::Blocks {
+        early,
+        blocks,
+        ends,
+        reach,
+        start: Some(start.clone()),
+    };
+    let mut at = start.clone();
     while held < wanted {
         let step =
             paragraph_end(&at).or_else(|| blocks.is_empty().then(|| own_paragraph_end(&at))?);
         let Some((block, next)) = step else {
-            return Some(Walk::Blocks(early, blocks, ends, Reach::Part));
+            return Some(walked(early, blocks, ends, Reach::Part));
         };
         empty = if block.is_empty() { empty + 1 } else { 0 };
         // A marker that stops moving would hold the walk until the deadline.
         if empty > MAX_EMPTY_BLOCKS || (block.is_empty() && ax::same(&next, &at)) {
-            return Some(Walk::Blocks(early, blocks, ends, Reach::Part));
+            return Some(walked(early, blocks, ends, Reach::Part));
         }
         held += solid_len(&block);
         blocks.push(block);
@@ -1143,29 +1183,33 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
     }
     let end =
         last.and_then(|leaf| end_of(plain, &leaf.rendered, &leaf.page, leaf.offset, in_front));
-    Some(Walk::Blocks(early, blocks, ends, Reach::All(end)))
+    Some(walked(early, blocks, ends, Reach::All(end)))
 }
 
 /// How many parents of the element at a block's text marker [`kind_at`] asks: enough for a
-/// heading or list item around a link or paragraph, not for the page's layout around them.
+/// heading or list item around a link or paragraph, not for the page's layout around them. On the
+/// live check's fixtures in Chrome 158 the deepest seen is 2 (a nested item's text, its item, its
+/// list), `div`s around the blocks adding none.
 const KIND_PARENTS: usize = 4;
 
 /// The kind of the block `marker` lies in: of the element there and its first [`KIND_PARENTS`]
 /// parents, the nearest that [`block_kind`] tells; [`BlockKind::Text`] when none does or
-/// `deadline` passes first.
-fn kind_at(element: &Owned, marker: &Owned, deadline: Instant) -> BlockKind {
+/// `deadline` passes first. With [`BlockKind::ListItem`], the item: the list's child the walk came
+/// up through, `None` when `marker` lies in the list itself.
+fn kind_at(element: &Owned, marker: &Owned, deadline: Instant) -> (BlockKind, Option<Owned>) {
     let in_time = || Instant::now() < deadline;
     let Some(mut at) = in_time()
         .then(|| ax::parameterized(element, ns_string!("AXUIElementForTextMarker"), marker))
         .flatten()
         .and_then(|found| found.element())
     else {
-        return BlockKind::Text;
+        return (BlockKind::Text, None);
     };
+    let mut below = None;
     for step in 0..=KIND_PARENTS {
         if step > 0 {
             match in_time().then(|| ax::parent(&at)).flatten() {
-                Some(parent) => at = parent,
+                Some(parent) => below = Some(std::mem::replace(&mut at, parent)),
                 None => break,
             }
         }
@@ -1179,12 +1223,69 @@ fn kind_at(element: &Owned, marker: &Owned, deadline: Instant) -> BlockKind {
                 .flatten()
         };
         match block_kind(role.as_deref(), subrole) {
-            Told::Kind(kind) => return kind,
+            Told::Kind(BlockKind::ListItem) => return (BlockKind::ListItem, below),
+            Told::Kind(kind) => return (kind, None),
             Told::Stop => break,
             Told::Nothing => {}
         }
     }
-    BlockKind::Text
+    (BlockKind::Text, None)
+}
+
+/// How many bytes at the start of `text`, a list item's block, are the marker `item` reports
+/// ([`TextBlock::marker`]): Chrome gives it as the item's first child, an `AXListMarker` whose
+/// `AXValue` ("• ", "1. ") is also in the selected text. 0 when there is none, `text` does not
+/// start with it or `deadline` passes first; with `start`, where the selection starts, also when
+/// that lies past the marker's start or cannot be told.
+fn list_marker(
+    element: &Owned,
+    item: &Owned,
+    text: &str,
+    start: Option<&Owned>,
+    deadline: Instant,
+) -> usize {
+    let in_time = || Instant::now() < deadline;
+    let ask = |name, parameter: &Owned| {
+        in_time()
+            .then(|| ax::parameterized(element, name, parameter))
+            .flatten()
+    };
+    let Some(marker) = in_time()
+        .then(|| ax::children(item).into_iter().next())
+        .flatten()
+        .filter(|first| {
+            in_time()
+                && ax::string_attribute(first, ns_string!("AXRole")).as_deref()
+                    == Some("AXListMarker")
+        })
+    else {
+        return 0;
+    };
+    let Some(value) = in_time()
+        .then(|| ax::string_attribute(&marker, ns_string!("AXValue")))
+        .flatten()
+        .filter(|value| !value.is_empty() && text.starts_with(value.as_str()))
+    else {
+        return 0;
+    };
+    // Two markers at one place may come in either order; no text between them tells it.
+    let past_marker = |start: &Owned| {
+        let range = ask(ns_string!("AXTextMarkerRangeForUIElement"), &marker)?;
+        let (marker_start, _) = ax::marker_ends(&range)?;
+        let (first, _) = in_time()
+            .then(|| ax::in_order(element, start, &marker_start))
+            .flatten()?;
+        if ax::same(&first, start) {
+            return Some(false);
+        }
+        let between = ax::marker_range(&marker_start, start)?;
+        let between = ask(ns_string!("AXStringForTextMarkerRange"), &between)?.string()?;
+        Some(!between.is_empty())
+    };
+    match start.map(past_marker) {
+        None | Some(Some(false)) => value.len(),
+        Some(_) => 0,
+    }
 }
 
 /// What one element's role tells [`kind_at`].

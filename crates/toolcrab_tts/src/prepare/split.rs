@@ -62,11 +62,12 @@ pub(super) fn sentences(chars: &[Ch]) -> Vec<Range<usize>> {
     out
 }
 
-/// Words before the mark [`first_clause`] cuts at: fewer sound clipped and voice no faster, as a
-/// unit's voicing takes the same time up to about 3 s of speech; more leave too little to gain.
+/// Words before the mark [`first_clause`] cuts at: fewer sound clipped and voice no faster, as
+/// the fixed part of a unit's voicing outweighs its length up to about 3 s of speech (measured
+/// where read aloud states its fixed voicing time); more leave too little to gain.
 const HEAD_WORDS: std::ops::RangeInclusive<usize> = 3..=12;
-/// Words after that mark at least: the time gained is about 0.07 s per second of speech left
-/// after it, so less than about 3 s of speech gains nothing heard.
+/// Words after that mark at least: by that same measurement, less than about 3 s of speech left
+/// after it gains nothing heard.
 const REST_WORDS: usize = 6;
 
 /// Where `chars`, the first sentence of a text, is cut so its start is voiced and heard sooner:

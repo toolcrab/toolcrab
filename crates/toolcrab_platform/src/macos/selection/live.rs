@@ -7,7 +7,8 @@
 //! selects its range on load from the URL hash (`select.js`), so no debugging port is opened, and
 //! the tree is switched on as the copy-on-select watch does it (`AXEnhancedUserInterface`). Each
 //! selection is also read as that watch reads it from the text under the pointer, at both its ends.
-//! Every read's blocks keep their bounds, and their kinds are the case's where it names them.
+//! Every read's blocks keep their bounds, and their kinds and list markers are the case's where it
+//! names them. Last, it weighs what kinds and markers cost on a long selection (`long.html`).
 //! First the flag is left to a hold (`SelectionSource::hold`), as read aloud takes it: in one test,
 //! as this process's `NSWorkspace` tells the app in front only once without a main run loop.
 
@@ -219,6 +220,8 @@ struct Case {
     expected: String,
     /// The kinds of its blocks (`SelectionRead::blocks`), in order.
     kinds: &'static [BlockKind],
+    /// The list marker lengths of its blocks (`TextBlock::marker`), in order.
+    markers: &'static [usize],
 }
 
 /// The page's first block.
@@ -246,8 +249,10 @@ fn cases() -> Vec<Case> {
         after: false,
         expected: expected.to_owned(),
         kinds: &[],
+        markers: &[],
     };
     let kinds = |kinds, case| Case { kinds, ..case };
+    let markers = |markers, case| Case { markers, ..case };
     let whole = format!("{HEADING}\n{PARAGRAPH}");
     let from_middle = &PARAGRAPH[PARAGRAPH.find("почему").expect("in the paragraph")..];
     let page = [
@@ -344,14 +349,17 @@ fn cases() -> Vec<Case> {
                 THREE_BLOCKS,
             ),
         ),
-        kinds(
-            &[Heading, ListItem, ListItem, ListItem],
-            case(
-                "a numbered list with a nested item",
-                "План на сезон",
-                "морковь.",
-                false,
-                SEASON,
+        markers(
+            &[0, 3, 4, 3],
+            kinds(
+                &[Heading, ListItem, ListItem, ListItem],
+                case(
+                    "a numbered list with a nested item",
+                    "План на сезон",
+                    "морковь.",
+                    false,
+                    SEASON,
+                ),
             ),
         ),
         kinds(
@@ -450,14 +458,17 @@ fn cases() -> Vec<Case> {
             false,
             " и к",
         ),
-        kinds(
-            &[Heading, ListItem, ListItem],
-            case(
-                "heading and list",
-                "Инструменты",
-                "острый секатор.",
-                false,
-                TOOLS,
+        markers(
+            &[0, 4, 4],
+            kinds(
+                &[Heading, ListItem, ListItem],
+                case(
+                    "heading and list",
+                    "Инструменты",
+                    "острый секатор.",
+                    false,
+                    TOOLS,
+                ),
             ),
         ),
         // From the end of a paragraph with drawn hyphens into the next block.
@@ -488,6 +499,81 @@ fn cases() -> Vec<Case> {
             "датчики",
             false,
             "жай.\nWi-Fi-датчики",
+        ),
+        markers(
+            &[0, 4, 4],
+            kinds(
+                &[Heading, ListItem, ListItem],
+                case(
+                    "a bulleted list whose item starts with an initial",
+                    "Garden notes",
+                    "Rake the beds.",
+                    false,
+                    "Garden notes\n• A. Smith said hello.\n• Rake the beds.",
+                ),
+            ),
+        ),
+        markers(
+            &[0, 4],
+            kinds(
+                &[ListItem, ListItem],
+                case(
+                    "from an item's text past its bullet",
+                    "A. Smith",
+                    "Rake the beds.",
+                    false,
+                    "A. Smith said hello.\n• Rake the beds.",
+                ),
+            ),
+        ),
+        markers(
+            &[0, 3, 3],
+            kinds(
+                &[ListItem, ListItem, ListItem],
+                case(
+                    "a numbered item starting with a sign",
+                    "Rake the beds.",
+                    "Water the roses.",
+                    false,
+                    "Rake the beds.\n1. + 5 points for weeding.\n2. Water the roses.",
+                ),
+            ),
+        ),
+        markers(
+            &[0, 0, 0],
+            kinds(
+                &[ListItem, ListItem, Text],
+                case(
+                    "an item of a list with no markers",
+                    "Water the roses.",
+                    "The end.",
+                    false,
+                    "Water the roses.\nJ. Brown planted beans.\nThe end.",
+                ),
+            ),
+        ),
+        markers(
+            &[0, 3, 3],
+            case(
+                "items whose words start as their marker does",
+                "The end.",
+                "Beans.",
+                false,
+                "The end.\nA. A. Ames sowed peas.\nB. Beans.",
+            ),
+        ),
+        markers(
+            &[0, 3],
+            kinds(
+                &[ListItem, ListItem],
+                case(
+                    "from an item's words that read as its marker",
+                    "A. Ames",
+                    "Beans.",
+                    false,
+                    "A. Ames sowed peas.\nB. Beans.",
+                ),
+            ),
         ),
     ]
 }
@@ -573,18 +659,111 @@ fn web_selections_are_read_repaired_through_the_real_entry() {
         }
     }
     assert!(failed.is_empty(), "not repaired: {failed:?}");
+    what_kinds_and_markers_cost_on_a_long_selection(&mut chrome, port, &told);
 }
 
-/// Whether `read` is `case`'s text, its blocks keep their bounds and, where `case` names kinds,
-/// they are its blocks' kinds.
+/// How many reads of the long page each way the cost is the median of.
+const COST_READS: usize = 30;
+
+/// On `long.html`, a selection of many blocks a few `div`s deep: the median time of a read through
+/// the real entry with kinds and markers asked and without, read in turns. Both read the same text
+/// and the same block ends.
+fn what_kinds_and_markers_cost_on_a_long_selection(
+    chrome: &mut Chrome,
+    port: u16,
+    told: &Receiver<String>,
+) {
+    let case = Case {
+        name: "a long page",
+        from: "Opening line",
+        to: "Closing line of the long page.",
+        back: false,
+        after: false,
+        expected: String::new(),
+        kinds: &[],
+        markers: &[],
+    };
+    chrome.open(&format!(
+        "http://127.0.0.1:{port}/long.html{}",
+        hash(&case, "/ready-long")
+    ));
+    wait_ready(told, "/ready-long");
+    let until = Instant::now() + LOAD_WAIT;
+    let first = loop {
+        match chrome.read() {
+            Some(read) if read.text.ends_with("Closing line of the long page.") => break read,
+            _ if Instant::now() >= until => panic!("the long page was not read"),
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let count = |kind| {
+        first
+            .blocks
+            .iter()
+            .filter(|block| block.kind == kind)
+            .count()
+    };
+    assert!(
+        first.blocks.len() >= 80 && count(ListItem) >= 50 && count(Text) >= 30,
+        "blocks of the long page: {:?}",
+        first.blocks
+    );
+    assert!(
+        (first.blocks.iter())
+            .filter(|block| block.kind == ListItem)
+            .all(|block| block.marker > 0),
+        "every item of the long page has its marker: {:?}",
+        first.blocks
+    );
+    let mut times = [Vec::new(), Vec::new()];
+    for _ in 0..COST_READS {
+        for (off, times) in times.iter_mut().enumerate() {
+            SHAPES_OFF.store(off == 1, std::sync::atomic::Ordering::Relaxed);
+            let began = Instant::now();
+            let read = chrome.read();
+            times.push(began.elapsed());
+            let read = read.expect("the long page reads again");
+            assert_eq!(read.text, first.text);
+            let ends = |read: &SelectionRead| -> Vec<usize> {
+                read.blocks.iter().map(|block| block.end).collect()
+            };
+            assert_eq!(ends(&read), ends(&first));
+        }
+    }
+    SHAPES_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
+    let [on, off] = times.map(|mut times| {
+        times.sort();
+        times[times.len() / 2]
+    });
+    eprintln!(
+        "a long page of {} blocks, median of {COST_READS} reads: kinds and markers {on:?}, \
+         without {off:?}, added {:?}",
+        first.blocks.len(),
+        on.saturating_sub(off)
+    );
+}
+
+/// Whether `read` is `case`'s text, its blocks keep their bounds, each marker lies within its
+/// block and, where `case` names kinds and markers, they are its blocks'.
 fn reads_as(read: &SelectionRead, case: &Case) -> bool {
     let ends: Vec<usize> = read.blocks.iter().map(|block| block.end).collect();
     let bounded = ends.is_empty()
         || (ends.windows(2).all(|pair| pair[0] < pair[1])
             && ends.iter().all(|&end| read.text.is_char_boundary(end))
             && ends.last() == Some(&read.text.len()));
+    let mut start = 0;
+    let marked = read.blocks.iter().all(|block| {
+        let text = read.text.get(start..block.end).unwrap_or_default();
+        start = block.end;
+        block.marker <= text.len() && text.is_char_boundary(block.marker)
+    });
     let kinds: Vec<BlockKind> = read.blocks.iter().map(|block| block.kind).collect();
-    read.text == case.expected && bounded && (case.kinds.is_empty() || kinds == case.kinds)
+    let markers: Vec<usize> = read.blocks.iter().map(|block| block.marker).collect();
+    read.text == case.expected
+        && bounded
+        && marked
+        && (case.kinds.is_empty() || kinds == case.kinds)
+        && (case.markers.is_empty() || markers == case.markers)
 }
 
 /// Whether `flag` is on in `app`.
