@@ -68,7 +68,7 @@ fn every_unit_voiced_in_time_never_stalls_and_the_last_one_ends_the_reading() {
     let (rig, _, _) = controlled("no-stall", LONG.len());
     rig.sounds.hold.store(true, Ordering::SeqCst);
     let id = rig.read_text(LONG);
-    // The model is let go right before the player is told no unit follows.
+    // The model is let go right after the player is told no unit follows.
     until("every unit voiced", || {
         rig.spoken().len() == 3
             && rig.outcome(id) == Outcome::Speaking { cut: false }

@@ -17,6 +17,8 @@ pub const MAX_DURATION_SECS: f64 = 30.0;
 pub const MIN_STEPS: u32 = 1;
 /// Most sampling steps.
 pub const MAX_STEPS: u32 = 64;
+/// Largest sampling-schedule `t_shift`; the smallest is just above zero.
+pub const MAX_T_SHIFT: f32 = 1.0;
 /// The engine's default sampling steps.
 pub const DEFAULT_STEPS: u32 = 32;
 /// The engine's default seed.

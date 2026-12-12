@@ -1179,8 +1179,8 @@ impl<E: Engine + 'static> VoiceModel<E> {
             if n >= units {
                 // The player keeps every unit voiced: the model is free for others while the
                 // rest plays. A seek out of the units it holds takes it again.
-                drop(hold.take());
                 job.end(units);
+                drop(hold.take());
                 if !job.wait(|played| played.end.is_some() || played.next < units)? {
                     return Ok(Ended::Stopped);
                 }

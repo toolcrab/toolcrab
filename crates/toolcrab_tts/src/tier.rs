@@ -127,6 +127,6 @@ mod tests {
         for steps in [GPU_STEPS, CPU_STEPS] {
             assert!((crate::engine::MIN_STEPS..=crate::engine::MAX_STEPS).contains(&steps));
         }
-        assert!((f32::MIN_POSITIVE..=1.0).contains(&T_SHIFT));
+        assert!((f32::MIN_POSITIVE..=crate::engine::MAX_T_SHIFT).contains(&T_SHIFT));
     }
 }

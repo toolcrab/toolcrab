@@ -475,12 +475,14 @@ impl Unit {
 /// left out unless they are all there is; empty when all of it is silent.
 fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
     let window = ms(rate, TRIM_WINDOW_MS).max(1);
-    let peaks: Vec<f32> = d.chunks(window).map(peak).collect();
-    let level = peaks.iter().copied().fold(0.0f32, f32::max) * TRIM_LEVEL;
-    let windows: Vec<(bool, f32)> = d
+    let chunks: Vec<(f32, f32)> = d
         .chunks(window)
-        .zip(&peaks)
-        .map(|(chunk, &p)| (p > level, power(chunk)))
+        .map(|chunk| (peak(chunk), power(chunk)))
+        .collect();
+    let level = chunks.iter().map(|c| c.0).fold(0.0f32, f32::max) * TRIM_LEVEL;
+    let windows: Vec<(bool, f32)> = chunks
+        .into_iter()
+        .map(|(peak, power)| (peak > level, power))
         .collect();
     let speech_power = {
         let (sum, n) = windows
@@ -493,7 +495,7 @@ fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
         burst: (ms(rate, BURST_MS) / window).max(1),
         gap: (ms(rate, GAP_MS) / window).max(1),
         breath: (ms(rate, BREATH_MS) / window).max(1),
-        quiet: speech_power * BREATH_RMS * BREATH_RMS,
+        breath_power: speech_power * BREATH_RMS * BREATH_RMS,
     };
     let first = ends.past_noise(windows.iter().copied());
     let last = ends
@@ -512,14 +514,14 @@ fn speech_bounds(d: &[f32], rate: u32) -> (usize, usize) {
 }
 
 /// What the trim leaves out at an end, in trim windows: a click is a run of at most `burst`,
-/// a breath one of at most `breath` whose mean power is under `quiet`; either with `gap`
+/// a breath one of at most `breath` whose mean power is under `breath_power`; either with `gap`
 /// silent windows or more before more speech. A run's silent windows shorter than `gap` are
 /// part of it.
 struct Ends {
     burst: usize,
     gap: usize,
     breath: usize,
-    quiet: f32,
+    breath_power: f32,
 }
 
 impl Ends {
@@ -551,7 +553,7 @@ impl Ends {
                 continue;
             }
             let length = last - start + 1;
-            let breath = length <= self.breath && sum / (speaking as f32) < self.quiet;
+            let breath = length <= self.breath && sum / (speaking as f32) < self.breath_power;
             if length > self.burst && !breath {
                 return run;
             }

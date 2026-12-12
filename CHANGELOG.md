@@ -48,6 +48,8 @@ pre-release.
   the voice model; deleting the voice model removes the samples kept.
 - Read aloud: a word or two such as "Hello!" is read with the sentence next to it, and a reading
   waits to start until it can go on without a pause after its first part.
+- Read aloud: the voice model voices speech about twice as fast, and a breath the voice adds
+  after a long pause is cut.
 
 ### Changed
 
