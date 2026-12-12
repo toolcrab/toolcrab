@@ -30,6 +30,7 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 
 use super::ax::{self, Owned};
 use super::primary_height;
+use crate::selection_text::repaired;
 use crate::{
     CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
     SelectionEnd, SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
@@ -874,9 +875,9 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
     Found::Nothing
 }
 
-/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText` (with
-/// the breaks [`with_missing_breaks`] takes from the string of its WebKit
-/// `AXSelectedTextMarkerRange`, when it has one), else the string of its `AXSelectedTextRange`,
+/// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`
+/// ([`repaired`] with the string of its WebKit `AXSelectedTextMarkerRange`, when it has one,
+/// asked once more when the first ask timed out), else the string of its `AXSelectedTextRange`,
 /// else of its text markers.
 fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
@@ -887,7 +888,12 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
         // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
         // Outside web content this costs one attribute call that answers nothing.
-        let marked = found(by_markers()).and_then(|marked| with_missing_breaks(&text, &marked));
+        let asked = Instant::now();
+        let mut marked = found(by_markers());
+        if marked.is_none() && timed_out(asked.elapsed()) {
+            marked = found(by_markers());
+        }
+        let marked = marked.and_then(|marked| repaired(&text, &marked));
         return Some(match marked {
             Some(marked) => (marked, "text markers"),
             None => (text, "text"),
@@ -907,51 +913,11 @@ fn selected_text(element: &Owned) -> Option<(String, &'static str)> {
     found(by_markers()).map(|text| (text, "text markers"))
 }
 
-const LINE_BREAKS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
-
-/// Characters a page may hold inside words that neither string is sure to keep: the soft hyphen,
-/// zero-width space, non-joiner and joiner, word joiner, byte order mark and object replacement.
-const INVISIBLE: [char; 7] = [
-    '\u{AD}', '\u{200B}', '\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}', '\u{FFFC}',
-];
-
-/// `plain` with a `\n` inserted between two of its solid characters (neither whitespace nor
-/// [`INVISIBLE`]) that it glues together with no whitespace while `marked` has a line break
-/// between them; the `\n` goes right before the second, after any invisible characters. All of
-/// `plain` else is kept as it is. `None` when nothing is inserted or the two strings differ in
-/// their solid characters. Chromium's `AXSelectedText` can join a heading and the paragraph under
-/// it with nothing between; the string of its text markers keeps the break.
-fn with_missing_breaks(plain: &str, marked: &str) -> Option<String> {
-    let solid = |c: char| !c.is_whitespace() && !INVISIBLE.contains(&c);
-    let mut broke = false;
-    let mut marked_solids = marked.chars().filter_map(|c| {
-        if LINE_BREAKS.contains(&c) {
-            broke = true;
-        }
-        solid(c).then(|| (c, std::mem::take(&mut broke)))
-    });
-    let mut out = String::with_capacity(plain.len() + 8);
-    let mut inserted = false;
-    let mut after_solid = false;
-    let mut spaced = false;
-    for c in plain.chars() {
-        if solid(c) {
-            let (same, broken) = marked_solids.next()?;
-            if same != c {
-                return None;
-            }
-            if broken && after_solid && !spaced {
-                out.push('\n');
-                inserted = true;
-            }
-            after_solid = true;
-            spaced = false;
-        } else if c.is_whitespace() {
-            spaced = true;
-        }
-        out.push(c);
-    }
-    (inserted && marked_solids.next().is_none()).then_some(out)
+/// Whether questions that `took` this long ended in a timeout rather than a quick refusal: a
+/// browser building its page tree can miss the first, and the repair of a glued heading needs
+/// the answer.
+fn timed_out(took: Duration) -> bool {
+    took >= Duration::from_secs_f32(ax::TIMEOUT)
 }
 
 /// The part of selected range `(location, length)` worth asking the string of, within the
@@ -1441,137 +1407,16 @@ mod tests {
     }
 
     #[test]
-    fn a_break_is_inserted_only_where_the_plain_text_glues() {
-        let cases: [(&str, &str, Option<&str>, &str); 12] = [
-            (
-                "Принципы тестированияРазберетесь, почему.\nИзучите контракты.",
-                "Принципы тестирования\nРазберетесь, почему.\nИзучите контракты.",
-                Some("Принципы тестирования\nРазберетесь, почему.\nИзучите контракты."),
-                "a glued heading beside a kept paragraph break",
-            ),
-            (
-                "Street 1\nCity HeadingBody",
-                "Street 1 City\nHeading\nBody",
-                Some("Street 1\nCity Heading\nBody"),
-                "the plain text's own break and space kept",
-            ),
-            (
-                "Name\tAge\nBob\t42",
-                "Name\nAge\nBob\n42",
-                None,
-                "tabs are never made breaks",
-            ),
-            (
-                "Text after image",
-                "\u{FFFC}\nText after image",
-                None,
-                "nothing before the first solid character",
-            ),
-            ("Text", "Text\n\u{FFFC}", None, "nothing after the last"),
-            (
-                "Line one\nLine two",
-                "Line one\r\nLine two",
-                None,
-                "CR LF for LF",
-            ),
-            (
-                "Family👨\u{200D}👩\u{200D}👧 here",
-                "Family\n👨👩👧 here",
-                Some("Family\n👨\u{200D}👩\u{200D}👧 here"),
-                "an emoji sequence kept whole",
-            ),
-            (
-                "AaBbCc",
-                "Aa\nBb\r\n\nCc",
-                Some("Aa\nBb\nCc"),
-                "several glued places, one break each",
-            ),
-            (
-                "Title Body",
-                "Title\nBody",
-                None,
-                "a space where the marker string breaks",
-            ),
-            (
-                "Принципы тестированияРазберетесь",
-                "Принципы тестирования\nРазберетесь,",
-                None,
-                "a mark more",
-            ),
-            (
-                "Принципы тестированияРазберетесь",
-                "Принципы\nтестирования",
-                None,
-                "only a part",
-            ),
-            (
-                "日本語テキスト",
-                "日本語\nテキスト",
-                Some("日本語\nテキスト"),
-                "Japanese",
-            ),
-        ];
-        for (plain, marked, expected, case) in cases {
-            assert_eq!(
-                with_missing_breaks(plain, marked).as_deref(),
-                expected,
-                "{case}"
-            );
-        }
-        assert_eq!(with_missing_breaks(" ", "\n"), None, "only whitespace");
-        assert_eq!(
-            with_missing_breaks("\u{AD}\u{200B}", "\u{AD}\n\u{200B}"),
-            None,
-            "only invisible characters"
+    fn only_an_ask_that_ran_out_its_timeout_is_asked_again() {
+        let timeout = Duration::from_secs_f32(ax::TIMEOUT);
+        assert!(
+            !timed_out(Duration::ZERO),
+            "refused at once: not web content"
         );
-        assert_eq!(
-            with_missing_breaks("ПринципыДругой", "Принципы\nИной"),
-            None,
-            "another text"
-        );
-    }
-
-    #[test]
-    fn invisible_characters_are_kept_as_the_plain_text_has_them() {
-        let cases: [(&str, &str, Option<&str>, &str); 5] = [
-            (
-                "ПринципыИзучите инвариан\u{AD}ты.",
-                "Принципы\nИзучите инварианты.",
-                Some("Принципы\nИзучите инвариан\u{AD}ты."),
-                "a soft hyphen on the plain side only",
-            ),
-            (
-                "ПринципыИзучите инварианты.",
-                "Принципы\nИзучите инвариан\u{AD}\u{AD}ты.",
-                Some("Принципы\nИзучите инварианты."),
-                "soft hyphens on the marker side only",
-            ),
-            (
-                "Принципы\u{200B}Изучите",
-                "Принципы\nИзучите",
-                Some("Принципы\u{200B}\nИзучите"),
-                "the break after the invisible characters of the gap",
-            ),
-            (
-                "\u{FEFF}Принципы,Изучите\u{AD}",
-                "Принципы,\u{2060}\nИзучите",
-                Some("\u{FEFF}Принципы,\nИзучите\u{AD}"),
-                "at both ends and next to a mark",
-            ),
-            (
-                "ПринципыИзучите инвариан-ты.",
-                "Принципы\nИзучите инварианты.",
-                None,
-                "a real hyphen is text",
-            ),
-        ];
-        for (plain, marked, expected, case) in cases {
-            assert_eq!(
-                with_missing_breaks(plain, marked).as_deref(),
-                expected,
-                "{case}"
-            );
-        }
+        assert!(!timed_out(timeout / 2));
+        assert!(!timed_out(timeout - Duration::from_millis(1)));
+        assert!(timed_out(timeout), "exactly the timeout");
+        assert!(timed_out(timeout * 2), "both questions of the pair");
     }
 
     #[test]

@@ -36,6 +36,8 @@ pub mod owner_only;
 pub mod pasteboard_kind;
 mod process;
 mod select_gesture;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod selection_text;
 pub mod sizes;
 pub mod spectrum;
 pub mod tray_mark;

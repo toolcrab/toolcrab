@@ -87,7 +87,8 @@ enum Block {
 /// with no letters or digits, a line break after a sentence end, or a line break before a line
 /// whose first letter is upper-case when the line before is short (see [`short_line`]) and does
 /// not end with a comma, semicolon or hyphen (a heading or a title without a mark); a heading and
-/// a list item are paragraphs of their own. Any other line break is a space. `\r\n`, `\r`,
+/// a list item are paragraphs of their own. A line break after a soft hyphen between two letters
+/// joins the word; any other line break is a space. `\r\n`, `\r`,
 /// U+2028 and U+2029 break lines as `\n` does.
 pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
     let lines = lines(text);
@@ -133,7 +134,12 @@ pub(super) fn paragraphs(text: &str) -> Vec<Vec<Ch>> {
         if block != Block::Text || title_above || ends_sentence(&current) {
             flush(&mut current, &mut out);
         }
-        if !current.is_empty() {
+        let soft_wrap = previous
+            .trim_end()
+            .strip_suffix('\u{AD}')
+            .is_some_and(|word| word.ends_with(char::is_alphabetic))
+            && content.starts_with(char::is_alphabetic);
+        if !current.is_empty() && !soft_wrap {
             current.push(Ch {
                 c: '\n',
                 start: previous_end,
@@ -1060,8 +1066,15 @@ mod tests {
 
     #[test]
     fn soft_hyphens_and_joiners_inside_words_are_dropped() {
-        let cases: [(&str, &[&str]); 12] = [
+        let cases: [(&str, &[&str]); 19] = [
             ("инвариан\u{AD}ты", &["инварианты"]),
+            ("Изучите инвариан\u{AD}\nты.", &["Изучите инварианты."]),
+            ("inva\u{AD}\r\nriants", &["invariants"]),
+            ("Нью\u{AD}\nЙорк", &["НьюЙорк"]),
+            ("Раз\u{AD}\n2024", &["Раз 2024"]),
+            ("Раз \u{AD}\nдва", &["Раз два"]),
+            ("какой-\nто", &["какой- то"]),
+            ("инвариан\u{AD}\n\nты", &["инвариан", "ты"]),
             ("\u{AD}Начало и конец\u{AD}", &["Начало и конец"]),
             ("Слово\u{AD}, и\u{AD}. Ещё\u{AD}!", &["Слово, и. Ещё!"]),
             (
