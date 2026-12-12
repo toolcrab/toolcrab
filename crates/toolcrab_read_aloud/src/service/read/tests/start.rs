@@ -231,7 +231,7 @@ fn a_single_unit_plays_however_long_it_took() {
 fn a_stop_during_the_hold_ends_the_reading_unheard() {
     let (rig, hand, _) = controlled("hold-stop", SHORT_FIRST.len());
     let id = at_unit_one(&rig, &hand, SHORT_FIRST, 10_000);
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     rig.open();
     until("the voicing's end", || !rig.engine().state().busy);

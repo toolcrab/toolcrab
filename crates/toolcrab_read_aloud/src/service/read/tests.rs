@@ -556,7 +556,7 @@ fn a_stop_before_the_load_ends_never_speaks() {
     let id = rig.read_text("Never heard.");
     until("the load", || rig.gates.load.waits());
     assert!(rig.reading());
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert!(!rig.reading(), "at once");
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     rig.gates.load.set(None);
@@ -574,7 +574,7 @@ const SIX: &str = "One.\n\nTwo.\n\nThree.\n\nFour.\n\nFive.\n\nSix.";
 fn a_stop_during_the_speech_silences_it_at_once_and_no_unit_is_spoken_after_it() {
     let rig = Rig::roomy("stop-speaking");
     let id = rig.speaking_in(SIX);
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert!(!rig.reading());
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     rig.silent();
@@ -639,7 +639,7 @@ fn a_stop_after_the_end_changes_nothing() {
     let rig = Rig::new("stop-ended");
     let id = rig.read_text("Short.");
     assert_eq!(rig.ended(id), Outcome::Finished { cut: false });
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert_eq!(rig.outcome(id), Outcome::Finished { cut: false });
     assert_eq!(rig.cues(), [Cue::Accepted]);
 }
@@ -767,7 +767,7 @@ fn a_reading_keeps_an_at_once_model_loaded_to_its_end_and_unloads_it_once() {
     until("the unload", || !rig.loaded());
 
     let id = waiting(&rig);
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     until("the unload after the stop", || {
         !rig.loaded() && !rig.reading()
@@ -949,10 +949,14 @@ fn an_output_that_fails_to_start_ends_the_reading_as_failed_and_tells() {
 #[test]
 fn a_failure_of_a_long_reading_is_told_once_and_a_stop_a_replacement_or_nothing_never() {
     let rig = Rig::roomy("told-once");
-    assert_eq!(Model::stop_reading(&*rig.model), None, "none runs");
+    assert_eq!(Model::stop_reading(&*rig.model, None), None, "none runs");
     let first = rig.speaking_in(SIX);
-    assert_eq!(Model::stop_reading(&*rig.model), Some(first));
-    assert_eq!(Model::stop_reading(&*rig.model), None, "stopped already");
+    assert_eq!(Model::stop_reading(&*rig.model, None), Some(first));
+    assert_eq!(
+        Model::stop_reading(&*rig.model, None),
+        None,
+        "stopped already"
+    );
     rig.silent();
     rig.open();
     let replaced = rig.read_text("Replaced.");
@@ -1154,7 +1158,7 @@ fn a_failure_after_a_stop_a_newer_reading_or_the_module_stop_is_never_told() {
         reached(&at);
         let (outcome, cues, left) = match case {
             "stop" => {
-                Model::stop_reading(&*rig.model);
+                Model::stop_reading(&*rig.model, None);
                 (Outcome::Stopped, vec![Cue::Accepted], 2)
             }
             "newer" => {
@@ -1220,7 +1224,7 @@ fn a_reading_stopped_while_its_output_opens_never_silences_a_replay_already_play
     let (at, go) = hold_output(&rig);
     let id = rig.read_text("Stopped before it sounds.");
     reached(&at);
-    assert_eq!(Model::stop_reading(&*rig.model), Some(id));
+    assert_eq!(Model::stop_reading(&*rig.model, None), Some(id));
     drop(go);
     owners(&holder, 2);
     assert!(replay.is_on(), "the stopped reading never took the floor");

@@ -116,9 +116,9 @@ impl At {
 }
 
 /// The bar while the service last said `status` and the reading is at `place`; `None` while no
-/// reading runs.
+/// reading runs, and for a sample.
 pub(crate) fn bar(status: Option<&Status>, place: Option<&ReadPlace>) -> Option<Bar> {
-    let status = status.filter(|status| status.reading)?;
+    let status = status.filter(|status| status.reading && status.sample.is_none())?;
     Some(match place {
         Some(place) => Bar {
             language: Some(place.language()),

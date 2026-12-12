@@ -575,6 +575,7 @@ settings:
     voice_very_low_male: "Çok kalın erkek"
     voice_very_high_female: "Çok ince kadın"
     play_sample: "Örneği çal"
+    stop_sample: "Örneği durdur"
     duck_others_description: "Sesli okuma sürerken diğer uygulamaların sesi kısılır, okuma bitince veya duraklatılınca eski haline döner. Müzik prodüksiyonu uygulamaları değişmez. Arama uygulamalarının sesi yalnızca Ayarlar → Ses bölümünde ses denetimlerine izin verildiyse kısılır."
   dictation:
     weaker_languages: "Daha zayıf diller"

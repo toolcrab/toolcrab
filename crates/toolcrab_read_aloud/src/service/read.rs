@@ -11,7 +11,7 @@
 //! (`Control`); a pause longer than the limit ends it as a stop. Each unit's text is kept for the
 //! user's player (`ReadPlace`) until the reading ends; it reaches no answer, log or notice.
 //! The hold starts with the first piece the reading voices. A sample plays its voice's recording
-//! shipped in the app (`samples`), never the model.
+//! shipped in the app (`samples`), never the model, always at 1.0 and with no player.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
@@ -98,6 +98,17 @@ pub enum Source {
     Sample(&'static str),
 }
 
+/// The sample a reading plays, for the user's own Settings only: never in an answer, the
+/// status command, a log or a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sampled {
+    /// The reading's number.
+    pub reading: u64,
+    pub language: Language,
+    /// The id of the voice asked for; `None`: the language's recommended one.
+    pub voice: Option<&'static str>,
+}
+
 /// What a source holds now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
@@ -133,7 +144,7 @@ pub(crate) trait Sounds: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reading {
     pub source: Source,
-    /// The player's speed, 1.0 at the voice's own pace.
+    /// The player's speed, 1.0 at the voice's own pace; a sample plays at 1.0 whatever it says.
     pub speed: f32,
     /// The language of text whose own cannot be told, and the language whose voice (chosen, else
     /// recommended) reads a language without voices.
@@ -510,6 +521,8 @@ enum PlayerSeek {
 /// seek's move of the player and the feeder's `turn` decide under `floor`.
 pub(super) struct Job {
     pub(super) id: u64,
+    /// Of a voice's sample: no player shows it, it keeps no texts and plays at 1.0 always.
+    pub(super) sample: Option<Sampled>,
     /// The arbiter's era when the reading was asked for.
     era: Era,
     cancel: AtomicBool,
@@ -529,20 +542,27 @@ pub(super) struct Job {
 impl Job {
     pub(super) fn new(
         era: Era,
-        speed: f32,
+        reading: &Reading,
         clock: Arc<dyn Clock>,
         pause_limit: Duration,
         duck: DuckHold,
         duck_level: Option<f32>,
     ) -> Self {
+        let id = READINGS.fetch_add(1, Ordering::Relaxed) + 1;
+        let sample = matches!(reading.source, Source::Sample(_)).then(|| Sampled {
+            reading: id,
+            language: reading.language,
+            voice: reading.voices.iter().flatten().next().map(|voice| voice.id),
+        });
         let progress = Progress::default();
         {
             let mut played = lock(&progress.played);
-            played.speed = speed;
+            played.speed = if sample.is_some() { 1.0 } else { reading.speed };
             played.duck_level = duck_level;
         }
         Self {
-            id: READINGS.fetch_add(1, Ordering::Relaxed) + 1,
+            id,
+            sample,
             era,
             cancel: AtomicBool::new(false),
             floor: Mutex::new(None),
@@ -982,7 +1002,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             (None, Some(holder), Some(me)) => {
                 let job = Arc::new(Job::new(
                     era,
-                    reading.speed,
+                    &reading,
                     self.clock.clone(),
                     self.pause_limit,
                     self.ducking.holder(),
@@ -1009,11 +1029,15 @@ impl<E: Engine + 'static> VoiceModel<E> {
         answer
     }
 
-    /// Stops the reading, if any; silent. The number of the one stopped.
-    pub(super) fn end_reading(&self) -> Option<u64> {
+    /// Stops the reading, if any, and with `only` only reading `only`; silent. The number of the
+    /// one stopped.
+    pub(super) fn end_reading(&self, only: Option<u64>) -> Option<u64> {
         let (stopped, floor) = {
             let mut inner = lock(&self.inner);
             let stopped = inner.job.as_ref().map(|job| job.id);
+            if only.is_some_and(|only| stopped != Some(only)) {
+                return None;
+            }
             let floor = Self::halt_reading(&mut inner);
             self.changed(&inner);
             (stopped, floor)
@@ -1031,6 +1055,9 @@ impl<E: Engine + 'static> VoiceModel<E> {
             .job
             .clone()
             .ok_or(ControlError::NothingRead)?;
+        if job.sample.is_some() && matches!(control, Control::Speed(_)) {
+            return Ok(());
+        }
         if let Control::Seek(unit) = control {
             match lock(&job.texts).len() {
                 0 => return Err(ControlError::NothingRead),
@@ -1136,7 +1163,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
         };
         let (pieces, shapes) = match (found.map_err(ReadError::Failed)?, reading.source) {
             (Found::Text(text, _), Source::Sample(_)) => {
-                plain(sample_pieces(&text, reading.language))
+                (sample_pieces(&text, reading.language), Vec::new())
             }
             (Found::Text(text, blocks), _) => {
                 let (pieces, shapes, was_cut) =
@@ -1164,21 +1191,23 @@ impl<E: Engine + 'static> VoiceModel<E> {
         if pieces.is_empty() {
             return Err(nothing);
         }
-        *lock(&job.texts) = pieces
-            .iter()
-            .zip(shapes)
-            .map(|(piece, (kind, marker))| {
-                let spoken = spoken(piece.language, reading.language);
-                UnitText {
-                    text: piece.text.clone(),
-                    language: crate::code_of(spoken).unwrap_or("en"),
-                    paragraph_end: piece.paragraph_end,
-                    kind,
-                    marker,
-                }
-            })
-            .collect();
-        (self.moved)();
+        if job.sample.is_none() {
+            *lock(&job.texts) = pieces
+                .iter()
+                .zip(shapes)
+                .map(|(piece, (kind, marker))| {
+                    let spoken = spoken(piece.language, reading.language);
+                    UnitText {
+                        text: piece.text.clone(),
+                        language: crate::code_of(spoken).unwrap_or("en"),
+                        paragraph_end: piece.paragraph_end,
+                        kind,
+                        marker,
+                    }
+                })
+                .collect();
+            (self.moved)();
+        }
         if self.arbiter.overtaken(Voice::ReadAloud, job.era) {
             return Ok(Ended::Stopped);
         }

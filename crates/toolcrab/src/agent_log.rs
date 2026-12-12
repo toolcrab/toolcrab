@@ -1865,7 +1865,7 @@ read_aloud.read_clipboard odd: read_aloud.read_clipboard x_list=["<a>"] x_object
 read_aloud.read_selection: changed | read_aloud.read_selection
 read_aloud.read_selection odd: read_aloud.read_selection x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 read_aloud.stop: changed | read_aloud.stop
-read_aloud.stop odd: read_aloud.stop x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
+read_aloud.stop odd: read_aloud.stop
 read_aloud.pause: changed | read_aloud.pause
 read_aloud.pause odd: read_aloud.pause x_list=["<a>"] x_object={"a":"<b>"} x_number=1.5
 read_aloud.resume: changed | read_aloud.resume
@@ -2067,6 +2067,7 @@ refused: blocked"#;
                 "dictation.action_run Safe",
                 "dictation.action_add Safe",
                 "dictation.action_update Safe",
+                "read_aloud.stop Nothing",
                 "read_aloud.seek Nothing",
                 "settings.set Setting { key: \"key\", value: Some(\"value\") }",
                 "settings.reset Setting { key: \"key\", value: None }",

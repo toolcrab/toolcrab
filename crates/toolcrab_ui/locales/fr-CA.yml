@@ -582,6 +582,7 @@ settings:
     voice_very_low_male: "Masculine très grave"
     voice_very_high_female: "Féminine très aiguë"
     play_sample: "Écouter un extrait"
+    stop_sample: "Arrêter l’extrait"
     duck_others_description: "Les autres apps jouent moins fort pendant la lecture à voix haute et retrouvent leur volume quand elle se termine ou est en pause. Les apps de production musicale ne changent pas. Les apps d’appels ne baissent que si le réglage de leur volume est autorisé dans Réglages → Audio."
   dictation:
     weaker_languages: "Langues moins bien reconnues"

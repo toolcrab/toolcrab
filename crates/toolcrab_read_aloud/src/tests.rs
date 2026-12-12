@@ -542,6 +542,7 @@ fn a_failed_start_leaves_no_status_behind() {
                 delete_failure: None,
                 reading: false,
                 paused: false,
+                sample: None,
                 no_room: None,
             });
             Err(anyhow!("no thread for the start"))
@@ -691,6 +692,7 @@ fn the_status_answers_every_reason_and_names_no_path() {
             delete_failure,
             reading: false,
             paused: false,
+            sample: None,
             no_room: None,
         };
         let mut expected = json!({
@@ -722,6 +724,7 @@ fn the_status_gives_the_stored_speed_and_language_and_the_language_in_use() {
         delete_failure: None,
         reading: false,
         paused: false,
+        sample: None,
         no_room: None,
     };
     for (speed, language, ui, in_use) in [
@@ -820,6 +823,7 @@ impl Model for ReadsSeven {
             delete_failure: None,
             reading: !self.stopped.load(std::sync::atomic::Ordering::SeqCst),
             paused: self.paused.load(std::sync::atomic::Ordering::SeqCst),
+            sample: None,
             no_room: *lock(&self.no_room),
         }
     }
@@ -842,7 +846,10 @@ impl Model for ReadsSeven {
     fn outcome(&self, _: u64) -> Option<Outcome> {
         Some(Outcome::Speaking { cut: false })
     }
-    fn stop_reading(&self) -> Option<u64> {
+    fn stop_reading(&self, only: Option<u64>) -> Option<u64> {
+        if only.is_some_and(|only| only != 7) {
+            return None;
+        }
         let was = self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst);
         (!was).then_some(7)
     }
@@ -1257,7 +1264,7 @@ fn a_read_command_answers_a_poll_until_the_speech_and_never_the_text() {
 }
 
 #[test]
-fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_the_speed_set() {
+fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_normal_speed() {
     let model = Arc::new(ReadsSeven::default());
     let mut feature = seven_over(model.clone(), Arc::default());
     feature.shared.set_settings(ReadAloudSettings {
@@ -1273,7 +1280,7 @@ fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_the_speed_set(
     );
     let reading = *lock(&model.readings).last().unwrap();
     assert_eq!(reading.source, Source::Sample(sample("uk")));
-    assert_eq!((reading.speed, reading.language), (1.5, Language::Uk));
+    assert_eq!((reading.speed, reading.language), (1.0, Language::Uk));
     let chosen: Vec<&str> = reading.voices.iter().flatten().map(|v| v.id).collect();
     assert_eq!(chosen, ["uk-mlow"], "the row's voice, not the stored one");
 
@@ -1296,6 +1303,57 @@ fn play_sample_reads_the_languages_sentence_in_the_voice_asked_at_the_speed_set(
         assert!(play(args.clone()).is_err(), "{args}");
     }
     assert_eq!(lock(&model.readings).len(), 2, "a refusal reads nothing");
+}
+
+#[test]
+fn a_sample_ignores_the_speed_set_and_keeps_it_for_the_next_reading() {
+    let model = Arc::new(ReadsSeven::default());
+    let mut feature = seven_over(model.clone(), Arc::default());
+    for percent in [MIN_SPEED_PERCENT, 75, 100, MAX_SPEED_PERCENT] {
+        feature.shared.set_settings(at_speed(&feature, percent));
+        let args = json!({ "language": "en", "voice": "auto" });
+        feature.handle(Command::new(PLAY_SAMPLE, args)).unwrap();
+        assert_eq!(
+            lock(&model.readings).last().unwrap().speed,
+            1.0,
+            "{percent}"
+        );
+        assert_eq!(lock(&feature.shared.settings).speed_percent, percent);
+        run(&mut feature, READ_CLIPBOARD).unwrap();
+        let speed = lock(&model.readings).last().unwrap().speed;
+        assert_eq!(speed, percent as f32 / 100.0, "the reading after it");
+    }
+}
+
+#[test]
+fn a_stop_of_one_reading_stops_only_that_one_and_tells_an_agent_nothing() {
+    let model = Arc::new(ReadsSeven::default());
+    let mut feature = seven_over(model.clone(), Arc::default());
+    let stop =
+        |feature: &mut ReadAloudFeature, args: Value| feature.handle(Command::new(STOP, args));
+    for args in [
+        json!({ "reading": 0 }),
+        json!({ "reading": "7" }),
+        json!({ "reading": -1 }),
+    ] {
+        assert!(stop(&mut feature, args.clone()).is_err(), "{args}");
+    }
+    assert_eq!(
+        stop(&mut feature, json!({ "reading": 8 })).unwrap(),
+        json!({ "stopped": null })
+    );
+    assert_eq!(
+        run(&mut feature, STATUS).unwrap()["reading"],
+        true,
+        "7 still reads"
+    );
+    let agent = toolcrab_core::as_agent("claude", || stop(&mut feature, json!({ "reading": 7 })));
+    assert_eq!(
+        agent.unwrap(),
+        json!({ "stopped": null }),
+        "stopped, unsaid"
+    );
+    assert_eq!(run(&mut feature, STATUS).unwrap()["reading"], false);
 }
 
 #[test]
@@ -1341,6 +1399,7 @@ fn no_room_shows_as_its_own_reason_in_the_status_and_a_reading_as_reading() {
         delete_failure: None,
         reading: false,
         paused: false,
+        sample: None,
         no_room: Some(toolcrab_engine_kit::NoRoom {
             needs: 1_400_000_000,
             busy: 3_000_000_001,
@@ -1364,6 +1423,19 @@ fn no_room_shows_as_its_own_reason_in_the_status_and_a_reading_as_reading() {
     assert_eq!(
         (answer["state"].clone(), answer["reading"].clone()),
         (json!("ready"), json!(true))
+    );
+    let sample = Status {
+        sample: Some(crate::service::Sampled {
+            reading: 7,
+            language: Language::En,
+            voice: Some("en-m1"),
+        }),
+        ..reading
+    };
+    assert_eq!(
+        status_json(&sample, &ReadAloudSettings::default(), "en"),
+        answer,
+        "a sample says no more than a reading"
     );
 }
 

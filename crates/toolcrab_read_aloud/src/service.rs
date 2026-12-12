@@ -26,7 +26,7 @@ mod samples;
 
 pub use read::{
     Chosen, Control, ControlError, MAX_READ_CHARS, Moved, Outcome, PAUSE_LIMIT, ReadError,
-    ReadPlace, Reading, Source, UnitText,
+    ReadPlace, Reading, Sampled, Source, UnitText,
 };
 pub(crate) use read::{Found, Sounds, Sources};
 use read::{Job, silence};
@@ -91,6 +91,9 @@ pub struct Status {
     pub reading: bool,
     /// The reading that runs is paused.
     pub paused: bool,
+    /// The sample the reading that runs plays, which shows no player; for the app's own
+    /// surfaces only, never in an answer.
+    pub sample: Option<Sampled>,
     /// The last reading found no room for the model in the memory budget; kept until the next
     /// reading is asked for.
     pub no_room: Option<NoRoom>,
@@ -156,9 +159,9 @@ pub trait Model: Send + Sync {
     fn read(&self, reading: Reading) -> Result<u64, ReadError>;
     /// Where reading `id` is; `None` for a number not given yet, and for 0.
     fn outcome(&self, id: u64) -> Option<Outcome>;
-    /// Stops the reading at once, a load or a speech under way too; nothing when none runs.
-    /// The number of the reading stopped.
-    fn stop_reading(&self) -> Option<u64>;
+    /// Stops the reading at once, a load or a speech under way too; nothing when none runs, and
+    /// with `only` nothing unless reading `only` runs. The number of the reading stopped.
+    fn stop_reading(&self, only: Option<u64>) -> Option<u64>;
     /// A read the app refused before asking for it, for `error`, as a refused `read`: the
     /// reading that runs stops, then the user is told.
     fn refuse(&self, error: ReadError);
@@ -498,6 +501,7 @@ impl<E: Engine + 'static> VoiceModel<E> {
             delete_failure: inner.delete_failure.clone(),
             reading: inner.job.is_some(),
             paused: inner.job.as_ref().is_some_and(|job| job.paused()),
+            sample: inner.job.as_ref().and_then(|job| job.sample),
             no_room: inner.no_room,
         }
     }
@@ -746,12 +750,12 @@ impl<E: Engine + 'static> Model for VoiceModel<E> {
         self.outcome_of(id)
     }
 
-    fn stop_reading(&self) -> Option<u64> {
-        self.end_reading()
+    fn stop_reading(&self, only: Option<u64>) -> Option<u64> {
+        self.end_reading(only)
     }
 
     fn refuse(&self, error: ReadError) {
-        self.end_reading();
+        self.end_reading(None);
         self.tell(&error);
     }
 

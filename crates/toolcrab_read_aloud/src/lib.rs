@@ -979,15 +979,29 @@ impl Feature for ReadAloudFeature {
                 rules: Default::default(),
             }
             .user_only(),
-            CommandSpec::without_params(
-                STOP,
-                "Stop the reading aloud at once. A voice model still loading for it never \
-                 speaks; nothing happens when none runs. It answers `stopped`: the number of \
-                 the reading stopped, or null when none ran. An agent's answer is always null, \
-                 so it never tells whether one ran.",
-                Effect::Idempotent,
-            )
-            .logs(LogArgs::All),
+            CommandSpec {
+                name: STOP.into(),
+                description: "Stop the reading aloud at once. A voice model still loading for it \
+                              never speaks; nothing happens when none runs. With `reading`, only \
+                              that reading stops. It answers `stopped`: the number of the reading \
+                              stopped, or null when none was. An agent's answer is always null, \
+                              so it never tells whether one ran."
+                    .into(),
+                params: json!({
+                    "type": "object",
+                    "properties": {
+                        "reading": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Stop only this reading: its number from a read \
+                                            command.",
+                        },
+                    },
+                }),
+                effect: Effect::Idempotent,
+                rules: Default::default(),
+            }
+            .logs(LogArgs::Nothing),
             control_spec(
                 PAUSE,
                 "Pause the reading aloud. The voice model stays loaded while parts of the text \
@@ -1124,10 +1138,9 @@ impl Feature for ReadAloudFeature {
                     bail!("`voice` must be auto or the id of a voice of {code}, such as {code}-m1");
                 }
                 let voices: Chosen = LANGUAGES.map(|(known, _)| chosen.filter(|_| known == code));
-                let speed = lock(&self.shared.settings).speed();
                 let reading = Reading {
                     source: Source::Sample(sample(code)),
-                    speed,
+                    speed: 1.0,
                     language: language_of(code),
                     voices,
                 };
@@ -1143,7 +1156,13 @@ impl Feature for ReadAloudFeature {
                 }
             }
             STOP => {
-                let stopped = model.stop_reading().filter(|_| !agent);
+                let only = match &command.args["reading"] {
+                    Value::Null => None,
+                    id => Some(id.as_u64().filter(|&id| id > 0).ok_or_else(|| {
+                        anyhow!("`reading` must be the number a read command answered")
+                    })?),
+                };
+                let stopped = model.stop_reading(only).filter(|_| !agent);
                 Ok(json!({ "stopped": stopped }))
             }
             PAUSE | RESUME | PREVIOUS | REPEAT | SEEK => {

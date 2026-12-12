@@ -45,7 +45,10 @@ pre-release.
   built-in voice, with a play button (Play sample) at the right of each row to hear it first; it
   is greyed out until the voice model is ready. A new voice applies from the next reading.
 - Read aloud: every voice's sample is recorded with the voice model and built into the app, so
-  Play sample plays at once, the first time too, without loading the voice model.
+  Play sample plays at once, the first time too, without loading the voice model. A sample just
+  sounds: no player opens, the quick strip grows no Pause / Stop, and it always plays at normal
+  speed whatever the reading speed. While it sounds its row's button is Stop sample.
+  `read_aloud.stop` takes an optional `reading` to stop only that reading.
 - Read aloud: a word or two such as "Hello!" is read with the sentence next to it, and a reading
   waits to start until it can go on without a pause after its first part.
 - Read aloud: the voice model voices speech about twice as fast, and a breath the voice adds

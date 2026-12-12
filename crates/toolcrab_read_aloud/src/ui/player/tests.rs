@@ -16,6 +16,7 @@ fn status(reading: bool, paused: bool) -> Status {
         delete_failure: None,
         reading,
         paused,
+        sample: None,
         no_room: None,
     }
 }
@@ -453,6 +454,40 @@ fn the_player_takes_the_place_from_a_review_and_yields_to_a_recording() {
         Some(Occupant::Dictation),
         "a recording owns it"
     );
+}
+
+#[test]
+fn a_sample_never_claims_the_place_and_a_reading_before_or_after_it_does() {
+    let sample = Status {
+        sample: Some(crate::service::Sampled {
+            reading: 4,
+            language: toolcrab_tts::Language::En,
+            voice: None,
+        }),
+        ..status(true, false)
+    };
+    let reading = status(true, false);
+    let place = at(nine());
+    let claim = |status: &Status, place: Option<&ReadPlace>| {
+        bar(Some(status), place).is_some().then_some(FIRMNESS)
+    };
+    for review in [None, Some(Firmness::Yields)] {
+        let mut claims = Claims::default();
+        claims.set(Occupant::Dictation, review);
+        let review_holds = review.map(|_| Occupant::Dictation);
+        for (status, place) in [(&sample, None), (&sample, Some(&place))] {
+            claims.set(Occupant::Player, claim(status, place));
+            assert_eq!(claims.holder(), review_holds, "a sample: {review:?}");
+        }
+        claims.set(Occupant::Player, claim(&reading, Some(&place)));
+        assert_eq!(
+            claims.holder(),
+            Some(Occupant::Player),
+            "a reading after it"
+        );
+        claims.set(Occupant::Player, claim(&sample, None));
+        assert_eq!(claims.holder(), review_holds, "a sample after a reading");
+    }
 }
 
 #[gpui::test]

@@ -34,10 +34,10 @@ use toolcrab_ui::{Lucide, QuickItem, ShowSection, host, key, t};
 use toolcrab_tts::Language;
 use toolcrab_tts::voices::{self, Voice as TtsVoice, VoiceKind, recommended_voice};
 
-use crate::service::{ReadError, ReadPlace, Reason, State, Status};
+use crate::service::{ReadError, ReadPlace, Reason, Sampled, State, Status};
 use crate::{
     AUTO, ID, LANGUAGES, MODEL_CANCEL, MODEL_DELETE, MODEL_DOWNLOAD, PLAY_SAMPLE, ReadAloudFeature,
-    ReadAloudSettings, Shared, read_error_text, voice_setting,
+    ReadAloudSettings, STOP, Shared, read_error_text, voice_of, voice_setting,
 };
 
 /// The reading speeds offered, in percent.
@@ -235,7 +235,7 @@ fn page_groups(settings: &Settings, status: Option<&Status>) -> Vec<Group> {
     vec![
         model_group(status),
         reading_group(settings, &current),
-        voices_group(speaks),
+        voices_group(speaks, status.and_then(|status| status.sample)),
     ]
 }
 
@@ -404,8 +404,9 @@ fn reading_group(settings: &Settings, current: &ReadAloudSettings) -> Group {
 
 /// One row per language read, by its own name: the voice it is read in, its dropdown as wide
 /// in every row, and a play button at the edge that reads a sample in that voice; the button is
-/// disabled, its tooltip saying why, until the voice model `speaks`.
-fn voices_group(speaks: bool) -> Group {
+/// disabled, its tooltip saying why, until the voice model `speaks`. The row of the sample that
+/// sounds (`sampled`) stops it instead.
+fn voices_group(speaks: bool, sampled: Option<Sampled>) -> Group {
     let group = Group::new().title(Text::Key(key!("settings.read_aloud.voices_group")));
     let every = LANGUAGES
         .iter()
@@ -422,7 +423,7 @@ fn voices_group(speaks: bool) -> Group {
         let (labels, measured) = (labels.clone(), measured.clone());
         let control = Control::custom(kind, move |render, window, cx| {
             let width = dropdown_width(&labels, &measured, window);
-            voice_row(code, &options, width, speaks, render, cx).into_any_element()
+            voice_row(code, &options, width, speaks, sampled, render, cx).into_any_element()
         });
         group.row(Row::new(
             Text::SettingLabel(voice_setting(code).name),
@@ -465,13 +466,25 @@ fn dropdown_width(
     width
 }
 
+/// The reading that plays the sample of `code` in the voice `shown` (an id or `AUTO`), if
+/// `sampled` is it.
+fn sample_of_row(sampled: Option<Sampled>, code: &str, shown: &str) -> Option<u64> {
+    sampled
+        .filter(|sampled| {
+            sampled.language == crate::language_of(code)
+                && sampled.voice == voice_of(code, shown).map(|voice| voice.id)
+        })
+        .map(|sampled| sampled.reading)
+}
+
 /// The voice dropdown of `code` with `options`, `width` points wide, and its sample button,
-/// enabled while the model `speaks`.
+/// enabled while the model `speaks`; a Stop button while its sample sounds (`sampled`).
 fn voice_row(
     code: &'static str,
     options: &[(SharedString, SharedString)],
     width: f32,
     speaks: bool,
+    sampled: Option<Sampled>,
     render: &RenderOptions,
     cx: &App,
 ) -> Div {
@@ -502,25 +515,29 @@ fn voice_row(
                 )
             })
         });
+    let playing = sample_of_row(sampled, code, &shown);
+    let (icon, name) = match playing {
+        Some(_) => (Lucide::Square, t!("settings.read_aloud.stop_sample")),
+        None => (Lucide::Play, t!("settings.read_aloud.play_sample")),
+    };
     let tooltip = if speaks {
-        t!("settings.read_aloud.play_sample")
+        name.clone()
     } else {
         t!("read_aloud.voices.sample_unavailable")
     };
     let play = Button::new(id("sample"))
-        .icon(Lucide::Play)
+        .icon(icon)
         .outline()
-        .accessibility_label(format!(
-            "{}: {}",
-            speech_language_name(code),
-            t!("settings.read_aloud.play_sample")
-        ))
+        .accessibility_label(format!("{}: {name}", speech_language_name(code)))
         .tooltip(toolcrab_ui::tooltip::text(tooltip))
         .with_size(render.size())
         .disabled(!speaks)
         .on_click(move |_, _, cx| {
-            let args = json!({ "language": code, "voice": shown });
-            host::dispatch(Command::new(PLAY_SAMPLE, args), cx);
+            let command = match playing {
+                Some(reading) => Command::new(STOP, json!({ "reading": reading })),
+                None => Command::new(PLAY_SAMPLE, json!({ "language": code, "voice": shown })),
+            };
+            host::dispatch(command, cx);
         });
     h_flex()
         .gap_2()
@@ -634,6 +651,7 @@ mod tests {
             delete_failure: None,
             reading: false,
             paused: false,
+            sample: None,
             no_room: None,
         }
     }
@@ -691,6 +709,30 @@ mod tests {
         view.button
             .as_ref()
             .map(|(label, command)| (label.as_str(), *command))
+    }
+
+    #[test]
+    fn only_the_row_of_the_sample_that_sounds_stops_it() {
+        let sampled = |language, voice| {
+            Some(Sampled {
+                reading: 9,
+                language,
+                voice,
+            })
+        };
+        let en_auto = sampled(Language::En, None);
+        assert_eq!(sample_of_row(en_auto, "en", AUTO), Some(9));
+        assert_eq!(sample_of_row(en_auto, "en", "en-m1"), None, "another voice");
+        assert_eq!(sample_of_row(en_auto, "de", AUTO), None, "another language");
+        let uk = sampled(Language::Uk, Some("uk-m3"));
+        assert_eq!(sample_of_row(uk, "uk", "uk-m3"), Some(9));
+        assert_eq!(
+            sample_of_row(uk, "uk", AUTO),
+            None,
+            "auto is not the voice set"
+        );
+        assert_eq!(sample_of_row(uk, "ru", "uk-m3"), None);
+        assert_eq!(sample_of_row(None, "uk", "uk-m3"), None, "nothing sounds");
     }
 
     #[test]
@@ -1280,6 +1322,7 @@ mod tests {
             "settings.read_aloud.voice_very_low_male",
             "settings.read_aloud.voice_very_high_female",
             "settings.read_aloud.play_sample",
+            "settings.read_aloud.stop_sample",
             "read_aloud.voices.sample_unavailable",
             "settings.model.keep_at_once",
             "settings.model.keep_while_running",

@@ -104,7 +104,7 @@ fn paused_in_a_stall_looks_paused_and_resumed_prepares_again() {
 fn a_stop_in_a_stall_ends_the_reading_and_its_bar() {
     let (rig, _, _) = controlled("stall-stop", LONG.len());
     let id = stalled_after_unit_zero(&rig);
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert_eq!(rig.ended(id), Outcome::Stopped);
     assert!(Model::place(&*rig.model).is_none());
     assert!(!rig.model.status().reading, "the bar goes");

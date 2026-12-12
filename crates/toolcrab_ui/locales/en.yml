@@ -584,6 +584,7 @@ settings:
     voice_very_low_male: "Very low male"
     voice_very_high_female: "Very high female"
     play_sample: "Play sample"
+    stop_sample: "Stop sample"
     duck_others_description: "Other apps play quieter while a reading sounds and come back when it ends or pauses. Music production apps are not changed. Call apps are lowered only while their volume control is allowed in Settings → Audio."
   dictation:
     weaker_languages: "Weaker languages"

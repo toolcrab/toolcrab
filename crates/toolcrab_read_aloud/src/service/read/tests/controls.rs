@@ -494,7 +494,7 @@ fn a_stop_while_paused_ends_the_reading_at_once_and_frees_the_model() {
     let (rig, _, _) = controlled("stop-paused", SIX.len());
     let id = waiting(&rig);
     assert_eq!(control(&rig, Control::Pause), Ok(()));
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert!(!rig.reading() && !paused(&rig), "at once");
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     rig.silent();

@@ -51,7 +51,7 @@ type End = fn(&Rig, u64);
 fn every_other_end_gives_the_apps_back() {
     let ends: [(&str, End); 4] = [
         ("duck-stop", |rig, _| {
-            Model::stop_reading(&*rig.model);
+            Model::stop_reading(&*rig.model, None);
         }),
         ("duck-panic", |rig, id| {
             rig.gates.panic.store(true, Ordering::SeqCst);
@@ -252,7 +252,7 @@ fn with_a_dictation_holding_too_the_lowest_level_wins_and_each_release_is_its_ow
     dictation.set(None);
     assert_eq!(rig.ducking.level(), LEVEL, "the reading still holds");
     dictation.set(Some(0.5));
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert_eq!(rig.ducking.level(), Some(0.5), "the dictation still holds");
     drop(dictation);
     assert_eq!(rig.ducking.level(), None);

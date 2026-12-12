@@ -115,10 +115,10 @@ pub(crate) fn specs() -> Vec<QuickSpec> {
         .collect()
 }
 
-/// Pause / Resume and Stop reading while a reading runs (`status`: the service's last, `None`
-/// while it does not run).
+/// Pause / Resume and Stop reading while a reading other than a sample runs (`status`: the
+/// service's last, `None` while it does not run).
 pub(crate) fn automatic(status: Option<&Status>) -> Vec<Automatic> {
-    if !status.is_some_and(|status| status.reading) {
+    if !status.is_some_and(|status| status.reading && status.sample.is_none()) {
         return Vec::new();
     }
     Action::ALL
@@ -298,6 +298,7 @@ mod tests {
             delete_failure: None,
             reading,
             paused: false,
+            sample: None,
             no_room: None,
         }
     }
@@ -379,6 +380,20 @@ mod tests {
         assert_eq!(automatic(Some(&paused)), both, "the same item resumes");
         let unready = status(State::Unready(Reason::NoModel), true);
         assert_eq!(automatic(Some(&unready)).len(), 2, "a reading still stops");
+        let sample = Status {
+            sample: Some(crate::service::Sampled {
+                reading: 3,
+                language: toolcrab_tts::Language::En,
+                voice: Some("en-m1"),
+            }),
+            ..status(State::Ready, true)
+        };
+        assert!(automatic(Some(&sample)).is_empty(), "a sample grows none");
+        let paused_sample = Status {
+            paused: true,
+            ..sample
+        };
+        assert!(automatic(Some(&paused_sample)).is_empty());
     }
 
     #[test]

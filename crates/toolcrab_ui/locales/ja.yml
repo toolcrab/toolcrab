@@ -568,6 +568,7 @@ settings:
     voice_very_low_male: "とても低い男性"
     voice_very_high_female: "とても高い女性"
     play_sample: "サンプルを再生"
+    stop_sample: "サンプルを停止"
     duck_others_description: "読み上げ中はほかのアプリの音が小さくなり、終わるか一時停止すると元に戻ります。音楽制作アプリは変わりません。通話アプリは、「設定」→「オーディオ」で音量調整を許可しているときだけ小さくなります。"
   dictation:
     weaker_languages: "認識が弱い言語"

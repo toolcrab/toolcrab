@@ -575,6 +575,7 @@ settings:
     voice_very_low_male: "Sehr tief, männlich"
     voice_very_high_female: "Sehr hoch, weiblich"
     play_sample: "Probe anhören"
+    stop_sample: "Probe stoppen"
     duck_others_description: "Andere Apps spielen leiser, während vorgelesen wird, und werden wieder lauter, wenn das Vorlesen endet oder pausiert. Apps zur Musikproduktion bleiben unverändert. Anruf-Apps werden nur leiser, solange ihre Lautstärkeregelung in Einstellungen → Audio erlaubt ist."
   dictation:
     weaker_languages: "Schwächere Sprachen"

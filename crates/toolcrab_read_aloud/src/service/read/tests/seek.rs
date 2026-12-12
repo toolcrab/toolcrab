@@ -299,7 +299,7 @@ fn a_stop_or_the_pause_limit_after_a_seek_ends_the_reading_clean() {
     let (rig, hand, _) = controlled("seek-stop", SIX.len());
     let id = waiting(&rig);
     assert_eq!(control(&rig, Control::Seek(4)), Ok(()));
-    Model::stop_reading(&*rig.model);
+    Model::stop_reading(&*rig.model, None);
     assert!(!rig.reading(), "at once");
     assert_eq!(rig.outcome(id), Outcome::Stopped);
     rig.silent();
