@@ -1076,6 +1076,11 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
     {
         return Some(Walk::InLeaf(read));
     }
+    // A last leaf of the first's text may be the first even when `ax::same` does not tell it.
+    let in_front = match (&first, &last) {
+        (Some(first), Some(last)) if first.page == last.page => first.offset,
+        _ => 0,
+    };
     let early = first
         .map(|leaf| start_of(plain, &leaf.rendered, &leaf.page, leaf.offset))
         .unwrap_or_default();
@@ -1097,7 +1102,8 @@ fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<Walk> {
         blocks.push(block);
         at = next;
     }
-    let end = last.and_then(|leaf| end_of(plain, &leaf.rendered, &leaf.page, leaf.offset));
+    let end =
+        last.and_then(|leaf| end_of(plain, &leaf.rendered, &leaf.page, leaf.offset, in_front));
     Some(Walk::Blocks(early, blocks, Reach::All(end)))
 }
 

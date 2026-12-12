@@ -1,7 +1,7 @@
 // Selects from the start of the first text `from` to the end of the first text `to` after it,
 // focusing as a press there would, then fetches `ready` to tell the test server. All from the URL
 // hash: `#from=…&to=…&ready=…`, plus `back=1` to make it from its end to its start, as a drag
-// upwards does, and `width=<px>` for the column's width.
+// upwards does, `after=1` to start it at the end of `from`, and `width=<px>` for the column's width.
 addEventListener("load", () => {
   const spec = new URLSearchParams(location.hash.slice(1));
   const width = spec.get("width");
@@ -20,6 +20,7 @@ addEventListener("load", () => {
     return null;
   };
   const start = find(spec.get("from"));
+  if (start && spec.get("after")) start.offset = start.end;
   const end = start && find(spec.get("to"), start);
   if (start && end) {
     // As a press does: the nearest focusable ancestor of where it lands takes the focus.

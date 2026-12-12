@@ -170,6 +170,19 @@ impl Chrome {
             .collect()
     }
 
+    /// Where the selection's start lies in its text leaf, as UTF-16 units: the offset, and the
+    /// length of the leaf's page text and of its drawn text as Chrome reports it.
+    fn start_in_leaf(&mut self) -> Option<(usize, usize, usize)> {
+        let focused = ax::element_attribute(&self.app(), ns_string!("AXFocusedUIElement"))?;
+        assert_eq!(ax::pid(&focused), Some(self.pid()), "asked another process");
+        let range = ax::attribute(&focused, ns_string!("AXSelectedTextMarkerRange"))?;
+        let (anchor, focus) = ax::marker_ends(&range)?;
+        let (start, _) = ax::in_order(&focused, &anchor, &focus).unwrap_or((anchor, focus));
+        let leaf = leaf_at(&focused, &start, Instant::now() + READ_BUDGET)?;
+        let units = |text: &str| text.encode_utf16().count();
+        Some((leaf.offset, units(&leaf.page), units(&leaf.rendered)))
+    }
+
     /// The selection's text exactly as this Chrome gives it, unrepaired.
     fn raw(&mut self) -> Option<String> {
         let focused = ax::element_attribute(&self.app(), ns_string!("AXFocusedUIElement"))?;
@@ -199,6 +212,8 @@ struct Case {
     to: &'static str,
     /// Made from its end to its start, as a drag upwards does.
     back: bool,
+    /// Starting at the end of `from` instead of at its start.
+    after: bool,
     expected: String,
 }
 
@@ -214,6 +229,7 @@ fn cases() -> Vec<Case> {
         from,
         to,
         back,
+        after: false,
         expected: expected.to_owned(),
     };
     let whole = format!("{HEADING}\n{PARAGRAPH}");
@@ -365,6 +381,31 @@ fn cases() -> Vec<Case> {
             false,
             "Инструменты садовода\n• надёжная лопата;\n• острый секатор.",
         ),
+        // From the end of a paragraph with drawn hyphens into the next block.
+        Case {
+            after: true,
+            ..case(
+                "from the end of a paragraph into the next block",
+                "урожай.",
+                "датчики",
+                false,
+                "Wi-Fi-датчики",
+            )
+        },
+        case(
+            "from the word part after a paragraph's last drawn hyphen into the next block",
+            "ивать урожай.",
+            "датчики",
+            false,
+            "ивать урожай.\nWi-Fi-датчики",
+        ),
+        case(
+            "from past the drawn text Chrome reports into the next block",
+            "жай.",
+            "датчики",
+            false,
+            "жай.\nWi-Fi-датчики",
+        ),
     ]
 }
 
@@ -378,10 +419,11 @@ fn hash(case: &Case, ready: &str) -> String {
             .collect::<String>()
     };
     format!(
-        "#from={}&to={}&ready={ready}{}",
+        "#from={}&to={}&ready={ready}{}{}",
         encoded(case.from),
         encoded(case.to),
-        if case.back { "&back=1" } else { "" }
+        if case.back { "&back=1" } else { "" },
+        if case.after { "&after=1" } else { "" }
     )
 }
 
@@ -428,6 +470,10 @@ fn web_selections_are_read_repaired_through_the_real_entry() {
         };
         let raw = chrome.raw().unwrap_or_default();
         eprintln!("{}: raw {raw:?}\n  read {read:?}", case.name);
+        eprintln!(
+            "  start (offset, page, drawn units) {:?}",
+            chrome.start_in_leaf()
+        );
         if index == 0 {
             assert!(
                 raw.contains('\u{2010}') && !raw.ends_with('.'),

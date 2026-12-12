@@ -137,8 +137,16 @@ pub(crate) struct End {
 /// How the plain text ends, for a selection that ends `offset` UTF-16 units into a leaf whose
 /// page text is `page` and whose drawn text is `rendered`: Chrome counts the offset in the page
 /// text but cuts its drawn text there, one unit short for each drawn hyphen before the end.
-/// `None` when the texts do not agree, so that nothing is put back on a guess.
-pub(crate) fn end_of(plain: &str, rendered: &str, page: &str, offset: usize) -> Option<End> {
+/// `start` is how many UTF-16 units of `page` lie in front of the selection: its start when it
+/// may start in this leaf, else 0: a cut that would reach in front of it is left empty. `None`
+/// when the texts do not agree, so that nothing is put back on a guess.
+pub(crate) fn end_of(
+    plain: &str,
+    rendered: &str,
+    page: &str,
+    offset: usize,
+    start: usize,
+) -> Option<End> {
     let units: Vec<u16> = page.encode_utf16().collect();
     let page: Vec<char> = page.chars().collect();
     let rendered: Vec<char> = rendered.chars().collect();
@@ -156,6 +164,11 @@ pub(crate) fn end_of(plain: &str, rendered: &str, page: &str, offset: usize) -> 
         rendered.get(at.drawn)?;
     }
     let cut = String::from_utf16(units.get(at.page_units..offset)?).ok()?;
+    let cut = if at.page_units < start {
+        String::new()
+    } else {
+        cut
+    };
     let mut plain: Vec<char> = plain.chars().collect();
     if split && plain.pop() != Some(char::REPLACEMENT_CHARACTER) {
         return None;
@@ -211,11 +224,11 @@ fn uncut(
 /// before the start. Empty when `plain` starts as the true start does, so that a browser that
 /// starts where it should loses nothing, or when it does not start as the early start does; all
 /// of `plain` when it lies wholly in front of the true start. A true start past the drawn text
-/// the browser reports is told by the page text.
+/// the browser reports is told by the page text; one at the leaf's end, by the early part alone.
+/// A hyphen drawn right before the true start goes with the early part.
 pub(crate) fn start_of(plain: &str, rendered: &str, page: &str, offset: usize) -> String {
     let page: Vec<char> = page.chars().collect();
     let rendered: Vec<char> = rendered.chars().collect();
-    let plain: Vec<char> = plain.chars().collect();
     let Some(at) = step(
         &rendered,
         &page,
@@ -264,23 +277,41 @@ pub(crate) fn start_of(plain: &str, rendered: &str, page: &str, offset: usize) -
         }
         at_page
     };
+    // The drawn character in front of the plain text tells a hyphen it starts with drawn.
+    let before = (units == offset)
+        .then(|| from.checked_sub(1).map(|i| rendered[i]))
+        .flatten();
+    let skip = usize::from(before.is_some());
+    let plain: Vec<char> = before.into_iter().chain(plain.chars()).collect();
     let rest = &page[true_start..];
-    if early.is_empty() || fits(&plain, rest) {
-        return String::new();
+    let mut used = skip;
+    if !early.is_empty() && !fits(&plain, skip, rest) {
+        let (reached, held) = matched(&plain, skip, &early);
+        // A start at the leaf's end goes on in a leaf whose text is not known here.
+        let goes_on = rest.is_empty() || fits(&plain, reached, rest);
+        if reached < plain.len() && (held < early.len() || !goes_on) {
+            return String::new();
+        }
+        used = reached;
     }
-    let (used, held) = matched(&plain, &early);
-    if used == plain.len() || (held == early.len() && fits(&plain[used..], rest)) {
-        return plain[..used].iter().collect();
+    // A hyphen drawn right before the true start lies in front of it too.
+    while used < plain.len() && rest.first() != Some(&plain[used]) && drawn_or_cut(&plain, used) {
+        used += 1;
     }
-    String::new()
+    plain[skip..used].iter().collect()
 }
 
-/// How many characters of `plain` and of `text` match from their starts, past the hyphens
-/// [`drawn_or_cut`] in `plain` that `text` lacks.
-fn matched(plain: &[char], text: &[char]) -> (usize, usize) {
-    let (mut i, mut j) = (0, 0);
+/// How many characters of `plain` from `from` and of `text` from its start match, past the
+/// hyphens [`drawn_or_cut`] in `plain` that `text` lacks: the index in `plain` reached, and the
+/// characters of `text` matched.
+fn matched(plain: &[char], from: usize, text: &[char]) -> (usize, usize) {
+    let (mut i, mut j) = (from, 0);
     while i < plain.len() && j < text.len() {
-        if plain[i] == text[j] {
+        // The browser's end may cut the last character of `plain` through.
+        let split = i + 1 == plain.len()
+            && plain[i] == char::REPLACEMENT_CHARACTER
+            && text[j].len_utf16() > 1;
+        if plain[i] == text[j] || split {
             j += 1;
         } else if !drawn_or_cut(plain, i) {
             break;
@@ -290,9 +321,9 @@ fn matched(plain: &[char], text: &[char]) -> (usize, usize) {
     (i, j)
 }
 
-/// Whether `plain` starts as `text` does for as long as both go on ([`matched`]).
-fn fits(plain: &[char], text: &[char]) -> bool {
-    let (used, held) = matched(plain, text);
+/// Whether `plain` from `from` goes on as `text` starts for as long as both go on ([`matched`]).
+fn fits(plain: &[char], from: usize, text: &[char]) -> bool {
+    let (used, held) = matched(plain, from, text);
     held > 0 && (used == plain.len() || held == text.len())
 }
 
@@ -466,7 +497,7 @@ mod tests {
             .filter(|&i| !drawn(&chars, i))
             .map(|i| chars[i])
             .collect();
-        let end = end_of(plain, rendered, &page, offset);
+        let end = end_of(plain, rendered, &page, offset, 0);
         assert!(end.is_some(), "{plain:?} ends in {rendered:?}");
         Reach::All(end)
     }
@@ -808,13 +839,13 @@ mod tests {
         offset: usize,
         blocks_: &str,
     ) -> Option<String> {
-        let end = end_of(plain, rendered, page, offset);
+        let end = end_of(plain, rendered, page, offset, 0);
         repaired(plain, &blocks(blocks_), &Reach::All(end))
     }
 
     #[test]
     fn a_hyphen_the_page_typed_at_the_end_stays_and_nothing_unselected_is_read() {
-        let typed = end_of("Please re‐enter th", TYPED_PAGE, TYPED_PAGE, 18).unwrap();
+        let typed = end_of("Please re‐enter th", TYPED_PAGE, TYPED_PAGE, 18, 0).unwrap();
         assert_eq!(typed.cut, "", "live: Chrome cut nothing");
         assert!(typed.drawn.iter().all(|&drawn| !drawn));
         assert_eq!(
@@ -865,6 +896,7 @@ mod tests {
                 EMOJI_DRAWN,
                 EMOJI_PAGE,
                 offset,
+                0,
             );
             assert_eq!(end.map(|end| end.cut).as_deref(), Some(cut), "{case}");
         }
@@ -885,7 +917,7 @@ mod tests {
     #[test]
     fn nothing_is_put_back_when_the_end_cannot_be_told() {
         let mix = |plain: &str, rendered: &str, page: &str, offset: usize| {
-            end_of(plain, rendered, page, offset)
+            end_of(plain, rendered, page, offset, 0)
         };
         for (end, case) in [
             (
@@ -978,7 +1010,7 @@ mod tests {
             ),
             ("", PRICE_ONE, PRICE_PAGE, 35, "empty plain"),
         ] {
-            assert_eq!(end_of(plain, rendered, page, offset), None, "{case}");
+            assert_eq!(end_of(plain, rendered, page, offset, 0), None, "{case}");
         }
         assert_eq!(
             read_to("00", PRICE_ONE, PRICE_PAGE, 35, "00 €"),
@@ -1007,7 +1039,7 @@ mod tests {
     #[test]
     fn a_real_cut_inside_repeating_text_is_lost_not_guessed() {
         assert_eq!(
-            end_of("00", PRICE_ONE, PRICE_PAGE, 34),
+            end_of("00", PRICE_ONE, PRICE_PAGE, 34, 0),
             None,
             "Chrome cut zero 4 off zeros 2-4: the uncut reading fits too"
         );
@@ -1029,7 +1061,7 @@ mod tests {
             ),
         ] {
             let page = rendered.replace('‐', "");
-            let end = end_of(plain, rendered, &page, offset);
+            let end = end_of(plain, rendered, &page, offset, 0);
             assert_eq!(end.map(|end| end.cut).as_deref(), Some(cut), "{case}");
         }
         assert_eq!(
@@ -1291,7 +1323,7 @@ mod tests {
         for (plain, start, end, block, front, read) in cases {
             let early = start_of(plain, A_RENDERED, a_page(), start);
             assert_eq!(early, front, "{plain:?}");
-            let reach = Reach::All(end_of(plain, A_RENDERED, a_page(), end));
+            let reach = Reach::All(end_of(plain, A_RENDERED, a_page(), end, start));
             assert!(reach != Reach::All(None), "{plain:?}");
             let blocks = [block.to_owned()];
             assert_eq!(repair(plain, &early, &blocks, &reach).as_deref(), Ok(read));
@@ -1305,7 +1337,6 @@ mod tests {
             ("лана участка, а не с покупки семян", 37),
             ("еплицы, компостные ящи‐ки и капельный полив", 90),
             ("ки и капельный полив", 112),
-            ("‐ки и капельный полив", 112),
             ("щи‐ки и капель", 110),
         ] {
             assert_eq!(
@@ -1314,6 +1345,11 @@ mod tests {
                 "{plain:?}"
             );
         }
+        // Only the hyphen drawn at the line end before the start goes.
+        assert_eq!(
+            start_of("‐ки и капельный полив", A_RENDERED, a_page(), 112),
+            "‐"
+        );
         // Text that repeats as often as the early part is long fits both starts: no proof, no drop.
         assert_eq!(early("абабаб", "аб‐аб‐абабаб", 6), "");
         assert_eq!(early("абаб", "аб‐аб‐абабаб", 6), "");
@@ -1397,7 +1433,7 @@ mod tests {
         let plain = "‐тик уг‐ла из‐";
         let early = start_of(plain, rendered, page, 2);
         assert_eq!(early, "‐");
-        let end = end_of(plain, rendered, page, page.encode_utf16().count());
+        let end = end_of(plain, rendered, page, page.encode_utf16().count(), 0);
         assert!(end.is_some());
         let blocks = ["‐тик уг‐ла из‐за".to_owned()];
         assert_eq!(
@@ -1407,7 +1443,7 @@ mod tests {
     }
 
     /// Leaves of one paragraph each, `~` where Chrome draws a hyphen; `‐` is one the page typed.
-    const LEAVES: [&str; 9] = [
+    const LEAVES: [&str; 12] = [
         "Extra~ordinary docu~mentation is here",
         "ко~ро~ва",
         "Рас~скажем о гряд~ках и те~плицах по‐новому, без спешки и су~еты.",
@@ -1417,26 +1453,23 @@ mod tests {
         "ab~ab~abab ab",
         " об~ла~ко и ту~ча ",
         "re‐enter, re~turn‐key and a typed ‐ alone",
+        "Рас~скажем о мо~ло~ко",
+        "ab~cd~ef gh~ij",
+        "си~сте~му, полива.",
     ];
 
-    /// Every selection of every leaf in [`LEAVES`] from a character boundary, as Chrome gives it
-    /// (its drawn text from where the page text's start would be, the first walked block from
-    /// there too) and as a browser that counts right does (the page text, the block from the true
-    /// start), told to `read(plain, rendered, page, start, end, block)` with the leaf's drawn text
-    /// cut as long as its page text: the pairs tried and each read that holds a character outside
-    /// the selection. With `in_leaf`, each selection ends at a character boundary and Chrome cuts
-    /// its drawn text there; without, it runs on past the leaf's end into another leaf.
-    fn every_selection(
-        in_leaf: bool,
-        read: impl Fn(&str, &str, &str, usize, usize, &str) -> String,
-    ) -> (usize, Vec<(String, String, String)>) {
-        let bare = |text: &str| -> String {
-            text.chars()
-                .filter(|&c| c != '\n' && c != DRAWN_HYPHEN)
-                .collect()
-        };
-        let (mut pairs, mut leaks) = (0, Vec::new());
-        for leaf in LEAVES {
+    /// A leaf of [`LEAVES`]: its page text, its drawn text whole and as Chrome reports it (cut as
+    /// long as the page text), and each character boundary of the page text in UTF-16 units with
+    /// the hyphens drawn before the character after it.
+    struct TestLeaf {
+        page: String,
+        whole: Vec<u16>,
+        rendered: String,
+        bounds: Vec<(usize, usize)>,
+    }
+
+    fn leaves() -> impl Iterator<Item = TestLeaf> {
+        LEAVES.into_iter().map(|leaf| {
             let page = leaf.replace('~', "");
             let drawn_text = leaf.replace('~', "‐");
             let chars: Vec<char> = drawn_text.chars().collect();
@@ -1444,34 +1477,44 @@ mod tests {
                 assert!(mark != '~' || drawn(&chars, i), "{leaf:?} at {i}");
             }
             let whole: Vec<u16> = drawn_text.encode_utf16().collect();
-            let page_units: Vec<u16> = page.encode_utf16().collect();
-            let rendered = String::from_utf16_lossy(&whole[..page_units.len()]);
-            // Each character boundary of the page text in UTF-16 units, and the hyphens drawn before it.
-            let (mut bounds, mut units, mut hyphens) = (vec![(0, 0)], 0, 0);
+            let rendered = String::from_utf16_lossy(&whole[..page.encode_utf16().count()]);
+            let (mut bounds, mut units, mut hyphens) = (Vec::new(), 0, 0);
             for c in leaf.chars() {
                 if c == '~' {
                     hyphens += 1;
                 } else {
-                    units += c.len_utf16();
                     bounds.push((units, hyphens));
+                    units += c.len_utf16();
                 }
             }
-            for (i, &(start, before)) in bounds.iter().enumerate() {
-                let ends: Vec<usize> = match in_leaf {
-                    true => bounds[i + 1..].iter().map(|&(end, _)| end).collect(),
-                    false if start < page_units.len() => vec![page_units.len()],
-                    false => Vec::new(),
-                };
-                for end in ends {
+            bounds.push((units, hyphens));
+            TestLeaf {
+                page,
+                whole,
+                rendered,
+                bounds,
+            }
+        })
+    }
+
+    /// Every selection of every leaf in [`LEAVES`] between two character boundaries, as Chrome
+    /// gives it (its drawn text from where the page text's start would be, cut there) and as a
+    /// browser that counts right does (the page text), told to `read(plain, rendered, page, start,
+    /// end)`: the pairs tried and each read that holds a character outside the selection.
+    fn every_selection(
+        read: impl Fn(&str, &TestLeaf, usize, usize) -> String,
+    ) -> (usize, Vec<(String, String, String)>) {
+        let bare = |text: &str| -> String { text.chars().filter(|&c| c != DRAWN_HYPHEN).collect() };
+        let (mut pairs, mut leaks) = (0, Vec::new());
+        for leaf in leaves() {
+            let page_units: Vec<u16> = leaf.page.encode_utf16().collect();
+            for (i, &(start, _)) in leaf.bounds.iter().enumerate() {
+                for &(end, _) in &leaf.bounds[i + 1..] {
                     let truth = String::from_utf16(&page_units[start..end]).unwrap();
-                    let shifted = match in_leaf {
-                        true => String::from_utf16_lossy(&whole[start..end]),
-                        false => String::from_utf16_lossy(&whole[start..]),
-                    };
-                    for (plain, from) in [(shifted, start), (truth.clone(), start + before)] {
+                    let shifted = String::from_utf16_lossy(&leaf.whole[start..end]);
+                    for plain in [shifted, truth.clone()] {
                         pairs += 1;
-                        let block = String::from_utf16_lossy(&whole[from..]);
-                        let got = read(&plain, &rendered, &page, start, end, &block);
+                        let got = read(&plain, &leaf, start, end);
                         if !bare(&truth).contains(&bare(&got)) {
                             leaks.push((truth.clone(), plain.clone(), got));
                         }
@@ -1484,9 +1527,9 @@ mod tests {
 
     #[test]
     fn a_selection_in_one_leaf_reads_as_its_page_text_however_the_browser_cuts_it() {
-        let (pairs, leaks) = every_selection(true, |plain, rendered, page, start, end, _| {
-            let read = within_leaf(plain, rendered, page, start, end);
-            let page: Vec<u16> = page.encode_utf16().collect();
+        let (pairs, leaks) = every_selection(|plain, leaf, start, end| {
+            let read = within_leaf(plain, &leaf.rendered, &leaf.page, start, end);
+            let page: Vec<u16> = leaf.page.encode_utf16().collect();
             assert_eq!(
                 read.as_deref(),
                 String::from_utf16(&page[start..end]).ok().as_deref(),
@@ -1499,34 +1542,186 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_on_into_another_leaf_never_reads_a_character_in_front_of_it() {
-        let (pairs, leaks) = every_selection(false, |plain, rendered, page, start, _, block| {
-            let early = start_of(plain, rendered, page, start);
-            let read = repair(plain, &early, &[block.to_owned()], &Reach::Part)
-                .unwrap_or_else(|_| unrepaired(plain, &early).to_owned());
-            let true_start: Vec<u16> = page.encode_utf16().skip(start).collect();
-            if String::from_utf16(&true_start).is_ok_and(|text| text == plain) {
-                // Only a typed hyphen between letters goes, as [`repair`] drops it outside the end leaf.
-                let bare = |text: &str| text.replace(DRAWN_HYPHEN, "");
-                assert_eq!(
-                    bare(&read),
-                    bare(plain),
-                    "a browser that starts right loses nothing"
-                );
-            }
-            read
+    fn a_selection_in_one_leaf_read_as_two_leaves_reads_nothing_new_in_front_of_it() {
+        let (pairs, leaks) = every_selection(|plain, leaf, start, end| {
+            let early = start_of(plain, &leaf.rendered, &leaf.page, start);
+            let end = end_of(plain, &leaf.rendered, &leaf.page, end, start);
+            let blocks = [String::from_utf16_lossy(&leaf.whole[start..])];
+            repair(plain, &early, &blocks, &Reach::All(end))
+                .unwrap_or_else(|_| unrepaired(plain, &early).to_owned())
         });
-        assert!(pairs > 600, "{pairs}");
-        // Text that repeats so that the plain text starts as the true start does fits both starts.
-        let (repeating, leaks): (Vec<_>, Vec<_>) = leaks
-            .into_iter()
-            .partition(|(truth, plain, _)| plain.starts_with(truth.as_str()));
-        assert_eq!(leaks, []);
+        assert!(pairs > 10_000, "{pairs}");
+        let left = [
+            // A character cut through at both ends: the half of the selected one is read as U+FFFD.
+            ("😀", "\u{FFFD}\u{FFFD}", "\u{FFFD}"),
+            // The same, with a part kept as the browser gave it.
+            (
+                "😀 and splitting at 𝒜 ",
+                "\u{FFFD}😀 and split‐ting at \u{FFFD}",
+                "😀 and split‐ting at \u{FFFD}",
+            ),
+            (
+                " and splitting at 𝒜 ",
+                "\u{FFFD} and split‐ting at \u{FFFD}",
+                " and split‐ting at \u{FFFD}",
+            ),
+            // Repeating text: the plain text starts as both the early and the true start do.
+            ("ti", "t‐", "tti"),
+        ];
+        let left: Vec<(String, String, String)> = left
+            .iter()
+            .map(|&(truth, plain, read)| (truth.into(), plain.into(), read.into()))
+            .collect();
+        assert_eq!(leaks, left);
+    }
+
+    /// Whether `read` is the end of `truth`, but for the line breaks of either, the hyphens the
+    /// page typed that `read` lost and the [`drawn`] hyphens of a part read as the browser gave it:
+    /// nothing in front of the selection, no hyphen drawn at its start.
+    fn ends_selection(truth: &str, read: &str) -> bool {
+        let text = |s: &str| s.chars().filter(|&c| c != '\n').collect::<Vec<char>>();
+        let (truth, read) = (text(truth), text(read));
+        let read: Vec<char> = (0..read.len())
+            .filter(|&i| !drawn(&read, i))
+            .map(|i| read[i])
+            .collect();
+        let mut at = truth.len();
+        read.iter().rev().all(|&c| {
+            while at > 0 && truth[at - 1] != c && truth[at - 1] == DRAWN_HYPHEN {
+                at -= 1;
+            }
+            let same = at > 0 && truth[at - 1] == c;
+            at = at.saturating_sub(1);
+            same
+        })
+    }
+
+    /// The next leaf's text, of letters no leaf of [`LEAVES`] holds, so that no leak hides in it.
+    const NEXT: &str = "ΩΨ";
+
+    /// Every selection from a character boundary of a leaf in [`LEAVES`], its end included, on
+    /// into [`NEXT`], as Chrome gives it (its drawn text from where the page text's start would be,
+    /// then the next leaf; the first block walked from there) and as a browser that counts right
+    /// does (the page text or the drawn text from the true start), read through each walk: both
+    /// blocks with the end told by the next leaf, the first block cut short, no block. The pairs
+    /// tried and each read that is not an end of the selection ([`ends_selection`]).
+    fn every_selection_on() -> (usize, Vec<(String, String, String)>) {
+        assert!(LEAVES.iter().all(|leaf| !leaf.contains(['Ω', 'Ψ'])));
+        let next_units = NEXT.encode_utf16().count();
+        let (mut pairs, mut leaks) = (0, Vec::new());
+        for leaf in leaves() {
+            let page_units: Vec<u16> = leaf.page.encode_utf16().collect();
+            for &(start, before) in &leaf.bounds {
+                let page_rest = String::from_utf16(&page_units[start..]).unwrap();
+                let truth = format!("{page_rest}\n{NEXT}");
+                let browsers = [
+                    (String::from_utf16_lossy(&leaf.whole[start..]), start),
+                    (page_rest, start + before),
+                    (
+                        String::from_utf16_lossy(&leaf.whole[start + before..]),
+                        start + before,
+                    ),
+                ];
+                for (n, (head, from)) in browsers.into_iter().enumerate() {
+                    let plain = format!("{head}{NEXT}");
+                    let block = String::from_utf16_lossy(&leaf.whole[from..]);
+                    let early = start_of(&plain, &leaf.rendered, &leaf.page, start);
+                    let end = end_of(&plain, NEXT, NEXT, next_units, 0);
+                    assert!(end.is_some(), "{plain:?}");
+                    let walks = [
+                        (vec![block.clone(), NEXT.to_owned()], Reach::All(end)),
+                        (vec![block], Reach::Part),
+                        (Vec::new(), Reach::Part),
+                    ];
+                    for (blocks, reach) in walks {
+                        pairs += 1;
+                        let read = repair(&plain, &early, &blocks, &reach)
+                            .unwrap_or_else(|_| unrepaired(&plain, &early).to_owned());
+                        if n == 1 {
+                            // Only a typed hyphen between letters goes, as [`repair`] drops it
+                            // outside the end leaf.
+                            let bare = |text: &str| text.replace(['\n', DRAWN_HYPHEN], "");
+                            assert_eq!(bare(&read), bare(&truth), "{plain:?} loses nothing");
+                        }
+                        if !ends_selection(&truth, &read) {
+                            leaks.push((truth.clone(), plain.clone(), read));
+                        }
+                    }
+                }
+            }
+        }
+        leaks.dedup();
+        (pairs, leaks)
+    }
+
+    #[test]
+    fn a_selection_on_into_another_leaf_never_reads_a_character_in_front_of_it() {
+        let (pairs, leaks) = every_selection_on();
+        assert!(pairs > 3_000, "{pairs}");
+        // Text that repeats so that the plain text starts as both the early and the true start do
+        // fits both: no proof, no drop. The e of here; the last o of молоко.
+        let repeating = [
+            ("e\nΩΨ", "ereΩΨ", "ere\nΩΨ"),
+            ("e\nΩΨ", "ereΩΨ", "ereΩΨ"),
+            ("о\nΩΨ", "о‐коΩΨ", "око\nΩΨ"),
+            ("о\nΩΨ", "о‐коΩΨ", "о‐коΩΨ"),
+        ];
+        let repeating: Vec<(String, String, String)> = repeating
+            .iter()
+            .map(|&(truth, plain, read)| (truth.into(), plain.into(), read.into()))
+            .collect();
+        assert_eq!(leaks, repeating);
+    }
+
+    #[test]
+    fn a_start_by_a_drawn_hyphen_past_the_reported_text_or_at_the_leaf_end_reads_only_itself() {
+        // (leaf, the true start's page offset, Chrome's first block from there, the next block,
+        // read): Chrome's plain text is the two blocks glued.
+        let cases = [
+            ("Рас~скажем о мо~ло~ко", 16, "ло‐ко", "Новый", "ко\nНовый"),
+            ("ab~cd~ef gh~ij", 9, "gh‐ij", "X", "ij\nX"),
+            ("ab~cd~ef gh~ij", 11, "‐ij", "X", "X"),
+            ("си~сте~му, полива.", 16, "а.", "Осенняя", "Осенняя"),
+        ];
+        for (leaf, start, first, next, read) in cases {
+            let page = leaf.replace('~', "");
+            let drawn: Vec<u16> = leaf.replace('~', "‐").encode_utf16().collect();
+            let rendered = String::from_utf16_lossy(&drawn[..page.encode_utf16().count()]);
+            let plain = format!("{first}{next}");
+            let early = start_of(&plain, &rendered, &page, start);
+            let blocks = [first.to_owned(), next.to_owned()];
+            let end = end_of(&plain, next, next, next.encode_utf16().count(), 0);
+            assert_eq!(
+                repair(&plain, &early, &blocks, &Reach::All(end)).as_deref(),
+                Ok(read),
+                "{plain:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cut_put_back_never_reaches_in_front_of_a_start_in_the_same_leaf() {
+        // `a😀b~cd~e𝒜f g`, the f selected: Chrome's plain text is half of the 𝒜 in front of it.
+        let page = "a😀bcde𝒜f g";
+        let rendered = "a😀b‐cd‐e𝒜f";
+        let (start, end) = (9, 10);
+        let plain = "\u{FFFD}";
         assert_eq!(
-            repeating,
-            [("e".into(), "ere".into(), "ere".into())],
-            "the e of here after two drawn hyphens"
+            within_leaf(plain, rendered, page, start, end).as_deref(),
+            Some("f")
         );
+        let cut = |start| end_of(plain, rendered, page, end, start).map(|end| (end.split, end.cut));
+        // The cut starts 7 units in, at the 𝒜: a start there or before keeps it, one past it not.
+        assert_eq!(cut(0), Some((true, "𝒜f".into())));
+        assert_eq!(cut(7), Some((true, "𝒜f".into())));
+        assert_eq!(cut(8), Some((true, String::new())));
+        assert_eq!(cut(start), Some((true, String::new())));
+        // The same leaf read as two: nothing in front of the f, so nothing at all.
+        let early = start_of(plain, rendered, page, start);
+        let reach = Reach::All(end_of(plain, rendered, page, end, start));
+        let read = repair(plain, &early, &["\u{FFFD}f g".to_owned()], &reach)
+            .unwrap_or_else(|_| unrepaired(plain, &early).to_owned());
+        assert_eq!(read, "");
     }
 
     #[test]
