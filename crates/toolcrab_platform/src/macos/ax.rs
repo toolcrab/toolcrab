@@ -52,6 +52,12 @@ unsafe extern "C" {
     fn AXValueGetType(value: CFTypeRef) -> u32;
     fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> u8;
     fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
+    fn AXTextMarkerRangeCreate(allocator: CFTypeRef, start: CFTypeRef, end: CFTypeRef)
+    -> CFTypeRef;
+    fn AXTextMarkerRangeCopyStartMarker(range: CFTypeRef) -> CFTypeRef;
+    fn AXTextMarkerRangeCopyEndMarker(range: CFTypeRef) -> CFTypeRef;
+    fn AXTextMarkerGetTypeID() -> usize;
+    fn AXTextMarkerRangeGetTypeID() -> usize;
 }
 
 /// `kAXValueCFRangeType`.
@@ -247,6 +253,32 @@ pub(super) fn range_value(location: isize, length: isize) -> Option<Owned> {
     let range = CFRange { location, length };
     // SAFETY: the call copies the live `CFRange` and returns a new reference we own.
     Owned::new(unsafe { AXValueCreate(CF_RANGE_TYPE, (&raw const range).cast()) })
+}
+
+/// The start and end text markers of text marker range `range`.
+pub(super) fn marker_ends(range: &Owned) -> Option<(Owned, Owned)> {
+    // SAFETY: reads a constant.
+    if range.type_id() != unsafe { AXTextMarkerRangeGetTypeID() } {
+        return None;
+    }
+    // SAFETY: `range` is a live text marker range (checked above); each call returns a new
+    // reference we own.
+    let start = Owned::new(unsafe { AXTextMarkerRangeCopyStartMarker(range.0) })?;
+    // SAFETY: as above.
+    let end = Owned::new(unsafe { AXTextMarkerRangeCopyEndMarker(range.0) })?;
+    Some((start, end))
+}
+
+/// The text marker range from marker `start` to marker `end`; `None` when either is no marker.
+pub(super) fn marker_range(start: &Owned, end: &Owned) -> Option<Owned> {
+    // SAFETY: reads a constant.
+    let marker = unsafe { AXTextMarkerGetTypeID() };
+    if start.type_id() != marker || end.type_id() != marker {
+        return None;
+    }
+    // SAFETY: both are live text markers (checked above) the call only reads; it returns a new
+    // reference we own.
+    Owned::new(unsafe { AXTextMarkerRangeCreate(ptr::null(), start.0, end.0) })
 }
 
 /// The integer `value` holds when it is a CFNumber.

@@ -30,7 +30,7 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSString, ns_s
 
 use super::ax::{self, Owned};
 use super::primary_height;
-use crate::selection_text::repaired;
+use crate::selection_text::{cut_short, repaired, solid_len};
 use crate::{
     CopyFocus, CopyOffer, Editability, GestureInput, ModifierKey, Pid, ScreenRect, Selected,
     SelectionEnd, SelectionGesture, SelectionRead, SelectionSource, SelectionWatch, WindowFrame,
@@ -876,8 +876,7 @@ fn selection_in(element: &Owned, parents: usize, deadline: Instant) -> Found {
 }
 
 /// The selected text of `element`, never empty, and how it was read: its `AXSelectedText`
-/// ([`repaired`] with the string of its WebKit `AXSelectedTextMarkerRange`, when it has one,
-/// asked once more by [`asked_again_if_timed_out`] until `deadline`), else the string of its
+/// ([`repaired`] with [`blocks`], when it has text markers), else the string of its
 /// `AXSelectedTextRange`, else of its text markers.
 fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static str)> {
     let found = |text: Option<String>| text.filter(|text| !text.is_empty());
@@ -888,10 +887,10 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
     if let Some(text) = found(ax::string_attribute(element, ns_string!("AXSelectedText"))) {
         // Asked whatever breaks `text` has: a glued heading can sit beside a kept paragraph break.
         // Outside web content this costs one attribute call that answers nothing.
-        let marked = asked_again_if_timed_out(by_markers, Instant::now, deadline);
-        let marked = marked.and_then(|marked| repaired(&text, &marked));
-        return Some(match marked {
-            Some(marked) => (marked, "text markers"),
+        let read = blocks(element, &text, deadline)
+            .and_then(|(blocks, cut)| repaired(&text, &blocks, cut));
+        return Some(match read {
+            Some(read) => (read, "text markers"),
             None => (text, "text"),
         });
     }
@@ -909,6 +908,58 @@ fn selected_text(element: &Owned, deadline: Instant) -> Option<(String, &'static
     found(by_markers()).map(|text| (text, "text markers"))
 }
 
+/// The paragraphs `element`'s selection spans, from where it starts, as many as hold all of
+/// `plain`, each as the browser draws it, and how many characters it cut off the end of
+/// `plain` ([`cut_short`]); `None` without text markers or when `deadline` passes first.
+fn blocks(element: &Owned, plain: &str, deadline: Instant) -> Option<(Vec<String>, usize)> {
+    let range = asked_again_if_timed_out(
+        || ax::attribute(element, ns_string!("AXSelectedTextMarkerRange")),
+        Instant::now,
+        deadline,
+    )?;
+    let (start, end) = ax::marker_ends(&range)?;
+    let string = |range: &Owned| {
+        ax::parameterized(element, ns_string!("AXStringForTextMarkerRange"), range)?.string()
+    };
+    let wanted = solid_len(plain);
+    let (mut blocks, mut held, mut empty) = (Vec::new(), 0, 0);
+    let mut at = start;
+    while held < wanted {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let next = ax::parameterized(
+            element,
+            ns_string!("AXNextParagraphEndTextMarkerForTextMarker"),
+            &at,
+        )?;
+        let block = string(&ax::marker_range(&at, &next)?)?;
+        held += solid_len(&block);
+        // A walk that stops moving would otherwise run to the deadline.
+        empty = if block.is_empty() { empty + 1 } else { 0 };
+        if empty > 1 {
+            return None;
+        }
+        blocks.push(block);
+        at = next;
+    }
+    let cut = (|| {
+        let anchor =
+            ax::parameterized(element, ns_string!("AXUIElementForTextMarker"), &end)?.element()?;
+        let offset = ax::parameterized(element, ns_string!("AXIndexForTextMarker"), &end)?;
+        let drawn = ax::parameterized(
+            element,
+            ns_string!("AXTextMarkerRangeForUIElement"),
+            &anchor,
+        )?;
+        Some(cut_short(
+            &string(&drawn)?,
+            usize::try_from(ax::number(&offset)?).ok()?,
+        ))
+    })();
+    Some((blocks, cut.unwrap_or(0)))
+}
+
 /// Whether questions that `took` this long ended in a timeout rather than a quick refusal: a
 /// browser building its page tree can miss the first, and the repair of a glued heading needs
 /// the answer.
@@ -916,16 +967,15 @@ fn timed_out(took: Duration) -> bool {
     took >= Duration::from_secs_f32(ax::TIMEOUT)
 }
 
-/// The non-empty answer of `ask`, asked a second time only when the first ask [`timed_out`] by
-/// the clock `now` and a second full timeout still ends by `deadline`.
-fn asked_again_if_timed_out(
-    mut ask: impl FnMut() -> Option<String>,
+/// The answer of `ask`, asked a second time only when the first ask [`timed_out`] by the clock
+/// `now` and a second full timeout still ends by `deadline`.
+fn asked_again_if_timed_out<T>(
+    mut ask: impl FnMut() -> Option<T>,
     now: impl Fn() -> Instant,
     deadline: Instant,
-) -> Option<String> {
-    let found = |text: Option<String>| text.filter(|text| !text.is_empty());
+) -> Option<T> {
     let asked = now();
-    let first = found(ask());
+    let first = ask();
     let answered = now();
     if first.is_some()
         || !timed_out(answered.saturating_duration_since(asked))
@@ -933,7 +983,7 @@ fn asked_again_if_timed_out(
     {
         return first;
     }
-    found(ask())
+    ask()
 }
 
 /// The part of selected range `(location, length)` worth asking the string of, within the
@@ -1448,7 +1498,7 @@ mod tests {
                     let (took, answer) = answers[asks.get()];
                     asks.set(asks.get() + 1);
                     clock.set(clock.get() + took);
-                    answer.map(String::from)
+                    answer.filter(|answer| !answer.is_empty()).map(String::from)
                 },
                 || clock.get(),
                 start + deadline,
